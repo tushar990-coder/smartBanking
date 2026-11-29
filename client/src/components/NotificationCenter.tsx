@@ -15,7 +15,9 @@ import {
   ChevronRight,
   Filter,
   RefreshCw,
-  Info
+  Info,
+  TrendingUp,
+  Lock
 } from 'lucide-react';
 
 interface NotificationItem {
@@ -25,7 +27,7 @@ interface NotificationItem {
   notificationType: string;
   title: string;
   description: string;
-  priority: 'HIGH' | 'MEDIUM' | 'LOW';
+  priority: 'URGENT' | 'HIGH' | 'MEDIUM' | 'LOW';
   targetTab: string;
   entityName?: string;
   entityID?: string;
@@ -74,7 +76,7 @@ export default function NotificationCenter({ onNavigate, branchId = 1 }: Notific
   const handleGenerateAuto = async () => {
     try {
       setGenerating(true);
-      await axios.post(`/api/Notification/generate?branchId=${branchId}`);
+      await axios.post(`/api/Notification/generate?branchId=${branchId}&force=true`);
       await fetchNotifications();
     } catch (err) {
       console.error("Error generating notifications:", err);
@@ -97,7 +99,14 @@ export default function NotificationCenter({ onNavigate, branchId = 1 }: Notific
   const handleNotificationClick = (item: NotificationItem) => {
     setIsOpen(false);
     if (onNavigate && item.targetTab) {
-      onNavigate(item.targetTab, item.entityID ? { entityId: item.entityID } : undefined);
+      const params = item.entityID
+        ? {
+            entityId: item.entityID,
+            id: item.entityID,
+            ...(item.targetTab.startsWith('inv-') ? { investmentAccountId: item.entityID } : {})
+          }
+        : undefined;
+      onNavigate(item.targetTab, params);
     }
   };
 
@@ -110,16 +119,21 @@ export default function NotificationCenter({ onNavigate, branchId = 1 }: Notific
       case 'Vouchers': return FileText;
       case 'Pigmy': return Wallet;
       case 'NPA': return AlertTriangle;
+      case 'Investments': return TrendingUp;
+      case 'Locker': return Lock;
       default: return Moon;
     }
   };
 
   const getPriorityBadge = (priority: string) => {
+    if (priority === 'URGENT') {
+      return <span className="bg-rose-700 text-white text-[10px] font-bold px-2 py-0.5 rounded-full animate-pulse">अति तातडीचे (Urgent)</span>;
+    }
     if (priority === 'HIGH') {
-      return <span className="bg-red-600 text-white text-[10px] font-bold px-2 py-0.5 rounded-full animate-pulse">अति तातडीचे (High)</span>;
+      return <span className="bg-red-600 text-white text-[10px] font-bold px-2 py-0.5 rounded-full">महत्त्वाचे (High)</span>;
     }
     if (priority === 'MEDIUM') {
-      return <span className="bg-amber-500 text-white text-[10px] font-bold px-2 py-0.5 rounded-full">महत्त्वाचे (Medium)</span>;
+      return <span className="bg-amber-500 text-white text-[10px] font-bold px-2 py-0.5 rounded-full">नियमित (Medium)</span>;
     }
     return <span className="bg-[#9A3412] text-white text-[10px] font-bold px-2 py-0.5 rounded-full">सामान्य (Low)</span>;
   };
@@ -210,17 +224,17 @@ export default function NotificationCenter({ onNavigate, branchId = 1 }: Notific
 
               {/* Module Filter Pills */}
               <div className="flex gap-1.5 overflow-x-auto text-[10px] font-semibold">
-                {['ALL', 'Loans', 'FD', 'RD', 'Vouchers', 'NPA', 'System'].map(mod => (
+                {['ALL', 'Loans', 'FD', 'RD', 'Investments', 'Vouchers', 'NPA', 'Locker', 'System'].map(mod => (
                   <button
                     key={mod}
                     onClick={() => setSelectedModule(mod)}
-                    className={`px-2 py-0.5 rounded-md transition ${
+                    className={`px-2 py-0.5 rounded-md transition whitespace-nowrap cursor-pointer ${
                       selectedModule === mod
                         ? 'bg-primary text-white font-bold'
                         : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
                     }`}
                   >
-                    {mod} {counts[mod] ? `(${counts[mod]})` : ''}
+                    {mod === 'Investments' ? 'गुंतवणूक' : mod} {counts[mod] ? `(${counts[mod]})` : ''}
                   </button>
                 ))}
               </div>

@@ -15,7 +15,10 @@ import {
   X,
   FileSpreadsheet,
   Building2,
-  SlidersHorizontal,
+  Upload,
+  Download,
+  Pencil,
+  AlertTriangle,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import * as XLSX from 'xlsx';
@@ -25,6 +28,8 @@ interface EmployeeBankDetail {
   employeeBankDetailID?: number;
   customerID: number;
   cifNo: string;
+  legacyCustomerNo?: string;
+  employerName?: string;
   customerName: string;
   employeeID: string;
   departmentID?: number;
@@ -58,10 +63,32 @@ interface EmployeeBankDetailsProps {
   onNavigate?: (tab: string, params?: any) => void;
 }
 
-type GridViewMode = 'BANK_COMPACT' | 'ALL_COLUMNS';
+type GridViewMode = 'ALL_COLUMNS' | 'BANK_COMPACT';
+type CompletionStatus = 'complete' | 'partial' | 'pending';
+
+interface ParsedExcelRow {
+  rowNumber: number;
+  matchedCustomerID?: number;
+  matchedCustomerName?: string;
+  cifNo: string;
+  legacyCustomerNo: string;
+  customerName: string;
+  mobileNumber: string;
+  employeeID: string;
+  departmentName: string;
+  joiningDate?: string;
+  employeeStatus: string;
+  bankName: string;
+  ifscCode: string;
+  accountNumber: string;
+  accountType: string;
+  branchName: string;
+  status: 'ready' | 'partial' | 'error';
+  message: string;
+}
 
 const IFSC_REGEX = /^[A-Z]{4}0[A-Z0-9]{6}$/;
-const ACCOUNT_NO_REGEX = /^[A-Za-z0-9]{8,20}$/;
+const ACCOUNT_NO_REGEX = /^[A-Za-z0-9]{6,24}$/;
 const HO_ROLES = new Set([
   'admin',
   'superadmin',
@@ -95,8 +122,58 @@ async function readErrorMessage(res: Response, fallback: string): Promise<string
   return fallback;
 }
 
-function isRowBankComplete(row: EmployeeBankDetail): boolean {
-  return Boolean(row.bankName?.trim() && row.ifscCode?.trim() && row.accountNumber?.trim());
+function getRowCompletionStatus(row: EmployeeBankDetail): CompletionStatus {
+  const hasBank = Boolean(row.bankName?.trim());
+  const hasIfsc = Boolean(row.ifscCode?.trim());
+  const hasAcc = Boolean(row.accountNumber?.trim());
+  if (hasBank && hasIfsc && hasAcc) return 'complete';
+
+  const hasAny =
+    hasBank ||
+    hasIfsc ||
+    hasAcc ||
+    Boolean(row.employeeID?.trim()) ||
+    Boolean(row.departmentID) ||
+    Boolean(row.branchID) ||
+    Boolean(row.joiningDate);
+  return hasAny ? 'partial' : 'pending';
+}
+
+function cleanExcelCell(val: any): string {
+  if (val === null || val === undefined) return '';
+  let s = String(val).trim();
+  if (s === '-' || s === '—' || s.toLowerCase() === 'null' || s.toLowerCase() === 'undefined') return '';
+  // Remove trailing .0 added by Excel numeric formatting
+  if (/^\d+\.0+$/.test(s)) {
+    s = s.replace(/\.0+$/, '');
+  }
+  return s;
+}
+
+function normalizeExcelDate(val: any): string | undefined {
+  const s = cleanExcelCell(val);
+  if (!s) return undefined;
+  // YYYY-MM-DD
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  // DD/MM/YYYY or DD-MM-YYYY
+  const dmy = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+  if (dmy) {
+    return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+  }
+  // Excel serial date number
+  if (/^\d{5}$/.test(s)) {
+    const serial = Number(s);
+    if (serial > 20000 && serial < 80000) {
+      const epoch = new Date(Date.UTC(1899, 11, 30));
+      epoch.setUTCDate(epoch.getUTCDate() + serial);
+      return epoch.toISOString().slice(0, 10);
+    }
+  }
+  const dt = new Date(s);
+  if (!isNaN(dt.getTime())) {
+    return dt.toISOString().slice(0, 10);
+  }
+  return undefined;
 }
 
 function validateRowsForSave(
@@ -114,9 +191,6 @@ function validateRowsForSave(
       const msg = `कर्मचारी आयडी '${row.employeeID.trim()}' आधीच ${prev.customerName} (${prev.cifNo}) साठी वापरलेला आहे.`;
       if (dirtyIds.has(row.customerID)) errorsByCustomer[row.customerID] = msg;
       if (dirtyIds.has(prev.customerID)) errorsByCustomer[prev.customerID] = msg;
-      if (!dirtyIds.has(row.customerID) && !dirtyIds.has(prev.customerID)) {
-        errorsByCustomer[row.customerID] = msg;
-      }
     } else {
       empIdOwner.set(empId, row);
     }
@@ -125,7 +199,7 @@ function validateRowsForSave(
   const bankAccOwner = new Map<string, EmployeeBankDetail>();
   for (const row of allRows) {
     const bankName = (row.bankName || '').trim().toUpperCase();
-    const accNo = (row.accountNumber || '').trim().toUpperCase();
+    const accNo = (row.accountNumber || '').trim().replace(/\s+/g, '').toUpperCase();
     if (!bankName || !accNo) continue;
     const key = `${bankName}::${accNo}`;
     const prev = bankAccOwner.get(key);
@@ -138,34 +212,31 @@ function validateRowsForSave(
     }
   }
 
+  // Partial bank entry is fully permitted — validate format ONLY for non-empty fields!
   for (const row of allRows) {
     if (!dirtyIds.has(row.customerID)) continue;
     if (errorsByCustomer[row.customerID]) continue;
 
-    const bank = (row.bankName || '').trim();
     const ifsc = (row.ifscCode || '').trim().toUpperCase();
-    const acc = (row.accountNumber || '').trim();
+    const acc = (row.accountNumber || '').trim().replace(/\s+/g, '');
     const emp = (row.employeeID || '').trim();
+    const mobile = (row.mobileNumber || '').trim();
 
     if (emp.length > 50) {
       errorsByCustomer[row.customerID] = 'कर्मचारी आयडी कमाल ५० अक्षरांपर्यंत असावा.';
       continue;
     }
-
-    const hasAnyBank = Boolean(bank || ifsc || acc);
-    if (hasAnyBank) {
-      if (!bank || !ifsc || !acc) {
-        errorsByCustomer[row.customerID] = 'बँक नाव, IFSC कोड आणि खाते क्रमांक हे तिन्ही भरणे आवश्यक आहे.';
-        continue;
-      }
-      if (!IFSC_REGEX.test(ifsc)) {
-        errorsByCustomer[row.customerID] = `IFSC कोड '${ifsc}' अवैध आहे (मानक ११-अक्षरी उदा. SBIN0001234).`;
-        continue;
-      }
-      if (!ACCOUNT_NO_REGEX.test(acc)) {
-        errorsByCustomer[row.customerID] = 'खाते क्रमांक ८ ते २० अंक/अक्षरांचा असावा (स्पेस किंवा चिन्हे नको).';
-        continue;
-      }
+    if (mobile.length > 15) {
+      errorsByCustomer[row.customerID] = 'मोबाईल क्रमांक कमाल १५ अंकांपर्यंत असावा.';
+      continue;
+    }
+    if (ifsc && !IFSC_REGEX.test(ifsc)) {
+      errorsByCustomer[row.customerID] = `IFSC कोड '${ifsc}' अवैध आहे (मानक ११-अक्षरी उदा. SBIN0001234 किंवा रिकामा ठेवा).`;
+      continue;
+    }
+    if (acc && !ACCOUNT_NO_REGEX.test(acc)) {
+      errorsByCustomer[row.customerID] = 'खाते क्रमांक ६ ते २४ अंक/अक्षरांचा असावा (स्पेस किंवा चिन्हे नको).';
+      continue;
     }
   }
 
@@ -199,14 +270,33 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
-  // Clean View Mode: BANK_COMPACT hides cluttering HR columns unless toggled
-  const [viewMode, setViewMode] = useState<GridViewMode>('BANK_COMPACT');
+  // Default to ALL_COLUMNS so every field is visible immediately (with sticky left/right columns)
+  const [viewMode, setViewMode] = useState<GridViewMode>('ALL_COLUMNS');
   const [showMasterMenu, setShowMasterMenu] = useState(false);
+  const [showTemplateMenu, setShowTemplateMenu] = useState(false);
   const masterMenuRef = useRef<HTMLDivElement | null>(null);
+  const templateMenuRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Single-Row Detail Edit Modal (for comfortable editing of all Bank + Employee fields)
+  // Single-Row Detail Edit Modal
   const [editingRow, setEditingRow] = useState<EmployeeBankDetail | null>(null);
   const [savingSingleRow, setSavingSingleRow] = useState(false);
+
+  // Excel Import Modal State
+  const [showImportModal, setShowImportModal] = useState(false);
+  const [importFileName, setImportFileName] = useState('');
+  const [parsedImportRows, setParsedImportRows] = useState<ParsedExcelRow[]>([]);
+  const [mergeOnlyNonEmpty, setMergeOnlyNonEmpty] = useState(true);
+  const [autoCreateMasters, setAutoCreateMasters] = useState(true);
+  const [importingExcel, setImportingExcel] = useState(false);
+  const [importResult, setImportResult] = useState<{
+    message: string;
+    insertedCount: number;
+    updatedCount: number;
+    skippedCount: number;
+    createdMasters?: { banks: string[]; departments: string[]; branches: string[] };
+    rowErrors?: Array<{ rowNumber: number; cifNo?: string; customerName?: string; error: string }>;
+  } | null>(null);
 
   // Dirty tracking & row validation errors
   const [dirtyCustomerIds, setDirtyCustomerIds] = useState<Set<number>>(new Set());
@@ -216,7 +306,7 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [deptFilter, setDeptFilter] = useState('all');
-  const [completionFilter, setCompletionFilter] = useState<'all' | 'completed' | 'pending'>('all');
+  const [completionFilter, setCompletionFilter] = useState<'all' | 'complete' | 'partial' | 'pending'>('all');
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
 
@@ -254,6 +344,9 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
     const handleOutsideClick = (e: MouseEvent) => {
       if (masterMenuRef.current && !masterMenuRef.current.contains(e.target as Node)) {
         setShowMasterMenu(false);
+      }
+      if (templateMenuRef.current && !templateMenuRef.current.contains(e.target as Node)) {
+        setShowTemplateMenu(false);
       }
     };
     document.addEventListener('mousedown', handleOutsideClick);
@@ -316,6 +409,8 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
         employeeBankDetailID: item.employeeBankDetailID ?? item.employeeBankDetailId ?? item.EmployeeBankDetailID,
         customerID: item.customerID ?? item.customerId ?? item.CustomerID ?? 0,
         cifNo: item.cifNo ?? item.CIFNo ?? '',
+        legacyCustomerNo: item.legacyCustomerNo ?? item.LegacyCustomerNo ?? '',
+        employerName: item.employerName ?? item.EmployerName ?? '',
         customerName: item.customerName ?? item.CustomerName ?? '',
         employeeID: item.employeeID ?? item.EmployeeID ?? '',
         departmentID: item.departmentID ?? item.departmentId ?? item.DepartmentID ?? undefined,
@@ -388,6 +483,32 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
   useEffect(() => {
     setCurrentPage(1);
   }, [searchQuery, statusFilter, deptFilter, completionFilter, pageSize]);
+
+  const openQuickAddBank = (customerId: number | null) => {
+    setActiveCustomerIdForBank(customerId);
+    setNewBankName('');
+    setAddBankError('');
+    setAddBankSuccess('');
+    setShowAddBankModal(true);
+  };
+
+  const openQuickAddDept = (customerId: number | null) => {
+    setActiveCustomerIdForDept(customerId);
+    setNewDeptName('');
+    setNewDeptCode('');
+    setAddDeptError('');
+    setAddDeptSuccess('');
+    setShowAddDeptModal(true);
+  };
+
+  const openQuickAddBranch = (customerId: number | null) => {
+    setActiveCustomerIdForBranch(customerId);
+    setNewBranchName('');
+    setNewBranchCode('');
+    setAddBranchError('');
+    setAddBranchSuccess('');
+    setShowAddBranchModal(true);
+  };
 
   const handleInputChange = (customerID: number, field: keyof EmployeeBankDetail, value: any) => {
     setData((prev) =>
@@ -620,16 +741,14 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
       if (deptFilter !== 'all' && String(item.departmentID ?? '') !== deptFilter) {
         return false;
       }
-      if (completionFilter === 'completed' && !isRowBankComplete(item)) {
-        return false;
-      }
-      if (completionFilter === 'pending' && isRowBankComplete(item)) {
+      if (completionFilter !== 'all' && getRowCompletionStatus(item) !== completionFilter) {
         return false;
       }
       if (!q) return true;
       return (
         (item.customerName && item.customerName.toLowerCase().includes(q)) ||
         (item.cifNo && item.cifNo.toLowerCase().includes(q)) ||
+        (item.legacyCustomerNo && item.legacyCustomerNo.toLowerCase().includes(q)) ||
         (item.employeeID && item.employeeID.toLowerCase().includes(q)) ||
         (item.bankName && item.bankName.toLowerCase().includes(q)) ||
         (item.ifscCode && item.ifscCode.toLowerCase().includes(q)) ||
@@ -700,7 +819,7 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
     }
   };
 
-  // Quick Save from the Single-Customer Detail Modal
+  // Single-Customer Detail Modal Save (supports partial entry + clean server sync)
   const handleSaveSingleModalRow = async () => {
     if (!editingRow) return;
     const simulatedAll = data.map((r) => (r.customerID === editingRow.customerID ? editingRow : r));
@@ -725,19 +844,9 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
         return;
       }
 
-      setData(simulatedAll);
-      setDirtyCustomerIds((prev) => {
-        const next = new Set(prev);
-        next.delete(editingRow.customerID);
-        return next;
-      });
-      setRowErrors((prev) => {
-        const next = { ...prev };
-        delete next[editingRow.customerID];
-        return next;
-      });
       toast.success(`${editingRow.customerName} यांची बँक व कर्मचारी माहिती सेव्ह झाली!`);
       setEditingRow(null);
+      await fetchData();
     } catch {
       toast.error('माहिती सेव्ह करताना त्रुटी आली.');
     } finally {
@@ -745,35 +854,310 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
     }
   };
 
+  const buildExcelRowsFromData = (rowsList: EmployeeBankDetail[]) => {
+    const deptMap = new Map(departments.map((d) => [d.id, d.name]));
+    const branchMap = new Map(branches.map((b) => [b.id, b.name]));
+    return rowsList.map((r, i) => ({
+      'अ.क्र.': i + 1,
+      'CIF क्र.': r.cifNo || `CIF${String(r.customerID).padStart(6, '0')}`,
+      'जुना क्र.': r.legacyCustomerNo || '',
+      'खातेदाराचे नाव': r.customerName,
+      'मोबाईल क्र.': r.mobileNumber || '',
+      'कर्मचारी आयडी': r.employeeID || '',
+      'विभाग': r.departmentID ? deptMap.get(r.departmentID) || '' : '',
+      'रुजू तारीख': r.joiningDate ? r.joiningDate.split('T')[0] : '',
+      'पद स्थिती': r.employeeStatus || 'Active',
+      'बँकेचे नाव': r.bankName || '',
+      'IFSC कोड': r.ifscCode || '',
+      'खाते क्रमांक': r.accountNumber || '',
+      'खात्याचा प्रकार': r.accountType || 'Savings',
+      'कंपनी शाखा': r.branchID ? branchMap.get(r.branchID) || '' : '',
+    }));
+  };
+
   const handleExportExcel = () => {
     if (filteredData.length === 0) {
       toast.error('निर्यात (Export) करण्यासाठी डेटा उपलब्ध नाही.');
       return;
     }
-    const deptMap = new Map(departments.map((d) => [d.id, d.name]));
-    const branchMap = new Map(branches.map((b) => [b.id, b.name]));
-
-    const rows = filteredData.map((r, i) => ({
-      'अ.क्र.': i + 1,
-      'CIF क्र.': r.cifNo || `CIF${String(r.customerID).padStart(6, '0')}`,
-      'खातेदाराचे नाव': r.customerName,
-      'मोबाईल क्र.': r.mobileNumber || '-',
-      'कर्मचारी आयडी': r.employeeID || '-',
-      'विभाग': r.departmentID ? deptMap.get(r.departmentID) || '-' : '-',
-      'रुजू तारीख': r.joiningDate ? r.joiningDate.split('T')[0] : '-',
-      'पद स्थिती': r.employeeStatus,
-      'बँकेचे नाव': r.bankName || '-',
-      'IFSC कोड': r.ifscCode || '-',
-      'खाते क्रमांक': r.accountNumber || '-',
-      'खात्याचा प्रकार': r.accountType,
-      'कंपनी शाखा': r.branchID ? branchMap.get(r.branchID) || '-' : '-',
-    }));
-
+    const rows = buildExcelRowsFromData(filteredData);
     const ws = XLSX.utils.json_to_sheet(rows);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'EmployeeBankDetails');
     XLSX.writeFile(wb, `Khatedar_Bank_Details_${new Date().toISOString().slice(0, 10)}.xlsx`);
     toast.success('Excel फाईल डाउनलोड झाली!');
+  };
+
+  const handleDownloadTemplate = (mode: 'blank' | 'prefilled') => {
+    setShowTemplateMenu(false);
+    const rows =
+      mode === 'prefilled' && filteredData.length > 0
+        ? buildExcelRowsFromData(filteredData)
+        : [
+            {
+              'अ.क्र.': 1,
+              'CIF क्र.': 'CIF000001',
+              'जुना क्र.': '101',
+              'खातेदाराचे नाव': 'उदा. रमेश पाटील',
+              'मोबाईल क्र.': '9876543210',
+              'कर्मचारी आयडी': 'EMP001',
+              'विभाग': 'कायम',
+              'रुजू तारीख': '2024-04-01',
+              'पद स्थिती': 'Active',
+              'बँकेचे नाव': 'स्टेट बँक ऑफ इंडिया',
+              'IFSC कोड': 'SBIN0001234',
+              'खाते क्रमांक': '123456789012',
+              'खात्याचा प्रकार': 'Savings',
+              'कंपनी शाखा': 'मुख्य कार्यालय',
+            },
+          ];
+
+    const ws = XLSX.utils.json_to_sheet(rows);
+    ws['!cols'] = [
+      { wch: 7 },
+      { wch: 14 },
+      { wch: 10 },
+      { wch: 26 },
+      { wch: 14 },
+      { wch: 14 },
+      { wch: 16 },
+      { wch: 13 },
+      { wch: 11 },
+      { wch: 24 },
+      { wch: 14 },
+      { wch: 20 },
+      { wch: 12 },
+      { wch: 18 },
+    ];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'BankImportTemplate');
+    const fileLabel = mode === 'prefilled' ? 'PreFilled_Template' : 'Blank_Template';
+    XLSX.writeFile(wb, `Khatedar_Bank_${fileLabel}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+    toast.success(
+      mode === 'prefilled'
+        ? `${rows.length} खातेदारांची Pre-Filled नमुना Excel डाउनलोड झाली!`
+        : 'कोरा नमुना Excel डाउनलोड झाला!'
+    );
+  };
+
+  // Match header helper (supports Marathi + English column variations)
+  const pickCell = (obj: Record<string, any>, aliases: string[]): any => {
+    const keys = Object.keys(obj);
+    for (const alias of aliases) {
+      const normAlias = alias.toLowerCase().replace(/[\s._\-\(\)]/g, '');
+      const foundKey = keys.find((k) => k.toLowerCase().replace(/[\s._\-\(\)]/g, '') === normAlias);
+      if (foundKey !== undefined && obj[foundKey] !== undefined && obj[foundKey] !== null && String(obj[foundKey]).trim() !== '') {
+        return obj[foundKey];
+      }
+    }
+    return '';
+  };
+
+  const handleExcelFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImportFileName(file.name);
+    setImportResult(null);
+
+    try {
+      const buf = await file.arrayBuffer();
+      const wb = XLSX.read(buf, { type: 'array', raw: false });
+      const firstSheet = wb.SheetNames[0];
+      if (!firstSheet) {
+        toast.error('Excel फाईलमध्ये कोणतीही शीट आढळली नाही.');
+        return;
+      }
+      const ws = wb.Sheets[firstSheet];
+      const jsonRows: Record<string, any>[] = XLSX.utils.sheet_to_json(ws, { defval: '', raw: false });
+
+      if (jsonRows.length === 0) {
+        toast.error('Excel शीटमध्ये कोणताही डेटा आढळला नाही.');
+        return;
+      }
+
+      // Build fast client-side lookup maps against loaded customers
+      const byCif = new Map<string, EmployeeBankDetail>();
+      const byLegacy = new Map<string, EmployeeBankDetail>();
+      const byMobile = new Map<string, EmployeeBankDetail[]>();
+      const byName = new Map<string, EmployeeBankDetail[]>();
+      data.forEach((c) => {
+        if (c.cifNo) byCif.set(c.cifNo.trim().toLowerCase(), c);
+        if (c.legacyCustomerNo) byLegacy.set(c.legacyCustomerNo.trim().toLowerCase(), c);
+        if (c.mobileNumber) {
+          const m = c.mobileNumber.trim();
+          byMobile.set(m, [...(byMobile.get(m) || []), c]);
+        }
+        if (c.customerName) {
+          const nm = c.customerName.trim().toLowerCase();
+          byName.set(nm, [...(byName.get(nm) || []), c]);
+        }
+      });
+
+      const parsed: ParsedExcelRow[] = jsonRows.map((raw, idx) => {
+        const rowNumber = idx + 2; // Excel row number (header = 1)
+        const cifNo = cleanExcelCell(pickCell(raw, ['CIF क्र.', 'CIF क्र', 'CIFNo', 'CIF', 'CIF Number', 'सीआयएफ']));
+        const legacyCustomerNo = cleanExcelCell(pickCell(raw, ['जुना क्र.', 'जुना क्र', 'LegacyCustomerNo', 'LegacyNo', 'OldNo']));
+        const customerName = cleanExcelCell(pickCell(raw, ['खातेदाराचे नाव', 'खातेदार नाव', 'CustomerName', 'Name', 'नाव']));
+        const mobileNumber = cleanExcelCell(pickCell(raw, ['मोबाईल क्र.', 'मोबाईल क्र', 'मोबाईल', 'MobileNumber', 'MobileNo', 'Mobile'])).replace(/\s+/g, '');
+        const employeeID = cleanExcelCell(pickCell(raw, ['कर्मचारी आयडी', 'Emp ID', 'EmpCode', 'EmployeeID', 'EmployeeCode']));
+        const departmentName = cleanExcelCell(pickCell(raw, ['विभाग', 'Department', 'DepartmentName']));
+        const joiningDate = normalizeExcelDate(pickCell(raw, ['रुजू तारीख', 'रुजू दि.', 'JoiningDate', 'JoinDate']));
+        const employeeStatus = cleanExcelCell(pickCell(raw, ['पद स्थिती', 'EmployeeStatus', 'Status']));
+        const bankName = cleanExcelCell(pickCell(raw, ['बँकेचे नाव', 'वैयक्तिक बँकेचे नाव', 'बँक नाव', 'BankName', 'Bank']));
+        const ifscCode = cleanExcelCell(pickCell(raw, ['IFSC कोड', 'IFSCCode', 'IFSC'])).toUpperCase().replace(/\s+/g, '');
+        const accountNumber = cleanExcelCell(pickCell(raw, ['खाते क्रमांक', 'बँक खाते क्रमांक', 'AccountNumber', 'AccountNo', 'AccNo'])).replace(/\s+/g, '');
+        const accountType = cleanExcelCell(pickCell(raw, ['खात्याचा प्रकार', 'खाते प्रकार', 'AccountType']));
+        const branchName = cleanExcelCell(pickCell(raw, ['कंपनी शाखा', 'शाखा', 'BranchName', 'Branch']));
+
+        let matched: EmployeeBankDetail | undefined;
+        if (cifNo) matched = byCif.get(cifNo.toLowerCase());
+        if (!matched && legacyCustomerNo) matched = byLegacy.get(legacyCustomerNo.toLowerCase());
+        if (!matched && mobileNumber) {
+          const list = byMobile.get(mobileNumber);
+          if (list && list.length === 1) matched = list[0];
+        }
+        if (!matched && customerName) {
+          const list = byName.get(customerName.toLowerCase());
+          if (list && list.length === 1) matched = list[0];
+        }
+
+        let status: 'ready' | 'partial' | 'error' = 'ready';
+        let message = 'इम्पोर्टसाठी तयार';
+
+        if (!matched) {
+          status = 'error';
+          message = 'खातेदार सापडला नाही (वैध CIF क्र. किंवा युनिक मोबाईल/नाव तपासा)';
+        } else if (ifscCode && !IFSC_REGEX.test(ifscCode)) {
+          status = 'error';
+          message = `अवैध IFSC कोड '${ifscCode}' (मानक ११ अक्षरे उदा. SBIN0001234)`;
+        } else if (accountNumber && !ACCOUNT_NO_REGEX.test(accountNumber)) {
+          status = 'error';
+          message = `अवैध खाते क्रमांक '${accountNumber}' (६ ते २४ अंक/अक्षरे असावीत)`;
+        } else if (!bankName && !ifscCode && !accountNumber && !employeeID && !departmentName && !branchName && !joiningDate && !mobileNumber) {
+          status = 'error';
+          message = 'कोणतीही नवीन माहिती भरलेली नाही';
+        } else if (!(bankName && ifscCode && accountNumber)) {
+          status = 'partial';
+          message = 'आंशिक माहिती — फक्त भरलेले कॉलम्स सेव्ह होतील';
+        }
+
+        return {
+          rowNumber,
+          matchedCustomerID: matched?.customerID,
+          matchedCustomerName: matched?.customerName,
+          cifNo: cifNo || matched?.cifNo || '',
+          legacyCustomerNo,
+          customerName: customerName || matched?.customerName || '',
+          mobileNumber,
+          employeeID,
+          departmentName,
+          joiningDate,
+          employeeStatus,
+          bankName,
+          ifscCode,
+          accountNumber,
+          accountType,
+          branchName,
+          status,
+          message,
+        };
+      });
+
+      setParsedImportRows(parsed);
+      setShowImportModal(true);
+    } catch (err) {
+      console.error('Excel parse error', err);
+      toast.error('Excel फाईल वाचताना त्रुटी आली. कृपया वैध .xlsx / .xls / .csv फाईल निवडा.');
+    } finally {
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleConfirmExcelImport = async () => {
+    const validRows = parsedImportRows.filter((r) => r.status !== 'error');
+    if (validRows.length === 0) {
+      toast.error('इम्पोर्ट करण्यासाठी एकही वैध नोंद नाही.');
+      return;
+    }
+
+    setImportingExcel(true);
+    try {
+      const payload = {
+        mergeOnlyNonEmpty,
+        autoCreateMasters,
+        rows: validRows.map((r) => ({
+          rowNumber: r.rowNumber,
+          customerID: r.matchedCustomerID ?? null,
+          cifNo: r.cifNo || null,
+          legacyCustomerNo: r.legacyCustomerNo || null,
+          customerName: r.customerName || null,
+          mobileNumber: r.mobileNumber || null,
+          employeeID: r.employeeID || null,
+          departmentName: r.departmentName || null,
+          joiningDate: r.joiningDate || null,
+          employeeStatus: r.employeeStatus || null,
+          bankName: r.bankName || null,
+          ifscCode: r.ifscCode || null,
+          accountNumber: r.accountNumber || null,
+          accountType: r.accountType || null,
+          branchName: r.branchName || null,
+        })),
+      };
+
+      const res = await fetch('/api/EmployeeBankDetails/excel-import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+
+      if (!res.ok) {
+        const msg = await readErrorMessage(res, 'Excel इम्पोर्ट करताना सर्व्हर त्रुटी आली.');
+        toast.error(msg);
+        return;
+      }
+
+      const result = await res.json();
+      setImportResult(result);
+      toast.success(result.message || 'Excel इम्पोर्ट यशस्वी!');
+      await fetchData();
+    } catch (err) {
+      console.error('Excel import error', err);
+      toast.error('सर्व्हरशी संपर्क होऊ शकला नाही.');
+    } finally {
+      setImportingExcel(false);
+    }
+  };
+
+  const handleDownloadErrorRows = () => {
+    const clientErrors = parsedImportRows
+      .filter((r) => r.status === 'error')
+      .map((r) => ({
+        'ओळ क्र.': r.rowNumber,
+        'CIF क्र.': r.cifNo,
+        'खातेदाराचे नाव': r.customerName,
+        'मोबाईल क्र.': r.mobileNumber,
+        'बँकेचे नाव': r.bankName,
+        'IFSC कोड': r.ifscCode,
+        'खाते क्रमांक': r.accountNumber,
+        'त्रुटी कारण': r.message,
+      }));
+    const serverErrors = (importResult?.rowErrors || []).map((r) => ({
+      'ओळ क्र.': r.rowNumber,
+      'CIF क्र.': r.cifNo || '',
+      'खातेदाराचे नाव': r.customerName || '',
+      'मोबाईल क्र.': '',
+      'बँकेचे नाव': '',
+      'IFSC कोड': '',
+      'खाते क्रमांक': '',
+      'त्रुटी कारण': r.error,
+    }));
+    const combined = [...clientErrors, ...serverErrors];
+    if (combined.length === 0) return;
+
+    const ws = XLSX.utils.json_to_sheet(combined);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'ImportErrors');
+    XLSX.writeFile(wb, `Bank_Import_Errors_${new Date().toISOString().slice(0, 10)}.xlsx`);
   };
 
   const handleSocietyBranchChange = (newBranchId: string) => {
@@ -795,28 +1179,61 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
     }
   };
 
-  const completedCount = useMemo(() => data.filter(isRowBankComplete).length, [data]);
+  const statusCounts = useMemo(() => {
+    let complete = 0;
+    let partial = 0;
+    let pending = 0;
+    for (const r of data) {
+      const st = getRowCompletionStatus(r);
+      if (st === 'complete') complete++;
+      else if (st === 'partial') partial++;
+      else pending++;
+    }
+    return { complete, partial, pending };
+  }, [data]);
+
   const deptNameMap = useMemo(() => new Map(departments.map((d) => [d.id, d.name])), [departments]);
   const totalCols = viewMode === 'BANK_COMPACT' ? 9 : 14;
 
-  // Ultra-compact spreadsheet cell input styling (borderless at rest, crisp border on hover/focus)
+  const importSummary = useMemo(() => {
+    let ready = 0;
+    let partial = 0;
+    let errorCount = 0;
+    for (const r of parsedImportRows) {
+      if (r.status === 'ready') ready++;
+      else if (r.status === 'partial') partial++;
+      else errorCount++;
+    }
+    return { total: parsedImportRows.length, ready, partial, errorCount };
+  }, [parsedImportRows]);
+
+  // Crisp single-line 22px inputs inside 28px table rows
   const cellInputBase =
-    'h-6 px-1.5 rounded text-[11.5px] bg-transparent hover:bg-white focus:bg-white border border-transparent hover:border-slate-300 focus:border-primary focus:outline-none transition-colors';
+    'h-[22px] px-1 rounded text-[11px] leading-none bg-transparent hover:bg-white focus:bg-white border border-transparent hover:border-amber-300 focus:border-[#B44814] focus:outline-none transition-colors';
   const cellSelectBase =
-    'h-6 px-1 rounded text-[11.5px] bg-transparent hover:bg-white focus:bg-white border border-transparent hover:border-slate-300 focus:border-primary focus:outline-none transition-colors cursor-pointer';
+    'h-[22px] px-0.5 rounded text-[11px] leading-none bg-transparent hover:bg-white focus:bg-white border border-transparent hover:border-amber-300 focus:border-[#B44814] focus:outline-none transition-colors cursor-pointer';
 
   return (
-    <div className="h-[calc(100vh-3.15rem)] flex flex-col gap-1.5 p-1.5 bg-slate-50 overflow-hidden font-sans">
-      {/* TOP COMPACT 2-STRIP HEADER & FILTER BAR */}
-      <div className="shrink-0 bg-white border border-slate-200 rounded-lg shadow-2xs px-2.5 py-1.5 space-y-1.5">
-        {/* Strip 1: Title + Counts + Master Quick-Add Menu + Excel + Save */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-1">
-          <div className="flex items-center gap-2 min-w-0 flex-wrap">
+    <div className="h-[calc(100vh-3.15rem)] flex flex-col gap-1.5 p-1.5 cbs-page-canvas overflow-hidden font-sans">
+      {/* Hidden File Input for Excel Import */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".xlsx,.xls,.csv"
+        onChange={handleExcelFileSelected}
+        className="hidden"
+      />
+
+      {/* TOP COMPACT 2-STRIP PASTEL HEADER & FILTER BAR */}
+      <div className="shrink-0 cbs-top-banner rounded-xl px-2.5 py-1.5 space-y-1.5">
+        {/* Strip 1: Title + Counts + Master Quick-Add + Excel Template/Import/Export + Save */}
+        <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-amber-200/70 pb-1">
+          <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
             {source === '360dashboard' && (
               <button
                 type="button"
                 onClick={navigateBack}
-                className="h-6 px-2 rounded border border-primary/30 bg-primary/5 hover:bg-primary/10 text-primary text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                className="h-6 px-2 rounded border border-amber-300 bg-white/80 hover:bg-amber-50 text-[#7C2418] text-[10.5px] font-bold flex items-center gap-1 cursor-pointer"
                 title="360 डॅशबोर्डवर परत जा"
               >
                 <Home size={11} />
@@ -825,190 +1242,234 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
               </button>
             )}
 
-            <div className="w-6 h-6 rounded-md bg-primary/10 text-primary flex items-center justify-center shrink-0">
-              <Landmark size={14} />
+            <div className="w-6 h-6 rounded-md cbs-btn-primary text-amber-50 flex items-center justify-center shrink-0">
+              <Landmark size={13} />
             </div>
 
-            <h1 className="text-xs sm:text-sm font-black text-primary leading-tight truncate">
+            <h1 className="text-xs sm:text-sm font-black text-[#4A1410] leading-tight truncate">
               खातेदार व कर्मचारी बँक तपशील
             </h1>
 
-            <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[10.5px] font-bold text-emerald-800">
-              बँक पूर्ण: {completedCount} / {data.length}
+            <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-800">
+              पूर्ण: {statusCounts.complete}
+            </span>
+            <span className="px-2 py-0.5 rounded-full bg-amber-50 border border-amber-300 text-[10px] font-bold text-amber-800">
+              आंशिक: {statusCounts.partial}
+            </span>
+            <span className="px-2 py-0.5 rounded-full bg-white/90 border border-amber-200 text-[10px] font-bold text-[#6E493C]">
+              बाकी: {statusCounts.pending}
             </span>
 
             {dirtyCustomerIds.size > 0 && (
-              <span className="px-2 py-0.5 rounded-full bg-amber-100 border border-amber-300 text-[10.5px] font-extrabold text-amber-900">
-                ● {dirtyCustomerIds.size} नोंदींमध्ये बदल बाकी
+              <span className="px-2 py-0.5 rounded-full bg-orange-100 border border-orange-300 text-[10px] font-extrabold text-[#9A3412]">
+                ● {dirtyCustomerIds.size} बदल बाकी
               </span>
             )}
           </div>
 
-          <div className="flex items-center gap-1.5 flex-wrap">
-            {/* Consolidated Clean "+ मास्टर जोडा" Dropdown (replaces 3 rainbow buttons) */}
+          <div className="flex items-center gap-1 flex-wrap">
+            {/* + मास्टर जोडा Dropdown */}
             <div className="relative" ref={masterMenuRef}>
               <button
                 type="button"
                 onClick={() => setShowMasterMenu((v) => !v)}
-                className="h-7 px-2.5 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                className="h-7 px-2 rounded-md border border-amber-300 bg-white hover:bg-amber-50 text-[#4A1410] text-[11px] font-bold flex items-center gap-1 cursor-pointer"
               >
-                <Plus size={12} className="text-primary" />
+                <Plus size={12} className="text-[#9A3412]" />
                 <span>मास्टर जोडा</span>
-                <ChevronDown size={12} className="text-slate-400" />
+                <ChevronDown size={11} className="text-[#9A6852]" />
               </button>
 
               {showMasterMenu && (
-                <div className="absolute right-0 mt-1 w-48 bg-white rounded-lg shadow-lg border border-slate-200 py-1 z-30 text-xs font-semibold text-slate-700">
+                <div className="absolute right-0 mt-1 w-48 bg-white rounded-lg shadow-xl border border-amber-200 py-1 z-30 text-xs font-semibold text-[#4A1410]">
                   <button
                     type="button"
                     onClick={() => {
                       setShowMasterMenu(false);
-                      setActiveCustomerIdForBank(null);
-                      setNewBankName('');
-                      setAddBankError('');
-                      setAddBankSuccess('');
-                      setShowAddBankModal(true);
+                      openQuickAddBank(null);
                     }}
-                    className="w-full px-3 py-1.5 text-left hover:bg-primary/5 hover:text-primary flex items-center gap-2 cursor-pointer"
+                    className="w-full px-3 py-1.5 text-left hover:bg-amber-50 hover:text-[#9A3412] flex items-center gap-2 cursor-pointer"
                   >
-                    <Plus size={13} className="text-primary" />
+                    <Plus size={13} className="text-[#9A3412]" />
                     <span>नवीन बँक जोडा</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => {
                       setShowMasterMenu(false);
-                      setActiveCustomerIdForDept(null);
-                      setNewDeptName('');
-                      setNewDeptCode('');
-                      setAddDeptError('');
-                      setAddDeptSuccess('');
-                      setShowAddDeptModal(true);
+                      openQuickAddDept(null);
                     }}
-                    className="w-full px-3 py-1.5 text-left hover:bg-primary/5 hover:text-primary flex items-center gap-2 cursor-pointer"
+                    className="w-full px-3 py-1.5 text-left hover:bg-amber-50 hover:text-[#9A3412] flex items-center gap-2 cursor-pointer"
                   >
-                    <Plus size={13} className="text-primary" />
+                    <Plus size={13} className="text-[#9A3412]" />
                     <span>नवीन विभाग जोडा</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => {
                       setShowMasterMenu(false);
-                      setActiveCustomerIdForBranch(null);
-                      setNewBranchName('');
-                      setNewBranchCode('');
-                      setAddBranchError('');
-                      setAddBranchSuccess('');
-                      setShowAddBranchModal(true);
+                      openQuickAddBranch(null);
                     }}
-                    className="w-full px-3 py-1.5 text-left hover:bg-primary/5 hover:text-primary flex items-center gap-2 cursor-pointer"
+                    className="w-full px-3 py-1.5 text-left hover:bg-amber-50 hover:text-[#9A3412] flex items-center gap-2 cursor-pointer"
                   >
-                    <Plus size={13} className="text-primary" />
+                    <Plus size={13} className="text-[#9A3412]" />
                     <span>नवीन कंपनी शाखा जोडा</span>
                   </button>
                 </div>
               )}
             </div>
 
+            {/* Excel Template Dropdown */}
+            <div className="relative" ref={templateMenuRef}>
+              <button
+                type="button"
+                onClick={() => setShowTemplateMenu((v) => !v)}
+                className="h-7 px-2 rounded-md border border-amber-300 bg-amber-50 hover:bg-amber-100 text-[#7C2418] text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                title="Excel इम्पोर्टसाठी नमुना डाउनलोड करा"
+              >
+                <Download size={12} />
+                <span>नमुना Excel</span>
+                <ChevronDown size={11} />
+              </button>
+
+              {showTemplateMenu && (
+                <div className="absolute right-0 mt-1 w-60 bg-white rounded-lg shadow-xl border border-amber-200 py-1 z-30 text-xs font-semibold text-[#4A1410]">
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadTemplate('prefilled')}
+                    className="w-full px-3 py-2 text-left hover:bg-amber-50 flex flex-col gap-0.5 cursor-pointer border-b border-amber-100"
+                  >
+                    <span className="font-bold text-[#7C2418] flex items-center gap-1.5">
+                      <FileSpreadsheet size={13} /> विद्यमान खातेदारांसह नमुना
+                    </span>
+                    <span className="text-[10px] text-[#7C4A3A]">सर्व CIF व नावे भरलेली — फक्त बँक माहिती भरून अपलोड करा</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadTemplate('blank')}
+                    className="w-full px-3 py-2 text-left hover:bg-amber-50 flex flex-col gap-0.5 cursor-pointer"
+                  >
+                    <span className="font-bold text-[#4A1410] flex items-center gap-1.5">
+                      <Download size={13} /> कोरा नमुना (Blank Template)
+                    </span>
+                    <span className="text-[10px] text-[#7C4A3A]">फक्त हेडर्स व १ उदाहरण नोंदीसह</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Excel Import Button */}
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={loading}
+              className="h-7 px-2.5 rounded-md border border-orange-300 bg-orange-50 hover:bg-orange-100 text-[#9A3412] text-[11px] font-extrabold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+              title="Excel (.xlsx / .xls / .csv) मधून बँक व कर्मचारी माहिती इम्पोर्ट करा"
+            >
+              <Upload size={12} />
+              <span>Excel Import</span>
+            </button>
+
+            {/* Excel Export Button */}
+            <button
+              type="button"
+              onClick={handleExportExcel}
+              disabled={loading || filteredData.length === 0}
+              className="h-7 px-2 rounded-md border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+              title="सध्याची यादी Excel मध्ये डाउनलोड करा"
+            >
+              <FileSpreadsheet size={12} />
+              <span>Export</span>
+            </button>
+
             <button
               type="button"
               onClick={() => fetchData()}
               disabled={loading}
               title="ताजे करा (Refresh)"
-              className="h-7 px-2 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+              className="h-7 px-2 rounded-md border border-amber-300 bg-white hover:bg-amber-50 text-[#7C2418] text-[11px] font-bold flex items-center cursor-pointer disabled:opacity-50"
             >
-              <RefreshCw size={12} className={loading ? 'animate-spin text-primary' : ''} />
-            </button>
-
-            <button
-              type="button"
-              onClick={handleExportExcel}
-              disabled={loading || filteredData.length === 0}
-              className="h-7 px-2.5 rounded-md border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
-            >
-              <FileSpreadsheet size={12} />
-              <span>Excel</span>
+              <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
             </button>
 
             <button
               type="button"
               onClick={handleSaveAll}
               disabled={saving || loading || dirtyCustomerIds.size === 0}
-              className="h-7 px-3.5 rounded-md bg-primary hover:bg-primary/90 text-white text-[11.5px] font-extrabold flex items-center gap-1.5 shadow-2xs disabled:opacity-50 cursor-pointer"
+              className="h-7 px-3 rounded-md cbs-btn-primary text-white text-[11px] font-extrabold flex items-center gap-1 disabled:opacity-50 cursor-pointer"
             >
               {saving ? (
                 <>
                   <RefreshCw size={12} className="animate-spin" />
-                  <span>सेव्ह होत आहे...</span>
+                  <span>सेव्ह...</span>
                 </>
               ) : (
                 <>
                   <Save size={12} />
-                  <span>बदल सेव्ह करा {dirtyCustomerIds.size > 0 ? `(${dirtyCustomerIds.size})` : ''}</span>
+                  <span>सेव्ह करा {dirtyCustomerIds.size > 0 ? `(${dirtyCustomerIds.size})` : ''}</span>
                 </>
               )}
             </button>
           </div>
         </div>
 
-        {/* Strip 2: Search + View Mode Toggle (सुटसुटीत बँक vs सर्व रकाने) + Compact Filters */}
+        {/* Strip 2: Search + View Toggle + Filters */}
         <div className="flex flex-wrap items-center justify-between gap-1.5">
           <div className="flex flex-wrap items-center gap-1.5 flex-1 min-w-0">
-            {/* Search Input */}
             <div className="relative w-56 sm:w-64">
-              <Search size={13} className="text-slate-400 absolute left-2 top-2 pointer-events-none" />
+              <Search size={12} className="text-[#9A6852] absolute left-2 top-2 pointer-events-none" />
               <input
                 type="text"
-                placeholder="शोधा: नाव, CIF, मोबाईल, बँक, खाते क्र...."
+                placeholder="शोधा: नाव, CIF, जुना क्र., मोबाईल, बँक..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="h-7 w-full border border-slate-300 pl-7 pr-6 rounded-md bg-slate-50 focus:bg-white focus:outline-none focus:border-primary text-[11px] font-semibold text-slate-800"
+                className="h-7 w-full border border-amber-300 pl-7 pr-6 rounded-md bg-white focus:outline-none focus:border-[#B44814] text-[11px] font-semibold text-[#4A1410]"
               />
               {searchQuery && (
                 <button
                   type="button"
                   onClick={() => setSearchQuery('')}
-                  className="absolute right-1.5 top-1.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  className="absolute right-1.5 top-1.5 text-[#9A6852] hover:text-[#4A1410] cursor-pointer"
                 >
                   <X size={12} />
                 </button>
               )}
             </div>
 
-            {/* Clean View Toggle: बँक तपशील (सुटसुटीत) vs कर्मचारी + बँक (सर्व रकाने) */}
-            <div className="flex items-center bg-slate-100 p-0.5 rounded-md border border-slate-200 h-7">
-              <button
-                type="button"
-                onClick={() => setViewMode('BANK_COMPACT')}
-                className={`h-6 px-2.5 rounded text-[11px] font-extrabold cursor-pointer transition-colors ${
-                  viewMode === 'BANK_COMPACT'
-                    ? 'bg-primary text-white shadow-2xs'
-                    : 'text-slate-700 hover:bg-white/70'
-                }`}
-              >
-                बँक तपशील (सुटसुटीत)
-              </button>
+            {/* View Toggle */}
+            <div className="flex items-center bg-white/80 p-0.5 rounded-md border border-amber-200 h-7">
               <button
                 type="button"
                 onClick={() => setViewMode('ALL_COLUMNS')}
-                className={`h-6 px-2.5 rounded text-[11px] font-extrabold cursor-pointer transition-colors ${
+                className={`h-6 px-2 rounded text-[10.5px] font-extrabold cursor-pointer transition-colors ${
                   viewMode === 'ALL_COLUMNS'
-                    ? 'bg-primary text-white shadow-2xs'
-                    : 'text-slate-700 hover:bg-white/70'
+                    ? 'cbs-btn-primary text-white shadow-2xs'
+                    : 'text-[#6E493C] hover:bg-amber-50'
                 }`}
               >
-                कर्मचारी + बँक (सर्व)
+                सर्व रकाने (१४)
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('BANK_COMPACT')}
+                className={`h-6 px-2 rounded text-[10.5px] font-extrabold cursor-pointer transition-colors ${
+                  viewMode === 'BANK_COMPACT'
+                    ? 'cbs-btn-primary text-white shadow-2xs'
+                    : 'text-[#6E493C] hover:bg-amber-50'
+                }`}
+              >
+                फक्त बँक (९)
               </button>
             </div>
 
             {/* Society Branch Filter (HO) */}
             {isHoAdmin && societyBranches.length > 0 && (
-              <div className="flex items-center gap-1 bg-slate-50 border border-slate-300 rounded-md px-1.5 h-7">
-                <Building2 size={12} className="text-primary shrink-0" />
+              <div className="flex items-center gap-1 bg-white border border-amber-300 rounded-md px-1.5 h-7">
+                <Building2 size={12} className="text-[#9A3412] shrink-0" />
                 <select
                   value={selectedSocietyBranchId}
                   onChange={(e) => handleSocietyBranchChange(e.target.value)}
-                  className="bg-transparent text-[11px] font-bold text-slate-800 focus:outline-none"
+                  className="bg-transparent text-[11px] font-bold text-[#4A1410] focus:outline-none"
                   title="पतसंस्था शाखा निवडा"
                 >
                   <option value="all">सर्व शाखा</option>
@@ -1021,56 +1482,52 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
               </div>
             )}
 
-            {/* Bank Completion Filter */}
+            {/* 3-State Bank Completion Filter */}
             <select
               value={completionFilter}
-              onChange={(e) => setCompletionFilter(e.target.value as 'all' | 'completed' | 'pending')}
-              className="h-7 border border-slate-300 rounded-md px-2 text-[11px] bg-white focus:outline-none focus:border-primary font-semibold text-slate-700"
+              onChange={(e) => setCompletionFilter(e.target.value as 'all' | 'complete' | 'partial' | 'pending')}
+              className="h-7 border border-amber-300 rounded-md px-2 text-[11px] bg-white focus:outline-none focus:border-[#B44814] font-semibold text-[#4A1410]"
             >
-              <option value="all">सर्व बँक स्थिती</option>
-              <option value="completed">✓ बँक पूर्ण</option>
-              <option value="pending">○ बँक अपूर्ण</option>
+              <option value="all">सर्व स्थिती ({data.length})</option>
+              <option value="complete">✓ पूर्ण ({statusCounts.complete})</option>
+              <option value="partial">◐ आंशिक ({statusCounts.partial})</option>
+              <option value="pending">○ बाकी ({statusCounts.pending})</option>
             </select>
 
-            {/* Department & Status Filters (shown when ALL_COLUMNS or active) */}
-            {(viewMode === 'ALL_COLUMNS' || deptFilter !== 'all' || statusFilter !== 'all') && (
-              <>
-                <select
-                  value={deptFilter}
-                  onChange={(e) => setDeptFilter(e.target.value)}
-                  className="h-7 border border-slate-300 rounded-md px-2 text-[11px] bg-white focus:outline-none focus:border-primary font-semibold text-slate-700"
-                >
-                  <option value="all">सर्व विभाग</option>
-                  {departments.map((d) => (
-                    <option key={d.id} value={String(d.id)}>
-                      {d.name}
-                    </option>
-                  ))}
-                </select>
+            <select
+              value={deptFilter}
+              onChange={(e) => setDeptFilter(e.target.value)}
+              className="h-7 border border-amber-300 rounded-md px-2 text-[11px] bg-white focus:outline-none focus:border-[#B44814] font-semibold text-[#4A1410]"
+            >
+              <option value="all">सर्व विभाग</option>
+              {departments.map((d) => (
+                <option key={d.id} value={String(d.id)}>
+                  {d.name}
+                </option>
+              ))}
+            </select>
 
-                <select
-                  value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value)}
-                  className="h-7 border border-slate-300 rounded-md px-2 text-[11px] bg-white focus:outline-none focus:border-primary font-semibold text-slate-700"
-                >
-                  <option value="all">सर्व पद स्थिती</option>
-                  <option value="Active">सक्रिय</option>
-                  <option value="Retired">निवृत्त</option>
-                  <option value="Resigned">राजीनामा</option>
-                  <option value="Transferred">बदली</option>
-                  <option value="Suspended">निलंबित</option>
-                </select>
-              </>
-            )}
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="h-7 border border-amber-300 rounded-md px-2 text-[11px] bg-white focus:outline-none focus:border-[#B44814] font-semibold text-[#4A1410]"
+            >
+              <option value="all">सर्व पद स्थिती</option>
+              <option value="Active">सक्रिय</option>
+              <option value="Retired">निवृत्त</option>
+              <option value="Resigned">राजीनामा</option>
+              <option value="Transferred">बदली</option>
+              <option value="Suspended">निलंबित</option>
+            </select>
           </div>
 
-          <div className="text-[11px] text-slate-500 font-semibold whitespace-nowrap">
-            नोंदी: <strong className="text-primary font-extrabold">{filteredData.length}</strong>
+          <div className="text-[10.5px] text-[#6E493C] font-semibold whitespace-nowrap hidden xl:block">
+            टीप: जेवढी माहिती उपलब्ध तेवढीच भरून सेव्ह करता येते • कोणत्याही ओळीवर डबल-क्लिक करून पूर्ण फॉर्म उघडा
           </div>
         </div>
 
         {error && (
-          <div className="bg-rose-50 border border-rose-200 text-rose-700 px-2.5 py-1 rounded text-[11px] font-bold flex items-center justify-between gap-2">
+          <div className="bg-rose-50 border border-rose-300 text-rose-800 px-2.5 py-1 rounded text-[11px] font-bold flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 truncate">
               <AlertCircle size={13} className="text-rose-600 shrink-0" />
               <span className="truncate">{error}</span>
@@ -1082,49 +1539,79 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
         )}
       </div>
 
-      {/* CENTER FULL-HEIGHT ULTRA-COMPACT SINGLE-LINE TABLE */}
-      <div className="flex-1 min-h-0 bg-white border border-slate-200 rounded-lg shadow-2xs flex flex-col overflow-hidden">
+      {/* CENTER FULL-HEIGHT ULTRA-COMPACT 28px SINGLE-LINE STICKY GRID */}
+      <div className="flex-1 min-h-0 bg-white border border-amber-200/90 rounded-xl shadow-xs flex flex-col overflow-hidden">
         {loading ? (
-          <div className="flex-1 flex items-center justify-center gap-2 text-slate-500 text-xs font-bold">
-            <RefreshCw size={16} className="animate-spin text-primary" />
+          <div className="flex-1 flex items-center justify-center gap-2 text-[#7C4A3A] text-xs font-bold">
+            <RefreshCw size={16} className="animate-spin text-[#9A3412]" />
             <span>खातेदार बँक माहिती लोड होत आहे...</span>
           </div>
         ) : (
           <>
-            <div className="flex-1 min-h-0 overflow-auto">
-              <table className="w-full border-collapse text-left">
-                <thead className="bg-primary text-white sticky top-0 z-10 text-[11px] font-bold select-none">
-                  <tr className="h-7">
-                    <th className="w-10 px-2 text-center border-r border-white/15 whitespace-nowrap">अ.क्र.</th>
-                    <th className="w-24 px-2 border-r border-white/15 whitespace-nowrap">CIF क्र.</th>
-                    <th className="min-w-[180px] px-2.5 border-r border-white/15 whitespace-nowrap">खातेदाराचे नाव</th>
-                    <th className="w-24 px-2 border-r border-white/15 whitespace-nowrap">मोबाईल क्र.</th>
+            <div className="flex-1 min-h-0 overflow-auto custom-scrollbar">
+              <table className="w-full border-collapse text-left text-[11px] leading-tight">
+                <thead className="bg-[#5A1A14] text-amber-50 sticky top-0 z-20 text-[10.5px] font-bold select-none">
+                  <tr className="h-[28px]">
+                    <th className="sticky left-0 z-30 bg-[#5A1A14] w-[36px] min-w-[36px] px-1.5 text-center border-r border-amber-400/25 whitespace-nowrap">
+                      अ.क्र.
+                    </th>
+                    <th className="sticky left-[36px] z-30 bg-[#5A1A14] w-[86px] min-w-[86px] px-1.5 border-r border-amber-400/25 whitespace-nowrap">
+                      CIF क्र.
+                    </th>
+                    <th className="sticky left-[122px] z-30 bg-[#5A1A14] w-[170px] min-w-[170px] px-2 border-r border-amber-300/40 whitespace-nowrap shadow-[2px_0_4px_-2px_rgba(0,0,0,0.3)]">
+                      खातेदाराचे नाव
+                    </th>
+                    <th className="w-[96px] min-w-[96px] px-1.5 border-r border-amber-400/25 whitespace-nowrap">
+                      मोबाईल क्र.
+                    </th>
 
                     {viewMode === 'ALL_COLUMNS' && (
                       <>
-                        <th className="w-24 px-2 border-r border-white/15 whitespace-nowrap">कर्मचारी आयडी</th>
-                        <th className="w-36 px-2 border-r border-white/15 whitespace-nowrap">विभाग</th>
-                        <th className="w-28 px-2 border-r border-white/15 whitespace-nowrap">रुजू दि.</th>
-                        <th className="w-24 px-2 border-r border-white/15 whitespace-nowrap">पद स्थिती</th>
+                        <th className="w-[82px] min-w-[82px] px-1.5 border-r border-amber-400/25 whitespace-nowrap">
+                          Emp ID
+                        </th>
+                        <th className="w-[105px] min-w-[105px] px-1.5 border-r border-amber-400/25 whitespace-nowrap">
+                          विभाग
+                        </th>
                       </>
                     )}
 
-                    <th className="w-48 px-2 border-r border-white/15 whitespace-nowrap">वैयक्तिक बँकेचे नाव</th>
-                    <th className="w-28 px-2 border-r border-white/15 whitespace-nowrap">IFSC कोड</th>
-                    <th className="w-36 px-2 border-r border-white/15 whitespace-nowrap">बँक खाते क्रमांक</th>
-                    <th className="w-24 px-2 border-r border-white/15 whitespace-nowrap">खाते प्रकार</th>
+                    <th className="w-[150px] min-w-[150px] px-1.5 border-r border-amber-400/25 whitespace-nowrap">
+                      बँकेचे नाव
+                    </th>
+                    <th className="w-[100px] min-w-[100px] px-1.5 border-r border-amber-400/25 whitespace-nowrap">
+                      IFSC कोड
+                    </th>
+                    <th className="w-[126px] min-w-[126px] px-1.5 border-r border-amber-400/25 whitespace-nowrap">
+                      खाते क्रमांक
+                    </th>
+                    <th className="w-[74px] min-w-[74px] px-1.5 border-r border-amber-400/25 whitespace-nowrap">
+                      प्रकार
+                    </th>
 
                     {viewMode === 'ALL_COLUMNS' && (
-                      <th className="w-32 px-2 border-r border-white/15 whitespace-nowrap">कंपनी शाखा</th>
+                      <>
+                        <th className="w-[105px] min-w-[105px] px-1.5 border-r border-amber-400/25 whitespace-nowrap">
+                          कंपनी शाखा
+                        </th>
+                        <th className="w-[104px] min-w-[104px] px-1.5 border-r border-amber-400/25 whitespace-nowrap">
+                          रुजू दि.
+                        </th>
+                        <th className="w-[78px] min-w-[78px] px-1.5 border-r border-amber-400/25 whitespace-nowrap">
+                          पद स्थिती
+                        </th>
+                      </>
                     )}
 
-                    <th className="w-16 px-2 text-center whitespace-nowrap">सविस्तर</th>
+                    <th className="sticky right-0 z-30 bg-[#5A1A14] w-[108px] min-w-[108px] px-1.5 text-center border-l border-amber-300/40 whitespace-nowrap shadow-[-2px_0_4px_-2px_rgba(0,0,0,0.3)]">
+                      स्थिती / एडिट
+                    </th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 text-[11.5px]">
+                <tbody className="divide-y divide-amber-100">
                   {paginatedData.length === 0 ? (
                     <tr>
-                      <td colSpan={totalCols} className="py-12 text-center text-slate-400 font-semibold">
+                      <td colSpan={totalCols} className="py-12 text-center text-[#9A6852] font-semibold">
                         कोणतीही खातेदार / कर्मचारी नोंद सापडली नाही.
                       </td>
                     </tr>
@@ -1133,81 +1620,86 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
                       const serialNo = (safePage - 1) * pageSize + idx + 1;
                       const isDirty = dirtyCustomerIds.has(row.customerID);
                       const rowError = rowErrors[row.customerID];
-                      const bankDone = isRowBankComplete(row);
+                      const compStatus = getRowCompletionStatus(row);
                       const deptTitle = row.departmentID ? deptNameMap.get(row.departmentID) : '';
+
+                      const rowBg = rowError
+                        ? 'bg-rose-50'
+                        : isDirty
+                        ? 'bg-amber-50'
+                        : idx % 2 === 0
+                        ? 'bg-white'
+                        : 'bg-[#FFFBF7]';
 
                       return (
                         <tr
                           key={row.customerID || row.cifNo}
-                          title={rowError ? `त्रुटी: ${rowError}` : undefined}
-                          className={`h-7 transition-colors whitespace-nowrap ${
-                            rowError
-                              ? 'bg-rose-50/90 hover:bg-rose-100/70'
-                              : isDirty
-                              ? 'bg-amber-50/70 hover:bg-amber-100/60'
-                              : idx % 2 === 0
-                              ? 'bg-white hover:bg-primary/5'
-                              : 'bg-slate-50/50 hover:bg-primary/5'
-                          }`}
+                          onDoubleClick={() => setEditingRow({ ...row })}
+                          title={rowError ? `त्रुटी: ${rowError}` : 'पूर्ण फॉर्म उघडण्यासाठी डबल-क्लिक करा'}
+                          className={`h-[28px] transition-colors whitespace-nowrap group ${rowBg} hover:bg-amber-50/90`}
                         >
-                          <td className="px-2 py-0.5 text-center text-slate-500 font-semibold border-r border-slate-100">
+                          {/* Sticky Left 1: Sr No */}
+                          <td
+                            className={`sticky left-0 z-10 ${rowBg} group-hover:bg-amber-50/95 px-1.5 py-0.5 text-center font-mono text-[10px] text-[#7C4A3A] font-semibold border-r border-amber-100 align-middle`}
+                          >
                             {serialNo}
                           </td>
 
-                          <td className="px-2 py-0.5 font-mono text-[10.5px] font-bold text-primary border-r border-slate-100">
-                            <div className="flex items-center gap-1">
-                              {bankDone ? (
-                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" title="बँक तपशील पूर्ण" />
-                              ) : (
-                                <span className="w-1.5 h-1.5 rounded-full bg-slate-300 shrink-0" title="बँक तपशील अपूर्ण" />
-                              )}
+                          {/* Sticky Left 2: CIF No */}
+                          <td
+                            className={`sticky left-[36px] z-10 ${rowBg} group-hover:bg-amber-50/95 px-1.5 py-0.5 font-mono text-[10.5px] font-extrabold text-[#7C2418] border-r border-amber-100 align-middle`}
+                          >
+                            <div className="inline-flex items-center gap-1">
                               <span>{row.cifNo || 'CIF' + String(row.customerID).padStart(6, '0')}</span>
                               {isDirty && (
-                                <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" title="न सेव्ह केलेला बदल" />
+                                <span className="w-1.5 h-1.5 rounded-full bg-orange-500 shrink-0" title="न सेव्ह केलेला बदल" />
                               )}
                             </div>
                           </td>
 
+                          {/* Sticky Left 3: Customer Name */}
                           <td
-                            className="px-2.5 py-0.5 font-bold text-slate-800 border-r border-slate-100 max-w-[230px] truncate"
-                            title={`${row.customerName}${deptTitle ? ` (${deptTitle})` : ''}`}
+                            className={`sticky left-[122px] z-10 ${rowBg} group-hover:bg-amber-50/95 px-2 py-0.5 font-bold text-[#4A1410] border-r border-amber-200/80 max-w-[170px] truncate align-middle shadow-[2px_0_4px_-2px_rgba(124,36,24,0.08)]`}
+                            title={`${row.customerName}${row.legacyCustomerNo ? ` | जुना क्र.: ${row.legacyCustomerNo}` : ''}${deptTitle ? ` | विभाग: ${deptTitle}` : ''}${row.employerName ? ` | नियोक्ता: ${row.employerName}` : ''}`}
                           >
                             <span>{row.customerName}</span>
-                            {viewMode === 'BANK_COMPACT' && (row.employeeID || deptTitle) && (
-                              <span className="ml-1.5 px-1 py-0 rounded bg-slate-100 text-slate-500 text-[9.5px] font-semibold">
-                                {row.employeeID || deptTitle}
-                              </span>
-                            )}
                           </td>
 
-                          <td className="px-2 py-0.5 font-mono text-[10.5px] text-slate-600 border-r border-slate-100">
-                            {row.mobileNumber || '-'}
+                          {/* Editable Mobile Number */}
+                          <td className="px-1 py-0.5 border-r border-amber-100 align-middle">
+                            <input
+                              type="text"
+                              maxLength={15}
+                              value={row.mobileNumber || ''}
+                              onChange={(e) =>
+                                handleInputChange(row.customerID, 'mobileNumber', e.target.value.replace(/\s+/g, ''))
+                              }
+                              placeholder="मोबाईल"
+                              className={`${cellInputBase} w-[88px] font-mono text-[#5A1A14]`}
+                            />
                           </td>
 
                           {viewMode === 'ALL_COLUMNS' && (
                             <>
-                              <td className="px-1 py-0.5 border-r border-slate-100">
+                              {/* Employee ID */}
+                              <td className="px-1 py-0.5 border-r border-amber-100 align-middle">
                                 <input
                                   type="text"
                                   maxLength={50}
                                   value={row.employeeID || ''}
                                   onChange={(e) => handleInputChange(row.customerID, 'employeeID', e.target.value)}
-                                  placeholder="-"
-                                  className={`${cellInputBase} w-20 font-medium text-slate-800`}
+                                  placeholder="Emp ID"
+                                  className={`${cellInputBase} w-[74px] font-mono font-semibold text-[#4A1410]`}
                                 />
                               </td>
 
-                              <td className="px-1 py-0.5 border-r border-slate-100">
+                              {/* Department */}
+                              <td className="px-1 py-0.5 border-r border-amber-100 align-middle">
                                 <select
                                   value={row.departmentID !== undefined && row.departmentID !== null ? row.departmentID : ''}
                                   onChange={(e) => {
                                     if (e.target.value === '__ADD_NEW_DEPT__') {
-                                      setActiveCustomerIdForDept(row.customerID);
-                                      setNewDeptName('');
-                                      setNewDeptCode('');
-                                      setAddDeptError('');
-                                      setAddDeptSuccess('');
-                                      setShowAddDeptModal(true);
+                                      openQuickAddDept(row.customerID);
                                     } else {
                                       handleInputChange(
                                         row.customerID,
@@ -1216,7 +1708,7 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
                                       );
                                     }
                                   }}
-                                  className={`${cellSelectBase} w-32 font-medium text-slate-700`}
+                                  className={`${cellSelectBase} w-[98px] font-medium text-[#4A1410]`}
                                 >
                                   <option value="">- विभाग -</option>
                                   {departments.map((d) => (
@@ -1224,11 +1716,111 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
                                       {d.name}
                                     </option>
                                   ))}
-                                  <option value="__ADD_NEW_DEPT__">+ नवीन विभाग जोडा</option>
+                                  <option value="__ADD_NEW_DEPT__">+ नवीन विभाग</option>
+                                </select>
+                              </td>
+                            </>
+                          )}
+
+                          {/* Bank Name */}
+                          <td className="px-1 py-0.5 border-r border-amber-100 align-middle">
+                            <select
+                              value={row.bankName || ''}
+                              onChange={(e) => {
+                                if (e.target.value === '__ADD_NEW__') {
+                                  openQuickAddBank(row.customerID);
+                                } else {
+                                  handleInputChange(row.customerID, 'bankName', e.target.value);
+                                }
+                              }}
+                              className={`${cellSelectBase} w-[142px] font-semibold ${
+                                row.bankName ? 'text-[#4A1410]' : 'text-[#A07A68]'
+                              }`}
+                            >
+                              <option value="">-- बँक निवडा --</option>
+                              {banks.map((b) => (
+                                <option key={b.bankID + '-' + b.bankName} value={b.bankName} className="text-[#4A1410]">
+                                  {b.bankName}
+                                </option>
+                              ))}
+                              <option value="__ADD_NEW__" className="font-bold text-[#9A3412]">
+                                + नवीन बँक जोडा
+                              </option>
+                            </select>
+                          </td>
+
+                          {/* IFSC */}
+                          <td className="px-1 py-0.5 border-r border-amber-100 align-middle">
+                            <input
+                              type="text"
+                              maxLength={11}
+                              value={row.ifscCode || ''}
+                              onChange={(e) =>
+                                handleInputChange(row.customerID, 'ifscCode', e.target.value.toUpperCase().trim())
+                              }
+                              placeholder="IFSC"
+                              className={`${cellInputBase} w-[92px] uppercase font-mono font-semibold text-[#4A1410]`}
+                            />
+                          </td>
+
+                          {/* Account Number */}
+                          <td className="px-1 py-0.5 border-r border-amber-100 align-middle">
+                            <input
+                              type="text"
+                              maxLength={24}
+                              value={row.accountNumber || ''}
+                              onChange={(e) =>
+                                handleInputChange(row.customerID, 'accountNumber', e.target.value.replace(/\s+/g, ''))
+                              }
+                              placeholder="खाते क्रमांक"
+                              className={`${cellInputBase} w-[118px] font-mono font-bold text-[#4A1410]`}
+                            />
+                          </td>
+
+                          {/* Account Type */}
+                          <td className="px-1 py-0.5 border-r border-amber-100 align-middle">
+                            <select
+                              value={row.accountType}
+                              onChange={(e) => handleInputChange(row.customerID, 'accountType', e.target.value)}
+                              className={`${cellSelectBase} w-[66px] font-semibold text-[#5A1A14]`}
+                            >
+                              <option value="Savings">बचत</option>
+                              <option value="Current">चालू</option>
+                              <option value="Salary">पगार</option>
+                            </select>
+                          </td>
+
+                          {viewMode === 'ALL_COLUMNS' && (
+                            <>
+                              {/* Company Branch */}
+                              <td className="px-1 py-0.5 border-r border-amber-100 align-middle">
+                                <select
+                                  value={row.branchID !== undefined && row.branchID !== null ? row.branchID : ''}
+                                  onChange={(e) => {
+                                    if (e.target.value === '__ADD_NEW_BRANCH__') {
+                                      openQuickAddBranch(row.customerID);
+                                    } else {
+                                      handleInputChange(
+                                        row.customerID,
+                                        'branchID',
+                                        e.target.value ? Number(e.target.value) : undefined
+                                      );
+                                    }
+                                  }}
+                                  className={`${cellSelectBase} w-[98px] text-[#5A1A14]`}
+                                >
+                                  <option value="">- शाखा -</option>
+                                  {branches.map((b) => (
+                                    <option key={b.id} value={b.id}>
+                                      {b.name}
+                                    </option>
+                                  ))}
+                                  <option value="__ADD_NEW_BRANCH__">+ नवीन शाखा</option>
                                 </select>
                               </td>
 
-                              <td className="px-1 py-0.5 border-r border-slate-100">
+                              {/* Joining Date */}
+                              <td className="px-1 py-0.5 border-r border-amber-100 align-middle">
                                 <input
                                   type="date"
                                   value={row.joiningDate ? row.joiningDate.split('T')[0] : ''}
@@ -1239,15 +1831,16 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
                                       e.target.value ? e.target.value : undefined
                                     )
                                   }
-                                  className={`${cellInputBase} w-28 text-[10.5px] py-0 text-slate-700`}
+                                  className={`${cellInputBase} w-[96px] text-[10px] py-0 text-[#5A1A14]`}
                                 />
                               </td>
 
-                              <td className="px-1 py-0.5 border-r border-slate-100">
+                              {/* Employee Status */}
+                              <td className="px-1 py-0.5 border-r border-amber-100 align-middle">
                                 <select
                                   value={row.employeeStatus}
                                   onChange={(e) => handleInputChange(row.customerID, 'employeeStatus', e.target.value)}
-                                  className={`${cellSelectBase} w-24 font-semibold text-slate-700`}
+                                  className={`${cellSelectBase} w-[70px] font-semibold text-[#5A1A14]`}
                                 >
                                   <option value="Active">सक्रिय</option>
                                   <option value="Retired">निवृत्त</option>
@@ -1259,122 +1852,32 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
                             </>
                           )}
 
-                          {/* Bank Name */}
-                          <td className="px-1 py-0.5 border-r border-slate-100">
-                            <select
-                              value={row.bankName || ''}
-                              onChange={(e) => {
-                                if (e.target.value === '__ADD_NEW__') {
-                                  setActiveCustomerIdForBank(row.customerID);
-                                  setNewBankName('');
-                                  setAddBankError('');
-                                  setAddBankSuccess('');
-                                  setShowAddBankModal(true);
-                                } else {
-                                  handleInputChange(row.customerID, 'bankName', e.target.value);
-                                }
-                              }}
-                              className={`${cellSelectBase} w-full min-w-[165px] font-semibold ${
-                                row.bankName ? 'text-slate-900' : 'text-slate-400'
-                              }`}
-                            >
-                              <option value="">-- बँक निवडा --</option>
-                              {banks.map((b) => (
-                                <option key={b.bankID + '-' + b.bankName} value={b.bankName} className="text-slate-800">
-                                  {b.bankName}
-                                </option>
-                              ))}
-                              <option value="__ADD_NEW__" className="font-bold text-primary">
-                                + नवीन बँक जोडा
-                              </option>
-                            </select>
-                          </td>
-
-                          {/* IFSC */}
-                          <td className="px-1 py-0.5 border-r border-slate-100">
-                            <input
-                              type="text"
-                              maxLength={11}
-                              value={row.ifscCode || ''}
-                              onChange={(e) =>
-                                handleInputChange(row.customerID, 'ifscCode', e.target.value.toUpperCase().trim())
-                              }
-                              placeholder="IFSC कोड"
-                              className={`${cellInputBase} w-full min-w-[105px] uppercase font-mono font-semibold text-slate-800`}
-                            />
-                          </td>
-
-                          {/* Account Number */}
-                          <td className="px-1 py-0.5 border-r border-slate-100">
-                            <input
-                              type="text"
-                              maxLength={20}
-                              value={row.accountNumber || ''}
-                              onChange={(e) =>
-                                handleInputChange(row.customerID, 'accountNumber', e.target.value.replace(/\s+/g, ''))
-                              }
-                              placeholder="खाते क्रमांक"
-                              className={`${cellInputBase} w-full min-w-[130px] font-mono font-bold text-slate-900`}
-                            />
-                          </td>
-
-                          {/* Account Type */}
-                          <td className="px-1 py-0.5 border-r border-slate-100">
-                            <select
-                              value={row.accountType}
-                              onChange={(e) => handleInputChange(row.customerID, 'accountType', e.target.value)}
-                              className={`${cellSelectBase} w-full font-semibold text-slate-700`}
-                            >
-                              <option value="Savings">बचत</option>
-                              <option value="Current">चालू</option>
-                              <option value="Salary">पगार</option>
-                            </select>
-                          </td>
-
-                          {viewMode === 'ALL_COLUMNS' && (
-                            <td className="px-1 py-0.5 border-r border-slate-100">
-                              <select
-                                value={row.branchID !== undefined && row.branchID !== null ? row.branchID : ''}
-                                onChange={(e) => {
-                                  if (e.target.value === '__ADD_NEW_BRANCH__') {
-                                    setActiveCustomerIdForBranch(row.customerID);
-                                    setNewBranchName('');
-                                    setNewBranchCode('');
-                                    setAddBranchError('');
-                                    setAddBranchSuccess('');
-                                    setShowAddBranchModal(true);
-                                  } else {
-                                    handleInputChange(
-                                      row.customerID,
-                                      'branchID',
-                                      e.target.value ? Number(e.target.value) : undefined
-                                    );
-                                  }
-                                }}
-                                className={`${cellSelectBase} w-32 text-slate-700`}
+                          {/* Sticky Right: Status Badge + Edit Button */}
+                          <td
+                            className={`sticky right-0 z-10 ${rowBg} group-hover:bg-amber-50/95 px-1.5 py-0.5 text-center border-l border-amber-200/80 align-middle shadow-[-2px_0_4px_-2px_rgba(124,36,24,0.08)]`}
+                          >
+                            <div className="inline-flex items-center justify-center gap-1">
+                              <span
+                                className={`px-1.5 py-0 rounded text-[9.5px] font-extrabold border whitespace-nowrap ${
+                                  compStatus === 'complete'
+                                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                    : compStatus === 'partial'
+                                    ? 'bg-amber-100 text-amber-900 border-amber-300'
+                                    : 'bg-slate-100 text-slate-500 border-slate-200'
+                                }`}
                               >
-                                <option value="">- शाखा -</option>
-                                {branches.map((b) => (
-                                  <option key={b.id} value={b.id}>
-                                    {b.name}
-                                  </option>
-                                ))}
-                                <option value="__ADD_NEW_BRANCH__">+ नवीन शाखा जोडा</option>
-                              </select>
-                            </td>
-                          )}
-
-                          {/* Quick Single-Customer Full Form Modal Trigger */}
-                          <td className="px-1.5 py-0.5 text-center">
-                            <button
-                              type="button"
-                              onClick={() => setEditingRow({ ...row })}
-                              title="बँक व कर्मचारी सविस्तर माहिती भरा / संपादित करा"
-                              className="h-5 px-1.5 rounded border border-slate-200 hover:border-primary bg-slate-50 hover:bg-primary/10 text-slate-600 hover:text-primary text-[10px] font-bold inline-flex items-center gap-0.5 cursor-pointer"
-                            >
-                              <SlidersHorizontal size={10} />
-                              <span>फॉर्म</span>
-                            </button>
+                                {compStatus === 'complete' ? 'पूर्ण' : compStatus === 'partial' ? 'आंशिक' : 'बाकी'}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setEditingRow({ ...row })}
+                                title="संपूर्ण माहिती एडिट करा"
+                                className="h-[20px] px-1.5 rounded border border-amber-300 bg-amber-50 hover:bg-amber-100 text-[#7C2418] text-[10px] font-bold inline-flex items-center gap-0.5 cursor-pointer"
+                              >
+                                <Pencil size={9} />
+                                <span>एडिट</span>
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       );
@@ -1385,13 +1888,13 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
             </div>
 
             {/* SLIM COMPACT PAGINATION FOOTER */}
-            <div className="shrink-0 h-8 px-2.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2 text-[11px] text-slate-600">
+            <div className="shrink-0 h-8 px-2.5 bg-[#FCEAE4]/50 border-t border-amber-200/80 flex items-center justify-between gap-2 text-[11px] text-[#6E493C]">
               <div className="flex items-center gap-1.5">
                 <span className="font-semibold">प्रति पान:</span>
                 <select
                   value={pageSize}
                   onChange={(e) => setPageSize(Number(e.target.value))}
-                  className="h-6 border border-slate-300 rounded px-1 bg-white text-[11px] font-bold text-slate-800"
+                  className="h-6 border border-amber-300 rounded px-1 bg-white text-[11px] font-bold text-[#4A1410]"
                 >
                   <option value={25}>25</option>
                   <option value={50}>50</option>
@@ -1408,18 +1911,18 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
                   type="button"
                   onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
                   disabled={safePage <= 1}
-                  className="h-6 px-2 border border-slate-300 rounded bg-white hover:bg-slate-100 disabled:opacity-40 flex items-center gap-0.5 font-bold cursor-pointer"
+                  className="h-6 px-2 border border-amber-300 rounded bg-white hover:bg-amber-50 text-[#4A1410] disabled:opacity-40 flex items-center gap-0.5 font-bold cursor-pointer"
                 >
                   <ChevronLeft size={12} /> मागील
                 </button>
-                <span className="px-2 font-extrabold text-slate-800">
+                <span className="px-2 font-extrabold text-[#4A1410]">
                   {safePage} / {totalPages}
                 </span>
                 <button
                   type="button"
                   onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
                   disabled={safePage >= totalPages}
-                  className="h-6 px-2 border border-slate-300 rounded bg-white hover:bg-slate-100 disabled:opacity-40 flex items-center gap-0.5 font-bold cursor-pointer"
+                  className="h-6 px-2 border border-amber-300 rounded bg-white hover:bg-amber-50 text-[#4A1410] disabled:opacity-40 flex items-center gap-0.5 font-bold cursor-pointer"
                 >
                   पुढील <ChevronRight size={12} />
                 </button>
@@ -1431,45 +1934,49 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
 
       {/* SINGLE-CUSTOMER CLEAN QUICK-EDIT MODAL (बँक + कर्मचारी संपूर्ण फॉर्म) */}
       {editingRow && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/50 backdrop-blur-2xs p-3">
-          <div className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-xl overflow-hidden">
-            <div className="bg-primary text-white px-4 py-2.5 flex items-center justify-between">
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#3B0F0B]/55 backdrop-blur-2xs p-3">
+          <div className="bg-[#FFFBF7] rounded-xl shadow-2xl border border-amber-300/80 w-full max-w-xl overflow-hidden">
+            <div className="cbs-top-banner px-4 py-2.5 flex items-center justify-between border-b border-amber-200/80">
               <div className="min-w-0">
-                <h3 className="text-sm font-black truncate">{editingRow.customerName}</h3>
-                <p className="text-[11px] text-white/80 font-mono">
+                <h3 className="text-sm font-black text-[#4A1410] truncate">{editingRow.customerName}</h3>
+                <p className="text-[10.5px] text-[#7C4A3A] font-mono">
                   {editingRow.cifNo || `CIF${String(editingRow.customerID).padStart(6, '0')}`}
-                  {editingRow.mobileNumber ? ` • मो. ${editingRow.mobileNumber}` : ''}
+                  {editingRow.legacyCustomerNo ? ` • जुना क्र. ${editingRow.legacyCustomerNo}` : ''}
+                  {editingRow.employerName ? ` • ${editingRow.employerName}` : ''}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setEditingRow(null)}
-                className="text-white/80 hover:text-white cursor-pointer"
+                className="text-[#7C2418] hover:text-[#4A1410] hover:bg-amber-100 rounded p-1 cursor-pointer"
               >
                 <X size={18} />
               </button>
             </div>
 
             <div className="p-4 space-y-3 text-xs">
+              <div className="px-2.5 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-[#6E493C] text-[11px] font-medium">
+                टीप: सध्या उपलब्ध असलेली कोणतीही माहिती (उदा. फक्त बँक + खाते क्र. किंवा फक्त कर्मचारी आयडी) भरून सेव्ह करता येते; उरलेली माहिती नंतर कधीही एडिट करता येईल.
+              </div>
+
               {/* Section 1: Bank Details */}
-              <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
-                <div className="font-extrabold text-primary text-[11.5px] border-b border-slate-200 pb-1">
-                  १. वैयक्तिक बँक खाते तपशील
+              <div className="p-3 rounded-lg bg-white border border-amber-200/80 space-y-2.5">
+                <div className="font-extrabold text-[#7C2418] text-[11.5px] border-b border-amber-100 pb-1">
+                  १. वैयक्तिक बँक खाते तपशील (पर्यायी — उपलब्ध तेवढे भरा)
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">बँकेचे नाव</label>
+                    <label className="block font-bold text-[#4A1410] mb-1">बँकेचे नाव</label>
                     <select
                       value={editingRow.bankName || ''}
                       onChange={(e) => {
                         if (e.target.value === '__ADD_NEW__') {
-                          setActiveCustomerIdForBank(editingRow.customerID);
-                          setShowAddBankModal(true);
+                          openQuickAddBank(editingRow.customerID);
                         } else {
                           setEditingRow({ ...editingRow, bankName: e.target.value });
                         }
                       }}
-                      className="h-8 w-full rounded border border-slate-300 bg-white px-2 font-semibold focus:border-primary focus:outline-none"
+                      className="h-8 w-full rounded border border-amber-300 bg-white px-2 font-semibold text-[#4A1410] focus:border-[#B44814] focus:outline-none"
                     >
                       <option value="">-- बँक निवडा --</option>
                       {banks.map((b) => (
@@ -1482,7 +1989,7 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
                   </div>
 
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">IFSC कोड (११ अक्षरी)</label>
+                    <label className="block font-bold text-[#4A1410] mb-1">IFSC कोड (११ अक्षरी — पर्यायी)</label>
                     <input
                       type="text"
                       maxLength={11}
@@ -1491,30 +1998,30 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
                         setEditingRow({ ...editingRow, ifscCode: e.target.value.toUpperCase().trim() })
                       }
                       placeholder="उदा. SBIN0001234"
-                      className="h-8 w-full rounded border border-slate-300 bg-white px-2 uppercase font-mono font-bold focus:border-primary focus:outline-none"
+                      className="h-8 w-full rounded border border-amber-300 bg-white px-2 uppercase font-mono font-bold text-[#4A1410] focus:border-[#B44814] focus:outline-none"
                     />
                   </div>
 
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">बँक खाते क्रमांक</label>
+                    <label className="block font-bold text-[#4A1410] mb-1">बँक खाते क्रमांक (६–२४ अक्षरे)</label>
                     <input
                       type="text"
-                      maxLength={20}
+                      maxLength={24}
                       value={editingRow.accountNumber || ''}
                       onChange={(e) =>
                         setEditingRow({ ...editingRow, accountNumber: e.target.value.replace(/\s+/g, '') })
                       }
                       placeholder="खाते क्रमांक"
-                      className="h-8 w-full rounded border border-slate-300 bg-white px-2 font-mono font-bold focus:border-primary focus:outline-none"
+                      className="h-8 w-full rounded border border-amber-300 bg-white px-2 font-mono font-bold text-[#4A1410] focus:border-[#B44814] focus:outline-none"
                     />
                   </div>
 
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">खात्याचा प्रकार</label>
+                    <label className="block font-bold text-[#4A1410] mb-1">खात्याचा प्रकार</label>
                     <select
                       value={editingRow.accountType}
                       onChange={(e) => setEditingRow({ ...editingRow, accountType: e.target.value })}
-                      className="h-8 w-full rounded border border-slate-300 bg-white px-2 font-semibold focus:border-primary focus:outline-none"
+                      className="h-8 w-full rounded border border-amber-300 bg-white px-2 font-semibold text-[#4A1410] focus:border-[#B44814] focus:outline-none"
                     >
                       <option value="Savings">बचत (Savings)</option>
                       <option value="Current">चालू (Current)</option>
@@ -1525,31 +2032,44 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
               </div>
 
               {/* Section 2: Employee / Company Details */}
-              <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
-                <div className="font-extrabold text-slate-700 text-[11.5px] border-b border-slate-200 pb-1">
-                  २. कर्मचारी व विभाग तपशील (पगारदार कर्मचाऱ्यांसाठी पर्यायी)
+              <div className="p-3 rounded-lg bg-white border border-amber-200/80 space-y-2.5">
+                <div className="font-extrabold text-[#7C2418] text-[11.5px] border-b border-amber-100 pb-1">
+                  २. कर्मचारी, मोबाईल व विभाग तपशील
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">कर्मचारी आयडी (Emp ID)</label>
+                    <label className="block font-bold text-[#4A1410] mb-1">मोबाईल क्रमांक</label>
+                    <input
+                      type="text"
+                      maxLength={15}
+                      value={editingRow.mobileNumber || ''}
+                      onChange={(e) =>
+                        setEditingRow({ ...editingRow, mobileNumber: e.target.value.replace(/\s+/g, '') })
+                      }
+                      placeholder="उदा. 9876543210"
+                      className="h-8 w-full rounded border border-amber-300 bg-white px-2 font-mono font-semibold text-[#4A1410] focus:border-[#B44814] focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-[#4A1410] mb-1">कर्मचारी आयडी (Emp ID)</label>
                     <input
                       type="text"
                       maxLength={50}
                       value={editingRow.employeeID || ''}
                       onChange={(e) => setEditingRow({ ...editingRow, employeeID: e.target.value })}
                       placeholder="उदा. EMP001"
-                      className="h-8 w-full rounded border border-slate-300 bg-white px-2 font-semibold focus:border-primary focus:outline-none"
+                      className="h-8 w-full rounded border border-amber-300 bg-white px-2 font-semibold text-[#4A1410] focus:border-[#B44814] focus:outline-none"
                     />
                   </div>
 
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">विभाग (Department)</label>
+                    <label className="block font-bold text-[#4A1410] mb-1">विभाग (Department)</label>
                     <select
                       value={editingRow.departmentID ?? ''}
                       onChange={(e) => {
                         if (e.target.value === '__ADD_NEW_DEPT__') {
-                          setActiveCustomerIdForDept(editingRow.customerID);
-                          setShowAddDeptModal(true);
+                          openQuickAddDept(editingRow.customerID);
                         } else {
                           setEditingRow({
                             ...editingRow,
@@ -1557,7 +2077,7 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
                           });
                         }
                       }}
-                      className="h-8 w-full rounded border border-slate-300 bg-white px-2 font-semibold focus:border-primary focus:outline-none"
+                      className="h-8 w-full rounded border border-amber-300 bg-white px-2 font-semibold text-[#4A1410] focus:border-[#B44814] focus:outline-none"
                     >
                       <option value="">-- विभाग निवडा --</option>
                       {departments.map((d) => (
@@ -1570,13 +2090,12 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
                   </div>
 
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">कंपनी / कार्यालय शाखा</label>
+                    <label className="block font-bold text-[#4A1410] mb-1">कंपनी शाखा</label>
                     <select
                       value={editingRow.branchID ?? ''}
                       onChange={(e) => {
                         if (e.target.value === '__ADD_NEW_BRANCH__') {
-                          setActiveCustomerIdForBranch(editingRow.customerID);
-                          setShowAddBranchModal(true);
+                          openQuickAddBranch(editingRow.customerID);
                         } else {
                           setEditingRow({
                             ...editingRow,
@@ -1584,9 +2103,9 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
                           });
                         }
                       }}
-                      className="h-8 w-full rounded border border-slate-300 bg-white px-2 font-semibold focus:border-primary focus:outline-none"
+                      className="h-8 w-full rounded border border-amber-300 bg-white px-2 font-semibold text-[#4A1410] focus:border-[#B44814] focus:outline-none"
                     >
-                      <option value="">-- कंपनी शाखा निवडा --</option>
+                      <option value="">-- शाखा निवडा --</option>
                       {branches.map((b) => (
                         <option key={b.id} value={b.id}>
                           {b.name}
@@ -1596,45 +2115,44 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
                     </select>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1">रुजू तारीख</label>
-                      <input
-                        type="date"
-                        value={editingRow.joiningDate ? editingRow.joiningDate.split('T')[0] : ''}
-                        onChange={(e) =>
-                          setEditingRow({
-                            ...editingRow,
-                            joiningDate: e.target.value ? e.target.value : undefined,
-                          })
-                        }
-                        className="h-8 w-full rounded border border-slate-300 bg-white px-1.5 text-[11px] focus:border-primary focus:outline-none"
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1">पद स्थिती</label>
-                      <select
-                        value={editingRow.employeeStatus}
-                        onChange={(e) => setEditingRow({ ...editingRow, employeeStatus: e.target.value })}
-                        className="h-8 w-full rounded border border-slate-300 bg-white px-1.5 font-semibold focus:border-primary focus:outline-none"
-                      >
-                        <option value="Active">सक्रिय</option>
-                        <option value="Retired">निवृत्त</option>
-                        <option value="Resigned">राजीनामा</option>
-                        <option value="Transferred">बदली</option>
-                        <option value="Suspended">निलंबित</option>
-                      </select>
-                    </div>
+                  <div>
+                    <label className="block font-bold text-[#4A1410] mb-1">रुजू तारीख</label>
+                    <input
+                      type="date"
+                      value={editingRow.joiningDate ? editingRow.joiningDate.split('T')[0] : ''}
+                      onChange={(e) =>
+                        setEditingRow({
+                          ...editingRow,
+                          joiningDate: e.target.value ? e.target.value : undefined,
+                        })
+                      }
+                      className="h-8 w-full rounded border border-amber-300 bg-white px-1.5 text-[11px] text-[#4A1410] focus:border-[#B44814] focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-[#4A1410] mb-1">पद स्थिती</label>
+                    <select
+                      value={editingRow.employeeStatus}
+                      onChange={(e) => setEditingRow({ ...editingRow, employeeStatus: e.target.value })}
+                      className="h-8 w-full rounded border border-amber-300 bg-white px-1.5 font-semibold text-[#4A1410] focus:border-[#B44814] focus:outline-none"
+                    >
+                      <option value="Active">सक्रिय</option>
+                      <option value="Retired">निवृत्त</option>
+                      <option value="Resigned">राजीनामा</option>
+                      <option value="Transferred">बदली</option>
+                      <option value="Suspended">निलंबित</option>
+                    </select>
                   </div>
                 </div>
               </div>
             </div>
 
-            <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 flex justify-end gap-2">
+            <div className="px-4 py-2.5 bg-[#FCEAE4]/50 border-t border-amber-200/80 flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setEditingRow(null)}
-                className="h-8 px-3 rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
+                className="h-8 px-3 rounded-md border border-amber-300 bg-white hover:bg-amber-50 text-xs font-bold text-[#4A1410] cursor-pointer"
               >
                 रद्द करा
               </button>
@@ -1642,7 +2160,7 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
                 type="button"
                 onClick={handleSaveSingleModalRow}
                 disabled={savingSingleRow}
-                className="h-8 px-4 rounded-md bg-primary hover:bg-primary/90 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                className="h-8 px-4 rounded-md cbs-btn-primary text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
               >
                 <Save size={13} />
                 <span>{savingSingleRow ? 'सेव्ह होत आहे...' : 'जतन करा'}</span>
@@ -1652,24 +2170,236 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
         </div>
       )}
 
+      {/* EXCEL IMPORT LIVE PREVIEW MODAL */}
+      {showImportModal && (
+        <div className="fixed inset-0 z-50 bg-[#3B0F0B]/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-3">
+          <div className="bg-[#FFFBF7] rounded-xl shadow-2xl border border-amber-300/85 max-w-[96vw] xl:max-w-[1380px] w-full h-[90vh] flex flex-col overflow-hidden">
+            {/* Header */}
+            <div className="cbs-top-banner px-4 py-2.5 flex items-center justify-between border-b border-amber-200/80 shrink-0">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-lg cbs-btn-primary flex items-center justify-center text-amber-50 shrink-0">
+                  <Upload size={16} />
+                </div>
+                <div>
+                  <h3 className="font-extrabold text-sm text-[#4A1410]">
+                    Excel इम्पोर्ट प्रिव्ह्यू — {importFileName}
+                  </h3>
+                  <p className="text-[10.5px] text-[#7C4A3A]">
+                    वैध व आंशिक नोंदी एका क्लिकवर इम्पोर्ट करा; त्रुटी असलेल्या ओळी आपोआप वगळल्या जातील
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowImportModal(false);
+                  setImportResult(null);
+                }}
+                className="p-1.5 rounded-lg text-[#7C2418] hover:bg-amber-100 cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* Summary KPI + Import Options Bar */}
+            <div className="px-3.5 py-2 bg-amber-50/70 border-b border-amber-200/80 flex flex-wrap items-center justify-between gap-2 shrink-0 text-[11px]">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="px-2.5 py-1 rounded-md bg-white border border-amber-200 font-bold text-[#4A1410]">
+                  एकूण ओळी: {importSummary.total}
+                </span>
+                <span className="px-2.5 py-1 rounded-md bg-emerald-50 border border-emerald-200 font-bold text-emerald-800">
+                  🟢 पूर्ण वैध: {importSummary.ready}
+                </span>
+                <span className="px-2.5 py-1 rounded-md bg-amber-100 border border-amber-300 font-bold text-amber-900">
+                  🟡 आंशिक (Partial): {importSummary.partial}
+                </span>
+                <span className="px-2.5 py-1 rounded-md bg-rose-50 border border-rose-200 font-bold text-rose-800">
+                  🔴 त्रुटी (वगळणार): {importSummary.errorCount}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="inline-flex items-center gap-1.5 font-bold text-[#4A1410] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={mergeOnlyNonEmpty}
+                    onChange={(e) => setMergeOnlyNonEmpty(e.target.checked)}
+                    className="w-3.5 h-3.5 accent-[#9A3412]"
+                  />
+                  <span>फक्त भरलेली फील्ड्स अपडेट करा (Safe Merge)</span>
+                </label>
+                <label className="inline-flex items-center gap-1.5 font-bold text-[#4A1410] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={autoCreateMasters}
+                    onChange={(e) => setAutoCreateMasters(e.target.checked)}
+                    className="w-3.5 h-3.5 accent-[#9A3412]"
+                  />
+                  <span>नवीन बँक/विभाग/शाखा आपोआप तयार करा</span>
+                </label>
+              </div>
+            </div>
+
+            {/* Post-Import Result Banner */}
+            {importResult && (
+              <div className="px-4 py-2 bg-emerald-50 border-b border-emerald-200 text-emerald-900 text-xs font-bold flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-2">
+                  <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
+                  <span>{importResult.message}</span>
+                </div>
+                {importResult.createdMasters &&
+                  (importResult.createdMasters.banks.length > 0 ||
+                    importResult.createdMasters.departments.length > 0 ||
+                    importResult.createdMasters.branches.length > 0) && (
+                    <span className="text-[10.5px] font-semibold text-emerald-800">
+                      नवीन मास्टर्स: बँका ({importResult.createdMasters.banks.length}), विभाग (
+                      {importResult.createdMasters.departments.length}), शाखा (
+                      {importResult.createdMasters.branches.length})
+                    </span>
+                  )}
+              </div>
+            )}
+
+            {/* Preview Table */}
+            <div className="flex-1 overflow-auto bg-white custom-scrollbar">
+              <table className="w-full border-collapse text-left text-[11px] leading-tight">
+                <thead className="bg-[#5A1A14] text-amber-50 sticky top-0 z-10 text-[10.5px] font-bold">
+                  <tr>
+                    <th className="px-2 py-1.5 text-center whitespace-nowrap">ओळ</th>
+                    <th className="px-2 py-1.5 whitespace-nowrap">स्थिती</th>
+                    <th className="px-2 py-1.5 whitespace-nowrap">CIF क्र.</th>
+                    <th className="px-2 py-1.5 whitespace-nowrap">खातेदाराचे नाव</th>
+                    <th className="px-2 py-1.5 whitespace-nowrap">मोबाईल</th>
+                    <th className="px-2 py-1.5 whitespace-nowrap">Emp ID</th>
+                    <th className="px-2 py-1.5 whitespace-nowrap">विभाग</th>
+                    <th className="px-2 py-1.5 whitespace-nowrap">बँकेचे नाव</th>
+                    <th className="px-2 py-1.5 whitespace-nowrap">IFSC</th>
+                    <th className="px-2 py-1.5 whitespace-nowrap">खाते क्रमांक</th>
+                    <th className="px-2 py-1.5 whitespace-nowrap">प्रकार</th>
+                    <th className="px-2 py-1.5 whitespace-nowrap">कंपनी शाखा</th>
+                    <th className="px-2 py-1.5 whitespace-nowrap">तपासणी संदेश</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-amber-100">
+                  {parsedImportRows.map((r) => (
+                    <tr
+                      key={r.rowNumber}
+                      className={
+                        r.status === 'error'
+                          ? 'bg-rose-50/80'
+                          : r.status === 'partial'
+                          ? 'bg-amber-50/50'
+                          : 'odd:bg-white even:bg-[#FFFBF7]'
+                      }
+                    >
+                      <td className="px-2 py-1 text-center font-mono text-[10px] text-[#7C4A3A] whitespace-nowrap">
+                        {r.rowNumber}
+                      </td>
+                      <td className="px-2 py-1 whitespace-nowrap">
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[9.5px] font-extrabold border ${
+                            r.status === 'ready'
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              : r.status === 'partial'
+                              ? 'bg-amber-100 text-amber-900 border-amber-300'
+                              : 'bg-rose-100 text-rose-800 border-rose-300'
+                          }`}
+                        >
+                          {r.status === 'ready' ? 'वैध' : r.status === 'partial' ? 'आंशिक' : 'त्रुटी'}
+                        </span>
+                      </td>
+                      <td className="px-2 py-1 font-mono font-bold text-[#7C2418] whitespace-nowrap">{r.cifNo || '-'}</td>
+                      <td className="px-2 py-1 font-bold text-[#4A1410] max-w-[180px] truncate" title={r.matchedCustomerName || r.customerName}>
+                        {r.matchedCustomerName || r.customerName || '-'}
+                      </td>
+                      <td className="px-2 py-1 font-mono whitespace-nowrap">{r.mobileNumber || '-'}</td>
+                      <td className="px-2 py-1 font-mono whitespace-nowrap">{r.employeeID || '-'}</td>
+                      <td className="px-2 py-1 whitespace-nowrap">{r.departmentName || '-'}</td>
+                      <td className="px-2 py-1 max-w-[150px] truncate" title={r.bankName}>{r.bankName || '-'}</td>
+                      <td className="px-2 py-1 font-mono whitespace-nowrap">{r.ifscCode || '-'}</td>
+                      <td className="px-2 py-1 font-mono font-bold whitespace-nowrap">{r.accountNumber || '-'}</td>
+                      <td className="px-2 py-1 whitespace-nowrap">{r.accountType || '-'}</td>
+                      <td className="px-2 py-1 whitespace-nowrap">{r.branchName || '-'}</td>
+                      <td className={`px-2 py-1 text-[10.5px] font-semibold ${r.status === 'error' ? 'text-rose-700' : 'text-[#6E493C]'}`}>
+                        {r.message}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Footer Actions */}
+            <div className="px-4 py-2.5 bg-[#FCEAE4]/55 border-t border-amber-200/80 flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2">
+                {(importSummary.errorCount > 0 || (importResult?.rowErrors?.length ?? 0) > 0) && (
+                  <button
+                    type="button"
+                    onClick={handleDownloadErrorRows}
+                    className="h-8 px-3 rounded-md border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-800 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <AlertTriangle size={13} />
+                    <span>त्रुटी यादी Excel डाउनलोड करा</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowImportModal(false);
+                    setImportResult(null);
+                  }}
+                  className="h-8 px-3 rounded-md border border-amber-300 bg-white hover:bg-amber-50 text-xs font-bold text-[#4A1410] cursor-pointer"
+                >
+                  बंद करा
+                </button>
+                {!importResult && (
+                  <button
+                    type="button"
+                    onClick={handleConfirmExcelImport}
+                    disabled={importingExcel || importSummary.ready + importSummary.partial === 0}
+                    className="h-8 px-4 rounded-md cbs-btn-primary text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    {importingExcel ? (
+                      <>
+                        <RefreshCw size={13} className="animate-spin" />
+                        <span>इम्पोर्ट सुरू आहे...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Upload size={13} />
+                        <span>वैध नोंदी इम्पोर्ट करा ({importSummary.ready + importSummary.partial})</span>
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Quick Add Bank Modal */}
       {showAddBankModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4">
-          <div className="bg-white rounded-lg shadow-xl border border-slate-200 w-full max-w-md overflow-hidden">
-            <div className="bg-primary text-white px-4 py-2.5 flex justify-between items-center">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#3B0F0B]/55 backdrop-blur-xs p-4">
+          <div className="bg-[#FFFBF7] rounded-xl shadow-xl border border-amber-300 w-full max-w-md overflow-hidden">
+            <div className="cbs-top-banner px-4 py-2.5 flex justify-between items-center border-b border-amber-200">
               <div className="flex items-center gap-2">
-                <Landmark className="w-4 h-4" />
-                <h3 className="font-bold text-sm">नवीन बँक जोडा</h3>
+                <Landmark className="w-4 h-4 text-[#7C2418]" />
+                <h3 className="font-extrabold text-sm text-[#4A1410]">नवीन बँक जोडा</h3>
               </div>
               <button
                 type="button"
                 onClick={() => {
                   setShowAddBankModal(false);
                   setAddBankError('');
+                  setAddBankSuccess('');
                   setNewBankName('');
                   setActiveCustomerIdForBank(null);
                 }}
-                className="text-white/80 hover:text-white cursor-pointer"
+                className="text-[#7C2418] hover:text-[#4A1410] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1691,7 +2421,7 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
               )}
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
+                <label className="block text-xs font-bold text-[#4A1410] mb-1">
                   बँकेचे नाव <span className="text-rose-500">*</span>
                 </label>
                 <input
@@ -1707,13 +2437,13 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
                     if (e.key === 'Enter') handleAddBank();
                   }}
                   placeholder="उदा. स्टेट बँक ऑफ इंडिया / KDCC बँक"
-                  className="w-full border border-slate-300 rounded px-3 py-2 text-xs focus:outline-none focus:border-primary bg-white"
+                  className="w-full border border-amber-300 rounded px-3 py-2 text-xs focus:outline-none focus:border-[#B44814] bg-white"
                   autoFocus
                 />
               </div>
             </div>
 
-            <div className="bg-slate-50 px-4 py-2.5 border-t border-slate-200 flex justify-end gap-2">
+            <div className="bg-[#FCEAE4]/50 px-4 py-2.5 border-t border-amber-200 flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => {
@@ -1723,7 +2453,7 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
                   setNewBankName('');
                   setActiveCustomerIdForBank(null);
                 }}
-                className="px-3 py-1.5 border border-slate-300 text-slate-700 rounded text-xs font-bold hover:bg-slate-100 cursor-pointer"
+                className="px-3 py-1.5 border border-amber-300 text-[#4A1410] bg-white rounded text-xs font-bold hover:bg-amber-50 cursor-pointer"
               >
                 {addBankSuccess ? 'बंद करा' : 'रद्द करा'}
               </button>
@@ -1731,7 +2461,7 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
                 type="button"
                 onClick={handleAddBank}
                 disabled={addingBank || !newBankName.trim()}
-                className="flex items-center gap-1.5 bg-primary hover:bg-primary/90 text-white px-4 py-1.5 rounded font-bold text-xs disabled:opacity-50 cursor-pointer"
+                className="flex items-center gap-1.5 cbs-btn-primary text-white px-4 py-1.5 rounded font-bold text-xs disabled:opacity-50 cursor-pointer"
               >
                 <Save className="w-3.5 h-3.5" />
                 <span>{addingBank ? 'सेव्ह होत आहे...' : 'बँक सेव्ह करा'}</span>
@@ -1743,12 +2473,12 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
 
       {/* Quick Add Department Modal */}
       {showAddDeptModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4">
-          <div className="bg-white rounded-lg shadow-xl border border-slate-200 w-full max-w-md overflow-hidden">
-            <div className="bg-primary text-white px-4 py-2.5 flex justify-between items-center">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#3B0F0B]/55 backdrop-blur-xs p-4">
+          <div className="bg-[#FFFBF7] rounded-xl shadow-xl border border-amber-300 w-full max-w-md overflow-hidden">
+            <div className="cbs-top-banner px-4 py-2.5 flex justify-between items-center border-b border-amber-200">
               <div className="flex items-center gap-2">
-                <User className="w-4 h-4" />
-                <h3 className="font-bold text-sm">नवीन विभाग जोडा</h3>
+                <User className="w-4 h-4 text-[#7C2418]" />
+                <h3 className="font-extrabold text-sm text-[#4A1410]">नवीन विभाग जोडा</h3>
               </div>
               <button
                 type="button"
@@ -1760,7 +2490,7 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
                   setNewDeptCode('');
                   setActiveCustomerIdForDept(null);
                 }}
-                className="text-white/80 hover:text-white cursor-pointer"
+                className="text-[#7C2418] hover:text-[#4A1410] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1782,7 +2512,7 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
               )}
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
+                <label className="block text-xs font-bold text-[#4A1410] mb-1">
                   विभागाचे नाव <span className="text-rose-500">*</span>
                 </label>
                 <input
@@ -1798,25 +2528,25 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
                     if (e.key === 'Enter') handleAddDept();
                   }}
                   placeholder="उदा. महसूल विभाग / वित्त विभाग / प्रशासन"
-                  className="w-full border border-slate-300 rounded px-3 py-2 text-xs focus:outline-none focus:border-primary bg-white"
+                  className="w-full border border-amber-300 rounded px-3 py-2 text-xs focus:outline-none focus:border-[#B44814] bg-white"
                   autoFocus
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">विभाग कोड (पर्यायी)</label>
+                <label className="block text-xs font-bold text-[#4A1410] mb-1">विभाग कोड (पर्यायी)</label>
                 <input
                   type="text"
                   maxLength={20}
                   value={newDeptCode}
                   onChange={(e) => setNewDeptCode(e.target.value)}
                   placeholder="उदा. DEPT01"
-                  className="w-full border border-slate-300 rounded px-3 py-2 text-xs focus:outline-none focus:border-primary bg-white uppercase"
+                  className="w-full border border-amber-300 rounded px-3 py-2 text-xs focus:outline-none focus:border-[#B44814] bg-white uppercase"
                 />
               </div>
             </div>
 
-            <div className="bg-slate-50 px-4 py-2.5 border-t border-slate-200 flex justify-end gap-2">
+            <div className="bg-[#FCEAE4]/50 px-4 py-2.5 border-t border-amber-200 flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => {
@@ -1827,7 +2557,7 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
                   setNewDeptCode('');
                   setActiveCustomerIdForDept(null);
                 }}
-                className="px-3 py-1.5 border border-slate-300 text-slate-700 rounded text-xs font-bold hover:bg-slate-100 cursor-pointer"
+                className="px-3 py-1.5 border border-amber-300 text-[#4A1410] bg-white rounded text-xs font-bold hover:bg-amber-50 cursor-pointer"
               >
                 {addDeptSuccess ? 'बंद करा' : 'रद्द करा'}
               </button>
@@ -1835,7 +2565,7 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
                 type="button"
                 onClick={handleAddDept}
                 disabled={addingDept || !newDeptName.trim()}
-                className="flex items-center gap-1.5 bg-primary hover:bg-primary/90 text-white px-4 py-1.5 rounded font-bold text-xs disabled:opacity-50 cursor-pointer"
+                className="flex items-center gap-1.5 cbs-btn-primary text-white px-4 py-1.5 rounded font-bold text-xs disabled:opacity-50 cursor-pointer"
               >
                 <Save className="w-3.5 h-3.5" />
                 <span>{addingDept ? 'सेव्ह होत आहे...' : 'विभाग सेव्ह करा'}</span>
@@ -1847,12 +2577,12 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
 
       {/* Quick Add Company Branch Modal */}
       {showAddBranchModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4">
-          <div className="bg-white rounded-lg shadow-xl border border-slate-200 w-full max-w-md overflow-hidden">
-            <div className="bg-primary text-white px-4 py-2.5 flex justify-between items-center">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#3B0F0B]/55 backdrop-blur-xs p-4">
+          <div className="bg-[#FFFBF7] rounded-xl shadow-xl border border-amber-300 w-full max-w-md overflow-hidden">
+            <div className="cbs-top-banner px-4 py-2.5 flex justify-between items-center border-b border-amber-200">
               <div className="flex items-center gap-2">
-                <Building2 className="w-4 h-4" />
-                <h3 className="font-bold text-sm">नवीन कंपनी शाखा जोडा</h3>
+                <Building2 className="w-4 h-4 text-[#7C2418]" />
+                <h3 className="font-extrabold text-sm text-[#4A1410]">नवीन कंपनी शाखा जोडा</h3>
               </div>
               <button
                 type="button"
@@ -1864,7 +2594,7 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
                   setNewBranchCode('');
                   setActiveCustomerIdForBranch(null);
                 }}
-                className="text-white/80 hover:text-white cursor-pointer"
+                className="text-[#7C2418] hover:text-[#4A1410] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1886,7 +2616,7 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
               )}
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
+                <label className="block text-xs font-bold text-[#4A1410] mb-1">
                   कंपनी शाखेचे नाव <span className="text-rose-500">*</span>
                 </label>
                 <input
@@ -1902,25 +2632,25 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
                     if (e.key === 'Enter') handleAddBranch();
                   }}
                   placeholder="उदा. मुख्य कार्यालय / पुणे शाखा / कोल्हापूर शाखा"
-                  className="w-full border border-slate-300 rounded px-3 py-2 text-xs focus:outline-none focus:border-primary bg-white"
+                  className="w-full border border-amber-300 rounded px-3 py-2 text-xs focus:outline-none focus:border-[#B44814] bg-white"
                   autoFocus
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">शाखा कोड (पर्यायी)</label>
+                <label className="block text-xs font-bold text-[#4A1410] mb-1">शाखा कोड (पर्यायी)</label>
                 <input
                   type="text"
                   maxLength={20}
                   value={newBranchCode}
                   onChange={(e) => setNewBranchCode(e.target.value)}
                   placeholder="उदा. BR01"
-                  className="w-full border border-slate-300 rounded px-3 py-2 text-xs focus:outline-none focus:border-primary bg-white uppercase"
+                  className="w-full border border-amber-300 rounded px-3 py-2 text-xs focus:outline-none focus:border-[#B44814] bg-white uppercase"
                 />
               </div>
             </div>
 
-            <div className="bg-slate-50 px-4 py-2.5 border-t border-slate-200 flex justify-end gap-2">
+            <div className="bg-[#FCEAE4]/50 px-4 py-2.5 border-t border-amber-200 flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => {
@@ -1931,7 +2661,7 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
                   setNewBranchCode('');
                   setActiveCustomerIdForBranch(null);
                 }}
-                className="px-3 py-1.5 border border-slate-300 text-slate-700 rounded text-xs font-bold hover:bg-slate-100 cursor-pointer"
+                className="px-3 py-1.5 border border-amber-300 text-[#4A1410] bg-white rounded text-xs font-bold hover:bg-amber-50 cursor-pointer"
               >
                 {addBranchSuccess ? 'बंद करा' : 'रद्द करा'}
               </button>
@@ -1939,7 +2669,7 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
                 type="button"
                 onClick={handleAddBranch}
                 disabled={addingBranch || !newBranchName.trim()}
-                className="flex items-center gap-1.5 bg-primary hover:bg-primary/90 text-white px-4 py-1.5 rounded font-bold text-xs disabled:opacity-50 cursor-pointer"
+                className="flex items-center gap-1.5 cbs-btn-primary text-white px-4 py-1.5 rounded font-bold text-xs disabled:opacity-50 cursor-pointer"
               >
                 <Save className="w-3.5 h-3.5" />
                 <span>{addingBranch ? 'सेव्ह होत आहे...' : 'शाखा सेव्ह करा'}</span>

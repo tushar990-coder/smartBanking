@@ -26,7 +26,11 @@ namespace Bhisi.Api.Controllers
         [HttpGet]
         public async Task<ActionResult<IEnumerable<EmployerMaster>>> GetEmployerMasters()
         {
-            return await _context.EmployerMasters.ToListAsync();
+            return await _context.EmployerMasters
+                .AsNoTracking()
+                .OrderByDescending(e => e.IsActive)
+                .ThenBy(e => e.Name)
+                .ToListAsync();
         }
 
         // GET: api/Employers/5

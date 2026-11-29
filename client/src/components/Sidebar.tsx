@@ -51,7 +51,7 @@ export default function Sidebar({
   const isSharesActive = activeTab === 'members' || activeTab === 'share-master' || activeTab === 'share-transfer' || activeTab === 'member-closure' || activeTab === 'share-withdrawal';
   const isLoanActive = activeTab === 'loan' || activeTab === 'loan-process' || activeTab === 'loan-ob' || activeTab === 'loan-opening' || activeTab === 'gold-loan-details' || activeTab === 'loan-collection' || activeTab === 'loan-interest-posting' || activeTab === 'loan-bulk-charges' || activeTab === 'loan-documents' || activeTab === 'employee-bank' || activeTab === 'employer-master';
   const isBorrowingActive = activeTab === 'bank-borrowing' || activeTab === 'borrowing-dashboard' || activeTab === 'borrowing-account' || activeTab === 'borrowing-disbursement' || activeTab === 'borrowing-repayment' || activeTab === 'borrowing-custody';
-  const isDemandActive = activeTab === 'demand-notice' || activeTab === 'demand-recovery' || activeTab === 'demand-settings';
+  const isDemandActive = activeTab === 'demand-notice' || activeTab === 'demand-recovery' || activeTab === 'demand-settings' || activeTab === 'employer-master';
   const isSavingActive = activeTab === 'saving' || activeTab === 'saving-account' || activeTab === 'saving-transaction' || activeTab === 'saving-bulk-transfer' || activeTab === 'saving-setting' || activeTab === 'saving-posting' || activeTab === 'saving-closing';
   const isFdActive = activeTab === 'fd' || activeTab === 'fd-account' || activeTab === 'fd-withdrawal' || activeTab === 'fd-accrual' || activeTab === 'fd-mis-payout' || activeTab === 'fd-scheme' || activeTab === 'fd-migrate';
   const isRdActive = activeTab === 'rd' || activeTab === 'rd-dashboard' || activeTab === 'rd-migrate' || activeTab === 'rd-account' || activeTab === 'rd-collect' || activeTab === 'rd-collection' || activeTab === 'rd-withdrawal' || activeTab === 'rd-accrual' || activeTab === 'rd-scheme';
@@ -369,6 +369,10 @@ export default function Sidebar({
             <li className={getSubItemClass(activeTab === 'demand-recovery')} onClick={() => handleNavigate('demand-recovery')}>
               {renderSubDot(activeTab === 'demand-recovery')}
               <span className="truncate">बल्क पगार वसुली</span>
+            </li>
+            <li className={getSubItemClass(activeTab === 'employer-master')} onClick={() => handleNavigate('employer-master')}>
+              {renderSubDot(activeTab === 'employer-master')}
+              <span className="truncate">खाते प्रकार / नियोक्ता</span>
             </li>
             {hasPermission(user?.role, 'Settings', 'View') && (
               <li className={getSubItemClass(activeTab === 'demand-settings')} onClick={() => handleNavigate('demand-settings')}>

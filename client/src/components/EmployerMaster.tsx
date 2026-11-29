@@ -128,26 +128,26 @@ export default function EmployerMaster() {
   });
 
   return (
-    <div className="p-2 max-w-7xl mx-auto bg-gray-50 min-h-screen font-sans pb-6">
+    <div className="p-2 max-w-7xl mx-auto cbs-page-canvas min-h-screen font-sans pb-6">
       {/* Top Header Action Bar */}
-      <div className="mb-3 flex flex-wrap justify-between items-center bg-white p-2.5 rounded-md shadow-xs border border-gray-200">
+      <div className="mb-3 flex flex-wrap justify-between items-center cbs-top-banner p-2.5 rounded-xl">
         <div className="flex items-center gap-2">
-          <div className="bg-primary/10 text-primary p-2 rounded-md">
+          <div className="bg-primary/10 text-primary p-2 rounded-lg border border-amber-300/70">
             <Building2 className="w-5 h-5" />
           </div>
           <div>
-            <h1 className="text-base font-bold text-gray-800 leading-tight">Employer Master (संस्था / मालक माहिती)</h1>
-            <p className="text-[11px] text-gray-500">सभासदांच्या नोकरीच्या संस्था व मालकांची यादी व्यवस्थापित करा</p>
+            <h1 className="text-base font-extrabold text-[#4A1410] leading-tight">खाते प्रकार / नियोक्ता मास्टर (Employer Master)</h1>
+            <p className="text-[11px] text-[#7C4A3A]">कर्मचारी पगार डिमान्डमधील 'खाते प्रकार' आणि खातेदारांचे नियोक्ता / ऑफिस (उदा. कायम, हंगामी, संस्था) येथे व्यवस्थापित करा</p>
           </div>
         </div>
 
         <button 
           type="button"
           onClick={() => showModal()}
-          className="flex items-center gap-1.5 bg-gradient-to-r from-primary to-[#7C2418] hover:from-[#7C2418] hover:to-[#003452] text-white px-3.5 py-1.5 rounded-md font-semibold text-xs shadow-md transition-all cursor-pointer mt-2 sm:mt-0"
+          className="flex items-center gap-1.5 cbs-btn-primary text-white px-3.5 py-1.5 rounded-lg font-bold text-xs transition-all cursor-pointer mt-2 sm:mt-0"
         >
           <Plus className="w-4 h-4" />
-          <span>नवीन संस्था / मालक जोडा (Add Employer)</span>
+          <span>नवीन खाते प्रकार / नियोक्ता जोडा</span>
         </button>
       </div>
 

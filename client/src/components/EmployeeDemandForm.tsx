@@ -10,7 +10,9 @@ import {
   Settings,
   ArrowRight,
   Trash2,
-  Eye
+  Eye,
+  Plus,
+  Building2
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { getBusinessDateStr } from '../utils/businessDateUtils';
@@ -160,6 +162,15 @@ export default function EmployeeDemandForm({ onNavigate }: EmployeeDemandFormPro
   const [savedNotices, setSavedNotices] = useState<SavedNoticeSummary[]>([]);
   const [loadingList, setLoadingList] = useState<boolean>(false);
 
+  // Quick-Add Employer ("खाते प्रकार / नियोक्ता") Modal
+  const [isQuickAddEmployerOpen, setIsQuickAddEmployerOpen] = useState<boolean>(false);
+  const [quickEmployerName, setQuickEmployerName] = useState<string>('');
+  const [quickEmployerContact, setQuickEmployerContact] = useState<string>('');
+  const [quickEmployerAddress, setQuickEmployerAddress] = useState<string>('');
+  const [savingQuickEmployer, setSavingQuickEmployer] = useState<boolean>(false);
+  const [quickEmployerError, setQuickEmployerError] = useState<string>('');
+  const [employersLoadFailed, setEmployersLoadFailed] = useState<boolean>(false);
+
   useEffect(() => {
     if (user?.businessDate) {
       setDemandDate(getBusinessDateStr(user.businessDate));
@@ -169,26 +180,102 @@ export default function EmployeeDemandForm({ onNavigate }: EmployeeDemandFormPro
     }
   }, [user?.businessDate, user?.branchID]);
 
+  const loadEmployersList = async (preferredId?: number) => {
+    try {
+      const empRes = await axios.get('/api/Employers');
+      const rawList = Array.isArray(empRes.data) ? empRes.data : [];
+      const activeList: EmployerOption[] = rawList
+        .filter((e: any) => e && (e.isActive === undefined || e.isActive !== false))
+        .map((e: any) => ({
+          id: Number(e.id ?? e.Id ?? e.employerId ?? e.employerID ?? 0),
+          name: String(e.name ?? e.Name ?? e.employerName ?? '').trim()
+        }))
+        .filter((e: EmployerOption) => e.id > 0 && e.name.length > 0);
+
+      setEmployers(activeList);
+      setEmployersLoadFailed(false);
+
+      if (preferredId && preferredId > 0) {
+        setEmployerId(preferredId);
+      } else if (activeList.length > 0 && employerId === 0) {
+        setEmployerId(activeList[0].id);
+      } else if (activeList.length === 0 && employerId === 0) {
+        setEmployerId(-1);
+      }
+    } catch (err) {
+      console.error('Failed loading employers', err);
+      setEmployersLoadFailed(true);
+    }
+  };
+
   useEffect(() => {
     const loadMasters = async () => {
-      try {
-        const [brRes, empRes] = await Promise.all([
-          axios.get('/api/Branches'),
-          axios.get('/api/Employers')
-        ]);
-        const brList = Array.isArray(brRes.data) ? brRes.data : [];
-        const empList = Array.isArray(empRes.data) ? empRes.data : [];
+      const [brSettled, empSettled] = await Promise.allSettled([
+        axios.get('/api/Branches'),
+        axios.get('/api/Employers')
+      ]);
+
+      if (brSettled.status === 'fulfilled') {
+        const brList = Array.isArray(brSettled.value.data) ? brSettled.value.data : [];
         setBranches(brList);
-        setEmployers(empList);
-        if (empList.length > 0 && employerId === 0) {
-          setEmployerId(empList[0].id);
+      } else {
+        console.error('Failed loading branches', brSettled.reason);
+      }
+
+      if (empSettled.status === 'fulfilled') {
+        const rawList = Array.isArray(empSettled.value.data) ? empSettled.value.data : [];
+        const activeList: EmployerOption[] = rawList
+          .filter((e: any) => e && (e.isActive === undefined || e.isActive !== false))
+          .map((e: any) => ({
+            id: Number(e.id ?? e.Id ?? e.employerId ?? e.employerID ?? 0),
+            name: String(e.name ?? e.Name ?? e.employerName ?? '').trim()
+          }))
+          .filter((e: EmployerOption) => e.id > 0 && e.name.length > 0);
+        setEmployers(activeList);
+        setEmployersLoadFailed(false);
+        if (activeList.length > 0 && employerId === 0) {
+          setEmployerId(activeList[0].id);
+        } else if (activeList.length === 0 && employerId === 0) {
+          setEmployerId(-1);
         }
-      } catch (err) {
-        console.error('Failed loading branches/employers', err);
+      } else {
+        console.error('Failed loading employers', empSettled.reason);
+        setEmployersLoadFailed(true);
       }
     };
     loadMasters();
   }, []);
+
+  const handleQuickAddEmployer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = quickEmployerName.trim();
+    if (!trimmed) {
+      setQuickEmployerError('कृपया खाते प्रकार / नियोक्ता नाव टाका (उदा. कायम, हंगामी, संस्था नाव).');
+      return;
+    }
+    setSavingQuickEmployer(true);
+    setQuickEmployerError('');
+    try {
+      const res = await axios.post('/api/Employers', {
+        name: trimmed,
+        contactNo: quickEmployerContact.trim() || null,
+        address: quickEmployerAddress.trim() || null,
+        isActive: true
+      });
+      const createdId = Number(res.data?.id ?? res.data?.Id ?? 0);
+      await loadEmployersList(createdId > 0 ? createdId : undefined);
+      setQuickEmployerName('');
+      setQuickEmployerContact('');
+      setQuickEmployerAddress('');
+      setIsQuickAddEmployerOpen(false);
+      setSuccessMsg(`खाते प्रकार / नियोक्ता "${trimmed}" यशस्वीरीत्या जोडला गेला.`);
+    } catch (err: any) {
+      const msg = err?.response?.data;
+      setQuickEmployerError(typeof msg === 'string' ? msg : 'खाते प्रकार / नियोक्ता जतन करताना त्रुटी आली.');
+    } finally {
+      setSavingQuickEmployer(false);
+    }
+  };
 
   const recomputeRowTotal = (row: DemandRow): number => {
     const cellSum = row.cells.reduce(
@@ -207,8 +294,8 @@ export default function EmployeeDemandForm({ onNavigate }: EmployeeDemandFormPro
     setLoadedNoticeId(null);
     setLoadedNoticeNo('');
 
-    if (!employerId || employerId <= 0) {
-      setErrorMsg('कृपया खाते प्रकार (नियोक्ता / Employer) निवडा.');
+    if (!employerId || (employerId <= 0 && employerId !== -1)) {
+      setErrorMsg('कृपया खाते प्रकार (नियोक्ता / Employer) किंवा "सर्व खातेदार (All Active)" निवडा.');
       return;
     }
 
@@ -527,7 +614,7 @@ export default function EmployeeDemandForm({ onNavigate }: EmployeeDemandFormPro
 
   const handlePrintGrid = () => {
     if (rows.length === 0) return;
-    const empName = employers.find((e) => e.id === employerId)?.name || 'नियोक्ता';
+    const empName = employerId === -1 ? 'सर्व खातेदार (All Active)' : (employers.find((e) => e.id === employerId)?.name || 'नियोक्ता');
     const brName = branches.find((b) => b.branchID === branchId)?.branchName || 'मुख्य शाखा';
     const selected = rows.filter((r) => r.isSelected);
 
@@ -660,7 +747,7 @@ export default function EmployeeDemandForm({ onNavigate }: EmployeeDemandFormPro
 
   const handleExportCsv = () => {
     if (rows.length === 0) return;
-    const empName = employers.find((e) => e.id === employerId)?.name || 'Employer';
+    const empName = employerId === -1 ? 'All_Active_Customers' : (employers.find((e) => e.id === employerId)?.name || 'Employer');
     const selected = rows.filter((r) => r.isSelected);
 
     const headers: string[] = ['अ. नं.', 'Emp Code', 'CIF', 'खातेदाराचे नाव'];
@@ -743,6 +830,14 @@ export default function EmployeeDemandForm({ onNavigate }: EmployeeDemandFormPro
         <div className="flex items-center gap-2">
           {onNavigate && (
             <>
+              <button
+                type="button"
+                onClick={() => onNavigate('employer-master')}
+                className="px-2.5 py-1 rounded border border-amber-300 bg-amber-50 hover:bg-amber-100 text-[#7C2418] font-semibold flex items-center gap-1 cursor-pointer"
+                title="खाते प्रकार / नियोक्ता मास्टर व्यवस्थापित करा"
+              >
+                <Building2 size={13} /> खाते प्रकार / नियोक्ता
+              </button>
               {canViewSettings && (
                 <button
                   type="button"
@@ -786,19 +881,31 @@ export default function EmployeeDemandForm({ onNavigate }: EmployeeDemandFormPro
           </div>
 
           <div className="flex items-center gap-1.5">
-            <label className="font-bold text-slate-700">खाते प्रकार</label>
+            <label className="font-bold text-slate-700 whitespace-nowrap">खाते प्रकार</label>
             <select
               value={employerId}
               onChange={(e) => setEmployerId(Number(e.target.value))}
-              className="border border-slate-300 rounded px-2 py-1 bg-white min-w-[190px] font-semibold"
+              className="border border-amber-300 rounded px-2 py-1 bg-white min-w-[205px] font-semibold text-[#4A1410]"
             >
-              <option value={0}>-- नियोक्ता (Employer) निवडा --</option>
+              <option value={0}>-- खाते प्रकार (नियोक्ता) निवडा --</option>
+              <option value={-1}>★ सर्व खातेदार (All Active)</option>
               {employers.map((emp) => (
                 <option key={emp.id} value={emp.id}>
                   {emp.name}
                 </option>
               ))}
             </select>
+            <button
+              type="button"
+              onClick={() => {
+                setQuickEmployerError('');
+                setIsQuickAddEmployerOpen(true);
+              }}
+              className="px-2 py-1 rounded bg-amber-50 hover:bg-amber-100 text-[#7C2418] border border-amber-300 font-bold text-[11px] flex items-center gap-0.5 cursor-pointer whitespace-nowrap"
+              title="नवीन खाते प्रकार / नियोक्ता त्वरित जोडा"
+            >
+              <Plus size={12} /> जोडा
+            </button>
           </div>
 
           <div className="flex items-center gap-1.5">
@@ -873,6 +980,41 @@ export default function EmployeeDemandForm({ onNavigate }: EmployeeDemandFormPro
           </div>
         </div>
       </div>
+
+      {/* Empty Employers Guidance Strip */}
+      {(employers.length === 0 || employersLoadFailed) && (
+        <div className="mb-2 px-3 py-1.5 rounded-lg border border-amber-300/90 bg-amber-50/85 text-[#5A1A14] flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="flex items-center gap-1.5 font-medium">
+            <AlertTriangle size={14} className="text-amber-700 shrink-0" />
+            <span>
+              {employersLoadFailed
+                ? 'खाते प्रकार (नियोक्ता) यादी लोड करताना अडचण आली. कृपया पुन्हा प्रयत्न करा किंवा "★ सर्व खातेदार (All Active)" निवडा.'
+                : 'सध्या एकही स्वतंत्र खाते प्रकार (नियोक्ता) नोंदणीकृत नाही. तुम्ही थेट "★ सर्व खातेदार (All Active)" निवडून "पहा" क्लिक करू शकता किंवा नवीन खाते प्रकार (उदा. कायम, हंगामी, संस्था) जोडू शकता.'}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {employersLoadFailed && (
+              <button
+                type="button"
+                onClick={() => loadEmployersList()}
+                className="px-2 py-0.5 rounded bg-white border border-amber-300 text-[#7C2418] font-bold hover:bg-amber-100 cursor-pointer"
+              >
+                पुन्हा लोड करा
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setQuickEmployerError('');
+                setIsQuickAddEmployerOpen(true);
+              }}
+              className="px-2.5 py-0.5 rounded cbs-btn-primary text-white font-bold flex items-center gap-1 cursor-pointer"
+            >
+              <Plus size={12} /> नवीन खाते प्रकार जोडा
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Feedback Alerts */}
       {errorMsg && (
@@ -1512,6 +1654,83 @@ export default function EmployeeDemandForm({ onNavigate }: EmployeeDemandFormPro
                 </table>
               )}
             </div>
+          </div>
+        </div>
+      )}
+      {/* Quick-Add Employer Modal */}
+      {isQuickAddEmployerOpen && (
+        <div className="fixed inset-0 z-50 bg-[#3B0F0B]/55 backdrop-blur-xs flex items-center justify-center p-3">
+          <div className="bg-[#FFFBF7] rounded-xl shadow-2xl border border-amber-300/80 w-full max-w-md overflow-hidden">
+            <div className="cbs-top-banner px-4 py-2.5 flex items-center justify-between border-b border-amber-200/80">
+              <div className="flex items-center gap-2">
+                <Building2 size={16} className="text-[#7C2418]" />
+                <h3 className="font-extrabold text-sm text-[#4A1410]">नवीन खाते प्रकार / नियोक्ता जोडा</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsQuickAddEmployerOpen(false)}
+                className="p-1 rounded hover:bg-amber-100 text-[#7C2418] cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <form onSubmit={handleQuickAddEmployer} className="p-4 space-y-3 text-xs">
+              {quickEmployerError && (
+                <div className="p-2 rounded bg-rose-50 border border-rose-200 text-rose-800 font-semibold text-[11px]">
+                  {quickEmployerError}
+                </div>
+              )}
+              <div>
+                <label className="block font-bold text-[#4A1410] mb-1">
+                  खाते प्रकार / नियोक्ता नाव <span className="text-rose-600">*</span>
+                </label>
+                <input
+                  type="text"
+                  value={quickEmployerName}
+                  onChange={(e) => setQuickEmployerName(e.target.value)}
+                  placeholder="उदा. कायम, हंगामी, जिल्हा परिषद, कारखाना..."
+                  className="w-full border border-amber-300 rounded-md px-2.5 py-1.5 bg-white text-[#4A1410] focus:outline-none focus:border-[#B44814]"
+                  autoFocus
+                  required
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-[#6E493C] mb-1">संपर्क क्र. (ऐच्छिक)</label>
+                <input
+                  type="text"
+                  value={quickEmployerContact}
+                  onChange={(e) => setQuickEmployerContact(e.target.value)}
+                  placeholder="मोबाईल / फोन नंबर..."
+                  className="w-full border border-amber-200 rounded-md px-2.5 py-1.5 bg-white text-[#4A1410] focus:outline-none focus:border-[#B44814]"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-[#6E493C] mb-1">पत्ता / तपशील (ऐच्छिक)</label>
+                <input
+                  type="text"
+                  value={quickEmployerAddress}
+                  onChange={(e) => setQuickEmployerAddress(e.target.value)}
+                  placeholder="ऑफिस पत्ता किंवा टीप..."
+                  className="w-full border border-amber-200 rounded-md px-2.5 py-1.5 bg-white text-[#4A1410] focus:outline-none focus:border-[#B44814]"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t border-amber-200/70">
+                <button
+                  type="button"
+                  onClick={() => setIsQuickAddEmployerOpen(false)}
+                  className="px-3 py-1.5 rounded-md border border-amber-300 bg-white text-[#6E493C] font-bold hover:bg-amber-50 cursor-pointer"
+                >
+                  रद्द करा
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingQuickEmployer}
+                  className="px-4 py-1.5 rounded-md cbs-btn-primary text-white font-bold cursor-pointer disabled:opacity-60"
+                >
+                  {savingQuickEmployer ? 'जतन होत आहे...' : 'जतन करा'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

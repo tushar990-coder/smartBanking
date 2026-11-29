@@ -275,12 +275,16 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
   // Multi-FD Selection Modal State (CIF-First)
   const [customerMatchingFds, setCustomerMatchingFds] = useState<FdAccount[]>([]);
   const [showMultiFdModal, setShowMultiFdModal] = useState<boolean>(false);
+  const [loadingMultiFd, setLoadingMultiFd] = useState<boolean>(false);
+  const [multiFdSearch, setMultiFdSearch] = useState<string>('');
+  const [multiFdStatusFilter, setMultiFdStatusFilter] = useState<'ALL' | 'Matured' | 'Active'>('ALL');
   const [multiFdCustomerInfo, setMultiFdCustomerInfo] = useState<{
     name: string;
     cifNo: string;
     customerId?: number;
   } | null>(null);
   const [noFdFoundAlert, setNoFdFoundAlert] = useState<string | null>(null);
+  const hydratedFdIdsRef = React.useRef<Set<number>>(new Set());
 
   // Reopen Closed Account Modal State (Explicit Manual Reopen)
   const [showReopenModal, setShowReopenModal] = useState<boolean>(false);
@@ -910,12 +914,38 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
     }
   }, [actionType, selectedAccId, closureDate]);
 
-  // 🔄 Re-fetch active loans with recalculated accrued interest whenever closureDate or selectedAccount changes
+  // 🔄 Re-fetch active loans & hydrate exact full FD posting breakdown whenever selectedAccId changes
   useEffect(() => {
     if (selectedAccId && selectedAccId > 0 && closureDate) {
       fetchActiveLoans(selectedAccId, closureDate);
     }
   }, [selectedAccId, closureDate]);
+
+  useEffect(() => {
+    if (!selectedAccId || selectedAccId <= 0) return;
+    if (hydratedFdIdsRef.current.has(selectedAccId)) return;
+    let cancelled = false;
+    axios
+      .get(`${API_URL}/FdAccounts/${selectedAccId}`)
+      .then((res) => {
+        if (cancelled || !res.data || !res.data.fdAccountID) return;
+        const fullAcc: FdAccount = res.data;
+        hydratedFdIdsRef.current.add(fullAcc.fdAccountID);
+        setSelectedAccount((prev) =>
+          prev && prev.fdAccountID === fullAcc.fdAccountID ? { ...prev, ...fullAcc } : prev
+        );
+        setAccounts((prev) =>
+          prev.map((a) => (a.fdAccountID === fullAcc.fdAccountID ? { ...a, ...fullAcc } : a))
+        );
+        setCustomerMatchingFds((prev) =>
+          prev.map((a) => (a.fdAccountID === fullAcc.fdAccountID ? { ...a, ...fullAcc } : a))
+        );
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedAccId]);
 
   const fetchAccounts = async () => {
     try {
@@ -969,6 +999,7 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
           const singleRes = await axios.get(`${API_URL}/FdAccounts/${targetAccId}`);
           if (singleRes.data && singleRes.data.fdAccountID) {
             const acc: FdAccount = singleRes.data;
+            hydratedFdIdsRef.current.add(acc.fdAccountID);
             applySelectedFd(acc);
             setAccounts([acc]);
             setCustomerMatchingFds([acc]);
@@ -978,11 +1009,14 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
           console.warn('Fast-track targeted FD account lookup failed, falling back', err);
         }
       }
-      // ⚡ FAST-TRACK 2: Direct targeted customer ID lookup (~20-30ms)
+      // ⚡ FAST-TRACK 2: Ultra-fast single-query customer FD lookup (light=true & activeOnly=true -> ~25ms!)
       else if (cId > 0) {
+        setLoadingMultiFd(true);
         try {
-          const custRes = await axios.get(`${API_URL}/FdAccounts?customerId=${cId}`);
-          const custAccounts: FdAccount[] = (custRes.data || []).filter((a: any) => a.status !== 'Closed');
+          const custRes = await axios.get(`${API_URL}/FdAccounts?customerId=${cId}&activeOnly=true&light=true`);
+          const custAccounts: FdAccount[] = (custRes.data || []).filter(
+            (a: any) => a.status !== 'Closed' && a.status !== 'Renewed'
+          );
           if (custAccounts.length > 0) {
             setAccounts(custAccounts);
             if (custAccounts.length === 1) {
@@ -998,77 +1032,89 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                 cifNo: primaryCif,
                 customerId: cId
               });
+              setMultiFdSearch('');
+              setMultiFdStatusFilter('ALL');
               setShowMultiFdModal(true);
               setNoFdFoundAlert(null);
             }
             fastTrackDone = true;
+          } else {
+            setCustomerMatchingFds([]);
+            setNoFdFoundAlert(`निवडलेल्या खातेदाराची (${customerNameStr || cifStr || `ID: ${cId}`}) कोणतीही सक्रिय मुदत ठेव (FD) आढळली नाही.`);
+            fastTrackDone = true;
           }
         } catch (err) {
           console.warn('Fast-track customer FD lookup failed, falling back', err);
+        } finally {
+          setLoadingMultiFd(false);
         }
       }
 
-      // Background loading of full accounts list for dropdown searches
-      axios.get(`${API_URL}/FdAccounts`).then(response => {
-        const rawList: FdAccount[] = response.data || [];
-        setAllClosedAccounts(rawList.filter((a: any) => a.status === 'Closed' || a.status === 'Renewed'));
-        const activeList: FdAccount[] = rawList.filter((a: any) => a.status !== 'Closed' && a.status !== 'Renewed');
-        setAccounts(prev => {
-          // Keep current selection intact when updating full list
-          if (prev.length > 0 && fastTrackDone) {
-            return activeList;
+      // Background lightweight loading of full accounts list for dropdown search (deferred so modal opens instantaneously)
+      const loadBackgroundList = () => {
+        axios.get(`${API_URL}/FdAccounts?light=true`).then(response => {
+          const rawList: FdAccount[] = response.data || [];
+          setAllClosedAccounts(rawList.filter((a: any) => a.status === 'Closed' || a.status === 'Renewed'));
+          const activeList: FdAccount[] = rawList.filter((a: any) => a.status !== 'Closed' && a.status !== 'Renewed');
+          setAccounts(activeList);
+
+          // If fast-track did not trigger (e.g. CIF without CustomerID), process in-memory
+          if (!fastTrackDone && (cifStr || customerIdStr || memberIdStr || entityIdStr || fdAccountIdStr)) {
+            const mId = memberIdStr ? parseInt(memberIdStr, 10) : 0;
+            const cleanCif = cifStr ? cifStr.trim().toUpperCase() : '';
+            const cleanDigits = cleanCif ? cleanCif.replace(/\D/g, '') : '';
+
+            let matched: FdAccount[] = [];
+
+            if (targetAccId > 0) {
+              matched = activeList.filter((a: any) => a.fdAccountID === targetAccId);
+            } else if (cleanCif) {
+              matched = activeList.filter((a: any) => {
+                const aCif = getAccCif(a);
+                if (!aCif) return false;
+                if (aCif === cleanCif) return true;
+                if (cleanDigits && aCif.replace(/\D/g, '') === cleanDigits) return true;
+                return false;
+              });
+            } else if (cId > 0) {
+              matched = activeList.filter((a: any) => getAccCustId(a) === cId);
+            } else if (mId > 0) {
+              matched = activeList.filter((a: any) => getAccMemId(a) === mId || getAccCustId(a) === mId);
+            }
+
+            if (matched.length === 1) {
+              applySelectedFd(matched[0]);
+              setCustomerMatchingFds(matched);
+              setNoFdFoundAlert(null);
+            } else if (matched.length > 1) {
+              setCustomerMatchingFds(matched);
+              const custName = customerNameStr || matched[0].customerName || matched[0].memberName || 'खातेदार';
+              const primaryCif = cleanCif || getAccCif(matched[0]) || '-';
+              setMultiFdCustomerInfo({
+                name: custName,
+                cifNo: primaryCif,
+                customerId: cId || getAccCustId(matched[0])
+              });
+              setMultiFdSearch('');
+              setMultiFdStatusFilter('ALL');
+              setShowMultiFdModal(true);
+              setNoFdFoundAlert(null);
+            } else {
+              setCustomerMatchingFds([]);
+              const identifier = cleanCif ? `CIF: ${cleanCif}` : (cId ? `ID: ${cId}` : `Member: ${mId}`);
+              setNoFdFoundAlert(`निवडलेल्या खातेदाराची (${customerNameStr || identifier}) कोणतीही सक्रिय मुदत ठेव (FD) आढळली नाही.`);
+            }
           }
-          return activeList;
+        }).catch(err => {
+          console.error('Error fetching full FD accounts list', err);
         });
+      };
 
-        // If fast-track did not trigger (e.g. CIF without CustomerID), process in-memory
-        if (!fastTrackDone && (cifStr || customerIdStr || memberIdStr || entityIdStr || fdAccountIdStr)) {
-          const mId = memberIdStr ? parseInt(memberIdStr, 10) : 0;
-          const cleanCif = cifStr ? cifStr.trim().toUpperCase() : '';
-          const cleanDigits = cleanCif ? cleanCif.replace(/\D/g, '') : '';
-
-          let matched: FdAccount[] = [];
-
-          if (targetAccId > 0) {
-            matched = activeList.filter((a: any) => a.fdAccountID === targetAccId);
-          } else if (cleanCif) {
-            matched = activeList.filter((a: any) => {
-              const aCif = getAccCif(a);
-              if (!aCif) return false;
-              if (aCif === cleanCif) return true;
-              if (cleanDigits && aCif.replace(/\D/g, '') === cleanDigits) return true;
-              return false;
-            });
-          } else if (cId > 0) {
-            matched = activeList.filter((a: any) => getAccCustId(a) === cId);
-          } else if (mId > 0) {
-            matched = activeList.filter((a: any) => getAccMemId(a) === mId || getAccCustId(a) === mId);
-          }
-
-          if (matched.length === 1) {
-            applySelectedFd(matched[0]);
-            setCustomerMatchingFds(matched);
-            setNoFdFoundAlert(null);
-          } else if (matched.length > 1) {
-            setCustomerMatchingFds(matched);
-            const custName = customerNameStr || matched[0].customerName || matched[0].memberName || 'खातेदार';
-            const primaryCif = cleanCif || getAccCif(matched[0]) || '-';
-            setMultiFdCustomerInfo({
-              name: custName,
-              cifNo: primaryCif,
-              customerId: cId || getAccCustId(matched[0])
-            });
-            setShowMultiFdModal(true);
-            setNoFdFoundAlert(null);
-          } else {
-            setCustomerMatchingFds([]);
-            const identifier = cleanCif ? `CIF: ${cleanCif}` : (cId ? `ID: ${cId}` : `Member: ${mId}`);
-            setNoFdFoundAlert(`निवडलेल्या खातेदाराची (${customerNameStr || identifier}) कोणतीही सक्रिय मुदत ठेव (FD) आढळली नाही.`);
-          }
-        }
-      }).catch(err => {
-        console.error('Error fetching full FD accounts list', err);
-      });
+      if (fastTrackDone) {
+        setTimeout(loadBackgroundList, 350);
+      } else {
+        loadBackgroundList();
+      }
     } catch (err) {
       console.error('Error in fetchAccounts:', err);
     }
@@ -4777,177 +4823,279 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
         </div>
       )}
 
-      {/* Interactive Multi-FD Account Selector Modal (CIF-First) */}
-      {showMultiFdModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 animate-in fade-in duration-150">
-          <div className="bg-white rounded-md shadow-2xl max-w-2xl w-full overflow-hidden border border-amber-300">
-            {/* Modal Header */}
-            <div className="bg-gradient-to-r from-[#7C2418] via-[#B44814] to-[#D97706] px-4 py-3 text-white flex items-center justify-between">
-              <div className="flex items-center gap-2.5">
-                <div className="p-1.5 bg-white/10 rounded-sm">
-                  <BookOpen className="w-5 h-5 text-amber-300" />
-                </div>
-                <div>
-                  <div className="font-bold text-sm flex items-center gap-2">
-                    <span>मुदत ठेव पावती निवडा (Select FD Receipt)</span>
-                    <span className="text-[10px] bg-amber-400 text-[#4A1410] font-black px-2 py-0.5 rounded-full">
-                      एकूण {customerMatchingFds.length} मुदत ठेवी
-                    </span>
+      {/* Interactive Multi-FD Account Selector Form Modal (Pastel Maroon-Ivory-Gold CBS Grid) */}
+      {showMultiFdModal && (() => {
+        const refDateStr = closureDate || activeBusinessDate;
+        const enrichedFds = customerMatchingFds.map((acc) => ({
+          acc,
+          effStatus: getFdEffectiveStatus(acc, refDateStr)
+        }));
+        const maturedCount = enrichedFds.filter((x) => x.effStatus.key === 'Matured').length;
+        const activeCount = enrichedFds.filter((x) => x.effStatus.key === 'Active').length;
+        const totalDepositSum = customerMatchingFds.reduce((s, a) => s + Number(a.depositAmount || 0), 0);
+        const totalMaturitySum = customerMatchingFds.reduce((s, a) => s + Number(a.maturityAmount || 0), 0);
+
+        const q = multiFdSearch.trim().toLowerCase();
+        const filteredFds = enrichedFds.filter(({ acc, effStatus }) => {
+          if (multiFdStatusFilter !== 'ALL' && effStatus.key !== multiFdStatusFilter) return false;
+          if (!q) return true;
+          return (
+            (acc.receiptNo || '').toLowerCase().includes(q) ||
+            (acc.accountNo || '').toLowerCase().includes(q) ||
+            (acc.legacyAccountNumber || '').toLowerCase().includes(q) ||
+            (acc.schemeName || '').toLowerCase().includes(q)
+          );
+        });
+
+        const handlePickFd = (acc: FdAccount) => {
+          if (selectedAccId !== acc.fdAccountID) {
+            handleResetManualOverride();
+          }
+          setSelectedAccId(acc.fdAccountID);
+          setSelectedAccount(acc);
+          fetchCustomerSavingsAccounts(acc.customerID, acc.memberID);
+          fetchActiveLoans(acc.fdAccountID);
+          setShowMultiFdModal(false);
+        };
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#3B0F0B]/60 backdrop-blur-xs p-2 sm:p-3 animate-in fade-in duration-100">
+            <div className="bg-[#FFFBF7] rounded-xl shadow-2xl max-w-[96vw] lg:max-w-5xl w-full max-h-[88vh] flex flex-col overflow-hidden border border-amber-300/90">
+              {/* Pastel Top Banner Header */}
+              <div className="cbs-top-banner px-4 py-2.5 flex items-center justify-between gap-2 border-b border-amber-200/80 shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-lg cbs-btn-primary text-amber-50 flex items-center justify-center shrink-0">
+                    <BookOpen className="w-4 h-4" />
                   </div>
-                  <p className="text-xs text-amber-200 mt-0.5">
-                    खातेदार: <strong className="text-white">{multiFdCustomerInfo?.name || 'खातेदार'}</strong>
-                    {multiFdCustomerInfo?.cifNo && multiFdCustomerInfo.cifNo !== '-' && (
-                      <span className="ml-2 font-mono text-amber-200">
-                        [CIF: {multiFdCustomerInfo.cifNo}]
+                  <div className="min-w-0">
+                    <div className="font-extrabold text-sm text-[#4A1410] flex items-center gap-2 flex-wrap">
+                      <span>मुदत ठेव पावती निवडा (Select FD Receipt)</span>
+                      <span className="text-[10px] bg-amber-200/90 text-[#5A1A14] border border-amber-400 font-black px-2 py-0.5 rounded-full">
+                        एकूण {customerMatchingFds.length} सक्रिय ठेवी
                       </span>
-                    )}
-                  </p>
+                    </div>
+                    <p className="text-[11px] text-[#7C4A3A] mt-0.5 truncate">
+                      खातेदार: <strong className="text-[#4A1410]">{multiFdCustomerInfo?.name || 'खातेदार'}</strong>
+                      {multiFdCustomerInfo?.cifNo && multiFdCustomerInfo.cifNo !== '-' && (
+                        <span className="ml-2 font-mono font-bold text-[#9A3412]">
+                          [CIF: {multiFdCustomerInfo.cifNo}]
+                        </span>
+                      )}
+                    </p>
+                  </div>
                 </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowMultiFdModal(false)}
-                className="text-white/80 hover:text-white hover:bg-white/10 p-1.5 rounded cursor-pointer transition-colors"
-                title="बंद करा"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Modal Body: List of FD Accounts */}
-            <div className="p-4 max-h-[60vh] overflow-y-auto space-y-2.5 bg-slate-50">
-              <div className="text-xs text-slate-700 font-semibold mb-2 flex items-center justify-between">
-                <span>कृपया मुदतपूर्ती / मुदतपूर्व बंद / नूतनीकरणासाठी योग्य मुदत ठेव (FD) निवडा:</span>
-                <span className="text-[11px] text-slate-500">क्लिक करून निवडा</span>
+                <button
+                  type="button"
+                  onClick={() => setShowMultiFdModal(false)}
+                  className="text-[#7C2418] hover:text-[#4A1410] hover:bg-amber-100 p-1.5 rounded-lg cursor-pointer transition-colors"
+                  title="बंद करा"
+                >
+                  <X className="w-5 h-5" />
+                </button>
               </div>
 
-              <div className="grid grid-cols-1 gap-2.5">
-                {customerMatchingFds.map((acc: FdAccount) => {
-                  const isCurrent = selectedAccId === acc.fdAccountID;
-                  return (
-                    <div
-                      key={acc.fdAccountID}
-                      onClick={() => {
-                        if (selectedAccId !== acc.fdAccountID) {
-                          handleResetManualOverride();
-                        }
-                        setSelectedAccId(acc.fdAccountID);
-                        setSelectedAccount(acc);
-                        fetchCustomerSavingsAccounts(acc.customerID, acc.memberID);
-                        fetchActiveLoans(acc.fdAccountID);
-                        setShowMultiFdModal(false);
-                      }}
-                      className={`p-3 rounded border text-left cursor-pointer transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                        isCurrent
-                          ? 'bg-amber-50/80 border-[#B44814] ring-2 ring-[#B44814] shadow-sm'
-                          : 'bg-white hover:bg-amber-50/40 border-slate-200 hover:border-amber-300 shadow-2xs'
+              {/* Summary KPI Strip + Search & Filter Bar */}
+              <div className="px-3.5 py-2 bg-amber-50/60 border-b border-amber-200/80 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                {/* Summary KPIs */}
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span className="px-2.5 py-1 rounded-md bg-white border border-amber-200 font-bold text-[#4A1410]">
+                    एकूण ठेव मुद्दल:{' '}
+                    <strong className="font-mono text-[#7C2418]">
+                      ₹{totalDepositSum.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                    </strong>
+                  </span>
+                  <span className="px-2.5 py-1 rounded-md bg-emerald-50 border border-emerald-200 font-bold text-emerald-900">
+                    एकूण मुदतपूर्ती:{' '}
+                    <strong className="font-mono text-emerald-800">
+                      ₹{totalMaturitySum.toLocaleString('en-IN')}
+                    </strong>
+                  </span>
+                </div>
+
+                {/* Status Filter Tabs + Quick Search */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="flex items-center bg-white p-0.5 rounded-md border border-amber-200 text-[10.5px]">
+                    <button
+                      type="button"
+                      onClick={() => setMultiFdStatusFilter('ALL')}
+                      className={`px-2 py-0.5 rounded font-bold cursor-pointer ${
+                        multiFdStatusFilter === 'ALL' ? 'cbs-btn-primary text-white' : 'text-[#6E493C] hover:bg-amber-50'
                       }`}
                     >
-                      <div className="flex items-start gap-3">
-                        <div className={`p-2 rounded-sm mt-0.5 ${isCurrent ? 'bg-[#B44814] text-white' : 'bg-slate-100 text-slate-600'}`}>
-                          <BookOpen className="w-4 h-4" />
-                        </div>
-                        <div>
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="font-mono font-bold text-xs text-slate-900 tracking-wide">
-                              {acc.receiptNo || acc.accountNo}
-                            </span>
-                            {acc.receiptNo && acc.receiptNo !== acc.accountNo && (
-                              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-50 text-[#7C2418] border border-amber-200">
-                                CBS: {acc.accountNo}
-                              </span>
-                            )}
-                            {(acc.renewalCycleNo || 0) > 0 && (
-                              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300">
-                                नूतनीकरण #{acc.renewalCycleNo}
-                              </span>
-                            )}
-                            {acc.legacyAccountNumber && acc.legacyAccountNumber.trim() && (
-                              <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-300">
-                                जुना: {acc.legacyAccountNumber.trim()}
-                              </span>
-                            )}
-                            {(() => {
-                              const st = getFdEffectiveStatus(acc, closureDate || activeBusinessDate);
-                              const cls = st.key === 'Matured'
-                                ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
-                                : st.key === 'Active'
-                                ? 'bg-amber-100 text-amber-800 border-amber-200'
-                                : 'bg-slate-100 text-slate-700 border-slate-200';
-                              return (
-                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${cls}`}>
-                                  {st.label}
-                                </span>
-                              );
-                            })()}
-                          </div>
-                          <div className="text-[11px] text-slate-600 font-semibold mt-1">
-                            योजना: <span className="text-slate-800 font-bold">{acc.schemeName}</span>
-                            <span className="text-slate-500 ml-2 font-medium">({acc.interestRate}% व्याजदर)</span>
-                          </div>
-                          <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap gap-2">
-                            <span>सुरू: {acc.openingDate ? new Date(acc.openingDate).toLocaleDateString('en-GB') : '-'}</span>
-                            <span>•</span>
-                            <span className="text-amber-800 font-semibold">मुदतपूर्ती: {acc.maturityDate ? new Date(acc.maturityDate).toLocaleDateString('en-GB') : '-'}</span>
-                          </div>
-                        </div>
-                      </div>
+                      सर्व ({customerMatchingFds.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMultiFdStatusFilter('Matured')}
+                      className={`px-2 py-0.5 rounded font-bold cursor-pointer ${
+                        multiFdStatusFilter === 'Matured' ? 'cbs-btn-primary text-white' : 'text-emerald-800 hover:bg-emerald-50'
+                      }`}
+                    >
+                      मुदत पूर्ण ({maturedCount})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMultiFdStatusFilter('Active')}
+                      className={`px-2 py-0.5 rounded font-bold cursor-pointer ${
+                        multiFdStatusFilter === 'Active' ? 'cbs-btn-primary text-white' : 'text-amber-800 hover:bg-amber-50'
+                      }`}
+                    >
+                      चालू ({activeCount})
+                    </button>
+                  </div>
 
-                      <div className="flex items-center gap-3 sm:text-right w-full sm:w-auto justify-between sm:justify-end border-t sm:border-t-0 pt-2 sm:pt-0 border-slate-100">
-                        <div>
-                          <div className="text-[10px] text-slate-500 font-bold uppercase tracking-wider">ठेव रक्कम</div>
-                          <div className="text-sm font-black text-primary font-mono">
-                            ₹ {(acc.depositAmount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-                          </div>
-                          <div className="text-[10px] text-emerald-700 font-bold">
-                            मुदतपूर्ती: ₹ {(acc.maturityAmount || 0).toLocaleString('en-IN')}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (selectedAccId !== acc.fdAccountID) {
-                              handleResetManualOverride();
-                            }
-                            setSelectedAccId(acc.fdAccountID);
-                            setSelectedAccount(acc);
-                            fetchCustomerSavingsAccounts(acc.customerID, acc.memberID);
-                            fetchActiveLoans(acc.fdAccountID);
-                            setShowMultiFdModal(false);
-                          }}
-                          className={`px-3 py-1.5 rounded text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs ${
-                            isCurrent
-                              ? 'bg-[#B44814] text-white hover:bg-[#9A3412]'
-                              : 'bg-white hover:bg-[#B44814] hover:text-white text-[#9A3412] border border-amber-300'
-                          }`}
-                        >
-                          <CheckCircle className="w-3.5 h-3.5" />
-                          <span>{isCurrent ? 'निवडलेले आहे' : 'ही ठेव निवडा'}</span>
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
+                  <div className="relative w-48 sm:w-56">
+                    <input
+                      type="text"
+                      value={multiFdSearch}
+                      onChange={(e) => setMultiFdSearch(e.target.value)}
+                      placeholder="पावती / जुना क्र. / योजना शोधा..."
+                      className="w-full h-7 px-2.5 rounded-md border border-amber-300 bg-white text-[11px] font-semibold text-[#4A1410] focus:outline-none focus:border-[#B44814]"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Modal Body: Compact Single-Line ERP Table of All Customer FDs */}
+              <div className="flex-1 min-h-0 overflow-auto bg-white custom-scrollbar">
+                {loadingMultiFd ? (
+                  <div className="py-12 text-center text-xs font-bold text-[#7C4A3A]">
+                    मुदत ठेवी लोड होत आहेत...
+                  </div>
+                ) : filteredFds.length === 0 ? (
+                  <div className="py-12 text-center text-xs font-semibold text-[#9A6852]">
+                    निवडलेल्या फिल्टरनुसार कोणतीही मुदत ठेव पावती आढळली नाही.
+                  </div>
+                ) : (
+                  <table className="w-full border-collapse text-left text-[11px] leading-tight">
+                    <thead className="bg-[#5A1A14] text-amber-50 sticky top-0 z-10 text-[10.5px] font-bold">
+                      <tr>
+                        <th className="px-2 py-1.5 text-center whitespace-nowrap w-9">अ.क्र.</th>
+                        <th className="px-2 py-1.5 whitespace-nowrap">पावती / CBS खाते क्र.</th>
+                        <th className="px-2 py-1.5 whitespace-nowrap">जुना क्र.</th>
+                        <th className="px-2 py-1.5 whitespace-nowrap">योजना व व्याजदर</th>
+                        <th className="px-2 py-1.5 text-center whitespace-nowrap">सुरू दिनांक</th>
+                        <th className="px-2 py-1.5 text-center whitespace-nowrap">मुदतपूर्ती दिनांक</th>
+                        <th className="px-2 py-1.5 text-right whitespace-nowrap">ठेव रक्कम (₹)</th>
+                        <th className="px-2 py-1.5 text-right whitespace-nowrap">मुदतपूर्ती (₹)</th>
+                        <th className="px-2 py-1.5 text-center whitespace-nowrap">स्थिती</th>
+                        <th className="px-2 py-1.5 text-center whitespace-nowrap">कृती</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-amber-100">
+                      {filteredFds.map(({ acc, effStatus }, idx) => {
+                        const isCurrent = selectedAccId === acc.fdAccountID;
+                        const statusCls =
+                          effStatus.key === 'Matured'
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                            : effStatus.key === 'Active'
+                            ? 'bg-amber-50 text-amber-900 border-amber-300'
+                            : 'bg-slate-100 text-slate-700 border-slate-200';
+                        return (
+                          <tr
+                            key={acc.fdAccountID}
+                            onClick={() => handlePickFd(acc)}
+                            className={`cursor-pointer transition-colors ${
+                              isCurrent
+                                ? 'bg-amber-100/75 hover:bg-amber-100'
+                                : idx % 2 === 0
+                                ? 'bg-white hover:bg-amber-50/80'
+                                : 'bg-[#FFFBF7] hover:bg-amber-50/80'
+                            }`}
+                          >
+                            <td className="px-2 py-1.5 text-center font-mono text-[10px] text-[#7C4A3A] whitespace-nowrap align-middle">
+                              {idx + 1}
+                            </td>
+                            <td className="px-2 py-1.5 whitespace-nowrap align-middle">
+                              <div className="inline-flex items-center gap-1.5">
+                                <span className="font-mono font-extrabold text-[#4A1410]">
+                                  {acc.receiptNo || acc.accountNo}
+                                </span>
+                                {acc.receiptNo && acc.receiptNo !== acc.accountNo && (
+                                  <span className="text-[9.5px] font-mono px-1 py-0 rounded bg-amber-50 text-[#7C2418] border border-amber-200">
+                                    {acc.accountNo}
+                                  </span>
+                                )}
+                                {(acc.renewalCycleNo || 0) > 0 && (
+                                  <span className="text-[9.5px] font-bold px-1 py-0 rounded bg-orange-100 text-[#9A3412] border border-orange-200">
+                                    नूतनीकरण #{acc.renewalCycleNo}
+                                  </span>
+                                )}
+                                {acc.isLienMarked && (
+                                  <span className="text-[9.5px] font-bold px-1 py-0 rounded bg-rose-100 text-rose-800 border border-rose-200" title="कर्ज तारण (Lien)">
+                                    🔒 तारण
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="px-2 py-1.5 font-mono font-bold text-[#9A3412] whitespace-nowrap align-middle">
+                              {acc.legacyAccountNumber?.trim() || '-'}
+                            </td>
+                            <td className="px-2 py-1.5 max-w-[200px] truncate align-middle" title={`${acc.schemeName} (${acc.interestRate}%)`}>
+                              <span className="font-bold text-[#4A1410]">{acc.schemeName}</span>
+                              <span className="ml-1.5 text-[10px] font-mono font-bold text-[#B44814]">
+                                {acc.interestRate}%
+                              </span>
+                            </td>
+                            <td className="px-2 py-1.5 text-center font-mono text-[#6E493C] whitespace-nowrap align-middle">
+                              {acc.openingDate ? new Date(acc.openingDate).toLocaleDateString('en-GB') : '-'}
+                            </td>
+                            <td className="px-2 py-1.5 text-center font-mono font-bold text-[#7C2418] whitespace-nowrap align-middle">
+                              {acc.maturityDate ? new Date(acc.maturityDate).toLocaleDateString('en-GB') : '-'}
+                            </td>
+                            <td className="px-2 py-1.5 text-right font-mono font-extrabold text-[#4A1410] whitespace-nowrap tabular-nums align-middle">
+                              ₹{(acc.depositAmount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                            </td>
+                            <td className="px-2 py-1.5 text-right font-mono font-extrabold text-emerald-800 whitespace-nowrap tabular-nums align-middle">
+                              ₹{(acc.maturityAmount || 0).toLocaleString('en-IN')}
+                            </td>
+                            <td className="px-2 py-1.5 text-center whitespace-nowrap align-middle">
+                              <span className={`inline-block text-[9.5px] font-extrabold px-2 py-0.5 rounded-full border whitespace-nowrap ${statusCls}`}>
+                                {effStatus.label}
+                              </span>
+                            </td>
+                            <td className="px-2 py-1.5 text-center whitespace-nowrap align-middle">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handlePickFd(acc);
+                                }}
+                                className={`px-2.5 py-1 rounded text-[10.5px] font-bold transition-all inline-flex items-center gap-1 cursor-pointer ${
+                                  isCurrent
+                                    ? 'cbs-btn-primary text-white'
+                                    : 'bg-amber-50 hover:bg-[#B44814] hover:text-white text-[#7C2418] border border-amber-300'
+                                }`}
+                              >
+                                <CheckCircle className="w-3 h-3" />
+                                <span>{isCurrent ? 'निवडलेले' : 'निवडा'}</span>
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+
+              {/* Modal Footer */}
+              <div className="bg-[#FCEAE4]/55 px-4 py-2 border-t border-amber-200/80 flex justify-between items-center text-[11px] shrink-0">
+                <span className="text-[#6E493C] font-medium">
+                  कोणत्याही मुदत ठेवीवर क्लिक करताच तिचे अचूक व्याज, तरतूद व मुदतपूर्ती तपशील तत्काळ लोड होतील.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowMultiFdModal(false)}
+                  className="px-3.5 py-1 bg-white hover:bg-amber-50 text-[#4A1410] border border-amber-300 rounded-md font-bold cursor-pointer transition-colors"
+                >
+                  बंद करा (Close)
+                </button>
               </div>
             </div>
-
-            {/* Modal Footer */}
-            <div className="bg-slate-100 px-4 py-2.5 border-t border-slate-200 flex justify-between items-center text-xs">
-              <span className="text-slate-500 font-medium">
-                मुदत ठेव निवडल्यावर त्याचे व्याज व मुदतपूर्ती तपशील आपोआप लोड होतील.
-              </span>
-              <button
-                type="button"
-                onClick={() => setShowMultiFdModal(false)}
-                className="px-3.5 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded font-bold cursor-pointer transition-colors"
-              >
-                बंद करा (Close)
-              </button>
-            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* 🔄 Reopen Closed FD Account Modal */}
       {showReopenModal && (

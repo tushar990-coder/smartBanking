@@ -89,6 +89,7 @@ const KNOWN_MODULES = new Set([
   'pigmy',
   'npa',
   'locker',
+  'investments',
   'system'
 ]);
 
@@ -119,7 +120,7 @@ export default function TodaysTasksDashboard({
   // View & Filter States
   const [viewMode, setViewMode] = useState<'CARDS' | 'GRID'>('CARDS');
   const [selectedFilter, setSelectedFilter] = useState<'ALL' | 'URGENT' | 'HIGH'>('ALL');
-  const [roleFilter, setRoleFilter] = useState<'ALL' | 'MANAGER' | 'CASHIER' | 'LOANS' | 'DEPOSITS' | 'SHARES' | 'LOCKER'>('ALL');
+  const [roleFilter, setRoleFilter] = useState<'ALL' | 'MANAGER' | 'CASHIER' | 'LOANS' | 'DEPOSITS' | 'SHARES' | 'LOCKER' | 'INVESTMENTS'>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [gridModuleFilter, setGridModuleFilter] = useState<string>('ALL');
 
@@ -428,6 +429,7 @@ export default function TodaysTasksDashboard({
     const pigmyNotifs = byMod('Pigmy');
     const npaNotifs = byMod('NPA');
     const lockerNotifs = byMod('Locker');
+    const investmentNotifs = byMod('Investments');
     const systemNotifs = byMod('System');
     const otherNotifs = liveNotifications.filter(
       (n: any) => !KNOWN_MODULES.has(normalizeModule(n.moduleName))
@@ -766,6 +768,49 @@ export default function TodaysTasksDashboard({
           roleName: 'MANAGER',
           canComplete: false
         }))
+      },
+      {
+        id: 'investment-tasks',
+        titleMr: '१२. गुंतवणूक मुदतपूर्ती व व्याज आकारणी',
+        titleEn: 'Investment Maturity & Interest Due',
+        category: 'Investments',
+        moduleKey: 'Investments',
+        icon: TrendingUp,
+        count: investmentNotifs.length,
+        totalAmount: investmentNotifs.reduce((acc, item) => acc + Number(item.amount || 0), 0),
+        priority: investmentNotifs.some(n => n.priority === 'URGENT')
+          ? 'URGENT'
+          : investmentNotifs.some(n => n.priority === 'HIGH')
+          ? 'HIGH'
+          : 'MEDIUM',
+        accentColor: '#0F766E',
+        targetTab: 'inv-claim',
+        roles: ['MANAGER', 'DEPOSITS', 'INVESTMENTS'],
+        items: investmentNotifs.map(n => {
+          const isMaturity = n.notificationType === 'InvestmentMaturity' || n.targetTab === 'inv-claim';
+          return {
+            id: String(n.notificationID),
+            accountNo: n.entityID ? `गुंतवणूक #${n.entityID}` : undefined,
+            memberName: (n.title || 'गुंतवणूक संस्था').replace(/^.+?-\s*/, ''),
+            details: n.description || '',
+            amount: Number(n.amount || 0),
+            dueDate: formatDateSafe(n.dueDate, 'आज'),
+            status: isMaturity
+              ? n.priority === 'URGENT'
+                ? 'मुदतपूर्ती / नूतनीकरण तातडीने बाकी'
+                : 'मुदतपूर्ती आगामी / नूतनीकरण पात्र'
+              : n.notificationType === 'InvestmentMisInterestDue'
+              ? 'मासिक व्याज (MIS) प्राप्ती बाकी'
+              : 'व्याज आकारणी पोस्टिंग प्रलंबित',
+            targetTab: n.targetTab || (isMaturity ? 'inv-claim' : 'inv-accrual'),
+            entityId: n.entityID ? String(n.entityID) : undefined,
+            priority: n.priority || 'HIGH',
+            moduleName: 'Investments',
+            sectionTitleMr: 'गुंतवणूक विभाग',
+            roleName: n.roleName,
+            canComplete: true
+          };
+        })
       }
     ];
 
@@ -773,7 +818,7 @@ export default function TodaysTasksDashboard({
     if (otherNotifs.length > 0) {
       sections.push({
         id: 'other-alerts',
-        titleMr: '१२. इतर प्रलंबित कामे व सूचना',
+        titleMr: '१३. इतर प्रलंबित कामे व सूचना',
         titleEn: 'Other Operational Alerts',
         category: 'Other',
         moduleKey: 'Other',
@@ -783,7 +828,7 @@ export default function TodaysTasksDashboard({
         priority: otherNotifs.some(n => n.priority === 'URGENT') ? 'URGENT' : 'MEDIUM',
         accentColor: '#0284C7',
         targetTab: 'dashboard',
-        roles: ['MANAGER', 'CASHIER', 'LOANS', 'DEPOSITS', 'SHARES', 'LOCKER'],
+        roles: ['MANAGER', 'CASHIER', 'LOANS', 'DEPOSITS', 'INVESTMENTS', 'SHARES', 'LOCKER'],
         items: otherNotifs.map(n => ({
           id: String(n.notificationID),
           accountNo: n.entityID ? `${n.moduleName || 'Task'} #${n.entityID}` : n.moduleName || undefined,
@@ -910,7 +955,8 @@ export default function TodaysTasksDashboard({
         onNavigate(targetTab, {
           entityId,
           id: entityId,
-          ...(targetTab.startsWith('borrowing-') ? { borrowingId: entityId } : {})
+          ...(targetTab.startsWith('borrowing-') ? { borrowingId: entityId } : {}),
+          ...(targetTab.startsWith('inv-') ? { investmentAccountId: entityId } : {})
         });
       } else {
         onNavigate(targetTab);
@@ -1210,6 +1256,7 @@ export default function TodaysTasksDashboard({
                   { key: 'CASHIER', label: 'कॅशियर' },
                   { key: 'LOANS', label: 'कर्ज विभाग' },
                   { key: 'DEPOSITS', label: 'ठेव विभाग' },
+                  { key: 'INVESTMENTS', label: 'गुंतवणूक विभाग' },
                   { key: 'SHARES', label: 'शेअर्स विभाग' },
                   { key: 'LOCKER', label: 'लॉकर विभाग' }
                 ].map(tab => (

@@ -30,10 +30,34 @@ namespace Bhisi.Api.Services
             _db = db;
         }
 
+        public static void InvalidateBranchCooldown(int branchId)
+        {
+            _lastGenPerBranchUtc.TryRemove(branchId, out _);
+            _lastGenPerBranchUtc.TryRemove(0, out _);
+        }
+
         public async Task<int> GenerateAutoNotificationsAsync(int branchId = 1, bool force = false)
         {
             int createdCount = 0;
             DateTime today = DateTime.Today;
+            DateTime bizToday = today;
+            try
+            {
+                var dateGuard = new BusinessDateGuardService(_db);
+                if (branchId > 0)
+                {
+                    var (activeBizDate, _) = await dateGuard.GetBranchBusinessDateAsync(branchId);
+                    bizToday = activeBizDate.Date;
+                }
+                else
+                {
+                    bizToday = dateGuard.GetIstToday();
+                }
+            }
+            catch
+            {
+                bizToday = today;
+            }
 
             if (!force && _lastGenPerBranchUtc.TryGetValue(branchId, out var lastRun) && DateTime.UtcNow - lastRun < GenCooldown)
             {
@@ -157,6 +181,54 @@ namespace Bhisi.Api.Services
                     {
                         bool isClosed = await _db.BranchDayEndStatuses.AnyAsync(b => b.BranchID == branchId && b.BusinessDate.Date == today && b.IsDayClosed);
                         if (isClosed) shouldComplete = true;
+                    }
+                    else if (notif.ModuleName == "Investments" && notif.EntityName == "InvestmentAccount" && int.TryParse(notif.EntityID, out int invId))
+                    {
+                        var inv = await _db.InvestmentAccounts
+                            .AsNoTracking()
+                            .Include(a => a.InvestmentInstitution)
+                            .Include(a => a.InvestmentScheme)
+                            .FirstOrDefaultAsync(a => a.InvestmentAccountID == invId);
+                        if (inv == null ||
+                            !string.Equals(inv.Status, "Active", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(inv.InvestmentScheme?.InvestmentType, "Share", StringComparison.OrdinalIgnoreCase) ||
+                            inv.MaturityDate.Date > bizToday.AddDays(15))
+                        {
+                            shouldComplete = true;
+                        }
+                        else
+                        {
+                            int daysDiff = (inv.MaturityDate.Date - bizToday).Days;
+                            notif.Priority = daysDiff <= 0 ? "URGENT" : (daysDiff <= 7 ? "HIGH" : "MEDIUM");
+                            notif.DueDate = inv.MaturityDate;
+                            notif.Amount = inv.ExpectedMaturityAmount > 0m ? inv.ExpectedMaturityAmount : inv.PrincipalAmount;
+                        }
+                    }
+                    else if (notif.ModuleName == "Investments" && notif.EntityName == "InvestmentInterestDue" && int.TryParse(notif.EntityID, out int invAccrId))
+                    {
+                        var inv = await _db.InvestmentAccounts
+                            .AsNoTracking()
+                            .Include(a => a.InvestmentScheme)
+                            .FirstOrDefaultAsync(a => a.InvestmentAccountID == invAccrId);
+                        if (inv == null ||
+                            !string.Equals(inv.Status, "Active", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(inv.InvestmentScheme?.InvestmentType, "Share", StringComparison.OrdinalIgnoreCase) ||
+                            inv.MaturityDate.Date <= bizToday)
+                        {
+                            shouldComplete = true;
+                        }
+                        else
+                        {
+                            DateTime cutoff = bizToday.AddDays(-28);
+                            bool recentlyAccrued = await _db.InvestmentInterestAccruals.AsNoTracking()
+                                .AnyAsync(a => a.InvestmentAccountID == invAccrId && a.IsPosted && a.AccrualDate.Date >= cutoff);
+                            bool recentlyReceived = await _db.InvestmentInterestReceipts.AsNoTracking()
+                                .AnyAsync(r => r.InvestmentAccountID == invAccrId && r.ReceiptDate.Date >= cutoff);
+                            if (recentlyAccrued || recentlyReceived)
+                            {
+                                shouldComplete = true;
+                            }
+                        }
                     }
 
                     if (shouldComplete)
@@ -634,6 +706,208 @@ namespace Bhisi.Api.Services
                 }
             }
 
+            // --- 11. Investments (गुंतवणूक मुदतपूर्ती / नूतनीकरण व व्याज आकारणी देय) ---
+            try
+            {
+                DateTime invMaturityHorizon = bizToday.AddDays(15);
+
+                // 11A. Maturing or Overdue Active Deposit Investments (next 15 days + already matured)
+                var invMatQuery = _db.InvestmentAccounts
+                    .AsNoTracking()
+                    .Include(a => a.InvestmentInstitution)
+                    .Include(a => a.InvestmentScheme)
+                    .Where(a => a.Status == "Active" &&
+                                a.MaturityDate.Year >= 2000 &&
+                                a.MaturityDate.Date > a.InvestmentDate.Date &&
+                                a.MaturityDate.Date <= invMaturityHorizon &&
+                                (a.InvestmentScheme == null || a.InvestmentScheme.InvestmentType != "Share"));
+
+                if (branchId > 0)
+                {
+                    invMatQuery = invMatQuery.Where(a => a.BranchID == branchId);
+                }
+
+                var dueInvestments = await invMatQuery
+                    .OrderBy(a => a.MaturityDate)
+                    .Take(50)
+                    .ToListAsync();
+
+                var existingInvMatIds = new HashSet<string>(
+                    await _db.SystemNotifications
+                        .AsNoTracking()
+                        .Where(n => n.BranchID == branchId &&
+                                    n.ModuleName == "Investments" &&
+                                    n.EntityName == "InvestmentAccount" &&
+                                    n.Status == "Active" &&
+                                    n.EntityID != null)
+                        .Select(n => n.EntityID!)
+                        .ToListAsync()
+                );
+
+                foreach (var inv in dueInvestments)
+                {
+                    string invIdStr = inv.InvestmentAccountID.ToString();
+                    if (existingInvMatIds.Contains(invIdStr)) continue;
+
+                    int daysDiff = (inv.MaturityDate.Date - bizToday).Days;
+                    string priority = daysDiff <= 0 ? "URGENT" : (daysDiff <= 7 ? "HIGH" : "MEDIUM");
+                    string statusText = daysDiff < 0
+                        ? $"{Math.Abs(daysDiff)} दिवस मुदतपूर्ती थकीत!"
+                        : (daysDiff == 0 ? "आज मुदतपूर्ती आहे!" : $"{daysDiff} दिवसांत मुदतपूर्ती");
+
+                    string instName = !string.IsNullOrWhiteSpace(inv.InvestmentInstitution?.InstitutionName)
+                        ? inv.InvestmentInstitution!.InstitutionName
+                        : "गुंतवणूक संस्था";
+                    string schemeName = !string.IsNullOrWhiteSpace(inv.InvestmentScheme?.SchemeName)
+                        ? inv.InvestmentScheme!.SchemeName
+                        : "गुंतवणूक ठेव";
+                    string refNo = !string.IsNullOrWhiteSpace(inv.DepositReceiptNo)
+                        ? inv.DepositReceiptNo!
+                        : (!string.IsNullOrWhiteSpace(inv.OldInvestmentNo)
+                            ? inv.OldInvestmentNo!
+                            : (!string.IsNullOrWhiteSpace(inv.InvestmentNo) ? inv.InvestmentNo! : $"INV #{inv.InvestmentAccountID}"));
+                    decimal maturityAmt = inv.ExpectedMaturityAmount > 0m ? inv.ExpectedMaturityAmount : inv.PrincipalAmount;
+
+                    string titlePrefix = daysDiff < 0
+                        ? "१२. गुंतवणूक मुदतपूर्ती थकीत"
+                        : (daysDiff == 0 ? "१२. आज गुंतवणूक मुदतपूर्ती" : "१२. गुंतवणूक मुदतपूर्ती आगामी");
+
+                    _db.SystemNotifications.Add(new SystemNotification
+                    {
+                        BranchID = branchId > 0 ? branchId : inv.BranchID,
+                        ModuleName = "Investments",
+                        NotificationType = "InvestmentMaturity",
+                        Title = $"{titlePrefix} - {instName}",
+                        Description = $"संस्था: {instName} | योजना: {schemeName} | खाते/पावती: {refNo} | मुद्दल: ₹ {inv.PrincipalAmount:N2} | अपेक्षित मुदतपूर्ती: ₹ {maturityAmt:N2} | मुदत तारीख: {inv.MaturityDate:dd/MM/yyyy} ({statusText})",
+                        Priority = priority,
+                        TargetTab = "inv-claim",
+                        EntityName = "InvestmentAccount",
+                        EntityID = invIdStr,
+                        Amount = maturityAmt,
+                        DueDate = inv.MaturityDate,
+                        Status = "Active",
+                        RoleName = "Manager",
+                        CreatedOn = DateTime.Now
+                    });
+                    existingInvMatIds.Add(invIdStr);
+                    createdCount++;
+                }
+
+                // 11B. Active Deposit Investments with Periodic Interest Receipt (MIS >= 30d) or Interest Accrual Overdue (>= 90d)
+                var activeInvQuery = _db.InvestmentAccounts
+                    .AsNoTracking()
+                    .Include(a => a.InvestmentInstitution)
+                    .Include(a => a.InvestmentScheme)
+                    .Where(a => a.Status == "Active" &&
+                                a.InterestRate > 0m &&
+                                a.PrincipalAmount > 0m &&
+                                a.MaturityDate.Date > bizToday &&
+                                a.InvestmentDate.Date <= bizToday.AddDays(-28) &&
+                                (a.InvestmentScheme == null || a.InvestmentScheme.InvestmentType != "Share"));
+
+                if (branchId > 0)
+                {
+                    activeInvQuery = activeInvQuery.Where(a => a.BranchID == branchId);
+                }
+
+                var activeDepositInvs = await activeInvQuery.ToListAsync();
+                if (activeDepositInvs.Count > 0)
+                {
+                    var activeInvIds = activeDepositInvs.Select(a => a.InvestmentAccountID).ToList();
+
+                    var lastAccrualByInv = await _db.InvestmentInterestAccruals
+                        .AsNoTracking()
+                        .Where(a => activeInvIds.Contains(a.InvestmentAccountID) && a.IsPosted)
+                        .GroupBy(a => a.InvestmentAccountID)
+                        .Select(g => new { AccountId = g.Key, LastDate = g.Max(x => x.AccrualDate) })
+                        .ToDictionaryAsync(x => x.AccountId, x => x.LastDate.Date);
+
+                    var lastReceiptByInv = await _db.InvestmentInterestReceipts
+                        .AsNoTracking()
+                        .Where(r => activeInvIds.Contains(r.InvestmentAccountID))
+                        .GroupBy(r => r.InvestmentAccountID)
+                        .Select(g => new { AccountId = g.Key, LastDate = g.Max(x => x.ReceiptDate) })
+                        .ToDictionaryAsync(x => x.AccountId, x => x.LastDate.Date);
+
+                    var existingInvIntIds = new HashSet<string>(
+                        await _db.SystemNotifications
+                            .AsNoTracking()
+                            .Where(n => n.BranchID == branchId &&
+                                        n.ModuleName == "Investments" &&
+                                        n.EntityName == "InvestmentInterestDue" &&
+                                        n.Status == "Active" &&
+                                        n.EntityID != null)
+                            .Select(n => n.EntityID!)
+                            .ToListAsync()
+                    );
+
+                    int interestNotifsAdded = 0;
+                    foreach (var inv in activeDepositInvs.OrderBy(a => a.InvestmentDate))
+                    {
+                        if (interestNotifsAdded >= 30) break;
+
+                        string invIdStr = inv.InvestmentAccountID.ToString();
+                        if (existingInvIntIds.Contains(invIdStr) || existingInvMatIds.Contains(invIdStr)) continue;
+
+                        string calcMethod = inv.InvestmentScheme?.InterestCalculationMethod ?? "Simple";
+                        bool isMis = string.Equals(calcMethod, "MonthlyMIS", StringComparison.OrdinalIgnoreCase);
+
+                        DateTime lastActivity = inv.InvestmentDate.Date;
+                        if (lastAccrualByInv.TryGetValue(inv.InvestmentAccountID, out var lastAccr) && lastAccr > lastActivity)
+                        {
+                            lastActivity = lastAccr;
+                        }
+                        if (lastReceiptByInv.TryGetValue(inv.InvestmentAccountID, out var lastRec) && lastRec > lastActivity)
+                        {
+                            lastActivity = lastRec;
+                        }
+
+                        int daysSinceLast = (bizToday - lastActivity).Days;
+                        int thresholdDays = isMis ? 30 : 90;
+                        if (daysSinceLast < thresholdDays) continue;
+
+                        decimal estInterest = Math.Round(inv.PrincipalAmount * inv.InterestRate * daysSinceLast / 36500m, 2, MidpointRounding.AwayFromZero);
+                        string instName = !string.IsNullOrWhiteSpace(inv.InvestmentInstitution?.InstitutionName)
+                            ? inv.InvestmentInstitution!.InstitutionName
+                            : "गुंतवणूक संस्था";
+                        string refNo = !string.IsNullOrWhiteSpace(inv.DepositReceiptNo)
+                            ? inv.DepositReceiptNo!
+                            : (!string.IsNullOrWhiteSpace(inv.OldInvestmentNo)
+                                ? inv.OldInvestmentNo!
+                                : (!string.IsNullOrWhiteSpace(inv.InvestmentNo) ? inv.InvestmentNo! : $"INV #{inv.InvestmentAccountID}"));
+
+                        _db.SystemNotifications.Add(new SystemNotification
+                        {
+                            BranchID = branchId > 0 ? branchId : inv.BranchID,
+                            ModuleName = "Investments",
+                            NotificationType = isMis ? "InvestmentMisInterestDue" : "InvestmentAccrualDue",
+                            Title = isMis
+                                ? $"१२. गुंतवणूक मासिक व्याज प्राप्ती - {instName}"
+                                : $"१२. गुंतवणूक व्याज आकारणी प्रलंबित - {instName}",
+                            Description = isMis
+                                ? $"संस्था: {instName} | खाते/पावती: {refNo} | {daysSinceLast} दिवसांचे मासिक (MIS) व्याज प्राप्ती बाकी (अंदाजे ₹ {estInterest:N2})."
+                                : $"संस्था: {instName} | खाते/पावती: {refNo} | शेवटची आकारणी: {lastActivity:dd/MM/yyyy} ({daysSinceLast} दिवसांचे अंदाजे व्याज ₹ {estInterest:N2} पोस्टिंग प्रलंबित).",
+                            Priority = isMis ? "HIGH" : "MEDIUM",
+                            TargetTab = "inv-accrual",
+                            EntityName = "InvestmentInterestDue",
+                            EntityID = invIdStr,
+                            Amount = estInterest,
+                            DueDate = bizToday,
+                            Status = "Active",
+                            RoleName = "Manager",
+                            CreatedOn = DateTime.Now
+                        });
+                        existingInvIntIds.Add(invIdStr);
+                        interestNotifsAdded++;
+                        createdCount++;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Serilog.Log.Warning(ex, "Failed generating Investment notifications for branch {BranchId}", branchId);
+            }
+
             if (createdCount > 0)
             {
                 await _db.SaveChangesAsync();
@@ -702,6 +976,7 @@ namespace Bhisi.Api.Services
                 { "Pigmy", counts.GetValueOrDefault("Pigmy", 0) },
                 { "NPA", counts.GetValueOrDefault("NPA", 0) },
                 { "Locker", counts.GetValueOrDefault("Locker", 0) },
+                { "Investments", counts.GetValueOrDefault("Investments", 0) },
                 { "System", counts.GetValueOrDefault("System", 0) }
             };
 

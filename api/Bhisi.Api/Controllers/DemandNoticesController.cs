@@ -363,15 +363,22 @@ namespace Bhisi.Api.Controllers
         [HttpPost("preview")]
         public async Task<ActionResult<object>> PreviewDemandGrid([FromBody] DemandPreviewRequestDto request)
         {
-            if (request == null || request.EmployerId <= 0)
+            if (request == null || (request.EmployerId <= 0 && request.EmployerId != -1))
             {
-                return BadRequest("कृपया खाते प्रकार (नियोक्ता / Employer) निवडा.");
+                return BadRequest("कृपया खाते प्रकार (नियोक्ता / Employer) किंवा 'सर्व खातेदार' निवडा.");
             }
 
-            var employer = await _context.EmployerMasters.AsNoTracking().FirstOrDefaultAsync(e => e.Id == request.EmployerId);
-            if (employer == null)
+            bool isAllCustomersMode = request.EmployerId == -1;
+            string resolvedEmployerName = "सर्व खातेदार (All Active)";
+
+            if (!isAllCustomersMode)
             {
-                return NotFound("निवडलेला नियोक्ता (Employer) सिस्टममध्ये आढळला नाही.");
+                var employer = await _context.EmployerMasters.AsNoTracking().FirstOrDefaultAsync(e => e.Id == request.EmployerId);
+                if (employer == null)
+                {
+                    return NotFound("निवडलेला नियोक्ता (Employer) सिस्टममध्ये आढळला नाही.");
+                }
+                resolvedEmployerName = employer.Name;
             }
 
             var settings = await _context.DemandColumnSettings
@@ -397,12 +404,16 @@ namespace Bhisi.Api.Controllers
             DateTime targetDate = request.DemandDate.Date;
             DateTime monthEndDate = new DateTime(targetDate.Year, targetDate.Month, DateTime.DaysInMonth(targetDate.Year, targetDate.Month));
 
-            var customers = await _context.Customers
+            var customersQuery = _context.Customers
                 .AsNoTracking()
-                .Where(c => c.EmployerId == request.EmployerId &&
-                            !c.IsDeleted &&
-                            c.Status == "Active")
-                .ToListAsync();
+                .Where(c => !c.IsDeleted && c.Status == "Active");
+
+            if (!isAllCustomersMode)
+            {
+                customersQuery = customersQuery.Where(c => c.EmployerId == request.EmployerId);
+            }
+
+            var customers = await customersQuery.ToListAsync();
 
             var rawCustomerIds = customers.Select(c => c.CustomerID).ToList();
             var activeMembersByCust = rawCustomerIds.Any()
@@ -895,7 +906,7 @@ namespace Bhisi.Api.Controllers
             return Ok(new
             {
                 needsSettingsSetup = false,
-                employerName = employer.Name,
+                employerName = resolvedEmployerName,
                 demandDate = targetDate,
                 hasRdZone = rdSettings.Any(),
                 rdZoneSequence = firstRdSeq,
@@ -939,19 +950,28 @@ namespace Bhisi.Api.Controllers
                 else warnings.Add(msg);
             }
 
-            if (request == null || request.EmployerId <= 0)
+            if (request == null || (request.EmployerId <= 0 && request.EmployerId != -1))
             {
                 errors.Add("कृपया नियोक्ता (खाते प्रकार) निवडा.");
                 return Ok(new { isValid = false, errors, warnings, rowIssues });
+            }
+
+            int checkEmployerId = request.EmployerId;
+            if (checkEmployerId == -1)
+            {
+                var defaultAllEmp = await _context.EmployerMasters
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(e => e.Name == "सर्व खातेदार (सामान्य)");
+                checkEmployerId = defaultAllEmp?.Id ?? 0;
             }
 
             DateTime demandDate = request.DemandDate.Date;
             int month = demandDate.Month;
             int year = demandDate.Year;
 
-            bool duplicateExists = await _context.DemandNotices
+            bool duplicateExists = checkEmployerId > 0 && await _context.DemandNotices
                 .AsNoTracking()
-                .AnyAsync(d => d.EmployerId == request.EmployerId &&
+                .AnyAsync(d => d.EmployerId == checkEmployerId &&
                                d.BranchId == (request.BranchId > 0 ? request.BranchId : 1) &&
                                d.Month == month &&
                                d.Year == year &&
@@ -1107,15 +1127,36 @@ namespace Bhisi.Api.Controllers
         [Authorize(Roles = "Admin,SuperAdmin,Super Admin,SystemAdmin,HeadOffice,HO_Manager,HO Manager,GeneralManager,CEO,Chairman,Manager,BranchManager,Branch_Manager")]
         public async Task<ActionResult<object>> SaveDemandGrid([FromBody] SaveDemandGridRequestDto request)
         {
-            if (request == null || request.EmployerId <= 0)
+            if (request == null || (request.EmployerId <= 0 && request.EmployerId != -1))
             {
-                return BadRequest("कृपया वैध नियोक्ता निवडा.");
+                return BadRequest("कृपया वैध नियोक्ता (खाते प्रकार) निवडा.");
             }
 
-            var employer = await _context.EmployerMasters.AsNoTracking().FirstOrDefaultAsync(e => e.Id == request.EmployerId);
-            if (employer == null)
+            int effectiveEmployerId = request.EmployerId;
+            if (effectiveEmployerId == -1)
             {
-                return NotFound("निवडलेला नियोक्ता आढळला नाही.");
+                const string allEmpName = "सर्व खातेदार (सामान्य)";
+                var existingAll = await _context.EmployerMasters.FirstOrDefaultAsync(e => e.Name == allEmpName);
+                if (existingAll == null)
+                {
+                    existingAll = new EmployerMaster
+                    {
+                        Name = allEmpName,
+                        IsActive = true,
+                        CreatedAt = DateTime.Now
+                    };
+                    _context.EmployerMasters.Add(existingAll);
+                    await _context.SaveChangesAsync();
+                }
+                effectiveEmployerId = existingAll.Id;
+            }
+            else
+            {
+                var employer = await _context.EmployerMasters.AsNoTracking().FirstOrDefaultAsync(e => e.Id == effectiveEmployerId);
+                if (employer == null)
+                {
+                    return NotFound("निवडलेला नियोक्ता आढळला नाही.");
+                }
             }
 
             var selectedRows = (request.Rows ?? new List<SaveDemandMemberRowDto>())
@@ -1162,10 +1203,10 @@ namespace Bhisi.Api.Controllers
                 }
                 else
                 {
-                    string prefix = $"DEM-{branchId}-{request.EmployerId}-{year}{month:D2}-";
+                    string prefix = $"DEM-{branchId}-{effectiveEmployerId}-{year}{month:D2}-";
                     var existingNos = await _context.DemandNotices
                         .AsNoTracking()
-                        .Where(d => d.EmployerId == request.EmployerId && d.BranchId == branchId && d.Month == month && d.Year == year)
+                        .Where(d => d.EmployerId == effectiveEmployerId && d.BranchId == branchId && d.Month == month && d.Year == year)
                         .Select(d => d.NoticeNumber)
                         .ToListAsync();
 
@@ -1185,7 +1226,7 @@ namespace Bhisi.Api.Controllers
                         NoticeNumber = $"{prefix}{(maxSeq + 1):D2}",
                         Month = month,
                         Year = year,
-                        EmployerId = request.EmployerId,
+                        EmployerId = effectiveEmployerId,
                         BranchId = branchId,
                         Status = "Pending",
                         CreatedDate = DateTime.UtcNow,

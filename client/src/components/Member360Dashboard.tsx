@@ -343,10 +343,14 @@ export default function Member360Dashboard({ onNavigate }: Member360DashboardPro
     }, [selectedCustomerId]);
 
     const isFetchingCustomers = React.useRef(false);
+    const active360AbortRef = React.useRef<AbortController | null>(null);
 
-    // Fetch customers on load
-    const fetchCustomers = async () => {
+    // Fetch customers on load (skip redundant heavy fetch if fresh cache already loaded)
+    const fetchCustomers = async (force = false) => {
         if (isFetchingCustomers.current) return;
+        if (!force && rawCustomers.length > 0 && getCachedMasterData<any[]>('/api/Customers')) {
+            return;
+        }
         isFetchingCustomers.current = true;
         try {
             setError('');
@@ -388,9 +392,16 @@ export default function Member360Dashboard({ onNavigate }: Member360DashboardPro
         fetchCustomers();
     }, []);
 
-    // Fetch 360 view when customer selection or business date changes
+    // Fetch 360 view when customer selection or business date changes (with AbortController & instant cache hit)
     const fetch360Data = async (forceRefresh = false) => {
         if (!selectedCustomerId) return;
+
+        // Abort any previous in-flight customer 360 request immediately
+        if (active360AbortRef.current) {
+            active360AbortRef.current.abort();
+        }
+        const controller = new AbortController();
+        active360AbortRef.current = controller;
 
         let shouldForceRefresh = forceRefresh;
         try {
@@ -406,40 +417,47 @@ export default function Member360Dashboard({ onNavigate }: Member360DashboardPro
 
         if (shouldForceRefresh) {
             invalidateApiCache('/api/reports/customer360');
-            if (!data) setLoading(true);
+            setLoading(true);
         } else {
             try {
                 const memHit = getCachedMasterData<Member360Data>(memCacheUrl);
                 if (memHit) {
                     setData(memHit);
-                } else {
-                    const cached = sessionStorage.getItem(cacheStorageKey);
-                    if (cached) {
-                        setData(JSON.parse(cached));
-                    } else if (!data) {
-                        setLoading(true);
-                    }
+                    setLoading(false);
+                    setError('');
+                    return; // Fresh in-memory hit (0ms) — skip redundant blocking server call!
                 }
+                const cached = sessionStorage.getItem(cacheStorageKey);
+                if (cached) {
+                    setData(JSON.parse(cached));
+                }
+                setLoading(true);
             } catch {
-                if (!data) setLoading(true);
+                setLoading(true);
             }
         }
 
         setError('');
         try {
             const url = `/Reports/Customer360/${selectedCustomerId}?asOfDate=${encodeURIComponent(activeBusinessDate)}${shouldForceRefresh ? '&refresh=true' : ''}`;
-            const res = await api.get(url);
+            const res = await api.get(url, { signal: controller.signal });
+            if (controller.signal.aborted) return;
             setData(res.data);
             try {
                 sessionStorage.setItem(cacheStorageKey, JSON.stringify(res.data));
             } catch (e) {}
         } catch (err: any) {
+            if (controller.signal.aborted || err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') {
+                return;
+            }
             console.error("Failed to load 360 summary", err);
             const msg = err?.response?.data?.message || (err?.response?.status === 404 ? 'सदर खातेदाराची माहिती उपलब्ध नाही.' : err?.message);
             setError(msg && typeof msg === 'string' && msg.length < 150 ? `खातेदार ३६०° सारांश लोड करता आला नाही (${msg})` : "खातेदार ३६०° सारांश लोड करता आला नाही. सर्व्हर कनेक्शन किंवा लॉगिन तपासा.");
             if (!data) setData(null);
         } finally {
-            setLoading(false);
+            if (!controller.signal.aborted) {
+                setLoading(false);
+            }
         }
     };
 
@@ -447,6 +465,11 @@ export default function Member360Dashboard({ onNavigate }: Member360DashboardPro
         if (selectedCustomerId) {
             fetch360Data();
         }
+        return () => {
+            if (active360AbortRef.current) {
+                active360AbortRef.current.abort();
+            }
+        };
     }, [selectedCustomerId, activeBusinessDate]);
 
     const formatDate = (dateStr?: string | null) => {

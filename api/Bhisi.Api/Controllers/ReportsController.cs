@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.DependencyInjection;
 using Bhisi.Api.Data;
 using Bhisi.Api.Models;
 using Microsoft.AspNetCore.Authorization;
@@ -4650,60 +4651,262 @@ namespace Bhisi.Api.Controllers
                     return Ok(canonicalCachedDto);
                 }
 
-                var savingsAccs = await _context.SavingAccountMasters
-                    .AsNoTracking()
-                    .Where(s => targetCustId != null && s.CustomerID == targetCustId)
-                    .ToListAsync();
+                string branchName = customer?.Branch?.BranchName ?? member?.Branch?.BranchName ?? "Main Branch";
+                var scopeFactory = HttpContext?.RequestServices?.GetService<IServiceScopeFactory>();
 
-                var loanAccs = await _context.LoanAccounts
-                    .AsNoTracking()
-                    .Include(l => l.LoanRate)
-                    .Where(l => (targetCustId != null && l.CustomerID == targetCustId) || (targetMemId != null && l.MemberID == targetMemId))
-                    .ToListAsync();
-
-                var fdAccs = await _context.FdAccounts
-                    .AsNoTracking()
-                    .Where(f => targetCustId != null && f.CustomerID == targetCustId)
-                    .ToListAsync();
-
-                var rdAccs = await _context.RdAccounts
-                    .AsNoTracking()
-                    .Where(r => targetCustId != null && r.CustomerID == targetCustId)
-                    .ToListAsync();
-
-                var pigmyAccs = await _context.PigmyAccounts
-                    .AsNoTracking()
-                    .Where(p => targetCustId != null && p.CustomerID == targetCustId)
-                    .ToListAsync();
-
-                // Calculate share capital accurately from ShareAccounts and MemberOpeningBalances
-                decimal shareCapital = 0;
-                if (targetMemId.HasValue || targetCustId.HasValue)
+                async Task<T> RunScopedAsync<T>(Func<AppDbContext, Task<T>> work)
                 {
-                    shareCapital = await _context.ShareAccounts
-                        .AsNoTracking()
-                        .Where(s => s.Status == "Active" && ((targetMemId.HasValue && s.MemberId == targetMemId.Value) || (targetCustId.HasValue && s.CustomerID == targetCustId.Value)))
-                        .SumAsync(s => (decimal?)s.TotalShareAmount) ?? 0;
-
-                    if (shareCapital == 0 && targetMemId.HasValue)
-                    {
-                        var anyShareAcc = await _context.ShareAccounts.AsNoTracking().FirstOrDefaultAsync(s => s.MemberId == targetMemId.Value);
-                        shareCapital = anyShareAcc?.TotalShareAmount ?? 0;
-                    }
-
-                    if (shareCapital == 0 && targetMemId.HasValue)
-                    {
-                        shareCapital = await _context.MemberOpeningBalances
-                            .AsNoTracking()
-                            .Include(ob => ob.Ledger)
-                            .Where(ob => ob.MemberID == targetMemId.Value && ob.Ledger != null && (
-                                ob.Ledger.AccountType == "Share Capital" || 
-                                ob.Ledger.LedgerName.Contains("भाग") || 
-                                ob.Ledger.LedgerName.Contains("शेअर्स") || 
-                                ob.Ledger.LedgerName.ToLower().Contains("share")))
-                            .SumAsync(ob => (decimal?)ob.Amount) ?? 0;
-                    }
+                    if (scopeFactory == null) return await work(_context);
+                    using var scope = scopeFactory.CreateScope();
+                    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                    return await work(db);
                 }
+
+                // Parallel fan-out across all 6 independent portfolio modules (cuts ~18 sequential SQL RTTs down to ~2 parallel RTTs)
+                var savingsTask = RunScopedAsync(async db =>
+                {
+                    if (!targetCustId.HasValue)
+                        return (Accounts: new List<(int SavingAccountID, string Status, decimal CurrentBalance)>(), Txs: new List<RecentTransactionDto>(), LastTxDate: (string?)null);
+
+                    var accs = await db.SavingAccountMasters
+                        .AsNoTracking()
+                        .Where(s => s.CustomerID == targetCustId.Value)
+                        .Select(s => new { s.SavingAccountID, s.Status, s.CurrentBalance })
+                        .ToListAsync();
+
+                    var mappedAccs = accs.Select(s => (s.SavingAccountID, s.Status, s.CurrentBalance)).ToList();
+                    var txs = new List<RecentTransactionDto>();
+                    string? lastDate = null;
+
+                    if (accs.Count > 0)
+                    {
+                        var ids = accs.Select(s => s.SavingAccountID).ToList();
+                        var rawTxs = await db.SavingTransactions
+                            .AsNoTracking()
+                            .Where(st => ids.Contains(st.SavingAccountID))
+                            .OrderByDescending(st => st.TransactionDate)
+                            .ThenByDescending(st => st.TransactionID)
+                            .Take(20)
+                            .Select(st => new { st.TransactionDate, st.TransactionType, st.Amount, st.VoucherNo })
+                            .ToListAsync();
+
+                        if (rawTxs.Count > 0)
+                        {
+                            lastDate = rawTxs[0].TransactionDate.ToString("yyyy-MM-dd");
+                            foreach (var tx in rawTxs)
+                            {
+                                txs.Add(new RecentTransactionDto
+                                {
+                                    Date = tx.TransactionDate.ToString("yyyy-MM-dd HH:mm"),
+                                    Module = "बचत ठेव (Saving)",
+                                    TransactionType = tx.TransactionType == "Deposit" ? "जमा (Deposit)" : "नावे (Withdrawal)",
+                                    Amount = tx.Amount,
+                                    Branch = branchName,
+                                    VoucherNo = tx.VoucherNo ?? "-"
+                                });
+                            }
+                        }
+                    }
+
+                    return (Accounts: mappedAccs, Txs: txs, LastTxDate: lastDate);
+                });
+
+                var loansTask = RunScopedAsync(async db =>
+                {
+                    var lAccs = await db.LoanAccounts
+                        .AsNoTracking()
+                        .Include(l => l.LoanRate)
+                        .Where(l => (targetCustId != null && l.CustomerID == targetCustId) || (targetMemId != null && l.MemberID == targetMemId))
+                        .ToListAsync();
+
+                    if (lAccs.Count == 0)
+                    {
+                        return (
+                            Accounts: lAccs,
+                            Schedules: new List<LoanInstallmentSchedule>(),
+                            Collections: new List<LoanCollection>(),
+                            Disbursements: new List<(DateTime DisbursementDate, decimal DisbursementAmount)>()
+                        );
+                    }
+
+                    var activeIds = lAccs.Where(l => l.Status == "Active").Select(l => l.LoanAccountID).ToList();
+                    var allIds = lAccs.Select(l => l.LoanAccountID).ToList();
+
+                    var schedules = activeIds.Count > 0
+                        ? await db.LoanInstallmentSchedules
+                            .AsNoTracking()
+                            .Where(s => activeIds.Contains(s.LoanAccountID))
+                            .ToListAsync()
+                        : new List<LoanInstallmentSchedule>();
+
+                    var collections = await db.LoanCollections
+                        .AsNoTracking()
+                        .Include(c => c.Fees!)
+                        .Where(c => allIds.Contains(c.LoanAccountID))
+                        .ToListAsync();
+
+                    var disbs = await db.LoanDisbursements
+                        .AsNoTracking()
+                        .Where(ld => allIds.Contains(ld.LoanAccountID))
+                        .OrderByDescending(ld => ld.DisbursementDate)
+                        .ThenByDescending(ld => ld.LoanDisbursementID)
+                        .Take(20)
+                        .Select(ld => new { ld.DisbursementDate, ld.DisbursementAmount })
+                        .ToListAsync();
+
+                    return (
+                        Accounts: lAccs,
+                        Schedules: schedules,
+                        Collections: collections,
+                        Disbursements: disbs.Select(d => (d.DisbursementDate, d.DisbursementAmount)).ToList()
+                    );
+                });
+
+                var fdTask = RunScopedAsync(async db =>
+                {
+                    if (!targetCustId.HasValue) return new List<(string Status, decimal DepositAmount, DateTime OpeningDate)>();
+                    var list = await db.FdAccounts
+                        .AsNoTracking()
+                        .Where(f => f.CustomerID == targetCustId.Value)
+                        .Select(f => new { f.Status, f.DepositAmount, f.OpeningDate })
+                        .ToListAsync();
+                    return list.Select(f => (f.Status, f.DepositAmount, f.OpeningDate)).ToList();
+                });
+
+                var rdTask = RunScopedAsync(async db =>
+                {
+                    if (!targetCustId.HasValue) return new List<(string Status, decimal TotalDepositedAmount, DateTime OpeningDate)>();
+                    var list = await db.RdAccounts
+                        .AsNoTracking()
+                        .Where(r => r.CustomerID == targetCustId.Value)
+                        .Select(r => new { r.Status, r.TotalDepositedAmount, r.OpeningDate })
+                        .ToListAsync();
+                    return list.Select(r => (r.Status, r.TotalDepositedAmount, r.OpeningDate)).ToList();
+                });
+
+                var pigmyTask = RunScopedAsync(async db =>
+                {
+                    if (!targetCustId.HasValue)
+                        return (Accounts: new List<(int PigmyAccountID, string Status, decimal TotalDepositedAmount, DateTime OpeningDate)>(), Txs: new List<RecentTransactionDto>(), LastTxDate: (string?)null);
+
+                    var pAccs = await db.PigmyAccounts
+                        .AsNoTracking()
+                        .Where(p => p.CustomerID == targetCustId.Value)
+                        .Select(p => new { p.PigmyAccountID, p.Status, p.TotalDepositedAmount, p.OpeningDate })
+                        .ToListAsync();
+
+                    var mapped = pAccs.Select(p => (p.PigmyAccountID, p.Status, p.TotalDepositedAmount, p.OpeningDate)).ToList();
+                    string? lastDate = pAccs.OrderByDescending(p => p.OpeningDate).FirstOrDefault()?.OpeningDate.ToString("yyyy-MM-dd");
+                    var txs = new List<RecentTransactionDto>();
+
+                    if (pAccs.Count > 0)
+                    {
+                        var ids = pAccs.Select(p => p.PigmyAccountID).ToList();
+                        var pCols = await db.PigmyCollections
+                            .AsNoTracking()
+                            .Where(pc => ids.Contains(pc.PigmyAccountId))
+                            .OrderByDescending(pc => pc.CollectionDate)
+                            .ThenByDescending(pc => pc.CollectionId)
+                            .Take(20)
+                            .Select(pc => new { pc.CollectionDate, pc.CollectionAmount, pc.ReceiptNo })
+                            .ToListAsync();
+
+                        var pTxs = await db.PigmyTransactions
+                            .AsNoTracking()
+                            .Where(pt => ids.Contains(pt.PigmyAccountID))
+                            .OrderByDescending(pt => pt.TransactionDate)
+                            .ThenByDescending(pt => pt.PigmyTransactionID)
+                            .Take(20)
+                            .Select(pt => new { pt.TransactionDate, pt.CrAmount, pt.DrAmount, pt.ReferenceId })
+                            .ToListAsync();
+
+                        DateTime? latestPigmyDate = pCols.Count > 0 ? pCols[0].CollectionDate : (DateTime?)null;
+                        if (pTxs.Count > 0 && (!latestPigmyDate.HasValue || pTxs[0].TransactionDate > latestPigmyDate.Value))
+                        {
+                            latestPigmyDate = pTxs[0].TransactionDate;
+                        }
+                        if (latestPigmyDate.HasValue)
+                        {
+                            lastDate = latestPigmyDate.Value.ToString("yyyy-MM-dd");
+                        }
+
+                        foreach (var col in pCols)
+                        {
+                            txs.Add(new RecentTransactionDto
+                            {
+                                Date = col.CollectionDate.ToString("yyyy-MM-dd HH:mm"),
+                                Module = "पिग्मी ठेव (Pigmy)",
+                                TransactionType = "जमा (Collection)",
+                                Amount = col.CollectionAmount,
+                                Branch = branchName,
+                                VoucherNo = col.ReceiptNo ?? "-"
+                            });
+                        }
+
+                        foreach (var ptx in pTxs)
+                        {
+                            bool isPigmyCredit = ptx.CrAmount > 0 && ptx.DrAmount <= 0;
+                            txs.Add(new RecentTransactionDto
+                            {
+                                Date = ptx.TransactionDate.ToString("yyyy-MM-dd HH:mm"),
+                                Module = "पिग्मी ठेव (Pigmy)",
+                                TransactionType = isPigmyCredit ? "जमा (Deposit)" : "नावे / वर्ग (Withdrawal)",
+                                Amount = isPigmyCredit ? ptx.CrAmount : ptx.DrAmount,
+                                Branch = branchName,
+                                VoucherNo = ptx.ReferenceId ?? "-"
+                            });
+                        }
+                    }
+
+                    return (Accounts: mapped, Txs: txs, LastTxDate: lastDate);
+                });
+
+                var sharesTask = RunScopedAsync(async db =>
+                {
+                    if (!targetMemId.HasValue && !targetCustId.HasValue) return 0m;
+
+                    var shRows = await db.ShareAccounts
+                        .AsNoTracking()
+                        .Where(s => (targetMemId.HasValue && s.MemberId == targetMemId.Value) || (targetCustId.HasValue && s.CustomerID == targetCustId.Value))
+                        .Select(s => new { s.Status, s.TotalShareAmount })
+                        .ToListAsync();
+
+                    decimal cap = shRows.Where(s => s.Status == "Active").Sum(s => s.TotalShareAmount);
+                    if (cap == 0 && shRows.Count > 0)
+                    {
+                        cap = shRows[0].TotalShareAmount;
+                    }
+                    if (cap == 0 && targetMemId.HasValue)
+                    {
+                        cap = await db.MemberOpeningBalances
+                            .AsNoTracking()
+                            .Where(ob => ob.MemberID == targetMemId.Value && ob.Ledger != null && (
+                                ob.Ledger.AccountType == "Share Capital" ||
+                                ob.Ledger.LedgerName.Contains("भाग") ||
+                                ob.Ledger.LedgerName.Contains("शेअर्स") ||
+                                ob.Ledger.LedgerName.ToLower().Contains("share")))
+                            .SumAsync(ob => (decimal?)ob.Amount) ?? 0m;
+                    }
+                    return cap;
+                });
+
+                if (scopeFactory != null)
+                {
+                    await Task.WhenAll(savingsTask, loansTask, fdTask, rdTask, pigmyTask, sharesTask);
+                }
+
+                var savingsRes = await savingsTask;
+                var loansRes = await loansTask;
+                var fdAccs = await fdTask;
+                var rdAccs = await rdTask;
+                var pigmyRes = await pigmyTask;
+                decimal shareCapital = await sharesTask;
+
+                var savingsAccs = savingsRes.Accounts;
+                var loanAccs = loansRes.Accounts;
+                var memberSchedules = loansRes.Schedules;
+                var memberLoanCollections = loansRes.Collections;
+                var pigmyAccs = pigmyRes.Accounts;
 
                 var activeSavingsAccs = savingsAccs.Where(s => s.Status == "Active").ToList();
                 var activeFdAccs = fdAccs.Where(f => f.Status == "Active" || f.Status == "Matured").ToList();
@@ -4714,20 +4917,6 @@ namespace Bhisi.Api.Controllers
                 var totalDeposits = activeSavingsAccs.Sum(s => s.CurrentBalance) + activeFdAccs.Sum(f => f.DepositAmount) + activeRdAccs.Sum(r => r.TotalDepositedAmount) + activePigmyAccs.Sum(p => p.TotalDepositedAmount);
 
                 decimal totalLoansOutstanding = 0;
-                var activeLoanIds = loanAccs.Where(l => l.Status == "Active").Select(l => l.LoanAccountID).ToList();
-                var allLoanIds = loanAccs.Select(l => l.LoanAccountID).ToList();
-
-                var memberSchedules = await _context.LoanInstallmentSchedules
-                    .AsNoTracking()
-                    .Where(s => activeLoanIds.Contains(s.LoanAccountID))
-                    .ToListAsync();
-
-                var memberLoanCollections = await _context.LoanCollections
-                    .AsNoTracking()
-                    .Include(c => c.Fees!)
-                    .Where(c => allLoanIds.Contains(c.LoanAccountID))
-                    .ToListAsync();
-
                 foreach (var l in loanAccs)
                 {
                     if (l.Status == "Active")
@@ -4752,153 +4941,32 @@ namespace Bhisi.Api.Controllers
                     }
                 }
 
-                // Last Tx dates
-                string? lastSavingTxDate = null;
-                if (savingsAccs.Any())
-                {
-                    var savingAccIds = savingsAccs.Select(s => s.SavingAccountID).ToList();
-                    var lastSavingTx = await _context.SavingTransactions
-                        .AsNoTracking()
-                        .Where(st => savingAccIds.Contains(st.SavingAccountID))
-                        .OrderByDescending(st => st.TransactionDate)
-                        .ThenByDescending(st => st.TransactionID)
-                        .FirstOrDefaultAsync();
-                    if (lastSavingTx != null)
-                    {
-                        lastSavingTxDate = lastSavingTx.TransactionDate.ToString("yyyy-MM-dd");
-                    }
-                }
-
+                string? lastSavingTxDate = savingsRes.LastTxDate;
+                string? lastPigmyTxDate = pigmyRes.LastTxDate;
                 string? lastLoanTxDate = null;
-                if (loanAccs.Any())
+
+                var recentTxs = new List<RecentTransactionDto>(savingsRes.Txs.Count + pigmyRes.Txs.Count + 40);
+                recentTxs.AddRange(savingsRes.Txs);
+                recentTxs.AddRange(pigmyRes.Txs);
+
+                if (loanAccs.Count > 0)
                 {
-                    var loanAccIds = loanAccs.Select(l => l.LoanAccountID).ToList();
-                    var lastCollection = memberLoanCollections
-                        .OrderByDescending(lc => lc.CollectionDate)
-                        .ThenByDescending(lc => lc.LoanCollectionID)
-                        .FirstOrDefault();
-                    if (lastCollection != null)
-                    {
-                        lastLoanTxDate = lastCollection.CollectionDate.ToString("yyyy-MM-dd");
-                    }
-                    else
-                    {
-                        var lastDisb = await _context.LoanDisbursements
-                            .AsNoTracking()
-                            .Where(ld => loanAccIds.Contains(ld.LoanAccountID))
-                            .OrderByDescending(ld => ld.DisbursementDate)
-                            .ThenByDescending(ld => ld.LoanDisbursementID)
-                            .FirstOrDefaultAsync();
-                        if (lastDisb != null)
-                        {
-                            lastLoanTxDate = lastDisb.DisbursementDate.ToString("yyyy-MM-dd");
-                        }
-                    }
-                }
-
-                string? lastPigmyTxDate = pigmyAccs.OrderByDescending(p => p.OpeningDate).FirstOrDefault()?.OpeningDate.ToString("yyyy-MM-dd");
-
-                // Build recent transactions list (merged)
-                var recentTxs = new List<RecentTransactionDto>();
-                string branchName = customer?.Branch?.BranchName ?? member?.Branch?.BranchName ?? "Main Branch";
-
-                // 1. Savings Tx
-                if (savingsAccs.Any())
-                {
-                    var savingAccIds = savingsAccs.Select(s => s.SavingAccountID).ToList();
-                    var savingTxs = await _context.SavingTransactions
-                        .AsNoTracking()
-                        .Include(st => st.SavingAccount)
-                        .Where(st => savingAccIds.Contains(st.SavingAccountID))
-                        .OrderByDescending(st => st.TransactionDate)
-                        .ThenByDescending(st => st.TransactionID)
-                        .Take(20)
-                        .ToListAsync();
-
-                    foreach (var tx in savingTxs)
-                    {
-                        recentTxs.Add(new RecentTransactionDto
-                        {
-                            Date = tx.TransactionDate.ToString("yyyy-MM-dd HH:mm"),
-                            Module = "बचत ठेव (Saving)",
-                            TransactionType = tx.TransactionType == "Deposit" ? "जमा (Deposit)" : "नावे (Withdrawal)",
-                            Amount = tx.Amount,
-                            Branch = branchName,
-                            VoucherNo = tx.VoucherNo ?? "-"
-                        });
-                    }
-                }
-
-                // 2. Pigmy Tx (Collections + Transfers/Withdrawals)
-                if (pigmyAccs.Any())
-                {
-                    var pigmyAccIds = pigmyAccs.Select(p => p.PigmyAccountID).ToList();
-                    var pigmyCols = await _context.PigmyCollections
-                        .AsNoTracking()
-                        .Where(pc => pigmyAccIds.Contains(pc.PigmyAccountId))
-                        .OrderByDescending(pc => pc.CollectionDate)
-                        .ThenByDescending(pc => pc.CollectionId)
-                        .Take(20)
-                        .ToListAsync();
-
-                    var pigmyTxs = await _context.PigmyTransactions
-                        .AsNoTracking()
-                        .Where(pt => pigmyAccIds.Contains(pt.PigmyAccountID))
-                        .OrderByDescending(pt => pt.TransactionDate)
-                        .ThenByDescending(pt => pt.PigmyTransactionID)
-                        .Take(20)
-                        .ToListAsync();
-
-                    DateTime? latestPigmyDate = null;
-                    if (pigmyCols.Any()) latestPigmyDate = pigmyCols.First().CollectionDate;
-                    if (pigmyTxs.Any() && (!latestPigmyDate.HasValue || pigmyTxs.First().TransactionDate > latestPigmyDate.Value))
-                    {
-                        latestPigmyDate = pigmyTxs.First().TransactionDate;
-                    }
-                    if (latestPigmyDate.HasValue)
-                    {
-                        lastPigmyTxDate = latestPigmyDate.Value.ToString("yyyy-MM-dd");
-                    }
-
-                    foreach (var col in pigmyCols)
-                    {
-                        recentTxs.Add(new RecentTransactionDto
-                        {
-                            Date = col.CollectionDate.ToString("yyyy-MM-dd HH:mm"),
-                            Module = "पिग्मी ठेव (Pigmy)",
-                            TransactionType = "जमा (Collection)",
-                            Amount = col.CollectionAmount,
-                            Branch = branchName,
-                            VoucherNo = col.ReceiptNo ?? "-"
-                        });
-                    }
-
-                    foreach (var ptx in pigmyTxs)
-                    {
-                        bool isPigmyCredit = ptx.CrAmount > 0 && ptx.DrAmount <= 0;
-                        recentTxs.Add(new RecentTransactionDto
-                        {
-                            Date = ptx.TransactionDate.ToString("yyyy-MM-dd HH:mm"),
-                            Module = "पिग्मी ठेव (Pigmy)",
-                            TransactionType = isPigmyCredit ? "जमा (Deposit)" : "नावे / वर्ग (Withdrawal)",
-                            Amount = isPigmyCredit ? ptx.CrAmount : ptx.DrAmount,
-                            Branch = branchName,
-                            VoucherNo = ptx.ReferenceId ?? "-"
-                        });
-                    }
-                }
-
-                // 3. Loan Collections Tx
-                if (loanAccs.Any())
-                {
-                    var loanAccIds = loanAccs.Select(l => l.LoanAccountID).ToList();
-                    var collections = memberLoanCollections
+                    var orderedCollections = memberLoanCollections
                         .OrderByDescending(lc => lc.CollectionDate)
                         .ThenByDescending(lc => lc.LoanCollectionID)
                         .Take(20)
                         .ToList();
 
-                    foreach (var col in collections)
+                    if (orderedCollections.Count > 0)
+                    {
+                        lastLoanTxDate = orderedCollections[0].CollectionDate.ToString("yyyy-MM-dd");
+                    }
+                    else if (loansRes.Disbursements.Count > 0)
+                    {
+                        lastLoanTxDate = loansRes.Disbursements[0].DisbursementDate.ToString("yyyy-MM-dd");
+                    }
+
+                    foreach (var col in orderedCollections)
                     {
                         decimal colFees = col.Fees?.Sum(f => f.Amount) ?? 0m;
                         recentTxs.Add(new RecentTransactionDto
@@ -4912,16 +4980,7 @@ namespace Bhisi.Api.Controllers
                         });
                     }
 
-                    var disbursements = await _context.LoanDisbursements
-                        .AsNoTracking()
-                        .Include(ld => ld.LoanAccount)
-                        .Where(ld => loanAccIds.Contains(ld.LoanAccountID))
-                        .OrderByDescending(ld => ld.DisbursementDate)
-                        .ThenByDescending(ld => ld.LoanDisbursementID)
-                        .Take(20)
-                        .ToListAsync();
-
-                    foreach (var disb in disbursements)
+                    foreach (var disb in loansRes.Disbursements)
                     {
                         recentTxs.Add(new RecentTransactionDto
                         {
@@ -4990,14 +5049,14 @@ namespace Bhisi.Api.Controllers
                             Accounts = activeFdAccs.Count,
                             Balance = activeFdAccs.Sum(f => f.DepositAmount),
                             StatusColor = activeFdAccs.Any(f => f.Status == "Active") ? "Green" : (activeFdAccs.Any() ? "Yellow" : "Gray"),
-                            LastTxDate = fdAccs.OrderByDescending(f => f.OpeningDate).FirstOrDefault()?.OpeningDate.ToString("yyyy-MM-dd")
+                            LastTxDate = fdAccs.Count > 0 ? fdAccs.Max(f => f.OpeningDate).ToString("yyyy-MM-dd") : null
                         },
                         RecurringDeposits = new ProductSummaryDto
                         {
                             Accounts = activeRdAccs.Count,
                             Balance = activeRdAccs.Sum(r => r.TotalDepositedAmount),
                             StatusColor = activeRdAccs.Any(r => r.Status == "Active") ? "Green" : (activeRdAccs.Any() ? "Yellow" : "Gray"),
-                            LastTxDate = rdAccs.OrderByDescending(r => r.OpeningDate).FirstOrDefault()?.OpeningDate.ToString("yyyy-MM-dd")
+                            LastTxDate = rdAccs.Count > 0 ? rdAccs.Max(r => r.OpeningDate).ToString("yyyy-MM-dd") : null
                         },
                         Pigmy = new ProductSummaryDto
                         {
@@ -5025,9 +5084,9 @@ namespace Bhisi.Api.Controllers
                     RecentTransactions = recentTxs
                 };
 
-                // Cache Member 360 result for 15 seconds under both lookup key and canonical customer/member key
-                _cache.Set(cacheKey, dto, TimeSpan.FromSeconds(15));
-                _cache.Set(canonicalCacheKey, dto, TimeSpan.FromSeconds(15));
+                // Cache Member 360 result for 45 seconds under both lookup key and canonical customer/member key
+                _cache.Set(cacheKey, dto, TimeSpan.FromSeconds(45));
+                _cache.Set(canonicalCacheKey, dto, TimeSpan.FromSeconds(45));
 
                 return Ok(dto);
             }

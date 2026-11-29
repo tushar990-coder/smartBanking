@@ -321,6 +321,20 @@ const InvestmentMaturityClaim: React.FC<InvestmentMaturityClaimProps> = ({ onNav
     }
   };
 
+  // Auto-select Investment account when navigated from Today's Tasks / Notification Center
+  useEffect(() => {
+    if (accounts.length === 0 || selectedAccountId > 0) return;
+    const params = new URLSearchParams(window.location.search);
+    const targetId = Number(params.get('investmentAccountId') || params.get('entityId') || params.get('id') || 0);
+    if (targetId > 0) {
+      const matched = accounts.find((a) => a.investmentAccountID === targetId);
+      if (matched) {
+        setSelectedAccountId(matched.investmentAccountID);
+        initializeAccountDefaults(matched, txnDate);
+      }
+    }
+  }, [accounts, schemes, voucherMappings]);
+
   // Recalculate auto premature interest when txnDate or preRevisedRate changes (unless manually edited)
   useEffect(() => {
     if (!selectedAccount || isPreInterestManual) return;

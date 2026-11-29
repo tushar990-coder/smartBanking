@@ -395,17 +395,31 @@ namespace Bhisi.Api.Controllers
 
         // GET: api/FdAccounts
         [HttpGet]
-        public async Task<ActionResult<IEnumerable<object>>> GetFdAccounts([FromQuery] int? branchId, [FromQuery] int? customerId = null, [FromQuery] string? status = null, [FromQuery] bool excludeOpeningBalance = false)
+        public async Task<ActionResult<IEnumerable<object>>> GetFdAccounts(
+            [FromQuery] int? branchId,
+            [FromQuery] int? customerId = null,
+            [FromQuery] string? status = null,
+            [FromQuery] bool excludeOpeningBalance = false,
+            [FromQuery] bool light = false,
+            [FromQuery] bool activeOnly = false)
         {
-            await HealOrphanedRenewalsInternalAsync();
+            if (!light)
+            {
+                await HealOrphanedRenewalsInternalAsync();
+            }
 
             var query = _context.FdAccounts
                 .AsNoTracking()
-                .AsSplitQuery()
-                .Include(f => f.Customer)
-                .Include(f => f.FdScheme)
-                .Include(f => f.Branch)
                 .AsQueryable();
+
+            if (!light)
+            {
+                query = query
+                    .AsSplitQuery()
+                    .Include(f => f.Customer)
+                    .Include(f => f.FdScheme)
+                    .Include(f => f.Branch);
+            }
 
             var (isHO, userBranchId) = GetUserBranchInfo();
             if (!isHO && userBranchId.HasValue && userBranchId.Value > 0)
@@ -422,7 +436,11 @@ namespace Bhisi.Api.Controllers
                 query = query.Where(f => f.CustomerID == customerId.Value);
             }
 
-            if (!string.IsNullOrWhiteSpace(status))
+            if (activeOnly)
+            {
+                query = query.Where(f => f.Status != "Closed" && f.Status != "Renewed");
+            }
+            else if (!string.IsNullOrWhiteSpace(status))
             {
                 query = query.Where(f => f.Status == status);
             }
@@ -501,7 +519,9 @@ namespace Bhisi.Api.Controllers
                 .ToListAsync();
 
             var accIds = accountsList.Select(x => x.FdAccountID).ToList();
-            var postingBreakdowns = await Helpers.FdInterestSettlementHelper.ResolveVerifiedPostingBreakdownMapAsync(_context, accIds);
+            var postingBreakdowns = light
+                ? new Dictionary<int, Helpers.FdPostingBreakdown>()
+                : await Helpers.FdInterestSettlementHelper.ResolveVerifiedPostingBreakdownMapAsync(_context, accIds);
 
             var accounts = accountsList.Select(f => {
                 var breakdown = postingBreakdowns.TryGetValue(f.FdAccountID, out var bd)

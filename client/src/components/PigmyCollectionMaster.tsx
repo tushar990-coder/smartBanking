@@ -21,11 +21,13 @@ import {
   CalendarDaysIcon,
   ExclamationTriangleIcon,
   XMarkIcon,
-  CreditCardIcon
+  CreditCardIcon,
+  TrashIcon
 } from '@heroicons/react/24/outline';
 import { Lock, Unlock, AlertCircle } from 'lucide-react';
 import BankLedgerSelect from './common/BankLedgerSelect';
 import { getCachedMasterData } from '../utils/apiCache';
+import { parseMonthlyExcelHeaders } from '../utils/pigmyExcelDateParser';
 
 interface Customer {
   customerID: number;
@@ -248,8 +250,21 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
     totalAmount: number;
     accountsCount: number;
     monthYear: string;
+    monthKey?: string;
     schemeNames?: string[];
+    voucheredCount?: number;
+    remittedCount?: number;
+    unremittedCount?: number;
+    minDate?: string | null;
+    maxDate?: string | null;
+    distinctDays?: number;
+    existingDates?: string[];
+    existingAccountDates?: string[];
+    canBatchDelete?: boolean;
+    deleteBlockReason?: string | null;
   } | null>(null);
+  const [monthlyImportMode, setMonthlyImportMode] = useState<'FULL' | 'MISSING_DAYS_ONLY'>('FULL');
+  const [acknowledgeTotalMismatch, setAcknowledgeTotalMismatch] = useState<boolean>(false);
   const [monthlyImportPreview, setMonthlyImportPreview] = useState<{
     fileName: string;
     totalRows: number;
@@ -257,6 +272,20 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
     totalDepositEntries: number;
     totalAmount: number;
     columns: string[];
+    daysInMonth?: number;
+    swapCorrectedCount?: number;
+    missingStartDays1To12?: boolean;
+    excelGrandTotal?: number;
+    totalMismatchDiff?: number;
+    openingDateSkippedCount?: number;
+    openingDateSkippedAmount?: number;
+    openingDateSkippedSamples?: Array<{
+      accountNo: string;
+      customerName: string;
+      openingDate: string;
+      dateStr: string;
+      amount: number;
+    }>;
     schemeSummary?: Array<{
       schemeId: number;
       schemeName: string;
@@ -288,6 +317,50 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
     minFutureDate?: string;
     maxFutureDate?: string;
   } | null>(null);
+
+  // Imported Monthly Batches & Safe Batch Delete Modal State
+  const canDeleteMonthlyBatch = isHOUser || user?.role === 'Manager' || user?.role === 'BranchManager';
+  const [monthlyBatches, setMonthlyBatches] = useState<Array<{
+    agentId: number;
+    agentName: string;
+    schemeId: number;
+    schemeName: string;
+    monthYear: string;
+    monthLabel: string;
+    collectionSource: string;
+    entriesCount: number;
+    accountsCount: number;
+    distinctDays: number;
+    minDate: string;
+    maxDate: string;
+    totalAmount: number;
+    voucheredCount: number;
+    remittedCount: number;
+    unremittedCount: number;
+    closedAccountCount: number;
+    hasDayEndClosed: boolean;
+    missingStartDays: boolean;
+    canBatchDelete: boolean;
+    deleteBlockReason?: string | null;
+  }>>([]);
+  const [loadingMonthlyBatches, setLoadingMonthlyBatches] = useState<boolean>(false);
+  const [batchDeleteTarget, setBatchDeleteTarget] = useState<{
+    agentId: number;
+    agentName: string;
+    schemeId?: number | null;
+    schemeName?: string;
+    monthYear: string;
+    monthLabel: string;
+    collectionSource?: string;
+    entriesCount: number;
+    accountsCount: number;
+    minDate?: string | null;
+    maxDate?: string | null;
+    totalAmount: number;
+  } | null>(null);
+  const [batchDeleteReason, setBatchDeleteReason] = useState<string>('');
+  const [batchDeleteConfirmed, setBatchDeleteConfirmed] = useState<boolean>(false);
+  const [batchDeleting, setBatchDeleting] = useState<boolean>(false);
   const [previewFilter, setPreviewFilter] = useState<'all' | 'valid' | 'invalid'>('all');
   const [dailyInvalidImports, setDailyInvalidImports] = useState<Array<{ rawAcc: string; rawAmt: number; reason: string }>>([]);
   const [monthlySaving, setMonthlySaving] = useState(false);
@@ -1147,10 +1220,12 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
     reader.onload = (evt) => {
       try {
         const bstr = evt.target?.result;
-        const wb = XLSX.read(bstr, { type: 'binary', cellDates: true });
+        // Read with cellDates: false so SheetJS preserves exact Excel serials & formatted display text (cell.w)
+        // without the IST LMT -10s midnight rollback bug!
+        const wb = XLSX.read(bstr, { type: 'binary', cellDates: false });
         const wsName = wb.SheetNames[0];
         const ws = wb.Sheets[wsName];
-        const rawRows: any[][] = XLSX.utils.sheet_to_json(ws, { header: 1 });
+        const rawRows: any[][] = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true });
 
         if (!rawRows || rawRows.length < 2) {
           toast.error('एक्सेल शीटमध्ये डेटा ओळी सापडल्या नाहीत.');
@@ -1158,52 +1233,28 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
         }
 
         const headerRow = rawRows[0] || [];
-        let cbsAccColIdx = -1;
-        let accColIdx = 0;
-        let schemeColIdx = -1;
-        let nameColIdx = 1;
-        let agentColIdx = -1;
-        let totalColIdx = -1;
-
-        let detectedMonth: number | null = null;
-        let detectedYear: number | null = null;
-
-        // Auto-detect month and year from column headers (e.g. 01/08 or 01-08-2026 or 01/08/2026)
-        headerRow.forEach((cellVal: any) => {
-          const str = String(cellVal || '').trim();
-          const match = str.match(/^(\d{1,2})[\/\-](\d{1,2})(?:[\/\-](\d{2,4}))?/);
-          if (match) {
-            const m = parseInt(match[2]);
-            if (m >= 1 && m <= 12 && !detectedMonth) {
-              detectedMonth = m;
-            }
-            if (match[3] && !detectedYear) {
-              const y = parseInt(match[3]);
-              detectedYear = y < 100 ? 2000 + y : y;
-            }
-          }
-        });
-
-        // If not in headers, try detecting from file name (e.g. 2026-08 or 2026_08 or 08_2026)
-        if (!detectedMonth || !detectedYear) {
-          const fnMatch = file.name.match(/(\d{4})[-_](\d{1,2})/);
-          if (fnMatch) {
-            if (!detectedYear) detectedYear = parseInt(fnMatch[1]);
-            if (!detectedMonth) {
-              const m = parseInt(fnMatch[2]);
-              if (m >= 1 && m <= 12) detectedMonth = m;
-            }
-          }
-        }
-
-        const currentYear = new Date().getFullYear();
-        const effectiveYear = detectedYear || (selectedMonth ? parseInt(selectedMonth.split('-')[0]) : currentYear);
+        const parsedHeaders = parseMonthlyExcelHeaders(ws, headerRow, file.name, selectedMonth);
+        const {
+          cbsAccColIdx,
+          accColIdx,
+          schemeColIdx,
+          nameColIdx,
+          totalColIdx,
+          detectedMonth,
+          detectedYear,
+          effectiveMonth,
+          effectiveYear,
+          dayColMap,
+          swapCorrectedCount,
+          missingStartDays1To12,
+          daysInEffectiveMonth
+        } = parsedHeaders;
 
         // Mismatch validation: if user already had a month selected, verify it matches
         if (selectedMonth && detectedMonth) {
           const [selYearStr, selMonthStr] = selectedMonth.split('-');
-          const selYear = parseInt(selYearStr);
-          const selMonth = parseInt(selMonthStr);
+          const selYear = parseInt(selYearStr, 10);
+          const selMonth = parseInt(selMonthStr, 10);
 
           if (selMonth !== detectedMonth || (detectedYear && selYear !== detectedYear)) {
             const detectedStr = `${String(detectedMonth).padStart(2, '0')}/${detectedYear || selYear}`;
@@ -1228,87 +1279,40 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
           setSelectedMonth(autoMonthStr);
         }
 
-        const effectiveMonth = detectedMonth || (selectedMonth ? parseInt(selectedMonth.split('-')[1]) : (new Date().getMonth() + 1));
+        if (dayColMap.length === 0) {
+          toast.error('पत्रकात दिवसांचे कॉलम्स (उदा. 01/04 ते 30/04) सापडले नाहीत.');
+          return;
+        }
 
         const agentEligibleAccounts = accounts.filter(acc => {
           const aId = acc.pigmyAgentID || getAgentId(acc.pigmyAgent) || getAgentId(acc.agent);
           return aId === Number(selectedMonthlyAgentId) && acc.status === 'Active';
         });
 
-        const dayColMap: { colIdx: number; day: number; dateStr: string; label: string }[] = [];
-
-        headerRow.forEach((cellVal: any, cIdx: number) => {
-          const str = String(cellVal || '').trim();
-          if (/total|एकूण/i.test(str)) {
-            totalColIdx = cIdx;
-            return;
-          }
-          if (/^(खाते क्र|account\s*no)/i.test(str)) {
-            cbsAccColIdx = cIdx;
-            if (accColIdx === 0 && cIdx !== 0) accColIdx = cIdx;
-            return;
-          }
-          if (/(योजना|scheme)/i.test(str)) {
-            schemeColIdx = cIdx;
-            return;
-          }
-          if (/^(एजंट|agent)/i.test(str)) {
-            agentColIdx = cIdx;
-            return;
-          }
-          if (/(जुना|old|legacy|acc|खाते)/i.test(str) && !/नाव|name|खातेदार/i.test(str)) {
-            accColIdx = cIdx;
-            return;
-          }
-          if (/नाव|name|खातेदार/i.test(str)) {
-            nameColIdx = cIdx;
-            return;
-          }
-          if (cIdx === 0 && !str) {
-            accColIdx = cIdx;
-            return;
-          }
-          if (cIdx === 1 && !str && nameColIdx === 1) {
-            return;
-          }
-
-          const dateMatch = str.match(/^(\d{1,2})[\/\-](\d{1,2})/);
-          if (dateMatch) {
-            const d = parseInt(dateMatch[1]);
-            const m = parseInt(dateMatch[2]);
-            if (d >= 1 && d <= 31) {
-              const colMonth = (m >= 1 && m <= 12) ? m : effectiveMonth;
-              const fullDateStr = `${effectiveYear}-${String(colMonth).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-              dayColMap.push({ colIdx: cIdx, day: d, dateStr: fullDateStr, label: str });
-            }
-          } else if (cIdx > 1) {
-            const num = parseInt(str);
-            if (!isNaN(num) && num >= 1 && num <= 31) {
-              const fullDateStr = `${effectiveYear}-${String(effectiveMonth).padStart(2, '0')}-${String(num).padStart(2, '0')}`;
-              dayColMap.push({ colIdx: cIdx, day: num, dateStr: fullDateStr, label: String(num) });
-            }
-          }
-        });
-
-        if (dayColMap.length === 0) {
-          toast.error('पत्रकात दिवसांचे कॉलम्स (उदा. 01/04 ते 30/04) सापडले नाहीत.');
-          return;
-        }
-
         const previewRows: any[] = [];
         const skippedRows: any[] = [];
+        const openingDateSkippedSamples: Array<{
+          accountNo: string;
+          customerName: string;
+          openingDate: string;
+          dateStr: string;
+          amount: number;
+        }> = [];
+        let openingDateSkippedCount = 0;
+        let openingDateSkippedAmount = 0;
         let totalEntries = 0;
         let grandTotal = 0;
+        let excelGrandTotal = 0;
 
         for (let r = 1; r < rawRows.length; r++) {
           const rowData = rawRows[r];
           if (!rowData || rowData.length === 0) continue;
 
-          const rawCbsAcc = cbsAccColIdx >= 0 ? String(rowData[cbsAccColIdx] || '').trim() : '';
-          const rawLegacyAcc = String(rowData[accColIdx] || '').trim();
+          const rawCbsAcc = cbsAccColIdx >= 0 ? String(rowData[cbsAccColIdx] ?? '').trim() : '';
+          const rawLegacyAcc = String(rowData[accColIdx] ?? '').trim();
           const rawAcc = rawCbsAcc || rawLegacyAcc;
-          const rawSchemeText = schemeColIdx >= 0 ? String(rowData[schemeColIdx] || '').trim() : '';
-          const rawName = String(rowData[nameColIdx] || '').trim();
+          const rawSchemeText = schemeColIdx >= 0 ? String(rowData[schemeColIdx] ?? '').trim() : '';
+          const rawName = String(rowData[nameColIdx] ?? '').trim();
           if (!rawAcc && !rawName) continue;
 
           // Safely ignore bottom summary / total row
@@ -1381,17 +1385,25 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
           const dailyAmounts: { [dateStr: string]: number } = {};
           let rowSum = 0;
           let warningMsg = '';
+          const accOpenDateStr = matchedAcc.openingDate ? matchedAcc.openingDate.split('T')[0] : '';
 
           dayColMap.forEach(dCol => {
             const cellVal = parseFloat(rowData[dCol.colIdx]) || 0;
             if (cellVal > 0) {
-              if (matchedAcc.openingDate) {
-                const openDate = new Date(matchedAcc.openingDate.split('T')[0]);
-                const colDate = new Date(dCol.dateStr);
-                if (openDate > colDate) {
-                  warningMsg = `खाते ${matchedAcc.openingDate.split('T')[0]} रोजी उघडले असल्याने आधीच्या तारखेला रक्कम वगळली.`;
-                  return;
+              if (accOpenDateStr && accOpenDateStr > dCol.dateStr) {
+                openingDateSkippedCount++;
+                openingDateSkippedAmount += cellVal;
+                if (openingDateSkippedSamples.length < 15) {
+                  openingDateSkippedSamples.push({
+                    accountNo: (matchedAcc as any).oldAccountNo || (matchedAcc as any).legacyAccountNumber || matchedAcc.accountNo,
+                    customerName: getCustomerFullName(matchedAcc.customer),
+                    openingDate: accOpenDateStr,
+                    dateStr: dCol.dateStr,
+                    amount: cellVal
+                  });
                 }
+                warningMsg = `खाते ${accOpenDateStr} रोजी उघडले असल्याने आधीच्या तारखेची रक्कम वगळली.`;
+                return;
               }
               dailyAmounts[dCol.dateStr] = cellVal;
               rowSum += cellVal;
@@ -1401,6 +1413,9 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
           });
 
           const excelTotal = totalColIdx >= 0 ? (parseFloat(rowData[totalColIdx]) || 0) : undefined;
+          if (excelTotal !== undefined && excelTotal > 0) {
+            excelGrandTotal += excelTotal;
+          }
 
           previewRows.push({
             accountNo: matchedAcc.accountNo,
@@ -1409,7 +1424,7 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
             schemeName: getAccountSchemeName(matchedAcc),
             customerName: getCustomerFullName(matchedAcc.customer),
             pigmyAccountId: matchedAcc.pigmyAccountID,
-            openingDate: matchedAcc.openingDate?.split('T')[0],
+            openingDate: accOpenDateStr || undefined,
             dailyAmounts,
             rowTotal: rowSum,
             excelTotal,
@@ -1452,6 +1467,12 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
           }
         });
         const hasFutureDates = futureDatesCount > 0;
+        const totalMismatchDiff = (totalColIdx >= 0 && excelGrandTotal > 0)
+          ? Math.abs(excelGrandTotal - grandTotal)
+          : 0;
+
+        setMonthlyImportMode('FULL');
+        setAcknowledgeTotalMismatch(false);
 
         setMonthlyImportPreview({
           fileName: file.name,
@@ -1460,6 +1481,14 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
           totalDepositEntries: totalEntries,
           totalAmount: grandTotal,
           columns: dayLabels,
+          daysInMonth: daysInEffectiveMonth,
+          swapCorrectedCount,
+          missingStartDays1To12,
+          excelGrandTotal: totalColIdx >= 0 ? excelGrandTotal : undefined,
+          totalMismatchDiff,
+          openingDateSkippedCount,
+          openingDateSkippedAmount,
+          openingDateSkippedSamples,
           schemeSummary,
           rows: previewRows,
           skippedRows,
@@ -1476,7 +1505,8 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
           );
         }
 
-        toast.success(`एक्सेल वाचले: ${previewRows.length} खाती, एकूण ₹${grandTotal.toLocaleString('en-IN')}`);
+        const swapMsg = swapCorrectedCount > 0 ? ` (${swapCorrectedCount} स्वॅप तारखा दुरुस्त!)` : '';
+        toast.success(`एक्सेल वाचले: ${previewRows.length} खाती, ${dayColMap.length}/${daysInEffectiveMonth} दिवस${swapMsg}, एकूण ₹${grandTotal.toLocaleString('en-IN')}`);
 
         // Check if collection already exists in database for this agent, scheme(s) & month
         const checkMonthYear = `${effectiveYear}-${String(effectiveMonth).padStart(2, '0')}`;
@@ -1494,10 +1524,21 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
                 totalAmount: res.data.totalAmount,
                 accountsCount: res.data.accountsCount,
                 monthYear: res.data.monthYear,
-                schemeNames: res.data.schemeNames
+                monthKey: res.data.monthKey || checkMonthYear,
+                schemeNames: res.data.schemeNames,
+                voucheredCount: res.data.voucheredCount ?? 0,
+                remittedCount: res.data.remittedCount ?? 0,
+                unremittedCount: res.data.unremittedCount ?? 0,
+                minDate: res.data.minDate,
+                maxDate: res.data.maxDate,
+                distinctDays: res.data.distinctDays,
+                existingDates: res.data.existingDates || [],
+                existingAccountDates: res.data.existingAccountDates || [],
+                canBatchDelete: Boolean(res.data.canBatchDelete),
+                deleteBlockReason: res.data.deleteBlockReason
               });
               toast.error(
-                `⚠️ सावधान: या एजंटसाठी ${res.data.monthYear} चे कलेक्शन आधीच सिस्टीममध्ये जमा आहे! दुबार जमा टाळण्यासाठी सेव्ह करणे बंद केले आहे.`,
+                `⚠️ या एजंटसाठी ${res.data.monthYear} चे कलेक्शन आधीच जमा आहे — खालील बॅनरमधून बॅच डिलीट किंवा 'फक्त राहिलेले दिवस जोडा' पर्याय वापरता येईल.`,
                 { duration: 8000 }
               );
             } else {
@@ -1517,6 +1558,105 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
     reader.readAsBinaryString(file);
   };
 
+  const fetchMonthlyBatches = async (agentIdParam?: number | '', schemeIdParam?: number | '') => {
+    setLoadingMonthlyBatches(true);
+    try {
+      const params = new URLSearchParams();
+      const aId = agentIdParam !== undefined ? agentIdParam : selectedMonthlyAgentId;
+      const sId = schemeIdParam !== undefined ? schemeIdParam : selectedMonthlySchemeId;
+      if (aId) params.set('agentId', String(aId));
+      if (sId) params.set('schemeId', String(sId));
+      const res = await api.get(`/api/PigmyCollections/MonthlyBatches${params.toString() ? `?${params.toString()}` : ''}`);
+      setMonthlyBatches(Array.isArray(res.data) ? res.data : []);
+    } catch (err) {
+      console.error('Error fetching monthly batches:', err);
+    } finally {
+      setLoadingMonthlyBatches(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'monthly') {
+      fetchMonthlyBatches(selectedMonthlyAgentId, selectedMonthlySchemeId);
+    }
+  }, [activeTab, selectedMonthlyAgentId, selectedMonthlySchemeId]);
+
+  const handleConfirmBatchDelete = async () => {
+    if (!batchDeleteTarget) return;
+    if (!batchDeleteReason.trim() || batchDeleteReason.trim().length < 5) {
+      toast.error('कृपया किमान ५ अक्षरांचे स्पष्ट कारण नमूद करा.');
+      return;
+    }
+    if (!batchDeleteConfirmed) {
+      toast.error('कृपया डिलीट कन्फर्मेशन चेकबॉक्स टिक करा.');
+      return;
+    }
+
+    setBatchDeleting(true);
+    try {
+      const payload = {
+        agentId: batchDeleteTarget.agentId,
+        pigmySchemeId: batchDeleteTarget.schemeId && batchDeleteTarget.schemeId > 0 ? batchDeleteTarget.schemeId : null,
+        monthYear: batchDeleteTarget.monthYear,
+        collectionSource: batchDeleteTarget.collectionSource || null,
+        reason: batchDeleteReason.trim()
+      };
+      const res = await api.post('/api/PigmyCollections/BatchDeleteMonthly', payload);
+      toast.success(res.data?.message || 'बॅच यशस्वीरीत्या डिलीट झाला!', { duration: 7000 });
+
+      // Clear duplicate warning if the deleted batch matches currently previewed month & agent
+      if (
+        existingMonthlyWarning &&
+        Number(selectedMonthlyAgentId) === batchDeleteTarget.agentId &&
+        (existingMonthlyWarning.monthKey === batchDeleteTarget.monthYear || selectedMonth === batchDeleteTarget.monthYear)
+      ) {
+        setExistingMonthlyWarning(null);
+        setMonthlyImportMode('FULL');
+      }
+
+      setBatchDeleteTarget(null);
+      setBatchDeleteReason('');
+      setBatchDeleteConfirmed(false);
+      fetchMonthlyBatches();
+      fetchHistory();
+      fetchAccounts();
+    } catch (err: any) {
+      const msg = err.response?.data?.message || err.response?.data || 'बॅच डिलीट करताना त्रुटी आली.';
+      toast.error(msg, { duration: 8000 });
+    } finally {
+      setBatchDeleting(false);
+    }
+  };
+
+  // Compute missing-day supplement stats when an existing monthly batch overlaps with preview
+  const supplementStats = (() => {
+    if (!monthlyImportPreview || !existingMonthlyWarning) {
+      return { newEntriesCount: 0, newTotalAmount: 0, existingOverlapCount: 0, newDatesCount: 0 };
+    }
+    const existingSet = new Set(existingMonthlyWarning.existingAccountDates || []);
+    let newEntriesCount = 0;
+    let newTotalAmount = 0;
+    let existingOverlapCount = 0;
+    const newDateSet = new Set<string>();
+
+    monthlyImportPreview.rows.forEach(r => {
+      if (r.pigmyAccountId > 0 && r.isValid) {
+        Object.entries(r.dailyAmounts).forEach(([dStr, amt]) => {
+          if (amt > 0) {
+            if (existingSet.has(`${r.pigmyAccountId}|${dStr}`)) {
+              existingOverlapCount++;
+            } else {
+              newEntriesCount++;
+              newTotalAmount += amt;
+              newDateSet.add(dStr);
+            }
+          }
+        });
+      }
+    });
+    return { newEntriesCount, newTotalAmount, existingOverlapCount, newDatesCount: newDateSet.size };
+  })();
+
   const handleSaveMonthlyImport = async () => {
     if (!monthlyImportPreview || monthlyImportPreview.rows.length === 0) {
       toast.error('जमा करण्यासाठी कोणत्याही वैध नोंदी नाहीत.');
@@ -1528,12 +1668,24 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
       return;
     }
 
+    const isSupplement = monthlyImportMode === 'MISSING_DAYS_ONLY' && Boolean(existingMonthlyWarning);
+
+    if (!isSupplement && (monthlyImportPreview.totalMismatchDiff || 0) > 0.01 && !acknowledgeTotalMismatch) {
+      toast.error('एक्सेल Total आणि पार्स झालेल्या रकमेमध्ये तफावत आहे! कृपया कारण तपासून कन्फर्मेशन चेकबॉक्स टिक करा.');
+      return;
+    }
+
+    const existingSet = isSupplement ? new Set(existingMonthlyWarning?.existingAccountDates || []) : null;
+
     const flatEntries: { pigmyAccountId: number; collectionDate: string; collectionAmount: number }[] = [];
     monthlyImportPreview.rows.forEach(r => {
       // Only include valid accounts with an active pigmyAccountId
       if (r.pigmyAccountId > 0 && r.isValid) {
         Object.entries(r.dailyAmounts).forEach(([dateStr, amt]) => {
           if (amt > 0) {
+            if (existingSet && existingSet.has(`${r.pigmyAccountId}|${dateStr}`)) {
+              return;
+            }
             flatEntries.push({
               pigmyAccountId: r.pigmyAccountId,
               collectionDate: dateStr,
@@ -1545,7 +1697,7 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
     });
 
     if (flatEntries.length === 0) {
-      toast.error('कोणतीही जमा रक्कम (> 0) सापडली नाही.');
+      toast.error(isSupplement ? 'जोडण्यासाठी एकही नवीन/राहिलेली तारीख सापडली नाही.' : 'कोणतीही जमा रक्कम (> 0) सापडली नाही.');
       return;
     }
 
@@ -1563,6 +1715,7 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
         activeBusinessDate: activeBusinessDate || collectionDate,
         paymentMode: monthlyPaymentMode,
         bankLedgerId: monthlyPaymentMode === 'Bank' ? monthlyBankLedgerId : null,
+        importMode: isSupplement ? 'MISSING_DAYS_ONLY' : 'FULL',
         entries: flatEntries
       };
 
@@ -1572,10 +1725,11 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
 
       // Save remittance bridge info for 1-click Agent Day Book transfer
       const totalAmt = flatEntries.reduce((s, e) => s + (Number(e.collectionAmount) || 0), 0);
+      const sortedDates = flatEntries.map(e => e.collectionDate).sort();
       const [y, m] = (selectedMonth || '').split('-');
       const lastDay = (y && m) ? new Date(Number(y), Number(m), 0).getDate() : 30;
-      const fDate = (y && m) ? `${y}-${m}-01` : undefined;
-      const tDate = (y && m) ? `${y}-${m}-${String(lastDay).padStart(2, '0')}` : undefined;
+      const fDate = isSupplement && sortedDates.length > 0 ? sortedDates[0] : ((y && m) ? `${y}-${m}-01` : undefined);
+      const tDate = isSupplement && sortedDates.length > 0 ? sortedDates[sortedDates.length - 1] : ((y && m) ? `${y}-${m}-${String(lastDay).padStart(2, '0')}` : undefined);
       const bridgeInfo = {
         agentId: Number(selectedMonthlyAgentId),
         fromDate: fDate,
@@ -1587,6 +1741,10 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
 
       setMonthlySuccessBanner(successMsg);
       setMonthlyImportPreview(null);
+      setExistingMonthlyWarning(null);
+      setMonthlyImportMode('FULL');
+      setAcknowledgeTotalMismatch(false);
+      fetchMonthlyBatches();
       fetchHistory();
       fetchAccounts();
     } catch (err: any) {
@@ -2487,6 +2645,92 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
                 </div>
               </div>
 
+              {/* Day Coverage & Excel Date Auto-Fix Banner */}
+              <div className={`p-2.5 rounded border text-xs flex flex-wrap items-center justify-between gap-2 shadow-2xs ${
+                monthlyImportPreview.missingStartDays1To12
+                  ? 'bg-red-50 border-red-400 text-red-900'
+                  : 'bg-emerald-50/80 border-emerald-300 text-emerald-900'
+              }`}>
+                <div className="flex flex-wrap items-center gap-2">
+                  {monthlyImportPreview.missingStartDays1To12 ? (
+                    <ExclamationTriangleIcon className="w-4 h-4 text-red-600 shrink-0" />
+                  ) : (
+                    <CheckCircleIcon className="w-4 h-4 text-emerald-600 shrink-0" />
+                  )}
+                  <span className="font-extrabold">
+                    {monthlyImportPreview.missingStartDays1To12
+                      ? `⚠️ सावधान: या एक्सेल फाईलमध्ये ०१ ते १२ तारखा सापडल्या नाहीत! फक्त ${monthlyImportPreview.columns.length}/${monthlyImportPreview.daysInMonth || 30} दिवस (${monthlyImportPreview.columns[0]} ते ${monthlyImportPreview.columns[monthlyImportPreview.columns.length - 1]}) आढळले.`
+                      : `✅ ${monthlyImportPreview.columns.length} पैकी ${monthlyImportPreview.columns.length} दिवसांचे कॉलम्स (${monthlyImportPreview.columns[0]} ते ${monthlyImportPreview.columns[monthlyImportPreview.columns.length - 1]}) अचूक ओळखले!`
+                    }
+                  </span>
+                  {(monthlyImportPreview.swapCorrectedCount || 0) > 0 && (
+                    <span className="px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold">
+                      ✨ Excel मधील {monthlyImportPreview.swapCorrectedCount} स्वॅप तारखा (01–12) आपोआप दुरुस्त!
+                    </span>
+                  )}
+                </div>
+                {monthlyImportPreview.excelGrandTotal !== undefined && monthlyImportPreview.excelGrandTotal > 0 && (
+                  <div className="text-[11px] font-mono font-bold">
+                    एक्सेल Total: ₹{monthlyImportPreview.excelGrandTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                    {' | '}
+                    पार्स बेरीज: ₹{monthlyImportPreview.totalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                  </div>
+                )}
+              </div>
+
+              {/* Total Mismatch Mandatory Safeguard Banner */}
+              {(monthlyImportPreview.totalMismatchDiff || 0) > 0.01 && (
+                <div className="bg-amber-50 border-2 border-amber-500 rounded p-3 text-xs text-amber-950 space-y-2 shadow-xs">
+                  <div className="flex items-start gap-2">
+                    <ExclamationTriangleIcon className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                    <div className="space-y-1">
+                      <h4 className="font-extrabold text-amber-900">
+                        ⚠️ एक्सेल TOTAL (₹{(monthlyImportPreview.excelGrandTotal || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}) आणि पार्स बेरीज (₹{monthlyImportPreview.totalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}) यात ₹{(monthlyImportPreview.totalMismatchDiff || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })} चा फरक आहे!
+                      </h4>
+                      <p className="text-[11px] text-amber-900">
+                        अर्धवट किंवा चुकीचा डेटा सेव्ह होऊ नये म्हणून सेव्ह बटन तात्पुरते लॉक केले आहे.
+                        {(monthlyImportPreview.openingDateSkippedCount || 0) > 0 && (
+                          <span> (यात खाते उघडण्याच्या तारखेपूर्वीच्या <strong>{monthlyImportPreview.openingDateSkippedCount}</strong> नोंदींचे <strong>₹{(monthlyImportPreview.openingDateSkippedAmount || 0).toLocaleString('en-IN')}</strong> वगळले आहेत.)</span>
+                        )}
+                      </p>
+                      <label className="inline-flex items-center gap-2 mt-1 cursor-pointer bg-white px-2.5 py-1 rounded border border-amber-400 font-bold text-[11px] text-amber-950">
+                        <input
+                          type="checkbox"
+                          checked={acknowledgeTotalMismatch}
+                          onChange={(e) => setAcknowledgeTotalMismatch(e.target.checked)}
+                          className="w-3.5 h-3.5 accent-amber-700"
+                        />
+                        <span>मी वरील तफावतीचे कारण तपासले आहे आणि ही रक्कम सेव्ह करण्यास संमती देतो.</span>
+                      </label>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Opening Date Skipped Entries Breakdown */}
+              {(monthlyImportPreview.openingDateSkippedCount || 0) > 0 && (
+                <div className="bg-orange-50/90 border border-orange-300 rounded p-2.5 text-xs text-orange-950 space-y-1 shadow-2xs">
+                  <div className="font-bold flex items-center gap-1.5">
+                    <ExclamationTriangleIcon className="w-4 h-4 text-orange-600 shrink-0" />
+                    <span>
+                      खाते उघडण्याच्या तारखेपूर्वीच्या (Opening Date) {monthlyImportPreview.openingDateSkippedCount} नोंदी (एकूण ₹{(monthlyImportPreview.openingDateSkippedAmount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}) वगळल्या:
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(monthlyImportPreview.openingDateSkippedSamples || []).slice(0, 6).map((s, idx) => (
+                      <span key={idx} className="bg-white border border-orange-200 px-1.5 py-0.5 rounded text-[10px] font-mono text-orange-900">
+                        खाते {s.accountNo} ({s.customerName}): दि. {s.dateStr} ₹{s.amount} [उघडले: {s.openingDate}]
+                      </span>
+                    ))}
+                    {(monthlyImportPreview.openingDateSkippedCount || 0) > 6 && (
+                      <span className="text-[10px] font-bold text-orange-800 self-center">
+                        आणि इतर {(monthlyImportPreview.openingDateSkippedCount || 0) - 6} नोंदी...
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {/* Scheme-Wise Collection Breakup */}
               {monthlyImportPreview.schemeSummary && monthlyImportPreview.schemeSummary.length > 0 && (
                 <div className="bg-orange-50/80 border border-amber-200 rounded p-2.5 flex flex-wrap items-center gap-2 text-xs">
@@ -2535,20 +2779,98 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
                 </div>
               )}
 
-              {/* Duplicate Import Warning Banner if existing collections found */}
+              {/* Duplicate Import Warning Banner with Safe Batch Delete & Missing Days Supplement Actions */}
               {existingMonthlyWarning && (
-                <div className="bg-red-50 border-2 border-red-500 rounded p-3 text-red-900 flex items-start gap-3 shadow-xs">
-                  <ExclamationTriangleIcon className="w-6 h-6 text-red-600 shrink-0 mt-0.5" />
-                  <div className="space-y-1">
-                    <h4 className="font-extrabold text-xs text-red-900 flex items-center gap-1.5">
-                      <span>⚠️ आधीच जमा झालेले कलेक्शन आढळले (Duplicate Collection Blocked)</span>
-                    </h4>
-                    <p className="text-[11px] text-red-800">
-                      या एजंटच्या खात्यांवर <strong>{existingMonthlyWarning.monthYear}</strong> महिन्यामध्ये आधीच <strong>{existingMonthlyWarning.count}</strong> दैनंदिन नोंदी (<strong>{existingMonthlyWarning.accountsCount}</strong> खाती, एकूण रक्कम <strong>₹{existingMonthlyWarning.totalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</strong>) जमा आहेत.
-                    </p>
-                    <p className="text-[11px] text-red-900 font-extrabold">
-                      ⛔ खातेदारांच्या खात्यांवर दुबार (Duplicate) रक्कम जमा होऊ नये म्हणून हे मासिक पत्रक पुन्हा सेव्ह करण्यास मनाई आहे.
-                    </p>
+                <div className={`border-2 rounded p-3 flex flex-col gap-2.5 shadow-xs ${
+                  monthlyImportMode === 'MISSING_DAYS_ONLY'
+                    ? 'bg-blue-50 border-blue-500 text-blue-950'
+                    : 'bg-red-50 border-red-500 text-red-900'
+                }`}>
+                  <div className="flex items-start gap-3">
+                    <ExclamationTriangleIcon className={`w-6 h-6 shrink-0 mt-0.5 ${
+                      monthlyImportMode === 'MISSING_DAYS_ONLY' ? 'text-blue-600' : 'text-red-600'
+                    }`} />
+                    <div className="space-y-1 flex-1">
+                      <h4 className="font-extrabold text-xs flex flex-wrap items-center gap-2">
+                        <span>
+                          {monthlyImportMode === 'MISSING_DAYS_ONLY'
+                            ? '➕ फक्त राहिलेले दिवस जोडा मोड सुरू (Missing Days Supplement Mode Active)'
+                            : '⚠️ आधीच जमा झालेले कलेक्शन आढळले (Duplicate Collection Blocked)'}
+                        </span>
+                        {existingMonthlyWarning.minDate && existingMonthlyWarning.maxDate && (
+                          <span className="px-2 py-0.5 rounded bg-white/90 border border-current/25 font-mono text-[10px]">
+                            जमा कालावधी: {existingMonthlyWarning.minDate} ते {existingMonthlyWarning.maxDate} ({existingMonthlyWarning.distinctDays || 0} दिवस)
+                          </span>
+                        )}
+                      </h4>
+                      <p className="text-[11px]">
+                        या एजंटच्या खात्यांवर <strong>{existingMonthlyWarning.monthYear}</strong> महिन्यामध्ये आधीच <strong>{existingMonthlyWarning.count}</strong> दैनंदिन नोंदी (<strong>{existingMonthlyWarning.accountsCount}</strong> खाती, एकूण रक्कम <strong>₹{existingMonthlyWarning.totalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</strong>) जमा आहेत
+                        {' · '}व्हाउचर/रेमिटन्स झालेल्या: <strong>{existingMonthlyWarning.voucheredCount || 0}</strong>
+                        {' · '}प्रलंबित (Unremitted): <strong>{existingMonthlyWarning.unremittedCount || 0}</strong>.
+                      </p>
+                      {monthlyImportMode === 'MISSING_DAYS_ONLY' ? (
+                        <p className="text-[11px] font-bold text-blue-900">
+                          ✅ आधी जमा झालेल्या <strong>{supplementStats.existingOverlapCount}</strong> नोंदींना अजिबात धक्का न लावता, फक्त नवीन/राहिलेल्या <strong>{supplementStats.newDatesCount}</strong> दिवसांमधील <strong>{supplementStats.newEntriesCount}</strong> नोंदी (<strong>₹{supplementStats.newTotalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</strong>) जोडल्या जातील!
+                        </p>
+                      ) : (
+                        <p className="text-[11px] font-extrabold text-red-900">
+                          {existingMonthlyWarning.canBatchDelete
+                            ? '💡 या बॅचचे अद्याप व्हाउचर तयार झालेले नाही — चुकीचा/अर्धवट डेटा खालील बटनाने सुरक्षितपणे डिलीट करून पूर्ण पत्रक पुन्हा सेव्ह करता येईल.'
+                            : (existingMonthlyWarning.deleteBlockReason || '⛔ खातेदारांच्या खात्यांवर दुबार (Duplicate) रक्कम जमा होऊ नये म्हणून हे मासिक पत्रक पुन्हा सेव्ह करण्यास मनाई आहे.')}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Direct Action Buttons inside Banner */}
+                  <div className="flex flex-wrap items-center gap-2 pl-9">
+                    {existingMonthlyWarning.canBatchDelete && canDeleteMonthlyBatch && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const ag = agents.find(a => getAgentId(a) === Number(selectedMonthlyAgentId));
+                          const sch = schemes.find(s => s.pigmySchemeID === Number(selectedMonthlySchemeId));
+                          setBatchDeleteReason('');
+                          setBatchDeleteConfirmed(false);
+                          setBatchDeleteTarget({
+                            agentId: Number(selectedMonthlyAgentId),
+                            agentName: ag?.agentName || `Agent #${selectedMonthlyAgentId}`,
+                            schemeId: selectedMonthlySchemeId ? Number(selectedMonthlySchemeId) : null,
+                            schemeName: sch?.schemeName || (existingMonthlyWarning.schemeNames?.join(', ') || 'सर्व योजना'),
+                            monthYear: existingMonthlyWarning.monthKey || selectedMonth,
+                            monthLabel: existingMonthlyWarning.monthYear,
+                            collectionSource: 'IMPORT',
+                            entriesCount: existingMonthlyWarning.count,
+                            accountsCount: existingMonthlyWarning.accountsCount,
+                            minDate: existingMonthlyWarning.minDate,
+                            maxDate: existingMonthlyWarning.maxDate,
+                            totalAmount: existingMonthlyWarning.totalAmount
+                          });
+                        }}
+                        className="px-3 py-1.5 bg-red-600 hover:bg-red-700 text-white font-bold rounded-sm text-xs flex items-center gap-1.5 cursor-pointer shadow-xs transition-colors"
+                      >
+                        <TrashIcon className="w-4 h-4" />
+                        <span>🗑️ हा चुकीचा बॅच डिलीट करा (Batch Delete)</span>
+                      </button>
+                    )}
+
+                    {supplementStats.newEntriesCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setMonthlyImportMode(prev => prev === 'MISSING_DAYS_ONLY' ? 'FULL' : 'MISSING_DAYS_ONLY')}
+                        className={`px-3 py-1.5 font-bold rounded-sm text-xs flex items-center gap-1.5 cursor-pointer shadow-xs transition-colors ${
+                          monthlyImportMode === 'MISSING_DAYS_ONLY'
+                            ? 'bg-white text-blue-800 border border-blue-400 hover:bg-blue-100'
+                            : 'bg-blue-600 hover:bg-blue-700 text-white'
+                        }`}
+                      >
+                        <span>
+                          {monthlyImportMode === 'MISSING_DAYS_ONLY'
+                            ? '↩️ सामान्य मोडवर परत जा'
+                            : `➕ फक्त राहिलेले दिवस जोडा (${supplementStats.newEntriesCount} नवीन नोंदी · ₹${supplementStats.newTotalAmount.toLocaleString('en-IN')})`}
+                        </span>
+                      </button>
+                    )}
                   </div>
                 </div>
               )}
@@ -2668,16 +2990,29 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
                                 )}
                               </td>
                               {monthlyImportPreview.columns.map((col, cIdx) => {
-                                const dayNum = parseInt(col.split('/')[0]) || parseInt(col);
+                                const dayNum = parseInt(col.split('/')[0], 10) || parseInt(col, 10);
                                 const [y, m] = selectedMonth.split('-');
                                 const targetDateStr = `${y}-${m}-${String(dayNum).padStart(2, '0')}`;
                                 const amt = row.dailyAmounts[targetDateStr] || 0;
+                                const isAlreadySavedInSupplement =
+                                  monthlyImportMode === 'MISSING_DAYS_ONLY' &&
+                                  Boolean(existingMonthlyWarning?.existingAccountDates?.includes(`${row.pigmyAccountId}|${targetDateStr}`));
                                 return (
-                                  <td key={cIdx} className={`p-1 text-center font-mono border-r border-gray-200 whitespace-nowrap ${
-                                    isInvalid 
-                                      ? (amt > 0 ? 'bg-red-100 text-red-800 font-bold line-through' : 'text-red-200')
-                                      : (amt > 0 ? 'bg-emerald-50 text-emerald-800 font-bold' : 'text-gray-300')
-                                  }`}>
+                                  <td
+                                    key={cIdx}
+                                    title={isAlreadySavedInSupplement ? 'आधीच सिस्टीममध्ये जमा आहे — वगळले जाईल' : undefined}
+                                    className={`p-1 text-center font-mono border-r border-gray-200 whitespace-nowrap ${
+                                      isInvalid
+                                        ? (amt > 0 ? 'bg-red-100 text-red-800 font-bold line-through' : 'text-red-200')
+                                        : isAlreadySavedInSupplement && amt > 0
+                                        ? 'bg-slate-100 text-slate-400 line-through'
+                                        : (amt > 0
+                                          ? (monthlyImportMode === 'MISSING_DAYS_ONLY'
+                                              ? 'bg-blue-100 text-blue-900 font-extrabold'
+                                              : 'bg-emerald-50 text-emerald-800 font-bold')
+                                          : 'text-gray-300')
+                                    }`}
+                                  >
                                     {amt > 0 ? amt : '-'}
                                   </td>
                                 );
@@ -2775,45 +3110,312 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
                 })()}
 
                 {/* Footer Save Action Bar */}
-                <div className="p-3 bg-gray-50 border-t border-gray-300 flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setMonthlyImportPreview(null)}
-                      className="px-3 py-1 bg-white hover:bg-gray-100 text-gray-700 font-bold rounded-sm border border-gray-300 text-xs cursor-pointer"
-                    >
-                      रद्द करा (Cancel)
-                    </button>
-                    <span className="text-xs text-gray-600">
-                      एकूण <strong className="text-gray-900">{monthlyImportPreview.totalDepositEntries}</strong> नोंदी खात्यांवर जमा केल्या जातील.
-                    </span>
-                  </div>
+                {(() => {
+                  const isSupplementActive = monthlyImportMode === 'MISSING_DAYS_ONLY' && Boolean(existingMonthlyWarning);
+                  const blockedByDuplicate = Boolean(existingMonthlyWarning) && !isSupplementActive;
+                  const blockedByMismatch = !isSupplementActive && (monthlyImportPreview.totalMismatchDiff || 0) > 0.01 && !acknowledgeTotalMismatch;
+                  const blockedByFuture = Boolean(monthlyImportPreview.hasFutureDates);
+                  const effectiveEntries = isSupplementActive ? supplementStats.newEntriesCount : monthlyImportPreview.totalDepositEntries;
+                  const effectiveAmount = isSupplementActive ? supplementStats.newTotalAmount : monthlyImportPreview.totalAmount;
+                  const isDisabled = monthlySaving || effectiveAmount <= 0 || blockedByDuplicate || blockedByMismatch || blockedByFuture;
 
+                  return (
+                    <div className="p-3 bg-gray-50 border-t border-gray-300 flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMonthlyImportPreview(null);
+                            setExistingMonthlyWarning(null);
+                            setMonthlyImportMode('FULL');
+                            setAcknowledgeTotalMismatch(false);
+                          }}
+                          className="px-3 py-1 bg-white hover:bg-gray-100 text-gray-700 font-bold rounded-sm border border-gray-300 text-xs cursor-pointer"
+                        >
+                          रद्द करा (Cancel)
+                        </button>
+                        <span className="text-xs text-gray-600">
+                          {isSupplementActive ? (
+                            <>
+                              फक्त नवीन <strong className="text-blue-900">{effectiveEntries}</strong> नोंदी ({supplementStats.newDatesCount} दिवस) जोडल्या जातील ({supplementStats.existingOverlapCount} आधीच्या वगळून).
+                            </>
+                          ) : (
+                            <>
+                              एकूण <strong className="text-gray-900">{effectiveEntries}</strong> नोंदी खात्यांवर जमा केल्या जातील.
+                            </>
+                          )}
+                        </span>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={handleSaveMonthlyImport}
+                        disabled={isDisabled}
+                        className={`px-4 py-1.5 font-bold rounded-sm shadow-sm flex items-center gap-2 text-xs transition-all ${
+                          blockedByDuplicate || blockedByFuture || blockedByMismatch
+                            ? 'bg-red-100 text-red-700 border border-red-300 cursor-not-allowed'
+                            : isSupplementActive
+                            ? 'bg-blue-600 hover:bg-blue-700 text-white cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'
+                            : 'bg-primary hover:bg-[#7C2418] text-white cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'
+                        }`}
+                      >
+                        {monthlySaving ? (
+                          <ArrowPathIcon className="w-4 h-4 animate-spin text-white" />
+                        ) : blockedByDuplicate || blockedByFuture || blockedByMismatch ? (
+                          <ExclamationTriangleIcon className="w-4 h-4 text-red-600" />
+                        ) : (
+                          <CheckCircleIcon className="w-4 h-4 text-emerald-300" />
+                        )}
+                        <span>
+                          {blockedByDuplicate
+                            ? '🚫 दुबार नोंद बंदी: वरील बॅनरमधून बॅच डिलीट करा किंवा राहिलेले दिवस जोडा'
+                            : blockedByFuture
+                            ? `🚫 भविष्यकालीन तारीख बंदी: चालू तारखेपुढील (${monthlyImportPreview.futureDatesCount}) नोंदी जमा करता येणार नाहीत`
+                            : blockedByMismatch
+                            ? '⚠️ Total तफावत तपासणी बाकी: वरील चेकबॉक्स टिक करा'
+                            : isSupplementActive
+                            ? `➕ फक्त राहिलेले दिवस जमा करा (${effectiveEntries} नोंदी · ₹${effectiveAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })})`
+                            : `सर्व मासिक कलेक्शन खात्यांवर जमा करा (₹${effectiveAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })})`
+                          }
+                        </span>
+                      </button>
+                    </div>
+                  );
+                })()}
+              </div>
+            </div>
+          )}
+
+          {/* IMPORTED MONTHLY BATCHES MANAGEMENT CARD (Safe Batch Delete & Health Monitor) */}
+          <div className="bg-white rounded border border-gray-300 shadow-2xs overflow-hidden">
+            <div className="p-2.5 bg-slate-50 border-b border-gray-200 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <CalendarDaysIcon className="w-4 h-4 text-[#9A3412]" />
+                <h4 className="font-extrabold text-xs text-gray-900">
+                  आयात केलेले मासिक बॅचेस (Imported Monthly Batches & Safe Rollback)
+                </h4>
+                <span className="px-1.5 py-0.5 rounded bg-amber-100 text-[#7C2418] text-[10px] font-bold">
+                  {monthlyBatches.length} बॅचेस
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => fetchMonthlyBatches()}
+                disabled={loadingMonthlyBatches}
+                className="px-2.5 py-1 bg-white hover:bg-gray-100 text-gray-700 border border-gray-300 rounded-sm text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+              >
+                <ArrowPathIcon className={`w-3.5 h-3.5 ${loadingMonthlyBatches ? 'animate-spin' : ''}`} />
+                <span>रिफ्रेश</span>
+              </button>
+            </div>
+
+            {loadingMonthlyBatches ? (
+              <div className="p-4 text-center text-xs text-gray-500">मासिक बॅचेस लोड होत आहेत...</div>
+            ) : monthlyBatches.length === 0 ? (
+              <div className="p-4 text-center text-xs text-gray-500">
+                निवडलेल्या एजंट / योजनेसाठी अद्याप कोणताही मासिक बॅच आढळला नाही.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-[11px]">
+                  <thead className="bg-slate-100 text-gray-700 border-b border-gray-200">
+                    <tr>
+                      <th className="p-2 font-bold">महिना</th>
+                      <th className="p-2 font-bold">एजंट / योजना</th>
+                      <th className="p-2 font-bold">स्रोत</th>
+                      <th className="p-2 font-bold">कालावधी (दिवस)</th>
+                      <th className="p-2 font-bold text-right">नोंदी / खाती</th>
+                      <th className="p-2 font-bold text-right">एकूण रक्कम (₹)</th>
+                      <th className="p-2 font-bold text-center">व्हाउचर स्थिती</th>
+                      <th className="p-2 font-bold text-center">कृती (Action)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-200">
+                    {monthlyBatches.map((b, idx) => (
+                      <tr key={`${b.agentId}-${b.schemeId}-${b.monthYear}-${b.collectionSource}-${idx}`} className="hover:bg-amber-50/40">
+                        <td className="p-2 font-mono font-extrabold text-gray-900 whitespace-nowrap">
+                          {b.monthLabel}
+                        </td>
+                        <td className="p-2">
+                          <div className="font-bold text-gray-900">{b.agentName}</div>
+                          <div className="text-[10px] text-[#9A3412] font-semibold">{b.schemeName}</div>
+                        </td>
+                        <td className="p-2 whitespace-nowrap">
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-300 font-mono text-[10px] font-bold text-slate-700">
+                            {b.collectionSource}
+                          </span>
+                        </td>
+                        <td className="p-2 whitespace-nowrap">
+                          <div className="font-mono text-gray-800">{b.minDate} ते {b.maxDate}</div>
+                          <div className="flex items-center gap-1 mt-0.5">
+                            <span className="text-[10px] text-gray-500">{b.distinctDays} दिवस</span>
+                            {b.missingStartDays && (
+                              <span className="px-1.5 py-0.2 rounded bg-red-100 border border-red-300 text-red-800 text-[10px] font-extrabold">
+                                ⚠️ 01–12 गहाळ
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="p-2 text-right font-mono whitespace-nowrap">
+                          <div className="font-bold text-gray-900">{b.entriesCount} नोंदी</div>
+                          <div className="text-[10px] text-gray-500">{b.accountsCount} खाती</div>
+                        </td>
+                        <td className="p-2 text-right font-mono font-black text-emerald-800 whitespace-nowrap">
+                          ₹ {b.totalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                        </td>
+                        <td className="p-2 text-center whitespace-nowrap">
+                          {b.voucheredCount === 0 && b.remittedCount === 0 ? (
+                            <span className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-300 text-emerald-800 text-[10px] font-bold">
+                              ० व्हाउचर · डिलीट सुरक्षित
+                            </span>
+                          ) : (
+                            <span
+                              title={b.deleteBlockReason || undefined}
+                              className="px-2 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-bold"
+                            >
+                              🔒 {Math.max(b.voucheredCount, b.remittedCount)}/{b.entriesCount} व्हाउचर जमा
+                            </span>
+                          )}
+                        </td>
+                        <td className="p-2 text-center whitespace-nowrap">
+                          {b.canBatchDelete && canDeleteMonthlyBatch ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setBatchDeleteReason('');
+                                setBatchDeleteConfirmed(false);
+                                setBatchDeleteTarget({
+                                  agentId: b.agentId,
+                                  agentName: b.agentName,
+                                  schemeId: b.schemeId,
+                                  schemeName: b.schemeName,
+                                  monthYear: b.monthYear,
+                                  monthLabel: b.monthLabel,
+                                  collectionSource: b.collectionSource,
+                                  entriesCount: b.entriesCount,
+                                  accountsCount: b.accountsCount,
+                                  minDate: b.minDate,
+                                  maxDate: b.maxDate,
+                                  totalAmount: b.totalAmount
+                                });
+                              }}
+                              className="px-2.5 py-1 bg-red-600 hover:bg-red-700 text-white font-bold rounded-sm text-[10px] inline-flex items-center gap-1 cursor-pointer shadow-2xs"
+                            >
+                              <TrashIcon className="w-3.5 h-3.5" />
+                              <span>बॅच डिलीट</span>
+                            </button>
+                          ) : (
+                            <span
+                              title={b.deleteBlockReason || 'फक्त Admin / Manager यांना परवानगी आहे'}
+                              className="text-[10px] text-gray-500 font-semibold"
+                            >
+                              {b.canBatchDelete ? 'फक्त Admin/Manager' : 'लॉक (Supplement वापरा)'}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* SAFE BATCH DELETE CONFIRMATION MODAL */}
+          {batchDeleteTarget && (
+            <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+              <div className="bg-white rounded-md shadow-xl border-2 border-red-500 max-w-lg w-full overflow-hidden">
+                <div className="bg-red-600 text-white px-4 py-2.5 flex items-center justify-between">
+                  <div className="flex items-center gap-2 font-extrabold text-sm">
+                    <TrashIcon className="w-5 h-5" />
+                    <span>सुरक्षित मासिक बॅच डिलीट (Safe Batch Rollback)</span>
+                  </div>
                   <button
                     type="button"
-                    onClick={handleSaveMonthlyImport}
-                    disabled={monthlySaving || monthlyImportPreview.totalAmount <= 0 || Boolean(existingMonthlyWarning) || Boolean(monthlyImportPreview.hasFutureDates)}
-                    className={`px-4 py-1.5 font-bold rounded-sm shadow-sm flex items-center gap-2 text-xs transition-all ${
-                      existingMonthlyWarning || monthlyImportPreview.hasFutureDates
-                        ? 'bg-red-100 text-red-700 border border-red-300 cursor-not-allowed' 
-                        : 'bg-primary hover:bg-[#7C2418] text-white cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'
-                    }`}
+                    onClick={() => !batchDeleting && setBatchDeleteTarget(null)}
+                    className="text-white/90 hover:text-white cursor-pointer"
                   >
-                    {monthlySaving ? (
-                      <ArrowPathIcon className="w-4 h-4 animate-spin text-white" />
-                    ) : existingMonthlyWarning || monthlyImportPreview.hasFutureDates ? (
-                      <ExclamationTriangleIcon className="w-4 h-4 text-red-600" />
-                    ) : (
-                      <CheckCircleIcon className="w-4 h-4 text-emerald-300" />
-                    )}
-                    <span>
-                      {existingMonthlyWarning
-                        ? '🚫 दुबार नोंद बंदी: या महिन्याचे कलेक्शन आधीच जमा आहे'
-                        : monthlyImportPreview.hasFutureDates
-                        ? `🚫 भविष्यकालीन तारीख बंदी: चालू तारखेपुढील (${monthlyImportPreview.futureDatesCount}) नोंदी जमा करता येणार नाहीत`
-                        : `सर्व मासिक कलेक्शन खात्यांवर जमा करा (₹${monthlyImportPreview.totalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })})`
-                      }
+                    <XMarkIcon className="w-5 h-5" />
+                  </button>
+                </div>
+
+                <div className="p-4 space-y-3 text-xs text-gray-800">
+                  <div className="bg-red-50 border border-red-200 rounded p-3 space-y-1.5">
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <span className="text-[10px] text-gray-500 block">पिग्मी एजंट</span>
+                        <span className="font-bold text-gray-900">{batchDeleteTarget.agentName}</span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-gray-500 block">महिना व योजना</span>
+                        <span className="font-bold text-gray-900">{batchDeleteTarget.monthLabel} · {batchDeleteTarget.schemeName || 'सर्व योजना'}</span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-gray-500 block">कालावधी व नोंदी</span>
+                        <span className="font-mono font-bold text-red-800">
+                          {batchDeleteTarget.minDate || '-'} ते {batchDeleteTarget.maxDate || '-'} ({batchDeleteTarget.entriesCount} नोंदी / {batchDeleteTarget.accountsCount} खाती)
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-gray-500 block">रिव्हर्स होणारी एकूण रक्कम</span>
+                        <span className="font-mono font-black text-base text-red-700">
+                          ₹ {batchDeleteTarget.totalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="bg-emerald-50 border border-emerald-200 rounded p-2 text-[11px] text-emerald-900">
+                    ✅ <strong>सुरक्षा हमी:</strong> या बॅचमधील सर्व कलेक्शन्स व संबंधित पासबुक व्यवहार अचूकपणे काढले जातील, प्रत्येक पिग्मी खात्याची शिल्लक पुन्हा मोजली जाईल (०% ड्रिफ्ट), आणि संपूर्ण नोंद <strong>Audit Log</strong> मध्ये जतन होईल.
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-gray-700 mb-1">
+                      डिलीट करण्याचे कारण (Reason) * <span className="text-gray-400 font-normal">(किमान ५ अक्षरे)</span>
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={batchDeleteReason}
+                      onChange={(e) => setBatchDeleteReason(e.target.value)}
+                      placeholder="उदा. Excel मध्ये ०१ ते १२ तारखा सुटल्या होत्या, संपूर्ण महिना पुन्हा बरोबर आयात करायचा आहे."
+                      className="w-full border border-gray-300 rounded-sm p-2 text-xs focus:outline-none focus:ring-1 focus:ring-red-500"
+                    />
+                  </div>
+
+                  <label className="flex items-start gap-2 cursor-pointer bg-gray-50 p-2 rounded border border-gray-200">
+                    <input
+                      type="checkbox"
+                      checked={batchDeleteConfirmed}
+                      onChange={(e) => setBatchDeleteConfirmed(e.target.checked)}
+                      className="mt-0.5 w-3.5 h-3.5 accent-red-600"
+                    />
+                    <span className="text-[11px] font-bold text-gray-800">
+                      मी वरील तपशील तपासला आहे व <strong>{batchDeleteTarget.entriesCount} नोंदी (₹{batchDeleteTarget.totalAmount.toLocaleString('en-IN')})</strong> कायमच्या डिलीट करण्यास संमती देतो.
                     </span>
+                  </label>
+                </div>
+
+                <div className="bg-gray-50 px-4 py-2.5 border-t border-gray-200 flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={batchDeleting}
+                    onClick={() => setBatchDeleteTarget(null)}
+                    className="px-3 py-1.5 bg-white hover:bg-gray-100 text-gray-700 border border-gray-300 rounded-sm font-bold text-xs cursor-pointer"
+                  >
+                    रद्द करा
+                  </button>
+                  <button
+                    type="button"
+                    disabled={batchDeleting || !batchDeleteConfirmed || batchDeleteReason.trim().length < 5}
+                    onClick={handleConfirmBatchDelete}
+                    className="px-4 py-1.5 bg-red-600 hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold rounded-sm text-xs flex items-center gap-1.5 cursor-pointer shadow-xs"
+                  >
+                    {batchDeleting ? (
+                      <ArrowPathIcon className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <TrashIcon className="w-4 h-4" />
+                    )}
+                    <span>{batchDeleting ? 'डिलीट होत आहे...' : '🗑️ बॅच कायमचा डिलीट करा'}</span>
                   </button>
                 </div>
               </div>

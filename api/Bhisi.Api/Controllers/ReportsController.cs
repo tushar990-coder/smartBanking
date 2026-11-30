@@ -4598,7 +4598,10 @@ namespace Bhisi.Api.Controllers
             {
                 DateTime targetAsOfDate = (asOfDate ?? DateTime.Today).Date;
                 int lookupId = memberId ?? customerId ?? 0;
-                string cacheKey = $"customer_360_{lookupId}_{cifNo ?? ""}_{targetAsOfDate:yyyyMMdd}";
+
+                bool isHoUser = User.IsHeadOfficeAdmin();
+                int callerBranchId = isHoUser ? 0 : User.GetOperatingBranchId();
+                string cacheKey = $"customer_360_b{callerBranchId}_{lookupId}_{cifNo ?? ""}_{targetAsOfDate:yyyyMMdd}";
 
                 if (!refresh && _cache.TryGetValue(cacheKey, out Member360Dto? cachedDto) && cachedDto != null)
                 {
@@ -4613,7 +4616,7 @@ namespace Bhisi.Api.Controllers
                     customer = await _context.Customers.AsNoTracking().Include(c => c.Branch).FirstOrDefaultAsync(c => c.CIFNo == cifNo.Trim());
                     if (customer != null)
                     {
-                        member = await _context.Members.AsNoTracking().Include(m => m.Customer).Include(m => m.Branch).FirstOrDefaultAsync(m => m.CustomerID == customer.CustomerID);
+                        member = await _context.Members.AsNoTracking().Include(m => m.Customer).Include(m => m.Branch).FirstOrDefaultAsync(m => m.CustomerID == customer.CustomerID && !m.IsDeleted);
                     }
                 }
                 else
@@ -4624,12 +4627,12 @@ namespace Bhisi.Api.Controllers
                     customer = await _context.Customers.AsNoTracking().Include(c => c.Branch).FirstOrDefaultAsync(c => c.CustomerID == lookupId);
                     if (customer != null)
                     {
-                        member = await _context.Members.AsNoTracking().Include(m => m.Customer).Include(m => m.Branch).FirstOrDefaultAsync(m => m.CustomerID == customer.CustomerID);
+                        member = await _context.Members.AsNoTracking().Include(m => m.Customer).Include(m => m.Branch).FirstOrDefaultAsync(m => m.CustomerID == customer.CustomerID && !m.IsDeleted);
                     }
                     else
                     {
                         // 2. Fallback to MemberID lookup only if no customer matches lookupId
-                        member = await _context.Members.AsNoTracking().Include(m => m.Customer).Include(m => m.Branch).FirstOrDefaultAsync(m => m.MemberID == lookupId);
+                        member = await _context.Members.AsNoTracking().Include(m => m.Customer).Include(m => m.Branch).FirstOrDefaultAsync(m => m.MemberID == lookupId && !m.IsDeleted);
                         if (member?.CustomerID != null)
                         {
                             customer = await _context.Customers.AsNoTracking().Include(c => c.Branch).FirstOrDefaultAsync(c => c.CustomerID == member.CustomerID.Value);
@@ -4642,9 +4645,16 @@ namespace Bhisi.Api.Controllers
                     return NotFound("सभासद किंवा ग्राहक सापडला नाही (Member or Customer not found)");
                 }
 
+                int partyBranchId = customer?.BranchID ?? member?.BranchID ?? 0;
+                if (!isHoUser && callerBranchId > 0 && partyBranchId > 0 && partyBranchId != callerBranchId)
+                {
+                    return Forbid();
+                }
+
                 int? targetCustId = customer?.CustomerID ?? member?.CustomerID;
                 int? targetMemId = member?.MemberID;
-                string canonicalCacheKey = $"customer_360_cust_{targetCustId ?? 0}_mem_{targetMemId ?? 0}_{targetAsOfDate:yyyyMMdd}";
+                string? targetCifNo = customer?.CIFNo ?? member?.Customer?.CIFNo;
+                string canonicalCacheKey = $"customer_360_b{callerBranchId}_cust_{targetCustId ?? 0}_mem_{targetMemId ?? 0}_{targetAsOfDate:yyyyMMdd}";
 
                 if (!refresh && _cache.TryGetValue(canonicalCacheKey, out Member360Dto? canonicalCachedDto) && canonicalCachedDto != null)
                 {
@@ -4662,19 +4672,69 @@ namespace Bhisi.Api.Controllers
                     return await work(db);
                 }
 
-                // Parallel fan-out across all 6 independent portfolio modules (cuts ~18 sequential SQL RTTs down to ~2 parallel RTTs)
+                static bool IsSavingCreditTx(string? txType)
+                {
+                    if (string.IsNullOrWhiteSpace(txType)) return true;
+                    string t = txType.Trim().ToLowerInvariant();
+                    if (t.Contains("withdraw") || t.Contains("debit") || t == "dr" || t.Contains("charge") || t.Contains("fee") || t.Contains("close") || t.Contains("transferout") || t.Contains("out"))
+                        return false;
+                    return true; // Deposit, Interest, Credit, BulkTransfer, TransferIn, Dividend, Opening
+                }
+
+                static string FormatSavingTxLabel(string? txType, bool isCredit)
+                {
+                    string t = (txType ?? string.Empty).Trim().ToLowerInvariant();
+                    if (t.Contains("interest")) return "व्याज जमा (Interest)";
+                    if (t.Contains("dividend")) return "लाभांश जमा (Dividend)";
+                    if (t.Contains("bulk")) return isCredit ? "बल्क जमा (Bulk Cr)" : "बल्क नावे (Bulk Dr)";
+                    if (t.Contains("transfer")) return isCredit ? "वर्ग जमा (Transfer Cr)" : "वर्ग नावे (Transfer Dr)";
+                    if (t.Contains("close")) return "खाते बंद (Closure)";
+                    return isCredit ? "जमा (Deposit)" : "नावे (Withdrawal)";
+                }
+
+                // Parallel fan-out across all 9 independent portfolio & risk modules (~2 parallel SQL RTTs)
                 var savingsTask = RunScopedAsync(async db =>
                 {
                     if (!targetCustId.HasValue)
-                        return (Accounts: new List<(int SavingAccountID, string Status, decimal CurrentBalance)>(), Txs: new List<RecentTransactionDto>(), LastTxDate: (string?)null);
+                        return (Rows: new List<Member360AccountRowDto>(), Txs: new List<RecentTransactionDto>(), LastTxDate: (string?)null, ActiveCount: 0, ClosedCount: 0, DormantCount: 0, ActiveBalance: 0m, LienBalance: 0m);
 
                     var accs = await db.SavingAccountMasters
                         .AsNoTracking()
                         .Where(s => s.CustomerID == targetCustId.Value)
-                        .Select(s => new { s.SavingAccountID, s.Status, s.CurrentBalance })
+                        .Select(s => new
+                        {
+                            s.SavingAccountID,
+                            s.AccountNo,
+                            s.OldAccountNo,
+                            SchemeName = s.SavingScheme != null ? s.SavingScheme.SchemeName : (s.Ledger != null ? s.Ledger.LedgerName : "बचत ठेव"),
+                            s.Status,
+                            s.CurrentBalance,
+                            s.InterestRate,
+                            s.OpeningDate,
+                            s.LienAmount
+                        })
                         .ToListAsync();
 
-                    var mappedAccs = accs.Select(s => (s.SavingAccountID, s.Status, s.CurrentBalance)).ToList();
+                    var accNoMap = accs.ToDictionary(a => a.SavingAccountID, a => a.AccountNo ?? "");
+                    var rows = accs.Select(s =>
+                    {
+                        bool isAct = string.Equals(s.Status, "Active", StringComparison.OrdinalIgnoreCase) || string.Equals(s.Status, "Dormant", StringComparison.OrdinalIgnoreCase);
+                        return new Member360AccountRowDto
+                        {
+                            AccountId = s.SavingAccountID,
+                            AccountNo = s.AccountNo ?? "",
+                            LegacyNo = s.OldAccountNo,
+                            SchemeOrType = s.SchemeName ?? "बचत ठेव",
+                            Balance = s.CurrentBalance,
+                            InterestRate = s.InterestRate,
+                            OpeningDate = s.OpeningDate.ToString("yyyy-MM-dd"),
+                            Status = s.Status ?? "Active",
+                            IsActive = isAct,
+                            IsLienMarked = s.LienAmount > 0m,
+                            LienRefNo = s.LienAmount > 0m ? $"₹ {s.LienAmount:N0}" : null
+                        };
+                    }).OrderByDescending(r => r.IsActive).ThenBy(r => r.AccountNo).ToList();
+
                     var txs = new List<RecentTransactionDto>();
                     string? lastDate = null;
 
@@ -4687,7 +4747,7 @@ namespace Bhisi.Api.Controllers
                             .OrderByDescending(st => st.TransactionDate)
                             .ThenByDescending(st => st.TransactionID)
                             .Take(20)
-                            .Select(st => new { st.TransactionDate, st.TransactionType, st.Amount, st.VoucherNo })
+                            .Select(st => new { st.SavingAccountID, st.TransactionDate, st.TransactionType, st.Amount, st.VoucherNo })
                             .ToListAsync();
 
                         if (rawTxs.Count > 0)
@@ -4695,20 +4755,37 @@ namespace Bhisi.Api.Controllers
                             lastDate = rawTxs[0].TransactionDate.ToString("yyyy-MM-dd");
                             foreach (var tx in rawTxs)
                             {
+                                bool isCr = IsSavingCreditTx(tx.TransactionType);
                                 txs.Add(new RecentTransactionDto
                                 {
                                     Date = tx.TransactionDate.ToString("yyyy-MM-dd HH:mm"),
                                     Module = "बचत ठेव (Saving)",
-                                    TransactionType = tx.TransactionType == "Deposit" ? "जमा (Deposit)" : "नावे (Withdrawal)",
+                                    ModuleKey = "savings",
+                                    TransactionType = FormatSavingTxLabel(tx.TransactionType, isCr),
+                                    IsCredit = isCr,
                                     Amount = tx.Amount,
                                     Branch = branchName,
-                                    VoucherNo = tx.VoucherNo ?? "-"
+                                    VoucherNo = tx.VoucherNo ?? "-",
+                                    AccountNo = accNoMap.TryGetValue(tx.SavingAccountID, out var an) ? an : null
                                 });
                             }
                         }
                     }
 
-                    return (Accounts: mappedAccs, Txs: txs, LastTxDate: lastDate);
+                    var activeList = accs.Where(s => string.Equals(s.Status, "Active", StringComparison.OrdinalIgnoreCase)).ToList();
+                    var dormantCount = accs.Count(s => string.Equals(s.Status, "Dormant", StringComparison.OrdinalIgnoreCase));
+                    var closedCount = accs.Count(s => string.Equals(s.Status, "Closed", StringComparison.OrdinalIgnoreCase));
+
+                    return (
+                        Rows: rows,
+                        Txs: txs,
+                        LastTxDate: lastDate,
+                        ActiveCount: activeList.Count,
+                        ClosedCount: closedCount,
+                        DormantCount: dormantCount,
+                        ActiveBalance: activeList.Sum(s => s.CurrentBalance),
+                        LienBalance: activeList.Where(s => s.LienAmount > 0m).Sum(s => s.LienAmount)
+                    );
                 });
 
                 var loansTask = RunScopedAsync(async db =>
@@ -4725,7 +4802,7 @@ namespace Bhisi.Api.Controllers
                             Accounts: lAccs,
                             Schedules: new List<LoanInstallmentSchedule>(),
                             Collections: new List<LoanCollection>(),
-                            Disbursements: new List<(DateTime DisbursementDate, decimal DisbursementAmount)>()
+                            Disbursements: new List<(int LoanAccountID, DateTime DisbursementDate, decimal DisbursementAmount)>()
                         );
                     }
 
@@ -4751,52 +4828,311 @@ namespace Bhisi.Api.Controllers
                         .OrderByDescending(ld => ld.DisbursementDate)
                         .ThenByDescending(ld => ld.LoanDisbursementID)
                         .Take(20)
-                        .Select(ld => new { ld.DisbursementDate, ld.DisbursementAmount })
+                        .Select(ld => new { ld.LoanAccountID, ld.DisbursementDate, ld.DisbursementAmount })
                         .ToListAsync();
 
                     return (
                         Accounts: lAccs,
                         Schedules: schedules,
                         Collections: collections,
-                        Disbursements: disbs.Select(d => (d.DisbursementDate, d.DisbursementAmount)).ToList()
+                        Disbursements: disbs.Select(d => (d.LoanAccountID, d.DisbursementDate, d.DisbursementAmount)).ToList()
                     );
                 });
 
                 var fdTask = RunScopedAsync(async db =>
                 {
-                    if (!targetCustId.HasValue) return new List<(string Status, decimal DepositAmount, DateTime OpeningDate)>();
+                    if (!targetCustId.HasValue)
+                        return (Rows: new List<Member360AccountRowDto>(), Txs: new List<RecentTransactionDto>(), LastTxDate: (string?)null, ActiveCount: 0, ClosedCount: 0, ActiveBalance: 0m, HasActive: false, LienCount: 0, LienAmount: 0m, UpcomingMaturityCount: 0);
+
                     var list = await db.FdAccounts
                         .AsNoTracking()
                         .Where(f => f.CustomerID == targetCustId.Value)
-                        .Select(f => new { f.Status, f.DepositAmount, f.OpeningDate })
+                        .Select(f => new
+                        {
+                            f.FdAccountID,
+                            f.AccountNo,
+                            f.LegacyAccountNumber,
+                            SchemeName = f.FdScheme != null ? f.FdScheme.SchemeName : "मुदत ठेव",
+                            f.Status,
+                            f.DepositAmount,
+                            f.MaturityAmount,
+                            f.InterestRate,
+                            f.OpeningDate,
+                            f.MaturityDate,
+                            f.IsLienMarked,
+                            f.LienLoanAccountNo,
+                            f.LienAmount
+                        })
                         .ToListAsync();
-                    return list.Select(f => (f.Status, f.DepositAmount, f.OpeningDate)).ToList();
+
+                    var accNoMap = list.ToDictionary(f => f.FdAccountID, f => f.AccountNo ?? "");
+                    var rows = list.Select(f =>
+                    {
+                        bool isAct = f.Status == "Active" || f.Status == "Matured";
+                        return new Member360AccountRowDto
+                        {
+                            AccountId = f.FdAccountID,
+                            AccountNo = f.AccountNo ?? "",
+                            LegacyNo = f.LegacyAccountNumber,
+                            SchemeOrType = f.SchemeName ?? "मुदत ठेव",
+                            Balance = f.DepositAmount,
+                            SecondaryAmount = f.MaturityAmount,
+                            InterestRate = f.InterestRate,
+                            OpeningDate = f.OpeningDate.ToString("yyyy-MM-dd"),
+                            MaturityDate = f.MaturityDate.ToString("yyyy-MM-dd"),
+                            Status = f.Status ?? "Active",
+                            IsActive = isAct,
+                            IsLienMarked = f.IsLienMarked,
+                            LienRefNo = f.LienLoanAccountNo
+                        };
+                    }).OrderByDescending(r => r.IsActive).ThenBy(r => r.MaturityDate).ToList();
+
+                    var txs = new List<RecentTransactionDto>();
+                    string? lastDate = list.Count > 0 ? list.Max(f => f.OpeningDate).ToString("yyyy-MM-dd") : null;
+
+                    if (list.Count > 0)
+                    {
+                        var ids = list.Select(f => f.FdAccountID).ToList();
+                        var rawTxs = await db.FdTransactions
+                            .AsNoTracking()
+                            .Where(ft => ids.Contains(ft.FdAccountID))
+                            .OrderByDescending(ft => ft.TransactionDate)
+                            .ThenByDescending(ft => ft.FdTransactionID)
+                            .Take(15)
+                            .Select(ft => new
+                            {
+                                ft.FdAccountID,
+                                ft.TransactionDate,
+                                ft.TransactionType,
+                                ft.DebitCredit,
+                                ft.Amount,
+                                VoucherNo = ft.Voucher != null ? ft.Voucher.VoucherNo : null
+                            })
+                            .ToListAsync();
+
+                        if (rawTxs.Count > 0)
+                        {
+                            var latestTx = rawTxs[0].TransactionDate;
+                            if (list.Count == 0 || latestTx >= list.Max(f => f.OpeningDate))
+                            {
+                                lastDate = latestTx.ToString("yyyy-MM-dd");
+                            }
+                            foreach (var tx in rawTxs)
+                            {
+                                bool isCr = string.Equals(tx.DebitCredit, "Cr", StringComparison.OrdinalIgnoreCase);
+                                string txLabel = tx.TransactionType switch
+                                {
+                                    "Opening" => "ठेव जमा (FD Open)",
+                                    "Renewal" => "नूतनीकरण (Renewal)",
+                                    "Accrual" => "व्याज तरतूद (Accrual)",
+                                    "Payout" => "परतावा (Payout)",
+                                    "Premature_Close" => "मुदतपूर्व बंद",
+                                    _ => isCr ? $"जमा ({tx.TransactionType})" : $"नावे ({tx.TransactionType})"
+                                };
+                                txs.Add(new RecentTransactionDto
+                                {
+                                    Date = tx.TransactionDate.ToString("yyyy-MM-dd HH:mm"),
+                                    Module = "मुदत ठेव (FD)",
+                                    ModuleKey = "fd",
+                                    TransactionType = txLabel,
+                                    IsCredit = isCr,
+                                    Amount = tx.Amount,
+                                    Branch = branchName,
+                                    VoucherNo = tx.VoucherNo ?? "-",
+                                    AccountNo = accNoMap.TryGetValue(tx.FdAccountID, out var an) ? an : null
+                                });
+                            }
+                        }
+                    }
+
+                    var activeFds = list.Where(f => f.Status == "Active" || f.Status == "Matured").ToList();
+                    var closedCount = list.Count(f => f.Status == "Closed" || f.Status == "Renewed");
+                    var lienFds = activeFds.Where(f => f.IsLienMarked).ToList();
+                    DateTime horizon30 = targetAsOfDate.AddDays(30);
+                    int upcomingMat = activeFds.Count(f => f.MaturityDate.Date <= horizon30);
+
+                    return (
+                        Rows: rows,
+                        Txs: txs,
+                        LastTxDate: lastDate,
+                        ActiveCount: activeFds.Count,
+                        ClosedCount: closedCount,
+                        ActiveBalance: activeFds.Sum(f => f.DepositAmount),
+                        HasActive: activeFds.Any(f => f.Status == "Active"),
+                        LienCount: lienFds.Count,
+                        LienAmount: lienFds.Sum(f => (f.LienAmount.HasValue && f.LienAmount.Value > 0m) ? f.LienAmount.Value : f.DepositAmount),
+                        UpcomingMaturityCount: upcomingMat
+                    );
                 });
 
                 var rdTask = RunScopedAsync(async db =>
                 {
-                    if (!targetCustId.HasValue) return new List<(string Status, decimal TotalDepositedAmount, DateTime OpeningDate)>();
+                    if (!targetCustId.HasValue)
+                        return (Rows: new List<Member360AccountRowDto>(), Txs: new List<RecentTransactionDto>(), LastTxDate: (string?)null, ActiveCount: 0, ClosedCount: 0, ActiveBalance: 0m, HasActive: false, UpcomingMaturityCount: 0);
+
                     var list = await db.RdAccounts
                         .AsNoTracking()
                         .Where(r => r.CustomerID == targetCustId.Value)
-                        .Select(r => new { r.Status, r.TotalDepositedAmount, r.OpeningDate })
+                        .Select(r => new
+                        {
+                            r.RdAccountID,
+                            r.AccountNo,
+                            r.LegacyAccountNumber,
+                            SchemeName = r.RdScheme != null ? r.RdScheme.SchemeName : "आवर्ती ठेव",
+                            r.Status,
+                            r.TotalDepositedAmount,
+                            r.InstallmentAmount,
+                            r.InterestRate,
+                            r.OpeningDate,
+                            r.MaturityDate
+                        })
                         .ToListAsync();
-                    return list.Select(r => (r.Status, r.TotalDepositedAmount, r.OpeningDate)).ToList();
+
+                    var accNoMap = list.ToDictionary(r => r.RdAccountID, r => r.AccountNo ?? "");
+                    var rows = list.Select(r =>
+                    {
+                        bool isAct = r.Status == "Active" || r.Status == "Matured";
+                        return new Member360AccountRowDto
+                        {
+                            AccountId = r.RdAccountID,
+                            AccountNo = r.AccountNo ?? "",
+                            LegacyNo = r.LegacyAccountNumber,
+                            SchemeOrType = r.SchemeName ?? "आवर्ती ठेव",
+                            Balance = r.TotalDepositedAmount,
+                            SecondaryAmount = r.InstallmentAmount,
+                            InterestRate = r.InterestRate,
+                            OpeningDate = r.OpeningDate.ToString("yyyy-MM-dd"),
+                            MaturityDate = r.MaturityDate.ToString("yyyy-MM-dd"),
+                            Status = r.Status ?? "Active",
+                            IsActive = isAct,
+                            ExtraInfo = $"हप्ता ₹ {r.InstallmentAmount:N0}"
+                        };
+                    }).OrderByDescending(r => r.IsActive).ThenBy(r => r.MaturityDate).ToList();
+
+                    var txs = new List<RecentTransactionDto>();
+                    string? lastDate = list.Count > 0 ? list.Max(r => r.OpeningDate).ToString("yyyy-MM-dd") : null;
+
+                    if (list.Count > 0)
+                    {
+                        var ids = list.Select(r => r.RdAccountID).ToList();
+                        var rawTxs = await db.RdTransactions
+                            .AsNoTracking()
+                            .Where(rt => ids.Contains(rt.RdAccountID))
+                            .OrderByDescending(rt => rt.TransactionDate)
+                            .ThenByDescending(rt => rt.RdTransactionID)
+                            .Take(15)
+                            .Select(rt => new
+                            {
+                                rt.RdAccountID,
+                                rt.TransactionDate,
+                                rt.TransactionType,
+                                rt.DebitCredit,
+                                TotalAmt = rt.PrincipalAmount + rt.InterestAmount + rt.PenaltyAmount,
+                                VoucherNo = rt.Voucher != null ? rt.Voucher.VoucherNo : null
+                            })
+                            .ToListAsync();
+
+                        if (rawTxs.Count > 0)
+                        {
+                            var latestTx = rawTxs[0].TransactionDate;
+                            if (list.Count == 0 || latestTx >= list.Max(r => r.OpeningDate))
+                            {
+                                lastDate = latestTx.ToString("yyyy-MM-dd");
+                            }
+                            foreach (var tx in rawTxs)
+                            {
+                                bool isCr = string.Equals(tx.DebitCredit, "Cr", StringComparison.OrdinalIgnoreCase);
+                                string txLabel = tx.TransactionType switch
+                                {
+                                    "Installment" => "हप्ता जमा (RD Inst.)",
+                                    "Payout" => "परतावा (RD Payout)",
+                                    "Accrual" => "व्याज तरतूद",
+                                    _ => isCr ? $"जमा ({tx.TransactionType})" : $"नावे ({tx.TransactionType})"
+                                };
+                                txs.Add(new RecentTransactionDto
+                                {
+                                    Date = tx.TransactionDate.ToString("yyyy-MM-dd HH:mm"),
+                                    Module = "आवर्ती ठेव (RD)",
+                                    ModuleKey = "rd",
+                                    TransactionType = txLabel,
+                                    IsCredit = isCr,
+                                    Amount = tx.TotalAmt,
+                                    Branch = branchName,
+                                    VoucherNo = tx.VoucherNo ?? "-",
+                                    AccountNo = accNoMap.TryGetValue(tx.RdAccountID, out var an) ? an : null
+                                });
+                            }
+                        }
+                    }
+
+                    var activeRds = list.Where(r => r.Status == "Active" || r.Status == "Matured").ToList();
+                    var closedCount = list.Count(r => r.Status == "Closed");
+                    DateTime horizon30 = targetAsOfDate.AddDays(30);
+                    int upcomingMat = activeRds.Count(r => r.MaturityDate.Date <= horizon30);
+
+                    return (
+                        Rows: rows,
+                        Txs: txs,
+                        LastTxDate: lastDate,
+                        ActiveCount: activeRds.Count,
+                        ClosedCount: closedCount,
+                        ActiveBalance: activeRds.Sum(r => r.TotalDepositedAmount),
+                        HasActive: activeRds.Any(r => r.Status == "Active"),
+                        UpcomingMaturityCount: upcomingMat
+                    );
                 });
 
                 var pigmyTask = RunScopedAsync(async db =>
                 {
                     if (!targetCustId.HasValue)
-                        return (Accounts: new List<(int PigmyAccountID, string Status, decimal TotalDepositedAmount, DateTime OpeningDate)>(), Txs: new List<RecentTransactionDto>(), LastTxDate: (string?)null);
+                        return (Rows: new List<Member360AccountRowDto>(), Txs: new List<RecentTransactionDto>(), LastTxDate: (string?)null, ActiveCount: 0, ClosedCount: 0, ActiveBalance: 0m, HasActive: false, LienCount: 0, LienAmount: 0m);
 
                     var pAccs = await db.PigmyAccounts
                         .AsNoTracking()
                         .Where(p => p.CustomerID == targetCustId.Value)
-                        .Select(p => new { p.PigmyAccountID, p.Status, p.TotalDepositedAmount, p.OpeningDate })
+                        .Select(p => new
+                        {
+                            p.PigmyAccountID,
+                            p.AccountNo,
+                            p.OldAccountNo,
+                            SchemeName = p.PigmyScheme != null ? p.PigmyScheme.SchemeName : "पिग्मी ठेव",
+                            AgentName = p.PigmyAgent != null ? p.PigmyAgent.AgentName : null,
+                            p.Status,
+                            p.TotalDepositedAmount,
+                            p.DailyDepositAmount,
+                            p.InterestRate,
+                            p.OpeningDate,
+                            p.MaturityDate,
+                            p.LienLoanAccountNo,
+                            p.LienAmount
+                        })
                         .ToListAsync();
 
-                    var mapped = pAccs.Select(p => (p.PigmyAccountID, p.Status, p.TotalDepositedAmount, p.OpeningDate)).ToList();
-                    string? lastDate = pAccs.OrderByDescending(p => p.OpeningDate).FirstOrDefault()?.OpeningDate.ToString("yyyy-MM-dd");
+                    var accNoMap = pAccs.ToDictionary(p => p.PigmyAccountID, p => p.AccountNo ?? "");
+                    var rows = pAccs.Select(p =>
+                    {
+                        bool isAct = p.Status == "Active" || p.Status == "Matured";
+                        bool hasLien = !string.IsNullOrWhiteSpace(p.LienLoanAccountNo) || (p.LienAmount.HasValue && p.LienAmount.Value > 0m);
+                        return new Member360AccountRowDto
+                        {
+                            AccountId = p.PigmyAccountID,
+                            AccountNo = p.AccountNo ?? "",
+                            LegacyNo = p.OldAccountNo,
+                            SchemeOrType = p.SchemeName ?? "पिग्मी ठेव",
+                            Balance = p.TotalDepositedAmount,
+                            SecondaryAmount = p.DailyDepositAmount,
+                            InterestRate = p.InterestRate,
+                            OpeningDate = p.OpeningDate.ToString("yyyy-MM-dd"),
+                            MaturityDate = p.MaturityDate.ToString("yyyy-MM-dd"),
+                            Status = p.Status ?? "Active",
+                            IsActive = isAct,
+                            IsLienMarked = hasLien,
+                            LienRefNo = p.LienLoanAccountNo,
+                            ExtraInfo = !string.IsNullOrWhiteSpace(p.AgentName) ? $"एजंट: {p.AgentName}" : null
+                        };
+                    }).OrderByDescending(r => r.IsActive).ThenBy(r => r.AccountNo).ToList();
+
+                    string? lastDate = pAccs.Count > 0 ? pAccs.Max(p => p.OpeningDate).ToString("yyyy-MM-dd") : null;
                     var txs = new List<RecentTransactionDto>();
 
                     if (pAccs.Count > 0)
@@ -4808,7 +5144,7 @@ namespace Bhisi.Api.Controllers
                             .OrderByDescending(pc => pc.CollectionDate)
                             .ThenByDescending(pc => pc.CollectionId)
                             .Take(20)
-                            .Select(pc => new { pc.CollectionDate, pc.CollectionAmount, pc.ReceiptNo })
+                            .Select(pc => new { pc.PigmyAccountId, pc.CollectionDate, pc.CollectionAmount, pc.ReceiptNo })
                             .ToListAsync();
 
                         var pTxs = await db.PigmyTransactions
@@ -4817,7 +5153,7 @@ namespace Bhisi.Api.Controllers
                             .OrderByDescending(pt => pt.TransactionDate)
                             .ThenByDescending(pt => pt.PigmyTransactionID)
                             .Take(20)
-                            .Select(pt => new { pt.TransactionDate, pt.CrAmount, pt.DrAmount, pt.ReferenceId })
+                            .Select(pt => new { pt.PigmyAccountID, pt.TransactionDate, pt.CrAmount, pt.DrAmount, pt.ReferenceId })
                             .ToListAsync();
 
                         DateTime? latestPigmyDate = pCols.Count > 0 ? pCols[0].CollectionDate : (DateTime?)null;
@@ -4836,10 +5172,13 @@ namespace Bhisi.Api.Controllers
                             {
                                 Date = col.CollectionDate.ToString("yyyy-MM-dd HH:mm"),
                                 Module = "पिग्मी ठेव (Pigmy)",
+                                ModuleKey = "pigmy",
                                 TransactionType = "जमा (Collection)",
+                                IsCredit = true,
                                 Amount = col.CollectionAmount,
                                 Branch = branchName,
-                                VoucherNo = col.ReceiptNo ?? "-"
+                                VoucherNo = col.ReceiptNo ?? "-",
+                                AccountNo = accNoMap.TryGetValue(col.PigmyAccountId, out var an) ? an : null
                             });
                         }
 
@@ -4850,31 +5189,64 @@ namespace Bhisi.Api.Controllers
                             {
                                 Date = ptx.TransactionDate.ToString("yyyy-MM-dd HH:mm"),
                                 Module = "पिग्मी ठेव (Pigmy)",
+                                ModuleKey = "pigmy",
                                 TransactionType = isPigmyCredit ? "जमा (Deposit)" : "नावे / वर्ग (Withdrawal)",
+                                IsCredit = isPigmyCredit,
                                 Amount = isPigmyCredit ? ptx.CrAmount : ptx.DrAmount,
                                 Branch = branchName,
-                                VoucherNo = ptx.ReferenceId ?? "-"
+                                VoucherNo = ptx.ReferenceId ?? "-",
+                                AccountNo = accNoMap.TryGetValue(ptx.PigmyAccountID, out var an) ? an : null
                             });
                         }
                     }
 
-                    return (Accounts: mapped, Txs: txs, LastTxDate: lastDate);
+                    var activeP = pAccs.Where(p => p.Status == "Active" || p.Status == "Matured").ToList();
+                    var closedP = pAccs.Count(p => p.Status == "Closed");
+                    var lienP = activeP.Where(p => !string.IsNullOrWhiteSpace(p.LienLoanAccountNo) || (p.LienAmount.HasValue && p.LienAmount.Value > 0m)).ToList();
+
+                    return (
+                        Rows: rows,
+                        Txs: txs,
+                        LastTxDate: lastDate,
+                        ActiveCount: activeP.Count,
+                        ClosedCount: closedP,
+                        ActiveBalance: activeP.Sum(p => p.TotalDepositedAmount),
+                        HasActive: activeP.Any(p => p.Status == "Active"),
+                        LienCount: lienP.Count,
+                        LienAmount: lienP.Sum(p => (p.LienAmount.HasValue && p.LienAmount.Value > 0m) ? p.LienAmount.Value : p.TotalDepositedAmount)
+                    );
                 });
 
                 var sharesTask = RunScopedAsync(async db =>
                 {
-                    if (!targetMemId.HasValue && !targetCustId.HasValue) return 0m;
+                    if (!targetMemId.HasValue && !targetCustId.HasValue)
+                        return (ShareCapital: 0m, ShareCount: 0, DividendPayable: 0m, Rows: new List<Member360AccountRowDto>(), Txs: new List<RecentTransactionDto>(), LastTxDate: (string?)null);
 
                     var shRows = await db.ShareAccounts
                         .AsNoTracking()
                         .Where(s => (targetMemId.HasValue && s.MemberId == targetMemId.Value) || (targetCustId.HasValue && s.CustomerID == targetCustId.Value))
-                        .Select(s => new { s.Status, s.TotalShareAmount })
+                        .Select(s => new
+                        {
+                            s.ShareAccountId,
+                            s.AccountNo,
+                            s.LegacyAccountNumber,
+                            s.Status,
+                            s.TotalShareAmount,
+                            s.TotalShareCount,
+                            s.DividendPayableBalance,
+                            s.OpeningDate
+                        })
                         .ToListAsync();
 
-                    decimal cap = shRows.Where(s => s.Status == "Active").Sum(s => s.TotalShareAmount);
+                    var activeSh = shRows.Where(s => s.Status == "Active").ToList();
+                    decimal cap = activeSh.Sum(s => s.TotalShareAmount);
+                    int shCount = activeSh.Sum(s => s.TotalShareCount);
+                    decimal divPayable = shRows.Sum(s => s.DividendPayableBalance);
+
                     if (cap == 0 && shRows.Count > 0)
                     {
                         cap = shRows[0].TotalShareAmount;
+                        shCount = shRows[0].TotalShareCount;
                     }
                     if (cap == 0 && targetMemId.HasValue)
                     {
@@ -4887,39 +5259,228 @@ namespace Bhisi.Api.Controllers
                                 ob.Ledger.LedgerName.ToLower().Contains("share")))
                             .SumAsync(ob => (decimal?)ob.Amount) ?? 0m;
                     }
-                    return cap;
+
+                    // Also check MemberOpeningBalances for Dividend Payable if ShareAccount.DividendPayableBalance is 0
+                    if (divPayable == 0m && (targetMemId.HasValue || targetCustId.HasValue))
+                    {
+                        divPayable = await db.MemberOpeningBalances
+                            .AsNoTracking()
+                            .Where(ob =>
+                                ((targetCustId.HasValue && ob.CustomerID == targetCustId.Value) ||
+                                 (targetMemId.HasValue && ob.MemberID == targetMemId.Value)) &&
+                                ob.Ledger != null &&
+                                (ob.Ledger.AccountType == "Dividend Payable" ||
+                                 ob.Ledger.LedgerName.Contains("लाभांश") ||
+                                 ob.Ledger.LedgerName.Contains("डिव्हीडंड")))
+                            .SumAsync(ob => (decimal?)ob.Amount) ?? 0m;
+                    }
+
+                    var rows = shRows.Select(s => new Member360AccountRowDto
+                    {
+                        AccountId = s.ShareAccountId,
+                        AccountNo = s.AccountNo ?? "",
+                        LegacyNo = s.LegacyAccountNumber,
+                        SchemeOrType = "भाग भांडवल (Shares)",
+                        Balance = s.TotalShareAmount,
+                        SecondaryAmount = s.DividendPayableBalance > 0m ? s.DividendPayableBalance : (decimal?)null,
+                        OpeningDate = s.OpeningDate.ToString("yyyy-MM-dd"),
+                        Status = s.Status ?? "Active",
+                        IsActive = string.Equals(s.Status, "Active", StringComparison.OrdinalIgnoreCase),
+                        ExtraInfo = $"{s.TotalShareCount} शेअर्स"
+                    }).ToList();
+
+                    var txs = new List<RecentTransactionDto>();
+                    string? lastDate = shRows.Count > 0 ? shRows.Max(s => s.OpeningDate).ToString("yyyy-MM-dd") : null;
+                    if (shRows.Count > 0)
+                    {
+                        var shIds = shRows.Select(s => s.ShareAccountId).ToList();
+                        var accNoMap = shRows.ToDictionary(s => s.ShareAccountId, s => s.AccountNo ?? "");
+                        var rawShTxs = await db.ShareTransactions
+                            .AsNoTracking()
+                            .Where(st => shIds.Contains(st.ShareAccountId))
+                            .OrderByDescending(st => st.TransactionDate)
+                            .ThenByDescending(st => st.TransactionId)
+                            .Take(10)
+                            .Select(st => new
+                            {
+                                st.ShareAccountId,
+                                st.TransactionDate,
+                                st.TransactionType,
+                                st.Amount,
+                                st.NumberOfShares,
+                                VoucherNo = st.Voucher != null ? st.Voucher.VoucherNo : null
+                            })
+                            .ToListAsync();
+
+                        if (rawShTxs.Count > 0)
+                        {
+                            lastDate = rawShTxs[0].TransactionDate.ToString("yyyy-MM-dd");
+                            foreach (var stx in rawShTxs)
+                            {
+                                string tt = (stx.TransactionType ?? "").ToLowerInvariant();
+                                bool isCr = !tt.Contains("refund") && !tt.Contains("withdraw") && !tt.Contains("transfer_out");
+                                string label = tt.Contains("refund") || tt.Contains("withdraw")
+                                    ? $"शेअर परतावा ({stx.NumberOfShares})"
+                                    : tt.Contains("transfer")
+                                        ? $"शेअर हस्तांतरण ({stx.NumberOfShares})"
+                                        : $"शेअर वाटप ({stx.NumberOfShares})";
+                                txs.Add(new RecentTransactionDto
+                                {
+                                    Date = stx.TransactionDate.ToString("yyyy-MM-dd HH:mm"),
+                                    Module = "भाग भांडवल (Shares)",
+                                    ModuleKey = "shares",
+                                    TransactionType = label,
+                                    IsCredit = isCr,
+                                    Amount = stx.Amount,
+                                    Branch = branchName,
+                                    VoucherNo = stx.VoucherNo ?? "-",
+                                    AccountNo = accNoMap.TryGetValue(stx.ShareAccountId, out var an) ? an : null
+                                });
+                            }
+                        }
+                    }
+
+                    return (ShareCapital: cap, ShareCount: shCount, DividendPayable: divPayable, Rows: rows, Txs: txs, LastTxDate: lastDate);
+                });
+
+                var guarantorTask = RunScopedAsync(async db =>
+                {
+                    if (!targetCustId.HasValue) return new List<Member360GuarantorLoanDto>();
+                    var gLoans = await db.LoanAccounts
+                        .AsNoTracking()
+                        .Where(l => l.Status == "Active" &&
+                                    (l.Guarantor1CustomerID == targetCustId.Value || l.Guarantor2CustomerID == targetCustId.Value))
+                        .Select(l => new
+                        {
+                            l.LoanAccountID,
+                            l.LoanAccountNo,
+                            l.LegacyAccountNumber,
+                            l.CustomerID,
+                            BorrowerFirst = l.Customer != null ? l.Customer.FirstName : (l.Member != null && l.Member.Customer != null ? l.Member.Customer.FirstName : ""),
+                            BorrowerMiddle = l.Customer != null ? l.Customer.MiddleName : (l.Member != null && l.Member.Customer != null ? l.Member.Customer.MiddleName : ""),
+                            BorrowerLast = l.Customer != null ? l.Customer.LastName : (l.Member != null && l.Member.Customer != null ? l.Member.Customer.LastName : ""),
+                            BorrowerMobile = l.Customer != null ? l.Customer.MobileNo : (l.Member != null && l.Member.Customer != null ? l.Member.Customer.MobileNo : ""),
+                            LoanType = l.LoanRate != null ? l.LoanRate.ShortName : "कर्ज",
+                            l.PrincipalBalance,
+                            l.InterestBalance,
+                            l.OverdueInterestBalance,
+                            l.Status,
+                            l.InitialNpaClassification,
+                            l.MaturityDate,
+                            l.Guarantor1CustomerID
+                        })
+                        .ToListAsync();
+
+                    return gLoans.Select(g =>
+                    {
+                        string bName = string.Join(" ", new[] { g.BorrowerFirst, g.BorrowerMiddle, g.BorrowerLast }.Where(x => !string.IsNullOrWhiteSpace(x))).Trim();
+                        decimal outAmt = g.PrincipalBalance + g.InterestBalance + g.OverdueInterestBalance;
+                        bool isOver = g.OverdueInterestBalance > 0m ||
+                                      (!string.IsNullOrWhiteSpace(g.InitialNpaClassification) && !string.Equals(g.InitialNpaClassification, "Standard", StringComparison.OrdinalIgnoreCase)) ||
+                                      (g.MaturityDate.HasValue && g.MaturityDate.Value.Date < targetAsOfDate && g.PrincipalBalance > 0m);
+                        return new Member360GuarantorLoanDto
+                        {
+                            LoanAccountId = g.LoanAccountID,
+                            LoanAccountNo = g.LoanAccountNo ?? $"LN #{g.LoanAccountID}",
+                            LegacyAccountNo = g.LegacyAccountNumber,
+                            BorrowerCustomerId = g.CustomerID,
+                            BorrowerName = string.IsNullOrWhiteSpace(bName) ? "कर्जदार" : bName,
+                            BorrowerMobile = g.BorrowerMobile,
+                            LoanType = g.LoanType,
+                            OutstandingAmount = outAmt,
+                            OverdueAmount = g.OverdueInterestBalance,
+                            Status = g.Status ?? "Active",
+                            NpaClass = g.InitialNpaClassification,
+                            IsOverdue = isOver,
+                            GuarantorRole = g.Guarantor1CustomerID == targetCustId.Value ? "जामीनदार १" : "जामीनदार २"
+                        };
+                    }).OrderByDescending(x => x.IsOverdue).ThenByDescending(x => x.OutstandingAmount).ToList();
+                });
+
+                var lockerTask = RunScopedAsync(async db =>
+                {
+                    if (!targetCustId.HasValue && !targetMemId.HasValue) return new List<Member360LockerDto>();
+                    var lkrs = await db.LockerAllotments
+                        .AsNoTracking()
+                        .Where(a => a.Status == "Active" &&
+                                    ((targetCustId.HasValue && a.CustomerID == targetCustId.Value) ||
+                                     (targetMemId.HasValue && a.MemberID == targetMemId.Value)))
+                        .Select(a => new
+                        {
+                            a.AllotmentID,
+                            a.LockerAccountNo,
+                            LockerNo = a.Locker != null ? a.Locker.LockerNo : null,
+                            a.ExpiryDate,
+                            a.AnnualRent,
+                            a.Status
+                        })
+                        .ToListAsync();
+
+                    return lkrs.Select(a => new Member360LockerDto
+                    {
+                        AllotmentId = a.AllotmentID,
+                        LockerAccountNo = a.LockerAccountNo ?? "",
+                        LockerNo = a.LockerNo,
+                        ExpiryDate = a.ExpiryDate.ToString("yyyy-MM-dd"),
+                        AnnualRent = a.AnnualRent,
+                        Status = a.Status ?? "Active",
+                        IsRentDue = a.ExpiryDate.Date <= targetAsOfDate.AddDays(30)
+                    }).ToList();
+                });
+
+                var bankDetailsTask = RunScopedAsync(async db =>
+                {
+                    if (string.IsNullOrWhiteSpace(targetCifNo)) return (HasBank: false, Summary: (string?)null);
+                    var bd = await db.EmployeeBankDetails
+                        .AsNoTracking()
+                        .Where(e => e.CIFNo == targetCifNo.Trim())
+                        .Select(e => new { e.BankName, e.AccountNumber, e.IFSCCode })
+                        .FirstOrDefaultAsync();
+                    if (bd == null || (string.IsNullOrWhiteSpace(bd.BankName) && string.IsNullOrWhiteSpace(bd.AccountNumber)))
+                        return (HasBank: false, Summary: (string?)null);
+                    bool complete = !string.IsNullOrWhiteSpace(bd.BankName) && !string.IsNullOrWhiteSpace(bd.AccountNumber);
+                    string summary = $"{bd.BankName}{(string.IsNullOrWhiteSpace(bd.AccountNumber) ? "" : $" • {bd.AccountNumber}")}".Trim();
+                    return (HasBank: complete, Summary: (string?)summary);
                 });
 
                 if (scopeFactory != null)
                 {
-                    await Task.WhenAll(savingsTask, loansTask, fdTask, rdTask, pigmyTask, sharesTask);
+                    await Task.WhenAll(savingsTask, loansTask, fdTask, rdTask, pigmyTask, sharesTask, guarantorTask, lockerTask, bankDetailsTask);
                 }
 
                 var savingsRes = await savingsTask;
                 var loansRes = await loansTask;
-                var fdAccs = await fdTask;
-                var rdAccs = await rdTask;
+                var fdRes = await fdTask;
+                var rdRes = await rdTask;
                 var pigmyRes = await pigmyTask;
-                decimal shareCapital = await sharesTask;
+                var sharesRes = await sharesTask;
+                var guarantorLoans = await guarantorTask;
+                var lockers = await lockerTask;
+                var bankRes = await bankDetailsTask;
 
-                var savingsAccs = savingsRes.Accounts;
                 var loanAccs = loansRes.Accounts;
                 var memberSchedules = loansRes.Schedules;
                 var memberLoanCollections = loansRes.Collections;
-                var pigmyAccs = pigmyRes.Accounts;
 
-                var activeSavingsAccs = savingsAccs.Where(s => s.Status == "Active").ToList();
-                var activeFdAccs = fdAccs.Where(f => f.Status == "Active" || f.Status == "Matured").ToList();
-                var activeRdAccs = rdAccs.Where(r => r.Status == "Active" || r.Status == "Matured").ToList();
-                var activePigmyAccs = pigmyAccs.Where(p => p.Status == "Active" || p.Status == "Matured").ToList();
                 var activeLoanAccs = loanAccs.Where(l => l.Status == "Active").ToList();
+                var closedLoanCount = loanAccs.Count(l => l.Status != "Active");
 
-                var totalDeposits = activeSavingsAccs.Sum(s => s.CurrentBalance) + activeFdAccs.Sum(f => f.DepositAmount) + activeRdAccs.Sum(r => r.TotalDepositedAmount) + activePigmyAccs.Sum(p => p.TotalDepositedAmount);
+                var totalDeposits = savingsRes.ActiveBalance + fdRes.ActiveBalance + rdRes.ActiveBalance + pigmyRes.ActiveBalance;
 
-                decimal totalLoansOutstanding = 0;
+                // BUG FIX #4: Sum ONLY Active loans into TotalLoansOutstanding (never include residual balances on Closed loans!)
+                decimal totalLoansOutstanding = 0m;
+                decimal overdueLoanAmount = 0m;
+                int npaLoanCount = 0;
+                var loanDetailRows = new List<Member360AccountRowDto>();
+                var loanAccNoMap = loanAccs.ToDictionary(l => l.LoanAccountID, l => l.LoanAccountNo ?? "");
+
                 foreach (var l in loanAccs)
                 {
-                    if (l.Status == "Active")
+                    bool isAct = l.Status == "Active";
+                    decimal accOutstanding = 0m;
+                    bool accOverdue = false;
+
+                    if (isAct)
                     {
                         var schedulesForAccount = memberSchedules.Where(s => s.LoanAccountID == l.LoanAccountID).ToList();
                         if (!schedulesForAccount.Any() && l.LoanRate != null)
@@ -4933,21 +5494,56 @@ namespace Bhisi.Api.Controllers
                                 Console.WriteLine($"Error generating schedules for loan account {l.LoanAccountID}: {ex.Message}");
                             }
                         }
-                        totalLoansOutstanding += l.PrincipalBalance + CalculateOutstandingInterest(l, targetAsOfDate, schedulesForAccount, memberLoanCollections) + l.OverdueInterestBalance;
+                        decimal calcInt = CalculateOutstandingInterest(l, targetAsOfDate, schedulesForAccount, memberLoanCollections);
+                        accOutstanding = l.PrincipalBalance + calcInt + l.OverdueInterestBalance;
+                        totalLoansOutstanding += accOutstanding;
+
+                        accOverdue = l.OverdueInterestBalance > 0m ||
+                            schedulesForAccount.Any(s =>
+                                s.Status != "Paid" &&
+                                (!l.IsOpeningBalance || s.DueDate.Date > l.OpeningDate.Date) &&
+                                s.DueDate.Date < targetAsOfDate);
+
+                        if (accOverdue)
+                        {
+                            overdueLoanAmount += l.OverdueInterestBalance > 0m ? l.OverdueInterestBalance : l.InstallmentAmount;
+                        }
+                        if (!string.IsNullOrWhiteSpace(l.InitialNpaClassification) &&
+                            !string.Equals(l.InitialNpaClassification, "Standard", StringComparison.OrdinalIgnoreCase))
+                        {
+                            npaLoanCount++;
+                        }
                     }
-                    else
+
+                    loanDetailRows.Add(new Member360AccountRowDto
                     {
-                        totalLoansOutstanding += l.PrincipalBalance + l.InterestBalance + l.OverdueInterestBalance;
-                    }
+                        AccountId = l.LoanAccountID,
+                        AccountNo = l.LoanAccountNo ?? $"LN #{l.LoanAccountID}",
+                        LegacyNo = l.LegacyAccountNumber,
+                        SchemeOrType = l.LoanRate?.ShortName ?? "कर्ज",
+                        Balance = isAct ? accOutstanding : 0m,
+                        SecondaryAmount = l.SanctionedAmount,
+                        InterestRate = l.InterestRate,
+                        OpeningDate = l.OpeningDate.ToString("yyyy-MM-dd"),
+                        MaturityDate = l.MaturityDate?.ToString("yyyy-MM-dd"),
+                        Status = l.Status ?? "Active",
+                        IsActive = isAct,
+                        NpaClass = l.InitialNpaClassification,
+                        IsOverdue = accOverdue,
+                        OverdueAmount = l.OverdueInterestBalance,
+                        ExtraInfo = l.InstallmentAmount > 0m ? $"हप्ता ₹ {l.InstallmentAmount:N0}" : null
+                    });
                 }
+                loanDetailRows = loanDetailRows.OrderByDescending(r => r.IsActive).ThenByDescending(r => r.IsOverdue).ThenByDescending(r => r.Balance).ToList();
 
-                string? lastSavingTxDate = savingsRes.LastTxDate;
-                string? lastPigmyTxDate = pigmyRes.LastTxDate;
                 string? lastLoanTxDate = null;
-
-                var recentTxs = new List<RecentTransactionDto>(savingsRes.Txs.Count + pigmyRes.Txs.Count + 40);
+                var recentTxs = new List<RecentTransactionDto>(
+                    savingsRes.Txs.Count + fdRes.Txs.Count + rdRes.Txs.Count + pigmyRes.Txs.Count + sharesRes.Txs.Count + 40);
                 recentTxs.AddRange(savingsRes.Txs);
+                recentTxs.AddRange(fdRes.Txs);
+                recentTxs.AddRange(rdRes.Txs);
                 recentTxs.AddRange(pigmyRes.Txs);
+                recentTxs.AddRange(sharesRes.Txs);
 
                 if (loanAccs.Count > 0)
                 {
@@ -4973,10 +5569,13 @@ namespace Bhisi.Api.Controllers
                         {
                             Date = col.CollectionDate.ToString("yyyy-MM-dd HH:mm"),
                             Module = "कर्ज विभाग (Loan)",
+                            ModuleKey = "loans",
                             TransactionType = colFees > 0 ? "वसुली + फी (Collection)" : "वसुली (Collection)",
+                            IsCredit = true,
                             Amount = col.TotalAmountReceived + colFees,
                             Branch = branchName,
-                            VoucherNo = col.ReceiptNo ?? "-"
+                            VoucherNo = col.ReceiptNo ?? "-",
+                            AccountNo = loanAccNoMap.TryGetValue(col.LoanAccountID, out var lan) ? lan : null
                         });
                     }
 
@@ -4986,101 +5585,194 @@ namespace Bhisi.Api.Controllers
                         {
                             Date = disb.DisbursementDate.ToString("yyyy-MM-dd HH:mm"),
                             Module = "कर्ज विभाग (Loan)",
+                            ModuleKey = "loans",
                             TransactionType = "वितरण (Disbursement)",
+                            IsCredit = false,
                             Amount = disb.DisbursementAmount,
                             Branch = branchName,
-                            VoucherNo = "-"
+                            VoucherNo = "-",
+                            AccountNo = loanAccNoMap.TryGetValue(disb.LoanAccountID, out var lan) ? lan : null
                         });
                     }
                 }
 
-                // Sort and take top 20
-                recentTxs = recentTxs.OrderByDescending(t => t.Date).Take(20).ToList();
+                // Sort and take top 30 across ALL 6 modules
+                recentTxs = recentTxs.OrderByDescending(t => t.Date).Take(30).ToList();
 
-                bool anyLoanOverdue = activeLoanAccs.Any(l =>
-                    l.OverdueInterestBalance > 0 ||
-                    memberSchedules.Any(s =>
-                        s.LoanAccountID == l.LoanAccountID &&
-                        s.Status != "Paid" &&
-                        (!l.IsOpeningBalance || s.DueDate.Date > l.OpeningDate.Date) &&
-                        s.DueDate.Date < targetAsOfDate));
+                bool anyLoanOverdue = loanDetailRows.Any(r => r.IsActive && r.IsOverdue);
+                decimal totalLienLocked = savingsRes.LienBalance + fdRes.LienAmount + pigmyRes.LienAmount;
+                decimal guarantorExposure = guarantorLoans.Sum(g => g.OutstandingAmount);
+
+                // Build Smart Alerts Ribbon (KYC, Nominee, Bank, Lien, Upcoming Maturity, Overdue/NPA, Guarantor, Locker)
+                string rawAadhaar = customer?.AadhaarNo ?? member?.Customer?.AadhaarNo ?? "";
+                string rawPan = customer?.PANNo ?? member?.Customer?.PANNo ?? "";
+                string rawNominee = customer?.NomineeName ?? member?.Customer?.NomineeName ?? "";
+                string rawPhoto = customer?.PhotoPath ?? member?.Customer?.PhotoPath ?? "";
+
+                var alerts = new List<Member360AlertDto>();
+                if (npaLoanCount > 0)
+                    alerts.Add(new Member360AlertDto { Code = "NPA", Severity = "danger", Label = $"🚨 NPA कर्ज खाते ({npaLoanCount})", TargetTab = "loan-collection" });
+                else if (anyLoanOverdue)
+                    alerts.Add(new Member360AlertDto { Code = "OVERDUE", Severity = "danger", Label = "⚠️ कर्ज हप्ता थकीत आहे", TargetTab = "loan-collection" });
+
+                int guarantorOverdue = guarantorLoans.Count(g => g.IsOverdue);
+                if (guarantorLoans.Count > 0)
+                    alerts.Add(new Member360AlertDto
+                    {
+                        Code = "GUARANTOR",
+                        Severity = guarantorOverdue > 0 ? "danger" : "warning",
+                        Label = guarantorOverdue > 0
+                            ? $"🛡️ जामीनदार: {guarantorLoans.Count} कर्जे ({guarantorOverdue} थकीत! • ₹ {guarantorExposure:N0})"
+                            : $"🛡️ जामीनदार जबाबदारी: {guarantorLoans.Count} कर्जे (₹ {guarantorExposure:N0})"
+                    });
+
+                if (fdRes.LienCount > 0 || pigmyRes.LienCount > 0 || savingsRes.LienBalance > 0m)
+                    alerts.Add(new Member360AlertDto { Code = "LIEN", Severity = "warning", Label = $"🔒 ठेव तारण लॉक (Lien): ₹ {totalLienLocked:N0}" });
+
+                if (fdRes.UpcomingMaturityCount > 0)
+                    alerts.Add(new Member360AlertDto { Code = "FD_MAT", Severity = "warning", Label = $"⏰ ३० दिवसांत FD मुदतपूर्ती ({fdRes.UpcomingMaturityCount} पावत्या)", TargetTab = "fd-withdrawal" });
+
+                if (rdRes.UpcomingMaturityCount > 0)
+                    alerts.Add(new Member360AlertDto { Code = "RD_MAT", Severity = "warning", Label = $"⏰ ३० दिवसांत RD मुदतपूर्ती ({rdRes.UpcomingMaturityCount})", TargetTab = "rd-withdrawal" });
+
+                int dueLockers = lockers.Count(l => l.IsRentDue);
+                if (lockers.Count > 0)
+                    alerts.Add(new Member360AlertDto
+                    {
+                        Code = "LOCKER",
+                        Severity = dueLockers > 0 ? "warning" : "info",
+                        Label = dueLockers > 0 ? $"🔐 लॉकर भाडे देय ({dueLockers})" : $"🔐 सक्रिय लॉकर ({lockers.Count})",
+                        TargetTab = "locker-rent-renewal"
+                    });
+
+                if (string.IsNullOrWhiteSpace(rawAadhaar))
+                    alerts.Add(new Member360AlertDto { Code = "NO_AADHAAR", Severity = "warning", Label = "⚠️ आधार क्र. नाही", TargetTab = "customers" });
+                if (string.IsNullOrWhiteSpace(rawPan))
+                    alerts.Add(new Member360AlertDto { Code = "NO_PAN", Severity = "info", Label = "PAN नोंद बाकी", TargetTab = "customers" });
+                if (string.IsNullOrWhiteSpace(rawNominee))
+                    alerts.Add(new Member360AlertDto { Code = "NO_NOMINEE", Severity = "warning", Label = "⚠️ वारसदार (Nominee) नाही", TargetTab = "customers" });
+                if (bankRes.HasBank)
+                    alerts.Add(new Member360AlertDto { Code = "BANK_OK", Severity = "success", Label = "✅ बँक तपशील पूर्ण", TargetTab = "employee-bank" });
+                else
+                    alerts.Add(new Member360AlertDto { Code = "NO_BANK", Severity = "info", Label = "बँक तपशील बाकी", TargetTab = "employee-bank" });
 
                 var dto = new Member360Dto
                 {
                     MemberInfo = new MemberInfoDto
                     {
                         CustomerID = targetCustId,
-                        MemberID = targetMemId ?? (customer?.CustomerID ?? 0),
+                        MemberID = targetMemId ?? 0,
+                        HasValidMemberRecord = targetMemId.HasValue && targetMemId.Value > 0,
+                        BranchID = partyBranchId,
                         MemberCode = member?.MemberCode ?? "",
                         LegacyCustomerNo = customer?.LegacyCustomerNo ?? "",
                         CustomerType = customer?.CustomerType ?? "Individual",
                         OldMemberCode = !string.IsNullOrWhiteSpace(customer?.LegacyCustomerNo) ? customer.LegacyCustomerNo : (member?.LegacyMemberNo ?? ""),
-                        CIFNo = customer?.CIFNo ?? member?.Customer?.CIFNo ?? "",
+                        CIFNo = targetCifNo ?? "",
                         FirstName = customer?.FirstName ?? member?.Customer?.FirstName ?? "",
                         MiddleName = customer?.MiddleName ?? member?.Customer?.MiddleName,
                         LastName = customer?.LastName ?? member?.Customer?.LastName ?? "",
                         NickName = customer?.NickName ?? member?.Customer?.NickName,
                         MobileNo = customer?.MobileNo ?? member?.Customer?.MobileNo ?? "",
-                        AadhaarNo = MaskAadhaar(customer?.AadhaarNo ?? member?.Customer?.AadhaarNo ?? ""),
-                        PANNo = customer?.PANNo ?? member?.Customer?.PANNo,
+                        AadhaarNo = MaskAadhaar(rawAadhaar),
+                        HasAadhaar = !string.IsNullOrWhiteSpace(rawAadhaar),
+                        PANNo = rawPan,
+                        Address = customer?.Address ?? member?.Customer?.Address,
+                        Village = customer?.Village ?? member?.Customer?.Village,
+                        Taluka = customer?.Taluka ?? member?.Customer?.Taluka,
+                        District = customer?.District ?? member?.Customer?.District,
+                        NomineeName = rawNominee,
+                        NomineeRelation = customer?.NomineeRelation ?? member?.Customer?.NomineeRelation,
+                        KYCStatus = customer?.KYCStatus ?? "Verified",
+                        HasBankDetails = bankRes.HasBank,
+                        BankSummary = bankRes.Summary,
                         BranchName = branchName,
                         JoiningDate = customer?.RegistrationDate ?? member?.JoiningDate ?? DateTime.Today,
                         Status = customer?.Status ?? member?.Status ?? "Active",
-                        MembershipType = member?.MembershipType ?? "Nominal",
-                        PhotoPath = customer?.PhotoPath ?? member?.Customer?.PhotoPath
+                        MembershipType = member != null ? (member.MembershipType ?? "Regular") : "Non-Member",
+                        PhotoPath = string.IsNullOrWhiteSpace(rawPhoto) ? null : rawPhoto
                     },
                     Balances = new BalanceSummaryDto
                     {
                         TotalDeposits = totalDeposits,
                         TotalLoansOutstanding = totalLoansOutstanding,
-                        ShareCapital = shareCapital
+                        ShareCapital = sharesRes.ShareCapital,
+                        DividendPayable = sharesRes.DividendPayable,
+                        LienLockedDeposits = totalLienLocked,
+                        GuarantorExposure = guarantorExposure,
+                        OverdueLoanAmount = overdueLoanAmount
                     },
                     Portfolio = new PortfolioSummaryDto
                     {
                         Savings = new ProductSummaryDto
                         {
-                            Accounts = activeSavingsAccs.Count,
-                            Balance = activeSavingsAccs.Sum(s => s.CurrentBalance),
-                            StatusColor = activeSavingsAccs.Sum(s => s.CurrentBalance) > 500 ? "Green" : (activeSavingsAccs.Any() ? "Red" : "Gray"),
-                            LastTxDate = lastSavingTxDate
+                            Accounts = savingsRes.ActiveCount,
+                            ClosedAccounts = savingsRes.ClosedCount,
+                            DormantAccounts = savingsRes.DormantCount,
+                            Balance = savingsRes.ActiveBalance,
+                            StatusColor = savingsRes.ActiveBalance > 500 ? "Green" : (savingsRes.ActiveCount > 0 ? "Red" : "Gray"),
+                            LastTxDate = savingsRes.LastTxDate
                         },
                         FixedDeposits = new ProductSummaryDto
                         {
-                            Accounts = activeFdAccs.Count,
-                            Balance = activeFdAccs.Sum(f => f.DepositAmount),
-                            StatusColor = activeFdAccs.Any(f => f.Status == "Active") ? "Green" : (activeFdAccs.Any() ? "Yellow" : "Gray"),
-                            LastTxDate = fdAccs.Count > 0 ? fdAccs.Max(f => f.OpeningDate).ToString("yyyy-MM-dd") : null
+                            Accounts = fdRes.ActiveCount,
+                            ClosedAccounts = fdRes.ClosedCount,
+                            Balance = fdRes.ActiveBalance,
+                            StatusColor = fdRes.HasActive ? "Green" : (fdRes.ActiveCount > 0 ? "Yellow" : "Gray"),
+                            LastTxDate = fdRes.LastTxDate,
+                            LienAccounts = fdRes.LienCount,
+                            UpcomingMaturityCount = fdRes.UpcomingMaturityCount
                         },
                         RecurringDeposits = new ProductSummaryDto
                         {
-                            Accounts = activeRdAccs.Count,
-                            Balance = activeRdAccs.Sum(r => r.TotalDepositedAmount),
-                            StatusColor = activeRdAccs.Any(r => r.Status == "Active") ? "Green" : (activeRdAccs.Any() ? "Yellow" : "Gray"),
-                            LastTxDate = rdAccs.Count > 0 ? rdAccs.Max(r => r.OpeningDate).ToString("yyyy-MM-dd") : null
+                            Accounts = rdRes.ActiveCount,
+                            ClosedAccounts = rdRes.ClosedCount,
+                            Balance = rdRes.ActiveBalance,
+                            StatusColor = rdRes.HasActive ? "Green" : (rdRes.ActiveCount > 0 ? "Yellow" : "Gray"),
+                            LastTxDate = rdRes.LastTxDate,
+                            UpcomingMaturityCount = rdRes.UpcomingMaturityCount
                         },
                         Pigmy = new ProductSummaryDto
                         {
-                            Accounts = activePigmyAccs.Count,
-                            Balance = activePigmyAccs.Sum(p => p.TotalDepositedAmount),
-                            StatusColor = activePigmyAccs.Any(p => p.Status == "Active") ? "Green" : (activePigmyAccs.Any() ? "Yellow" : "Gray"),
-                            LastTxDate = lastPigmyTxDate
+                            Accounts = pigmyRes.ActiveCount,
+                            ClosedAccounts = pigmyRes.ClosedCount,
+                            Balance = pigmyRes.ActiveBalance,
+                            StatusColor = pigmyRes.HasActive ? "Green" : (pigmyRes.ActiveCount > 0 ? "Yellow" : "Gray"),
+                            LastTxDate = pigmyRes.LastTxDate,
+                            LienAccounts = pigmyRes.LienCount
                         },
                         Loans = new ProductSummaryDto
                         {
                             Accounts = activeLoanAccs.Count,
+                            ClosedAccounts = closedLoanCount,
                             Balance = totalLoansOutstanding,
-                            StatusColor = anyLoanOverdue ? "Red" : (activeLoanAccs.Any() ? "Green" : "Gray"),
-                            LastTxDate = lastLoanTxDate
+                            StatusColor = anyLoanOverdue || npaLoanCount > 0 ? "Red" : (activeLoanAccs.Count > 0 ? "Green" : "Gray"),
+                            LastTxDate = lastLoanTxDate,
+                            NpaAccounts = npaLoanCount
                         },
                         Shares = new ProductSummaryDto
                         {
-                            Accounts = shareCapital > 0 ? 1 : 0,
-                            Balance = shareCapital,
-                            StatusColor = shareCapital > 0 ? "Green" : "Gray",
-                            LastTxDate = null,
-                            FolioNo = shareCapital > 0 ? (customer?.CIFNo ?? member?.Customer?.CIFNo ?? "") : null
+                            Accounts = sharesRes.ShareCapital > 0 ? 1 : 0,
+                            Balance = sharesRes.ShareCapital,
+                            ShareCount = sharesRes.ShareCount,
+                            DividendPayable = sharesRes.DividendPayable,
+                            StatusColor = sharesRes.ShareCapital > 0 ? "Green" : "Gray",
+                            LastTxDate = sharesRes.LastTxDate,
+                            FolioNo = sharesRes.ShareCapital > 0 ? (targetCifNo ?? "") : null
                         }
                     },
+                    AccountDetails = new Member360AccountDetailsDto
+                    {
+                        Savings = savingsRes.Rows,
+                        FixedDeposits = fdRes.Rows,
+                        RecurringDeposits = rdRes.Rows,
+                        Pigmy = pigmyRes.Rows,
+                        Loans = loanDetailRows,
+                        Shares = sharesRes.Rows
+                    },
+                    GuarantorLoans = guarantorLoans,
+                    Lockers = lockers,
+                    SmartAlerts = alerts,
                     RecentTransactions = recentTxs
                 };
 

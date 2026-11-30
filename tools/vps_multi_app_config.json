@@ -81,6 +81,20 @@
       "IISAppPoolName": "swarajyavategaon-backend",
       "BackendFolderPath": "D:\\WebApps\\swarajyavategaon\\backend",
       "FrontendFolderPath": "D:\\WebApps\\swarajyavategaon\\frontend"
+    },
+    {
+      "SansthaName": "Dattaji ramji Patil Sahakari nagari pathsanstha, Sadoli Khalsa",
+      "TargetDatabase": "SmartBanking_drpsadolikhalsa",
+      "IISAppPoolName": "drpsadolikhalsa-backend",
+      "BackendFolderPath": "D:\\WebApps\\drpsadolikhalsa\\backend",
+      "FrontendFolderPath": "D:\\WebApps\\drpsadolikhalsa\\frontend"
+    },
+    {
+      "SansthaName": "Jankalyan Nagari pathsanstha Maryadit Kolhapur",
+      "TargetDatabase": "SmartBanking_jankalyankop",
+      "IISAppPoolName": "jankalyankop-backend",
+      "BackendFolderPath": "D:\\WebApps\\jankalyankop\\backend",
+      "FrontendFolderPath": "D:\\WebApps\\jankalyankop\\frontend"
     }
   ],
   "_CommentedOtherTargets": []

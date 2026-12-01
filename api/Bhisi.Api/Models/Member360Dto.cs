@@ -48,6 +48,9 @@ namespace Bhisi.Api.Models
         public string Status { get; set; } = "Active";
         public string? MembershipType { get; set; }
         public string? PhotoPath { get; set; }
+        public string? SignaturePath { get; set; }
+        public string? AadhaarDocPath { get; set; }
+        public string? PanDocPath { get; set; }
     }
 
     public class BalanceSummaryDto

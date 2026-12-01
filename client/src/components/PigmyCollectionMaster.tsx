@@ -647,11 +647,11 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
   // - Unicode hyphens and dashes ('143–A' vs '143-A')
   // - Both legacyAccountNumber and oldAccountNo
   // - Clean alphanumeric fallback ('143a')
-  // - 14-digit CBS account and 4+ digit numeric suffix
-  const isPigmyAccountMatch = (acc: any, rawAcc: string): boolean => {
-    if (!acc || !rawAcc) return false;
+  // Tiered Pigmy Account Matcher (Priority: 1 = Exact CBS, 2 = Exact Old/Legacy No, 3 = Alphanumeric Old/Legacy, 4 = 4+ digit CBS Suffix Fallback)
+  const getPigmyAccountMatchTier = (acc: any, rawAcc: string): 0 | 1 | 2 | 3 | 4 => {
+    if (!acc || !rawAcc) return 0;
     const rawStr = String(rawAcc).trim();
-    if (!rawStr) return false;
+    if (!rawStr) return 0;
 
     const normalize = (val: string | undefined | null): string => {
       if (!val) return '';
@@ -676,36 +676,40 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
     const normAccNo = normalize(accNo);
     const accDigits = accNo.replace(/\D/g, '');
 
-    // 1. Direct CBS account match (raw or formatted)
+    // Tier 1: Direct CBS account match (raw or formatted)
     if (normAccNo && (normAccNo === normRaw || normalize(format14DigitDisplay(accNo)) === normRaw)) {
-      return true;
+      return 1;
     }
 
-    // 2. Legacy / Old Account Number matches (check all known casing variants)
+    // Tier 2: Exact Legacy / Old Account Number match (highest priority for short/4-digit numbers like '2257')
     const legacy1 = normalize(acc.legacyAccountNumber);
     const legacy2 = normalize(acc.oldAccountNo);
     const legacy3 = normalize(acc.OldAccountNo);
     const legacy4 = normalize(acc.LegacyAccountNumber);
 
-    if (legacy1 && legacy1 === normRaw) return true;
-    if (legacy2 && legacy2 === normRaw) return true;
-    if (legacy3 && legacy3 === normRaw) return true;
-    if (legacy4 && legacy4 === normRaw) return true;
+    if (legacy1 && legacy1 === normRaw) return 2;
+    if (legacy2 && legacy2 === normRaw) return 2;
+    if (legacy3 && legacy3 === normRaw) return 2;
+    if (legacy4 && legacy4 === normRaw) return 2;
 
-    // 3. Clean alphanumeric match (ignoring dashes/spaces completely e.g. "143a" === "143-a")
+    // Tier 3: Clean alphanumeric legacy match (ignoring dashes/spaces e.g. "143a" === "143-a")
     if (rawAlpha) {
-      if (legacy1 && cleanAlpha(legacy1) === rawAlpha) return true;
-      if (legacy2 && cleanAlpha(legacy2) === rawAlpha) return true;
-      if (legacy3 && cleanAlpha(legacy3) === rawAlpha) return true;
-      if (legacy4 && cleanAlpha(legacy4) === rawAlpha) return true;
+      if (legacy1 && cleanAlpha(legacy1) === rawAlpha) return 3;
+      if (legacy2 && cleanAlpha(legacy2) === rawAlpha) return 3;
+      if (legacy3 && cleanAlpha(legacy3) === rawAlpha) return 3;
+      if (legacy4 && cleanAlpha(legacy4) === rawAlpha) return 3;
     }
 
-    // 4. Numeric ending check for CBS accounts (4+ digits)
+    // Tier 4: Numeric ending fallback for CBS accounts (4+ digits) — ONLY used if no exact/legacy match exists!
     if (rawDigits.length >= 4 && accDigits.endsWith(rawDigits)) {
-      return true;
+      return 4;
     }
 
-    return false;
+    return 0;
+  };
+
+  const isPigmyAccountMatch = (acc: any, rawAcc: string): boolean => {
+    return getPigmyAccountMatchTier(acc, rawAcc) > 0;
   };
 
   const getAccountSchemeId = (acc: any): number => {
@@ -803,14 +807,28 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
 
     if (!lookupRaw) return {};
 
-    const matches = scopedPool.filter(a => isPigmyAccountMatch(a, lookupRaw));
+    const scoredMatches = scopedPool
+      .map(acc => ({ acc, tier: getPigmyAccountMatchTier(acc, lookupRaw) }))
+      .filter(item => item.tier > 0);
+
+    if (scoredMatches.length === 0) {
+      return {};
+    }
+
+    // Always prefer the highest-precision tier (e.g., exact OldAccountNo Tier 2 beats incidental CBS suffix Tier 4!)
+    const bestTier = Math.min(...scoredMatches.map(m => m.tier));
+    const matches = scoredMatches.filter(m => m.tier === bestTier).map(m => m.acc);
+
     if (matches.length === 1) {
       return { account: matches[0] };
     }
     if (matches.length > 1) {
-      const schemeList = Array.from(new Set(matches.map(m => getAccountSchemeName(m) || `#${getAccountSchemeId(m)}`))).join(', ');
+      const uniqueSchemes = Array.from(new Set(matches.map(m => getAccountSchemeName(m) || `#${getAccountSchemeId(m)}`)));
+      const schemeList = uniqueSchemes.join(', ');
       return {
-        error: `अस्पष्ट खाते क्र. '${lookupRaw}': एकापेक्षा जास्त योजनांमध्ये (${schemeList}) समान खाते सापडले. कृपया 'पिग्मी योजना' कॉलम किंवा १४-अंकी CBS खाते क्र. द्या.`
+        error: uniqueSchemes.length > 1
+          ? `अस्पष्ट खाते क्र. '${lookupRaw}': एकापेक्षा जास्त योजनांमध्ये (${schemeList}) समान खाते सापडले. कृपया 'पिग्मी योजना' कॉलम किंवा १४-अंकी CBS खाते क्र. द्या.`
+          : `अस्पष्ट खाते क्र. '${lookupRaw}': '${schemeList}' मध्ये एकापेक्षा जास्त समान खाती सापडली. कृपया १४-अंकी CBS खाते क्र. द्या.`
       };
     }
 

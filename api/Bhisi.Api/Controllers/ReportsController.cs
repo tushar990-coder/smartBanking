@@ -5608,6 +5608,9 @@ namespace Bhisi.Api.Controllers
                 string rawPan = customer?.PANNo ?? member?.Customer?.PANNo ?? "";
                 string rawNominee = customer?.NomineeName ?? member?.Customer?.NomineeName ?? "";
                 string rawPhoto = customer?.PhotoPath ?? member?.Customer?.PhotoPath ?? "";
+                string rawSignature = customer?.SignaturePath ?? member?.Customer?.SignaturePath ?? "";
+                string rawAadhaarDoc = customer?.AadhaarDocPath ?? member?.Customer?.AadhaarDocPath ?? "";
+                string rawPanDoc = customer?.PanDocPath ?? member?.Customer?.PanDocPath ?? "";
 
                 var alerts = new List<Member360AlertDto>();
                 if (npaLoanCount > 0)
@@ -5690,7 +5693,10 @@ namespace Bhisi.Api.Controllers
                         JoiningDate = customer?.RegistrationDate ?? member?.JoiningDate ?? DateTime.Today,
                         Status = customer?.Status ?? member?.Status ?? "Active",
                         MembershipType = member != null ? (member.MembershipType ?? "Regular") : "Non-Member",
-                        PhotoPath = string.IsNullOrWhiteSpace(rawPhoto) ? null : rawPhoto
+                        PhotoPath = string.IsNullOrWhiteSpace(rawPhoto) ? null : rawPhoto,
+                        SignaturePath = string.IsNullOrWhiteSpace(rawSignature) ? null : rawSignature,
+                        AadhaarDocPath = string.IsNullOrWhiteSpace(rawAadhaarDoc) ? null : rawAadhaarDoc,
+                        PanDocPath = string.IsNullOrWhiteSpace(rawPanDoc) ? null : rawPanDoc
                     },
                     Balances = new BalanceSummaryDto
                     {

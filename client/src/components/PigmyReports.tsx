@@ -17,6 +17,9 @@ import {
 interface PigmyAccountRow {
   pigmyAccountID: number;
   accountNo: string;
+  formattedAccountNo?: string;
+  oldAccountNo?: string;
+  legacyAccountNumber?: string;
   customerID: number;
   customerName?: string;
   fullName?: string;
@@ -31,14 +34,25 @@ interface PigmyAccountRow {
     mobileNo?: string 
   };
   pigmySchemeID: number;
+  schemeName?: string;
   pigmyScheme?: { schemeName: string };
   pigmyAgentID: number;
   pigmyAgent?: { agentName: string; agentCode?: string; agentNumber?: string };
   branchID: number;
   openingDate: string;
+  lastTransactionDate?: string | null;
+  asOfDate?: string;
   openingBalance: number;
   totalDepositedAmount: number;
+  asOfBalance?: number;
   status: string;
+}
+
+interface PigmySchemeOption {
+  pigmySchemeID: number;
+  schemeName: string;
+  schemeCode?: string;
+  status?: string;
 }
 
 const getCustomerFullName = (a: any): string => {
@@ -154,6 +168,7 @@ export default function PigmyReports() {
 
   const [branches, setBranches] = useState<Branch[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
+  const [schemes, setSchemes] = useState<PigmySchemeOption[]>([]);
   const [accounts, setAccounts] = useState<PigmyAccountRow[]>([]);
   const [collections, setCollections] = useState<CollectionRow[]>([]);
   const [sansthaDetail, setSansthaDetail] = useState<any>(null);
@@ -166,17 +181,21 @@ export default function PigmyReports() {
   const initialBranchId = typeof effectiveBranch === 'number' && effectiveBranch > 0 ? effectiveBranch : (isHOUser ? 0 : (user?.branchID || 1));
 
   const todayStr = new Date().toISOString().split('T')[0];
+  const defaultBusinessDate = user?.businessDate ? user.businessDate.split('T')[0] : todayStr;
   const [selectedBranchId, setSelectedBranchId] = useState<number>(initialBranchId);
   const [selectedAgentId, setSelectedAgentId] = useState<number | 'ALL'>('ALL');
-  const [fromDate, setFromDate] = useState<string>(todayStr);
-  const [toDate, setToDate] = useState<string>(todayStr);
+  const [selectedSchemeId, setSelectedSchemeId] = useState<number | 'ALL'>('ALL');
+  const [accountStatusFilter, setAccountStatusFilter] = useState<'Active' | 'All' | 'Closed'>('Active');
+  const [asOfDate, setAsOfDate] = useState<string>(defaultBusinessDate);
+  const [fromDate, setFromDate] = useState<string>(defaultBusinessDate);
+  const [toDate, setToDate] = useState<string>(defaultBusinessDate);
   const [selectedAccountId, setSelectedAccountId] = useState<number | ''>('');
 
   useEffect(() => {
     fetchSansthaDetail();
     fetchBranches();
     fetchAgents();
-    fetchAccountsMaster();
+    fetchSchemes();
 
     const handlePopState = () => {
       setReportType(parseReportType());
@@ -187,7 +206,7 @@ export default function PigmyReports() {
 
   useEffect(() => {
     fetchReportData();
-  }, [reportType, selectedBranchId, selectedAgentId, fromDate, toDate, selectedAccountId]);
+  }, [reportType, selectedBranchId, selectedAgentId, selectedSchemeId, accountStatusFilter, asOfDate, fromDate, toDate, selectedAccountId]);
 
   const fetchSansthaDetail = async () => {
     try {
@@ -220,14 +239,12 @@ export default function PigmyReports() {
     }
   };
 
-  const fetchAccountsMaster = async () => {
+  const fetchSchemes = async () => {
     try {
-      const res = await axios.get('/api/PigmyAccounts?sortOrder=asc');
-      let data: PigmyAccountRow[] = res.data || [];
-      data.sort((a, b) => (a.accountNo || '').localeCompare(b.accountNo || '', undefined, { numeric: true }));
-      setAccounts(data);
+      const res = await axios.get('/api/PigmySchemes');
+      setSchemes(Array.isArray(res.data) ? res.data : []);
     } catch (err) {
-      console.error('Error fetching pigmy accounts', err);
+      console.error('Error fetching pigmy schemes', err);
     }
   };
 
@@ -242,15 +259,16 @@ export default function PigmyReports() {
         const res = await axios.get(url);
         setCollections(res.data || []);
       } else if (reportType === 'account-register' || reportType === 'register' || reportType === 'accounts') {
-        const res = await axios.get('/api/PigmyAccounts?sortOrder=asc');
-        let data: PigmyAccountRow[] = res.data || [];
+        const params = new URLSearchParams();
+        if (asOfDate) params.set('asOfDate', asOfDate);
+        if (selectedBranchId > 0) params.set('branchId', String(selectedBranchId));
+        if (selectedAgentId !== 'ALL') params.set('agentId', String(selectedAgentId));
+        if (selectedSchemeId !== 'ALL') params.set('schemeId', String(selectedSchemeId));
+        params.set('status', accountStatusFilter);
+        params.set('sortOrder', 'asc');
 
-        if (selectedBranchId > 0) {
-          data = data.filter((a) => a.branchID === selectedBranchId);
-        }
-        if (selectedAgentId !== 'ALL') {
-          data = data.filter((a) => a.pigmyAgentID === Number(selectedAgentId));
-        }
+        const res = await axios.get(`/api/PigmyAccounts/AccountRegister?${params.toString()}`);
+        let data: PigmyAccountRow[] = Array.isArray(res.data) ? res.data : [];
 
         // नोंदवहीसाठी खाती नैसर्गिक चढत्या क्रमाने (Ascending Order: 1, 2, 3...) सॉर्ट करणे
         data.sort((a, b) => (a.accountNo || '').localeCompare(b.accountNo || '', undefined, { numeric: true }));
@@ -291,12 +309,14 @@ export default function PigmyReports() {
     const term = searchTerm.toLowerCase().trim();
     const name = getCustomerFullName(a).toLowerCase();
     const acc = (a.accountNo || '').toLowerCase();
+    const oldAcc = (a.oldAccountNo || a.legacyAccountNumber || '').toLowerCase();
     const cif = (a.customer?.cifNo || a.cifNo || '').toLowerCase();
     const agent = (a.pigmyAgent?.agentName || '').toLowerCase();
-    return name.includes(term) || acc.includes(term) || cif.includes(term) || agent.includes(term);
+    const scheme = (a.schemeName || a.pigmyScheme?.schemeName || '').toLowerCase();
+    return name.includes(term) || acc.includes(term) || oldAcc.includes(term) || cif.includes(term) || agent.includes(term) || scheme.includes(term);
   });
 
-  const totalAccountsBalance = filteredAccounts.reduce((sum, a) => sum + (a.totalDepositedAmount || 0), 0);
+  const totalAccountsBalance = filteredAccounts.reduce((sum, a) => sum + (a.asOfBalance ?? a.totalDepositedAmount ?? 0), 0);
 
   const getReportTitle = () => {
     switch (reportType) {
@@ -347,30 +367,37 @@ export default function PigmyReports() {
       XLSX.writeFile(wb, `Pigmy_Collection_${fromDate}_to_${toDate}.xlsx`);
     } else if (reportType === 'account-register') {
       if (filteredAccounts.length === 0) return alert('एक्सपोर्ट करण्यासाठी डेटा नाही.');
+      const balanceColHeader = `शिल्लक (दि. ${formatDisplayDate(asOfDate)} अखेर ₹)`;
       const excelRows = filteredAccounts.map((a, i) => ({
         'अ.क्र.': i + 1,
         'खाते क्र.': a.accountNo,
+        'जुना खाते क्र.': a.oldAccountNo || a.legacyAccountNumber || '-',
         'खातेदार CIF': a.customer?.cifNo || a.cifNo || '-',
         'खातेदाराचे नाव': getCustomerFullName(a),
+        'पिग्मी योजना': a.schemeName || a.pigmyScheme?.schemeName || '-',
         'एजंट नाव': a.pigmyAgent?.agentName || '-',
         'उघडल्याचा दिनांक': formatDisplayDate(a.openingDate),
-        'शिल्लक रक्कम (₹)': a.totalDepositedAmount || 0,
+        'अंतिम व्यवहार दिनांक': a.lastTransactionDate ? formatDisplayDate(a.lastTransactionDate) : '-',
+        [balanceColHeader]: a.asOfBalance ?? a.totalDepositedAmount ?? 0,
         'स्थिती': a.status
       }));
       excelRows.push({
         'अ.क्र.': '' as any,
         'खाते क्र.': '',
+        'जुना खाते क्र.': '',
         'खातेदार CIF': '',
-        'खातेदाराचे नाव': 'एकूण ठेव शिल्लक बेरीज:',
+        'खातेदाराचे नाव': `एकूण ठेव शिल्लक बेरीज (दि. ${formatDisplayDate(asOfDate)} अखेर):`,
+        'पिग्मी योजना': '',
         'एजंट नाव': '',
         'उघडल्याचा दिनांक': '',
-        'शिल्लक रक्कम (₹)': totalAccountsBalance,
+        'अंतिम व्यवहार दिनांक': '',
+        [balanceColHeader]: totalAccountsBalance,
         'स्थिती': ''
       });
       const ws = XLSX.utils.json_to_sheet(excelRows);
       const wb = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb, ws, 'Pigmy Accounts');
-      XLSX.writeFile(wb, `Pigmy_Accounts_${todayStr}.xlsx`);
+      XLSX.writeFile(wb, `Pigmy_Accounts_AsOf_${asOfDate || todayStr}.xlsx`);
     }
   };
 
@@ -539,6 +566,55 @@ export default function PigmyReports() {
               </>
             )}
 
+            {/* As-Of Date, Scheme & Status (For Account Register) */}
+            {(reportType === 'account-register' || reportType === 'register' || reportType === 'accounts') && (
+              <>
+                <div className="flex items-center gap-1">
+                  <label className="text-[11px] font-bold text-primary whitespace-nowrap">दिनांक अखेर:</label>
+                  <input
+                    type="date"
+                    value={asOfDate}
+                    onChange={(e) => {
+                      if (e.target.value) setAsOfDate(e.target.value);
+                    }}
+                    title="ज्या तारखेअखेर पिग्मी खात्यांची शिल्लक पहायची आहे ती तारीख निवडा"
+                    className="h-6 border border-amber-400 rounded-sm px-1 text-[11px] font-bold text-gray-900 bg-amber-50/50 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary w-30"
+                  />
+                </div>
+
+                {schemes.length > 0 && (
+                  <div className="flex items-center gap-1">
+                    <label className="text-[11px] font-semibold text-gray-600 whitespace-nowrap">योजना:</label>
+                    <select
+                      value={selectedSchemeId}
+                      onChange={(e) => setSelectedSchemeId(e.target.value === 'ALL' ? 'ALL' : Number(e.target.value))}
+                      className="h-6 border border-gray-300 rounded-sm px-1.5 text-[11px] font-medium bg-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary w-28 sm:w-32"
+                    >
+                      <option value="ALL">सर्व योजना (All)</option>
+                      {schemes.map((s) => (
+                        <option key={s.pigmySchemeID} value={s.pigmySchemeID}>
+                          {s.schemeName}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div className="flex items-center gap-1">
+                  <label className="text-[11px] font-semibold text-gray-600 whitespace-nowrap">स्थिती:</label>
+                  <select
+                    value={accountStatusFilter}
+                    onChange={(e) => setAccountStatusFilter(e.target.value as 'Active' | 'All' | 'Closed')}
+                    className="h-6 border border-gray-300 rounded-sm px-1.5 text-[11px] font-medium bg-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary w-24"
+                  >
+                    <option value="Active">सक्रिय खाती</option>
+                    <option value="All">सर्व खाती</option>
+                    <option value="Closed">बंद खाती</option>
+                  </select>
+                </div>
+              </>
+            )}
+
             {/* View Button */}
             <button
               onClick={fetchReportData}
@@ -657,9 +733,11 @@ export default function PigmyReports() {
 
             {/* Date Tag on Right */}
             <div className="text-right text-xs font-bold text-gray-800">
-              <span>कालावधी : </span>
+              <span>{reportType === 'collection-register' ? 'कालावधी : ' : 'दिनांक अखेर : '}</span>
               <span className="font-mono">
-                {reportType === 'collection-register' ? `${formatDisplayDate(fromDate)} ते ${formatDisplayDate(toDate)}` : formatDisplayDate(todayStr)}
+                {reportType === 'collection-register'
+                  ? `${formatDisplayDate(fromDate)} ते ${formatDisplayDate(toDate)}`
+                  : formatDisplayDate(asOfDate)}
               </span>
             </div>
           </div>
@@ -759,11 +837,13 @@ export default function PigmyReports() {
                 <thead>
                   <tr className="bg-gray-100/90 text-gray-900 border-b border-gray-900 text-center font-bold">
                     <th className="border border-gray-900 py-1.5 px-1 w-[5%] text-center">#</th>
-                    <th className="border border-gray-900 py-1.5 px-2 w-[15%] text-center">खाते क्र.</th>
-                    <th className="border border-gray-900 py-1.5 px-3 w-[35%] text-left">खातेदाराचे नाव</th>
-                    <th className="border border-gray-900 py-1.5 px-2 w-[20%] text-left">पिग्मी एजंट</th>
-                    <th className="border border-gray-900 py-1.5 px-2 w-[13%] text-center">चालू दिनांक</th>
-                    <th className="border border-gray-900 py-1.5 px-2 w-[12%] text-right font-extrabold">शिल्लक (₹)</th>
+                    <th className="border border-gray-900 py-1.5 px-2 w-[16%] text-center">खाते क्र.</th>
+                    <th className="border border-gray-900 py-1.5 px-3 w-[32%] text-left">खातेदाराचे नाव</th>
+                    <th className="border border-gray-900 py-1.5 px-2 w-[20%] text-left">पिग्मी एजंट / योजना</th>
+                    <th className="border border-gray-900 py-1.5 px-2 w-[12%] text-center">चालू दिनांक</th>
+                    <th className="border border-gray-900 py-1.5 px-2 w-[15%] text-right font-extrabold">
+                      शिल्लक ({formatDisplayDate(asOfDate)} अखेर ₹)
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
@@ -776,27 +856,47 @@ export default function PigmyReports() {
                   ) : filteredAccounts.length === 0 ? (
                     <tr>
                       <td colSpan={6} className="py-6 text-center text-gray-500 font-semibold border border-gray-900">
-                        कोणतीही पिग्मी खाते नोंद आढळली नाही.
+                        दिनांक {formatDisplayDate(asOfDate)} अखेर कोणतीही पिग्मी खाते नोंद आढळली नाही.
                       </td>
                     </tr>
                   ) : (
-                    filteredAccounts.map((a, idx) => (
-                      <tr key={a.pigmyAccountID || idx} className="hover:bg-slate-50 text-gray-900 text-[11px]">
-                        <td className="border border-gray-900 py-1 px-1 text-center font-mono font-medium">{idx + 1}</td>
-                        <td className="border border-gray-900 py-1 px-2 text-center font-mono font-bold text-gray-900">{a.accountNo}</td>
-                        <td className="border border-gray-900 py-1 px-3 font-medium">{getCustomerFullName(a)}</td>
-                        <td className="border border-gray-900 py-1 px-2 text-gray-700">{a.pigmyAgent?.agentName || '-'}</td>
-                        <td className="border border-gray-900 py-1 px-2 text-center font-mono">{formatDisplayDate(a.openingDate)}</td>
-                        <td className="border border-gray-900 py-1 px-2 text-right font-mono font-bold text-gray-950">{fmtCurrency(a.totalDepositedAmount)}</td>
-                      </tr>
-                    ))
+                    filteredAccounts.map((a, idx) => {
+                      const oldNo = a.oldAccountNo || a.legacyAccountNumber;
+                      const schName = a.schemeName || a.pigmyScheme?.schemeName;
+                      const bal = a.asOfBalance ?? a.totalDepositedAmount ?? 0;
+                      return (
+                        <tr key={a.pigmyAccountID || idx} className="hover:bg-slate-50 text-gray-900 text-[11px]">
+                          <td className="border border-gray-900 py-1 px-1 text-center font-mono font-medium">{idx + 1}</td>
+                          <td className="border border-gray-900 py-1 px-2 text-center font-mono font-bold text-gray-900">
+                            <div>{a.accountNo}</div>
+                            {oldNo && (
+                              <div className="text-[9.5px] text-amber-800 font-semibold">जुना: {oldNo}</div>
+                            )}
+                          </td>
+                          <td className="border border-gray-900 py-1 px-3 font-medium">
+                            {getCustomerFullName(a)}
+                            {a.status === 'Closed' && (
+                              <span className="ml-1.5 px-1 py-0.2 rounded text-[9px] font-bold bg-rose-100 text-rose-800 border border-rose-300">बंद</span>
+                            )}
+                          </td>
+                          <td className="border border-gray-900 py-1 px-2 text-gray-700">
+                            <div>{a.pigmyAgent?.agentName || '-'}</div>
+                            {schName && (
+                              <div className="text-[9.5px] text-gray-500">{schName}</div>
+                            )}
+                          </td>
+                          <td className="border border-gray-900 py-1 px-2 text-center font-mono">{formatDisplayDate(a.openingDate)}</td>
+                          <td className="border border-gray-900 py-1 px-2 text-right font-mono font-bold text-gray-950">{fmtCurrency(bal)}</td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
                 {filteredAccounts.length > 0 && (
                   <tfoot>
                     <tr className="bg-gray-100 font-bold text-gray-950 border-t-2 border-gray-900 text-xs">
                       <td colSpan={5} className="border border-gray-900 py-1.5 px-3 text-right uppercase tracking-wider">
-                        एकूण पिग्मी ठेव बाकी बेरीज:
+                        एकूण पिग्मी ठेव बाकी बेरीज (दि. {formatDisplayDate(asOfDate)} अखेर):
                       </td>
                       <td className="border border-gray-900 py-1.5 px-2 text-right font-mono font-black text-emerald-950 bg-emerald-100/50">
                         ₹ {fmtCurrency(totalAccountsBalance)}

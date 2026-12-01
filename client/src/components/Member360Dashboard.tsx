@@ -30,7 +30,10 @@ import {
     Lock,
     List,
     X,
-    Calendar
+    Calendar,
+    FileBadge,
+    Eye,
+    ExternalLink
 } from 'lucide-react';
 import CustomerSearchSelect from './common/CustomerSearchSelect';
 
@@ -70,6 +73,9 @@ interface MemberInfoDto {
     joiningDate: string;
     status: string;
     photoPath?: string;
+    signaturePath?: string;
+    aadhaarDocPath?: string;
+    panDocPath?: string;
 }
 
 interface ProductSummaryDto {
@@ -271,7 +277,43 @@ export default function Member360Dashboard({ onNavigate }: Member360DashboardPro
     const [activeAccountModule, setActiveAccountModule] = useState<ModuleKey | null>(null);
     const [showClosedAccounts, setShowClosedAccounts] = useState<boolean>(false);
     const [showRiskLockerPanel, setShowRiskLockerPanel] = useState<boolean>(false);
+    const [showKycDocsPanel, setShowKycDocsPanel] = useState<boolean>(false);
+    const [selectedKycPrintKeys, setSelectedKycPrintKeys] = useState<Record<string, boolean>>({
+        photo: true,
+        signature: true,
+        aadhaar: true,
+        pan: true,
+    });
+    const [printMode, setPrintMode] = useState<'portfolio' | 'kyc'>('portfolio');
+    const [kycSinglePrintKey, setKycSinglePrintKey] = useState<string | null>(null);
+    const [kycZoomDoc, setKycZoomDoc] = useState<{ key: string; title: string; subtitle?: string; url: string } | null>(null);
     const [photoZoomOpen, setPhotoZoomOpen] = useState<boolean>(false);
+
+    useEffect(() => {
+        const handleAfterPrint = () => {
+            setPrintMode('portfolio');
+            setKycSinglePrintKey(null);
+        };
+        window.addEventListener('afterprint', handleAfterPrint);
+        return () => window.removeEventListener('afterprint', handleAfterPrint);
+    }, []);
+
+    const triggerPrintView = (mode: 'portfolio' | 'kyc', singleKey: string | null = null) => {
+        setPrintMode(mode);
+        setKycSinglePrintKey(singleKey);
+        setTimeout(() => {
+            window.print();
+        }, 120);
+    };
+
+    const resolveKycDocUrl = (raw?: string | null) => {
+        const clean = String(raw || '').trim();
+        if (!clean) return '';
+        if (/^(https?:\/\/|data:|blob:|\/)/i.test(clean)) return clean;
+        return `/${clean.replace(/^\/+/, '')}`;
+    };
+
+    const isPdfDocUrl = (url: string) => /\.pdf(\?.*)?$/i.test(url) || url.startsWith('data:application/pdf');
 
     useEffect(() => {
         if (user?.businessDate) {
@@ -626,6 +668,7 @@ export default function Member360Dashboard({ onNavigate }: Member360DashboardPro
             if (nextId) {
                 setActiveAccountModule(null);
                 setActiveReportModule(null);
+                setShowKycDocsPanel(false);
                 setSelectedCustomerId(nextId);
             }
         }
@@ -769,6 +812,56 @@ export default function Member360Dashboard({ onNavigate }: Member360DashboardPro
         (data?.balances?.shareCapital || data?.portfolio?.shares?.balance || 0) -
         (data?.balances?.totalLoansOutstanding || 0);
 
+    const kycDocuments = useMemo(() => {
+        const info = data?.memberInfo;
+        if (!info) return [];
+        const fullName = [info.firstName, info.middleName, info.lastName].filter(Boolean).join(' ').trim();
+        return [
+            {
+                key: 'photo',
+                title: 'खातेदार फोटो',
+                engTitle: 'Customer Photo',
+                subtitle: fullName || '-',
+                url: resolveKycDocUrl(info.photoPath),
+                isContain: false,
+            },
+            {
+                key: 'signature',
+                title: 'नमुना स्वाक्षरी',
+                engTitle: 'Specimen Signature',
+                subtitle: 'डिजिटल / स्कॅन स्वाक्षरी',
+                url: resolveKycDocUrl(info.signaturePath),
+                isContain: true,
+            },
+            {
+                key: 'aadhaar',
+                title: 'आधार कार्ड',
+                engTitle: 'Aadhaar Card',
+                subtitle: info.aadhaarNo ? `आधार क्र.: ${info.aadhaarNo}` : 'आधार प्रत',
+                url: resolveKycDocUrl(info.aadhaarDocPath),
+                isContain: true,
+            },
+            {
+                key: 'pan',
+                title: 'पॅन कार्ड',
+                engTitle: 'PAN Card',
+                subtitle: info.panNo ? `PAN क्र.: ${info.panNo}` : 'पॅन प्रत',
+                url: resolveKycDocUrl(info.panDocPath),
+                isContain: true,
+            },
+        ];
+    }, [data?.memberInfo]);
+
+    const uploadedKycDocs = useMemo(() => kycDocuments.filter((d) => Boolean(d.url)), [kycDocuments]);
+    const hasAnyKycDocs = uploadedKycDocs.length > 0;
+    const printableKycDocs = useMemo(() => {
+        if (kycSinglePrintKey) {
+            return uploadedKycDocs.filter((d) => d.key === kycSinglePrintKey);
+        }
+        const selected = uploadedKycDocs.filter((d) => selectedKycPrintKeys[d.key] !== false);
+        return selected.length > 0 ? selected : uploadedKycDocs;
+    }, [uploadedKycDocs, selectedKycPrintKeys, kycSinglePrintKey]);
+
     return (
         <div
             className="p-3.5 max-w-full min-h-full flex flex-col text-xs font-sans relative overflow-y-auto print:p-0 print:bg-white"
@@ -863,6 +956,7 @@ export default function Member360Dashboard({ onNavigate }: Member360DashboardPro
                                     onChange={(val) => {
                                         setActiveAccountModule(null);
                                         setActiveReportModule(null);
+                                        setShowKycDocsPanel(false);
                                         setSelectedCustomerId(val ? String(val) : '');
                                     }}
                                     placeholder="-- खातेदार नाव, CIF किंवा जुना खातेदार नं शोधा --"
@@ -898,7 +992,7 @@ export default function Member360Dashboard({ onNavigate }: Member360DashboardPro
                         {/* 360° Portfolio Print */}
                         <button
                             type="button"
-                            onClick={() => window.print()}
+                            onClick={() => triggerPrintView('portfolio')}
                             disabled={!data}
                             title="खातेदाराचे एकत्रित ३६०° पोर्टफोलिओ स्टेटमेंट A4 प्रिंट / PDF काढा"
                             className="px-2.5 py-1.5 rounded-xl text-white font-bold text-[11px] flex items-center gap-1.5 shadow-xs hover:brightness-105 cursor-pointer disabled:opacity-45 shrink-0"
@@ -979,7 +1073,7 @@ export default function Member360Dashboard({ onNavigate }: Member360DashboardPro
                                 style={{ background: 'linear-gradient(135deg, #7C2418 0%, #B44814 55%, #D97706 100%)' }}
                             >
                                 {data.memberInfo.photoPath ? (
-                                    <img src={data.memberInfo.photoPath} alt="Photo" className="w-full h-full rounded-[14px] object-cover" />
+                                    <img src={resolveKycDocUrl(data.memberInfo.photoPath)} alt="Photo" className="w-full h-full rounded-[14px] object-cover" />
                                 ) : (
                                     <div className="w-full h-full rounded-[14px] bg-[#FFF8F1] flex items-center justify-center text-[#7C2418] tracking-wide">
                                         {`${(data.memberInfo?.firstName || 'K')[0]}${(data.memberInfo?.lastName || 'K')[0]}`}
@@ -1158,6 +1252,23 @@ export default function Member360Dashboard({ onNavigate }: Member360DashboardPro
                             </h4>
 
                             <div className="flex flex-wrap items-center gap-2">
+                                {hasAnyKycDocs && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowKycDocsPanel((p) => !p)}
+                                        className={`text-[11px] font-bold px-3 py-1 rounded-full flex items-center gap-1.5 transition-all cursor-pointer shadow-2xs border ${
+                                            showKycDocsPanel
+                                                ? 'bg-[#9A3412] text-white border-[#7C2418]'
+                                                : 'bg-amber-50/95 hover:bg-amber-100 text-[#7C2418] border-amber-300'
+                                        }`}
+                                        title="खातेदाराचे KYC फोटो, स्वाक्षरी, आधार कार्ड व पॅन कार्ड पहा आणि प्रिंट काढा"
+                                    >
+                                        <FileBadge size={13} />
+                                        <span>KYC कागदपत्रे व प्रिंट ({uploadedKycDocs.length}/4)</span>
+                                        {showKycDocsPanel ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                                    </button>
+                                )}
+
                                 {hasRiskOrLocker && (
                                     <button
                                         type="button"
@@ -1205,6 +1316,184 @@ export default function Member360Dashboard({ onNavigate }: Member360DashboardPro
                                 )}
                             </div>
                         </div>
+
+                        {/* Dedicated KYC Documents & Print Panel (Shown when user clicks KYC tab) */}
+                        {hasAnyKycDocs && showKycDocsPanel && (
+                            <div className="backdrop-blur-xl bg-white/95 border-2 border-[#B44814]/55 rounded-2xl shadow-[0_12px_32px_rgba(124,36,24,0.12)] overflow-hidden">
+                                <div
+                                    className="px-3.5 py-2.5 border-b border-amber-200/90 flex flex-wrap items-center justify-between gap-2"
+                                    style={{ background: 'linear-gradient(120deg, #FCEAE4 0%, #FFF9F2 55%, #FCE0B8 100%)' }}
+                                >
+                                    <div className="flex items-center gap-2 flex-wrap">
+                                        <span
+                                            className="w-7 h-7 rounded-lg text-white flex items-center justify-center shadow-xs"
+                                            style={{ background: 'linear-gradient(135deg, #7C2418 0%, #B44814 55%, #D97706 100%)' }}
+                                        >
+                                            <FileBadge size={15} />
+                                        </span>
+                                        <div>
+                                            <h4 className="text-xs sm:text-sm font-extrabold text-[#4A1410] flex items-center gap-2">
+                                                <span>खातेदार KYC कागदपत्रे व प्रिंट (Photo, Signature, Aadhaar, PAN)</span>
+                                                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-white/90 border border-amber-300 text-[#7C2418]">
+                                                    उपलब्ध: {uploadedKycDocs.length}/4
+                                                </span>
+                                            </h4>
+                                            <p className="text-[10.5px] text-[#7A5243] font-medium">
+                                                प्रिंटसाठी हवी असलेली कागदपत्रे चेकबॉक्सने निवडा किंवा कोणत्याही एका कागदपत्रावर थेट प्रिंट क्लिक करा
+                                            </p>
+                                        </div>
+                                    </div>
+
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        <button
+                                            type="button"
+                                            onClick={() => triggerPrintView('kyc', null)}
+                                            disabled={printableKycDocs.length === 0}
+                                            className="px-3 py-1.5 rounded-xl text-white font-bold text-xs flex items-center gap-1.5 shadow-sm hover:brightness-105 cursor-pointer disabled:opacity-45"
+                                            style={{ background: 'linear-gradient(135deg, #7C2418 0%, #B44814 55%, #D97706 100%)' }}
+                                        >
+                                            <Printer className="w-3.5 h-3.5" />
+                                            <span>KYC कागदपत्रे प्रिंट करा ({printableKycDocs.length})</span>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setShowKycDocsPanel(false)}
+                                            className="px-2.5 py-1.5 rounded-xl bg-white/90 hover:bg-amber-50 text-[#7C2418] border border-amber-300/80 font-bold text-xs cursor-pointer"
+                                        >
+                                            ✕ बंद करा
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <div className="p-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 bg-[#FFFBF7]">
+                                    {kycDocuments.map((doc) => {
+                                        const isUploaded = Boolean(doc.url);
+                                        const isPdf = isUploaded && isPdfDocUrl(doc.url);
+                                        const isChecked = selectedKycPrintKeys[doc.key] !== false;
+
+                                        return (
+                                            <div
+                                                key={doc.key}
+                                                className={`rounded-xl border overflow-hidden flex flex-col justify-between transition-all ${
+                                                    isUploaded
+                                                        ? isChecked
+                                                            ? 'bg-white border-amber-300 shadow-xs'
+                                                            : 'bg-white/75 border-slate-200 opacity-75'
+                                                        : 'bg-slate-50/70 border-dashed border-slate-300'
+                                                }`}
+                                            >
+                                                {/* Card Header */}
+                                                <div className="px-2.5 py-1.5 bg-gradient-to-r from-[#FDF2EE] to-[#FFFBF7] border-b border-amber-100 flex items-center justify-between gap-2">
+                                                    <label className={`flex items-center gap-1.5 min-w-0 ${isUploaded ? 'cursor-pointer' : 'cursor-default'}`}>
+                                                        {isUploaded && (
+                                                            <input
+                                                                type="checkbox"
+                                                                checked={isChecked}
+                                                                onChange={(e) =>
+                                                                    setSelectedKycPrintKeys((prev) => ({
+                                                                        ...prev,
+                                                                        [doc.key]: e.target.checked,
+                                                                    }))
+                                                                }
+                                                                className="w-3.5 h-3.5 accent-[#9A3412] shrink-0"
+                                                            />
+                                                        )}
+                                                        <div className="min-w-0">
+                                                            <div className="text-[11.5px] font-extrabold text-[#4A1410] truncate">{doc.title}</div>
+                                                            <div className="text-[9.5px] text-[#7A5243] font-mono truncate">{doc.subtitle}</div>
+                                                        </div>
+                                                    </label>
+                                                    <span
+                                                        className={`px-1.5 py-0.5 rounded-full text-[9px] font-bold shrink-0 border ${
+                                                            isUploaded
+                                                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                                                : 'bg-slate-100 text-slate-500 border-slate-200'
+                                                        }`}
+                                                    >
+                                                        {isUploaded ? 'उपलब्ध' : 'अपलोड नाही'}
+                                                    </span>
+                                                </div>
+
+                                                {/* Preview Canvas */}
+                                                <div className="h-44 p-2 flex items-center justify-center bg-white relative group">
+                                                    {!isUploaded ? (
+                                                        <div className="text-center space-y-1.5">
+                                                            <div className="text-[11px] font-semibold text-slate-400">{doc.engTitle} उपलब्ध नाही</div>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => onNavigate('customers', getUniversalNavParams({ editCustomerId: data.memberInfo.customerID }))}
+                                                                className="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-[#9A3412] border border-amber-200 text-[10px] font-bold cursor-pointer"
+                                                            >
+                                                                अपलोड करा ➔
+                                                            </button>
+                                                        </div>
+                                                    ) : isPdf ? (
+                                                        <div className="text-center space-y-2">
+                                                            <FileText className="w-10 h-10 text-rose-600 mx-auto" />
+                                                            <div className="text-[11px] font-bold text-slate-700">PDF डॉक्युमेंट</div>
+                                                            <a
+                                                                href={doc.url}
+                                                                target="_blank"
+                                                                rel="noopener noreferrer"
+                                                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#7C2418] text-white text-[10.5px] font-bold hover:brightness-110"
+                                                            >
+                                                                <ExternalLink className="w-3 h-3" />
+                                                                <span>PDF उघडा व प्रिंट करा</span>
+                                                            </a>
+                                                        </div>
+                                                    ) : (
+                                                        <img
+                                                            src={doc.url}
+                                                            alt={doc.title}
+                                                            onClick={() => setKycZoomDoc({ key: doc.key, title: doc.title, subtitle: doc.subtitle, url: doc.url })}
+                                                            className={`max-h-full max-w-full rounded-lg border border-slate-200 cursor-zoom-in transition-transform group-hover:scale-[1.02] ${
+                                                                doc.isContain ? 'object-contain bg-slate-50 p-1' : 'object-contain bg-slate-50'
+                                                            }`}
+                                                        />
+                                                    )}
+                                                </div>
+
+                                                {/* Card Footer Actions */}
+                                                {isUploaded && (
+                                                    <div className="px-2.5 py-1.5 bg-slate-50/90 border-t border-amber-100 flex items-center justify-between gap-1.5">
+                                                        {isPdf ? (
+                                                            <a
+                                                                href={doc.url}
+                                                                target="_blank"
+                                                                rel="noopener noreferrer"
+                                                                className="flex-1 py-1 px-2 rounded-lg bg-white hover:bg-amber-50 text-[#7C2418] border border-amber-200 font-bold text-[10.5px] flex items-center justify-center gap-1"
+                                                            >
+                                                                <ExternalLink className="w-3 h-3" />
+                                                                <span>PDF पहा</span>
+                                                            </a>
+                                                        ) : (
+                                                            <>
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => setKycZoomDoc({ key: doc.key, title: doc.title, subtitle: doc.subtitle, url: doc.url })}
+                                                                    className="flex-1 py-1 px-2 rounded-lg bg-white hover:bg-amber-50 text-[#7C2418] border border-amber-200 font-bold text-[10.5px] flex items-center justify-center gap-1 cursor-pointer"
+                                                                >
+                                                                    <Eye className="w-3 h-3" />
+                                                                    <span>मोठे पहा</span>
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => triggerPrintView('kyc', doc.key)}
+                                                                    className="flex-1 py-1 px-2 rounded-lg bg-[#7C2418] hover:bg-[#5A1A14] text-white font-bold text-[10.5px] flex items-center justify-center gap-1 cursor-pointer"
+                                                                >
+                                                                    <Printer className="w-3 h-3" />
+                                                                    <span>प्रिंट</span>
+                                                                </button>
+                                                            </>
+                                                        )}
+                                                    </div>
+                                                )}
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+                        )}
 
                         {/* 6 Portfolio Product Cards */}
                         {(() => {
@@ -2208,20 +2497,153 @@ export default function Member360Dashboard({ onNavigate }: Member360DashboardPro
                                 <span className="text-xs font-extrabold text-[#5A1A14]">
                                     {data.memberInfo.firstName} {data.memberInfo.lastName} ({data.memberInfo.cifNo})
                                 </span>
-                                <button type="button" onClick={() => setPhotoZoomOpen(false)} className="p-1 rounded-lg hover:bg-amber-50 text-[#7C2418] cursor-pointer">
-                                    <X className="w-4 h-4" />
-                                </button>
+                                <div className="flex items-center gap-1">
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setPhotoZoomOpen(false);
+                                            triggerPrintView('kyc', 'photo');
+                                        }}
+                                        className="px-2 py-1 rounded-lg bg-[#7C2418] text-white text-[10.5px] font-bold flex items-center gap-1 cursor-pointer"
+                                    >
+                                        <Printer className="w-3 h-3" />
+                                        <span>प्रिंट</span>
+                                    </button>
+                                    <button type="button" onClick={() => setPhotoZoomOpen(false)} className="p-1 rounded-lg hover:bg-amber-50 text-[#7C2418] cursor-pointer">
+                                        <X className="w-4 h-4" />
+                                    </button>
+                                </div>
                             </div>
-                            <img src={data.memberInfo.photoPath} alt="Customer Photo" className="w-full max-h-[65vh] object-contain rounded-xl bg-slate-50" />
+                            <img src={resolveKycDocUrl(data.memberInfo.photoPath)} alt="Customer Photo" className="w-full max-h-[65vh] object-contain rounded-xl bg-slate-50" />
+                        </div>
+                    </div>
+                )}
+
+                {/* KYC Document Full Zoom & Print Lightbox Modal */}
+                {kycZoomDoc && (
+                    <div
+                        className="fixed inset-0 z-[85] bg-stone-950/80 backdrop-blur-xs flex items-center justify-center p-4"
+                        onClick={() => setKycZoomDoc(null)}
+                    >
+                        <div className="bg-white rounded-2xl p-3.5 max-w-2xl w-full shadow-2xl border border-amber-300" onClick={(e) => e.stopPropagation()}>
+                            <div className="flex justify-between items-center mb-2.5 pb-2 border-b border-amber-100 gap-2">
+                                <div className="min-w-0">
+                                    <div className="text-xs sm:text-sm font-extrabold text-[#5A1A14] truncate">{kycZoomDoc.title}</div>
+                                    {kycZoomDoc.subtitle && (
+                                        <div className="text-[10.5px] font-mono text-[#7A5243] truncate">{kycZoomDoc.subtitle}</div>
+                                    )}
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            const k = kycZoomDoc.key;
+                                            setKycZoomDoc(null);
+                                            triggerPrintView('kyc', k);
+                                        }}
+                                        className="px-3 py-1.5 rounded-xl bg-[#7C2418] hover:bg-[#5A1A14] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                                    >
+                                        <Printer className="w-3.5 h-3.5" />
+                                        <span>प्रिंट काढा</span>
+                                    </button>
+                                    <button type="button" onClick={() => setKycZoomDoc(null)} className="p-1.5 rounded-lg hover:bg-amber-50 text-[#7C2418] cursor-pointer">
+                                        <X className="w-4 h-4" />
+                                    </button>
+                                </div>
+                            </div>
+                            <div className="bg-slate-50 rounded-xl p-2 flex items-center justify-center max-h-[72vh] overflow-auto">
+                                <img src={kycZoomDoc.url} alt={kycZoomDoc.title} className="max-w-full max-h-[68vh] object-contain rounded-lg" />
+                            </div>
                         </div>
                     </div>
                 )}
             </div>
 
             {/* ================================================================
-                A4 PRINTABLE CONSOLIDATED 360° PORTFOLIO STATEMENT (Print Only)
+                A4 PRINTABLE VIEW — SWITCHES CLEANLY BETWEEN KYC SHEET & 360° PORTFOLIO
                ================================================================ */}
-            {data && (
+            {data && printMode === 'kyc' && (
+                <div className="hidden print-only-360 bg-white text-black font-sans text-[11px] leading-snug">
+                    <div className="border-2 border-black p-3 text-center mb-3">
+                        <div className="flex justify-between text-[10px] font-bold border-b border-gray-400 pb-1 mb-1">
+                            <span>रजि. नं.: {sansthaInfo?.registrationNo || '-'}</span>
+                            <span>शाखा: {data.memberInfo.branchName}</span>
+                            <span>प्रिंट दिनांक: {formatDate(selectedAsOfDate)}</span>
+                        </div>
+                        <h1 className="text-base font-extrabold uppercase">{sansthaInfo?.sansthaName || 'सहकारी पतसंस्था मर्यादित'}</h1>
+                        <p className="text-[10px]">{sansthaInfo?.address || ''}</p>
+                        <div className="mt-1.5 inline-block border border-black px-4 py-0.5 font-extrabold text-xs">
+                            खातेदार KYC कागदपत्रे प्रमाणित प्रत (Customer KYC Document Sheet)
+                        </div>
+                    </div>
+
+                    {/* Customer KYC Identity Table */}
+                    <table className="w-full border-collapse border border-black mb-3 text-[10.5px]">
+                        <tbody>
+                            <tr>
+                                <td className="border border-black p-1.5 font-bold bg-gray-100 w-32">खातेदाराचे पूर्ण नाव</td>
+                                <td className="border border-black p-1.5 font-extrabold">
+                                    {data.memberInfo.firstName} {data.memberInfo.middleName || ''} {data.memberInfo.lastName}
+                                </td>
+                                <td className="border border-black p-1.5 font-bold bg-gray-100 w-28">CIF / सभासद क्र.</td>
+                                <td className="border border-black p-1.5 font-mono">
+                                    {data.memberInfo.cifNo || '-'} {data.memberInfo.memberCode ? `/ ${data.memberInfo.memberCode}` : ''}
+                                </td>
+                            </tr>
+                            <tr>
+                                <td className="border border-black p-1.5 font-bold bg-gray-100">आधार क्रमांक</td>
+                                <td className="border border-black p-1.5 font-mono">{data.memberInfo.aadhaarNo || '-'}</td>
+                                <td className="border border-black p-1.5 font-bold bg-gray-100">पॅन (PAN) क्रमांक</td>
+                                <td className="border border-black p-1.5 font-mono">{data.memberInfo.panNo || '-'}</td>
+                            </tr>
+                            <tr>
+                                <td className="border border-black p-1.5 font-bold bg-gray-100">मोबाईल / जुना क्र.</td>
+                                <td className="border border-black p-1.5 font-mono">
+                                    {data.memberInfo.mobileNo || '-'} • {data.memberInfo.legacyCustomerNo || data.memberInfo.oldMemberCode || '-'}
+                                </td>
+                                <td className="border border-black p-1.5 font-bold bg-gray-100">पत्ता / गाव</td>
+                                <td className="border border-black p-1.5">{data.memberInfo.address || addressSummary}</td>
+                            </tr>
+                        </tbody>
+                    </table>
+
+                    {/* KYC Documents Print Grid (1-up centered for single doc, 2x2 for multi-doc) */}
+                    <div className={`grid gap-3 ${printableKycDocs.length === 1 ? 'grid-cols-1' : 'grid-cols-2'}`}>
+                        {printableKycDocs.map((doc) => (
+                            <div
+                                key={`print-kyc-${doc.key}`}
+                                className="border-2 border-black rounded p-2.5 flex flex-col justify-between break-inside-avoid"
+                            >
+                                <div className="border-b border-black pb-1 mb-2 flex items-center justify-between">
+                                    <span className="font-extrabold text-xs">{doc.title} ({doc.engTitle})</span>
+                                    <span className="font-mono text-[10px] font-bold">{doc.subtitle}</span>
+                                </div>
+                                <div className={`flex items-center justify-center bg-white ${printableKycDocs.length === 1 ? 'h-[420px]' : 'h-[245px]'}`}>
+                                    {isPdfDocUrl(doc.url) ? (
+                                        <div className="text-center text-xs font-bold border border-dashed border-black p-6">
+                                            PDF डॉक्युमेंट अपलोड केले आहे — कृपया थेट PDF फाईलमधून प्रिंट काढा.
+                                        </div>
+                                    ) : (
+                                        <img
+                                            src={doc.url}
+                                            alt={doc.title}
+                                            className="max-h-full max-w-full object-contain"
+                                        />
+                                    )}
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+
+                    <div className="mt-10 pt-4 flex justify-between text-[10.5px] font-bold">
+                        <div>खातेदार स्वाक्षरी</div>
+                        <div>तपासणी लिपिक</div>
+                        <div>शाखा व्यवस्थापक / सचिव (सही व शिक्का)</div>
+                    </div>
+                </div>
+            )}
+
+            {data && printMode === 'portfolio' && (
                 <div className="hidden print-only-360 bg-white text-black font-sans text-[11px] leading-snug">
                     <div className="border-2 border-black p-3 text-center mb-3">
                         <div className="flex justify-between text-[10px] font-bold border-b border-gray-400 pb-1 mb-1">

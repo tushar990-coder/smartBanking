@@ -325,6 +325,200 @@ namespace Bhisi.Api.Controllers
             return accounts;
         }
 
+        // GET: api/PigmyAccounts/AccountRegister?asOfDate=2026-03-31&branchId=1&agentId=2&schemeId=1&status=Active&sortOrder=asc
+        [HttpGet("AccountRegister")]
+        public async Task<IActionResult> GetAccountRegister(
+            [FromQuery] DateTime? asOfDate = null,
+            [FromQuery] int? branchId = null,
+            [FromQuery] int? agentId = null,
+            [FromQuery] int? schemeId = null,
+            [FromQuery] string? status = "Active",
+            [FromQuery] string? sortOrder = "asc")
+        {
+            DateTime targetAsOfDate = (asOfDate ?? DateTime.Today).Date;
+            DateTime cutoffEnd = targetAsOfDate.AddDays(1);
+
+            var query = _context.PigmyAccounts
+                .AsNoTracking()
+                .AsSplitQuery()
+                .Include(p => p.Customer)
+                .Include(p => p.PigmyScheme)
+                .Include(p => p.PigmyAgent)
+                .Where(p => p.OpeningDate < cutoffEnd);
+
+            int? effectiveBranchId = User?.Identity?.IsAuthenticated == true
+                ? User.ResolveOptionalBranchId(branchId.HasValue && branchId.Value > 0 ? branchId : null)
+                : (branchId.HasValue && branchId.Value > 0 ? branchId : null);
+
+            if (effectiveBranchId.HasValue && effectiveBranchId.Value > 0)
+            {
+                query = query.Where(p => p.BranchID == effectiveBranchId.Value);
+            }
+
+            if (agentId.HasValue && agentId.Value > 0)
+            {
+                query = query.Where(p => p.PigmyAgentID == agentId.Value);
+            }
+
+            if (schemeId.HasValue && schemeId.Value > 0)
+            {
+                query = query.Where(p => p.PigmySchemeID == schemeId.Value);
+            }
+
+            var accounts = string.Equals(sortOrder, "desc", StringComparison.OrdinalIgnoreCase)
+                ? await query.OrderByDescending(p => p.AccountNo).ThenByDescending(p => p.PigmyAccountID).ToListAsync()
+                : await query.OrderBy(p => p.AccountNo).ThenBy(p => p.PigmyAccountID).ToListAsync();
+            if (!accounts.Any())
+            {
+                return Ok(new List<object>());
+            }
+
+            var accountIds = accounts.Select(a => a.PigmyAccountID).ToList();
+
+            // Single-shot SQL aggregation of PigmyTransactions up to targetAsOfDate
+            var txStats = await _context.PigmyTransactions
+                .AsNoTracking()
+                .Where(t => accountIds.Contains(t.PigmyAccountID) && t.TransactionDate < cutoffEnd)
+                .GroupBy(t => t.PigmyAccountID)
+                .Select(g => new
+                {
+                    PigmyAccountID = g.Key,
+                    TxCount = g.Count(),
+                    NetBalance = g.Sum(t => t.CrAmount - t.DrAmount),
+                    LastTxDate = g.Max(t => t.TransactionDate)
+                })
+                .ToDictionaryAsync(x => x.PigmyAccountID);
+
+            // Fallback opening balances for legacy accounts without PigmyTransactions entries
+            var openingBals = await _context.PigmyOpeningBalances
+                .AsNoTracking()
+                .Where(o => accountIds.Contains(o.PigmyAccountID) && o.AsOfDate < cutoffEnd)
+                .GroupBy(o => o.PigmyAccountID)
+                .Select(g => new
+                {
+                    PigmyAccountID = g.Key,
+                    Amount = g.OrderByDescending(x => x.PigmyOpeningBalanceID).Select(x => x.MigratedBalanceAmount).FirstOrDefault(),
+                    AsOfDate = g.OrderByDescending(x => x.PigmyOpeningBalanceID).Select(x => x.AsOfDate).FirstOrDefault()
+                })
+                .ToDictionaryAsync(x => x.PigmyAccountID);
+
+            // Historical closure dates so accounts closed AFTER targetAsOfDate appear as Active on targetAsOfDate
+            var closureDates = await _context.PigmyAccountClosures
+                .AsNoTracking()
+                .Where(c => accountIds.Contains(c.PigmyAccountID))
+                .GroupBy(c => c.PigmyAccountID)
+                .Select(g => new
+                {
+                    PigmyAccountID = g.Key,
+                    ClosureDate = g.Max(c => c.ClosureDate)
+                })
+                .ToDictionaryAsync(x => x.PigmyAccountID, x => x.ClosureDate);
+
+            string normalizedStatusFilter = string.IsNullOrWhiteSpace(status) ? "Active" : status.Trim();
+
+            var result = new List<object>();
+
+            foreach (var acc in accounts)
+            {
+                decimal asOfBalance;
+                DateTime? lastTxDate = null;
+
+                if (txStats.TryGetValue(acc.PigmyAccountID, out var stat) && stat.TxCount > 0)
+                {
+                    asOfBalance = stat.NetBalance;
+                    lastTxDate = stat.LastTxDate;
+                }
+                else if (openingBals.TryGetValue(acc.PigmyAccountID, out var ob))
+                {
+                    asOfBalance = ob.Amount;
+                    lastTxDate = ob.AsOfDate;
+                }
+                else
+                {
+                    // Account opened on/before targetAsOfDate with no transactions yet on or before targetAsOfDate
+                    asOfBalance = 0m;
+                }
+
+                // Determine historical status as of targetAsOfDate
+                string asOfStatus = acc.Status;
+                DateTime? closureDate = closureDates.TryGetValue(acc.PigmyAccountID, out var cDate) ? cDate : null;
+                if (string.Equals(acc.Status, "Closed", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (closureDate.HasValue && closureDate.Value.Date > targetAsOfDate)
+                    {
+                        asOfStatus = "Active";
+                    }
+                    else if (!closureDate.HasValue && asOfBalance > 0.01m)
+                    {
+                        asOfStatus = "Active";
+                    }
+                }
+
+                // Filter by requested historical status
+                if (!string.Equals(normalizedStatusFilter, "All", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (string.Equals(normalizedStatusFilter, "Active", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (string.Equals(asOfStatus, "Closed", StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+                    }
+                    else if (!string.Equals(asOfStatus, normalizedStatusFilter, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                }
+
+                string fullName = acc.Customer != null
+                    ? string.Join(" ", new[] { acc.Customer.FirstName, acc.Customer.MiddleName, acc.Customer.LastName }
+                        .Where(s => !string.IsNullOrWhiteSpace(s))).Trim()
+                    : "-";
+
+                result.Add(new
+                {
+                    pigmyAccountID = acc.PigmyAccountID,
+                    accountNo = acc.AccountNo,
+                    formattedAccountNo = LuhnHelper.Format14Digit(acc.AccountNo),
+                    oldAccountNo = !string.IsNullOrWhiteSpace(acc.OldAccountNo) ? acc.OldAccountNo : acc.LegacyAccountNumber,
+                    legacyAccountNumber = acc.LegacyAccountNumber,
+                    customerID = acc.CustomerID,
+                    cifNo = acc.Customer?.CIFNo ?? "",
+                    customerName = fullName,
+                    fullName = fullName,
+                    customer = acc.Customer == null ? null : new
+                    {
+                        cifNo = acc.Customer.CIFNo,
+                        firstName = acc.Customer.FirstName,
+                        middleName = acc.Customer.MiddleName,
+                        lastName = acc.Customer.LastName,
+                        mobileNo = acc.Customer.MobileNo
+                    },
+                    pigmySchemeID = acc.PigmySchemeID,
+                    schemeName = acc.PigmyScheme?.SchemeName ?? "",
+                    pigmyScheme = acc.PigmyScheme == null ? null : new { schemeName = acc.PigmyScheme.SchemeName },
+                    pigmyAgentID = acc.PigmyAgentID,
+                    pigmyAgent = acc.PigmyAgent == null ? null : new
+                    {
+                        agentName = acc.PigmyAgent.AgentName,
+                        agentCode = acc.PigmyAgent.Username
+                    },
+                    branchID = acc.BranchID,
+                    openingDate = acc.OpeningDate,
+                    lastTransactionDate = lastTxDate,
+                    closureDate = closureDate,
+                    asOfDate = targetAsOfDate.ToString("yyyy-MM-dd"),
+                    openingBalance = openingBals.TryGetValue(acc.PigmyAccountID, out var obRow) ? obRow.Amount : 0m,
+                    totalDepositedAmount = asOfBalance,
+                    asOfBalance = asOfBalance,
+                    status = asOfStatus,
+                    currentStatus = acc.Status
+                });
+            }
+
+            return Ok(result);
+        }
+
         // GET: api/PigmyAccounts/Agent/{agentId}
         [HttpGet("Agent/{agentId}")]
         public async Task<ActionResult<IEnumerable<object>>> GetAccountsByAgent(int agentId, [FromQuery] string status = "Active")

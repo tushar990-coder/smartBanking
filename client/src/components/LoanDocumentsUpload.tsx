@@ -515,7 +515,7 @@ export default function LoanDocumentsUpload({ onNavigate, initialLoanAccountId }
               onClick={() => onNavigate('bank-borrowing')}
               className="px-2.5 py-1 rounded bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold flex items-center gap-1 cursor-pointer"
             >
-              <Building2 size={13} /> बाह्य कर्जे / पुनर्गहाण <ArrowRight size={12} />
+              <Building2 size={13} /> बँक कर्जे <ArrowRight size={12} />
             </button>
           </div>
         )}

@@ -67,7 +67,7 @@ export default function BorrowingDashboard({ onNavigate }: BorrowingDashboardPro
           </div>
           <div>
             <h1 className="text-sm md:text-base font-bold">
-              बाह्य कर्जे व सोने पुनर्गहाण मुख्य डॅशबोर्ड (Bank &amp; Patsanstha Borrowings Hub)
+              बँक कर्जे मुख्य डॅशबोर्ड (Bank &amp; Patsanstha Borrowings Hub)
             </h1>
             <p className="text-[10.5px] text-amber-100">
               खाते उघडणे (Sanction) → निधी उचल (Disbursement) → हप्ता वेळापत्रक व परतफेड (Loan Repaid) → दागिने सुटका व खतावणी
@@ -81,7 +81,7 @@ export default function BorrowingDashboard({ onNavigate }: BorrowingDashboardPro
             onClick={() => nav('borrowing-account')}
             className="px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-600 text-white font-bold flex items-center gap-1 cursor-pointer"
           >
-            <PlusCircle size={13} /> १. नवीन बाह्य कर्ज खाते
+            <PlusCircle size={13} /> १. नवीन बँक कर्ज खाते
           </button>
           <button
             type="button"

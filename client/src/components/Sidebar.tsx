@@ -48,8 +48,9 @@ export default function Sidebar({
 }: SidebarProps) {
   
   // Helpers to detect active state
+  const isCustomerActive = activeTab === 'customers' || activeTab === 'customer-bulk' || activeTab === 'employee-bank';
   const isSharesActive = activeTab === 'members' || activeTab === 'share-master' || activeTab === 'share-transfer' || activeTab === 'member-closure' || activeTab === 'share-withdrawal';
-  const isLoanActive = activeTab === 'loan' || activeTab === 'loan-process' || activeTab === 'loan-ob' || activeTab === 'loan-opening' || activeTab === 'gold-loan-details' || activeTab === 'loan-collection' || activeTab === 'loan-interest-posting' || activeTab === 'loan-bulk-charges' || activeTab === 'loan-documents' || activeTab === 'employee-bank' || activeTab === 'employer-master';
+  const isLoanActive = activeTab === 'loan' || activeTab === 'loan-process' || activeTab === 'loan-ob' || activeTab === 'loan-opening' || activeTab === 'gold-loan-details' || activeTab === 'loan-collection' || activeTab === 'loan-interest-posting' || activeTab === 'loan-bulk-charges' || activeTab === 'loan-documents' || activeTab === 'employer-master';
   const isBorrowingActive = activeTab === 'bank-borrowing' || activeTab === 'borrowing-dashboard' || activeTab === 'borrowing-account' || activeTab === 'borrowing-disbursement' || activeTab === 'borrowing-repayment' || activeTab === 'borrowing-custody';
   const isDemandActive = activeTab === 'demand-notice' || activeTab === 'demand-recovery' || activeTab === 'demand-settings' || activeTab === 'employer-master';
   const isSavingActive = activeTab === 'saving' || activeTab === 'saving-account' || activeTab === 'saving-transaction' || activeTab === 'saving-bulk-transfer' || activeTab === 'saving-setting' || activeTab === 'saving-posting' || activeTab === 'saving-closing';
@@ -226,23 +227,35 @@ export default function Sidebar({
           {isSidebarOpen && <span className="truncate">खातेदार ३६०°</span>}
         </button>
 
+        {/* Customer Main Menu */}
         <button 
           onClick={() => handleNavigate('customers')}
-          title="खातेदार"
-          className={getItemClass(activeTab === 'customers')}
+          title="खातेदार (Customers)"
+          className={getModuleBtnClass(isCustomerActive)}
         >
-          <Users size={16} className={`${isSidebarOpen ? 'mr-2' : ''} shrink-0 ${activeTab === 'customers' ? 'text-[#9A3412]' : 'text-[#8C5E4F] group-hover:text-[#B45309]'}`} />
-          {isSidebarOpen && <span className="truncate">खातेदार</span>}
+          <div className="flex items-center truncate">
+            <Users size={16} className={`${isSidebarOpen ? 'mr-2' : ''} shrink-0 ${isCustomerActive ? 'text-[#9A3412]' : 'text-[#8C5E4F] group-hover:text-[#B45309]'}`} />
+            {isSidebarOpen && <span className="truncate">खातेदार</span>}
+          </div>
+          {isSidebarOpen && <ChevronDown size={13} className={`shrink-0 text-[#B88B75] transition-transform duration-200 ${isCustomerActive ? 'rotate-180 text-[#9A3412]' : ''}`} />}
         </button>
 
-        <button 
-          onClick={() => handleNavigate('customer-bulk')}
-          title="खातेदार बल्क नोंदणी (Excel Grid)"
-          className={getItemClass(activeTab === 'customer-bulk')}
-        >
-          <FileSpreadsheet size={16} className={`${isSidebarOpen ? 'mr-2' : ''} shrink-0 ${activeTab === 'customer-bulk' ? 'text-[#9A3412]' : 'text-[#8C5E4F] group-hover:text-[#B45309]'}`} />
-          {isSidebarOpen && <span className="truncate">खातेदार बल्क नोंदणी (Grid)</span>}
-        </button>
+        {isSidebarOpen && isCustomerActive && (
+          <ul className={subMenuContainerClass}>
+            <li className={getSubItemClass(activeTab === 'customers')} onClick={() => handleNavigate('customers')}>
+              {renderSubDot(activeTab === 'customers')}
+              <span className="truncate">खातेदार नोंदणी (KYC)</span>
+            </li>
+            <li className={getSubItemClass(activeTab === 'customer-bulk')} onClick={() => handleNavigate('customer-bulk')}>
+              {renderSubDot(activeTab === 'customer-bulk')}
+              <span className="truncate">खातेदार बल्क नोंदणी (Grid)</span>
+            </li>
+            <li className={getSubItemClass(activeTab === 'employee-bank')} onClick={() => handleNavigate('employee-bank')}>
+              {renderSubDot(activeTab === 'employee-bank')}
+              <span className="truncate">खातेदार बँक खाती</span>
+            </li>
+          </ul>
+        )}
 
         {/* ========================================================================= */}
         {/* GROUP 2: BANKING MODULES                                                  */}
@@ -312,10 +325,6 @@ export default function Sidebar({
               {renderSubDot(activeTab === 'loan' || activeTab === 'loan-process')}
               <span className="truncate">कर्ज मागणी व वितरण</span>
             </li>
-            <li className={getSubItemClass(activeTab === 'loan-ob' || activeTab === 'loan-opening')} onClick={() => handleNavigate('loan-ob')}>
-              {renderSubDot(activeTab === 'loan-ob' || activeTab === 'loan-opening')}
-              <span className="truncate">कर्ज आरंभिक शिल्लक</span>
-            </li>
             <li className={getSubItemClass(activeTab === 'gold-loan-details')} onClick={() => handleNavigate('gold-loan-details')}>
               {renderSubDot(activeTab === 'gold-loan-details')}
               <span className="truncate">सुवर्ण कर्ज तारण</span>
@@ -339,10 +348,6 @@ export default function Sidebar({
             <li className={getSubItemClass(activeTab === 'employer-master')} onClick={() => handleNavigate('employer-master')}>
               {renderSubDot(activeTab === 'employer-master')}
               <span className="truncate">नियोक्ता (Employer)</span>
-            </li>
-            <li className={getSubItemClass(activeTab === 'employee-bank')} onClick={() => handleNavigate('employee-bank')}>
-              {renderSubDot(activeTab === 'employee-bank')}
-              <span className="truncate">कर्मचारी बँक खाती</span>
             </li>
           </ul>
         )}
@@ -624,12 +629,12 @@ export default function Sidebar({
         {/* Bank & Patsanstha Borrowings Module (Standalone Full Module) */}
         <button
           onClick={() => handleNavigate('borrowing-dashboard')}
-          title="बाह्य कर्जे व पुनर्गहाण (Bank Borrowings)"
+          title="बँक कर्जे (Bank Borrowings)"
           className={getModuleBtnClass(isBorrowingActive)}
         >
           <div className="flex items-center truncate">
             <Building2 size={16} className={`${isSidebarOpen ? 'mr-2' : ''} shrink-0 ${isBorrowingActive ? 'text-[#9A3412]' : 'text-[#8C5E4F] group-hover:text-[#B45309]'}`} />
-            {isSidebarOpen && <span className="truncate">बाह्य कर्जे व पुनर्गहाण</span>}
+            {isSidebarOpen && <span className="truncate">बँक कर्जे</span>}
           </div>
           {isSidebarOpen && <ChevronDown size={13} className={`shrink-0 text-[#B88B75] transition-transform duration-200 ${isBorrowingActive ? 'rotate-180 text-[#9A3412]' : ''}`} />}
         </button>
@@ -642,7 +647,7 @@ export default function Sidebar({
             </li>
             <li className={getSubItemClass(activeTab === 'borrowing-account')} onClick={() => handleNavigate('borrowing-account')}>
               {renderSubDot(activeTab === 'borrowing-account')}
-              <span className="truncate">१. नवीन बाह्य कर्ज खाते</span>
+              <span className="truncate">१. नवीन बँक कर्ज खाते</span>
             </li>
             <li className={getSubItemClass(activeTab === 'borrowing-disbursement')} onClick={() => handleNavigate('borrowing-disbursement')}>
               {renderSubDot(activeTab === 'borrowing-disbursement')}

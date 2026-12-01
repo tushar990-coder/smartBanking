@@ -92,9 +92,9 @@ export default function LoanDashboard({ onNavigate }: LoanDashboardProps) {
     },
     {
       id: 'bank-borrowing',
-      titleMr: 'बाह्य कर्जे / पुनर्गहाण',
-      titleEn: 'BORROWINGS',
-      subtitleMr: 'जिल्हा बँक व पुनर्गहाण',
+      titleMr: 'बँक कर्जे',
+      titleEn: 'BANK BORROWINGS',
+      subtitleMr: 'जिल्हा बँक व पतसंस्था कर्जे',
       icon: AnimatedBorrowingIcon,
       tab: 'bank-borrowing',
       params: {},

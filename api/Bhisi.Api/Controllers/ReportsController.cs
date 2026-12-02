@@ -2293,39 +2293,58 @@ namespace Bhisi.Api.Controllers
             return n.Trim();
         }
 
-        private async Task<List<ReportNodeDto>> BuildReportNodes(string nature, DateTime? fromDate, DateTime? toDate, int? branchId = null)
+        private async Task<List<ReportNodeDto>> BuildReportNodes(
+            string nature,
+            DateTime? fromDate,
+            DateTime? toDate,
+            int? branchId = null,
+            bool openingOnly = false,
+            int? financialYearId = null)
         {
-            var groups = await _context.AccountGroups.ToListAsync();
-            var ledgers = await _context.Ledgers.ToListAsync();
+            var groups = await _context.AccountGroups.AsNoTracking().ToListAsync();
+            var ledgers = await _context.Ledgers.AsNoTracking().ToListAsync();
             string targetNature = NormalizeNature(nature);
 
             DateTime? refDate = fromDate ?? toDate;
-            var fyBaseline = await Helpers.FinancialYearBaselineHelper.ResolveBaselineAsync(_context, refDate, branchId: branchId);
+            var fyBaseline = await Helpers.FinancialYearBaselineHelper.ResolveBaselineAsync(
+                _context,
+                refDate,
+                explicitFinancialYearId: financialYearId,
+                branchId: branchId);
             bool isIncomeOrExpense = targetNature == "Expenses" || targetNature == "Income";
             DateTime? baselineStart = isIncomeOrExpense
                 ? (fyBaseline.TargetFyStartDate ?? fyBaseline.BaselineStartDate)
                 : fyBaseline.BaselineStartDate;
-            
-            var query = _context.VoucherDetails.Include(vd => vd.Voucher)
-                .Where(vd => vd.Voucher != null && (vd.Voucher.Status == "Approved" || string.IsNullOrEmpty(vd.Voucher.Status) || vd.Voucher.Status == "Posted") && vd.Voucher.Status != "Rejected" && vd.Voucher.Status != "Cancelled")
-                .AsQueryable();
-            if (baselineStart.HasValue)
+
+            List<VoucherDetail> vds;
+            if (openingOnly)
             {
-                DateTime minVoucherDate = fromDate.HasValue && fromDate.Value.Date < baselineStart.Value
-                    ? fromDate.Value.Date
-                    : baselineStart.Value;
-                query = query.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate >= minVoucherDate);
+                // Pure Opening Balance mode: zero live vouchers accumulated
+                vds = new List<VoucherDetail>();
             }
-            if (toDate.HasValue)
+            else
             {
-                var toDateEnd = toDate.Value.Date.AddDays(1).AddTicks(-1);
-                query = query.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate <= toDateEnd);
+                var query = _context.VoucherDetails.Include(vd => vd.Voucher)
+                    .Where(vd => vd.Voucher != null && (vd.Voucher.Status == "Approved" || string.IsNullOrEmpty(vd.Voucher.Status) || vd.Voucher.Status == "Posted") && vd.Voucher.Status != "Rejected" && vd.Voucher.Status != "Cancelled")
+                    .AsQueryable();
+                if (baselineStart.HasValue)
+                {
+                    DateTime minVoucherDate = fromDate.HasValue && fromDate.Value.Date < baselineStart.Value
+                        ? fromDate.Value.Date
+                        : baselineStart.Value;
+                    query = query.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate >= minVoucherDate);
+                }
+                if (toDate.HasValue)
+                {
+                    var toDateEnd = toDate.Value.Date.AddDays(1).AddTicks(-1);
+                    query = query.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate <= toDateEnd);
+                }
+                if (branchId.HasValue && branchId.Value > 0)
+                {
+                    query = query.Where(vd => vd.Voucher != null && vd.Voucher.BranchID == branchId.Value);
+                }
+                vds = await query.ToListAsync();
             }
-            if (branchId.HasValue && branchId.Value > 0)
-            {
-                query = query.Where(vd => vd.Voucher != null && vd.Voucher.BranchID == branchId.Value);
-            }
-            var vds = await query.ToListAsync();
 
             var branchOBMap = isIncomeOrExpense
                 ? new Dictionary<int, (decimal Dr, decimal Cr)>()
@@ -2606,68 +2625,96 @@ namespace Bhisi.Api.Controllers
 
         // GET: api/Reports/BalanceSheet
         [HttpGet("BalanceSheet")]
-        public async Task<ActionResult<BalanceSheetDto>> GetBalanceSheet([FromQuery] DateTime? fromDate, [FromQuery] DateTime? toDate, [FromQuery] int? branchId)
+        public async Task<ActionResult<BalanceSheetDto>> GetBalanceSheet(
+            [FromQuery] DateTime? fromDate,
+            [FromQuery] DateTime? toDate,
+            [FromQuery] int? branchId,
+            [FromQuery] bool openingOnly = false,
+            [FromQuery] int? financialYearId = null)
         {
             try { await Helpers.DeadstockLedgerHelper.SyncDeadstockOpeningBalancesAsync(_context, branchId); } catch { }
 
             var dto = new BalanceSheetDto();
-            
-            dto.Liabilities = await BuildReportNodes("Liabilities", fromDate, toDate, branchId);
-            dto.Assets = await BuildReportNodes("Assets", fromDate, toDate, branchId);
+
+            dto.Liabilities = await BuildReportNodes("Liabilities", fromDate, toDate, branchId, openingOnly: openingOnly, financialYearId: financialYearId);
+            dto.Assets = await BuildReportNodes("Assets", fromDate, toDate, branchId, openingOnly: openingOnly, financialYearId: financialYearId);
 
             dto.TotalLiabilities = dto.Liabilities.Sum(l => l.Amount);
             dto.TotalAssets = dto.Assets.Sum(a => a.Amount);
             dto.TotalPreviousYearLiabilities = dto.Liabilities.Sum(l => l.PreviousYearAmount);
             dto.TotalPreviousYearAssets = dto.Assets.Sum(a => a.PreviousYearAmount);
 
-            // Add Net Profit/Loss (cumulative from baseline FY start through toDate so Balance Sheet always tallies)
-            var pnlDto = await GetProfitAndLoss(fromDate, toDate, branchId);
-            var pnl = pnlDto.Value;
-            if (pnl != null)
+            DateTime currentAsOfDate;
+            DateTime previousAsOfDate;
+
+            if (openingOnly)
             {
-                decimal cumulativeIncomeToDate = pnl.TotalPreviousYearIncome + pnl.TotalIncome;
-                decimal cumulativeExpenseToDate = pnl.TotalPreviousYearExpense + pnl.TotalExpense;
-                decimal bsCurrentNetProfit = cumulativeIncomeToDate > cumulativeExpenseToDate
-                    ? cumulativeIncomeToDate - cumulativeExpenseToDate
-                    : 0m;
-                decimal bsCurrentNetLoss = cumulativeExpenseToDate > cumulativeIncomeToDate
-                    ? cumulativeExpenseToDate - cumulativeIncomeToDate
-                    : 0m;
+                var fyBaseline = await Helpers.FinancialYearBaselineHelper.ResolveBaselineAsync(
+                    _context,
+                    fromDate ?? toDate,
+                    explicitFinancialYearId: financialYearId,
+                    branchId: branchId);
+                DateTime openingDate = toDate.HasValue
+                    ? toDate.Value.Date
+                    : (fyBaseline.TargetFyStartDate.HasValue
+                        ? fyBaseline.TargetFyStartDate.Value.Date.AddDays(-1)
+                        : (fromDate.HasValue ? fromDate.Value.Date.AddDays(-1) : DateTime.Today));
 
-                if (bsCurrentNetProfit > 0 || pnl.PreviousYearNetProfit > 0)
-                {
-                    dto.Liabilities.Add(new ReportNodeDto 
-                    { 
-                        Name = "निव्वळ नफा (Net Profit)", 
-                        Amount = bsCurrentNetProfit, 
-                        PreviousYearAmount = pnl.PreviousYearNetProfit, 
-                        IsGroup = true 
-                    });
-                    dto.TotalLiabilities += bsCurrentNetProfit;
-                    dto.TotalPreviousYearLiabilities += pnl.PreviousYearNetProfit;
-                }
-                if (bsCurrentNetLoss > 0 || pnl.PreviousYearNetLoss > 0)
-                {
-                    dto.Assets.Add(new ReportNodeDto 
-                    { 
-                        Name = "निव्वळ तोटा (Net Loss)", 
-                        Amount = bsCurrentNetLoss, 
-                        PreviousYearAmount = pnl.PreviousYearNetLoss, 
-                        IsGroup = true 
-                    });
-                    dto.TotalAssets += bsCurrentNetLoss;
-                    dto.TotalPreviousYearAssets += pnl.PreviousYearNetLoss;
-                }
+                currentAsOfDate = openingDate;
+                previousAsOfDate = openingDate;
+                dto.PreviousYearLabel = openingDate.ToString("dd/MM/yyyy", System.Globalization.CultureInfo.InvariantCulture);
+                dto.CurrentYearLabel = openingDate.ToString("dd/MM/yyyy", System.Globalization.CultureInfo.InvariantCulture);
             }
+            else
+            {
+                // Add Net Profit/Loss (cumulative from baseline FY start through toDate so Balance Sheet always tallies)
+                var pnlDto = await GetProfitAndLoss(fromDate, toDate, branchId);
+                var pnl = pnlDto.Value;
+                if (pnl != null)
+                {
+                    decimal cumulativeIncomeToDate = pnl.TotalPreviousYearIncome + pnl.TotalIncome;
+                    decimal cumulativeExpenseToDate = pnl.TotalPreviousYearExpense + pnl.TotalExpense;
+                    decimal bsCurrentNetProfit = cumulativeIncomeToDate > cumulativeExpenseToDate
+                        ? cumulativeIncomeToDate - cumulativeExpenseToDate
+                        : 0m;
+                    decimal bsCurrentNetLoss = cumulativeExpenseToDate > cumulativeIncomeToDate
+                        ? cumulativeExpenseToDate - cumulativeIncomeToDate
+                        : 0m;
 
-            dto.PreviousYearLabel = fromDate.HasValue ? fromDate.Value.AddDays(-1).ToString("dd/MM/yyyy") : "मागील वर्ष";
-            dto.CurrentYearLabel = toDate.HasValue ? toDate.Value.ToString("dd/MM/yyyy") : "चालू वर्ष";
+                    if (bsCurrentNetProfit > 0 || pnl.PreviousYearNetProfit > 0)
+                    {
+                        dto.Liabilities.Add(new ReportNodeDto
+                        {
+                            Name = "निव्वळ नफा (Net Profit)",
+                            Amount = bsCurrentNetProfit,
+                            PreviousYearAmount = pnl.PreviousYearNetProfit,
+                            IsGroup = true
+                        });
+                        dto.TotalLiabilities += bsCurrentNetProfit;
+                        dto.TotalPreviousYearLiabilities += pnl.PreviousYearNetProfit;
+                    }
+                    if (bsCurrentNetLoss > 0 || pnl.PreviousYearNetLoss > 0)
+                    {
+                        dto.Assets.Add(new ReportNodeDto
+                        {
+                            Name = "निव्वळ तोटा (Net Loss)",
+                            Amount = bsCurrentNetLoss,
+                            PreviousYearAmount = pnl.PreviousYearNetLoss,
+                            IsGroup = true
+                        });
+                        dto.TotalAssets += bsCurrentNetLoss;
+                        dto.TotalPreviousYearAssets += pnl.PreviousYearNetLoss;
+                    }
+                }
 
-            // Statutory Memo Disclosure: अधिकृत भागभांडवल (Authorised Share Capital) — NEVER added to TotalLiabilities / Tally
-            DateTime currentAsOfDate = (toDate ?? DateTime.Today).Date;
-            DateTime previousAsOfDate = fromDate.HasValue
-                ? fromDate.Value.Date.AddDays(-1)
-                : currentAsOfDate.AddYears(-1);
+                dto.PreviousYearLabel = fromDate.HasValue ? fromDate.Value.AddDays(-1).ToString("dd/MM/yyyy") : "मागील वर्ष";
+                dto.CurrentYearLabel = toDate.HasValue ? toDate.Value.ToString("dd/MM/yyyy") : "चालू वर्ष";
+
+                currentAsOfDate = (toDate ?? DateTime.Today).Date;
+                previousAsOfDate = fromDate.HasValue
+                    ? fromDate.Value.Date.AddDays(-1)
+                    : currentAsOfDate.AddYears(-1);
+            }
 
             var sansthaForCap = await _context.SansthaDetails.AsNoTracking().FirstOrDefaultAsync();
             var capHistories = await _context.SansthaAuthorizedCapitalHistories
@@ -2729,29 +2776,32 @@ namespace Bhisi.Api.Controllers
             dto.PreviousYearDifference = Math.Abs(dto.TotalPreviousYearLiabilities - dto.TotalPreviousYearAssets);
             dto.IsPreviousYearTallied = dto.PreviousYearDifference < 0.01m;
 
-            if (fromDate.HasValue)
+            if (!openingOnly)
             {
-                var matchingFy = await _context.FinancialYears
-                    .AsNoTracking()
-                    .FirstOrDefaultAsync(fy => fromDate.Value.Date >= fy.StartDate.Date && fromDate.Value.Date <= fy.EndDate.Date);
-                dto.IsMidYearFromDate = matchingFy != null && matchingFy.StartDate.Date != fromDate.Value.Date;
-            }
+                if (fromDate.HasValue)
+                {
+                    var matchingFy = await _context.FinancialYears
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync(fy => fromDate.Value.Date >= fy.StartDate.Date && fromDate.Value.Date <= fy.EndDate.Date);
+                    dto.IsMidYearFromDate = matchingFy != null && matchingFy.StartDate.Date != fromDate.Value.Date;
+                }
 
-            var pendingVQuery = _context.Vouchers
-                .AsNoTracking()
-                .Where(v => v.Status == "Pending" && v.VoucherDate <= currentAsOfDate.AddDays(1).AddTicks(-1));
-            if (branchId.HasValue && branchId.Value > 0)
-            {
-                pendingVQuery = pendingVQuery.Where(v => v.BranchID == branchId.Value);
-            }
-            var pendingStats = await pendingVQuery
-                .GroupBy(_ => 1)
-                .Select(g => new { Count = g.Count(), Total = g.Sum(x => x.TotalAmount) })
-                .FirstOrDefaultAsync();
-            if (pendingStats != null)
-            {
-                dto.PendingVouchersCount = pendingStats.Count;
-                dto.PendingVouchersAmount = pendingStats.Total;
+                var pendingVQuery = _context.Vouchers
+                    .AsNoTracking()
+                    .Where(v => v.Status == "Pending" && v.VoucherDate <= currentAsOfDate.AddDays(1).AddTicks(-1));
+                if (branchId.HasValue && branchId.Value > 0)
+                {
+                    pendingVQuery = pendingVQuery.Where(v => v.BranchID == branchId.Value);
+                }
+                var pendingStats = await pendingVQuery
+                    .GroupBy(_ => 1)
+                    .Select(g => new { Count = g.Count(), Total = g.Sum(x => x.TotalAmount) })
+                    .FirstOrDefaultAsync();
+                if (pendingStats != null)
+                {
+                    dto.PendingVouchersCount = pendingStats.Count;
+                    dto.PendingVouchersAmount = pendingStats.Total;
+                }
             }
 
             return dto;

@@ -12,6 +12,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.Caching.Memory;
 using Xunit;
 
 namespace Bhisi.Api.Tests
@@ -658,6 +659,138 @@ namespace Bhisi.Api.Tests
 
             var pgOct1 = ParseJson(await obCtrl.GetModuleReport("pigmy", branchId: 1, financialYearId: 1, asOfDate: new DateTime(2026, 10, 1)));
             Assert.Equal(8000m, Assert.Single(pgOct1.GetProperty("rows").EnumerateArray()).GetProperty("openingBalance").GetDecimal());
+        }
+
+        [Fact]
+        public async Task GetBalanceSheet_OpeningOnlyMode_ShowsStrictlyOpeningBalances_IgnoresPostOpeningVouchers()
+        {
+            using var db = CreateDbContext(nameof(GetBalanceSheet_OpeningOnlyMode_ShowsStrictlyOpeningBalances_IgnoresPostOpeningVouchers));
+
+            db.FinancialYears.AddRange(
+                new FinancialYear { FinancialYearID = 1, YearCode = "2026-27", StartDate = new DateTime(2026, 4, 1), EndDate = new DateTime(2027, 3, 31), IsActive = true },
+                new FinancialYear { FinancialYearID = 2, YearCode = "2027-28", StartDate = new DateTime(2027, 4, 1), EndDate = new DateTime(2028, 3, 31), IsActive = false }
+            );
+            db.Branches.AddRange(
+                new Branch { BranchID = 1, BranchCode = "HO", BranchName = "मुख्य शाखा", BranchType = "HeadOffice", IsActive = true },
+                new Branch { BranchID = 2, BranchCode = "BR2", BranchName = "शाखा २", BranchType = "Branch", IsActive = true }
+            );
+
+            db.AccountGroups.AddRange(
+                new AccountGroup { GroupID = 1, GroupName = "रोख व बँक शिल्लक", NatureOfGroup = "Assets", DisplayOrder = 1 },
+                new AccountGroup { GroupID = 2, GroupName = "ठेवी व भाग भांडवल", NatureOfGroup = "Liabilities", DisplayOrder = 1 },
+                new AccountGroup { GroupID = 3, GroupName = "व्याज उत्पन्न", NatureOfGroup = "Income", DisplayOrder = 1 }
+            );
+            db.Ledgers.AddRange(
+                new Ledger { LedgerID = 101, LedgerCode = "101", LedgerName = "रोख शिल्लक", GroupID = 1, AccountType = "Cash In Hand", IsActive = true },
+                new Ledger { LedgerID = 201, LedgerCode = "201", LedgerName = "बचत ठेव", GroupID = 2, AccountType = "Deposits", IsActive = true },
+                new Ledger { LedgerID = 301, LedgerCode = "301", LedgerName = "कर्ज व्याज उत्पन्न", GroupID = 3, AccountType = "Income", IsActive = true }
+            );
+
+            // Opening balances for FY 2026-27: Branch 1 = ₹5,00,000, Branch 2 = ₹1,00,000
+            // Opening balances for FY 2027-28: Branch 1 = ₹7,00,000
+            db.BranchLedgerOpeningBalances.AddRange(
+                new BranchLedgerOpeningBalance { BranchLedgerOpeningBalanceID = 1, BranchID = 1, FinancialYearID = 1, LedgerID = 101, OpeningBalance = 500000m, OpeningBalanceType = "Dr" },
+                new BranchLedgerOpeningBalance { BranchLedgerOpeningBalanceID = 2, BranchID = 1, FinancialYearID = 1, LedgerID = 201, OpeningBalance = 500000m, OpeningBalanceType = "Cr" },
+                new BranchLedgerOpeningBalance { BranchLedgerOpeningBalanceID = 3, BranchID = 2, FinancialYearID = 1, LedgerID = 101, OpeningBalance = 100000m, OpeningBalanceType = "Dr" },
+                new BranchLedgerOpeningBalance { BranchLedgerOpeningBalanceID = 4, BranchID = 2, FinancialYearID = 1, LedgerID = 201, OpeningBalance = 100000m, OpeningBalanceType = "Cr" },
+                new BranchLedgerOpeningBalance { BranchLedgerOpeningBalanceID = 5, BranchID = 1, FinancialYearID = 2, LedgerID = 101, OpeningBalance = 700000m, OpeningBalanceType = "Dr" },
+                new BranchLedgerOpeningBalance { BranchLedgerOpeningBalanceID = 6, BranchID = 1, FinancialYearID = 2, LedgerID = 201, OpeningBalance = 700000m, OpeningBalanceType = "Cr" }
+            );
+
+            // Post-opening approved voucher on 05/04/2026: Cash Dr ₹1,25,000, Saving Cr ₹1,00,000, Interest Income Cr ₹25,000
+            db.Vouchers.Add(new Voucher
+            {
+                VoucherID = 500,
+                VoucherNo = "RV-2026-001",
+                VoucherDate = new DateTime(2026, 4, 5),
+                VoucherType = "Receipt",
+                BranchID = 1,
+                TotalAmount = 125000m,
+                Status = "Approved",
+                Narration = "Post-opening live receipt"
+            });
+            db.VoucherDetails.AddRange(
+                new VoucherDetail { VoucherDetailID = 5001, VoucherID = 500, LedgerID = 101, DrCr = "Dr", Amount = 125000m },
+                new VoucherDetail { VoucherDetailID = 5002, VoucherID = 500, LedgerID = 201, DrCr = "Cr", Amount = 100000m },
+                new VoucherDetail { VoucherDetailID = 5003, VoucherID = 500, LedgerID = 301, DrCr = "Cr", Amount = 25000m }
+            );
+            await db.SaveChangesAsync();
+
+            var reportsCtrl = new ReportsController(db, new MemoryCache(new MemoryCacheOptions()))
+            {
+                ControllerContext = CreateController(db, branchId: 1, isHo: true).ControllerContext
+            };
+
+            // 1. openingOnly=true on Branch 1 FY 2026-27 MUST show strictly ₹5,00,000 (ignores ₹1,25,000 live voucher & ₹25,000 P&L)
+            var obRes = await reportsCtrl.GetBalanceSheet(fromDate: null, toDate: null, branchId: 1, openingOnly: true, financialYearId: 1);
+            var obDto = Assert.IsType<BalanceSheetDto>(obRes.Value);
+            Assert.Equal(500000m, obDto.TotalAssets);
+            Assert.Equal(500000m, obDto.TotalLiabilities);
+            Assert.True(obDto.IsTallied);
+            Assert.Equal("31/03/2026", obDto.CurrentYearLabel);
+            Assert.Equal(0, obDto.PendingVouchersCount);
+
+            // 2. openingOnly=true on Branch 2 FY 2026-27 shows strictly ₹1,00,000; All branches (branchId=null) shows ₹6,00,000
+            var obBr2 = Assert.IsType<BalanceSheetDto>((await reportsCtrl.GetBalanceSheet(null, null, branchId: 2, openingOnly: true, financialYearId: 1)).Value);
+            Assert.Equal(100000m, obBr2.TotalAssets);
+            Assert.Equal(100000m, obBr2.TotalLiabilities);
+
+            var obAll = Assert.IsType<BalanceSheetDto>((await reportsCtrl.GetBalanceSheet(null, null, branchId: null, openingOnly: true, financialYearId: 1)).Value);
+            Assert.Equal(600000m, obAll.TotalAssets);
+            Assert.Equal(600000m, obAll.TotalLiabilities);
+
+            // 3. openingOnly=true on FY 2027-28 (financialYearId=2) shows strictly ₹7,00,000 with 31/03/2027 label
+            var obFy27 = Assert.IsType<BalanceSheetDto>((await reportsCtrl.GetBalanceSheet(null, null, branchId: 1, openingOnly: true, financialYearId: 2)).Value);
+            Assert.Equal(700000m, obFy27.TotalAssets);
+            Assert.Equal(700000m, obFy27.TotalLiabilities);
+            Assert.Equal("31/03/2027", obFy27.CurrentYearLabel);
+
+            // 4. Normal live Balance Sheet (openingOnly=false) still includes the ₹1,25,000 voucher + ₹25,000 Net Profit = ₹6,25,000
+            var liveDto = Assert.IsType<BalanceSheetDto>((await reportsCtrl.GetBalanceSheet(
+                fromDate: new DateTime(2026, 4, 1),
+                toDate: new DateTime(2026, 4, 30),
+                branchId: 1,
+                openingOnly: false)).Value);
+            Assert.Equal(625000m, liveDto.TotalAssets);
+            Assert.Equal(625000m, liveDto.TotalLiabilities);
+            Assert.True(liveDto.IsTallied);
+        }
+
+        [Fact]
+        public async Task GetModuleReport_AllTwelveModules_AlwaysReturnEffectiveCutoffDate_ForDefaultFyCustomDateAndNextFy()
+        {
+            using var db = CreateDbContext(nameof(GetModuleReport_AllTwelveModules_AlwaysReturnEffectiveCutoffDate_ForDefaultFyCustomDateAndNextFy));
+
+            db.FinancialYears.AddRange(
+                new FinancialYear { FinancialYearID = 1, YearCode = "2026-27", StartDate = new DateTime(2026, 4, 1), EndDate = new DateTime(2027, 3, 31), IsActive = true },
+                new FinancialYear { FinancialYearID = 2, YearCode = "2027-28", StartDate = new DateTime(2027, 4, 1), EndDate = new DateTime(2028, 3, 31), IsActive = false }
+            );
+            db.Branches.Add(new Branch { BranchID = 1, BranchCode = "HO", BranchName = "मुख्य शाखा", BranchType = "HeadOffice", IsActive = true });
+            await db.SaveChangesAsync();
+
+            var ctrl = CreateController(db, branchId: 1, isHo: true);
+            string[] allModules =
+            {
+                "saving", "fd", "rd", "pigmy", "loan", "share",
+                "investment", "deadstock", "cash", "bank", "branch-ledger", "customer"
+            };
+
+            foreach (var mod in allModules)
+            {
+                var fy1Json = ParseJson(await ctrl.GetModuleReport(mod, branchId: 1, financialYearId: 1));
+                Assert.Equal("2026-03-31", fy1Json.GetProperty("effectiveCutoffDate").GetString());
+                Assert.Equal("2026-27", fy1Json.GetProperty("financialYearCode").GetString());
+                Assert.False(fy1Json.GetProperty("isAsOfMode").GetBoolean());
+
+                var customJson = ParseJson(await ctrl.GetModuleReport(mod, branchId: 1, financialYearId: 1, asOfDate: new DateTime(2025, 6, 30)));
+                Assert.Equal("2025-06-30", customJson.GetProperty("effectiveCutoffDate").GetString());
+                Assert.True(customJson.GetProperty("isAsOfMode").GetBoolean());
+
+                var fy2Json = ParseJson(await ctrl.GetModuleReport(mod, branchId: 1, financialYearId: 2));
+                Assert.Equal("2027-03-31", fy2Json.GetProperty("effectiveCutoffDate").GetString());
+                Assert.Equal("2027-28", fy2Json.GetProperty("financialYearCode").GetString());
+                Assert.True(fy2Json.GetProperty("isAsOfMode").GetBoolean());
+            }
         }
     }
 }

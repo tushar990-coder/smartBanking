@@ -33,7 +33,21 @@ const fmtCurrency = (n: number | null | undefined) => {
   return num < -0.004 ? `-${absStr}` : absStr;
 };
 
-const TreeNode: React.FC<{ node: ReportNode; level: number }> = ({ node, level }) => {
+export interface BalanceSheetProps {
+  openingOnly?: boolean;
+  embedded?: boolean;
+  branchIdOverride?: number;
+  financialYearIdOverride?: number;
+  asOfDateOverride?: string;
+  signatureTierOverride?: '3-tier' | '4-tier';
+  refreshToken?: number;
+}
+
+const TreeNode: React.FC<{ node: ReportNode; level: number; openingOnly?: boolean }> = ({
+  node,
+  level,
+  openingOnly = false
+}) => {
   const [expanded, setExpanded] = useState(true);
   const hasChildren = node.children && node.children.length > 0;
   const isHead = level === 0 || node.isGroup;
@@ -49,19 +63,21 @@ const TreeNode: React.FC<{ node: ReportNode; level: number }> = ({ node, level }
             : 'bg-white hover:bg-slate-50 font-normal text-slate-900'
         }`}
       >
+        {!openingOnly && (
+          <td
+            className={`border border-slate-900 py-1 px-1.5 w-[23%] align-top cbs-num-cell ${
+              isPrevNegative
+                ? 'font-bold text-red-700 text-[10.5px]'
+                : isHead
+                ? 'font-bold text-slate-900 text-[11px]'
+                : 'font-normal text-slate-700 text-[10.5px]'
+            }`}
+          >
+            {Math.abs(Number(node.previousYearAmount || 0)) >= 0.005 ? fmtCurrency(node.previousYearAmount) : '-'}
+          </td>
+        )}
         <td
-          className={`border border-slate-900 py-1 px-1.5 w-[23%] align-top cbs-num-cell ${
-            isPrevNegative
-              ? 'font-bold text-red-700 text-[10.5px]'
-              : isHead
-              ? 'font-bold text-slate-900 text-[11px]'
-              : 'font-normal text-slate-700 text-[10.5px]'
-          }`}
-        >
-          {Math.abs(Number(node.previousYearAmount || 0)) >= 0.005 ? fmtCurrency(node.previousYearAmount) : '-'}
-        </td>
-        <td
-          className="border border-slate-900 py-1 px-2 w-[54%] align-top text-[11px]"
+          className={`border border-slate-900 py-1 px-2 ${openingOnly ? 'w-[72%]' : 'w-[54%]'} align-top text-[11px]`}
           style={{ paddingLeft: `${level * 0.8 + 0.35}rem` }}
         >
           {hasChildren ? (
@@ -98,7 +114,7 @@ const TreeNode: React.FC<{ node: ReportNode; level: number }> = ({ node, level }
           )}
         </td>
         <td
-          className={`border border-slate-900 py-1 px-1.5 w-[23%] align-top cbs-num-cell ${
+          className={`border border-slate-900 py-1 px-1.5 ${openingOnly ? 'w-[28%]' : 'w-[23%]'} align-top cbs-num-cell ${
             isCurrentNegative
               ? 'font-bold text-red-700 text-[11px]'
               : isHead
@@ -111,27 +127,52 @@ const TreeNode: React.FC<{ node: ReportNode; level: number }> = ({ node, level }
       </tr>
       {expanded &&
         hasChildren &&
-        node.children.map((child, idx) => <TreeNode key={`${child.id}-${idx}`} node={child} level={level + 1} />)}
+        node.children.map((child, idx) => (
+          <TreeNode key={`${child.id}-${idx}`} node={child} level={level + 1} openingOnly={openingOnly} />
+        ))}
     </React.Fragment>
   );
 };
 
-export default function BalanceSheet() {
+export default function BalanceSheet({
+  openingOnly = false,
+  embedded = false,
+  branchIdOverride,
+  financialYearIdOverride,
+  asOfDateOverride,
+  signatureTierOverride,
+  refreshToken = 0
+}: BalanceSheetProps = {}) {
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [paperSize] = useState<CbsPaperSize>('a4-landscape');
-  const [signatureTier, setSignatureTier] = useState<'3-tier' | '4-tier'>('3-tier');
+  const [signatureTier, setSignatureTier] = useState<'3-tier' | '4-tier'>(signatureTierOverride || '3-tier');
   const [reportData, setReportData] = useState<any>(null);
   const [loading, setLoading] = useState(false);
   const [sansthaDetail, setSansthaDetail] = useState<any>(null);
   const [branches, setBranches] = useState<any[]>([]);
 
   const effectiveBranch = getEffectiveBranchId(user, globalBranchId);
-  const initialBranchId = effectiveBranch === null ? 'all' : String(effectiveBranch);
+  const initialBranchId =
+    branchIdOverride !== undefined
+      ? (branchIdOverride > 0 ? String(branchIdOverride) : 'all')
+      : (effectiveBranch === null ? 'all' : String(effectiveBranch));
   const [selectedBranchId, setSelectedBranchId] = useState<string>(initialBranchId);
+
+  useEffect(() => {
+    if (branchIdOverride !== undefined) {
+      setSelectedBranchId(branchIdOverride > 0 ? String(branchIdOverride) : 'all');
+    }
+  }, [branchIdOverride]);
+
+  useEffect(() => {
+    if (signatureTierOverride) {
+      setSignatureTier(signatureTierOverride);
+    }
+  }, [signatureTierOverride]);
 
   useEffect(() => {
     fetchInitData();
@@ -181,8 +222,18 @@ export default function BalanceSheet() {
     try {
       let url = '/api/Reports/BalanceSheet';
       const params = new URLSearchParams();
-      if (fromDate) params.append('fromDate', fromDate);
-      if (toDate) params.append('toDate', toDate);
+      if (openingOnly) {
+        params.append('openingOnly', 'true');
+        if (financialYearIdOverride && financialYearIdOverride > 0) {
+          params.append('financialYearId', String(financialYearIdOverride));
+        }
+        if (asOfDateOverride) {
+          params.append('toDate', asOfDateOverride);
+        }
+      } else {
+        if (fromDate) params.append('fromDate', fromDate);
+        if (toDate) params.append('toDate', toDate);
+      }
       if (selectedBranchId !== 'all') params.append('branchId', selectedBranchId);
       if (params.toString()) url += `?${params.toString()}`;
 
@@ -196,10 +247,12 @@ export default function BalanceSheet() {
   };
 
   useEffect(() => {
-    if (fromDate && toDate) {
+    if (openingOnly) {
+      fetchReport();
+    } else if (fromDate && toDate) {
       fetchReport();
     }
-  }, [fromDate, toDate, selectedBranchId]);
+  }, [openingOnly, fromDate, toDate, selectedBranchId, financialYearIdOverride, asOfDateOverride, refreshToken]);
 
   const handleExportExcel = () => {
     if (!reportData) return alert('एक्सपोर्ट करण्यासाठी डेटा नाही.');
@@ -261,49 +314,100 @@ export default function BalanceSheet() {
     }
 
     const rows: any[] = [];
-    rows.push(['ताळेबंद पत्रक (Balance Sheet)']);
-    rows.push([`कालावधी: ${formatDisplayDate(fromDate)} ते ${formatDisplayDate(toDate)}`]);
-    rows.push([]);
-    rows.push([
-      'देयता बाजू / भांडवल व देणी (Liabilities)',
-      'मागील वर्ष (₹)',
-      'चालू वर्ष (₹)',
-      '',
-      'जिंदगी बाजू / मालमत्ता व येणी (Assets)',
-      'मागील वर्ष (₹)',
-      'चालू वर्ष (₹)'
-    ]);
-
-    const maxRows = Math.max(liabList.length, assetList.length);
-    for (let i = 0; i < maxRows; i++) {
-      const liab = liabList[i];
-      const asset = assetList[i];
+    const apiOpeningLabelExcel =
+      reportData.currentYearLabel && /\d/.test(reportData.currentYearLabel)
+        ? reportData.currentYearLabel
+        : '';
+    const openingDateDisplay =
+      apiOpeningLabelExcel || (asOfDateOverride ? formatDisplayDate(asOfDateOverride) : '-');
+    if (openingOnly) {
+      rows.push(['आरंभिक शिल्लक ताळेबंद पत्रक (Opening Balance Sheet)']);
+      rows.push([`शाखा: ${selectedBranchName || 'सर्व शाखा'} | दिनांक ${openingDateDisplay} अखेर (केवळ आरंभिक शिल्लक)`]);
+      rows.push([]);
       rows.push([
-        liab?.name || '',
-        liab?.previousYearAmount || 0,
-        liab?.amount || 0,
+        'देयता बाजू / भांडवल व देणी (Liabilities)',
+        'आरंभिक शिल्लक (₹)',
         '',
-        asset?.name || '',
-        asset?.previousYearAmount || 0,
-        asset?.amount || 0
+        'जिंदगी बाजू / मालमत्ता व येणी (Assets)',
+        'आरंभिक शिल्लक (₹)'
+      ]);
+
+      const maxRows = Math.max(liabList.length, assetList.length);
+      for (let i = 0; i < maxRows; i++) {
+        const liab = liabList[i];
+        const asset = assetList[i];
+        rows.push([
+          liab?.name || '',
+          liab?.amount || 0,
+          '',
+          asset?.name || '',
+          asset?.amount || 0
+        ]);
+      }
+
+      rows.push([]);
+      rows.push([
+        'एकूण देयता (Total Liabilities)',
+        reportData.totalLiabilities || 0,
+        '',
+        'एकूण मालमत्ता (Total Assets)',
+        reportData.totalAssets || 0
+      ]);
+    } else {
+      rows.push(['ताळेबंद पत्रक (Balance Sheet)']);
+      rows.push([`कालावधी: ${formatDisplayDate(fromDate)} ते ${formatDisplayDate(toDate)}`]);
+      rows.push([]);
+      rows.push([
+        'देयता बाजू / भांडवल व देणी (Liabilities)',
+        'मागील वर्ष (₹)',
+        'चालू वर्ष (₹)',
+        '',
+        'जिंदगी बाजू / मालमत्ता व येणी (Assets)',
+        'मागील वर्ष (₹)',
+        'चालू वर्ष (₹)'
+      ]);
+
+      const maxRows = Math.max(liabList.length, assetList.length);
+      for (let i = 0; i < maxRows; i++) {
+        const liab = liabList[i];
+        const asset = assetList[i];
+        rows.push([
+          liab?.name || '',
+          liab?.previousYearAmount || 0,
+          liab?.amount || 0,
+          '',
+          asset?.name || '',
+          asset?.previousYearAmount || 0,
+          asset?.amount || 0
+        ]);
+      }
+
+      rows.push([]);
+      rows.push([
+        'एकूण देयता (Total Liabilities)',
+        reportData.totalPreviousYearLiabilities || 0,
+        reportData.totalLiabilities || 0,
+        '',
+        'एकूण मालमत्ता (Total Assets)',
+        reportData.totalPreviousYearAssets || 0,
+        reportData.totalAssets || 0
       ]);
     }
 
-    rows.push([]);
-    rows.push([
-      'एकूण देयता (Total Liabilities)',
-      reportData.totalPreviousYearLiabilities || 0,
-      reportData.totalLiabilities || 0,
-      '',
-      'एकूण मालमत्ता (Total Assets)',
-      reportData.totalPreviousYearAssets || 0,
-      reportData.totalAssets || 0
-    ]);
-
     const ws = XLSX.utils.aoa_to_sheet(rows);
     const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Balance Sheet');
-    XLSX.writeFile(wb, `Balance_Sheet_${new Date().toISOString().split('T')[0]}.xlsx`);
+    XLSX.utils.book_append_sheet(wb, ws, openingOnly ? 'Opening Balance Sheet' : 'Balance Sheet');
+    const openingFileDate = asOfDateOverride
+      ? asOfDateOverride.split('T')[0]
+      : (reportData.currentYearLabel && /^\d{2}\/\d{2}\/\d{4}$/.test(reportData.currentYearLabel)
+          ? reportData.currentYearLabel.split('/').reverse().join('-')
+          : new Date().toISOString().split('T')[0]);
+    XLSX.writeFile(
+      wb,
+      openingOnly
+        ? `Opening_Balance_Sheet_AsOn_${openingFileDate}.xlsx`
+        : `Balance_Sheet_${new Date().toISOString().split('T')[0]}.xlsx`
+    );
   };
 
   const isTallied = reportData ? Math.abs((reportData.totalLiabilities || 0) - (reportData.totalAssets || 0)) < 0.01 : false;
@@ -314,12 +418,20 @@ export default function BalanceSheet() {
       ? 'सर्व शाखा (एकत्रित)'
       : branches.find((b) => String(b.branchID) === String(selectedBranchId))?.branchName || '';
 
-  const periodTextStr =
-    fromDate && toDate
-      ? `${formatDisplayDate(fromDate)} ते ${formatDisplayDate(toDate)} अखेर`
-      : toDate
-      ? `${formatDisplayDate(toDate)} अखेर`
+  const apiOpeningLabel =
+    reportData?.currentYearLabel && /\d/.test(reportData.currentYearLabel)
+      ? reportData.currentYearLabel
       : '';
+  const openingDateLabel =
+    apiOpeningLabel || (asOfDateOverride ? formatDisplayDate(asOfDateOverride) : '-');
+
+  const periodTextStr = openingOnly
+    ? `${openingDateLabel} अखेर`
+    : fromDate && toDate
+    ? `${formatDisplayDate(fromDate)} ते ${formatDisplayDate(toDate)} अखेर`
+    : toDate
+    ? `${formatDisplayDate(toDate)} अखेर`
+    : '';
 
   const hasAuthCap = Boolean(
     reportData?.authorizedCapital &&
@@ -401,6 +513,8 @@ export default function BalanceSheet() {
           <strong className="text-primary font-mono text-[11px]">
             {hasAuthCap
               ? `₹ ${fmtCurrency(reportData.authorizedCapital.currentYearAmount)}`
+              : openingOnly
+              ? `${openingDateLabel} अखेर`
               : toDate
               ? `${formatDisplayDate(toDate)} अखेर`
               : '-'}
@@ -430,7 +544,7 @@ export default function BalanceSheet() {
         </div>
       </div>
 
-      {((reportData.pendingVouchersCount || 0) > 0 || reportData.isPreviousYearTallied === false) && (
+      {!openingOnly && ((reportData.pendingVouchersCount || 0) > 0 || reportData.isPreviousYearTallied === false) && (
         <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-200 text-[10.5px] no-print">
           {(reportData.pendingVouchersCount || 0) > 0 && (
             <div className="flex items-center gap-1 bg-amber-50 border border-amber-300 text-amber-900 px-2 py-0.5 rounded font-semibold">
@@ -457,8 +571,9 @@ export default function BalanceSheet() {
       defaultPaperSize={paperSize}
       allowPaperSizeToggle={true}
       titleStyle="ribbon"
-      reportTitle="ताळेबंद पत्रक"
-      reportSubtitle="Balance Sheet"
+      reportTitle={openingOnly ? 'आरंभिक शिल्लक ताळेबंद पत्रक' : 'ताळेबंद पत्रक'}
+      reportSubtitle={openingOnly ? 'Opening Balance Sheet (केवळ आरंभिक शिल्लक)' : 'Balance Sheet'}
+      periodLabel={openingOnly ? 'दिनांक:' : 'कालावधी:'}
       periodText={periodTextStr}
       branchName={selectedBranchName}
       sansthaInfo={sansthaDetail}
@@ -479,7 +594,7 @@ export default function BalanceSheet() {
             ]
       }
       onExportExcel={handleExportExcel}
-      extraToolbarControls={filterControls}
+      extraToolbarControls={embedded ? undefined : filterControls}
       isLoading={loading}
       hasData={Boolean(reportData)}
       preparedBy={user?.username || 'Admin'}
@@ -499,19 +614,23 @@ export default function BalanceSheet() {
               <table className="cbs-table w-full border-collapse text-xs">
                 <thead>
                   <tr className="bg-slate-100 text-slate-900 border-b border-slate-900 text-center font-bold">
-                    <th className="border border-slate-900 py-1.5 px-1 w-[23%] text-center text-[10px]">
-                      {reportData.isMidYearFromDate ? 'पूर्वीची शिल्लक' : 'मागील वर्ष'}
-                      <br />
-                      <span className="font-mono">{reportData.previousYearLabel || '३१/०३/२०२५'}</span>
-                    </th>
-                    <th className="border border-slate-900 py-1.5 px-2 w-[54%] text-center text-xs font-extrabold text-primary print:text-slate-950">
+                    {!openingOnly && (
+                      <th className="border border-slate-900 py-1.5 px-1 w-[23%] text-center text-[10px]">
+                        {reportData.isMidYearFromDate ? 'पूर्वीची शिल्लक' : 'मागील वर्ष'}
+                        <br />
+                        <span className="font-mono">{reportData.previousYearLabel || '३१/०३/२०२५'}</span>
+                      </th>
+                    )}
+                    <th className={`border border-slate-900 py-1.5 px-2 ${openingOnly ? 'w-[72%]' : 'w-[54%]'} text-center text-xs font-extrabold text-primary print:text-slate-950`}>
                       देयता बाजू / भांडवल व देणी (Liabilities)
                     </th>
-                    <th className="border border-slate-900 py-1.5 px-1 w-[23%] text-center text-[10px]">
-                      चालू वर्ष
+                    <th className={`border border-slate-900 py-1.5 px-1 ${openingOnly ? 'w-[28%]' : 'w-[23%]'} text-center text-[10px]`}>
+                      {openingOnly ? 'आरंभिक शिल्लक (₹)' : 'चालू वर्ष'}
                       <br />
                       <span className="font-mono">
-                        {reportData.currentYearLabel || (toDate ? formatDisplayDate(toDate) : '३१/०३/२०२६')}
+                        {openingOnly
+                          ? openingDateLabel
+                          : (reportData.currentYearLabel || (toDate ? formatDisplayDate(toDate) : '३१/०३/२०२६'))}
                       </span>
                     </th>
                   </tr>
@@ -519,12 +638,14 @@ export default function BalanceSheet() {
                 <tbody>
                   {hasAuthCap && (
                     <tr className="bg-primary/5 print:bg-white font-bold text-slate-950 border-b-4 border-double border-slate-900">
-                      <td className="border border-slate-900 py-1.5 px-1.5 w-[23%] align-top cbs-num-cell font-bold text-slate-900 text-[11px]">
-                        {reportData.authorizedCapital.previousYearAmount > 0
-                          ? fmtCurrency(reportData.authorizedCapital.previousYearAmount)
-                          : '-'}
-                      </td>
-                      <td className="border border-slate-900 py-1.5 px-2 w-[54%] align-top text-[11px]">
+                      {!openingOnly && (
+                        <td className="border border-slate-900 py-1.5 px-1.5 w-[23%] align-top cbs-num-cell font-bold text-slate-900 text-[11px]">
+                          {reportData.authorizedCapital.previousYearAmount > 0
+                            ? fmtCurrency(reportData.authorizedCapital.previousYearAmount)
+                            : '-'}
+                        </td>
+                      )}
+                      <td className={`border border-slate-900 py-1.5 px-2 ${openingOnly ? 'w-[72%]' : 'w-[54%]'} align-top text-[11px]`}>
                         <div className="font-extrabold text-slate-950 tracking-tight">
                           अधिकृत भागभांडवल
                           {selectedBranchId !== 'all' && (
@@ -540,7 +661,7 @@ export default function BalanceSheet() {
                           </div>
                         )}
                       </td>
-                      <td className="border border-slate-900 py-1.5 px-1.5 w-[23%] align-top cbs-num-cell font-bold text-slate-950 text-[11px]">
+                      <td className={`border border-slate-900 py-1.5 px-1.5 ${openingOnly ? 'w-[28%]' : 'w-[23%]'} align-top cbs-num-cell font-bold text-slate-950 text-[11px]`}>
                         {reportData.authorizedCapital.currentYearAmount > 0
                           ? fmtCurrency(reportData.authorizedCapital.currentYearAmount)
                           : '-'}
@@ -548,7 +669,7 @@ export default function BalanceSheet() {
                     </tr>
                   )}
                   {(reportData.liabilities || []).map((node: ReportNode, i: number) => (
-                    <TreeNode key={`liab-${node.id || node.name}-${i}`} node={node} level={0} />
+                    <TreeNode key={`liab-${node.id || node.name}-${i}`} node={node} level={0} openingOnly={openingOnly} />
                   ))}
                 </tbody>
               </table>
@@ -559,19 +680,23 @@ export default function BalanceSheet() {
               <table className="cbs-table w-full border-collapse text-xs">
                 <thead>
                   <tr className="bg-slate-100 text-slate-900 border-b border-slate-900 text-center font-bold">
-                    <th className="border border-slate-900 py-1.5 px-1 w-[23%] text-center text-[10px]">
-                      {reportData.isMidYearFromDate ? 'पूर्वीची शिल्लक' : 'मागील वर्ष'}
-                      <br />
-                      <span className="font-mono">{reportData.previousYearLabel || '३१/०३/२०२५'}</span>
-                    </th>
-                    <th className="border border-slate-900 py-1.5 px-2 w-[54%] text-center text-xs font-extrabold text-primary print:text-slate-950">
+                    {!openingOnly && (
+                      <th className="border border-slate-900 py-1.5 px-1 w-[23%] text-center text-[10px]">
+                        {reportData.isMidYearFromDate ? 'पूर्वीची शिल्लक' : 'मागील वर्ष'}
+                        <br />
+                        <span className="font-mono">{reportData.previousYearLabel || '३१/०३/२०२५'}</span>
+                      </th>
+                    )}
+                    <th className={`border border-slate-900 py-1.5 px-2 ${openingOnly ? 'w-[72%]' : 'w-[54%]'} text-center text-xs font-extrabold text-primary print:text-slate-950`}>
                       जिंदगी बाजू / मालमत्ता व येणी (Assets)
                     </th>
-                    <th className="border border-slate-900 py-1.5 px-1 w-[23%] text-center text-[10px]">
-                      चालू वर्ष
+                    <th className={`border border-slate-900 py-1.5 px-1 ${openingOnly ? 'w-[28%]' : 'w-[23%]'} text-center text-[10px]`}>
+                      {openingOnly ? 'आरंभिक शिल्लक (₹)' : 'चालू वर्ष'}
                       <br />
                       <span className="font-mono">
-                        {reportData.currentYearLabel || (toDate ? formatDisplayDate(toDate) : '३१/०३/२०२६')}
+                        {openingOnly
+                          ? openingDateLabel
+                          : (reportData.currentYearLabel || (toDate ? formatDisplayDate(toDate) : '३१/०३/२०२६'))}
                       </span>
                     </th>
                   </tr>
@@ -579,19 +704,19 @@ export default function BalanceSheet() {
                 <tbody>
                   {hasAuthCap && (
                     <tr className="bg-white border-b-4 border-double border-slate-900">
-                      <td className="border border-slate-900 py-1.5 px-1.5 w-[23%] text-[11px]">&nbsp;</td>
-                      <td className="border border-slate-900 py-1.5 px-2 w-[54%] text-[11px]">
+                      {!openingOnly && <td className="border border-slate-900 py-1.5 px-1.5 w-[23%] text-[11px]">&nbsp;</td>}
+                      <td className={`border border-slate-900 py-1.5 px-2 ${openingOnly ? 'w-[72%]' : 'w-[54%]'} text-[11px]`}>
                         <div>&nbsp;</div>
                         {(reportData.authorizedCapital.currentYearShareCount > 0 ||
                           reportData.authorizedCapital.shareFaceValue > 0) && (
                           <div className="text-[9.5px] leading-tight">&nbsp;</div>
                         )}
                       </td>
-                      <td className="border border-slate-900 py-1.5 px-1.5 w-[23%] text-[11px]">&nbsp;</td>
+                      <td className={`border border-slate-900 py-1.5 px-1.5 ${openingOnly ? 'w-[28%]' : 'w-[23%]'} text-[11px]`}>&nbsp;</td>
                     </tr>
                   )}
                   {(reportData.assets || []).map((node: ReportNode, i: number) => (
-                    <TreeNode key={`asset-${node.id || node.name}-${i}`} node={node} level={0} />
+                    <TreeNode key={`asset-${node.id || node.name}-${i}`} node={node} level={0} openingOnly={openingOnly} />
                   ))}
                 </tbody>
               </table>
@@ -601,24 +726,28 @@ export default function BalanceSheet() {
           {/* CBS Standard Grand Totals Footer Row */}
           <div className="flex w-full border-b-2 border-l border-r border-slate-900 font-bold text-slate-950 bg-slate-100 text-[11px] break-inside-avoid">
             <div className="w-1/2 flex border-r border-slate-900">
-              <div className="w-[23%] py-1.5 px-1.5 border-r border-slate-900 cbs-num-cell font-bold">
-                {reportData.totalPreviousYearLiabilities ? fmtCurrency(reportData.totalPreviousYearLiabilities) : '-'}
-              </div>
-              <div className="w-[54%] py-1.5 px-2 text-right border-r border-slate-900 font-bold uppercase tracking-wide">
+              {!openingOnly && (
+                <div className="w-[23%] py-1.5 px-1.5 border-r border-slate-900 cbs-num-cell font-bold">
+                  {reportData.totalPreviousYearLiabilities ? fmtCurrency(reportData.totalPreviousYearLiabilities) : '-'}
+                </div>
+              )}
+              <div className={`${openingOnly ? 'w-[72%]' : 'w-[54%]'} py-1.5 px-2 text-right border-r border-slate-900 font-bold uppercase tracking-wide`}>
                 एकूण देयता (Total Liabilities):
               </div>
-              <div className="w-[23%] py-1.5 px-1.5 cbs-num-cell font-black text-primary bg-primary/10 print:bg-slate-200 print:text-slate-950">
+              <div className={`${openingOnly ? 'w-[28%]' : 'w-[23%]'} py-1.5 px-1.5 cbs-num-cell font-black text-primary bg-primary/10 print:bg-slate-200 print:text-slate-950`}>
                 ₹ {fmtCurrency(reportData.totalLiabilities)}
               </div>
             </div>
             <div className="w-1/2 flex">
-              <div className="w-[23%] py-1.5 px-1.5 border-r border-slate-900 cbs-num-cell font-bold">
-                {reportData.totalPreviousYearAssets ? fmtCurrency(reportData.totalPreviousYearAssets) : '-'}
-              </div>
-              <div className="w-[54%] py-1.5 px-2 text-right border-r border-slate-900 font-bold uppercase tracking-wide">
+              {!openingOnly && (
+                <div className="w-[23%] py-1.5 px-1.5 border-r border-slate-900 cbs-num-cell font-bold">
+                  {reportData.totalPreviousYearAssets ? fmtCurrency(reportData.totalPreviousYearAssets) : '-'}
+                </div>
+              )}
+              <div className={`${openingOnly ? 'w-[72%]' : 'w-[54%]'} py-1.5 px-2 text-right border-r border-slate-900 font-bold uppercase tracking-wide`}>
                 एकूण मालमत्ता (Total Assets):
               </div>
-              <div className="w-[23%] py-1.5 px-1.5 cbs-num-cell font-black text-primary bg-primary/10 print:bg-slate-200 print:text-slate-950">
+              <div className={`${openingOnly ? 'w-[28%]' : 'w-[23%]'} py-1.5 px-1.5 cbs-num-cell font-black text-primary bg-primary/10 print:bg-slate-200 print:text-slate-950`}>
                 ₹ {fmtCurrency(reportData.totalAssets)}
               </div>
             </div>

@@ -15,11 +15,13 @@ import {
 } from 'lucide-react';
 import CbsReportLayout, { formatDisplayDate, CbsPaperSize, CbsSignatureTier } from './common/CbsReportLayout';
 import CbsDateInput from './common/CbsDateInput';
+import BalanceSheet from './BalanceSheet';
 import { useAuth } from '../context/AuthContext';
 import { getEffectiveBranchId, isHeadOfficeUser } from '../utils/branchAccess';
 
 type ModuleKey =
   | 'summary'
+  | 'balance-sheet'
   | 'saving'
   | 'fd'
   | 'rd'
@@ -33,18 +35,22 @@ type ModuleKey =
   | 'branch-ledger'
   | 'customer';
 
+type DataModuleKey = Exclude<ModuleKey, 'summary' | 'balance-sheet'>;
+
 type SelectedReportKey = '' | ModuleKey;
 
 interface MetaResponse {
   branchId: number;
   branchName: string;
   financialYearId: number;
+  effectiveCutoffDate?: string;
+  isAsOfMode?: boolean;
   financialYearLabel: string;
   financialYears: FinancialYearItem[];
 }
 
 interface SummaryModuleRow {
-  moduleKey: Exclude<ModuleKey, 'summary'>;
+  moduleKey: DataModuleKey;
   titleMr: string;
   titleEn: string;
   balanceSide: string;
@@ -92,6 +98,7 @@ interface ModuleReportResponse {
   branchName: string;
   effectiveCutoffDate?: string;
   isAsOfMode?: boolean;
+  financialYearCode?: string;
   filterLabel: string;
   filterOptions: Array<{ id: number; name: string; count: number }>;
   totals: Record<string, any>;
@@ -100,18 +107,19 @@ interface ModuleReportResponse {
 
 const MODULE_META: Array<{ key: ModuleKey; dropdownLabel: string; shortMr: string; hasStatus?: boolean }> = [
   { key: 'summary', dropdownLabel: '१. एकत्रित आरंभिक शिल्लक ताळमेळ (Consolidated Summary)', shortMr: 'एकत्रित ताळमेळ' },
-  { key: 'saving', dropdownLabel: '२. बचत खाते आरंभिक शिल्लक (Saving OB)', shortMr: 'बचत', hasStatus: true },
-  { key: 'fd', dropdownLabel: '३. मुदत ठेव आरंभिक शिल्लक (FD OB)', shortMr: 'मुदत ठेव (FD)', hasStatus: true },
-  { key: 'rd', dropdownLabel: '४. आवर्ती ठेव आरंभिक शिल्लक (RD OB)', shortMr: 'आवर्ती (RD)', hasStatus: true },
-  { key: 'pigmy', dropdownLabel: '५. पिग्मी ठेव आरंभिक शिल्लक (Pigmy OB)', shortMr: 'पिग्मी', hasStatus: true },
-  { key: 'loan', dropdownLabel: '६. कर्ज खाते आरंभिक शिल्लक (Loan OB)', shortMr: 'कर्ज', hasStatus: true },
-  { key: 'share', dropdownLabel: '७. शेअर (भाग भांडवल) आरंभिक शिल्लक (Share OB)', shortMr: 'शेअर्स', hasStatus: true },
-  { key: 'investment', dropdownLabel: '८. गुंतवणूक आरंभिक शिल्लक (Investment OB)', shortMr: 'गुंतवणूक', hasStatus: true },
-  { key: 'deadstock', dropdownLabel: '९. डेडस्टॉक / मालमत्ता आरंभिक शिल्लक (Deadstock OB)', shortMr: 'डेडस्टॉक', hasStatus: true },
-  { key: 'cash', dropdownLabel: '१०. रोख आरंभिक शिल्लक (Cash OB)', shortMr: 'रोख' },
-  { key: 'bank', dropdownLabel: '११. बँक आरंभिक शिल्लक (Bank OB)', shortMr: 'बँक' },
-  { key: 'branch-ledger', dropdownLabel: '१२. शाखानिहाय व इतर लेजर शिल्लक (Branch & Ledger OB)', shortMr: 'शाखानिहाय लेजर' },
-  { key: 'customer', dropdownLabel: '१३. खातेदारनिहाय आरंभिक शिल्लक (Customer OB)', shortMr: 'खातेदार OB' }
+  { key: 'balance-sheet', dropdownLabel: '२. आरंभिक शिल्लक ताळेबंद पत्रक (Opening Balance Sheet)', shortMr: 'ताळेबंद (OB)' },
+  { key: 'saving', dropdownLabel: '३. बचत खाते आरंभिक शिल्लक (Saving OB)', shortMr: 'बचत', hasStatus: true },
+  { key: 'fd', dropdownLabel: '४. मुदत ठेव आरंभिक शिल्लक (FD OB)', shortMr: 'मुदत ठेव (FD)', hasStatus: true },
+  { key: 'rd', dropdownLabel: '५. आवर्ती ठेव आरंभिक शिल्लक (RD OB)', shortMr: 'आवर्ती (RD)', hasStatus: true },
+  { key: 'pigmy', dropdownLabel: '६. पिग्मी ठेव आरंभिक शिल्लक (Pigmy OB)', shortMr: 'पिग्मी', hasStatus: true },
+  { key: 'loan', dropdownLabel: '७. कर्ज खाते आरंभिक शिल्लक (Loan OB)', shortMr: 'कर्ज', hasStatus: true },
+  { key: 'share', dropdownLabel: '८. शेअर (भाग भांडवल) आरंभिक शिल्लक (Share OB)', shortMr: 'शेअर्स', hasStatus: true },
+  { key: 'investment', dropdownLabel: '९. गुंतवणूक आरंभिक शिल्लक (Investment OB)', shortMr: 'गुंतवणूक', hasStatus: true },
+  { key: 'deadstock', dropdownLabel: '१०. डेडस्टॉक / मालमत्ता आरंभिक शिल्लक (Deadstock OB)', shortMr: 'डेडस्टॉक', hasStatus: true },
+  { key: 'cash', dropdownLabel: '११. रोख आरंभिक शिल्लक (Cash OB)', shortMr: 'रोख' },
+  { key: 'bank', dropdownLabel: '१२. बँक आरंभिक शिल्लक (Bank OB)', shortMr: 'बँक' },
+  { key: 'branch-ledger', dropdownLabel: '१३. शाखानिहाय व इतर लेजर शिल्लक (Branch & Ledger OB)', shortMr: 'शाखानिहाय लेजर' },
+  { key: 'customer', dropdownLabel: '१४. खातेदारनिहाय आरंभिक शिल्लक (Customer OB)', shortMr: 'खातेदार OB' }
 ];
 
 const fmtCurrency = (n: number | null | undefined) =>
@@ -120,6 +128,15 @@ const fmtCurrency = (n: number | null | undefined) =>
 const fmtDateCell = (val?: string | null) => {
   if (!val) return '-';
   return formatDisplayDate(val);
+};
+
+const getDayBeforeIso = (isoDate?: string | null): string => {
+  if (!isoDate) return '';
+  const clean = isoDate.split('T')[0];
+  const parts = clean.split('-').map(Number);
+  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) return '';
+  const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] - 1));
+  return dt.toISOString().split('T')[0];
 };
 
 const OpeningBalanceReportsMaster: React.FC = () => {
@@ -135,6 +152,7 @@ const OpeningBalanceReportsMaster: React.FC = () => {
   const [branchId, setBranchId] = useState<number>(initialBranchId);
   const [financialYearId, setFinancialYearId] = useState<number>(0);
   const [asOfDate, setAsOfDate] = useState<string>('');
+  const [metaCutoffDate, setMetaCutoffDate] = useState<string>('');
   const [financialYears, setFinancialYears] = useState<FinancialYearItem[]>([]);
   const [metaLoaded, setMetaLoaded] = useState<boolean>(false);
   const [selectedFilterId, setSelectedFilterId] = useState<number>(0);
@@ -149,6 +167,7 @@ const OpeningBalanceReportsMaster: React.FC = () => {
   const [moduleData, setModuleData] = useState<ModuleReportResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [exportingAll, setExportingAll] = useState<boolean>(false);
+  const [bsRefreshToken, setBsRefreshToken] = useState<number>(0);
 
   // Per-session in-memory response caches & sequence guard against out-of-order responses
   const summaryCacheRef = useRef<Record<string, SummaryResponse>>({});
@@ -170,6 +189,9 @@ const OpeningBalanceReportsMaster: React.FC = () => {
         setFinancialYears(Array.isArray(metaRes.data.financialYears) ? metaRes.data.financialYears : []);
         if (metaRes.data.financialYearId > 0) {
           setFinancialYearId(metaRes.data.financialYearId);
+        }
+        if (metaRes.data.effectiveCutoffDate) {
+          setMetaCutoffDate(metaRes.data.effectiveCutoffDate);
         }
       }
       setBranches(Array.isArray(brRes.data) ? brRes.data : []);
@@ -219,11 +241,10 @@ const OpeningBalanceReportsMaster: React.FC = () => {
   }, [branchId, financialYearId, asOfDate, financialYears.length]);
 
   const fetchModuleReport = useCallback(async (
-    modKey: Exclude<ModuleKey, 'summary'>,
+    modKey: DataModuleKey,
     forceRefresh = false
   ): Promise<ModuleReportResponse | null> => {
-    const fyOrDateScoped = modKey === 'rd' || modKey === 'pigmy' || modKey === 'cash' || modKey === 'bank' || modKey === 'branch-ledger';
-    const cacheKey = `${modKey}|${branchId}|${fyOrDateScoped ? financialYearId : 0}|${fyOrDateScoped ? asOfDate : ''}|${selectedFilterId}|${statusFilter}`;
+    const cacheKey = `${modKey}|${branchId}|${financialYearId}|${asOfDate}|${selectedFilterId}|${statusFilter}`;
     if (!forceRefresh && moduleCacheRef.current[cacheKey]) {
       setModuleData(moduleCacheRef.current[cacheKey]);
       return moduleCacheRef.current[cacheKey];
@@ -235,8 +256,8 @@ const OpeningBalanceReportsMaster: React.FC = () => {
       const res = await axios.get<ModuleReportResponse>(`/api/OpeningBalanceReports/module/${modKey}`, {
         params: {
           branchId: branchId > 0 ? branchId : undefined,
-          financialYearId: fyOrDateScoped && financialYearId > 0 ? financialYearId : undefined,
-          asOfDate: fyOrDateScoped && asOfDate ? asOfDate : undefined,
+          financialYearId: financialYearId > 0 ? financialYearId : undefined,
+          asOfDate: asOfDate || undefined,
           schemeId: selectedFilterId > 0 ? selectedFilterId : undefined,
           status: statusFilter !== 'ALL' ? statusFilter : undefined
         }
@@ -270,6 +291,11 @@ const OpeningBalanceReportsMaster: React.FC = () => {
       fetchSummary(false);
       return;
     }
+    if (activeModule === 'balance-sheet') {
+      setModuleData(null);
+      setLoading(false);
+      return;
+    }
     fetchModuleReport(activeModule, false);
   }, [metaLoaded, activeModule, branchId, financialYearId, asOfDate, selectedFilterId, statusFilter, fetchSummary, fetchModuleReport]);
 
@@ -278,20 +304,23 @@ const OpeningBalanceReportsMaster: React.FC = () => {
     setSelectedFilterId(0);
     setStatusFilter('ALL');
     setSearchTerm('');
-    if (!next) {
+    if (!next || next === 'balance-sheet') {
       setModuleData(null);
     }
   };
 
   const handleRefreshCurrent = () => {
     if (!activeModule) return;
+    if (activeModule === 'balance-sheet') {
+      setBsRefreshToken((prev) => prev + 1);
+      return;
+    }
     if (activeModule === 'summary') {
       const cacheKey = `${branchId}|${financialYearId}|${asOfDate}`;
       delete summaryCacheRef.current[cacheKey];
       fetchSummary(true);
     } else {
-      const fyOrDateScoped = activeModule === 'rd' || activeModule === 'pigmy' || activeModule === 'cash' || activeModule === 'bank' || activeModule === 'branch-ledger';
-      const cacheKey = `${activeModule}|${branchId}|${fyOrDateScoped ? financialYearId : 0}|${fyOrDateScoped ? asOfDate : ''}|${selectedFilterId}|${statusFilter}`;
+      const cacheKey = `${activeModule}|${branchId}|${financialYearId}|${asOfDate}|${selectedFilterId}|${statusFilter}`;
       delete moduleCacheRef.current[cacheKey];
       fetchModuleReport(activeModule, true);
     }
@@ -471,12 +500,47 @@ const OpeningBalanceReportsMaster: React.FC = () => {
     }
   };
 
+  const selectedFyObj = financialYears.find((fy) => fy.financialYearID === financialYearId);
+  const fyDefaultCutoffStr = selectedFyObj?.startDate ? getDayBeforeIso(selectedFyObj.startDate) : '';
+  const activeCutoffDateStr =
+    asOfDate ||
+    (activeModule === 'summary' ? summaryData?.effectiveCutoffDate : moduleData?.effectiveCutoffDate) ||
+    fyDefaultCutoffStr ||
+    metaCutoffDate ||
+    '';
+  const activeCutoffDisplay = activeCutoffDateStr ? formatDisplayDate(activeCutoffDateStr) : '';
+  const activeFyCode = selectedFyObj?.yearCode || moduleData?.financialYearCode || '';
+
+  const buildTitledWorksheet = (
+    titleText: string,
+    rows: Record<string, any>[],
+    cutoffIso: string,
+    fyCodeStr: string
+  ) => {
+    const sansthaName = sansthaDetail?.sansthaName || 'सहकारी पतसंस्था मर्यादित';
+    const cutoffLabel = cutoffIso ? `दिनांक ${formatDisplayDate(cutoffIso)} अखेर` : 'आरंभिक शिल्लक स्थिती';
+    const metaParts = [
+      `शाखा: ${activeBranchName}`,
+      cutoffLabel,
+      fyCodeStr ? `आर्थिक वर्ष: ${fyCodeStr}` : ''
+    ].filter(Boolean);
+    const ws = XLSX.utils.aoa_to_sheet([
+      [`${sansthaName} — ${titleText}`],
+      [metaParts.join(' | ')],
+      []
+    ]);
+    XLSX.utils.sheet_add_json(ws, rows, { origin: 'A4' });
+    return ws;
+  };
+
   const handleExportCurrentExcel = () => {
     if (!activeModule) {
       toast.error('कृपया प्रथम अहवाल प्रकार निवडा.');
       return;
     }
     const todayTag = new Date().toISOString().split('T')[0];
+    const cutoffIso = activeCutoffDateStr || todayTag;
+    const fileDateTag = activeCutoffDateStr ? `AsOn_${activeCutoffDateStr}` : todayTag;
     if (activeModule === 'summary') {
       if (!summaryData?.modules?.length) {
         toast.error('एक्सपोर्ट करण्यासाठी डेटा उपलब्ध नाही.');
@@ -493,10 +557,10 @@ const OpeningBalanceReportsMaster: React.FC = () => {
         'तफावत (₹)': m.hasGlComparison ? m.difference : 0,
         'स्थिती': !m.hasGlComparison ? 'थेट GL' : m.isMatched ? 'जुळले' : 'तफावत'
       }));
-      const ws = XLSX.utils.json_to_sheet(rows);
+      const ws = buildTitledWorksheet('एकत्रित आरंभिक शिल्लक ताळमेळ अहवाल', rows, cutoffIso, activeFyCode);
       const wb = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb, ws, 'Opening Balance Summary');
-      XLSX.writeFile(wb, `Opening_Balance_Summary_${todayTag}.xlsx`);
+      XLSX.writeFile(wb, `Opening_Balance_Summary_${fileDateTag}.xlsx`);
       return;
     }
 
@@ -505,10 +569,15 @@ const OpeningBalanceReportsMaster: React.FC = () => {
       return;
     }
     const excelRows = buildModuleExcelRows(activeModule, filteredRows);
-    const ws = XLSX.utils.json_to_sheet(excelRows);
+    const ws = buildTitledWorksheet(
+      moduleData?.titleMr || activeMeta?.shortMr || 'आरंभिक शिल्लक अहवाल',
+      excelRows,
+      cutoffIso,
+      activeFyCode
+    );
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, activeModule.toUpperCase().slice(0, 31));
-    XLSX.writeFile(wb, `Opening_Balance_${activeModule}_${todayTag}.xlsx`);
+    XLSX.writeFile(wb, `Opening_Balance_${activeModule}_${fileDateTag}.xlsx`);
   };
 
   const handleExportAllModulesWorkbook = async () => {
@@ -532,6 +601,7 @@ const OpeningBalanceReportsMaster: React.FC = () => {
         return;
       }
 
+      const wbCutoffIso = asOfDate || activeSummary.effectiveCutoffDate || activeCutoffDateStr || new Date().toISOString().split('T')[0];
       const wb = XLSX.utils.book_new();
       const summaryRows = activeSummary.modules.map((m, i) => ({
         'अ.क्र.': i + 1,
@@ -544,7 +614,11 @@ const OpeningBalanceReportsMaster: React.FC = () => {
         'तफावत (₹)': m.hasGlComparison ? m.difference : 0,
         'स्थिती': !m.hasGlComparison ? 'थेट GL' : m.isMatched ? 'जुळले' : 'तफावत'
       }));
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summaryRows), '00_Summary');
+      XLSX.utils.book_append_sheet(
+        wb,
+        buildTitledWorksheet('एकत्रित आरंभिक शिल्लक ताळमेळ अहवाल', summaryRows, wbCutoffIso, activeFyCode),
+        '00_Summary'
+      );
 
       const populatedModules = activeSummary.modules.filter((m) => m.accountCount > 0);
       const results = await Promise.all(
@@ -566,11 +640,16 @@ const OpeningBalanceReportsMaster: React.FC = () => {
         if (!item || !item.data?.rows?.length) return;
         const sheetRows = buildModuleExcelRows(item.key, item.data.rows);
         const safeSheetName = `${String(idx + 1).padStart(2, '0')}_${item.label.replace(/[\\/*?:[\]]/g, '')}`.slice(0, 31);
-        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sheetRows), safeSheetName);
+        const sheetCutoffIso = asOfDate || item.data.effectiveCutoffDate || wbCutoffIso;
+        XLSX.utils.book_append_sheet(
+          wb,
+          buildTitledWorksheet(item.data.titleMr || item.label, sheetRows, sheetCutoffIso, activeFyCode),
+          safeSheetName
+        );
       });
 
-      const todayTag = new Date().toISOString().split('T')[0];
-      XLSX.writeFile(wb, `All_Modules_Opening_Balance_Reports_${todayTag}.xlsx`);
+      const fileDateTag = wbCutoffIso ? `AsOn_${wbCutoffIso}` : new Date().toISOString().split('T')[0];
+      XLSX.writeFile(wb, `All_Modules_Opening_Balance_Reports_${fileDateTag}.xlsx`);
       toast.success(`एकत्रित Multi-Sheet Excel तयार झाली (${populatedModules.length + 1} शीट्स).`);
     } catch {
       toast.error('एकत्रित Excel तयार करताना त्रुटी आली.');
@@ -587,14 +666,11 @@ const OpeningBalanceReportsMaster: React.FC = () => {
     ? 'Consolidated Module-wise Opening Balance & GL Reconciliation'
     : (moduleData?.titleEn || 'Module Opening Balance Report');
 
-  const selectedFyObj = financialYears.find((fy) => fy.financialYearID === financialYearId);
-  const activeCutoffDateStr = asOfDate || (activeModule === 'summary' ? summaryData?.effectiveCutoffDate : moduleData?.effectiveCutoffDate) || '';
-  const periodBase = selectedFyObj
-    ? `आर्थिक वर्ष: ${selectedFyObj.yearCode} (${formatDisplayDate(selectedFyObj.startDate)} - ${formatDisplayDate(selectedFyObj.endDate)})`
-    : (summaryData?.financialYearLabel ? `आर्थिक वर्ष: ${summaryData.financialYearLabel}` : 'आरंभिक शिल्लक स्थिती');
-  const periodText = activeCutoffDateStr
-    ? `${periodBase} • अखेर तारीख: ${formatDisplayDate(activeCutoffDateStr)}`
-    : periodBase;
+  const periodText = activeCutoffDisplay
+    ? activeFyCode
+      ? `${activeCutoffDisplay} अखेर • आर्थिक वर्ष: ${activeFyCode}`
+      : `${activeCutoffDisplay} अखेर`
+    : (activeFyCode ? `आर्थिक वर्ष: ${activeFyCode}` : 'आरंभिक शिल्लक स्थिती');
 
   const signatureTitles = signatureTier === '4-tier'
     ? [
@@ -1409,7 +1485,7 @@ const OpeningBalanceReportsMaster: React.FC = () => {
               onChange={(e) => setAsOfDate(e.target.value)}
               className="h-5 text-[11px] border-none bg-transparent focus:ring-0 p-0 text-slate-800 font-bold w-[96px]"
             />
-            {asOfDate && (
+            {asOfDate ? (
               <button
                 type="button"
                 onClick={() => setAsOfDate('')}
@@ -1418,11 +1494,15 @@ const OpeningBalanceReportsMaster: React.FC = () => {
               >
                 ✕
               </button>
-            )}
+            ) : activeCutoffDisplay ? (
+              <span className="text-[10px] font-bold text-[#7C2418] bg-amber-100/80 border border-amber-300/80 rounded px-1.5 py-0.5 whitespace-nowrap">
+                प्रभावी: {activeCutoffDisplay} अखेर
+              </span>
+            ) : null}
           </div>
 
           {/* Dynamic Scheme / Agent / Group / Ledger Filter */}
-          {activeModule !== '' && activeModule !== 'summary' && moduleData && moduleData.filterOptions?.length > 0 && (
+          {activeModule !== '' && activeModule !== 'summary' && activeModule !== 'balance-sheet' && moduleData && moduleData.filterOptions?.length > 0 && (
             <div className="flex items-center gap-1 bg-slate-50 border border-slate-300 rounded-md px-2 py-1">
               <label className="text-[10.5px] text-slate-600 font-semibold whitespace-nowrap">{moduleData.filterLabel}:</label>
               <select
@@ -1458,7 +1538,7 @@ const OpeningBalanceReportsMaster: React.FC = () => {
           )}
 
           {/* Quick Search */}
-          {activeModule !== '' && activeModule !== 'summary' && (
+          {activeModule !== '' && activeModule !== 'summary' && activeModule !== 'balance-sheet' && (
             <div className="relative w-40 sm:w-48">
               <Search size={12} className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
@@ -1525,6 +1605,16 @@ const OpeningBalanceReportsMaster: React.FC = () => {
             तुम्ही मॉड्यूल निवडताच फक्त तोच अहवाल जलद उघडेल. त्यानंतर तुम्ही तो थेट A4 / Legal वर प्रिंट करू शकता किंवा Excel मध्ये डाउनलोड करू शकता.
           </p>
         </div>
+      ) : activeModule === 'balance-sheet' ? (
+        <BalanceSheet
+          openingOnly={true}
+          embedded={true}
+          branchIdOverride={branchId}
+          financialYearIdOverride={financialYearId > 0 ? financialYearId : undefined}
+          asOfDateOverride={activeCutoffDateStr || undefined}
+          signatureTierOverride={signatureTier === '4-tier' ? '4-tier' : '3-tier'}
+          refreshToken={bsRefreshToken}
+        />
       ) : (
         /* Printable CBS Report Layout */
         <CbsReportLayout
@@ -1532,6 +1622,7 @@ const OpeningBalanceReportsMaster: React.FC = () => {
           allowPaperSizeToggle={true}
           reportTitle={reportTitle}
           reportSubtitle={reportSubtitle}
+          periodLabel="दिनांक:"
           periodText={periodText}
           branchName={activeBranchName}
           sansthaInfo={sansthaDetail}

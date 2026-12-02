@@ -40,6 +40,8 @@ export interface CbsReportLayoutProps {
   reportTitle: string;
   /** Subtitle / English Title */
   reportSubtitle?: string;
+  /** Optional prefix label before periodText (defaults to 'कालावधी:') */
+  periodLabel?: string;
   /** Date Period or As-on Date text */
   periodText?: string;
   /** Branch Name */
@@ -99,6 +101,7 @@ export default function CbsReportLayout({
   titleStyle = 'ribbon',
   reportTitle,
   reportSubtitle,
+  periodLabel = 'कालावधी:',
   periodText,
   branchName,
   sansthaInfo: propSansthaInfo,
@@ -425,8 +428,8 @@ export default function CbsReportLayout({
                     </div>
                     {periodText && (
                       <div className="cbs-ribbon-meta">
-                        <span className="text-slate-600 font-medium">कालावधी: </span>
-                        <span className="font-mono">{periodText}</span>
+                        {periodLabel && <span className="text-slate-600 font-medium">{periodLabel} </span>}
+                        <span className="font-mono font-bold text-slate-900">{periodText}</span>
                       </div>
                     )}
                   </div>

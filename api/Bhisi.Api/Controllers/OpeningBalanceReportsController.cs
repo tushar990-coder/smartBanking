@@ -723,11 +723,15 @@ namespace Bhisi.Api.Controllers
                 bool hasStatusFilter = !string.Equals(statusNorm, "ALL", StringComparison.OrdinalIgnoreCase);
                 string statusLower = statusNorm.ToLowerInvariant();
 
+                var (effBranchId, branchName, targetFy, allFys) = await ResolveScopeAsync(branchId, financialYearId);
+                var (useAsOfSnapshot, effectiveCutoffDate, initialCutoffDate) = ResolveEffectiveAsOfMode(targetFy, allFys, asOfDate);
+                string effectiveCutoffDateStr = effectiveCutoffDate.ToString("yyyy-MM-dd");
+                string financialYearCode = targetFy?.YearCode ?? "";
+
                 switch (key)
                 {
                     case "saving":
                     {
-                        var (effBranchId, branchName) = await ResolveBranchScopeAsync(branchId);
                         var baseQ = _context.SavingAccountMasters.AsNoTracking().Where(s => s.IsLegacyAccount);
                         if (effBranchId.HasValue) baseQ = baseQ.Where(s => s.BranchID == effBranchId.Value);
 
@@ -812,6 +816,9 @@ namespace Bhisi.Api.Controllers
                             titleMr = "बचत खाते आरंभिक शिल्लक अहवाल",
                             titleEn = "Saving Account Opening Balance Report",
                             branchName,
+                            effectiveCutoffDate = effectiveCutoffDateStr,
+                            isAsOfMode = useAsOfSnapshot,
+                            financialYearCode,
                             filterLabel = "बचत योजना / लेजर",
                             filterOptions,
                             totals = new
@@ -826,7 +833,6 @@ namespace Bhisi.Api.Controllers
 
                     case "fd":
                     {
-                        var (effBranchId, branchName) = await ResolveBranchScopeAsync(branchId);
                         var baseQ = _context.FdAccounts.AsNoTracking().Where(f => f.IsLegacyAccount);
                         if (effBranchId.HasValue) baseQ = baseQ.Where(f => f.BranchID == effBranchId.Value);
 
@@ -920,6 +926,9 @@ namespace Bhisi.Api.Controllers
                             titleMr = "मुदत ठेव (FD) आरंभिक शिल्लक अहवाल",
                             titleEn = "Fixed Deposit Opening Balance Report",
                             branchName,
+                            effectiveCutoffDate = effectiveCutoffDateStr,
+                            isAsOfMode = useAsOfSnapshot,
+                            financialYearCode,
                             filterLabel = "मुदत ठेव योजना",
                             filterOptions,
                             totals = new
@@ -936,9 +945,6 @@ namespace Bhisi.Api.Controllers
 
                     case "rd":
                     {
-                        var (effBranchId, branchName, targetFy, allFys) = await ResolveScopeAsync(branchId, financialYearId);
-                        var (useAsOfSnapshot, effectiveCutoffDate, _) = ResolveEffectiveAsOfMode(targetFy, allFys, asOfDate);
-
                         Dictionary<int, (decimal ObPrincipal, int ObPaidInst, DateTime ObAsOfDate, string StatusAsOf)> rdComputed;
                         IQueryable<RdAccount> baseQ;
 
@@ -1075,8 +1081,9 @@ namespace Bhisi.Api.Controllers
                             titleMr = "आवर्ती ठेव (RD) आरंभिक शिल्लक अहवाल",
                             titleEn = "Recurring Deposit Opening Balance Report",
                             branchName,
-                            effectiveCutoffDate = effectiveCutoffDate.ToString("yyyy-MM-dd"),
+                            effectiveCutoffDate = effectiveCutoffDateStr,
                             isAsOfMode = useAsOfSnapshot,
+                            financialYearCode,
                             filterLabel = "आवर्ती ठेव योजना",
                             filterOptions,
                             totals = new
@@ -1094,9 +1101,6 @@ namespace Bhisi.Api.Controllers
 
                     case "pigmy":
                     {
-                        var (effBranchId, branchName, targetFy, allFys) = await ResolveScopeAsync(branchId, financialYearId);
-                        var (useAsOfSnapshot, effectiveCutoffDate, initialCutoffDate) = ResolveEffectiveAsOfMode(targetFy, allFys, asOfDate);
-
                         List<PigmyAsOfRow> deduped;
                         if (useAsOfSnapshot)
                         {
@@ -1215,8 +1219,9 @@ namespace Bhisi.Api.Controllers
                             titleMr = "पिग्मी ठेव आरंभिक शिल्लक अहवाल",
                             titleEn = "Pigmy Deposit Opening Balance Report",
                             branchName,
-                            effectiveCutoffDate = effectiveCutoffDate.ToString("yyyy-MM-dd"),
+                            effectiveCutoffDate = effectiveCutoffDateStr,
                             isAsOfMode = useAsOfSnapshot,
+                            financialYearCode,
                             filterLabel = "पिग्मी एजंट",
                             filterOptions,
                             totals = new
@@ -1231,7 +1236,6 @@ namespace Bhisi.Api.Controllers
 
                     case "loan":
                     {
-                        var (effBranchId, branchName) = await ResolveBranchScopeAsync(branchId);
                         var baseQ = _context.LoanAccounts.AsNoTracking().Where(l => l.IsOpeningBalance);
                         if (effBranchId.HasValue) baseQ = baseQ.Where(l => l.BranchID == effBranchId.Value);
 
@@ -1330,6 +1334,9 @@ namespace Bhisi.Api.Controllers
                             titleMr = "कर्ज खाते आरंभिक शिल्लक अहवाल",
                             titleEn = "Loan Account Opening Balance Report",
                             branchName,
+                            effectiveCutoffDate = effectiveCutoffDateStr,
+                            isAsOfMode = useAsOfSnapshot,
+                            financialYearCode,
                             filterLabel = "कर्ज प्रकार",
                             filterOptions,
                             totals = new
@@ -1347,7 +1354,6 @@ namespace Bhisi.Api.Controllers
 
                     case "share":
                     {
-                        var (effBranchId, branchName) = await ResolveBranchScopeAsync(branchId);
                         var q = _context.ShareAccounts.AsNoTracking().Where(s => s.TotalShareCount > 0);
                         if (effBranchId.HasValue)
                         {
@@ -1473,6 +1479,9 @@ namespace Bhisi.Api.Controllers
                             titleMr = "शेअर (भाग भांडवल) आरंभिक शिल्लक अहवाल",
                             titleEn = "Share Capital Opening Balance Report",
                             branchName,
+                            effectiveCutoffDate = effectiveCutoffDateStr,
+                            isAsOfMode = useAsOfSnapshot,
+                            financialYearCode,
                             filterLabel = "",
                             filterOptions = Array.Empty<object>(),
                             totals = new
@@ -1488,7 +1497,6 @@ namespace Bhisi.Api.Controllers
 
                     case "investment":
                     {
-                        var (effBranchId, branchName) = await ResolveBranchScopeAsync(branchId);
                         var baseQ = _context.InvestmentAccounts.AsNoTracking().Where(i => i.IsLegacyAccount);
                         if (effBranchId.HasValue) baseQ = baseQ.Where(i => i.BranchID == effBranchId.Value);
 
@@ -1571,6 +1579,9 @@ namespace Bhisi.Api.Controllers
                             titleMr = "गुंतवणूक आरंभिक शिल्लक अहवाल",
                             titleEn = "Investment Opening Balance Report",
                             branchName,
+                            effectiveCutoffDate = effectiveCutoffDateStr,
+                            isAsOfMode = useAsOfSnapshot,
+                            financialYearCode,
                             filterLabel = "गुंतवणूक योजना",
                             filterOptions,
                             totals = new
@@ -1587,7 +1598,6 @@ namespace Bhisi.Api.Controllers
 
                     case "deadstock":
                     {
-                        var (effBranchId, branchName) = await ResolveBranchScopeAsync(branchId);
                         var baseQ = _context.Assets.AsNoTracking()
                             .Where(a => a.IsOpeningBalance || a.AccumulatedDepreciation > 0);
                         if (effBranchId.HasValue) baseQ = baseQ.Where(a => a.BranchID == effBranchId.Value);
@@ -1665,6 +1675,9 @@ namespace Bhisi.Api.Controllers
                             titleMr = "डेडस्टॉक व मालमत्ता आरंभिक शिल्लक अहवाल",
                             titleEn = "Deadstock & Fixed Assets Opening Balance Report",
                             branchName,
+                            effectiveCutoffDate = effectiveCutoffDateStr,
+                            isAsOfMode = useAsOfSnapshot,
+                            financialYearCode,
                             filterLabel = "मालमत्ता वर्गवारी",
                             filterOptions,
                             totals = new
@@ -1682,7 +1695,6 @@ namespace Bhisi.Api.Controllers
                     case "bank":
                     case "branch-ledger":
                     {
-                        var (effBranchId, branchName, targetFy, _) = await ResolveScopeAsync(branchId, financialYearId);
                         int fyId = targetFy?.FinancialYearID ?? 0;
 
                         var q = _context.BranchLedgerOpeningBalances.AsNoTracking()
@@ -1780,6 +1792,9 @@ namespace Bhisi.Api.Controllers
                             titleMr = tMr,
                             titleEn = tEn,
                             branchName,
+                            effectiveCutoffDate = effectiveCutoffDateStr,
+                            isAsOfMode = useAsOfSnapshot,
+                            financialYearCode,
                             filterLabel = "खाते गट (Account Group)",
                             filterOptions,
                             totals = new
@@ -1795,7 +1810,6 @@ namespace Bhisi.Api.Controllers
 
                     case "customer":
                     {
-                        var (effBranchId, branchName) = await ResolveBranchScopeAsync(branchId);
                         var baseQ = _context.CustomerOpeningBalances.AsNoTracking().Where(c => c.Amount > 0);
                         if (effBranchId.HasValue)
                             baseQ = baseQ.Where(c => c.Customer != null && c.Customer.BranchID == effBranchId.Value);
@@ -1877,6 +1891,9 @@ namespace Bhisi.Api.Controllers
                             titleMr = "खातेदारनिहाय आरंभिक शिल्लक अहवाल",
                             titleEn = "Customer-wise Opening Balance Report",
                             branchName,
+                            effectiveCutoffDate = effectiveCutoffDateStr,
+                            isAsOfMode = useAsOfSnapshot,
+                            financialYearCode,
                             filterLabel = "जी.एल. लेजर",
                             filterOptions,
                             totals = new

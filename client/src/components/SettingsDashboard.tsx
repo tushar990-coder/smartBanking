@@ -34,6 +34,7 @@ import CashSchemeSettingMaster from './CashSchemeSettingMaster';
 import InvestmentInstitutionMaster from './InvestmentInstitutionMaster';
 import CustomerOpeningBalance from './CustomerOpeningBalance';
 import BranchLedgerOpeningMaster from './BranchLedgerOpeningMaster';
+import OpeningBalanceReportsMaster from './OpeningBalanceReportsMaster';
 import DeadstockOpeningBalance from './DeadstockOpeningBalance';
 import AssetCategoryMaster from './AssetCategoryMaster';
 import DemandSettingsMaster from './DemandSettingsMaster';
@@ -98,6 +99,7 @@ const SettingsDashboard: React.FC<SettingsDashboardProps> = ({ defaultCategory, 
       { id: 'security-type', label: 'तारण प्रकार (Security Types)', icon: '🛡️' }
     ],
     'opening-balance': [
+      { id: 'opening-balance-reports', label: 'आरंभिक शिल्लक अहवाल (Opening Balance Reports)', icon: '📊' },
       { id: 'branch-ledger-ob', label: '🏢 शाखानिहाय लेजर शिल्लक (Branch-wise Ledger OB)', icon: '⚖️' },
       { id: 'customer-ob', label: 'खातेदार शिल्लक (Customer OB)', icon: '👥' },
       { id: 'saving-ob', label: 'बचत खाते शिल्लक (Saving OB)', icon: '💰' },
@@ -165,6 +167,7 @@ const SettingsDashboard: React.FC<SettingsDashboardProps> = ({ defaultCategory, 
         </div>
       );
       case 'security-type': return <SecurityTypeMaster />;
+      case 'opening-balance-reports': return <OpeningBalanceReportsMaster />;
       case 'branch-ledger-ob': return <BranchLedgerOpeningMaster />;
       case 'customer-ob':
       case 'customer-opening': return <CustomerOpeningBalance />;

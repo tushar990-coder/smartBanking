@@ -695,6 +695,7 @@ namespace Bhisi.Api.Controllers
             public decimal AppliedPenaltyAmount { get; set; }
             public decimal AppliedInterestRate { get; set; }
             public decimal AppliedInterestAmount { get; set; }
+            public decimal VerifiedProvisionedInterest { get; set; }
             public decimal NetPaidAmount { get; set; }
             public decimal RemainingBalance { get; set; }
             public string PolicyNote { get; set; } = string.Empty;
@@ -886,6 +887,7 @@ namespace Bhisi.Api.Controllers
 
             decimal penaltyAmount = Math.Round(amount * (penaltyRate / 100m), 2, MidpointRounding.AwayFromZero);
             decimal interestAmount = PigmyInterestCalculationService.CalculateWithdrawalInterest(amount, slabRes, elapsedDays);
+            var (_, verifiedProvisioned) = await GetPigmyPostedInterestContextAsync(account);
             decimal netPaid = Math.Max(0m, Math.Round(amount - penaltyAmount + interestAmount, 2, MidpointRounding.AwayFromZero));
             decimal remainingBalance = Math.Max(0m, Math.Round(account.TotalDepositedAmount - amount, 2, MidpointRounding.AwayFromZero));
 
@@ -920,6 +922,7 @@ namespace Bhisi.Api.Controllers
                 AppliedPenaltyAmount = penaltyAmount,
                 AppliedInterestRate = interestRate,
                 AppliedInterestAmount = interestAmount,
+                VerifiedProvisionedInterest = verifiedProvisioned,
                 NetPaidAmount = netPaid,
                 RemainingBalance = remainingBalance,
                 PolicyNote = policyNote,
@@ -1129,6 +1132,25 @@ namespace Bhisi.Api.Controllers
                 interestDebitLedger = intCheck.Ledger;
             }
 
+            bool isDeductionLedgerOverridden =
+                deductionLedger != null &&
+                request.DeductionLedgerId.HasValue &&
+                request.DeductionLedgerId.Value > 0 &&
+                account.PigmyScheme?.PrematureDeductionLedgerID.HasValue == true &&
+                deductionLedger.LedgerID != account.PigmyScheme.PrematureDeductionLedgerID.Value;
+
+            bool isInterestLedgerOverridden =
+                interestDebitLedger != null &&
+                request.InterestDebitLedgerId.HasValue &&
+                request.InterestDebitLedgerId.Value > 0 &&
+                interestDebitLedger.LedgerID != (account.PigmyScheme?.InterestExpenseLedgerID ?? 0) &&
+                interestDebitLedger.LedgerID != (account.PigmyScheme?.InterestPayableLedgerID ?? 0);
+
+            if (isDeductionLedgerOverridden || isInterestLedgerOverridden)
+            {
+                isManualOverride = true;
+            }
+
             // Validate Payment Mode Target Ledgers
             SavingAccountMaster? targetWdrSavingAcc = null;
             int targetWdrSavingLedgerId = 0;
@@ -1249,7 +1271,8 @@ namespace Bhisi.Api.Controllers
             }
 
             string refNote = !string.IsNullOrWhiteSpace(request.ReferenceNo) ? $" [Ref/UTR: {request.ReferenceNo.Trim()}]" : "";
-            string penaltyNotice = penaltyAmount > 0 ? $" (कपात: ₹{penaltyAmount:N2})" : "";
+            string penaltyNotice = penaltyAmount > 0 ? $" (कमिशन कपात: ₹{penaltyAmount:N2})" : "";
+            string interestNotice = interestAmount > 0 ? $" (व्याज नावे: ₹{interestAmount:N2})" : "";
             string manualNotice = isManualOverride && !string.IsNullOrWhiteSpace(request.OverrideReason)
                 ? $" [बदल कारण: {request.OverrideReason.Trim()}]"
                 : "";
@@ -1404,7 +1427,7 @@ namespace Bhisi.Api.Controllers
                         VoucherType = "Journal",
                         Status = "Pending",
                         TotalAmount = request.Amount + interestAmount,
-                        Narration = $"पिग्मी अंशतः विड्रॉल व कर्ज समायोजन खाते {account.AccountNo} -> कर्ज {settledLoan.LoanAccountNo} (कर्ज जमा: ₹{loanAdjustAmount:N2}, शिल्लक: ₹{surplusPayoutAmount:N2}){penaltyNotice}{manualNotice}{refNote} {request.Narration}".Trim(),
+                        Narration = $"पिग्मी अंशतः विड्रॉल व कर्ज समायोजन खाते {account.AccountNo} -> कर्ज {settledLoan.LoanAccountNo} (कर्ज जमा: ₹{loanAdjustAmount:N2}, शिल्लक: ₹{surplusPayoutAmount:N2}){penaltyNotice}{interestNotice}{manualNotice}{refNote} {request.Narration}".Trim(),
                         CreatedBy = userId,
                         CreatedOn = DateTime.Now,
                         VoucherDetails = jvDetails
@@ -1500,7 +1523,7 @@ namespace Bhisi.Api.Controllers
                             VoucherType = (isWdrSavingTransfer || netPaid <= 0m) ? "Journal" : "Payment",
                             Status = "Pending",
                             TotalAmount = request.Amount + interestAmount,
-                            Narration = $"पिग्मी अंशतः विड्रॉल (सायकल #{account.CurrentCycleNumber}) खाते {account.AccountNo} - {account.Customer?.FirstName}.{penaltyNotice}{manualNotice}{refNote} {request.Narration}".Trim(),
+                            Narration = $"पिग्मी अंशतः विड्रॉल (सायकल #{account.CurrentCycleNumber}) खाते {account.AccountNo} - {account.Customer?.FirstName}.{penaltyNotice}{interestNotice}{manualNotice}{refNote} {request.Narration}".Trim(),
                             CreatedBy = userId,
                             CreatedOn = DateTime.Now,
                             VoucherDetails = voucherDetails
@@ -1524,7 +1547,7 @@ namespace Bhisi.Api.Controllers
                             VoucherType = isWdrSavingTransfer ? "Journal" : "Payment",
                             Status = "Pending",
                             TotalAmount = netPaid,
-                            Narration = $"[आंतर-शाखा पिग्मी विड्रॉल] खाते: {account.AccountNo} (मूळ शाखा #{homeBranchId}) परतावा.{penaltyNotice}{manualNotice} {request.Narration}".Trim(),
+                            Narration = $"[आंतर-शाखा पिग्मी विड्रॉल] खाते: {account.AccountNo} (मूळ शाखा #{homeBranchId}) परतावा.{penaltyNotice}{interestNotice}{manualNotice} {request.Narration}".Trim(),
                             CreatedBy = userId,
                             CreatedOn = DateTime.Now,
                             IsIbtVoucher = true,
@@ -1558,7 +1581,7 @@ namespace Bhisi.Api.Controllers
                             VoucherType = "Journal",
                             Status = "Pending",
                             TotalAmount = request.Amount + interestAmount,
-                            Narration = $"[आंतर-शाखा पिग्मी विड्रॉल] काऊंटर शाखा #{counterBranchId} वरून विड्रॉल (सायकल #{account.CurrentCycleNumber}, खाते: {account.AccountNo}).{penaltyNotice}{manualNotice} {request.Narration}".Trim(),
+                            Narration = $"[आंतर-शाखा पिग्मी विड्रॉल] काऊंटर शाखा #{counterBranchId} वरून विड्रॉल (सायकल #{account.CurrentCycleNumber}, खाते: {account.AccountNo}).{penaltyNotice}{interestNotice}{manualNotice} {request.Narration}".Trim(),
                             CreatedBy = userId,
                             CreatedOn = DateTime.Now,
                             IsIbtVoucher = true,
@@ -1726,6 +1749,7 @@ namespace Bhisi.Api.Controllers
             var history = await _context.PigmyWithdrawals
                 .Include(w => w.AppliedSlab)
                 .Include(w => w.DeductionLedger)
+                .Include(w => w.InterestDebitLedger)
                 .Where(w => w.PigmyAccountID == account.PigmyAccountID)
                 .OrderByDescending(w => w.WithdrawalDate)
                 .ThenByDescending(w => w.WithdrawalID)
@@ -1752,6 +1776,7 @@ namespace Bhisi.Api.Controllers
                     w.VoucherNo,
                     w.Narration,
                     DeductionLedgerName = w.DeductionLedger != null ? w.DeductionLedger.LedgerName : "",
+                    InterestDebitLedgerName = w.InterestDebitLedger != null ? w.InterestDebitLedger.LedgerName : "",
                     SlabDescription = w.AppliedSlab != null ? w.AppliedSlab.SlabDescription : ""
                 })
                 .ToListAsync();
@@ -1963,6 +1988,25 @@ namespace Bhisi.Api.Controllers
                     return BadRequest(new { message = intCheck.ErrorMessage });
                 }
                 interestDebitLedger = intCheck.Ledger;
+            }
+
+            bool isDeductionLedgerOverridden =
+                deductionLedger != null &&
+                request.DeductionLedgerId.HasValue &&
+                request.DeductionLedgerId.Value > 0 &&
+                account.PigmyScheme?.PrematureDeductionLedgerID.HasValue == true &&
+                deductionLedger.LedgerID != account.PigmyScheme.PrematureDeductionLedgerID.Value;
+
+            bool isInterestLedgerOverridden =
+                interestDebitLedger != null &&
+                request.InterestDebitLedgerId.HasValue &&
+                request.InterestDebitLedgerId.Value > 0 &&
+                interestDebitLedger.LedgerID != (account.PigmyScheme?.InterestExpenseLedgerID ?? 0) &&
+                interestDebitLedger.LedgerID != (account.PigmyScheme?.InterestPayableLedgerID ?? 0);
+
+            if (isDeductionLedgerOverridden || isInterestLedgerOverridden)
+            {
+                isManualOverride = true;
             }
 
             SavingAccountMaster? targetCloSavingAcc = null;
@@ -2733,7 +2777,11 @@ namespace Bhisi.Api.Controllers
                         DeductionLedgerName = withdrawal.DeductionLedger?.LedgerName ?? "",
                         InterestRate = withdrawal.InterestRate,
                         InterestAmount = withdrawal.InterestAmount,
-                        InterestDebitMode = "Expense",
+                        InterestDebitMode = (withdrawal.InterestDebitLedgerID.HasValue &&
+                                             acc.PigmyScheme?.InterestPayableLedgerID.HasValue == true &&
+                                             withdrawal.InterestDebitLedgerID.Value == acc.PigmyScheme.InterestPayableLedgerID.Value)
+                            ? "Provision"
+                            : "Expense",
                         InterestDebitLedgerId = withdrawal.InterestDebitLedgerID,
                         InterestDebitLedgerName = withdrawal.InterestDebitLedger?.LedgerName ?? "",
                         NetPayable = withdrawal.NetPaidAmount,

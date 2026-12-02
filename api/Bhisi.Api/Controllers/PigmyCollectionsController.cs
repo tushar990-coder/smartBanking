@@ -89,6 +89,7 @@ namespace Bhisi.Api.Controllers
             public int? PigmySchemeId { get; set; }
             public string MonthYear { get; set; } = string.Empty; // e.g. "2026-04"
             public DateTime? ActiveBusinessDate { get; set; }
+            public DateTime? OpeningCutoffDate { get; set; }
             public string? PaymentMode { get; set; }
             public int? BankLedgerId { get; set; }
             public string? ImportMode { get; set; } = "FULL"; // "FULL" | "MISSING_DAYS_ONLY"
@@ -953,12 +954,37 @@ namespace Bhisi.Api.Controllers
 
                 var groupedByDate = validEntries.GroupBy(e => e.CollectionDate.Date).OrderBy(g => g.Key);
 
+                int initialFyIdForCutoff = await Helpers.BranchLedgerBalanceHelper.GetInitialFinancialYearIdAsync(_context);
+                var initialFyMeta = initialFyIdForCutoff > 0
+                    ? await _context.FinancialYears.AsNoTracking()
+                        .Where(fy => fy.FinancialYearID == initialFyIdForCutoff)
+                        .Select(fy => new { fy.StartDate, fy.YearCode })
+                        .FirstOrDefaultAsync()
+                    : null;
+                DateTime openingCutoffDate = request.OpeningCutoffDate?.Date
+                    ?? (initialFyMeta != null
+                        ? initialFyMeta.StartDate.Date.AddDays(-1)
+                        : new DateTime(2026, 3, 31));
+                if (!request.OpeningCutoffDate.HasValue)
+                {
+                    var maxObAsOf = await _context.PigmyOpeningBalances.AsNoTracking()
+                        .Select(o => (DateTime?)o.AsOfDate)
+                        .MaxAsync();
+                    if (maxObAsOf.HasValue && maxObAsOf.Value.Date > openingCutoffDate)
+                    {
+                        openingCutoffDate = maxObAsOf.Value.Date;
+                    }
+                }
+                string openingFyCode = initialFyMeta?.YearCode ?? "Legacy";
+                var openingImportAccountIds = new HashSet<int>();
+
                 foreach (var dateGroup in groupedByDate)
                 {
                     var targetDate = dateGroup.Key;
 
-                    // True Opening Balance is strictly on or prior to 31/03/2026; dates after 31/03/2026 are regular transactional collections
-                    bool isOpeningBalance = targetDate <= new DateTime(2026, 3, 31);
+                    // True Opening Balance is strictly on or prior to baseline FY cutoff (e.g. 31/03/2026);
+                    // dates after cutoff are regular transactional collections.
+                    bool isOpeningBalance = targetDate <= openingCutoffDate;
                     var nextDate = targetDate.AddDays(1);
                     var baseSeq = await _context.PigmyCollections.CountAsync(c => c.CollectionDate >= targetDate && c.CollectionDate < nextDate);
                     int itemIdx = 0;
@@ -1050,6 +1076,7 @@ namespace Bhisi.Api.Controllers
                         {
                             openingEntriesCount++;
                             openingTotalAmount += item.CollectionAmount;
+                            openingImportAccountIds.Add(account.PigmyAccountID);
                         }
                         else
                         {
@@ -1131,6 +1158,54 @@ namespace Bhisi.Api.Controllers
 
                 // Persist all collection records, transactions, and account balance updates
                 await _context.SaveChangesAsync();
+
+                // Upsert PigmyOpeningBalances for any <= cutoffDate (OPENING_IMPORT) accounts so
+                // their baseline opening balance stays immutable when post-01/04 collections occur.
+                if (openingImportAccountIds.Any())
+                {
+                    DateTime cutoffEnd = openingCutoffDate.AddDays(1);
+                    var impIds = openingImportAccountIds.ToList();
+                    var preCutoffNetMap = await _context.PigmyTransactions
+                        .AsNoTracking()
+                        .Where(t => impIds.Contains(t.PigmyAccountID) && t.TransactionDate < cutoffEnd)
+                        .GroupBy(t => t.PigmyAccountID)
+                        .Select(g => new { PigmyAccountID = g.Key, Net = g.Sum(t => t.CrAmount - t.DrAmount) })
+                        .ToDictionaryAsync(x => x.PigmyAccountID, x => Math.Round(Math.Max(0m, x.Net), 2, MidpointRounding.AwayFromZero));
+
+                    var existingObs = await _context.PigmyOpeningBalances
+                        .Where(o => impIds.Contains(o.PigmyAccountID))
+                        .ToListAsync();
+                    var existingObByAcc = existingObs
+                        .GroupBy(o => o.PigmyAccountID)
+                        .ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.PigmyOpeningBalanceID).First());
+
+                    foreach (int accId in impIds)
+                    {
+                        decimal preBal = preCutoffNetMap.GetValueOrDefault(accId);
+                        if (existingObByAcc.TryGetValue(accId, out var obRow))
+                        {
+                            obRow.MigratedBalanceAmount = preBal;
+                            obRow.AsOfDate = openingCutoffDate;
+                            obRow.MigratedOn = DateTime.Now;
+                        }
+                        else if (preBal > 0m)
+                        {
+                            _context.PigmyOpeningBalances.Add(new PigmyOpeningBalance
+                            {
+                                PigmyAccountID = accId,
+                                FinancialYear = openingFyCode,
+                                AsOfDate = openingCutoffDate,
+                                MigratedBalanceAmount = preBal,
+                                MigrationRemarks = "Auto-recorded from Pigmy Opening Chart Import",
+                                IsPostedToLedger = true,
+                                MigratedOn = DateTime.Now,
+                                MigratedBy = 1
+                            });
+                        }
+                    }
+
+                    await _context.SaveChangesAsync();
+                }
 
                 // When back-inserting missing days (e.g., days 01-12 before existing days 13-30),
                 // chronologically rebuild running passbook BalanceAmount & TotalDepositedAmount for affected accounts.

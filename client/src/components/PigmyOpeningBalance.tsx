@@ -48,7 +48,7 @@ export default function PigmyOpeningBalance() {
     () => getCachedMasterArray<any>('/api/FinancialYears')
   );
   const [migratedAccounts, setMigratedAccounts] = useState<any[]>(
-    () => getCachedMasterArray<any>('/api/PigmyAccounts')
+    () => getCachedMasterArray<any>('/api/PigmyAccounts').filter((a: any) => Number(a?.openingBalance || 0) > 0 || Boolean(a?.asOfDate))
   );
   const [showMigratedModal, setShowMigratedModal] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
@@ -211,7 +211,7 @@ export default function PigmyOpeningBalance() {
 
   const fetchMigratedAccounts = async () => {
     try {
-      const res = await api.get('/api/PigmyAccounts');
+      const res = await api.get('/api/PigmyAccounts?migratedOnly=true');
       setMigratedAccounts(safeArray(res.data));
     } catch (error) {
       console.error('Failed to fetch migrated accounts', error);
@@ -246,7 +246,7 @@ export default function PigmyOpeningBalance() {
       pigmyAgentID: String(acc.pigmyAgentID || ''),
       legacyAccountNumber: acc.legacyAccountNumber || '',
       openingDate: acc.openingDate ? acc.openingDate.split('T')[0] : new Date().toISOString().split('T')[0],
-      openingBalance: String(acc.openingBalance !== undefined && acc.openingBalance !== null && acc.openingBalance !== '' ? acc.openingBalance : (acc.totalDepositedAmount || '')),
+      openingBalance: String(acc.openingBalance ?? 0),
       financialYear: acc.financialYear || '2025-2026',
       asOfDate: acc.asOfDate ? acc.asOfDate.split('T')[0] : new Date().toISOString().split('T')[0]
     });
@@ -324,13 +324,13 @@ export default function PigmyOpeningBalance() {
       const agentObj = safeArray(agents).find(a => String(a.pigmyAgentID || a.id) === String(formData.pigmyAgentID));
 
       if (editingAccountId) {
-        await api.put(`/api/PigmyAccounts/${editingAccountId}`, {
+        const putRes = await api.put(`/api/PigmyAccounts/${editingAccountId}`, {
           pigmyAccountID: editingAccountId,
-          totalDepositedAmount: parseFloat(formData.openingBalance || '0'),
           ...payload
         });
         const updatedAccount = safeArray(migratedAccounts).find(a => a.pigmyAccountID === editingAccountId);
         const accNo = updatedAccount?.accountNo || `PG-${editingAccountId}`;
+        const updatedLiveTotal = putRes.data?.totalDepositedAmount ?? updatedAccount?.totalDepositedAmount ?? parseFloat(formData.openingBalance || '0');
         setSuccessModalData({
           isEdit: true,
           accountNo: format14DigitDisplay(accNo),
@@ -354,7 +354,7 @@ export default function PigmyOpeningBalance() {
           pigmyAgentID: parseInt(formData.pigmyAgentID),
           pigmySchemeID: parseInt(formData.pigmySchemeID),
           openingDate: formData.openingDate || formData.asOfDate || a.openingDate,
-          totalDepositedAmount: parseFloat(formData.openingBalance || '0'),
+          totalDepositedAmount: updatedLiveTotal,
           openingBalance: parseFloat(formData.openingBalance || '0'),
           financialYear: formData.financialYear || a.financialYear,
           asOfDate: formData.asOfDate || a.asOfDate,
@@ -406,7 +406,8 @@ export default function PigmyOpeningBalance() {
       'खातेदाराचे नाव': acc.customer ? `${acc.customer.firstName} ${acc.customer.lastName}` : '-',
       'पिग्मी योजना': acc.pigmyScheme?.schemeName || '-',
       'एजंटचे नाव': acc.pigmyAgent?.agentName || '-',
-      'आरंभिक शिल्लक (₹)': (acc.openingBalance !== undefined && acc.openingBalance !== null && acc.openingBalance !== '') ? acc.openingBalance : (acc.totalDepositedAmount || 0),
+      'आरंभिक शिल्लक (₹)': Number(acc.openingBalance ?? 0),
+      'सध्याची शिल्लक (₹)': Number(acc.totalDepositedAmount ?? 0),
       'उघडल्याचा दिनांक': acc.openingDate ? acc.openingDate.split('T')[0] : '-',
       'स्थिती': acc.status || 'Active'
     }));
@@ -743,11 +744,11 @@ export default function PigmyOpeningBalance() {
     return accNo.includes(term) || formattedAccNo.includes(term) || previousAccNo.includes(term) || legacyAccNo.includes(term) || oldAccNo.includes(term) || custName.includes(term) || cifNo.includes(term) || mob.includes(term) || agentName.includes(term);
   });
 
-  const filteredOpeningTotal = filteredAccounts.reduce((s, a) => s + Number((a.openingBalance !== undefined && a.openingBalance !== null && a.openingBalance !== '') ? a.openingBalance : (a.totalDepositedAmount || 0)), 0);
-  const filteredCurrentTotal = filteredAccounts.reduce((s, a) => s + Number(a.totalDepositedAmount ?? a.openingBalance ?? 0), 0);
+  const filteredOpeningTotal = filteredAccounts.reduce((s, a) => s + Number(a.openingBalance ?? 0), 0);
+  const filteredCurrentTotal = filteredAccounts.reduce((s, a) => s + Number(a.totalDepositedAmount ?? 0), 0);
 
-  // KPI Calculations
-  const totalBalance = migratedAccounts.reduce((sum, a) => sum + Number((a.openingBalance !== undefined && a.openingBalance !== null && a.openingBalance !== '') ? a.openingBalance : (a.totalDepositedAmount || 0)), 0);
+  // KPI Calculations (strictly immutable Opening Balance, never falling back to live TotalDepositedAmount)
+  const totalBalance = migratedAccounts.reduce((sum, a) => sum + Number(a.openingBalance ?? 0), 0);
   const activeAgentsCount = new Set(migratedAccounts.map(a => a.pigmyAgentID).filter(Boolean)).size;
 
   const labelClass = 'block text-[11px] font-bold text-[#5A1A14] mb-0.5';
@@ -1240,8 +1241,8 @@ export default function PigmyOpeningBalance() {
                   </thead>
                   <tbody>
                     {filteredAccounts.map((acc, idx) => {
-                      const openBal = Number((acc.openingBalance !== undefined && acc.openingBalance !== null && acc.openingBalance !== '') ? acc.openingBalance : (acc.totalDepositedAmount || 0));
-                      const curBal = Number(acc.totalDepositedAmount ?? openBal);
+                      const openBal = Number(acc.openingBalance ?? 0);
+                      const curBal = Number(acc.totalDepositedAmount ?? 0);
                       const legNo = acc.oldAccountNo || acc.legacyAccountNumber || '';
                       return (
                         <tr key={acc.pigmyAccountID} className="whitespace-nowrap">

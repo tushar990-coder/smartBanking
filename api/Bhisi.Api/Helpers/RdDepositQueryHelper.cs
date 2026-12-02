@@ -30,6 +30,17 @@ namespace Bhisi.Api.Helpers
         decimal PostCutoffInstallmentsAmount
     );
 
+    public sealed record RdLegacyOpeningItem(
+        int RdAccountID,
+        int BranchID,
+        int CustomerID,
+        int RdSchemeID,
+        decimal OpeningBalance,
+        int OpeningPaidInstallments,
+        DateTime OpeningAsOfDate,
+        decimal LegacyAccruedInt
+    );
+
     /// <summary>
     /// Shared historical as-of-date snapshot helper for Recurring Deposit (RD) liabilities.
     /// Ensures point-in-time RD reports (e.g. as of 31-03-2026) and baseline FY opening syncs
@@ -288,6 +299,151 @@ namespace Bhisi.Api.Helpers
             }
 
             return results;
+        }
+
+        /// <summary>
+        /// Resolves the exact immutable migration Opening Balance for every legacy RD account,
+        /// supporting any opening/migration date (mid-year e.g. 30/06/2025, 31/03/2026, 31/03/2027)
+        /// by preferring the explicit JV-RD-OP-* migration transaction and safely falling back to
+        /// subtracting post-cutoff installments when no explicit opening transaction exists.
+        /// </summary>
+        public static async Task<Dictionary<int, RdLegacyOpeningItem>> GetLegacyMigrationOpeningMapAsync(
+            AppDbContext context,
+            int? branchId = null,
+            IEnumerable<int>? specificAccountIds = null)
+        {
+            var accQuery = context.RdAccounts
+                .AsNoTracking()
+                .Where(r => r.IsLegacyAccount);
+
+            if (branchId.HasValue && branchId.Value > 0)
+            {
+                int bId = branchId.Value;
+                accQuery = accQuery.Where(r => r.BranchID == bId);
+            }
+
+            List<int>? filterIds = specificAccountIds?.Where(id => id > 0).Distinct().ToList();
+            if (filterIds != null)
+            {
+                if (filterIds.Count == 0) return new Dictionary<int, RdLegacyOpeningItem>();
+                accQuery = accQuery.Where(r => filterIds.Contains(r.RdAccountID));
+            }
+
+            var accounts = await accQuery
+                .Select(r => new
+                {
+                    r.RdAccountID,
+                    r.BranchID,
+                    r.CustomerID,
+                    r.RdSchemeID,
+                    OpeningDate = r.OpeningDate.Date,
+                    r.InstallmentAmount,
+                    r.TotalPaidInstallments,
+                    r.TotalDepositedAmount,
+                    r.LegacyAccruedInt
+                })
+                .ToListAsync();
+
+            var result = new Dictionary<int, RdLegacyOpeningItem>(accounts.Count);
+            if (accounts.Count == 0) return result;
+
+            int initialFyId = await BranchLedgerBalanceHelper.GetInitialFinancialYearIdAsync(context);
+            DateTime initialFyStart = initialFyId > 0
+                ? await context.FinancialYears.AsNoTracking()
+                    .Where(fy => fy.FinancialYearID == initialFyId)
+                    .Select(fy => fy.StartDate.Date)
+                    .FirstOrDefaultAsync()
+                : default;
+            DateTime initialFyCutoff = initialFyStart != default ? initialFyStart.AddDays(-1) : new DateTime(2026, 3, 31);
+
+            var accIds = accounts.Select(a => a.RdAccountID).ToList();
+            var txByAcc = new Dictionary<int, List<(DateTime TxDate, int? InstNo, decimal Principal, string? Narration, string? VoucherNo)>>();
+
+            const int chunkSize = 1000;
+            for (int i = 0; i < accIds.Count; i += chunkSize)
+            {
+                var chunk = accIds.Skip(i).Take(chunkSize).ToList();
+                var txs = await context.RdTransactions
+                    .AsNoTracking()
+                    .Where(t => chunk.Contains(t.RdAccountID) &&
+                                t.DebitCredit == "Cr" &&
+                                t.TransactionType != null &&
+                                InstallmentCreditTxTypes.Contains(t.TransactionType) &&
+                                (t.Voucher == null || (t.Voucher.Status != "Rejected" && t.Voucher.Status != "Cancelled")))
+                    .Select(t => new
+                    {
+                        t.RdAccountID,
+                        TxDate = t.TransactionDate.Date,
+                        t.InstallmentNo,
+                        t.PrincipalAmount,
+                        t.Narration,
+                        VoucherNo = t.Voucher != null ? t.Voucher.VoucherNo : null
+                    })
+                    .ToListAsync();
+
+                foreach (var tx in txs)
+                {
+                    if (!txByAcc.TryGetValue(tx.RdAccountID, out var list))
+                    {
+                        list = new List<(DateTime, int?, decimal, string?, string?)>();
+                        txByAcc[tx.RdAccountID] = list;
+                    }
+                    list.Add((tx.TxDate, tx.InstallmentNo, tx.PrincipalAmount, tx.Narration, tx.VoucherNo));
+                }
+            }
+
+            foreach (var acc in accounts)
+            {
+                txByAcc.TryGetValue(acc.RdAccountID, out var accTxs);
+                var opTxs = accTxs?
+                    .Where(t =>
+                        (!string.IsNullOrEmpty(t.VoucherNo) && t.VoucherNo.StartsWith("JV-RD-OP-", StringComparison.OrdinalIgnoreCase)) ||
+                        (!string.IsNullOrEmpty(t.Narration) && t.Narration.Contains("मायग्रेटेड आरडी खाते सुरुवाती शिल्लक", StringComparison.OrdinalIgnoreCase)))
+                    .ToList();
+
+                decimal openingBal;
+                int openingPaidInst;
+                DateTime openingAsOfDate;
+
+                if (opTxs != null && opTxs.Count > 0)
+                {
+                    openingBal = Math.Round(opTxs.Sum(t => t.Principal), 2, MidpointRounding.AwayFromZero);
+                    openingAsOfDate = opTxs.Max(t => t.TxDate);
+                    int? explicitInst = opTxs.Where(t => t.InstNo.HasValue).Select(t => t.InstNo).Max();
+                    openingPaidInst = explicitInst
+                        ?? (acc.InstallmentAmount > 0m
+                            ? Math.Max(0, (int)Math.Floor((double)(openingBal / acc.InstallmentAmount) + 1e-6))
+                            : acc.TotalPaidInstallments);
+                }
+                else
+                {
+                    // Legacy account without explicit JV-RD-OP-* voucher: honor mid-year OpeningDate if later than initialFyCutoff
+                    DateTime effectiveCutoff = acc.OpeningDate > initialFyCutoff ? acc.OpeningDate : initialFyCutoff;
+                    decimal txAfter = accTxs != null
+                        ? Math.Round(accTxs.Where(t => t.TxDate > effectiveCutoff).Sum(t => t.Principal), 2, MidpointRounding.AwayFromZero)
+                        : 0m;
+                    openingBal = Math.Max(0m, Math.Round(acc.TotalDepositedAmount - txAfter, 2, MidpointRounding.AwayFromZero));
+                    openingAsOfDate = effectiveCutoff;
+                    openingPaidInst = txAfter <= 0m
+                        ? acc.TotalPaidInstallments
+                        : (acc.InstallmentAmount > 0m
+                            ? Math.Max(0, (int)Math.Floor((double)(openingBal / acc.InstallmentAmount) + 1e-6))
+                            : 0);
+                }
+
+                result[acc.RdAccountID] = new RdLegacyOpeningItem(
+                    RdAccountID: acc.RdAccountID,
+                    BranchID: acc.BranchID,
+                    CustomerID: acc.CustomerID,
+                    RdSchemeID: acc.RdSchemeID,
+                    OpeningBalance: openingBal,
+                    OpeningPaidInstallments: openingPaidInst,
+                    OpeningAsOfDate: openingAsOfDate,
+                    LegacyAccruedInt: acc.LegacyAccruedInt
+                );
+            }
+
+            return result;
         }
     }
 }

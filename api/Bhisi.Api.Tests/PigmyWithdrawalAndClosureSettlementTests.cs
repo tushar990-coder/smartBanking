@@ -965,5 +965,153 @@ namespace Bhisi.Api.Tests
             Assert.Equal(seed.intExpLedger.LedgerID, closureRow.InterestDebitLedgerID);
             Assert.Equal(21090.00m, closureRow.NetPayableAmount);
         }
+
+        [Fact]
+        public async Task PartialWithdrawal_WithCustomCommissionAndInterestLedgers_BalancesVoucher_AndExposesHistoryAndPassingDetails()
+        {
+            using var db = CreateDbContext(nameof(PartialWithdrawal_WithCustomCommissionAndInterestLedgers_BalancesVoucher_AndExposesHistoryAndPassingDetails));
+            var seed = await SeedCoreAccountingAsync(db);
+
+            // Add an alternate Commission Deduction ledger to verify dynamic override
+            var altDeductionLedger = new Ledger
+            {
+                LedgerID = 9399,
+                LedgerName = "विशेष पिग्मी कमिशन कपात उत्पन्न",
+                GroupID = 3,
+                AccountType = "Income",
+                IsActive = true
+            };
+            db.Ledgers.Add(altDeductionLedger);
+
+            var scheme = new PigmyScheme
+            {
+                PigmySchemeID = 8,
+                SchemeCode = "PG-CUSTOM",
+                SchemeName = "कस्टम कमिशन व व्याज पिग्मी योजना",
+                DurationMonths = 12,
+                TenureDays = 365,
+                InterestDaysInYear = 365,
+                InterestRate = 6m,
+                PigmyLiabilityLedgerID = seed.pigmyLiabLedger.LedgerID,
+                InterestExpenseLedgerID = seed.intExpLedger.LedgerID,
+                InterestPayableLedgerID = seed.intPayLedger.LedgerID,
+                PrematureDeductionLedgerID = seed.customDeductionLedger.LedgerID,
+                Status = "Active",
+                Slabs = new List<PigmySchemeInterestSlab>
+                {
+                    new PigmySchemeInterestSlab { SlabID = 81, FromDays = 0, ToDays = 180, PenaltyRate = 2m, InterestRate = 0m, IsActive = true },
+                    new PigmySchemeInterestSlab { SlabID = 82, FromDays = 181, ToDays = 365, PenaltyRate = 0m, InterestRate = 6m, IsActive = true }
+                }
+            };
+            db.PigmySchemes.Add(scheme);
+
+            var account = new PigmyAccount
+            {
+                PigmyAccountID = 80,
+                AccountNo = "PG-8001",
+                CustomerID = seed.customer.CustomerID,
+                BranchID = 1,
+                PigmySchemeID = 8,
+                PigmyAgentID = seed.agent.PigmyAgentID,
+                OpeningDate = new DateTime(2026, 8, 1),
+                EffectiveStartDate = new DateTime(2026, 8, 1),
+                MaturityDate = new DateTime(2027, 8, 1),
+                TotalDepositedAmount = 10000m,
+                CurrentCycleNumber = 1,
+                Status = "Active"
+            };
+            db.PigmyAccounts.Add(account);
+
+            // Seed Approved Provision voucher of ₹300 on InterestPayableLedgerID for this customer
+            db.Vouchers.Add(new Voucher
+            {
+                VoucherID = 800,
+                BranchID = 1,
+                VoucherNo = "JV-PROV-800",
+                VoucherDate = new DateTime(2026, 10, 31),
+                VoucherType = "Journal",
+                Status = "Approved",
+                TotalAmount = 300m,
+                Narration = "पिग्मी व्याज तरतूद",
+                CreatedBy = 1,
+                VoucherDetails = new List<VoucherDetail>
+                {
+                    new VoucherDetail { LedgerID = seed.intExpLedger.LedgerID, CustomerID = seed.customer.CustomerID, DrCr = "Dr", Amount = 300m },
+                    new VoucherDetail { LedgerID = seed.intPayLedger.LedgerID, CustomerID = seed.customer.CustomerID, DrCr = "Cr", Amount = 300m }
+                }
+            });
+            await db.SaveChangesAsync();
+
+            var ctrl = new PigmyClosureController(db);
+            AttachUser(ctrl, userId: 22, branchId: 1);
+
+            // 1. Verify PreviewWithdrawal exposes VerifiedProvisionedInterest
+            var prevRes = await ctrl.PreviewWithdrawal("PG-8001", amount: 5000m, branchId: 1, asOfDate: new DateTime(2026, 11, 20));
+            var okPrev = Assert.IsType<OkObjectResult>(prevRes.Result);
+            var preview = Assert.IsType<PigmyClosureController.WithdrawalPreviewResult>(okPrev.Value);
+            Assert.Equal(300m, preview.VerifiedProvisionedInterest);
+            Assert.Equal(100m, preview.AppliedPenaltyAmount); // 2% of 5000
+
+            // 2. Execute Partial Withdrawal with custom Commission Deduction (₹150 -> altDeductionLedger)
+            //    and custom Pigmy Interest Debit (₹250 -> Provision / intPayLedger)
+            var wdrRes = await ctrl.WithdrawAmount(new PigmyClosureController.WithdrawalRequest
+            {
+                AccountNo = "PG-8001",
+                Amount = 5000m,
+                BranchId = 1,
+                WithdrawalDate = new DateTime(2026, 11, 20),
+                PaymentMode = "Cash",
+                CustomPenaltyAmount = 150m,
+                DeductionLedgerId = altDeductionLedger.LedgerID,
+                CustomInterestAmount = 250m,
+                InterestDebitMode = "Provision",
+                InterestDebitLedgerId = seed.intPayLedger.LedgerID,
+                OverrideReason = "व्यवस्थापक मंजुरीनुसार विशेष कमिशन व व्याज नावे"
+            });
+            Assert.IsType<OkObjectResult>(wdrRes);
+
+            var wdr = await db.PigmyWithdrawals.SingleAsync(w => w.PigmyAccountID == 80);
+            Assert.Equal(5000m, wdr.RequestedAmount);
+            Assert.Equal(150m, wdr.PenaltyAmount);
+            Assert.Equal(altDeductionLedger.LedgerID, wdr.DeductionLedgerID);
+            Assert.Equal(250m, wdr.InterestAmount);
+            Assert.Equal(seed.intPayLedger.LedgerID, wdr.InterestDebitLedgerID);
+            Assert.Equal(5100m, wdr.NetPaidAmount); // 5000 - 150 + 250
+            Assert.True(wdr.IsManualOverride);
+
+            var vch = await db.Vouchers.Include(v => v.VoucherDetails).SingleAsync(v => v.VoucherID == wdr.VoucherID);
+            Assert.Equal("Pending", vch.Status); // Zero Auto-Post Maker-Checker
+            Assert.Contains("कमिशन कपात", vch.Narration);
+            Assert.Contains("व्याज नावे", vch.Narration);
+
+            decimal totalDr = vch.VoucherDetails.Where(d => d.DrCr == "Dr").Sum(d => d.Amount);
+            decimal totalCr = vch.VoucherDetails.Where(d => d.DrCr == "Cr").Sum(d => d.Amount);
+            Assert.Equal(5250m, totalDr);
+            Assert.Equal(5250m, totalCr);
+            Assert.Contains(vch.VoucherDetails, vd => vd.DrCr == "Dr" && vd.LedgerID == seed.pigmyLiabLedger.LedgerID && vd.Amount == 5000m);
+            Assert.Contains(vch.VoucherDetails, vd => vd.DrCr == "Dr" && vd.LedgerID == seed.intPayLedger.LedgerID && vd.Amount == 250m);
+            Assert.Contains(vch.VoucherDetails, vd => vd.DrCr == "Cr" && vd.LedgerID == altDeductionLedger.LedgerID && vd.Amount == 150m);
+            Assert.Contains(vch.VoucherDetails, vd => vd.DrCr == "Cr" && vd.LedgerID == seed.cashLedger.LedgerID && vd.Amount == 5100m);
+
+            var jsonOpts = new System.Text.Json.JsonSerializerOptions
+            {
+                Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+            };
+
+            // 3. Verify WithdrawalsHistory returns both DeductionLedgerName and InterestDebitLedgerName
+            var histRes = await ctrl.GetWithdrawalsHistory("PG-8001", branchId: 1);
+            var okHist = Assert.IsType<OkObjectResult>(histRes.Result);
+            var histJson = System.Text.Json.JsonSerializer.Serialize(okHist.Value, jsonOpts);
+            Assert.Contains(altDeductionLedger.LedgerName, histJson);
+            Assert.Contains(seed.intPayLedger.LedgerName, histJson);
+
+            // 4. Verify by-voucher Passing Mode detects Provision mode accurately
+            var passRes = await ctrl.GetClosureByVoucher(vch.VoucherID);
+            var okPass = Assert.IsType<OkObjectResult>(passRes);
+            var passJson = System.Text.Json.JsonSerializer.Serialize(okPass.Value, jsonOpts);
+            Assert.Contains("\"InterestDebitMode\":\"Provision\"", passJson);
+            Assert.Contains(altDeductionLedger.LedgerName, passJson);
+            Assert.Contains(seed.intPayLedger.LedgerName, passJson);
+        }
     }
 }

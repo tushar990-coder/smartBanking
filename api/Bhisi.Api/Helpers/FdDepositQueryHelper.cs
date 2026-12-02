@@ -14,7 +14,8 @@ namespace Bhisi.Api.Helpers
         int BranchID,
         int CustomerID,
         decimal DepositAmount,
-        string Status);
+        string Status,
+        DateTime? ExitDate = null);
 
     /// <summary>
     /// Shared EF-translatable predicates and historical as-of-date snapshot helpers
@@ -74,11 +75,12 @@ namespace Bhisi.Api.Helpers
         public static async Task<List<FdSnapshotItem>> GetLiveFdSnapshotsAsOfAsync(
             AppDbContext context,
             DateTime asOnDate,
-            int? branchId = null)
+            int? branchId = null,
+            bool forceAsOfEvaluation = false)
         {
             DateTime targetDate = asOnDate.Date;
 
-            if (targetDate >= DateTime.Today)
+            if (!forceAsOfEvaluation && targetDate >= DateTime.Today)
             {
                 var liveQuery = context.FdAccounts.AsNoTracking().Where(LiveFdPredicate);
                 if (branchId.HasValue && branchId.Value > 0)
@@ -170,14 +172,22 @@ namespace Bhisi.Api.Helpers
 
                 if (remainingNonLiveIds.Count > 0)
                 {
-                    var closeTxs = await context.FdTransactions.AsNoTracking()
+                    var closeTxRows = await context.FdTransactions.AsNoTracking()
                         .Where(t => remainingNonLiveIds.Contains(t.FdAccountID) &&
                                     t.TransactionType != null &&
                                     ClosureOrRenewalTxTypes.Contains(t.TransactionType))
-                        .Select(t => new { t.FdAccountID, TxDate = t.TransactionDate.Date })
+                        .Select(t => new { t.FdAccountID, t.VoucherID, TxDate = t.TransactionDate.Date })
                         .ToListAsync();
 
-                    foreach (var grp in closeTxs.GroupBy(t => t.FdAccountID))
+                    var closeVchIds = closeTxRows.Where(x => x.VoucherID > 0).Select(x => x.VoucherID).Distinct().ToList();
+                    var rejectedCloseVchIds = closeVchIds.Count > 0
+                        ? new HashSet<int>(await context.Vouchers.AsNoTracking()
+                            .Where(v => closeVchIds.Contains(v.VoucherID) && (v.Status == "Rejected" || v.Status == "Cancelled"))
+                            .Select(v => v.VoucherID)
+                            .ToListAsync())
+                        : new HashSet<int>();
+
+                    foreach (var grp in closeTxRows.Where(x => x.VoucherID <= 0 || !rejectedCloseVchIds.Contains(x.VoucherID)).GroupBy(t => t.FdAccountID))
                     {
                         exitDateMap[grp.Key] = grp.Max(x => x.TxDate);
                     }
@@ -225,7 +235,8 @@ namespace Bhisi.Api.Helpers
                         acc.BranchID,
                         acc.CustomerID,
                         acc.DepositAmount,
-                        acc.Status));
+                        acc.Status,
+                        exitDate));
                     includedAccountIds.Add(acc.FdAccountID);
                 }
             }

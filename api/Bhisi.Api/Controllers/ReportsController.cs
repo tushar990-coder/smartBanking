@@ -9264,19 +9264,43 @@ namespace Bhisi.Api.Controllers
 
         // GET: api/Reports/fd-migrated (स्थलांतरित मुदत ठेव यादी अहवाल - Strict Customer-First Architecture)
         [HttpGet("fd-migrated")]
-        public async Task<IActionResult> GetFdMigratedReport([FromQuery] int? branchID, [FromQuery] DateTime? fromDate, [FromQuery] DateTime? toDate, [FromQuery] int? fdSchemeID)
+        public async Task<IActionResult> GetFdMigratedReport(
+            [FromQuery] int? branchID,
+            [FromQuery] DateTime? fromDate,
+            [FromQuery] DateTime? toDate,
+            [FromQuery] int? fdSchemeID,
+            [FromQuery] DateTime? asOfDate = null,
+            [FromQuery] bool onlyLiveAsOfDate = false)
         {
             try
             {
                 // Auto-Heal: If duplicate AccountNo exists due to legacy sequence desync, heal them atomically
                 await AutoHealDuplicateMigratedAccountsAsync(branchID);
 
+                Dictionary<int, DateTime?>? liveExitMap = null;
+                List<int>? liveIdsAsOf = null;
+                DateTime? effectiveAsOf = asOfDate?.Date;
+
+                if (onlyLiveAsOfDate && effectiveAsOf.HasValue)
+                {
+                    var snapshots = await Helpers.FdDepositQueryHelper.GetLiveFdSnapshotsAsOfAsync(
+                        _context, effectiveAsOf.Value, branchID, forceAsOfEvaluation: true);
+                    liveExitMap = snapshots.ToDictionary(s => s.FdAccountID, s => s.ExitDate);
+                    liveIdsAsOf = snapshots.Select(s => s.FdAccountID).ToList();
+                }
+
                 var query = _context.FdAccounts
+                    .AsNoTracking()
                     .Include(f => f.Branch)
                     .Include(f => f.Customer)
                     .Include(f => f.FdScheme)
                     .Where(f => f.IsLegacyAccount)
                     .AsQueryable();
+
+                if (liveIdsAsOf != null)
+                {
+                    query = query.Where(f => liveIdsAsOf.Contains(f.FdAccountID));
+                }
 
                 if (branchID.HasValue && branchID.Value > 0)
                     query = query.Where(f => f.BranchID == branchID.Value);
@@ -9289,11 +9313,22 @@ namespace Bhisi.Api.Controllers
 
                 if (toDate.HasValue)
                     query = query.Where(f => f.OpeningDate <= toDate.Value.Date.AddDays(1).AddTicks(-1));
+                else if (!onlyLiveAsOfDate && effectiveAsOf.HasValue)
+                    query = query.Where(f => f.OpeningDate <= effectiveAsOf.Value.AddDays(1).AddTicks(-1));
 
-                var accounts = await query
+                var rawMigrated = await query
                     .OrderBy(f => f.AccountNo)
                     .ThenBy(f => f.FdAccountID)
-                    .Select(f => new
+                    .ToListAsync();
+
+                var accounts = rawMigrated.Select(f =>
+                {
+                    DateTime? exitDate = (liveExitMap != null && liveExitMap.TryGetValue(f.FdAccountID, out var ex)) ? ex : null;
+                    string statusDisplay = (onlyLiveAsOfDate && effectiveAsOf.HasValue)
+                        ? (f.MaturityDate.Date <= effectiveAsOf.Value ? "Matured" : "Active")
+                        : (f.Status ?? "Active");
+
+                    return new
                     {
                         f.FdAccountID,
                         f.FdSchemeID,
@@ -9308,6 +9343,7 @@ namespace Bhisi.Api.Controllers
                         MemberName = f.Customer != null ? (f.Customer.FirstName + " " + (string.IsNullOrEmpty(f.Customer.MiddleName) ? "" : f.Customer.MiddleName + " ") + f.Customer.LastName).Trim() : "",
                         f.AccountNo,
                         f.LegacyAccountNumber,
+                        IsLegacyAccount = true,
                         SchemeName = f.FdScheme != null ? f.FdScheme.SchemeName : "मुदत ठेव योजना",
                         OpeningDate = f.OpeningDate.ToString("yyyy-MM-dd"),
                         DurationType = f.DurationType ?? "Months",
@@ -9322,9 +9358,11 @@ namespace Bhisi.Api.Controllers
                         f.NomineeName,
                         f.NomineeRelation,
                         f.Remarks,
-                        Status = f.Status ?? "Active"
-                    })
-                    .ToListAsync();
+                        Status = statusDisplay,
+                        CurrentStatus = f.Status ?? "Active",
+                        ExitDate = exitDate.HasValue ? exitDate.Value.ToString("yyyy-MM-dd") : null
+                    };
+                }).ToList();
 
                 return Ok(accounts);
             }
@@ -10100,64 +10138,198 @@ namespace Bhisi.Api.Controllers
             }
         }
 
-        // GET: api/Reports/fd-outstanding
+        // GET: api/Reports/fd-outstanding (मुदत ठेव बाकी अहवाल - As-Of Date Historical Snapshot + Opening Balance Filter)
         [HttpGet("fd-outstanding")]
-        public async Task<IActionResult> GetFdOutstanding([FromQuery] int? branchID, [FromQuery] int? fdSchemeID)
+        public async Task<IActionResult> GetFdOutstanding(
+            [FromQuery] int? branchID,
+            [FromQuery] int? fdSchemeID,
+            [FromQuery] DateTime? asOfDate = null,
+            [FromQuery] string? sourceFilter = "ALL",
+            [FromQuery] bool includeAllOpeningHistory = false)
         {
             try
             {
-                var query = _context.FdAccounts
-                    .Include(f => f.Branch)
-                    .Include(f => f.Customer)
-                    .Include(f => f.FdScheme)
-                    .Where(f => f.Status == "Active" || f.Status == "Matured" || string.IsNullOrEmpty(f.Status))
-                    .AsQueryable();
+                DateTime targetDate = asOfDate?.Date ?? DateTime.Today;
+                string normalizedSource = (sourceFilter ?? "ALL").Trim().ToUpperInvariant();
+                bool onlyOpeningBalance =
+                    normalizedSource == "OPENING_BALANCE" ||
+                    normalizedSource == "OPENING" ||
+                    normalizedSource == "LEGACY" ||
+                    normalizedSource == "MIGRATED";
+                bool onlyNewAccounts =
+                    normalizedSource == "NEW_ONLY" ||
+                    normalizedSource == "NEW";
 
-                if (branchID.HasValue && branchID.Value > 0)
-                    query = query.Where(f => f.BranchID == branchID.Value);
+                var exitDateById = new Dictionary<int, DateTime?>();
+                List<FdAccount> rawAccounts;
 
-                if (fdSchemeID.HasValue && fdSchemeID.Value > 0)
-                    query = query.Where(f => f.FdSchemeID == fdSchemeID.Value);
+                if (onlyOpeningBalance && includeAllOpeningHistory)
+                {
+                    // Complete Opening Balance (Migrated) list opened on or before targetDate (including subsequently closed/renewed)
+                    var obQuery = _context.FdAccounts
+                        .AsNoTracking()
+                        .Include(f => f.Branch)
+                        .Include(f => f.Customer)
+                        .Include(f => f.FdScheme)
+                        .Where(f => f.IsLegacyAccount && f.OpeningDate.Date <= targetDate)
+                        .AsQueryable();
 
-                var rawAccounts = await query
-                    .OrderBy(f => f.AccountNo)
-                    .ThenBy(f => f.FdAccountID)
-                    .ToListAsync();
+                    if (branchID.HasValue && branchID.Value > 0)
+                        obQuery = obQuery.Where(f => f.BranchID == branchID.Value);
+
+                    if (fdSchemeID.HasValue && fdSchemeID.Value > 0)
+                        obQuery = obQuery.Where(f => f.FdSchemeID == fdSchemeID.Value);
+
+                    rawAccounts = await obQuery
+                        .OrderBy(f => f.AccountNo)
+                        .ThenBy(f => f.FdAccountID)
+                        .ToListAsync();
+
+                    var closedObIds = rawAccounts
+                        .Where(a => !Helpers.FdDepositQueryHelper.IsLiveDepositStatus(a.Status))
+                        .Select(a => a.FdAccountID)
+                        .ToList();
+
+                    if (closedObIds.Count > 0)
+                    {
+                        string[] closureTypes = { "Close", "Matured_Close", "Premature_Close", "PrematureClose", "Maturity", "Closure", "Payout", "Renewal" };
+                        var closeTxRows = await _context.FdTransactions
+                            .AsNoTracking()
+                            .Where(t => closedObIds.Contains(t.FdAccountID) &&
+                                        t.TransactionType != null &&
+                                        closureTypes.Contains(t.TransactionType))
+                            .Select(t => new { t.FdAccountID, t.VoucherID, TxDate = t.TransactionDate.Date })
+                            .ToListAsync();
+
+                        var closeVchIds = closeTxRows.Where(x => x.VoucherID > 0).Select(x => x.VoucherID).Distinct().ToList();
+                        var rejectedCloseVchIds = closeVchIds.Count > 0
+                            ? new HashSet<int>(await _context.Vouchers.AsNoTracking()
+                                .Where(v => closeVchIds.Contains(v.VoucherID) && (v.Status == "Rejected" || v.Status == "Cancelled"))
+                                .Select(v => v.VoucherID)
+                                .ToListAsync())
+                            : new HashSet<int>();
+
+                        foreach (var grp in closeTxRows.Where(x => x.VoucherID <= 0 || !rejectedCloseVchIds.Contains(x.VoucherID)).GroupBy(t => t.FdAccountID))
+                        {
+                            exitDateById[grp.Key] = grp.Max(x => x.TxDate);
+                        }
+                        foreach (var acc in rawAccounts.Where(a => closedObIds.Contains(a.FdAccountID)))
+                        {
+                            if (!exitDateById.ContainsKey(acc.FdAccountID) && acc.ModifiedDate.HasValue)
+                            {
+                                exitDateById[acc.FdAccountID] = acc.ModifiedDate.Value.Date;
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    var snapshots = await Helpers.FdDepositQueryHelper.GetLiveFdSnapshotsAsOfAsync(
+                        _context, targetDate, branchID, forceAsOfEvaluation: true);
+
+                    if (snapshots.Count == 0)
+                    {
+                        return Ok(new List<object>());
+                    }
+
+                    foreach (var s in snapshots)
+                    {
+                        exitDateById[s.FdAccountID] = s.ExitDate;
+                    }
+
+                    var liveIds = snapshots.Select(s => s.FdAccountID).ToList();
+                    var query = _context.FdAccounts
+                        .AsNoTracking()
+                        .Include(f => f.Branch)
+                        .Include(f => f.Customer)
+                        .Include(f => f.FdScheme)
+                        .Where(f => liveIds.Contains(f.FdAccountID))
+                        .AsQueryable();
+
+                    if (fdSchemeID.HasValue && fdSchemeID.Value > 0)
+                        query = query.Where(f => f.FdSchemeID == fdSchemeID.Value);
+
+                    if (onlyOpeningBalance)
+                        query = query.Where(f => f.IsLegacyAccount);
+                    else if (onlyNewAccounts)
+                        query = query.Where(f => !f.IsLegacyAccount);
+
+                    rawAccounts = await query
+                        .OrderBy(f => f.AccountNo)
+                        .ThenBy(f => f.FdAccountID)
+                        .ToListAsync();
+                }
 
                 var accountIds = rawAccounts.Select(f => f.FdAccountID).ToList();
 
-                var txAccruals = await _context.FdTransactions
-                    .Where(t => accountIds.Contains(t.FdAccountID) && t.TransactionType == "Accrual")
-                    .GroupBy(t => t.FdAccountID)
-                    .Select(g => new { FdAccountID = g.Key, TotalAccrued = g.Sum(x => x.Amount) })
-                    .ToDictionaryAsync(x => x.FdAccountID, x => x.TotalAccrued);
+                var txAccrualRows = accountIds.Count > 0
+                    ? await _context.FdTransactions
+                        .AsNoTracking()
+                        .Where(t => accountIds.Contains(t.FdAccountID) &&
+                                    (t.TransactionType == "Accrual" || t.TransactionType == "Interest_Capitalized") &&
+                                    t.TransactionDate.Date <= targetDate)
+                        .Select(t => new { t.FdAccountID, t.VoucherID, t.Amount })
+                        .ToListAsync()
+                    : new List<dynamic>().Select(_ => new { FdAccountID = 0, VoucherID = 0, Amount = 0m }).ToList();
 
-                var logAccruals = await _context.FdInterestAccruals
-                    .Where(a => accountIds.Contains(a.FdAccountID) && a.IsPosted)
-                    .GroupBy(a => a.FdAccountID)
-                    .Select(g => new { FdAccountID = g.Key, TotalAccrued = g.Sum(x => x.InterestAmount) })
-                    .ToDictionaryAsync(x => x.FdAccountID, x => x.TotalAccrued);
+                var logAccrualRows = accountIds.Count > 0
+                    ? await _context.FdInterestAccruals
+                        .AsNoTracking()
+                        .Where(a => accountIds.Contains(a.FdAccountID) &&
+                                    a.IsPosted &&
+                                    a.AccrualDate.Date <= targetDate)
+                        .Select(a => new { a.FdAccountID, a.VoucherID, a.InterestAmount })
+                        .ToListAsync()
+                    : new List<dynamic>().Select(_ => new { FdAccountID = 0, VoucherID = 0, InterestAmount = 0m }).ToList();
+
+                var accrualVchIds = txAccrualRows.Where(x => x.VoucherID > 0).Select(x => x.VoucherID)
+                    .Concat(logAccrualRows.Where(x => x.VoucherID > 0).Select(x => x.VoucherID))
+                    .Distinct()
+                    .ToList();
+
+                var rejectedAccrualVchIds = accrualVchIds.Count > 0
+                    ? new HashSet<int>(await _context.Vouchers
+                        .AsNoTracking()
+                        .Where(v => accrualVchIds.Contains(v.VoucherID) && (v.Status == "Rejected" || v.Status == "Cancelled"))
+                        .Select(v => v.VoucherID)
+                        .ToListAsync())
+                    : new HashSet<int>();
+
+                var txAccruals = txAccrualRows
+                    .Where(x => x.VoucherID <= 0 || !rejectedAccrualVchIds.Contains(x.VoucherID))
+                    .GroupBy(x => x.FdAccountID)
+                    .ToDictionary(g => g.Key, g => g.Sum(x => x.Amount));
+
+                var logAccruals = logAccrualRows
+                    .Where(x => x.VoucherID <= 0 || !rejectedAccrualVchIds.Contains(x.VoucherID))
+                    .GroupBy(x => x.FdAccountID)
+                    .ToDictionary(g => g.Key, g => g.Sum(x => x.InterestAmount));
 
                 var accounts = rawAccounts.Select(f =>
                 {
-                    decimal txSum = txAccruals.TryGetValue(f.FdAccountID, out var tv) ? tv : 0;
-                    decimal logSum = logAccruals.TryGetValue(f.FdAccountID, out var lv) ? lv : 0;
-                    // txSum from FdTransactions already includes legacy accrued interest from migration.
-                    // Prevent double-counting by using Math.Max with (logSum + LegacyAccruedInt).
-                    decimal totalPostedInterest = Math.Max(txSum, logSum + f.LegacyAccruedInt);
+                    decimal txSum = txAccruals.TryGetValue(f.FdAccountID, out var tv) ? tv : 0m;
+                    decimal logSum = logAccruals.TryGetValue(f.FdAccountID, out var lv) ? lv : 0m;
+                    DateTime legacyIntCutoff = (f.LastInterestPostingDate ?? f.OpeningDate).Date;
+                    decimal eligibleLegacyInt = (f.IsLegacyAccount && f.LegacyAccruedInt > 0m && legacyIntCutoff <= targetDate)
+                        ? f.LegacyAccruedInt
+                        : 0m;
 
-                    bool isCapitalized = false;
-                    if (f.FdScheme != null)
+                    // txSum from FdTransactions already includes legacy accrued interest from migration when posted <= targetDate.
+                    // Prevent double-counting by using Math.Max with (logSum + eligibleLegacyInt).
+                    decimal totalPostedInterest = Math.Max(txSum, logSum + eligibleLegacyInt);
+
+                    bool isCapitalized = Helpers.FdOpeningBalanceSyncHelper.IsCompoundCapitalizedScheme(f.FdScheme);
+                    if (!isCapitalized && f.FdScheme != null && string.IsNullOrWhiteSpace(f.FdScheme.InterestPostingMethod))
                     {
                         var intType = (f.FdScheme.InterestType ?? "").Trim().ToLower();
                         var payoutFreq = (f.FdScheme.InterestPayoutFrequency ?? "").Trim().ToLower();
                         var schemeName = (f.FdScheme.SchemeName ?? "").Trim().ToLower();
 
-                        if (intType == "cumulative" || 
-                            intType == "reinvestment" || 
-                            payoutFreq == "at maturity" || 
-                            schemeName.Contains("मुदतबंद") || 
-                            schemeName.Contains("पुनर्गंतवणूक") || 
+                        if (intType == "cumulative" ||
+                            intType == "reinvestment" ||
+                            payoutFreq == "at maturity" ||
+                            schemeName.Contains("मुदतबंद") ||
+                            schemeName.Contains("पुनर्गंतवणूक") ||
                             schemeName.Contains("cumulative"))
                         {
                             isCapitalized = true;
@@ -10167,6 +10339,15 @@ namespace Bhisi.Api.Controllers
                     decimal totalOutstandingWithInterest = isCapitalized
                         ? (f.DepositAmount + totalPostedInterest)
                         : f.DepositAmount;
+
+                    exitDateById.TryGetValue(f.FdAccountID, out DateTime? exitDate);
+                    bool closedOnOrBeforeTarget = onlyOpeningBalance && includeAllOpeningHistory &&
+                                                  !Helpers.FdDepositQueryHelper.IsLiveDepositStatus(f.Status) &&
+                                                  (!exitDate.HasValue || exitDate.Value <= targetDate);
+
+                    string statusAsOfDate = closedOnOrBeforeTarget
+                        ? (f.Status ?? "Closed")
+                        : (f.MaturityDate.Date <= targetDate ? "Matured" : "Active");
 
                     return new
                     {
@@ -10181,6 +10362,8 @@ namespace Bhisi.Api.Controllers
                         MemberName = f.Customer != null ? (f.Customer.FirstName + " " + (string.IsNullOrEmpty(f.Customer.MiddleName) ? "" : f.Customer.MiddleName + " ") + f.Customer.LastName).Trim() : "",
                         AccountNo = Helpers.AccountNumberHelper.Format14Digit(f.AccountNo),
                         f.LegacyAccountNumber,
+                        IsLegacyAccount = f.IsLegacyAccount,
+                        OpeningBalanceSource = f.IsLegacyAccount ? "Opening Balance" : "New",
                         SchemeName = f.FdScheme != null ? f.FdScheme.SchemeName : "मुदत ठेव योजना",
                         OpeningDate = f.OpeningDate.ToString("yyyy-MM-dd"),
                         f.DepositAmount,
@@ -10188,10 +10371,15 @@ namespace Bhisi.Api.Controllers
                         MaturityDate = f.MaturityDate.ToString("yyyy-MM-dd"),
                         MaturityAmount = f.MaturityAmount > 0 ? f.MaturityAmount : (decimal?)(f.DepositAmount + f.LegacyAccruedInt),
                         f.LegacyAccruedInt,
+                        LastInterestPostingDate = f.LastInterestPostingDate.HasValue ? f.LastInterestPostingDate.Value.ToString("yyyy-MM-dd") : null,
                         PostedInterest = totalPostedInterest,
                         IsInterestCapitalized = isCapitalized,
                         TotalOutstandingWithInterest = totalOutstandingWithInterest,
-                        Status = f.Status ?? "Active"
+                        AsOfDate = targetDate.ToString("yyyy-MM-dd"),
+                        Status = statusAsOfDate,
+                        StatusAsOfDate = statusAsOfDate,
+                        CurrentStatus = f.Status ?? "Active",
+                        ExitDate = exitDate.HasValue ? exitDate.Value.ToString("yyyy-MM-dd") : null
                     };
                 }).ToList();
 

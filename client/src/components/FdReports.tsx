@@ -37,6 +37,8 @@ interface FdAccountReportRow {
   memberID?: number;
   accountNo: string;
   legacyAccountNumber?: string;
+  isLegacyAccount?: boolean;
+  openingBalanceSource?: string;
   fdSchemeID?: number;
   schemeCode?: string;
   schemeName: string;
@@ -53,10 +55,14 @@ interface FdAccountReportRow {
   isInterestCapitalized?: boolean;
   totalOutstandingWithInterest?: number;
   lastInterestPostingDate?: string;
+  asOfDate?: string;
   nomineeName?: string;
   nomineeRelation?: string;
   remarks?: string;
   status: string;
+  statusAsOfDate?: string;
+  currentStatus?: string;
+  exitDate?: string | null;
   voucherNo?: string;
   passingStatus?: string;
 }
@@ -442,6 +448,23 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
 
   const [customerSummaryData, setCustomerSummaryData] = useState<FdCustomerSummaryRow[]>([]);
   const [asOfDate, setAsOfDate] = useState<string>(() => initialCbsDateStr);
+  const [outstandingSourceFilter, setOutstandingSourceFilter] = useState<'ALL' | 'OPENING_BALANCE' | 'NEW_ONLY'>('ALL');
+  const [includeAllOpeningHistory, setIncludeAllOpeningHistory] = useState<boolean>(false);
+  const [migratedUseAsOfDate, setMigratedUseAsOfDate] = useState<boolean>(false);
+  const [migratedOnlyLiveAsOf, setMigratedOnlyLiveAsOf] = useState<boolean>(true);
+
+  const quickDatePresets = useMemo(() => {
+    const baseStr = user?.businessDate ? user.businessDate.split('T')[0] : getLocalTodayStr();
+    const parts = baseStr.split('-').map((n) => parseInt(n, 10));
+    const y = Number.isFinite(parts[0]) ? parts[0] : new Date().getFullYear();
+    const m = Number.isFinite(parts[1]) ? parts[1] : (new Date().getMonth() + 1);
+    const fyStartYear = m >= 4 ? y : y - 1;
+    return {
+      cbsToday: baseStr,
+      prevFyEnd: `${fyStartYear}-03-31`,
+      fyOpening: `${fyStartYear}-04-01`
+    };
+  }, [user?.businessDate]);
 
   useEffect(() => {
     if (user?.businessDate && !hasSyncedCbsDate) {
@@ -596,7 +619,7 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
     } else if (reportType !== 'AccrualProvision') {
       fetchReportData();
     }
-  }, [reportType, branchID, selectedSchemeId, selectedCustomerID, fromDate, toDate, ledgerFullHistory, asOfDate, voucherPassingStatus, renewalAllDates, renewalTypeFilter, renewalPassingFilter]);
+  }, [reportType, branchID, selectedSchemeId, selectedCustomerID, fromDate, toDate, ledgerFullHistory, asOfDate, voucherPassingStatus, renewalAllDates, renewalTypeFilter, renewalPassingFilter, outstandingSourceFilter, includeAllOpeningHistory, migratedUseAsOfDate, migratedOnlyLiveAsOf]);
 
   const fetchReportData = async () => {
     setLoading(true);
@@ -646,14 +669,26 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
         if (reportType === 'MaturityDue') endpoint = '/api/Reports/fd-maturity-due';
         if (reportType === 'MigratedFD') endpoint = '/api/Reports/fd-migrated';
 
-        const res = await axios.get(endpoint, {
-          params: { 
-            branchID: branchID > 0 ? branchID : undefined,
-            fdSchemeID: selectedSchemeId > 0 ? selectedSchemeId : undefined,
-            fromDate: (reportType === 'MaturityDue' || reportType === 'Register') ? fromDate : undefined,
-            toDate: (reportType === 'MaturityDue' || reportType === 'Register') ? toDate : undefined
+        const params: Record<string, any> = {
+          branchID: branchID > 0 ? branchID : undefined,
+          fdSchemeID: selectedSchemeId > 0 ? selectedSchemeId : undefined
+        };
+
+        if (reportType === 'Outstanding') {
+          params.asOfDate = asOfDate || undefined;
+          params.sourceFilter = outstandingSourceFilter;
+          params.includeAllOpeningHistory = outstandingSourceFilter === 'OPENING_BALANCE' ? includeAllOpeningHistory : false;
+        } else if (reportType === 'MigratedFD') {
+          if (migratedUseAsOfDate) {
+            params.asOfDate = asOfDate || undefined;
+            params.onlyLiveAsOfDate = migratedOnlyLiveAsOf;
           }
-        });
+        } else if (reportType === 'MaturityDue' || reportType === 'Register') {
+          params.fromDate = fromDate;
+          params.toDate = toDate;
+        }
+
+        const res = await axios.get(endpoint, { params });
         setData(res.data || []);
       }
     } catch (err) {
@@ -950,8 +985,17 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
     switch (reportType) {
       case 'CustomerSummary':
         return `दि. ${formatDisplayDate(asOfDate)} अखेर`;
-      case 'Outstanding':
-        return `दि. ${formatDisplayDate(toDate)} अखेर (चालू बाकी स्थिती)`;
+      case 'Outstanding': {
+        const srcText =
+          outstandingSourceFilter === 'OPENING_BALANCE'
+            ? includeAllOpeningHistory
+              ? ' • संपूर्ण ओपनिंग बॅलन्स यादी (बंद झालेल्यांसह)'
+              : ' • ओपनिंग बॅलन्स यादी (शिल्लक)'
+            : outstandingSourceFilter === 'NEW_ONLY'
+            ? ' • फक्त नवीन खाती'
+            : ' • सर्व खाती';
+        return `दि. ${formatDisplayDate(asOfDate)} अखेर मुदत ठेव बाकी स्थिती${srcText}`;
+      }
       case 'RenewedFD':
         return renewalAllDates
           ? 'संपूर्ण कालावधी (आजवर नूतनीकरण झालेल्या सर्व ठेव पावत्या)'
@@ -962,7 +1006,9 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
       case 'DeletedEntries':
         return `दि. ${formatDisplayDate(fromDate)} ते दि. ${formatDisplayDate(toDate)}`;
       case 'MigratedFD':
-        return 'स्थलांतरित मुदत ठेव खाती यादी (आरंभिक शिल्लक)';
+        return migratedUseAsOfDate
+          ? `दि. ${formatDisplayDate(asOfDate)} अखेर स्थलांतरित मुदत ठेव यादी (${migratedOnlyLiveAsOf ? 'शिल्लक खाती' : 'सर्व नोंदी'})`
+          : 'स्थलांतरित मुदत ठेव खाती यादी (संपूर्ण आरंभिक शिल्लक)';
       case 'MemberLedger': {
         const periodLabel = customerLedger?.fromDate
           ? `${formatDisplayDate(customerLedger.fromDate)} ते ${formatDisplayDate(customerLedger.toDate || toDate)}`
@@ -1512,6 +1558,9 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
         'अ.क्र.': i + 1,
         'FD पावती / खाते नं.': format14DigitDisplay(row.accountNo),
         'जुनी पावती क्र.': row.legacyAccountNumber || '-',
+        ...(reportType === 'Outstanding'
+          ? { 'खाते स्रोत': row.isLegacyAccount ? 'ओपनिंग बॅलन्स (Opening Balance)' : 'नवीन खाते (New)' }
+          : {}),
         'ग्राहक क्र. (CIF)': row.cifNo || row.memberCode || '-',
         'खातेदाराचे नाव': row.customerName || row.memberName,
         'योजना': row.schemeName,
@@ -1520,14 +1569,18 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
       };
 
       if (reportType === 'Outstanding') {
-        item['मुद्दल + पोस्ट व्याज (₹)'] = row.totalOutstandingWithInterest ?? row.depositAmount ?? 0;
+        item['साचलेले जुने व्याज (₹)'] = row.legacyAccruedInt || 0;
         item['पोस्ट झालेले व्याज (₹)'] = row.postedInterest || 0;
+        item['मुद्दल + पोस्ट व्याज (₹)'] = row.totalOutstandingWithInterest ?? row.depositAmount ?? 0;
       }
 
       item['व्याज दर (%)'] = row.interestRate;
       item['मुदतपूर्ती तारीख'] = formatDisplayDate(row.maturityDate);
       item['मुदतपूर्ती रक्कम (₹)'] = row.maturityAmount || 0;
-      item['स्थिती'] = row.status;
+      item['स्थिती'] = row.statusAsOfDate || row.status;
+      if (reportType === 'Outstanding') {
+        item['नंतर बंद / नूतनीकरण तारीख'] = row.exitDate ? formatDisplayDate(row.exitDate) : '-';
+      }
 
       return item;
     });
@@ -1536,6 +1589,7 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
       'अ.क्र.': '' as any,
       'FD पावती / खाते नं.': '',
       'जुनी पावती क्र.': '',
+      ...(reportType === 'Outstanding' ? { 'खाते स्रोत': `दि. ${formatDisplayDate(asOfDate)} अखेर` } : {}),
       'ग्राहक क्र. (CIF)': '',
       'खातेदाराचे नाव': 'एकूण बेरीज (Grand Total):',
       'योजना': '',
@@ -1544,14 +1598,18 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
     };
 
     if (reportType === 'Outstanding') {
-      grandTotalRow['मुद्दल + पोस्ट व्याज (₹)'] = totalOutstandingWithInterestSum;
+      grandTotalRow['साचलेले जुने व्याज (₹)'] = totalLegacyAccruedSum;
       grandTotalRow['पोस्ट झालेले व्याज (₹)'] = totalPostedInterestSum;
+      grandTotalRow['मुद्दल + पोस्ट व्याज (₹)'] = totalOutstandingWithInterestSum;
     }
 
     grandTotalRow['व्याज दर (%)'] = 0;
     grandTotalRow['मुदतपूर्ती तारीख'] = '';
     grandTotalRow['मुदतपूर्ती रक्कम (₹)'] = totalMaturitySum;
     grandTotalRow['स्थिती'] = '';
+    if (reportType === 'Outstanding') {
+      grandTotalRow['नंतर बंद / नूतनीकरण तारीख'] = '';
+    }
 
     excelRows.push(grandTotalRow);
 
@@ -1561,7 +1619,9 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
     const ws = XLSX.utils.json_to_sheet(excelRows);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'FD Report');
-    XLSX.writeFile(wb, `FD_Report_${reportType}_${cleanSchemeName}_${new Date().toISOString().split('T')[0]}.xlsx`);
+    const fileDateTag = reportType === 'Outstanding' ? (asOfDate || new Date().toISOString().split('T')[0]) : new Date().toISOString().split('T')[0];
+    const sourceTag = reportType === 'Outstanding' && outstandingSourceFilter !== 'ALL' ? `_${outstandingSourceFilter}` : '';
+    XLSX.writeFile(wb, `FD_Report_${reportType}${sourceTag}_${cleanSchemeName}_${fileDateTag}.xlsx`);
   };
 
   const renderSummaryBanner = () => {
@@ -1592,20 +1652,32 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
     }
 
     if (reportType === 'Outstanding') {
+      const openingCount = filteredData.filter((r) => r.isLegacyAccount).length;
+      const newCount = filteredData.length - openingCount;
       return (
         <div className="border border-slate-900 bg-white p-2 my-1 text-xs">
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 items-center">
             <div className="border-r border-slate-300 pr-2">
-              <span className="text-slate-500 block text-[9.5px] uppercase font-bold">एकूण चालू बाकी खाती</span>
+              <span className="text-slate-500 block text-[9.5px] uppercase font-bold">
+                एकूण बाकी खाती (दि. {formatDisplayDate(asOfDate)} अखेर)
+              </span>
               <strong className="text-primary font-mono text-xs">{filteredData.length.toLocaleString('en-IN')} खाती</strong>
+              <span className="block text-[9.5px] text-slate-600 font-semibold">
+                ओपनिंग: {openingCount} | नवीन: {newCount}
+              </span>
             </div>
             <div className="border-r border-slate-300 pr-2">
               <span className="text-slate-500 block text-[9.5px] uppercase font-bold">एकूण मूळ ठेव मुद्दल</span>
               <strong className="text-emerald-700 font-mono text-xs">₹ {fmtCurrency(totalDepositSum)}</strong>
             </div>
             <div className="border-r border-slate-300 pr-2">
-              <span className="text-slate-500 block text-[9.5px] uppercase font-bold">पोस्ट झालेले व्याज</span>
+              <span className="text-slate-500 block text-[9.5px] uppercase font-bold">पोस्ट / साचलेले व्याज</span>
               <strong className="text-[#9A3412] font-mono text-xs">₹ {fmtCurrency(totalPostedInterestSum)}</strong>
+              {totalLegacyAccruedSum > 0 && (
+                <span className="block text-[9.5px] text-amber-800 font-mono">
+                  (ओपनिंग व्याज: ₹{fmtCurrency(totalLegacyAccruedSum)})
+                </span>
+              )}
             </div>
             <div>
               <span className="text-slate-500 block text-[9.5px] uppercase font-bold">एकूण बाकी (मुद्दल + पोस्ट व्याज)</span>
@@ -2263,16 +2335,145 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
         </>
       )}
 
-      {/* 5. Date Filter (AsOfDate for CustomerSummary) */}
-      {reportType === 'CustomerSummary' && (
-        <div className="flex items-center gap-1 bg-slate-50 border border-slate-300 rounded px-1.5 py-0.5">
-          <Calendar size={11} className="text-slate-500" />
-          <label className="text-[10px] text-slate-600 font-semibold">अखेर तारीख:</label>
-          <CbsDateInput
-            value={asOfDate}
-            onChange={(e) => setAsOfDate(e.target.value)}
-            className="h-5 text-[11px] font-mono border-none bg-transparent focus:ring-0 p-0 text-slate-800 font-bold"
-          />
+      {/* 5. Date Filter (AsOfDate for CustomerSummary & Outstanding + Opening Balance Filter) */}
+      {(reportType === 'CustomerSummary' || reportType === 'Outstanding') && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex items-center gap-1 bg-slate-50 border border-slate-300 rounded px-1.5 py-0.5">
+            <Calendar size={11} className="text-slate-500" />
+            <label className="text-[10px] text-slate-600 font-semibold whitespace-nowrap">अखेर तारीख:</label>
+            <CbsDateInput
+              value={asOfDate}
+              onChange={(e) => setAsOfDate(e.target.value)}
+              className="h-5 text-[11px] font-mono border-none bg-transparent focus:ring-0 p-0 text-slate-800 font-bold w-24"
+            />
+            {reportType === 'Outstanding' && (
+              <div className="flex items-center gap-0.5 pl-1 ml-0.5 border-l border-slate-300">
+                <button
+                  type="button"
+                  onClick={() => setAsOfDate(quickDatePresets.cbsToday)}
+                  className={`px-1 py-0.2 rounded text-[9.5px] font-bold cursor-pointer transition ${
+                    asOfDate === quickDatePresets.cbsToday ? 'bg-primary text-white' : 'bg-white text-slate-700 hover:bg-amber-50 border border-slate-200'
+                  }`}
+                  title={`चालू व्यवसाय तारीख (${formatDisplayDate(quickDatePresets.cbsToday)})`}
+                >
+                  आज
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAsOfDate(quickDatePresets.prevFyEnd)}
+                  className={`px-1 py-0.2 rounded text-[9.5px] font-bold cursor-pointer transition ${
+                    asOfDate === quickDatePresets.prevFyEnd ? 'bg-primary text-white' : 'bg-white text-slate-700 hover:bg-amber-50 border border-slate-200'
+                  }`}
+                  title={`मागील आर्थिक वर्ष अखेर (${formatDisplayDate(quickDatePresets.prevFyEnd)})`}
+                >
+                  ३१/०३
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAsOfDate(quickDatePresets.fyOpening)}
+                  className={`px-1 py-0.2 rounded text-[9.5px] font-bold cursor-pointer transition ${
+                    asOfDate === quickDatePresets.fyOpening ? 'bg-primary text-white' : 'bg-white text-slate-700 hover:bg-amber-50 border border-slate-200'
+                  }`}
+                  title={`आर्थिक वर्ष ओपनिंग तारीख (${formatDisplayDate(quickDatePresets.fyOpening)})`}
+                >
+                  ०१/०४
+                </button>
+              </div>
+            )}
+          </div>
+
+          {reportType === 'Outstanding' && (
+            <>
+              <div
+                className="flex items-center bg-slate-100 p-0.5 rounded border border-slate-300"
+                title="सर्व खाती, फक्त ओपनिंग बॅलन्स (स्थलांतरित) यादी, किंवा फक्त नवीन खाती निवडा"
+              >
+                <button
+                  type="button"
+                  onClick={() => setOutstandingSourceFilter('ALL')}
+                  className={`px-1.5 py-0.5 rounded-xs font-bold text-[10px] cursor-pointer transition-colors ${
+                    outstandingSourceFilter === 'ALL'
+                      ? 'bg-primary text-white shadow-2xs'
+                      : 'text-slate-700 hover:text-slate-900'
+                  }`}
+                >
+                  सर्व खाती
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOutstandingSourceFilter('OPENING_BALANCE')}
+                  className={`px-1.5 py-0.5 rounded-xs font-bold text-[10px] cursor-pointer transition-colors ${
+                    outstandingSourceFilter === 'OPENING_BALANCE'
+                      ? 'bg-primary text-white shadow-2xs'
+                      : 'text-slate-700 hover:text-slate-900'
+                  }`}
+                >
+                  ओपनिंग बॅलन्स यादी
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOutstandingSourceFilter('NEW_ONLY')}
+                  className={`px-1.5 py-0.5 rounded-xs font-bold text-[10px] cursor-pointer transition-colors ${
+                    outstandingSourceFilter === 'NEW_ONLY'
+                      ? 'bg-primary text-white shadow-2xs'
+                      : 'text-slate-700 hover:text-slate-900'
+                  }`}
+                >
+                  फक्त नवीन
+                </button>
+              </div>
+
+              {outstandingSourceFilter === 'OPENING_BALANCE' && (
+                <label
+                  className={`flex items-center gap-1 bg-amber-50 border border-amber-300 rounded px-1.5 py-0.5 text-[10px] font-bold cursor-pointer select-none ${
+                    includeAllOpeningHistory ? 'text-[#5A1A14]' : 'text-amber-900'
+                  }`}
+                  title="संपूर्ण मूळ स्थलांतरित ओपनिंग बॅलन्स यादी (बंद/नूतनीकरण झालेल्यांसह) पाहा"
+                >
+                  <input
+                    type="checkbox"
+                    checked={includeAllOpeningHistory}
+                    onChange={(e) => setIncludeAllOpeningHistory(e.target.checked)}
+                    className="w-3 h-3 accent-primary cursor-pointer rounded-xs"
+                  />
+                  <span>बंद झालेल्यांसह सर्व</span>
+                </label>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      {/* 5B. Optional As-Of Date Filter for MigratedFD (Opening Balance List) */}
+      {reportType === 'MigratedFD' && (
+        <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-300 rounded px-1.5 py-0.5">
+          <label className="flex items-center gap-1 text-[10px] font-bold text-slate-700 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={migratedUseAsOfDate}
+              onChange={(e) => setMigratedUseAsOfDate(e.target.checked)}
+              className="w-3 h-3 accent-primary cursor-pointer rounded-xs"
+            />
+            <span>तारीखनिहाय:</span>
+          </label>
+          {migratedUseAsOfDate && (
+            <>
+              <CbsDateInput
+                value={asOfDate}
+                onChange={(e) => setAsOfDate(e.target.value)}
+                className="h-5 text-[10.5px] font-mono border-none bg-transparent focus:ring-0 p-0 text-slate-800 font-bold w-24"
+              />
+              <label className="flex items-center gap-1 pl-1 border-l border-slate-300 text-[10px] font-bold text-primary cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={migratedOnlyLiveAsOf}
+                  onChange={(e) => setMigratedOnlyLiveAsOf(e.target.checked)}
+                  className="w-3 h-3 accent-primary cursor-pointer rounded-xs"
+                />
+                <span>फक्त शिल्लक</span>
+              </label>
+            </>
+          )}
         </div>
       )}
 
@@ -3667,10 +3868,24 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
                   </td>
                   <td className="border border-slate-900 py-1 px-1 text-center">
                     <span className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                      row.status === 'Active' ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-slate-100 text-slate-700 border border-slate-300'
+                      (row.statusAsOfDate || row.status) === 'Active'
+                        ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                        : (row.statusAsOfDate || row.status) === 'Matured'
+                        ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                        : 'bg-slate-100 text-slate-700 border border-slate-300'
                     }`}>
-                      {row.status === 'Active' ? 'Active' : row.status}
+                      {row.statusAsOfDate || row.status}
                     </span>
+                    {row.exitDate && row.currentStatus && row.currentStatus !== 'Active' && row.currentStatus !== 'Matured' && (
+                      <div className="mt-0.5">
+                        <span
+                          className="inline-block px-1 py-0.2 rounded text-[8.5px] font-semibold bg-rose-50 text-rose-800 border border-rose-200"
+                          title={`सद्यस्थिती: ${row.currentStatus} (दि. ${formatDisplayDate(row.exitDate)})`}
+                        >
+                          {row.currentStatus === 'Renewed' ? 'नंतर नूतनीकरण' : 'नंतर बंद'}: {formatDisplayDate(row.exitDate)}
+                        </span>
+                      </div>
+                    )}
                     {row.passingStatus && (
                       <div className="mt-0.5">
                         <span
@@ -3990,11 +4205,18 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
                   <td className="border border-slate-900 py-1 px-1 text-center font-mono font-medium">{idx + 1}</td>
                   <td className="border border-slate-900 py-1 px-2 text-center font-mono text-slate-900">
                     <span className="font-bold text-slate-900">{format14DigitDisplay(row.accountNo)}</span>
-                    {row.legacyAccountNumber && (
-                      <div className="text-[10px] text-amber-900 font-semibold bg-amber-50 px-1 rounded border border-amber-300 inline-block mt-0.5" title="जुना पावती क्र. (Legacy Receipt No)">
-                        जुनी: {row.legacyAccountNumber}
-                      </div>
-                    )}
+                    <div className="flex flex-wrap items-center justify-center gap-1 mt-0.5">
+                      {row.legacyAccountNumber && (
+                        <span className="text-[10px] text-amber-900 font-semibold bg-amber-50 px-1 rounded border border-amber-300" title="जुना पावती क्र. (Legacy Receipt No)">
+                          जुनी: {row.legacyAccountNumber}
+                        </span>
+                      )}
+                      {reportType === 'Outstanding' && row.isLegacyAccount && (
+                        <span className="text-[9px] text-[#5A1A14] font-bold bg-orange-50 px-1 rounded border border-amber-300" title="स्थलांतरित आरंभिक शिल्लक खाते (Opening Balance)">
+                          ओपनिंग (OB)
+                        </span>
+                      )}
+                    </div>
                   </td>
                   <td className="border border-slate-900 py-1 px-2 text-center font-mono font-bold text-[#5A1A14]">
                     {row.cifNo || '-'}
@@ -4026,10 +4248,24 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
                   )}
                   <td className="border border-slate-900 py-1 px-1 text-center">
                     <span className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                      row.status === 'Active' ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-slate-100 text-slate-700 border border-slate-300'
+                      (row.statusAsOfDate || row.status) === 'Active'
+                        ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                        : (row.statusAsOfDate || row.status) === 'Matured'
+                        ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                        : 'bg-slate-100 text-slate-700 border border-slate-300'
                     }`}>
-                      {row.status === 'Active' ? 'Active' : row.status}
+                      {row.statusAsOfDate || row.status}
                     </span>
+                    {row.exitDate && row.currentStatus && row.currentStatus !== 'Active' && row.currentStatus !== 'Matured' && (
+                      <div className="mt-0.5">
+                        <span
+                          className="inline-block px-1 py-0.2 rounded text-[8.5px] font-semibold bg-rose-50 text-rose-800 border border-rose-200"
+                          title={`सद्यस्थिती: ${row.currentStatus} (दि. ${formatDisplayDate(row.exitDate)})`}
+                        >
+                          {row.currentStatus === 'Renewed' ? 'नंतर नूतनीकरण' : 'नंतर बंद'}: {formatDisplayDate(row.exitDate)}
+                        </span>
+                      </div>
+                    )}
                     {row.passingStatus && (
                       <div className="mt-0.5">
                         <span

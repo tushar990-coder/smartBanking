@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import api from '../utils/api';
 import { toast } from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
@@ -99,6 +99,7 @@ interface WithdrawalPreview {
   appliedPenaltyAmount: number;
   appliedInterestRate: number;
   appliedInterestAmount: number;
+  verifiedProvisionedInterest?: number;
   netPaidAmount: number;
   remainingBalance: number;
   policyNote: string;
@@ -146,6 +147,7 @@ interface WithdrawalHistoryItem {
   voucherNo?: string;
   narration?: string;
   deductionLedgerName?: string;
+  interestDebitLedgerName?: string;
   slabDescription?: string;
 }
 
@@ -174,6 +176,7 @@ interface ReceiptSnapshot {
   penaltyAmount: number;
   deductionLedgerName?: string;
   interestAmount: number;
+  interestDebitLedgerName?: string;
   loanAdjustedAmount: number;
   targetLoanNo?: string;
   surplusPayoutAmount: number;
@@ -187,6 +190,7 @@ interface ReceiptSnapshot {
 
 type PaymentModeOption = 'Cash' | 'Bank' | 'Saving Transfer' | 'Adjust in Loan';
 type SurplusModeOption = 'Cash' | 'Bank' | 'Saving Transfer';
+type InterestDebitModeOption = 'Expense' | 'Provision';
 
 interface PigmyClosureMasterProps {
   voucherId?: number;
@@ -246,10 +250,17 @@ const PigmyClosureMaster: React.FC<PigmyClosureMasterProps> = ({
   const [customerSavingAccounts, setCustomerSavingAccounts] = useState<any[]>([]);
   const [referenceNo, setReferenceNo] = useState<string>('');
 
-  // Editable Commission/Penalty & Interest Amount States (GL Ledgers are strictly resolved from Pigmy Scheme Master)
-  const [customPenaltyAmount, setCustomPenaltyAmount] = useState<string>('');
-  const [customInterestAmount, setCustomInterestAmount] = useState<string>('');
+  // Editable Commission/Penalty & Pigmy Interest Debit States (Scheme defaults auto-selected, user can override)
+  const [customPenaltyAmount, setCustomPenaltyAmount] = useState<string>('0');
+  const [customPenaltyRateInput, setCustomPenaltyRateInput] = useState<string>('0');
+  const [selectedDeductionLedgerId, setSelectedDeductionLedgerId] = useState<number>(0);
+  const [customInterestAmount, setCustomInterestAmount] = useState<string>('0');
+  const [interestDebitMode, setInterestDebitMode] = useState<InterestDebitModeOption>('Expense');
+  const [selectedInterestDebitLedgerId, setSelectedInterestDebitLedgerId] = useState<number>(0);
   const [overrideReason, setOverrideReason] = useState<string>('');
+  const [withdrawalPreviewLoading, setWithdrawalPreviewLoading] = useState<boolean>(false);
+  const withdrawalPreviewReqSeq = useRef<number>(0);
+  const manualEditForAmountRef = useRef<string>('');
 
   // Loan Adjustment & Surplus Payout States
   const [targetLoanAccountId, setTargetLoanAccountId] = useState<number>(0);
@@ -311,11 +322,32 @@ const PigmyClosureMaster: React.FC<PigmyClosureMasterProps> = ({
     }
   };
 
-  const applySchemeDefaultsFromPreview = (preview: ClosurePreview | WithdrawalPreview, isClosureTab: boolean) => {
+  const applySchemeDefaultsFromPreview = (
+    preview: ClosurePreview | WithdrawalPreview,
+    isClosureTab: boolean,
+    preserveUserLedgers = false
+  ) => {
+    const schemeDedId = preview.schemePrematureDeductionLedgerId || 0;
+    const schemeIntExpId = preview.schemeInterestExpenseLedgerId || 0;
+    const schemeIntPayId = preview.schemeInterestPayableLedgerId || 0;
+
     if (isClosureTab) {
       const cp = preview as ClosurePreview;
-      setCustomPenaltyAmount(String(cp.prematurePenaltyAmount ?? 0));
-      setCustomInterestAmount(String(cp.prematureInterestAmount ?? 0));
+      const penAmt = Number(cp.prematurePenaltyAmount ?? 0);
+      const penRate = Number(cp.prematurePenaltyRate ?? 0);
+      const intAmt = Number(cp.prematureInterestAmount ?? 0);
+      const provAmt = Number(cp.verifiedProvisionedInterest ?? 0);
+      const useProv = intAmt > 0 && provAmt >= intAmt && schemeIntPayId > 0;
+
+      setCustomPenaltyAmount(String(penAmt));
+      setCustomPenaltyRateInput(String(penRate));
+      setCustomInterestAmount(String(intAmt));
+      if (!preserveUserLedgers) {
+        setSelectedDeductionLedgerId(schemeDedId);
+        setInterestDebitMode(useProv ? 'Provision' : 'Expense');
+        setSelectedInterestDebitLedgerId(useProv ? schemeIntPayId : (schemeIntExpId || schemeIntPayId));
+      }
+
       if (cp.hasDirectLien) {
         setPaymentMode('Adjust in Loan');
         const directId = cp.directLienLoanAccountId || cp.activeLoans?.[0]?.loanAccountId || 0;
@@ -331,14 +363,43 @@ const PigmyClosureMaster: React.FC<PigmyClosureMasterProps> = ({
         setLoanAdjustAmountInput('');
       }
     } else {
-      const wp = preview as WithdrawalPreview;
-      setCustomPenaltyAmount(String(wp.appliedPenaltyAmount ?? 0));
-      setCustomInterestAmount(String(wp.appliedInterestAmount ?? 0));
-      const directId = wp.directLienLoanAccountId || wp.activeLoans?.[0]?.loanAccountId || 0;
-      setTargetLoanAccountId(directId);
-      const selLoan = wp.activeLoans?.find((l) => l.loanAccountId === directId) || wp.activeLoans?.[0];
-      if (selLoan && paymentMode === 'Adjust in Loan') {
-        setLoanAdjustAmountInput(Math.min(wp.netPaidAmount, selLoan.totalOutstanding).toFixed(2));
+      const hasWithdrawalFields = typeof (preview as WithdrawalPreview).requestedAmount === 'number';
+      if (hasWithdrawalFields) {
+        const wp = preview as WithdrawalPreview;
+        const penAmt = Number(wp.appliedPenaltyAmount ?? 0);
+        const penRate = Number(wp.appliedPenaltyRate ?? 0);
+        const intAmt = Number(wp.appliedInterestAmount ?? 0);
+        const provAmt = Number(wp.verifiedProvisionedInterest ?? 0);
+        const useProv = intAmt > 0 && provAmt >= intAmt && schemeIntPayId > 0;
+
+        setCustomPenaltyAmount(String(penAmt));
+        setCustomPenaltyRateInput(String(penRate));
+        setCustomInterestAmount(String(intAmt));
+        if (!preserveUserLedgers) {
+          setSelectedDeductionLedgerId(schemeDedId);
+          setInterestDebitMode(useProv ? 'Provision' : 'Expense');
+          setSelectedInterestDebitLedgerId(useProv ? schemeIntPayId : (schemeIntExpId || schemeIntPayId));
+        }
+
+        const directId = wp.directLienLoanAccountId || wp.activeLoans?.[0]?.loanAccountId || 0;
+        setTargetLoanAccountId(directId);
+        const selLoan = wp.activeLoans?.find((l) => l.loanAccountId === directId) || wp.activeLoans?.[0];
+        if (selLoan && paymentMode === 'Adjust in Loan') {
+          setLoanAdjustAmountInput(Math.min(wp.netPaidAmount, selLoan.totalOutstanding).toFixed(2));
+        }
+      } else {
+        // Initial account load on Withdrawal tab (before amount is entered): seed scheme ledgers & slab rate
+        const cp = preview as ClosurePreview;
+        setCustomPenaltyAmount('0');
+        setCustomPenaltyRateInput(String(cp.prematurePenaltyRate ?? 0));
+        setCustomInterestAmount('0');
+        if (!preserveUserLedgers) {
+          setSelectedDeductionLedgerId(schemeDedId);
+          setInterestDebitMode('Expense');
+          setSelectedInterestDebitLedgerId(schemeIntExpId || schemeIntPayId);
+        }
+        const directId = cp.directLienLoanAccountId || cp.activeLoans?.[0]?.loanAccountId || 0;
+        setTargetLoanAccountId(directId);
       }
     }
     setOverrideReason('');
@@ -567,57 +628,129 @@ const PigmyClosureMaster: React.FC<PigmyClosureMasterProps> = ({
     }
   };
 
-  const handlePreviewWithdrawal = async (amountToTest?: number) => {
+  const handlePreviewWithdrawal = async (amountToTest?: number, silent = false, preserveUserLedgers = false) => {
     const amt = amountToTest ?? parseFloat(withdrawalAmount);
     if (isNaN(amt) || amt <= 0) {
-      toast.error('कृपया वैध विड्रॉल रक्कम टाका.');
+      if (!silent) toast.error('कृपया वैध विड्रॉल रक्कम टाका.');
       return;
     }
     if (closurePreview && amt > closurePreview.totalDepositedAmount) {
-      toast.error(`खात्यात फक्त ₹${closurePreview.totalDepositedAmount.toLocaleString('en-IN')} जमा आहेत.`);
+      if (!silent) toast.error(`खात्यात फक्त ₹${closurePreview.totalDepositedAmount.toLocaleString('en-IN')} जमा आहेत.`);
       return;
     }
 
-    setLoading(true);
+    const reqId = ++withdrawalPreviewReqSeq.current;
+    if (silent) setWithdrawalPreviewLoading(true);
+    else setLoading(true);
+
     try {
       const effBranch = getEffectiveBranchId(user, globalBranchId);
       const wdrParams: any = { amount: amt, asOfDate: transactionDate };
       if (typeof effBranch === 'number' && effBranch > 0) wdrParams.branchId = effBranch;
 
-      const res = await api.get(`/api/PigmyClosure/PreviewWithdrawal/${encodeURIComponent(accountNo.trim())}`, {
+      const lookupAcc = (closurePreview?.accountNo || accountNo).trim();
+      const res = await api.get(`/api/PigmyClosure/PreviewWithdrawal/${encodeURIComponent(lookupAcc)}`, {
         params: wdrParams
       });
+      if (reqId !== withdrawalPreviewReqSeq.current) return;
       setWithdrawalPreview(res.data);
-      applySchemeDefaultsFromPreview(res.data, false);
+      applySchemeDefaultsFromPreview(res.data, false, preserveUserLedgers);
     } catch (err: any) {
-      const msg = err.response?.data?.message || err.response?.data || 'विड्रॉल तपासताना त्रुटी आली.';
-      toast.error(typeof msg === 'string' ? msg : 'विड्रॉल तपासताना त्रुटी आली.');
+      if (reqId !== withdrawalPreviewReqSeq.current) return;
+      if (!silent) {
+        const msg = err.response?.data?.message || err.response?.data || 'विड्रॉल तपासताना त्रुटी आली.';
+        toast.error(typeof msg === 'string' ? msg : 'विड्रॉल तपासताना त्रुटी आली.');
+      }
     } finally {
-      setLoading(false);
+      if (reqId === withdrawalPreviewReqSeq.current) {
+        if (silent) setWithdrawalPreviewLoading(false);
+        else setLoading(false);
+      }
     }
   };
 
+  // Debounced auto-preview whenever withdrawal amount changes on Partial Withdrawal tab
+  useEffect(() => {
+    if (isPassingMode || activeTab !== 'withdrawal' || !closurePreview) return;
+    const amt = parseFloat(withdrawalAmount);
+    if (isNaN(amt) || amt <= 0) {
+      withdrawalPreviewReqSeq.current += 1;
+      setWithdrawalPreview(null);
+      setCustomPenaltyAmount('0');
+      setCustomInterestAmount('0');
+      setCustomPenaltyRateInput(String(closurePreview.prematurePenaltyRate ?? 0));
+      setWithdrawalPreviewLoading(false);
+      return;
+    }
+    if (amt > closurePreview.totalDepositedAmount) {
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      if (manualEditForAmountRef.current === withdrawalAmount) return;
+      handlePreviewWithdrawal(amt, true, true);
+    }, 300);
+
+    return () => window.clearTimeout(timer);
+  }, [withdrawalAmount, activeTab, closurePreview?.accountNo, transactionDate, isPassingMode]);
+
   // Live computed settlement numbers for active tab
+  const typedWithdrawalAmount = Math.max(0, Math.round((parseFloat(withdrawalAmount) || 0) * 100) / 100);
   const activePrincipal = activeTab === 'closure'
     ? (closurePreview?.totalDepositedAmount || 0)
-    : (withdrawalPreview?.requestedAmount || 0);
+    : typedWithdrawalAmount;
 
   const defaultPenalty = activeTab === 'closure'
     ? (closurePreview?.prematurePenaltyAmount || 0)
-    : (withdrawalPreview?.appliedPenaltyAmount || 0);
+    : (withdrawalPreview && Math.abs(withdrawalPreview.requestedAmount - typedWithdrawalAmount) < 0.01
+        ? (withdrawalPreview.appliedPenaltyAmount || 0)
+        : Math.round(typedWithdrawalAmount * ((closurePreview?.prematurePenaltyRate || 0) / 100) * 100) / 100);
+
+  const defaultPenaltyRate = activeTab === 'closure'
+    ? (closurePreview?.prematurePenaltyRate ?? 0)
+    : (withdrawalPreview?.appliedPenaltyRate ?? closurePreview?.prematurePenaltyRate ?? 0);
 
   const defaultInterest = activeTab === 'closure'
     ? (closurePreview?.prematureInterestAmount || 0)
-    : (withdrawalPreview?.appliedInterestAmount || 0);
+    : (withdrawalPreview && Math.abs(withdrawalPreview.requestedAmount - typedWithdrawalAmount) < 0.01
+        ? (withdrawalPreview.appliedInterestAmount || 0)
+        : 0);
 
   const effectivePenalty = Math.max(0, Math.round((parseFloat(customPenaltyAmount) || 0) * 100) / 100);
   const effectiveInterest = Math.max(0, Math.round((parseFloat(customInterestAmount) || 0) * 100) / 100);
   const effectiveNetPayable = Math.max(0, Math.round((activePrincipal - effectivePenalty + effectiveInterest) * 100) / 100);
   const effectivePenaltyPct = activePrincipal > 0 ? ((effectivePenalty / activePrincipal) * 100).toFixed(2) : '0.00';
 
-  const isAmountOverridden =
-    Math.abs(effectivePenalty - defaultPenalty) > 0.009 ||
-    Math.abs(effectiveInterest - defaultInterest) > 0.009;
+  const handlePenaltyAmountChange = (rawVal: string) => {
+    manualEditForAmountRef.current = withdrawalAmount;
+    withdrawalPreviewReqSeq.current += 1;
+    setCustomPenaltyAmount(rawVal);
+    const num = parseFloat(rawVal);
+    if (!isNaN(num) && num >= 0 && activePrincipal > 0) {
+      setCustomPenaltyRateInput(((num / activePrincipal) * 100).toFixed(2));
+    } else if (rawVal === '' || num === 0) {
+      setCustomPenaltyRateInput('0');
+    }
+  };
+
+  const handlePenaltyRateChange = (rawPct: string) => {
+    manualEditForAmountRef.current = withdrawalAmount;
+    withdrawalPreviewReqSeq.current += 1;
+    setCustomPenaltyRateInput(rawPct);
+    const pct = parseFloat(rawPct);
+    if (!isNaN(pct) && pct >= 0) {
+      const calcAmt = activePrincipal > 0 ? Math.round(activePrincipal * (pct / 100) * 100) / 100 : 0;
+      setCustomPenaltyAmount(String(calcAmt));
+    } else if (rawPct === '') {
+      setCustomPenaltyAmount('0');
+    }
+  };
+
+  const handleInterestAmountChange = (rawVal: string) => {
+    manualEditForAmountRef.current = withdrawalAmount;
+    withdrawalPreviewReqSeq.current += 1;
+    setCustomInterestAmount(rawVal);
+  };
 
   const activeLoanList = (activeTab === 'closure' ? closurePreview?.activeLoans : withdrawalPreview?.activeLoans) || closurePreview?.activeLoans || [];
   const selectedLoan = activeLoanList.find((l) => l.loanAccountId === targetLoanAccountId) || activeLoanList[0] || null;
@@ -650,24 +783,96 @@ const PigmyClosureMaster: React.FC<PigmyClosureMasterProps> = ({
     return found ? `${found.ledgerName} (#${found.ledgerID})` : (fallback || `Ledger #${id}`);
   };
 
-  // Scheme-mapped GL Ledgers resolved automatically from PigmyScheme Master
-  const activePreviewObj = activeTab === 'closure' ? closurePreview : withdrawalPreview;
+  // Scheme-mapped GL Ledgers (always available from closurePreview as fallback on Withdrawal tab)
+  const activePreviewObj = (activeTab === 'closure' ? closurePreview : withdrawalPreview) || closurePreview;
   const schemeDeductionLedgerId = activePreviewObj?.schemePrematureDeductionLedgerId || 0;
   const schemeDeductionLedgerName = activePreviewObj?.schemePrematureDeductionLedgerName || '';
-  const hasProvisionCoverage =
-    activeTab === 'closure' &&
-    (closurePreview?.verifiedProvisionedInterest || 0) >= effectiveInterest &&
-    !!closurePreview?.schemeInterestPayableLedgerId;
-  const schemeInterestLedgerId = hasProvisionCoverage
-    ? (closurePreview?.schemeInterestPayableLedgerId || 0)
-    : (activePreviewObj?.schemeInterestExpenseLedgerId || 0);
-  const schemeInterestLedgerName = hasProvisionCoverage
-    ? (closurePreview?.schemeInterestPayableLedgerName || '')
-    : (activePreviewObj?.schemeInterestExpenseLedgerName || '');
+  const schemeInterestExpenseLedgerId = activePreviewObj?.schemeInterestExpenseLedgerId || 0;
+  const schemeInterestExpenseLedgerName = activePreviewObj?.schemeInterestExpenseLedgerName || '';
+  const schemeInterestPayableLedgerId = activePreviewObj?.schemeInterestPayableLedgerId || 0;
+  const schemeInterestPayableLedgerName = activePreviewObj?.schemeInterestPayableLedgerName || '';
+  const verifiedProvisionedInterest = activeTab === 'closure'
+    ? (closurePreview?.verifiedProvisionedInterest || 0)
+    : (withdrawalPreview?.verifiedProvisionedInterest ?? closurePreview?.verifiedProvisionedInterest ?? 0);
+
+  const effectiveDeductionLedgerId = selectedDeductionLedgerId > 0 ? selectedDeductionLedgerId : schemeDeductionLedgerId;
+  const schemeDefaultInterestLedgerId = interestDebitMode === 'Provision'
+    ? (schemeInterestPayableLedgerId || schemeInterestExpenseLedgerId)
+    : (schemeInterestExpenseLedgerId || schemeInterestPayableLedgerId);
+  const schemeDefaultInterestLedgerName = interestDebitMode === 'Provision'
+    ? (schemeInterestPayableLedgerName || schemeInterestExpenseLedgerName)
+    : (schemeInterestExpenseLedgerName || schemeInterestPayableLedgerName);
+  const effectiveInterestLedgerId = selectedInterestDebitLedgerId > 0 ? selectedInterestDebitLedgerId : schemeDefaultInterestLedgerId;
+
+  const isAmountOverridden =
+    Math.abs(effectivePenalty - defaultPenalty) > 0.009 ||
+    Math.abs(effectiveInterest - defaultInterest) > 0.009 ||
+    (effectivePenalty > 0 && schemeDeductionLedgerId > 0 && effectiveDeductionLedgerId !== schemeDeductionLedgerId) ||
+    (effectiveInterest > 0 && schemeDefaultInterestLedgerId > 0 && effectiveInterestLedgerId !== schemeDefaultInterestLedgerId);
+
+  // Eligible GL Ledgers matching backend PigmySettlementHelper validations
+  const deductionLedgerOptions = useMemo(() => {
+    return allLedgers
+      .filter((l) => {
+        if (l.ledgerID === schemeDeductionLedgerId && schemeDeductionLedgerId > 0) return true;
+        if (isCashOrBankLedger(l)) return false;
+        const nature = (l.accountGroup?.natureOfGroup || '').trim().toLowerCase();
+        const accType = (l.accountType || '').trim().toLowerCase();
+        const isIncomeOrExpense =
+          nature === 'income' ||
+          nature === 'expenses' ||
+          accType === 'income' ||
+          accType === 'expenses' ||
+          accType === 'expense';
+        if (isIncomeOrExpense) return true;
+        const isLoanOrDeposit =
+          accType === 'loan' ||
+          accType === 'deposits' ||
+          accType === 'savings' ||
+          nature === 'assets' ||
+          nature === 'liabilities';
+        return !isLoanOrDeposit;
+      })
+      .sort((a, b) => {
+        if (a.ledgerID === schemeDeductionLedgerId) return -1;
+        if (b.ledgerID === schemeDeductionLedgerId) return 1;
+        return a.ledgerName.localeCompare(b.ledgerName);
+      });
+  }, [allLedgers, schemeDeductionLedgerId]);
+
+  const interestDebitLedgerOptions = useMemo(() => {
+    const pinnedIds = new Set<number>([schemeInterestExpenseLedgerId, schemeInterestPayableLedgerId].filter((id) => id > 0));
+    return allLedgers
+      .filter((l) => {
+        if (pinnedIds.has(l.ledgerID)) return true;
+        if (isCashOrBankLedger(l)) return false;
+        const nature = (l.accountGroup?.natureOfGroup || '').trim().toLowerCase();
+        const accType = (l.accountType || '').trim().toLowerCase();
+        if (interestDebitMode === 'Provision') {
+          return nature === 'liabilities' || nature === 'expenses' || accType === 'liabilities' || accType === 'expenses' || accType === 'expense';
+        }
+        return nature === 'expenses' || accType === 'expenses' || accType === 'expense' || nature === 'liabilities';
+      })
+      .sort((a, b) => {
+        if (a.ledgerID === schemeDefaultInterestLedgerId) return -1;
+        if (b.ledgerID === schemeDefaultInterestLedgerId) return 1;
+        return a.ledgerName.localeCompare(b.ledgerName);
+      });
+  }, [allLedgers, interestDebitMode, schemeInterestExpenseLedgerId, schemeInterestPayableLedgerId, schemeDefaultInterestLedgerId]);
+
+  const handleInterestDebitModeChange = (mode: InterestDebitModeOption) => {
+    setInterestDebitMode(mode);
+    const nextDefault = mode === 'Provision'
+      ? (schemeInterestPayableLedgerId || schemeInterestExpenseLedgerId)
+      : (schemeInterestExpenseLedgerId || schemeInterestPayableLedgerId);
+    if (nextDefault > 0) {
+      setSelectedInterestDebitLedgerId(nextDefault);
+    }
+  };
 
   // Live Voucher Preview Lines
   const voucherPreviewLines = useMemo(() => {
-    const activePreview = activeTab === 'closure' ? closurePreview : withdrawalPreview;
+    const activePreview = activePreviewObj;
     if (!activePreview || activePrincipal <= 0) return [];
 
     const lines: Array<{ drCr: 'Dr' | 'Cr'; ledgerLabel: string; amount: number; warning?: boolean }> = [];
@@ -681,18 +886,18 @@ const PigmyClosureMaster: React.FC<PigmyClosureMasterProps> = ({
     if (effectiveInterest > 0) {
       lines.push({
         drCr: 'Dr',
-        ledgerLabel: `देय व्याज (${hasProvisionCoverage ? 'तरतूद' : 'खर्च'}): ${resolveLedgerNameById(schemeInterestLedgerId, schemeInterestLedgerName)}`,
+        ledgerLabel: `पिग्मी व्याज नावे (${interestDebitMode === 'Provision' ? 'देणे व्याज तरतूद' : 'व्याज खर्च'}): ${resolveLedgerNameById(effectiveInterestLedgerId, schemeDefaultInterestLedgerName)}`,
         amount: effectiveInterest,
-        warning: !schemeInterestLedgerId
+        warning: !effectiveInterestLedgerId
       });
     }
 
     if (effectivePenalty > 0) {
       lines.push({
         drCr: 'Cr',
-        ledgerLabel: `कमिशन / दंड कपात: ${resolveLedgerNameById(schemeDeductionLedgerId, schemeDeductionLedgerName)}`,
+        ledgerLabel: `पिग्मी कमिशन कपात: ${resolveLedgerNameById(effectiveDeductionLedgerId, schemeDeductionLedgerName)}`,
         amount: effectivePenalty,
-        warning: !schemeDeductionLedgerId
+        warning: !effectiveDeductionLedgerId
       });
     }
 
@@ -732,17 +937,15 @@ const PigmyClosureMaster: React.FC<PigmyClosureMasterProps> = ({
 
     return lines;
   }, [
-    activeTab,
-    closurePreview,
-    withdrawalPreview,
+    activePreviewObj,
     activePrincipal,
     effectiveInterest,
     effectivePenalty,
     effectiveNetPayable,
-    hasProvisionCoverage,
-    schemeInterestLedgerId,
-    schemeInterestLedgerName,
-    schemeDeductionLedgerId,
+    interestDebitMode,
+    effectiveInterestLedgerId,
+    schemeDefaultInterestLedgerName,
+    effectiveDeductionLedgerId,
     schemeDeductionLedgerName,
     paymentMode,
     bankLedgerId,
@@ -762,17 +965,17 @@ const PigmyClosureMaster: React.FC<PigmyClosureMasterProps> = ({
     if (!hasAmount) return true;
 
     if (effectivePenalty > activePrincipal + effectiveInterest) {
-      toast.error('कपात रक्कम ही मुद्दल व व्याजाच्या बेरजेपेक्षा जास्त असू शकत नाही.');
+      toast.error('कमिशन कपात रक्कम ही मुद्दल व व्याजाच्या बेरजेपेक्षा जास्त असू शकत नाही.');
       return false;
     }
 
-    if (effectivePenalty > 0 && (!schemeDeductionLedgerId || schemeDeductionLedgerId <= 0)) {
-      toast.error('या पिग्मी योजनेसाठी "पिग्मी योजना मास्टर" मध्ये कमिशन/दंड कपात जी.एल. लेजर मॅप केलेले नाही. कृपया आधी योजना सेटिंगमध्ये लेजर मॅप करा.');
+    if (effectivePenalty > 0 && (!effectiveDeductionLedgerId || effectiveDeductionLedgerId <= 0)) {
+      toast.error('कमिशन कपातीसाठी कृपया "कमिशन कपात खाते (Cr GL)" निवडा किंवा पिग्मी योजना मास्टरमध्ये मॅप करा.');
       return false;
     }
 
-    if (effectiveInterest > 0 && (!schemeInterestLedgerId || schemeInterestLedgerId <= 0)) {
-      toast.error('या पिग्मी योजनेसाठी "पिग्मी योजना मास्टर" मध्ये व्याज खर्च जी.एल. लेजर मॅप केलेले नाही. कृपया आधी योजना सेटिंगमध्ये लेजर मॅप करा.');
+    if (effectiveInterest > 0 && (!effectiveInterestLedgerId || effectiveInterestLedgerId <= 0)) {
+      toast.error('पिग्मी व्याज नावेसाठी कृपया "पिग्मी व्याज नावे खाते (Dr GL)" निवडा किंवा पिग्मी योजना मास्टरमध्ये मॅप करा.');
       return false;
     }
 
@@ -816,17 +1019,28 @@ const PigmyClosureMaster: React.FC<PigmyClosureMasterProps> = ({
   };
 
   const handleExecuteWithdrawal = async () => {
-    if (!withdrawalPreview) return;
-    if (!validateCommonInputs(true, !!withdrawalPreview.hasDirectLien, withdrawalPreview.hasActiveLoanLien)) return;
+    if (!closurePreview) return;
+    if (typedWithdrawalAmount <= 0) {
+      toast.error('कृपया वैध काढायची मुद्दल रक्कम (Withdrawal Principal) टाका.');
+      return;
+    }
+    if (typedWithdrawalAmount > closurePreview.totalDepositedAmount) {
+      toast.error(`खात्यात फक्त ₹${closurePreview.totalDepositedAmount.toLocaleString('en-IN')} जमा आहेत.`);
+      return;
+    }
 
-    const confirmMsg = `खाते '${withdrawalPreview.accountNo}' मधून ₹${withdrawalPreview.requestedAmount.toLocaleString('en-IN')} विड्रॉल करून (निव्वळ देय: ₹${effectiveNetPayable.toLocaleString('en-IN')}) उर्वरित ₹${withdrawalPreview.remainingBalance.toLocaleString('en-IN')} साठी नवीन सायकल #${withdrawalPreview.currentCycleNumber + 1} सुरू करायची का?`;
+    const baseCtx = withdrawalPreview || closurePreview;
+    if (!validateCommonInputs(true, !!baseCtx.hasDirectLien, baseCtx.hasActiveLoanLien)) return;
+
+    const remainingAfterWdr = Math.max(0, Math.round((closurePreview.totalDepositedAmount - typedWithdrawalAmount) * 100) / 100);
+    const confirmMsg = `खाते '${closurePreview.accountNo}' मधून ₹${typedWithdrawalAmount.toLocaleString('en-IN')} विड्रॉल करायचे का?\n• काढायची मुद्दल: ₹${typedWithdrawalAmount.toLocaleString('en-IN')}\n• कमिशन कपात (-): ₹${effectivePenalty.toLocaleString('en-IN')}\n• पिग्मी व्याज नावे (+): ₹${effectiveInterest.toLocaleString('en-IN')}\n• निव्वळ देय परतावा: ₹${effectiveNetPayable.toLocaleString('en-IN')}\n• उर्वरित शिल्लक: ₹${remainingAfterWdr.toLocaleString('en-IN')} (नवीन सायकल #${closurePreview.currentCycleNumber + 1})`;
     if (!window.confirm(confirmMsg)) return;
 
     setLoading(true);
     try {
       const res = await api.post('/api/PigmyClosure/Withdraw', {
-        accountNo: withdrawalPreview.accountNo,
-        amount: withdrawalPreview.requestedAmount,
+        accountNo: closurePreview.accountNo,
+        amount: typedWithdrawalAmount,
         branchId: resolveWriteBranchId(user),
         withdrawalDate: transactionDate,
         paymentMode,
@@ -836,10 +1050,10 @@ const PigmyClosureMaster: React.FC<PigmyClosureMasterProps> = ({
         narration,
         managerOverrideConfirmed: managerOverride,
         customPenaltyAmount: effectivePenalty,
-        deductionLedgerId: null,
+        deductionLedgerId: effectivePenalty > 0 && effectiveDeductionLedgerId > 0 ? effectiveDeductionLedgerId : null,
         customInterestAmount: effectiveInterest,
-        interestDebitMode: 'Auto',
-        interestDebitLedgerId: null,
+        interestDebitMode,
+        interestDebitLedgerId: effectiveInterest > 0 && effectiveInterestLedgerId > 0 ? effectiveInterestLedgerId : null,
         overrideReason: isAmountOverridden ? (overrideReason.trim() || 'मॅन्युअल कमिशन/व्याज दुरुस्ती') : null,
         adjustInLoan: paymentMode === 'Adjust in Loan',
         targetLoanAccountId: paymentMode === 'Adjust in Loan' ? selectedLoan?.loanAccountId : null,
@@ -857,28 +1071,29 @@ const PigmyClosureMaster: React.FC<PigmyClosureMasterProps> = ({
       setReceiptModalData({
         type: 'Withdrawal',
         date: transactionDate,
-        accountNo: withdrawalPreview.accountNo,
-        legacyAccountNo: withdrawalPreview.legacyAccountNumber,
-        customerName: withdrawalPreview.customerName || withdrawalPreview.memberName,
-        cifNo: withdrawalPreview.cifNo,
-        schemeName: withdrawalPreview.schemeName || closurePreview?.schemeName,
-        cycleNumber: withdrawalPreview.currentCycleNumber,
-        principalAmount: withdrawalPreview.requestedAmount,
+        accountNo: closurePreview.accountNo,
+        legacyAccountNo: closurePreview.legacyAccountNumber,
+        customerName: closurePreview.customerName || closurePreview.memberName || '',
+        cifNo: closurePreview.cifNo,
+        schemeName: closurePreview.schemeName,
+        cycleNumber: closurePreview.currentCycleNumber,
+        principalAmount: typedWithdrawalAmount,
         penaltyAmount: effectivePenalty,
-        deductionLedgerName: effectivePenalty > 0 ? resolveLedgerNameById(schemeDeductionLedgerId, schemeDeductionLedgerName) : '',
+        deductionLedgerName: effectivePenalty > 0 ? resolveLedgerNameById(effectiveDeductionLedgerId, schemeDeductionLedgerName) : '',
         interestAmount: effectiveInterest,
+        interestDebitLedgerName: effectiveInterest > 0 ? resolveLedgerNameById(effectiveInterestLedgerId, schemeDefaultInterestLedgerName) : '',
         loanAdjustedAmount: paymentMode === 'Adjust in Loan' ? effectiveLoanAdjustAmount : 0,
         targetLoanNo: paymentMode === 'Adjust in Loan' ? selectedLoan?.loanAccountNo : undefined,
         surplusPayoutAmount: paymentMode === 'Adjust in Loan' ? effectiveSurplusAmount : 0,
         surplusPaymentMode: paymentMode === 'Adjust in Loan' ? surplusPaymentMode : undefined,
         netPayableAmount: effectiveNetPayable,
-        remainingBalance: withdrawalPreview.remainingBalance,
+        remainingBalance: remainingAfterWdr,
         paymentMode,
         voucherNo: vNo,
         narration
       });
 
-      await handleSearch(withdrawalPreview.accountNo);
+      await handleSearch(closurePreview.accountNo);
       fetchActivePigmyAccounts(false);
       setWithdrawalPreview(null);
       setWithdrawalAmount('');
@@ -921,10 +1136,10 @@ const PigmyClosureMaster: React.FC<PigmyClosureMasterProps> = ({
         narration,
         managerOverrideConfirmed: managerOverride,
         customPenaltyAmount: effectivePenalty,
-        deductionLedgerId: null,
+        deductionLedgerId: effectivePenalty > 0 && effectiveDeductionLedgerId > 0 ? effectiveDeductionLedgerId : null,
         customInterestAmount: effectiveInterest,
-        interestDebitMode: 'Auto',
-        interestDebitLedgerId: null,
+        interestDebitMode,
+        interestDebitLedgerId: effectiveInterest > 0 && effectiveInterestLedgerId > 0 ? effectiveInterestLedgerId : null,
         overrideReason: isAmountOverridden ? (overrideReason.trim() || 'मॅन्युअल कमिशन/व्याज दुरुस्ती') : null,
         adjustInLoan: paymentMode === 'Adjust in Loan',
         targetLoanAccountId: paymentMode === 'Adjust in Loan' ? selectedLoan?.loanAccountId : null,
@@ -950,8 +1165,9 @@ const PigmyClosureMaster: React.FC<PigmyClosureMasterProps> = ({
         cycleNumber: closurePreview.currentCycleNumber,
         principalAmount: closurePreview.totalDepositedAmount,
         penaltyAmount: effectivePenalty,
-        deductionLedgerName: effectivePenalty > 0 ? resolveLedgerNameById(schemeDeductionLedgerId, schemeDeductionLedgerName) : '',
+        deductionLedgerName: effectivePenalty > 0 ? resolveLedgerNameById(effectiveDeductionLedgerId, schemeDeductionLedgerName) : '',
         interestAmount: effectiveInterest,
+        interestDebitLedgerName: effectiveInterest > 0 ? resolveLedgerNameById(effectiveInterestLedgerId, schemeDefaultInterestLedgerName) : '',
         loanAdjustedAmount: paymentMode === 'Adjust in Loan' ? effectiveLoanAdjustAmount : 0,
         targetLoanNo: paymentMode === 'Adjust in Loan' ? selectedLoan?.loanAccountNo : undefined,
         surplusPayoutAmount: paymentMode === 'Adjust in Loan' ? effectiveSurplusAmount : 0,
@@ -988,7 +1204,7 @@ const PigmyClosureMaster: React.FC<PigmyClosureMasterProps> = ({
         <div className="bg-white p-2.5 rounded border border-gray-200 flex flex-col justify-between">
           <div>
             <span className="text-[10px] text-gray-500 uppercase block font-bold">
-              १. {activeTab === 'closure' ? 'एकूण जमा मुद्दल (Deposit)' : 'मागितलेली मुद्दल (Requested)'}
+              १. {activeTab === 'closure' ? 'एकूण जमा मुद्दल (Deposit)' : 'काढायची मुद्दल (Principal)'}
             </span>
             <span className="text-base font-black font-mono text-slate-900">
               ₹ {activePrincipal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
@@ -997,66 +1213,108 @@ const PigmyClosureMaster: React.FC<PigmyClosureMasterProps> = ({
           <span className="text-[10px] text-gray-500 mt-1">
             {activeTab === 'closure'
               ? `सायकल कालावधी: ${closurePreview?.tenureDaysInCycle || 0} दिवस (${closurePreview?.tenureMonthsInCycle || 0} महिने)`
-              : `सायकल कालावधी: ${withdrawalPreview?.elapsedDays || 0} दिवस`}
+              : `सायकल कालावधी: ${withdrawalPreview?.elapsedDays ?? closurePreview?.tenureDaysInCycle ?? 0} दिवस`}
           </span>
         </div>
 
-        {/* Card 2: Editable Commission / Penalty Deduction (Ledger auto-resolved from Pigmy Scheme) */}
-        <div className="bg-rose-50/50 p-2.5 rounded border border-rose-200 flex flex-col justify-between space-y-1.5">
+        {/* Card 2: Editable Commission / Penalty Deduction (% + ₹ + Cr GL Ledger) */}
+        <div className="bg-rose-50/60 p-2.5 rounded border border-rose-200 flex flex-col justify-between space-y-1.5">
           <div>
             <div className="flex items-center justify-between mb-1">
-              <span className="text-[10px] text-rose-900 uppercase font-bold">
-                २. कमिशन / दंड कपात (-)
+              <span className="text-[10px] text-rose-900 font-extrabold">
+                २. कमिशन कपात (-) [जमा / Cr]
               </span>
               <span className="text-[10px] font-mono font-bold text-rose-700 bg-rose-100 px-1.5 rounded">
                 {effectivePenaltyPct}%
               </span>
             </div>
-            <div className="flex items-center gap-1">
-              <input
-                type="number"
-                step="0.01"
-                min="0"
-                value={customPenaltyAmount}
-                onChange={(e) => setCustomPenaltyAmount(e.target.value)}
-                className="w-full border border-rose-300 rounded px-2 py-1 text-xs font-mono font-bold text-rose-700 bg-white"
-              />
-              {Math.abs(effectivePenalty - defaultPenalty) > 0.01 && (
-                <button
-                  type="button"
-                  onClick={() => setCustomPenaltyAmount(String(defaultPenalty))}
-                  title="स्लॅब डीफॉल्टवर रीसेट करा"
-                  className="px-1.5 py-1 text-[10px] bg-white border border-rose-300 rounded text-rose-700 font-bold cursor-pointer"
-                >
-                  ↺
-                </button>
-              )}
+            <div className="grid grid-cols-12 gap-1 items-center">
+              <div className="col-span-5">
+                <label className="block text-[9px] font-bold text-rose-800 mb-0.5">दर (%)</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  max="100"
+                  placeholder="0%"
+                  value={customPenaltyRateInput}
+                  onChange={(e) => handlePenaltyRateChange(e.target.value)}
+                  className="w-full border border-rose-300 rounded px-1.5 py-1 text-xs font-mono font-bold text-rose-800 bg-white"
+                />
+              </div>
+              <div className="col-span-7">
+                <label className="block text-[9px] font-bold text-rose-800 mb-0.5">कमिशन कपात (₹)</label>
+                <div className="flex items-center gap-1">
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    placeholder="0.00"
+                    value={customPenaltyAmount}
+                    onChange={(e) => handlePenaltyAmountChange(e.target.value)}
+                    className="w-full border border-rose-300 rounded px-2 py-1 text-xs font-mono font-bold text-rose-700 bg-white"
+                  />
+                  {Math.abs(effectivePenalty - defaultPenalty) > 0.01 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCustomPenaltyAmount(String(defaultPenalty));
+                        setCustomPenaltyRateInput(String(defaultPenaltyRate));
+                      }}
+                      title="स्लॅब डीफॉल्टवर रीसेट करा"
+                      className="px-1.5 py-1 text-[10px] bg-white border border-rose-300 rounded text-rose-700 font-bold cursor-pointer shrink-0"
+                    >
+                      ↺
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
           </div>
-          {effectivePenalty > 0 && !schemeDeductionLedgerId ? (
-            <button
-              type="button"
-              onClick={() => onNavigate && onNavigate('pigmy-scheme')}
-              className="text-left text-[10px] font-bold text-red-700 bg-red-50 border border-red-200 px-1.5 py-0.5 rounded hover:bg-red-100 cursor-pointer"
+          <div className="space-y-1">
+            <label className="flex items-center justify-between text-[9.5px] font-bold text-rose-900">
+              <span>कमिशन कपात खाते (Cr GL):</span>
+              {schemeDeductionLedgerId > 0 && effectiveDeductionLedgerId === schemeDeductionLedgerId && (
+                <span className="text-[8.5px] bg-rose-100 text-rose-800 px-1 rounded">योजना डीफॉल्ट</span>
+              )}
+            </label>
+            <select
+              value={effectiveDeductionLedgerId}
+              onChange={(e) => setSelectedDeductionLedgerId(parseInt(e.target.value, 10) || 0)}
+              className="w-full border border-rose-300 rounded px-1.5 py-1 text-[10.5px] font-semibold bg-white text-gray-900"
             >
-              ⚠️ पिग्मी योजना सेटिंगमध्ये कमिशन लेजर मॅप करा →
-            </button>
-          ) : (
-            <span className="text-[10px] text-rose-800">
-              स्लॅब कपात दर: {activeTab === 'closure' ? (closurePreview?.prematurePenaltyRate ?? 0) : (withdrawalPreview?.appliedPenaltyRate ?? 0)}%
-            </span>
-          )}
+              <option value={0}>-- कमिशन कपात खाते (Cr) निवडा --</option>
+              {deductionLedgerOptions.map((l) => (
+                <option key={l.ledgerID} value={l.ledgerID}>
+                  {l.ledgerName}{l.ledgerID === schemeDeductionLedgerId ? ' ★ (योजना डीफॉल्ट)' : ''}
+                </option>
+              ))}
+            </select>
+            {effectivePenalty > 0 && !effectiveDeductionLedgerId ? (
+              <button
+                type="button"
+                onClick={() => onNavigate && onNavigate('pigmy-scheme')}
+                className="w-full text-left text-[9.5px] font-bold text-red-700 bg-red-50 border border-red-200 px-1.5 py-0.5 rounded hover:bg-red-100 cursor-pointer"
+              >
+                ⚠️ वरील यादीतून लेजर निवडा किंवा योजना सेटिंगमध्ये मॅप करा →
+              </button>
+            ) : (
+              <span className="block text-[9.5px] text-rose-800">
+                स्लॅब कपात दर: {defaultPenaltyRate}%
+              </span>
+            )}
+          </div>
         </div>
 
-        {/* Card 3: Scheme-Calculated Interest (Ledger auto-resolved from Pigmy Scheme) */}
-        <div className="bg-amber-50/50 p-2.5 rounded border border-amber-200 flex flex-col justify-between space-y-1.5">
+        {/* Card 3: Editable Pigmy Interest Debit (₹ + Expense/Provision Mode + Dr GL Ledger) */}
+        <div className="bg-amber-50/60 p-2.5 rounded border border-amber-200 flex flex-col justify-between space-y-1.5">
           <div>
             <div className="flex items-center justify-between mb-1">
-              <span className="text-[10px] text-[#5A1A14] uppercase font-bold">
-                ३. देय व्याज (+)
+              <span className="text-[10px] text-[#5A1A14] font-extrabold">
+                ३. पिग्मी व्याज नावे (+) [नावे / Dr]
               </span>
               <span className="text-[10px] font-mono font-bold text-[#7C2418] bg-amber-100 px-1.5 rounded">
-                {activeTab === 'closure' ? (closurePreview?.prematureInterestRate ?? 0) : (withdrawalPreview?.appliedInterestRate ?? 0)}% p.a.
+                {activeTab === 'closure' ? (closurePreview?.prematureInterestRate ?? 0) : (withdrawalPreview?.appliedInterestRate ?? closurePreview?.prematureInterestRate ?? 0)}% p.a.
               </span>
             </div>
             <div className="flex items-center gap-1">
@@ -1064,8 +1322,9 @@ const PigmyClosureMaster: React.FC<PigmyClosureMasterProps> = ({
                 type="number"
                 step="0.01"
                 min="0"
+                placeholder="0.00"
                 value={customInterestAmount}
-                onChange={(e) => setCustomInterestAmount(e.target.value)}
+                onChange={(e) => handleInterestAmountChange(e.target.value)}
                 className="w-full border border-amber-300 rounded px-2 py-1 text-xs font-mono font-bold text-emerald-700 bg-white"
               />
               {Math.abs(effectiveInterest - defaultInterest) > 0.01 && (
@@ -1073,30 +1332,72 @@ const PigmyClosureMaster: React.FC<PigmyClosureMasterProps> = ({
                   type="button"
                   onClick={() => setCustomInterestAmount(String(defaultInterest))}
                   title="योजना डीफॉल्टवर रीसेट करा"
-                  className="px-1.5 py-1 text-[10px] bg-white border border-amber-300 rounded text-[#9A3412] font-bold cursor-pointer"
+                  className="px-1.5 py-1 text-[10px] bg-white border border-amber-300 rounded text-[#9A3412] font-bold cursor-pointer shrink-0"
                 >
                   ↺
                 </button>
               )}
             </div>
           </div>
-          {activeTab === 'closure' && (closurePreview?.alreadyCapitalizedInterest || 0) > 0 ? (
-            <div className="text-[9.5px] text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded font-semibold">
-              आधी जमा व्याज: ₹{(closurePreview?.alreadyCapitalizedInterest || 0).toFixed(2)} वजा केले
+
+          <div className="space-y-1">
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[9.5px] font-bold text-[#5A1A14]">व्याज नावे खाते (Dr GL):</span>
+              <div className="flex items-center rounded border border-amber-300 overflow-hidden bg-white text-[9px] font-bold">
+                <button
+                  type="button"
+                  onClick={() => handleInterestDebitModeChange('Expense')}
+                  className={`px-1.5 py-0.5 cursor-pointer transition ${
+                    interestDebitMode === 'Expense' ? 'bg-[#7C2418] text-white' : 'text-[#5A1A14] hover:bg-amber-50'
+                  }`}
+                >
+                  खर्च
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleInterestDebitModeChange('Provision')}
+                  className={`px-1.5 py-0.5 cursor-pointer transition ${
+                    interestDebitMode === 'Provision' ? 'bg-[#7C2418] text-white' : 'text-[#5A1A14] hover:bg-amber-50'
+                  }`}
+                >
+                  तरतूद
+                </button>
+              </div>
             </div>
-          ) : effectiveInterest > 0 && !schemeInterestLedgerId ? (
-            <button
-              type="button"
-              onClick={() => onNavigate && onNavigate('pigmy-scheme')}
-              className="text-left text-[10px] font-bold text-red-700 bg-red-50 border border-red-200 px-1.5 py-0.5 rounded hover:bg-red-100 cursor-pointer"
+            <select
+              value={effectiveInterestLedgerId}
+              onChange={(e) => setSelectedInterestDebitLedgerId(parseInt(e.target.value, 10) || 0)}
+              className="w-full border border-amber-300 rounded px-1.5 py-1 text-[10.5px] font-semibold bg-white text-gray-900"
             >
-              ⚠️ पिग्मी योजना सेटिंगमध्ये व्याज लेजर मॅप करा →
-            </button>
-          ) : (
-            <span className="text-[10px] text-[#7C2418] truncate" title={activePreviewObj?.calculationMethodLabel || ''}>
-              {activePreviewObj?.calculationMethodLabel || 'योजना नियमांनुसार व्याज'}
-            </span>
-          )}
+              <option value={0}>-- पिग्मी व्याज नावे खाते (Dr) निवडा --</option>
+              {interestDebitLedgerOptions.map((l) => (
+                <option key={l.ledgerID} value={l.ledgerID}>
+                  {l.ledgerName}{l.ledgerID === schemeDefaultInterestLedgerId ? ' ★ (योजना डीफॉल्ट)' : ''}
+                </option>
+              ))}
+            </select>
+            {activeTab === 'closure' && (closurePreview?.alreadyCapitalizedInterest || 0) > 0 ? (
+              <div className="text-[9px] text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded font-semibold">
+                आधी जमा व्याज: ₹{(closurePreview?.alreadyCapitalizedInterest || 0).toFixed(2)} वजा केले
+              </div>
+            ) : verifiedProvisionedInterest > 0 ? (
+              <span className="block text-[9.5px] text-emerald-800 font-semibold">
+                उपलब्ध व्याज तरतूद शिल्लक: ₹{verifiedProvisionedInterest.toFixed(2)}
+              </span>
+            ) : effectiveInterest > 0 && !effectiveInterestLedgerId ? (
+              <button
+                type="button"
+                onClick={() => onNavigate && onNavigate('pigmy-scheme')}
+                className="w-full text-left text-[9.5px] font-bold text-red-700 bg-red-50 border border-red-200 px-1.5 py-0.5 rounded hover:bg-red-100 cursor-pointer"
+              >
+                ⚠️ वरील यादीतून लेजर निवडा किंवा योजना सेटिंगमध्ये मॅप करा →
+              </button>
+            ) : (
+              <span className="block text-[9.5px] text-[#7C2418] truncate" title={activePreviewObj?.calculationMethodLabel || ''}>
+                {activePreviewObj?.calculationMethodLabel || 'योजना नियमांनुसार व्याज'}
+              </span>
+            )}
+          </div>
         </div>
 
         {/* Card 4: Net Payable */}
@@ -1451,13 +1752,14 @@ const PigmyClosureMaster: React.FC<PigmyClosureMasterProps> = ({
               onClick={() => {
                 setActiveTab('withdrawal');
                 setWithdrawalPreview(null);
+                if (closurePreview) applySchemeDefaultsFromPreview(closurePreview, false);
               }}
               className={`px-3 py-1 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
                 activeTab === 'withdrawal' ? 'bg-white text-[#5A1A14] shadow-xs' : 'text-white/85 hover:text-white hover:bg-white/10'
               }`}
             >
               <BanknotesIcon className="w-4 h-4" />
-              <span>१. अंशतः विड्रॉल (Day 1 Reset)</span>
+              <span>१. अंशतः विड्रॉल / आंशिक परत</span>
             </button>
             <button
               type="button"
@@ -1503,12 +1805,27 @@ const PigmyClosureMaster: React.FC<PigmyClosureMasterProps> = ({
                     <p className="text-[10px] text-gray-500">पेमेंट: {passingDetailsData.paymentMode}</p>
                   </div>
                   <div>
-                    <p className="text-[10px] text-gray-500 font-bold uppercase">मुद्दल / कपात / व्याज</p>
+                    <p className="text-[10px] text-gray-500 font-bold uppercase">मुद्दल / कमिशन कपात / व्याज नावे</p>
                     <p className="font-mono font-bold text-gray-800">
                       ₹{Number(passingDetailsData.requestedAmount || 0).toFixed(2)}{' '}
                       <span className="text-rose-600">-₹{Number(passingDetailsData.penaltyAmount || 0).toFixed(2)}</span>{' '}
                       <span className="text-emerald-700">+₹{Number(passingDetailsData.interestAmount || 0).toFixed(2)}</span>
                     </p>
+                    {Number(passingDetailsData.penaltyAmount || 0) > 0 && passingDetailsData.deductionLedgerName && (
+                      <p className="text-[9.5px] text-rose-700 truncate" title={passingDetailsData.deductionLedgerName}>
+                        कपात Cr: {passingDetailsData.deductionLedgerName}
+                      </p>
+                    )}
+                    {Number(passingDetailsData.interestAmount || 0) > 0 && passingDetailsData.interestDebitLedgerName && (
+                      <p className="text-[9.5px] text-emerald-800 truncate" title={passingDetailsData.interestDebitLedgerName}>
+                        व्याज Dr ({passingDetailsData.interestDebitMode === 'Provision' ? 'तरतूद' : 'खर्च'}): {passingDetailsData.interestDebitLedgerName}
+                      </p>
+                    )}
+                    {passingDetailsData.isManualOverride && passingDetailsData.overrideReason && (
+                      <p className="text-[9.5px] text-amber-800 font-semibold truncate" title={passingDetailsData.overrideReason}>
+                        बदल कारण: {passingDetailsData.overrideReason}
+                      </p>
+                    )}
                   </div>
                   <div>
                     <p className="text-[10px] text-emerald-800 font-bold uppercase">निव्वळ परतावा (Net Payable)</p>
@@ -1784,22 +2101,49 @@ const PigmyClosureMaster: React.FC<PigmyClosureMasterProps> = ({
                 {/* TAB 1: PARTIAL WITHDRAWAL */}
                 {activeTab === 'withdrawal' && (
                   <div className="space-y-3 pt-1">
-                    <div className="p-3 bg-amber-50/70 border border-amber-200 rounded space-y-2.5">
-                      <div className="flex items-center justify-between">
-                        <h4 className="font-bold text-xs text-[#4A1410] flex items-center gap-1">
+                    <div className="p-3 bg-amber-50/70 border border-amber-200 rounded space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h4 className="font-bold text-xs text-[#4A1410] flex items-center gap-1.5">
                           <BanknotesIcon className="w-4 h-4 text-primary" />
-                          <span>३. अंशतः विड्रॉल रक्कम व परतावा हिशोब (Partial Withdrawal Settlement)</span>
+                          <span>३. पिग्मी आंशिक परत — कमिशन कपात व पिग्मी व्याज नावे हिशोब (Partial Withdrawal Settlement)</span>
                         </h4>
-                        <span className="text-[10px] text-[#7C2418] font-medium">
-                          लागू स्लॅब: <span className="font-bold text-primary">{closurePreview.policyNote}</span>
-                        </span>
+                        <div className="flex items-center gap-2">
+                          {withdrawalPreviewLoading && (
+                            <span className="text-[10px] font-bold text-amber-800 bg-amber-100 border border-amber-300 px-2 py-0.5 rounded">
+                              स्लॅब हिशोब मोजत आहे...
+                            </span>
+                          )}
+                          <span className="text-[10px] text-[#7C2418] font-medium">
+                            लागू स्लॅब: <span className="font-bold text-primary">{withdrawalPreview?.policyNote || closurePreview.policyNote}</span>
+                          </span>
+                        </div>
                       </div>
 
                       <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 items-end">
                         <div className="md:col-span-2">
-                          <label className="block text-[11px] font-bold text-gray-700 mb-0.5">
-                            काढायची मुद्दल रक्कम (Withdrawal Principal ₹) *
-                          </label>
+                          <div className="flex items-center justify-between mb-0.5">
+                            <label className="block text-[11px] font-bold text-gray-700">
+                              काढायची मुद्दल रक्कम (Withdrawal Principal ₹) *
+                            </label>
+                            {closurePreview.totalDepositedAmount > 0 && (
+                              <div className="flex items-center gap-1">
+                                {[25, 50, 75].map((pct) => {
+                                  const quickVal = Math.floor((closurePreview.totalDepositedAmount * pct) / 100);
+                                  if (quickVal <= 0) return null;
+                                  return (
+                                    <button
+                                      key={pct}
+                                      type="button"
+                                      onClick={() => setWithdrawalAmount(String(quickVal))}
+                                      className="px-1.5 py-0.5 text-[10px] font-bold bg-white hover:bg-amber-100 text-[#5A1A14] border border-amber-300 rounded cursor-pointer"
+                                    >
+                                      {pct}%
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
                           <div className="flex gap-2">
                             <input
                               type="number"
@@ -1814,11 +2158,12 @@ const PigmyClosureMaster: React.FC<PigmyClosureMasterProps> = ({
                             />
                             <button
                               type="button"
-                              onClick={() => handlePreviewWithdrawal()}
+                              onClick={() => handlePreviewWithdrawal(undefined, false, false)}
                               disabled={loading || !withdrawalAmount}
+                              title="योजना स्लॅबनुसार कमिशन व व्याज पुन्हा मोजा"
                               className="px-3.5 py-1.5 bg-primary hover:bg-[#7C2418] text-white rounded text-xs font-bold whitespace-nowrap cursor-pointer disabled:opacity-50"
                             >
-                              हिशोब तपासा
+                              स्लॅब हिशोब तपासा
                             </button>
                           </div>
                         </div>
@@ -1826,39 +2171,42 @@ const PigmyClosureMaster: React.FC<PigmyClosureMasterProps> = ({
                         <div className="text-[11px] text-gray-600 bg-white p-2 rounded border border-amber-200">
                           <span className="block text-[10px] text-gray-500 font-bold uppercase">खात्यात शिल्लक राहणारी रक्कम</span>
                           <span className="font-mono font-bold text-gray-900">
-                            ₹ {Math.max(0, closurePreview.totalDepositedAmount - (parseFloat(withdrawalAmount) || 0)).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                            ₹ {Math.max(0, closurePreview.totalDepositedAmount - typedWithdrawalAmount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                           </span>
                         </div>
                       </div>
 
-                      {withdrawalPreview && (
-                        <div className="mt-3 pt-2.5 border-t border-amber-200 space-y-3">
-                          {renderSettlementControlsAndVoucherPreview()}
+                      <div className="pt-2.5 border-t border-amber-200 space-y-3">
+                        {renderSettlementControlsAndVoucherPreview()}
 
-                          <div className="p-2 bg-amber-50 border border-amber-300 rounded text-[11px] text-amber-950">
-                            🔄 <strong>सायकल रीसेट नियम:</strong> विड्रॉलनंतर उर्वरित <strong>₹{withdrawalPreview.remainingBalance.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</strong> साठी आजपासून नवीन <strong>सायकल #{withdrawalPreview.currentCycleNumber + 1} (Day 1)</strong> सुरू होईल आणि मूळ मुदत तारीख ({new Date(withdrawalPreview.fixedMaturityDate).toLocaleDateString('en-GB')}) कायम राहील.
-                          </div>
-
-                          <div className="flex justify-end">
-                            <button
-                              type="button"
-                              onClick={handleExecuteWithdrawal}
-                              disabled={loading || !isVoucherBalanced}
-                              className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded font-bold text-xs shadow-xs cursor-pointer flex items-center gap-1.5 transition"
-                            >
-                              <BanknotesIcon className="w-4 h-4" />
-                              <span>💸 विड्रॉल सेव्ह करा व व्हाउचर जनरेट करा (₹ {effectiveNetPayable.toLocaleString('en-IN', { minimumFractionDigits: 2 })})</span>
-                            </button>
-                          </div>
+                        <div className="p-2 bg-amber-50 border border-amber-300 rounded text-[11px] text-amber-950">
+                          🔄 <strong>सायकल रीसेट नियम:</strong> विड्रॉलनंतर उर्वरित <strong>₹{Math.max(0, closurePreview.totalDepositedAmount - typedWithdrawalAmount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</strong> साठी आजपासून नवीन <strong>सायकल #{closurePreview.currentCycleNumber + 1} (Day 1)</strong> सुरू होईल आणि मूळ मुदत तारीख ({new Date(withdrawalPreview?.fixedMaturityDate || closurePreview.maturityDate).toLocaleDateString('en-GB')}) कायम राहील.
                         </div>
-                      )}
+
+                        <div className="flex justify-end">
+                          <button
+                            type="button"
+                            onClick={handleExecuteWithdrawal}
+                            disabled={
+                              loading ||
+                              typedWithdrawalAmount <= 0 ||
+                              typedWithdrawalAmount > closurePreview.totalDepositedAmount ||
+                              !isVoucherBalanced
+                            }
+                            className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded font-bold text-xs shadow-xs cursor-pointer flex items-center gap-1.5 transition"
+                          >
+                            <BanknotesIcon className="w-4 h-4" />
+                            <span>💸 विड्रॉल सेव्ह करा व व्हाउचर जनरेट करा (₹ {effectiveNetPayable.toLocaleString('en-IN', { minimumFractionDigits: 2 })})</span>
+                          </button>
+                        </div>
+                      </div>
                     </div>
 
                     {/* Past Withdrawals History */}
                     {withdrawalHistory.length > 0 && (
                       <div className="border border-gray-200 rounded overflow-hidden">
                         <div className="bg-slate-100 px-3 py-1.5 font-bold text-[11px] text-gray-700 border-b border-gray-200 flex items-center justify-between">
-                          <span>📜 या खात्याचा पूर्वीचा विड्रॉल इतिहास (Past Withdrawals & Cycles)</span>
+                          <span>📜 या खात्याचा पूर्वीचा विड्रॉल इतिहास (Past Withdrawals &amp; Cycles)</span>
                           <span className="text-[10px] font-mono text-gray-500">{withdrawalHistory.length} नोंदी</span>
                         </div>
                         <table className="w-full text-left text-[11px] border-collapse leading-tight">
@@ -1867,7 +2215,8 @@ const PigmyClosureMaster: React.FC<PigmyClosureMasterProps> = ({
                               <th className="p-1.5 text-center whitespace-nowrap">सायकल #</th>
                               <th className="p-1.5 whitespace-nowrap">तारीख</th>
                               <th className="p-1.5 text-right whitespace-nowrap">मुद्दल</th>
-                              <th className="p-1.5 text-right whitespace-nowrap">कपात</th>
+                              <th className="p-1.5 text-right whitespace-nowrap">कमिशन कपात (-)</th>
+                              <th className="p-1.5 text-right whitespace-nowrap">व्याज नावे (+)</th>
                               <th className="p-1.5 text-right whitespace-nowrap">देय परतावा</th>
                               <th className="p-1.5 whitespace-nowrap">पेमेंट माध्यम</th>
                               <th className="p-1.5 text-right whitespace-nowrap">उर्वरित शिल्लक</th>
@@ -1880,7 +2229,18 @@ const PigmyClosureMaster: React.FC<PigmyClosureMasterProps> = ({
                                 <td className="p-1.5 text-center font-bold text-[#9A3412] align-middle">#{item.cycleNumber}</td>
                                 <td className="p-1.5 align-middle">{new Date(item.withdrawalDate).toLocaleDateString('en-GB')}</td>
                                 <td className="p-1.5 text-right font-bold text-gray-800 align-middle">₹{item.requestedAmount.toFixed(2)}</td>
-                                <td className="p-1.5 text-right text-rose-600 align-middle">₹{item.penaltyAmount.toFixed(2)}</td>
+                                <td className="p-1.5 text-right text-rose-600 align-middle" title={item.deductionLedgerName || ''}>
+                                  <div>₹{item.penaltyAmount.toFixed(2)}</div>
+                                  {item.penaltyAmount > 0 && item.deductionLedgerName && (
+                                    <div className="font-sans text-[9px] text-rose-700/80 truncate max-w-[140px] ml-auto">{item.deductionLedgerName}</div>
+                                  )}
+                                </td>
+                                <td className="p-1.5 text-right text-emerald-700 align-middle" title={item.interestDebitLedgerName || ''}>
+                                  <div>₹{Number(item.interestAmount || 0).toFixed(2)}</div>
+                                  {Number(item.interestAmount || 0) > 0 && item.interestDebitLedgerName && (
+                                    <div className="font-sans text-[9px] text-emerald-800/80 truncate max-w-[140px] ml-auto">{item.interestDebitLedgerName}</div>
+                                  )}
+                                </td>
                                 <td className="p-1.5 text-right font-bold text-emerald-700 align-middle">₹{item.netPaidAmount.toFixed(2)}</td>
                                 <td className="p-1.5 font-sans text-[10px] font-bold text-slate-700 align-middle">{item.paymentMode || 'Cash'}</td>
                                 <td className="p-1.5 text-right font-bold text-[#5A1A14] align-middle">₹{item.remainingBalance.toFixed(2)}</td>
@@ -2061,14 +2421,16 @@ const PigmyClosureMaster: React.FC<PigmyClosureMasterProps> = ({
                   {receiptModalData.penaltyAmount > 0 && (
                     <tr>
                       <td className="px-2 py-1 border-r border-gray-400 text-rose-800 align-middle">
-                        वजा: मुदतपूर्व पिग्मी कमिशन / दंड कपात
+                        वजा: पिग्मी कमिशन कपात{receiptModalData.deductionLedgerName ? ` (${receiptModalData.deductionLedgerName})` : ''}
                       </td>
                       <td className="px-2 py-1 text-right font-mono font-bold text-rose-700 align-middle">- {receiptModalData.penaltyAmount.toFixed(2)}</td>
                     </tr>
                   )}
                   {receiptModalData.interestAmount > 0 && (
                     <tr>
-                      <td className="px-2 py-1 border-r border-gray-400 text-emerald-800 align-middle">अधिक: देय पिग्मी व्याज</td>
+                      <td className="px-2 py-1 border-r border-gray-400 text-emerald-800 align-middle">
+                        अधिक: पिग्मी व्याज नावे{receiptModalData.interestDebitLedgerName ? ` (${receiptModalData.interestDebitLedgerName})` : ''}
+                      </td>
                       <td className="px-2 py-1 text-right font-mono font-bold text-emerald-700 align-middle">+ {receiptModalData.interestAmount.toFixed(2)}</td>
                     </tr>
                   )}

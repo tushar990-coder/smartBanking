@@ -579,22 +579,27 @@ export default function RdOpeningBalanceMigration() {
 
   const handleExportExcel = () => {
     if (filteredAccounts.length === 0) return alert('एक्सपोर्ट करण्यासाठी डेटा उपलब्ध नाही.');
-    const rows = filteredAccounts.map((acc, i) => ({
-      'अ.क्र.': i + 1,
-      'खाते क्र.': acc.accountNo,
-      'जुना खाते क्र.': acc.legacyAccountNumber || '-',
-      'ग्राहक CIF': acc.cifNo || acc.customer?.cifNo || (acc.customerID ? `CUST-${acc.customerID}` : (acc.member?.memberCode || '-')),
-      'खातेदाराचे नाव': acc.customerName || (acc.customer ? [acc.customer.firstName, acc.customer.middleName, acc.customer.lastName].filter(Boolean).join(' ') : (acc.member ? [acc.member.firstName, acc.member.middleName, acc.member.lastName].filter(Boolean).join(' ') : '-')),
-      'योजनेचे नाव': acc.rdScheme?.schemeName || '-',
-      'हप्ता रक्कम (₹)': acc.installmentAmount || 0,
-      'जमा हप्ते संख्या': acc.totalPaidInstallments || 0,
-      'एकूण जमा मुद्दल (₹)': acc.totalDepositedAmount || 0,
-      'साचलेले जुने व्याज (₹)': acc.legacyAccruedInt || 0,
-      'व्याजदर (%)': `${acc.interestRate || 0}%`,
-      'उघडल्याचा दिनांक': acc.openingDate ? acc.openingDate.split('T')[0] : '-',
-      'मुदतपूर्ती दिनांक': acc.maturityDate ? acc.maturityDate.split('T')[0] : '-',
-      'स्थिती': acc.status === 'Active' ? 'सक्रिय' : 'बंद'
-    }));
+    const rows = filteredAccounts.map((acc, i) => {
+      const obAmt = Number(acc.openingBalance !== undefined && acc.openingBalance !== null ? acc.openingBalance : (acc.totalDepositedAmount || 0));
+      const obInst = acc.openingPaidInstallments !== undefined && acc.openingPaidInstallments !== null ? acc.openingPaidInstallments : (acc.totalPaidInstallments || 0);
+      return {
+        'अ.क्र.': i + 1,
+        'खाते क्र.': acc.accountNo,
+        'जुना खाते क्र.': acc.legacyAccountNumber || '-',
+        'ग्राहक CIF': acc.cifNo || acc.customer?.cifNo || (acc.customerID ? `CUST-${acc.customerID}` : (acc.member?.memberCode || '-')),
+        'खातेदाराचे नाव': acc.customerName || (acc.customer ? [acc.customer.firstName, acc.customer.middleName, acc.customer.lastName].filter(Boolean).join(' ') : (acc.member ? [acc.member.firstName, acc.member.middleName, acc.member.lastName].filter(Boolean).join(' ') : '-')),
+        'योजनेचे नाव': acc.rdScheme?.schemeName || acc.schemeName || '-',
+        'हप्ता रक्कम (₹)': acc.installmentAmount || 0,
+        'आरंभिक हप्ते': obInst,
+        'आरंभिक जमा मुद्दल (₹)': obAmt,
+        'सध्याची जमा शिल्लक (₹)': Number(acc.totalDepositedAmount || 0),
+        'साचलेले जुने व्याज (₹)': acc.legacyAccruedInt || 0,
+        'व्याजदर (%)': `${acc.interestRate || 0}%`,
+        'उघडल्याचा दिनांक': acc.openingDate ? acc.openingDate.split('T')[0] : '-',
+        'मुदतपूर्ती दिनांक': acc.maturityDate ? acc.maturityDate.split('T')[0] : '-',
+        'स्थिती': acc.status === 'Active' ? 'सक्रिय' : 'बंद'
+      };
+    });
 
     const ws = XLSX.utils.json_to_sheet(rows);
     const wb = XLSX.utils.book_new();
@@ -656,12 +661,16 @@ export default function RdOpeningBalanceMigration() {
     return accNo.includes(term) || legNo.includes(term) || custName.includes(term) || cif.includes(term) || mob.includes(term) || sch.includes(term);
   });
 
+  const getRdOpeningAmount = (a: any) =>
+    Number(a.openingBalance !== undefined && a.openingBalance !== null ? a.openingBalance : (a.totalDepositedAmount || 0));
+
   const filteredInstallmentTotal = filteredAccounts.reduce((s, a) => s + Number(a.installmentAmount || 0), 0);
-  const filteredDepositedTotal = filteredAccounts.reduce((s, a) => s + Number(a.totalDepositedAmount || 0), 0);
+  const filteredDepositedTotal = filteredAccounts.reduce((s, a) => s + getRdOpeningAmount(a), 0);
+  const filteredCurrentTotal = filteredAccounts.reduce((s, a) => s + Number(a.totalDepositedAmount || 0), 0);
   const filteredMaturityTotal = filteredAccounts.reduce((s, a) => s + Number(a.maturityAmount || 0), 0);
 
-  // KPI Calculations
-  const totalDeposited = migratedAccounts.reduce((sum, a) => sum + (a.totalDepositedAmount || 0), 0);
+  // KPI Calculations (strictly based on immutable 31/03 opening balance)
+  const totalDeposited = migratedAccounts.reduce((sum, a) => sum + getRdOpeningAmount(a), 0);
   const totalAccrued = migratedAccounts.reduce((sum, a) => sum + (a.legacyAccruedInt || 0), 0);
   const avgRate = migratedAccounts.length > 0
     ? (migratedAccounts.reduce((sum, a) => sum + (a.interestRate || 0), 0) / migratedAccounts.length).toFixed(2)
@@ -670,7 +679,7 @@ export default function RdOpeningBalanceMigration() {
   const labelClass = 'block text-[11px] font-bold text-[#5A1A14] mb-0.5';
   const inputClass = 'w-full text-[11px] border border-amber-300/80 rounded-md px-2 py-1 focus:ring-2 focus:ring-[#B44814]/20 focus:border-[#B44814] focus:outline-none bg-white text-[#4A1410] font-medium transition duration-150 h-[28px]';
 
-  const maxOpeningDate = new Date().getMonth() > 2 ? `${new Date().getFullYear()}-03-31` : `${new Date().getFullYear() - 1}-03-31`;
+  const maxOpeningDate = new Date().toISOString().split('T')[0];
 
   return (
     <div className="p-2.5 sm:p-3.5 max-w-6xl mx-auto min-h-full flex flex-col cbs-page-canvas text-[11px] font-sans">
@@ -1325,8 +1334,9 @@ export default function RdOpeningBalanceMigration() {
                       <th className="text-center border-r border-amber-200/20">उघडल्याचा दिनांक</th>
                       <th className="text-center border-r border-amber-200/20">कालावधी</th>
                       <th className="text-right border-r border-amber-200/20">मासिक हप्ता (₹)</th>
-                      <th className="text-center border-r border-amber-200/20">जमा हप्ते</th>
-                      <th className="text-right border-r border-amber-200/20">एकूण जमा मुद्दल (₹)</th>
+                      <th className="text-center border-r border-amber-200/20">आरंभिक हप्ते</th>
+                      <th className="text-right border-r border-amber-200/20">आरंभिक जमा मुद्दल (₹)</th>
+                      <th className="text-right border-r border-amber-200/20">सध्याची शिल्लक (₹)</th>
                       <th className="text-center border-r border-amber-200/20">व्याजदर (%)</th>
                       <th className="text-center border-r border-amber-200/20">मुदतपूर्ती दिनांक</th>
                       <th className="text-right border-r border-amber-200/20">परिपक्वता रक्कम (₹)</th>
@@ -1381,7 +1391,8 @@ export default function RdOpeningBalanceMigration() {
                           <td className="text-center font-mono text-[#5C3A2E] border-r border-amber-100">{formatDateDisplay(acc.openingDate)}</td>
                           <td className="text-center font-mono text-[#5C3A2E] border-r border-amber-100">{acc.durationMonths ? `${acc.durationMonths} महिने` : '-'}</td>
                           <td className="text-right font-mono font-bold text-[#4A1410] border-r border-amber-100">₹{Number(acc.installmentAmount || 0).toLocaleString('en-IN')}</td>
-                          <td className="text-center font-mono font-bold text-[#7C2418] border-r border-amber-100">{acc.totalPaidInstallments || 0}</td>
+                          <td className="text-center font-mono font-bold text-[#7C2418] border-r border-amber-100">{acc.openingPaidInstallments ?? acc.totalPaidInstallments ?? 0}</td>
+                          <td className="text-right font-mono font-bold text-[#4A1410] border-r border-amber-100">₹{getRdOpeningAmount(acc).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
                           <td className="text-right font-mono font-bold text-emerald-700 border-r border-amber-100">₹{Number(acc.totalDepositedAmount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
                           <td className="text-center font-mono font-bold text-[#9A3412] border-r border-amber-100">{Number(acc.interestRate || 0).toFixed(2)}%</td>
                           <td className="text-center font-mono text-[#5C3A2E] border-r border-amber-100">{formatDateDisplay(acc.maturityDate)}</td>
@@ -1399,7 +1410,7 @@ export default function RdOpeningBalanceMigration() {
                     })}
                     {filteredAccounts.length === 0 && (
                       <tr>
-                        <td colSpan={19} className="px-6 py-10 text-center text-[#8C5E4F] font-bold bg-[#FFFBF7]">
+                        <td colSpan={20} className="px-6 py-10 text-center text-[#8C5E4F] font-bold bg-[#FFFBF7]">
                           कोणतेही स्थलांतरित आरडी खाते सापडले नाही.
                         </td>
                       </tr>
@@ -1415,8 +1426,11 @@ export default function RdOpeningBalanceMigration() {
                           ₹{filteredInstallmentTotal.toLocaleString('en-IN')}
                         </td>
                         <td className="px-2 py-1.5 border-r border-amber-200"></td>
-                        <td className="px-2 py-1.5 text-right font-mono text-[11px] text-emerald-800 border-r border-amber-200">
+                        <td className="px-2 py-1.5 text-right font-mono text-[11px] text-[#4A1410] border-r border-amber-200">
                           ₹{filteredDepositedTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                        </td>
+                        <td className="px-2 py-1.5 text-right font-mono text-[11px] text-emerald-800 border-r border-amber-200">
+                          ₹{filteredCurrentTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                         </td>
                         <td colSpan={2} className="px-2 py-1.5 border-r border-amber-200"></td>
                         <td className="px-2 py-1.5 text-right font-mono text-[11px] text-[#7C2418] border-r border-amber-200">

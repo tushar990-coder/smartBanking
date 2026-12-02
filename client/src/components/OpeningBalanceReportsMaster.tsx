@@ -1,0 +1,1558 @@
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import axios from 'axios';
+import * as XLSX from 'xlsx';
+import { toast } from 'react-hot-toast';
+import {
+  Search,
+  RefreshCw,
+  Building2,
+  FileSpreadsheet,
+  CheckCircle2,
+  AlertTriangle,
+  ChevronRight,
+  Calendar,
+  FileBarChart2
+} from 'lucide-react';
+import CbsReportLayout, { formatDisplayDate, CbsPaperSize, CbsSignatureTier } from './common/CbsReportLayout';
+import CbsDateInput from './common/CbsDateInput';
+import { useAuth } from '../context/AuthContext';
+import { getEffectiveBranchId, isHeadOfficeUser } from '../utils/branchAccess';
+
+type ModuleKey =
+  | 'summary'
+  | 'saving'
+  | 'fd'
+  | 'rd'
+  | 'pigmy'
+  | 'loan'
+  | 'share'
+  | 'investment'
+  | 'deadstock'
+  | 'cash'
+  | 'bank'
+  | 'branch-ledger'
+  | 'customer';
+
+type SelectedReportKey = '' | ModuleKey;
+
+interface MetaResponse {
+  branchId: number;
+  branchName: string;
+  financialYearId: number;
+  financialYearLabel: string;
+  financialYears: FinancialYearItem[];
+}
+
+interface SummaryModuleRow {
+  moduleKey: Exclude<ModuleKey, 'summary'>;
+  titleMr: string;
+  titleEn: string;
+  balanceSide: string;
+  accountCount: number;
+  principalTotal: number;
+  secondaryTotal: number;
+  secondaryLabel: string;
+  combinedTotal: number;
+  glOpeningTotal: number;
+  difference: number;
+  hasGlComparison: boolean;
+  isMatched: boolean;
+}
+
+interface FinancialYearItem {
+  financialYearID: number;
+  yearCode: string;
+  startDate: string;
+  endDate: string;
+  isActive: boolean;
+}
+
+interface SummaryResponse {
+  branchId: number;
+  branchName: string;
+  financialYearId: number;
+  effectiveCutoffDate?: string;
+  isAsOfMode?: boolean;
+  financialYearLabel: string;
+  financialYears: FinancialYearItem[];
+  trialBalanceCheck: {
+    totalDebit: number;
+    totalCredit: number;
+    difference: number;
+    isBalanced: boolean;
+    totalLedgers: number;
+  };
+  modules: SummaryModuleRow[];
+}
+
+interface ModuleReportResponse {
+  moduleKey: string;
+  titleMr: string;
+  titleEn: string;
+  branchName: string;
+  effectiveCutoffDate?: string;
+  isAsOfMode?: boolean;
+  filterLabel: string;
+  filterOptions: Array<{ id: number; name: string; count: number }>;
+  totals: Record<string, any>;
+  rows: any[];
+}
+
+const MODULE_META: Array<{ key: ModuleKey; dropdownLabel: string; shortMr: string; hasStatus?: boolean }> = [
+  { key: 'summary', dropdownLabel: '१. एकत्रित आरंभिक शिल्लक ताळमेळ (Consolidated Summary)', shortMr: 'एकत्रित ताळमेळ' },
+  { key: 'saving', dropdownLabel: '२. बचत खाते आरंभिक शिल्लक (Saving OB)', shortMr: 'बचत', hasStatus: true },
+  { key: 'fd', dropdownLabel: '३. मुदत ठेव आरंभिक शिल्लक (FD OB)', shortMr: 'मुदत ठेव (FD)', hasStatus: true },
+  { key: 'rd', dropdownLabel: '४. आवर्ती ठेव आरंभिक शिल्लक (RD OB)', shortMr: 'आवर्ती (RD)', hasStatus: true },
+  { key: 'pigmy', dropdownLabel: '५. पिग्मी ठेव आरंभिक शिल्लक (Pigmy OB)', shortMr: 'पिग्मी', hasStatus: true },
+  { key: 'loan', dropdownLabel: '६. कर्ज खाते आरंभिक शिल्लक (Loan OB)', shortMr: 'कर्ज', hasStatus: true },
+  { key: 'share', dropdownLabel: '७. शेअर (भाग भांडवल) आरंभिक शिल्लक (Share OB)', shortMr: 'शेअर्स', hasStatus: true },
+  { key: 'investment', dropdownLabel: '८. गुंतवणूक आरंभिक शिल्लक (Investment OB)', shortMr: 'गुंतवणूक', hasStatus: true },
+  { key: 'deadstock', dropdownLabel: '९. डेडस्टॉक / मालमत्ता आरंभिक शिल्लक (Deadstock OB)', shortMr: 'डेडस्टॉक', hasStatus: true },
+  { key: 'cash', dropdownLabel: '१०. रोख आरंभिक शिल्लक (Cash OB)', shortMr: 'रोख' },
+  { key: 'bank', dropdownLabel: '११. बँक आरंभिक शिल्लक (Bank OB)', shortMr: 'बँक' },
+  { key: 'branch-ledger', dropdownLabel: '१२. शाखानिहाय व इतर लेजर शिल्लक (Branch & Ledger OB)', shortMr: 'शाखानिहाय लेजर' },
+  { key: 'customer', dropdownLabel: '१३. खातेदारनिहाय आरंभिक शिल्लक (Customer OB)', shortMr: 'खातेदार OB' }
+];
+
+const fmtCurrency = (n: number | null | undefined) =>
+  Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+const fmtDateCell = (val?: string | null) => {
+  if (!val) return '-';
+  return formatDisplayDate(val);
+};
+
+const OpeningBalanceReportsMaster: React.FC = () => {
+  const { user, globalBranchId } = useAuth();
+  const isHOUser = isHeadOfficeUser(user);
+  const effectiveBranch = getEffectiveBranchId(user, globalBranchId);
+  const initialBranchId = typeof effectiveBranch === 'number' && effectiveBranch > 0
+    ? effectiveBranch
+    : (isHOUser ? 0 : (user?.branchID || 1));
+
+  // Default to empty ('') — NO heavy report loads until user explicitly selects a report from dropdown
+  const [activeModule, setActiveModule] = useState<SelectedReportKey>('');
+  const [branchId, setBranchId] = useState<number>(initialBranchId);
+  const [financialYearId, setFinancialYearId] = useState<number>(0);
+  const [asOfDate, setAsOfDate] = useState<string>('');
+  const [financialYears, setFinancialYears] = useState<FinancialYearItem[]>([]);
+  const [metaLoaded, setMetaLoaded] = useState<boolean>(false);
+  const [selectedFilterId, setSelectedFilterId] = useState<number>(0);
+  const [statusFilter, setStatusFilter] = useState<string>('ALL');
+  const [searchTerm, setSearchTerm] = useState<string>('');
+  const [paperSize] = useState<CbsPaperSize>('a4-landscape');
+  const [signatureTier, setSignatureTier] = useState<CbsSignatureTier>('3-tier');
+
+  const [branches, setBranches] = useState<any[]>([]);
+  const [sansthaDetail, setSansthaDetail] = useState<any>(null);
+  const [summaryData, setSummaryData] = useState<SummaryResponse | null>(null);
+  const [moduleData, setModuleData] = useState<ModuleReportResponse | null>(null);
+  const [loading, setLoading] = useState<boolean>(false);
+  const [exportingAll, setExportingAll] = useState<boolean>(false);
+
+  // Per-session in-memory response caches & sequence guard against out-of-order responses
+  const summaryCacheRef = useRef<Record<string, SummaryResponse>>({});
+  const moduleCacheRef = useRef<Record<string, ModuleReportResponse>>({});
+  const requestSeqRef = useRef<number>(0);
+
+  // Lightweight initial load ONLY (meta + branches + sanstha — zero heavy report queries)
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([
+      axios.get<MetaResponse>('/api/OpeningBalanceReports/meta', {
+        params: { branchId: initialBranchId > 0 ? initialBranchId : undefined }
+      }).catch(() => ({ data: null as MetaResponse | null })),
+      axios.get('/api/Branches').catch(() => ({ data: [] })),
+      axios.get('/api/SansthaDetails').catch(() => ({ data: null }))
+    ]).then(([metaRes, brRes, sanRes]) => {
+      if (cancelled) return;
+      if (metaRes.data) {
+        setFinancialYears(Array.isArray(metaRes.data.financialYears) ? metaRes.data.financialYears : []);
+        if (metaRes.data.financialYearId > 0) {
+          setFinancialYearId(metaRes.data.financialYearId);
+        }
+      }
+      setBranches(Array.isArray(brRes.data) ? brRes.data : []);
+      if (Array.isArray(sanRes.data) && sanRes.data.length > 0) setSansthaDetail(sanRes.data[0]);
+      else if (sanRes.data) setSansthaDetail(sanRes.data);
+      setMetaLoaded(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [initialBranchId]);
+
+  const fetchSummary = useCallback(async (forceRefresh = false): Promise<SummaryResponse | null> => {
+    const cacheKey = `${branchId}|${financialYearId}|${asOfDate}`;
+    if (!forceRefresh && summaryCacheRef.current[cacheKey]) {
+      const cached = summaryCacheRef.current[cacheKey];
+      setSummaryData(cached);
+      return cached;
+    }
+
+    const seq = ++requestSeqRef.current;
+    setLoading(true);
+    try {
+      const res = await axios.get<SummaryResponse>('/api/OpeningBalanceReports/summary', {
+        params: {
+          branchId: branchId > 0 ? branchId : undefined,
+          financialYearId: financialYearId > 0 ? financialYearId : undefined,
+          asOfDate: asOfDate || undefined
+        }
+      });
+      summaryCacheRef.current[cacheKey] = res.data;
+      if (seq === requestSeqRef.current) {
+        setSummaryData(res.data);
+        if (res.data?.financialYears?.length && financialYears.length === 0) {
+          setFinancialYears(res.data.financialYears);
+        }
+      }
+      return res.data;
+    } catch (err: any) {
+      if (seq === requestSeqRef.current) {
+        toast.error(err?.response?.data?.message || 'आरंभिक शिल्लक सारांश लोड करताना त्रुटी आली.');
+      }
+      return null;
+    } finally {
+      if (seq === requestSeqRef.current) setLoading(false);
+    }
+  }, [branchId, financialYearId, asOfDate, financialYears.length]);
+
+  const fetchModuleReport = useCallback(async (
+    modKey: Exclude<ModuleKey, 'summary'>,
+    forceRefresh = false
+  ): Promise<ModuleReportResponse | null> => {
+    const fyOrDateScoped = modKey === 'rd' || modKey === 'pigmy' || modKey === 'cash' || modKey === 'bank' || modKey === 'branch-ledger';
+    const cacheKey = `${modKey}|${branchId}|${fyOrDateScoped ? financialYearId : 0}|${fyOrDateScoped ? asOfDate : ''}|${selectedFilterId}|${statusFilter}`;
+    if (!forceRefresh && moduleCacheRef.current[cacheKey]) {
+      setModuleData(moduleCacheRef.current[cacheKey]);
+      return moduleCacheRef.current[cacheKey];
+    }
+
+    const seq = ++requestSeqRef.current;
+    setLoading(true);
+    try {
+      const res = await axios.get<ModuleReportResponse>(`/api/OpeningBalanceReports/module/${modKey}`, {
+        params: {
+          branchId: branchId > 0 ? branchId : undefined,
+          financialYearId: fyOrDateScoped && financialYearId > 0 ? financialYearId : undefined,
+          asOfDate: fyOrDateScoped && asOfDate ? asOfDate : undefined,
+          schemeId: selectedFilterId > 0 ? selectedFilterId : undefined,
+          status: statusFilter !== 'ALL' ? statusFilter : undefined
+        }
+      });
+      moduleCacheRef.current[cacheKey] = res.data;
+      if (seq === requestSeqRef.current) {
+        setModuleData(res.data);
+      }
+      return res.data;
+    } catch (err: any) {
+      if (seq === requestSeqRef.current) {
+        toast.error(err?.response?.data?.message || 'मॉड्यूल अहवाल लोड करताना त्रुटी आली.');
+        setModuleData(null);
+      }
+      return null;
+    } finally {
+      if (seq === requestSeqRef.current) setLoading(false);
+    }
+  }, [branchId, financialYearId, asOfDate, selectedFilterId, statusFilter]);
+
+  // Trigger report load ONLY when user has selected a report AND lightweight meta has resolved
+  useEffect(() => {
+    if (!metaLoaded) return;
+    if (!activeModule) {
+      setModuleData(null);
+      setLoading(false);
+      return;
+    }
+    if (activeModule === 'summary') {
+      setModuleData(null);
+      fetchSummary(false);
+      return;
+    }
+    fetchModuleReport(activeModule, false);
+  }, [metaLoaded, activeModule, branchId, financialYearId, asOfDate, selectedFilterId, statusFilter, fetchSummary, fetchModuleReport]);
+
+  const handleModuleSwitch = (next: SelectedReportKey) => {
+    setActiveModule(next);
+    setSelectedFilterId(0);
+    setStatusFilter('ALL');
+    setSearchTerm('');
+    if (!next) {
+      setModuleData(null);
+    }
+  };
+
+  const handleRefreshCurrent = () => {
+    if (!activeModule) return;
+    if (activeModule === 'summary') {
+      const cacheKey = `${branchId}|${financialYearId}|${asOfDate}`;
+      delete summaryCacheRef.current[cacheKey];
+      fetchSummary(true);
+    } else {
+      const fyOrDateScoped = activeModule === 'rd' || activeModule === 'pigmy' || activeModule === 'cash' || activeModule === 'bank' || activeModule === 'branch-ledger';
+      const cacheKey = `${activeModule}|${branchId}|${fyOrDateScoped ? financialYearId : 0}|${fyOrDateScoped ? asOfDate : ''}|${selectedFilterId}|${statusFilter}`;
+      delete moduleCacheRef.current[cacheKey];
+      fetchModuleReport(activeModule, true);
+    }
+  };
+
+  const filteredRows = useMemo(() => {
+    if (!moduleData?.rows) return [];
+    const term = searchTerm.trim().toLowerCase();
+    if (!term) return moduleData.rows;
+    return moduleData.rows.filter((r) =>
+      Object.values(r).some((v) => v !== null && v !== undefined && String(v).toLowerCase().includes(term))
+    );
+  }, [moduleData, searchTerm]);
+
+  const activeMeta = activeModule ? MODULE_META.find((m) => m.key === activeModule) : undefined;
+  const activeBranchName = branchId > 0
+    ? (branches.find((b) => Number(b.branchID) === branchId)?.branchName || summaryData?.branchName || 'शाखा')
+    : 'सर्व शाखा (All Branches)';
+
+  const buildModuleExcelRows = (modKey: string, rows: any[]): any[] => {
+    switch (modKey) {
+      case 'saving':
+        return rows.map((r, i) => ({
+          'अ.क्र.': i + 1,
+          'नवीन खाते क्र.': r.accountNo,
+          'जुना खाते क्र.': r.legacyAccountNo || '-',
+          'CIF क्र.': r.cifNo || '-',
+          'खातेदाराचे नाव': r.customerName,
+          'शाखा': r.branchName,
+          'योजना / लेजर': r.schemeName,
+          'उघडल्याची तारीख': fmtDateCell(r.openingDate),
+          'व्याज दर (%)': r.interestRate,
+          'सुरुवातीची शिल्लक (₹)': Number(r.openingBalance || 0),
+          'सध्याची शिल्लक (₹)': Number(r.currentBalance || 0),
+          'स्थिती': r.status
+        }));
+      case 'fd':
+        return rows.map((r, i) => ({
+          'अ.क्र.': i + 1,
+          'नवीन पावती क्र.': r.accountNo,
+          'जुनी पावती क्र.': r.legacyAccountNo || '-',
+          'CIF क्र.': r.cifNo || '-',
+          'खातेदाराचे नाव': r.customerName,
+          'योजना': r.schemeName,
+          'ठेव तारीख': fmtDateCell(r.openingDate),
+          'व्याज %': r.interestRate,
+          'ठेव मुद्दल (₹)': Number(r.depositAmount || 0),
+          'साचलेले जुने व्याज (₹)': Number(r.legacyAccruedInt || 0),
+          'कॅपिटलाइज्ड एकूण (₹)': Number(r.capitalizedTotal || 0),
+          'मुदतपूर्ती तारीख': fmtDateCell(r.maturityDate),
+          'मुदतपूर्ती रक्कम (₹)': Number(r.maturityAmount || 0),
+          'स्थिती': r.status
+        }));
+      case 'rd':
+        return rows.map((r, i) => ({
+          'अ.क्र.': i + 1,
+          'खाते क्र.': r.accountNo,
+          'जुना खाते क्र.': r.legacyAccountNo || '-',
+          'CIF क्र.': r.cifNo || '-',
+          'खातेदाराचे नाव': r.customerName,
+          'योजना': r.schemeName,
+          'सुरुवात तारीख': fmtDateCell(r.openingDate),
+          'मासिक हप्ता (₹)': Number(r.installmentAmount || 0),
+          'भरलेले हप्ते': r.paidInstallments || 0,
+          'व्याज %': r.interestRate,
+          'आरंभिक जमा मुद्दल (₹)': Number(r.depositAmount || 0),
+          'सध्याची शिल्लक (₹)': Number(r.currentBalance ?? r.depositAmount ?? 0),
+          'साचलेले जुने व्याज (₹)': Number(r.legacyAccruedInt || 0),
+          'मुदत तारीख': fmtDateCell(r.maturityDate),
+          'स्थिती': r.status
+        }));
+      case 'pigmy':
+        return rows.map((r, i) => ({
+          'अ.क्र.': i + 1,
+          'खाते क्र.': r.accountNo,
+          'जुना खाते क्र.': r.legacyAccountNo || '-',
+          'CIF क्र.': r.cifNo || '-',
+          'खातेदाराचे नाव': r.customerName,
+          'एजंट नाव': r.agentName,
+          'योजना': r.schemeName,
+          'अखेर तारीख': fmtDateCell(r.asOfDate),
+          'स्थलांतरित शिल्लक (₹)': Number(r.openingBalance || 0),
+          'सध्याची शिल्लक (₹)': Number(r.currentBalance || 0),
+          'स्थिती': r.status
+        }));
+      case 'loan':
+        return rows.map((r, i) => ({
+          'अ.क्र.': i + 1,
+          'कर्ज खाते क्र.': r.accountNo,
+          'जुना खाते क्र.': r.legacyAccountNo || '-',
+          'CIF क्र.': r.cifNo || '-',
+          'कर्जदाराचे नाव': r.customerName,
+          'कर्ज प्रकार': r.schemeName,
+          'वाटप तारीख': fmtDateCell(r.openingDate),
+          'मंजूर रक्कम (₹)': Number(r.sanctionedAmount || 0),
+          'व्याज %': r.interestRate,
+          'मुद्दल बाकी (₹)': Number(r.principalBalance || 0),
+          'व्याज बाकी (₹)': Number(r.interestBalance || 0),
+          'दंड व्याज बाकी (₹)': Number(r.overdueBalance || 0),
+          'एकूण कर्ज बाकी (₹)': Number(r.totalOutstanding || 0),
+          'स्थिती': r.status
+        }));
+      case 'share':
+        return rows.map((r, i) => ({
+          'अ.क्र.': i + 1,
+          'खाते क्र.': r.accountNo,
+          'सभासद क्र.': r.memberCode || '-',
+          'जुना सभासद क्र.': r.legacyMemberNo || '-',
+          'CIF क्र.': r.cifNo || '-',
+          'सभासद नाव': r.customerName,
+          'प्रमाणपत्र क्र.': r.certificateNo || '-',
+          'शेअर क्र.': r.shareRange || '-',
+          'शेअर संख्या': Number(r.shareCount || 0),
+          'दर्शनी मूल्य (₹)': Number(r.faceValue || 0),
+          'एकूण भाग भांडवल (₹)': Number(r.shareAmount || 0),
+          'देय लाभांश (₹)': Number(r.dividendPayable || 0),
+          'दिनांक': fmtDateCell(r.openingDate)
+        }));
+      case 'investment':
+        return rows.map((r, i) => ({
+          'अ.क्र.': i + 1,
+          'गुंतवणूक क्र.': r.investmentNo,
+          'जुनी पावती क्र.': r.oldInvestmentNo || '-',
+          'संस्था / बँक': r.institutionName,
+          'योजना': r.schemeName,
+          'गुंतवणूक तारीख': fmtDateCell(r.investmentDate),
+          'व्याज %': r.interestRate,
+          'मुद्दल (₹)': Number(r.principalAmount || 0),
+          'पुस्तक मूल्य (₹)': Number(r.bookValue || 0),
+          'साचलेले व्याज (₹)': Number(r.accruedInterest || 0),
+          'मुदत तारीख': fmtDateCell(r.maturityDate),
+          'मुदतपूर्ती रक्कम (₹)': Number(r.maturityAmount || 0),
+          'स्थिती': r.status
+        }));
+      case 'deadstock':
+        return rows.map((r, i) => ({
+          'अ.क्र.': i + 1,
+          'मालमत्ता कोड': r.assetCode,
+          'मालमत्ता नाव': r.assetName,
+          'वर्गवारी': r.categoryName,
+          'शाखा': r.branchName,
+          'खरेदी तारीख': fmtDateCell(r.purchaseDate),
+          'मूळ किंमत (₹)': Number(r.originalCost || 0),
+          'साचलेला घसारा (₹)': Number(r.accumulatedDepreciation || 0),
+          'निव्वळ मूल्य / WDV (₹)': Number(r.currentBookValue || 0),
+          'ठिकाण': r.location || '-',
+          'स्थिती': r.status
+        }));
+      case 'cash':
+      case 'bank':
+      case 'branch-ledger':
+        return rows.map((r, i) => ({
+          'अ.क्र.': i + 1,
+          'शाखा': r.branchName,
+          'आर्थिक वर्ष': r.yearCode,
+          'खाते गट': r.groupName,
+          'लेजर नाव': r.ledgerName,
+          'स्वरूप': r.nature,
+          'नावे (Dr ₹)': Number(r.debitAmount || 0),
+          'जमा (Cr ₹)': Number(r.creditAmount || 0),
+          'शेरा': r.remarks || '-'
+        }));
+      case 'customer':
+        return rows.map((r, i) => ({
+          'अ.क्र.': i + 1,
+          'CIF क्र.': r.cifNo || '-',
+          'जुना ग्राहक क्र.': r.legacyCustomerNo || '-',
+          'खातेदाराचे नाव': r.customerName,
+          'शाखा': r.branchName,
+          'जी.एल. लेजर': r.ledgerName,
+          'स्रोत मॉड्यूल': r.sourceModule,
+          'नावे (Dr ₹)': Number(r.debitAmount || 0),
+          'जमा (Cr ₹)': Number(r.creditAmount || 0)
+        }));
+      default:
+        return rows;
+    }
+  };
+
+  const handleExportCurrentExcel = () => {
+    if (!activeModule) {
+      toast.error('कृपया प्रथम अहवाल प्रकार निवडा.');
+      return;
+    }
+    const todayTag = new Date().toISOString().split('T')[0];
+    if (activeModule === 'summary') {
+      if (!summaryData?.modules?.length) {
+        toast.error('एक्सपोर्ट करण्यासाठी डेटा उपलब्ध नाही.');
+        return;
+      }
+      const rows = summaryData.modules.map((m, i) => ({
+        'अ.क्र.': i + 1,
+        'मॉड्यूल': m.titleMr,
+        'बाजू': m.balanceSide,
+        'एकूण खाती': m.accountCount,
+        'मॉड्यूल मुद्दल / शिल्लक (₹)': m.principalTotal,
+        'साचलेले व्याज / लाभांश / घसारा (₹)': m.secondaryTotal,
+        'GL लेजर ओपनिंग (₹)': m.glOpeningTotal,
+        'तफावत (₹)': m.hasGlComparison ? m.difference : 0,
+        'स्थिती': !m.hasGlComparison ? 'थेट GL' : m.isMatched ? 'जुळले' : 'तफावत'
+      }));
+      const ws = XLSX.utils.json_to_sheet(rows);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Opening Balance Summary');
+      XLSX.writeFile(wb, `Opening_Balance_Summary_${todayTag}.xlsx`);
+      return;
+    }
+
+    if (!filteredRows.length) {
+      toast.error('एक्सपोर्ट करण्यासाठी डेटा उपलब्ध नाही.');
+      return;
+    }
+    const excelRows = buildModuleExcelRows(activeModule, filteredRows);
+    const ws = XLSX.utils.json_to_sheet(excelRows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, activeModule.toUpperCase().slice(0, 31));
+    XLSX.writeFile(wb, `Opening_Balance_${activeModule}_${todayTag}.xlsx`);
+  };
+
+  const handleExportAllModulesWorkbook = async () => {
+    setExportingAll(true);
+    try {
+      const cacheKey = `${branchId}|${financialYearId}|${asOfDate}`;
+      let activeSummary = summaryCacheRef.current[cacheKey] || null;
+      if (!activeSummary) {
+        const res = await axios.get<SummaryResponse>('/api/OpeningBalanceReports/summary', {
+          params: {
+            branchId: branchId > 0 ? branchId : undefined,
+            financialYearId: financialYearId > 0 ? financialYearId : undefined,
+            asOfDate: asOfDate || undefined
+          }
+        });
+        activeSummary = res.data;
+        summaryCacheRef.current[cacheKey] = activeSummary;
+      }
+      if (!activeSummary?.modules?.length) {
+        toast.error('एक्सपोर्ट करण्यासाठी डेटा उपलब्ध नाही.');
+        return;
+      }
+
+      const wb = XLSX.utils.book_new();
+      const summaryRows = activeSummary.modules.map((m, i) => ({
+        'अ.क्र.': i + 1,
+        'मॉड्यूल': m.titleMr,
+        'बाजू': m.balanceSide,
+        'एकूण खाती': m.accountCount,
+        'मॉड्यूल मुद्दल / शिल्लक (₹)': m.principalTotal,
+        'व्याज / लाभांश / घसारा (₹)': m.secondaryTotal,
+        'GL लेजर ओपनिंग (₹)': m.glOpeningTotal,
+        'तफावत (₹)': m.hasGlComparison ? m.difference : 0,
+        'स्थिती': !m.hasGlComparison ? 'थेट GL' : m.isMatched ? 'जुळले' : 'तफावत'
+      }));
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summaryRows), '00_Summary');
+
+      const populatedModules = activeSummary.modules.filter((m) => m.accountCount > 0);
+      const results = await Promise.all(
+        populatedModules.map((m) =>
+          axios
+            .get<ModuleReportResponse>(`/api/OpeningBalanceReports/module/${m.moduleKey}`, {
+              params: {
+                branchId: branchId > 0 ? branchId : undefined,
+                financialYearId: financialYearId > 0 ? financialYearId : undefined,
+                asOfDate: asOfDate || undefined
+              }
+            })
+            .then((r) => ({ key: m.moduleKey, label: m.titleEn, data: r.data }))
+            .catch(() => null)
+        )
+      );
+
+      results.forEach((item, idx) => {
+        if (!item || !item.data?.rows?.length) return;
+        const sheetRows = buildModuleExcelRows(item.key, item.data.rows);
+        const safeSheetName = `${String(idx + 1).padStart(2, '0')}_${item.label.replace(/[\\/*?:[\]]/g, '')}`.slice(0, 31);
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sheetRows), safeSheetName);
+      });
+
+      const todayTag = new Date().toISOString().split('T')[0];
+      XLSX.writeFile(wb, `All_Modules_Opening_Balance_Reports_${todayTag}.xlsx`);
+      toast.success(`एकत्रित Multi-Sheet Excel तयार झाली (${populatedModules.length + 1} शीट्स).`);
+    } catch {
+      toast.error('एकत्रित Excel तयार करताना त्रुटी आली.');
+    } finally {
+      setExportingAll(false);
+    }
+  };
+
+  const reportTitle = activeModule === 'summary'
+    ? 'एकत्रित आरंभिक शिल्लक ताळमेळ अहवाल'
+    : (moduleData?.titleMr || activeMeta?.shortMr || 'आरंभिक शिल्लक अहवाल');
+
+  const reportSubtitle = activeModule === 'summary'
+    ? 'Consolidated Module-wise Opening Balance & GL Reconciliation'
+    : (moduleData?.titleEn || 'Module Opening Balance Report');
+
+  const selectedFyObj = financialYears.find((fy) => fy.financialYearID === financialYearId);
+  const activeCutoffDateStr = asOfDate || (activeModule === 'summary' ? summaryData?.effectiveCutoffDate : moduleData?.effectiveCutoffDate) || '';
+  const periodBase = selectedFyObj
+    ? `आर्थिक वर्ष: ${selectedFyObj.yearCode} (${formatDisplayDate(selectedFyObj.startDate)} - ${formatDisplayDate(selectedFyObj.endDate)})`
+    : (summaryData?.financialYearLabel ? `आर्थिक वर्ष: ${summaryData.financialYearLabel}` : 'आरंभिक शिल्लक स्थिती');
+  const periodText = activeCutoffDateStr
+    ? `${periodBase} • अखेर तारीख: ${formatDisplayDate(activeCutoffDateStr)}`
+    : periodBase;
+
+  const signatureTitles = signatureTier === '4-tier'
+    ? [
+        { title: 'लिपिक / तयार करणार', subtitle: '(Clerk / Maker)' },
+        { title: 'लेखापाल / तपासनीस', subtitle: '(Accountant / Checker)' },
+        { title: 'व्यवस्थापक / शाखाधिकारी', subtitle: '(Manager / Secretary)' },
+        { title: 'अध्यक्ष / संचालक मंडळ', subtitle: '(Chairman / Director)' }
+      ]
+    : [
+        { title: 'लिपिक / तयार करणार', subtitle: '(Clerk / Maker)' },
+        { title: 'लेखापाल / तपासनीस', subtitle: '(Accountant / Checker)' },
+        { title: 'व्यवस्थापक / शाखाधिकारी', subtitle: '(Manager / Secretary)' }
+      ];
+
+  const renderSummaryBanner = () => {
+    if (activeModule === 'summary' && summaryData) {
+      const tb = summaryData.trialBalanceCheck;
+      const totalAccounts = summaryData.modules
+        .filter((m) => !['cash', 'bank', 'branch-ledger', 'customer'].includes(m.moduleKey))
+        .reduce((s, m) => s + m.accountCount, 0);
+      return (
+        <div className="border border-slate-900 bg-white p-2 my-1 text-xs">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 items-center">
+            <div className="border-r border-slate-300 pr-2">
+              <span className="text-slate-500 block text-[9.5px] uppercase font-bold">एकूण स्थलांतरित खाती (Sub-Ledgers)</span>
+              <strong className="text-primary font-mono text-xs">{totalAccounts.toLocaleString('en-IN')} खाती</strong>
+              <span className="block text-[9.5px] text-slate-600">GL लेजर्स: {tb.totalLedgers}</span>
+            </div>
+            <div className="border-r border-slate-300 pr-2">
+              <span className="text-slate-500 block text-[9.5px] uppercase font-bold">एकूण GL नावे शिल्लक (Total Dr)</span>
+              <strong className="text-rose-800 font-mono text-xs">₹ {fmtCurrency(tb.totalDebit)}</strong>
+            </div>
+            <div className="border-r border-slate-300 pr-2">
+              <span className="text-slate-500 block text-[9.5px] uppercase font-bold">एकूण GL जमा शिल्लक (Total Cr)</span>
+              <strong className="text-emerald-800 font-mono text-xs">₹ {fmtCurrency(tb.totalCredit)}</strong>
+            </div>
+            <div>
+              <span className="text-slate-500 block text-[9.5px] uppercase font-bold">ताळेबंद संतुलन (Dr vs Cr)</span>
+              {tb.isBalanced ? (
+                <strong className="text-emerald-700 font-mono text-xs flex items-center gap-1">
+                  <CheckCircle2 size={13} /> संतुलित (₹ 0.00)
+                </strong>
+              ) : (
+                <strong className="text-rose-700 font-mono text-xs flex items-center gap-1">
+                  <AlertTriangle size={13} /> तफावत: ₹ {fmtCurrency(Math.abs(tb.difference))}
+                </strong>
+              )}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (activeModule !== 'summary' && moduleData) {
+      const t = moduleData.totals || {};
+      const primaryAmount =
+        t.openingBalance ?? t.depositAmount ?? t.principalBalance ?? t.shareAmount ?? t.bookValue ?? t.currentBookValue ?? t.totalDebit ?? 0;
+      const secondaryAmount =
+        t.legacyAccruedInt ?? t.interestBalance ?? t.dividendPayable ?? t.accruedInterest ?? t.accumulatedDepreciation ?? t.totalCredit ?? t.currentBalance ?? 0;
+
+      return (
+        <div className="border border-slate-900 bg-white p-2 my-1 text-xs">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 items-center">
+            <div className="border-r border-slate-300 pr-2">
+              <span className="text-slate-500 block text-[9.5px] uppercase font-bold">निवडलेले मॉड्यूल</span>
+              <strong className="text-[#5A1A14] text-xs">{moduleData.titleMr}</strong>
+            </div>
+            <div className="border-r border-slate-300 pr-2">
+              <span className="text-slate-500 block text-[9.5px] uppercase font-bold">एकूण नोंदी</span>
+              <strong className="text-primary font-mono text-xs">{filteredRows.length.toLocaleString('en-IN')}</strong>
+            </div>
+            <div className="border-r border-slate-300 pr-2">
+              <span className="text-slate-500 block text-[9.5px] uppercase font-bold">मुख्य आरंभिक शिल्लक / नावे</span>
+              <strong className="text-emerald-800 font-mono text-xs">₹ {fmtCurrency(primaryAmount)}</strong>
+            </div>
+            <div>
+              <span className="text-slate-500 block text-[9.5px] uppercase font-bold">व्याज / जमा / सध्याची शिल्लक</span>
+              <strong className="text-[#9A3412] font-mono text-xs">₹ {fmtCurrency(secondaryAmount)}</strong>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return null;
+  };
+
+  const renderModuleTable = () => {
+    if (activeModule === 'summary') {
+      const mods = summaryData?.modules || [];
+      return (
+        <div className="overflow-x-auto">
+          <table className="cbs-table w-full border-collapse border border-slate-900 text-xs">
+            <thead>
+              <tr className="bg-slate-100 text-slate-900 border-b border-slate-900 text-center font-bold text-[11px]">
+                <th className="border border-slate-900 py-1.5 px-1.5 w-[4%]">#</th>
+                <th className="border border-slate-900 py-1.5 px-2.5 text-left">मॉड्यूल नाव (Opening Balance Module)</th>
+                <th className="border border-slate-900 py-1.5 px-1.5 w-[7%]">बाजू</th>
+                <th className="border border-slate-900 py-1.5 px-2 w-[9%] text-right">खाती संख्या</th>
+                <th className="border border-slate-900 py-1.5 px-2 w-[15%] text-right">मॉड्यूल शिल्लक (₹)</th>
+                <th className="border border-slate-900 py-1.5 px-2 w-[15%] text-right">व्याज / लाभांश / घसारा (₹)</th>
+                <th className="border border-slate-900 py-1.5 px-2 w-[15%] text-right bg-amber-50/70">GL लेजर ओपनिंग (₹)</th>
+                <th className="border border-slate-900 py-1.5 px-2 w-[12%] text-right">तफावत (Diff ₹)</th>
+                <th className="border border-slate-900 py-1.5 px-2 w-[10%] no-print">तपशील</th>
+              </tr>
+            </thead>
+            <tbody>
+              {mods.map((m, idx) => (
+                <tr
+                  key={m.moduleKey}
+                  onClick={() => handleModuleSwitch(m.moduleKey)}
+                  className="hover:bg-amber-50/60 cursor-pointer text-[11px] transition-colors"
+                >
+                  <td className="border border-slate-900 py-1 px-1.5 text-center font-mono">{idx + 1}</td>
+                  <td className="border border-slate-900 py-1 px-2.5 font-bold text-[#5A1A14]">
+                    {m.titleMr} <span className="text-[10px] font-normal text-slate-500">({m.titleEn})</span>
+                  </td>
+                  <td className="border border-slate-900 py-1 px-1.5 text-center font-mono font-bold">
+                    <span className={`px-1.5 py-0.2 rounded text-[9.5px] border ${
+                      m.balanceSide === 'Dr'
+                        ? 'bg-rose-50 text-rose-800 border-rose-200'
+                        : m.balanceSide === 'Cr'
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                        : 'bg-slate-100 text-slate-700 border-slate-300'
+                    }`}>
+                      {m.balanceSide}
+                    </span>
+                  </td>
+                  <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-slate-800">
+                    {m.accountCount.toLocaleString('en-IN')}
+                  </td>
+                  <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-slate-900">
+                    ₹ {fmtCurrency(m.principalTotal)}
+                  </td>
+                  <td className="border border-slate-900 py-1 px-2 text-right font-mono text-[#7C2418]">
+                    {m.secondaryTotal > 0 ? (
+                      <span title={m.secondaryLabel}>₹ {fmtCurrency(m.secondaryTotal)}</span>
+                    ) : (
+                      <span className="text-slate-400">-</span>
+                    )}
+                  </td>
+                  <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-amber-950 bg-amber-50/40">
+                    ₹ {fmtCurrency(m.glOpeningTotal)}
+                  </td>
+                  <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold">
+                    {!m.hasGlComparison ? (
+                      <span className="text-[10px] text-slate-500 font-sans">थेट GL</span>
+                    ) : m.isMatched ? (
+                      <span className="text-emerald-700">✓ ₹ 0.00</span>
+                    ) : (
+                      <span className="text-rose-700">₹ {fmtCurrency(m.difference)}</span>
+                    )}
+                  </td>
+                  <td className="border border-slate-900 py-1 px-2 text-center no-print">
+                    <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-primary hover:underline">
+                      अहवाल पहा <ChevronRight size={11} />
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+    }
+
+    if (!filteredRows.length) return null;
+
+    // Detailed module tables
+    switch (activeModule) {
+      case 'saving': {
+        const sumOb = filteredRows.reduce((s, r) => s + Number(r.openingBalance || 0), 0);
+        const sumCur = filteredRows.reduce((s, r) => s + Number(r.currentBalance || 0), 0);
+        return (
+          <div className="overflow-x-auto">
+            <table className="cbs-table w-full border-collapse border border-slate-900 text-[11px]">
+              <thead>
+                <tr className="bg-slate-100 text-slate-900 font-bold text-center">
+                  <th className="border border-slate-900 py-1.5 px-1 w-[4%]">#</th>
+                  <th className="border border-slate-900 py-1.5 px-2">खाते क्र. / जुना क्र.</th>
+                  <th className="border border-slate-900 py-1.5 px-2 font-mono">CIF क्र.</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-left">खातेदाराचे नाव</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-left">योजना / लेजर</th>
+                  <th className="border border-slate-900 py-1.5 px-2">उघडल्याची तारीख</th>
+                  <th className="border border-slate-900 py-1.5 px-1">व्याज %</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-right bg-amber-50/70">सुरुवातीची शिल्लक (₹)</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-right">सध्याची शिल्लक (₹)</th>
+                  <th className="border border-slate-900 py-1.5 px-1.5">स्थिती</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredRows.map((r, i) => (
+                  <tr key={r.id || i} className="hover:bg-slate-50">
+                    <td className="border border-slate-900 py-1 px-1 text-center font-mono">{i + 1}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-center font-mono">
+                      <span className="font-bold">{r.accountNo}</span>
+                      {r.legacyAccountNo && <div className="text-[9.5px] text-amber-900">जुना: {r.legacyAccountNo}</div>}
+                    </td>
+                    <td className="border border-slate-900 py-1 px-2 text-center font-mono font-bold text-[#5A1A14]">{r.cifNo || '-'}</td>
+                    <td className="border border-slate-900 py-1 px-2 font-semibold">{r.customerName}</td>
+                    <td className="border border-slate-900 py-1 px-2">{r.schemeName}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-center font-mono">{fmtDateCell(r.openingDate)}</td>
+                    <td className="border border-slate-900 py-1 px-1 text-center font-mono">{r.interestRate}%</td>
+                    <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-emerald-800 bg-amber-50/30">{fmtCurrency(r.openingBalance)}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-right font-mono font-semibold">{fmtCurrency(r.currentBalance)}</td>
+                    <td className="border border-slate-900 py-1 px-1.5 text-center text-[10px] font-bold">{r.status}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr className="bg-slate-100 font-bold border-t-2 border-slate-900">
+                  <td colSpan={7} className="border border-slate-900 py-1.5 px-2 text-right">एकूण बचत आरंभिक शिल्लक ({filteredRows.length} खाती):</td>
+                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-emerald-900 bg-amber-100/60">₹ {fmtCurrency(sumOb)}</td>
+                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-bold">₹ {fmtCurrency(sumCur)}</td>
+                  <td className="border border-slate-900 py-1.5 px-1"></td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        );
+      }
+
+      case 'fd': {
+        const sumDep = filteredRows.reduce((s, r) => s + Number(r.depositAmount || 0), 0);
+        const sumInt = filteredRows.reduce((s, r) => s + Number(r.legacyAccruedInt || 0), 0);
+        const sumCap = filteredRows.reduce((s, r) => s + Number(r.capitalizedTotal || 0), 0);
+        const sumMat = filteredRows.reduce((s, r) => s + Number(r.maturityAmount || 0), 0);
+        return (
+          <div className="overflow-x-auto">
+            <table className="cbs-table w-full border-collapse border border-slate-900 text-[11px]">
+              <thead>
+                <tr className="bg-slate-100 text-slate-900 font-bold text-center">
+                  <th className="border border-slate-900 py-1.5 px-1 w-[3%]">#</th>
+                  <th className="border border-slate-900 py-1.5 px-2">पावती क्र. / जुनी</th>
+                  <th className="border border-slate-900 py-1.5 px-2 font-mono">CIF</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-left">खातेदाराचे नाव</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-left">योजना</th>
+                  <th className="border border-slate-900 py-1.5 px-1.5">ठेव तारीख</th>
+                  <th className="border border-slate-900 py-1.5 px-1">दर %</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-right">ठेव मुद्दल (₹)</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-right">साचलेले व्याज (₹)</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-right bg-amber-50/70">कॅपिटलाइज्ड एकूण (₹)</th>
+                  <th className="border border-slate-900 py-1.5 px-1.5">मुदत तारीख</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-right">मुदतपूर्ती (₹)</th>
+                  <th className="border border-slate-900 py-1.5 px-1">स्थिती</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredRows.map((r, i) => (
+                  <tr key={r.id || i} className="hover:bg-slate-50">
+                    <td className="border border-slate-900 py-1 px-1 text-center font-mono">{i + 1}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-center font-mono">
+                      <span className="font-bold">{r.accountNo}</span>
+                      {r.legacyAccountNo && <div className="text-[9.5px] text-amber-900">जुनी: {r.legacyAccountNo}</div>}
+                    </td>
+                    <td className="border border-slate-900 py-1 px-2 text-center font-mono font-bold text-[#5A1A14]">{r.cifNo || '-'}</td>
+                    <td className="border border-slate-900 py-1 px-2 font-semibold">{r.customerName}</td>
+                    <td className="border border-slate-900 py-1 px-2">{r.schemeName}</td>
+                    <td className="border border-slate-900 py-1 px-1.5 text-center font-mono">{fmtDateCell(r.openingDate)}</td>
+                    <td className="border border-slate-900 py-1 px-1 text-center font-mono">{r.interestRate}%</td>
+                    <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-emerald-800">{fmtCurrency(r.depositAmount)}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-right font-mono text-[#7C2418]">{fmtCurrency(r.legacyAccruedInt)}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-amber-950 bg-amber-50/30">{fmtCurrency(r.capitalizedTotal)}</td>
+                    <td className="border border-slate-900 py-1 px-1.5 text-center font-mono">{fmtDateCell(r.maturityDate)}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-right font-mono">{fmtCurrency(r.maturityAmount)}</td>
+                    <td className="border border-slate-900 py-1 px-1 text-center text-[10px] font-bold">{r.status}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr className="bg-slate-100 font-bold border-t-2 border-slate-900">
+                  <td colSpan={7} className="border border-slate-900 py-1.5 px-2 text-right">एकूण FD आरंभिक शिल्लक ({filteredRows.length} पावत्या):</td>
+                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-emerald-900">₹ {fmtCurrency(sumDep)}</td>
+                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-bold text-[#7C2418]">₹ {fmtCurrency(sumInt)}</td>
+                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-amber-950 bg-amber-100/60">₹ {fmtCurrency(sumCap)}</td>
+                  <td className="border border-slate-900 py-1.5 px-1"></td>
+                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-bold">₹ {fmtCurrency(sumMat)}</td>
+                  <td className="border border-slate-900 py-1.5 px-1"></td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        );
+      }
+
+      case 'rd': {
+        const sumInst = filteredRows.reduce((s, r) => s + Number(r.installmentAmount || 0), 0);
+        const sumDep = filteredRows.reduce((s, r) => s + Number(r.depositAmount || 0), 0);
+        const sumInt = filteredRows.reduce((s, r) => s + Number(r.legacyAccruedInt || 0), 0);
+        const sumCur = filteredRows.reduce((s, r) => s + Number(r.currentBalance ?? r.depositAmount ?? 0), 0);
+        return (
+          <div className="overflow-x-auto">
+            <table className="cbs-table w-full border-collapse border border-slate-900 text-[11px]">
+              <thead>
+                <tr className="bg-slate-100 text-slate-900 font-bold text-center">
+                  <th className="border border-slate-900 py-1.5 px-1 w-[4%]">#</th>
+                  <th className="border border-slate-900 py-1.5 px-2">खाते क्र. / जुना</th>
+                  <th className="border border-slate-900 py-1.5 px-2 font-mono">CIF</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-left">खातेदाराचे नाव</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-left">योजना</th>
+                  <th className="border border-slate-900 py-1.5 px-2">सुरुवात तारीख</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-right">मासिक हप्ता (₹)</th>
+                  <th className="border border-slate-900 py-1.5 px-1">आरंभिक हप्ते</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-right bg-amber-50/70">आरंभिक मुद्दल (₹)</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-right">सध्याची शिल्लक (₹)</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-right">साचलेले व्याज (₹)</th>
+                  <th className="border border-slate-900 py-1.5 px-2">मुदत तारीख</th>
+                  <th className="border border-slate-900 py-1.5 px-1">स्थिती</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredRows.map((r, i) => (
+                  <tr key={r.id || i} className="hover:bg-slate-50">
+                    <td className="border border-slate-900 py-1 px-1 text-center font-mono">{i + 1}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-center font-mono">
+                      <span className="font-bold">{r.accountNo}</span>
+                      {r.legacyAccountNo && <div className="text-[9.5px] text-amber-900">जुना: {r.legacyAccountNo}</div>}
+                    </td>
+                    <td className="border border-slate-900 py-1 px-2 text-center font-mono font-bold text-[#5A1A14]">{r.cifNo || '-'}</td>
+                    <td className="border border-slate-900 py-1 px-2 font-semibold">{r.customerName}</td>
+                    <td className="border border-slate-900 py-1 px-2">{r.schemeName}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-center font-mono">{fmtDateCell(r.openingDate)}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-right font-mono">{fmtCurrency(r.installmentAmount)}</td>
+                    <td className="border border-slate-900 py-1 px-1 text-center font-mono">{r.paidInstallments}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-emerald-800 bg-amber-50/30">{fmtCurrency(r.depositAmount)}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-right font-mono">{fmtCurrency(r.currentBalance ?? r.depositAmount)}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-right font-mono text-[#7C2418]">{fmtCurrency(r.legacyAccruedInt)}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-center font-mono">{fmtDateCell(r.maturityDate)}</td>
+                    <td className="border border-slate-900 py-1 px-1 text-center text-[10px] font-bold">{r.status}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr className="bg-slate-100 font-bold border-t-2 border-slate-900">
+                  <td colSpan={6} className="border border-slate-900 py-1.5 px-2 text-right">एकूण RD आरंभिक शिल्लक ({filteredRows.length} खाती):</td>
+                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono">₹ {fmtCurrency(sumInst)}</td>
+                  <td className="border border-slate-900 py-1.5 px-1"></td>
+                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-emerald-900 bg-amber-100/60">₹ {fmtCurrency(sumDep)}</td>
+                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-bold">₹ {fmtCurrency(sumCur)}</td>
+                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-bold text-[#7C2418]">₹ {fmtCurrency(sumInt)}</td>
+                  <td colSpan={2} className="border border-slate-900 py-1.5 px-1"></td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        );
+      }
+
+      case 'pigmy': {
+        const sumOb = filteredRows.reduce((s, r) => s + Number(r.openingBalance || 0), 0);
+        const sumCur = filteredRows.reduce((s, r) => s + Number(r.currentBalance || 0), 0);
+        return (
+          <div className="overflow-x-auto">
+            <table className="cbs-table w-full border-collapse border border-slate-900 text-[11px]">
+              <thead>
+                <tr className="bg-slate-100 text-slate-900 font-bold text-center">
+                  <th className="border border-slate-900 py-1.5 px-1 w-[4%]">#</th>
+                  <th className="border border-slate-900 py-1.5 px-2">खाते क्र. / जुना</th>
+                  <th className="border border-slate-900 py-1.5 px-2 font-mono">CIF</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-left">खातेदाराचे नाव</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-left">एजंट नाव</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-left">योजना</th>
+                  <th className="border border-slate-900 py-1.5 px-2">अखेर तारीख</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-right bg-amber-50/70">स्थलांतरित शिल्लक (₹)</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-right">सध्याची शिल्लक (₹)</th>
+                  <th className="border border-slate-900 py-1.5 px-1.5">स्थिती</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredRows.map((r, i) => (
+                  <tr key={r.id || i} className="hover:bg-slate-50">
+                    <td className="border border-slate-900 py-1 px-1 text-center font-mono">{i + 1}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-center font-mono">
+                      <span className="font-bold">{r.accountNo}</span>
+                      {r.legacyAccountNo && <div className="text-[9.5px] text-amber-900">जुना: {r.legacyAccountNo}</div>}
+                    </td>
+                    <td className="border border-slate-900 py-1 px-2 text-center font-mono font-bold text-[#5A1A14]">{r.cifNo || '-'}</td>
+                    <td className="border border-slate-900 py-1 px-2 font-semibold">{r.customerName}</td>
+                    <td className="border border-slate-900 py-1 px-2">{r.agentName}</td>
+                    <td className="border border-slate-900 py-1 px-2">{r.schemeName}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-center font-mono">{fmtDateCell(r.asOfDate)}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-emerald-800 bg-amber-50/30">{fmtCurrency(r.openingBalance)}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-right font-mono">{fmtCurrency(r.currentBalance)}</td>
+                    <td className="border border-slate-900 py-1 px-1.5 text-center text-[10px] font-bold">{r.status}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr className="bg-slate-100 font-bold border-t-2 border-slate-900">
+                  <td colSpan={7} className="border border-slate-900 py-1.5 px-2 text-right">एकूण पिग्मी आरंभिक शिल्लक ({filteredRows.length} खाती):</td>
+                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-emerald-900 bg-amber-100/60">₹ {fmtCurrency(sumOb)}</td>
+                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-bold">₹ {fmtCurrency(sumCur)}</td>
+                  <td className="border border-slate-900 py-1.5 px-1"></td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        );
+      }
+
+      case 'loan': {
+        const sumSan = filteredRows.reduce((s, r) => s + Number(r.sanctionedAmount || 0), 0);
+        const sumPrin = filteredRows.reduce((s, r) => s + Number(r.principalBalance || 0), 0);
+        const sumInt = filteredRows.reduce((s, r) => s + Number(r.interestBalance || 0), 0);
+        const sumOver = filteredRows.reduce((s, r) => s + Number(r.overdueBalance || 0), 0);
+        const sumTot = filteredRows.reduce((s, r) => s + Number(r.totalOutstanding || 0), 0);
+        return (
+          <div className="overflow-x-auto">
+            <table className="cbs-table w-full border-collapse border border-slate-900 text-[11px]">
+              <thead>
+                <tr className="bg-slate-100 text-slate-900 font-bold text-center">
+                  <th className="border border-slate-900 py-1.5 px-1 w-[3%]">#</th>
+                  <th className="border border-slate-900 py-1.5 px-2">कर्ज क्र. / जुना</th>
+                  <th className="border border-slate-900 py-1.5 px-1.5 font-mono">CIF</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-left">कर्जदाराचे नाव</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-left">कर्ज प्रकार</th>
+                  <th className="border border-slate-900 py-1.5 px-1.5">वाटप तारीख</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-right">मंजूर (₹)</th>
+                  <th className="border border-slate-900 py-1.5 px-1">दर %</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-right bg-amber-50/70">मुद्दल बाकी (₹)</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-right">व्याज बाकी (₹)</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-right">दंड व्याज (₹)</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-right bg-rose-50/60">एकूण बाकी (₹)</th>
+                  <th className="border border-slate-900 py-1.5 px-1">स्थिती</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredRows.map((r, i) => (
+                  <tr key={r.id || i} className="hover:bg-slate-50">
+                    <td className="border border-slate-900 py-1 px-1 text-center font-mono">{i + 1}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-center font-mono">
+                      <span className="font-bold">{r.accountNo}</span>
+                      {r.legacyAccountNo && <div className="text-[9.5px] text-amber-900">जुना: {r.legacyAccountNo}</div>}
+                    </td>
+                    <td className="border border-slate-900 py-1 px-1.5 text-center font-mono font-bold text-[#5A1A14]">{r.cifNo || '-'}</td>
+                    <td className="border border-slate-900 py-1 px-2 font-semibold">{r.customerName}</td>
+                    <td className="border border-slate-900 py-1 px-2">{r.schemeName}</td>
+                    <td className="border border-slate-900 py-1 px-1.5 text-center font-mono">{fmtDateCell(r.openingDate)}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-right font-mono">{fmtCurrency(r.sanctionedAmount)}</td>
+                    <td className="border border-slate-900 py-1 px-1 text-center font-mono">{r.interestRate}%</td>
+                    <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-amber-950 bg-amber-50/30">{fmtCurrency(r.principalBalance)}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-right font-mono">{fmtCurrency(r.interestBalance)}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-right font-mono">{fmtCurrency(r.overdueBalance)}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-rose-800 bg-rose-50/30">{fmtCurrency(r.totalOutstanding)}</td>
+                    <td className="border border-slate-900 py-1 px-1 text-center text-[10px] font-bold">{r.status}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr className="bg-slate-100 font-bold border-t-2 border-slate-900">
+                  <td colSpan={6} className="border border-slate-900 py-1.5 px-2 text-right">एकूण कर्ज आरंभिक शिल्लक ({filteredRows.length} खाती):</td>
+                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono">₹ {fmtCurrency(sumSan)}</td>
+                  <td className="border border-slate-900 py-1.5 px-1"></td>
+                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-amber-950 bg-amber-100/60">₹ {fmtCurrency(sumPrin)}</td>
+                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono">₹ {fmtCurrency(sumInt)}</td>
+                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono">₹ {fmtCurrency(sumOver)}</td>
+                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-rose-900 bg-rose-100/60">₹ {fmtCurrency(sumTot)}</td>
+                  <td className="border border-slate-900 py-1.5 px-1"></td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        );
+      }
+
+      case 'share': {
+        const sumCnt = filteredRows.reduce((s, r) => s + Number(r.shareCount || 0), 0);
+        const sumAmt = filteredRows.reduce((s, r) => s + Number(r.shareAmount || 0), 0);
+        const sumDiv = filteredRows.reduce((s, r) => s + Number(r.dividendPayable || 0), 0);
+        return (
+          <div className="overflow-x-auto">
+            <table className="cbs-table w-full border-collapse border border-slate-900 text-[11px]">
+              <thead>
+                <tr className="bg-slate-100 text-slate-900 font-bold text-center">
+                  <th className="border border-slate-900 py-1.5 px-1 w-[4%]">#</th>
+                  <th className="border border-slate-900 py-1.5 px-2">सभासद / खाते क्र.</th>
+                  <th className="border border-slate-900 py-1.5 px-2 font-mono">CIF</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-left">सभासद नाव</th>
+                  <th className="border border-slate-900 py-1.5 px-2">प्रमाणपत्र क्र.</th>
+                  <th className="border border-slate-900 py-1.5 px-2">शेअर क्र.</th>
+                  <th className="border border-slate-900 py-1.5 px-1.5 text-right">संख्या</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-right bg-amber-50/70">भाग भांडवल (₹)</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-right">देय लाभांश (₹)</th>
+                  <th className="border border-slate-900 py-1.5 px-2">दिनांक</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredRows.map((r, i) => (
+                  <tr key={r.id || i} className="hover:bg-slate-50">
+                    <td className="border border-slate-900 py-1 px-1 text-center font-mono">{i + 1}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-center font-mono">
+                      <span className="font-bold">{r.memberCode || r.accountNo}</span>
+                      {r.legacyMemberNo && <div className="text-[9.5px] text-amber-900">जुना: {r.legacyMemberNo}</div>}
+                    </td>
+                    <td className="border border-slate-900 py-1 px-2 text-center font-mono font-bold text-[#5A1A14]">{r.cifNo || '-'}</td>
+                    <td className="border border-slate-900 py-1 px-2 font-semibold">{r.customerName}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-center font-mono">{r.certificateNo || '-'}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-center font-mono">{r.shareRange || '-'}</td>
+                    <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-bold">{r.shareCount}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-emerald-800 bg-amber-50/30">{fmtCurrency(r.shareAmount)}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-right font-mono text-[#7C2418]">{fmtCurrency(r.dividendPayable)}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-center font-mono">{fmtDateCell(r.openingDate)}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr className="bg-slate-100 font-bold border-t-2 border-slate-900">
+                  <td colSpan={6} className="border border-slate-900 py-1.5 px-2 text-right">एकूण भाग भांडवल ({filteredRows.length} सभासद):</td>
+                  <td className="border border-slate-900 py-1.5 px-1.5 text-right font-mono font-bold">{sumCnt.toLocaleString('en-IN')}</td>
+                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-emerald-900 bg-amber-100/60">₹ {fmtCurrency(sumAmt)}</td>
+                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-bold text-[#7C2418]">₹ {fmtCurrency(sumDiv)}</td>
+                  <td className="border border-slate-900 py-1.5 px-1"></td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        );
+      }
+
+      case 'investment': {
+        const sumBook = filteredRows.reduce((s, r) => s + Number(r.bookValue || 0), 0);
+        const sumInt = filteredRows.reduce((s, r) => s + Number(r.accruedInterest || 0), 0);
+        const sumMat = filteredRows.reduce((s, r) => s + Number(r.maturityAmount || 0), 0);
+        return (
+          <div className="overflow-x-auto">
+            <table className="cbs-table w-full border-collapse border border-slate-900 text-[11px]">
+              <thead>
+                <tr className="bg-slate-100 text-slate-900 font-bold text-center">
+                  <th className="border border-slate-900 py-1.5 px-1 w-[4%]">#</th>
+                  <th className="border border-slate-900 py-1.5 px-2">गुंतवणूक क्र. / जुनी</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-left">संस्था / बँक नाव</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-left">योजना</th>
+                  <th className="border border-slate-900 py-1.5 px-2">तारीख</th>
+                  <th className="border border-slate-900 py-1.5 px-1">दर %</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-right bg-amber-50/70">पुस्तक मूल्य (₹)</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-right">साचलेले व्याज (₹)</th>
+                  <th className="border border-slate-900 py-1.5 px-2">मुदत तारीख</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-right">मुदतपूर्ती (₹)</th>
+                  <th className="border border-slate-900 py-1.5 px-1">स्थिती</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredRows.map((r, i) => (
+                  <tr key={r.id || i} className="hover:bg-slate-50">
+                    <td className="border border-slate-900 py-1 px-1 text-center font-mono">{i + 1}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-center font-mono">
+                      <span className="font-bold">{r.investmentNo}</span>
+                      {r.oldInvestmentNo && <div className="text-[9.5px] text-amber-900">जुनी: {r.oldInvestmentNo}</div>}
+                    </td>
+                    <td className="border border-slate-900 py-1 px-2 font-semibold">{r.institutionName}</td>
+                    <td className="border border-slate-900 py-1 px-2">{r.schemeName}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-center font-mono">{fmtDateCell(r.investmentDate)}</td>
+                    <td className="border border-slate-900 py-1 px-1 text-center font-mono">{r.interestRate}%</td>
+                    <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-amber-950 bg-amber-50/30">{fmtCurrency(r.bookValue)}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-right font-mono text-[#7C2418]">{fmtCurrency(r.accruedInterest)}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-center font-mono">{fmtDateCell(r.maturityDate)}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-right font-mono">{fmtCurrency(r.maturityAmount)}</td>
+                    <td className="border border-slate-900 py-1 px-1 text-center text-[10px] font-bold">{r.status}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr className="bg-slate-100 font-bold border-t-2 border-slate-900">
+                  <td colSpan={6} className="border border-slate-900 py-1.5 px-2 text-right">एकूण गुंतवणूक आरंभिक शिल्लक ({filteredRows.length}):</td>
+                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-amber-950 bg-amber-100/60">₹ {fmtCurrency(sumBook)}</td>
+                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-bold text-[#7C2418]">₹ {fmtCurrency(sumInt)}</td>
+                  <td className="border border-slate-900 py-1.5 px-1"></td>
+                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-bold">₹ {fmtCurrency(sumMat)}</td>
+                  <td className="border border-slate-900 py-1.5 px-1"></td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        );
+      }
+
+      case 'deadstock': {
+        const sumOrig = filteredRows.reduce((s, r) => s + Number(r.originalCost || 0), 0);
+        const sumDep = filteredRows.reduce((s, r) => s + Number(r.accumulatedDepreciation || 0), 0);
+        const sumWdv = filteredRows.reduce((s, r) => s + Number(r.currentBookValue || 0), 0);
+        return (
+          <div className="overflow-x-auto">
+            <table className="cbs-table w-full border-collapse border border-slate-900 text-[11px]">
+              <thead>
+                <tr className="bg-slate-100 text-slate-900 font-bold text-center">
+                  <th className="border border-slate-900 py-1.5 px-1 w-[4%]">#</th>
+                  <th className="border border-slate-900 py-1.5 px-2 font-mono">मालमत्ता कोड</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-left">मालमत्ता नाव</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-left">वर्गवारी</th>
+                  <th className="border border-slate-900 py-1.5 px-2">खरेदी तारीख</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-right">मूळ किंमत (₹)</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-right">साचलेला घसारा (₹)</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-right bg-amber-50/70">निव्वळ मूल्य / WDV (₹)</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-left">ठिकाण</th>
+                  <th className="border border-slate-900 py-1.5 px-1">स्थिती</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredRows.map((r, i) => (
+                  <tr key={r.id || i} className="hover:bg-slate-50">
+                    <td className="border border-slate-900 py-1 px-1 text-center font-mono">{i + 1}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-center font-mono font-bold">{r.assetCode}</td>
+                    <td className="border border-slate-900 py-1 px-2 font-semibold">{r.assetName}</td>
+                    <td className="border border-slate-900 py-1 px-2">{r.categoryName}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-center font-mono">{fmtDateCell(r.purchaseDate)}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-right font-mono">{fmtCurrency(r.originalCost)}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-right font-mono text-rose-700">{fmtCurrency(r.accumulatedDepreciation)}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-amber-950 bg-amber-50/30">{fmtCurrency(r.currentBookValue)}</td>
+                    <td className="border border-slate-900 py-1 px-2">{r.location || '-'}</td>
+                    <td className="border border-slate-900 py-1 px-1 text-center text-[10px] font-bold">{r.status}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr className="bg-slate-100 font-bold border-t-2 border-slate-900">
+                  <td colSpan={5} className="border border-slate-900 py-1.5 px-2 text-right">एकूण डेडस्टॉक आरंभिक शिल्लक ({filteredRows.length}):</td>
+                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-bold">₹ {fmtCurrency(sumOrig)}</td>
+                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-bold text-rose-800">₹ {fmtCurrency(sumDep)}</td>
+                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-amber-950 bg-amber-100/60">₹ {fmtCurrency(sumWdv)}</td>
+                  <td colSpan={2} className="border border-slate-900 py-1.5 px-1"></td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        );
+      }
+
+      case 'cash':
+      case 'bank':
+      case 'branch-ledger': {
+        const sumDr = filteredRows.reduce((s, r) => s + Number(r.debitAmount || 0), 0);
+        const sumCr = filteredRows.reduce((s, r) => s + Number(r.creditAmount || 0), 0);
+        const diff = sumDr - sumCr;
+        return (
+          <div className="overflow-x-auto">
+            <table className="cbs-table w-full border-collapse border border-slate-900 text-[11px]">
+              <thead>
+                <tr className="bg-slate-100 text-slate-900 font-bold text-center">
+                  <th className="border border-slate-900 py-1.5 px-1 w-[4%]">#</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-left">शाखा</th>
+                  <th className="border border-slate-900 py-1.5 px-2">आर्थिक वर्ष</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-left">खाते गट (Group)</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-left">जी.एल. लेजर नाव</th>
+                  <th className="border border-slate-900 py-1.5 px-2">स्वरूप</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-right bg-rose-50/50">नावे शिल्लक Dr (₹)</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-right bg-emerald-50/50">जमा शिल्लक Cr (₹)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredRows.map((r, i) => (
+                  <tr key={r.id || i} className="hover:bg-slate-50">
+                    <td className="border border-slate-900 py-1 px-1 text-center font-mono">{i + 1}</td>
+                    <td className="border border-slate-900 py-1 px-2">{r.branchName}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-center font-mono">{r.yearCode}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-slate-700">{r.groupName}</td>
+                    <td className="border border-slate-900 py-1 px-2 font-semibold">{r.ledgerName}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-center text-[10px]">{r.nature}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-rose-800 bg-rose-50/20">
+                      {r.debitAmount > 0 ? fmtCurrency(r.debitAmount) : '-'}
+                    </td>
+                    <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-emerald-800 bg-emerald-50/20">
+                      {r.creditAmount > 0 ? fmtCurrency(r.creditAmount) : '-'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr className="bg-slate-100 font-bold border-t-2 border-slate-900">
+                  <td colSpan={6} className="border border-slate-900 py-1.5 px-2 text-right">
+                    एकूण बेरीज ({filteredRows.length} लेजर्स){activeModule === 'branch-ledger' ? ` • तफावत: ₹ ${fmtCurrency(Math.abs(diff))}` : ''}:
+                  </td>
+                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-rose-900 bg-rose-100/60">₹ {fmtCurrency(sumDr)}</td>
+                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-emerald-900 bg-emerald-100/60">₹ {fmtCurrency(sumCr)}</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        );
+      }
+
+      case 'customer': {
+        const sumDr = filteredRows.reduce((s, r) => s + Number(r.debitAmount || 0), 0);
+        const sumCr = filteredRows.reduce((s, r) => s + Number(r.creditAmount || 0), 0);
+        return (
+          <div className="overflow-x-auto">
+            <table className="cbs-table w-full border-collapse border border-slate-900 text-[11px]">
+              <thead>
+                <tr className="bg-slate-100 text-slate-900 font-bold text-center">
+                  <th className="border border-slate-900 py-1.5 px-1 w-[4%]">#</th>
+                  <th className="border border-slate-900 py-1.5 px-2 font-mono">CIF / जुना क्र.</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-left">खातेदाराचे नाव</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-left">शाखा</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-left">जी.एल. लेजर</th>
+                  <th className="border border-slate-900 py-1.5 px-2">स्रोत मॉड्यूल</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-right bg-rose-50/50">नावे Dr (₹)</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-right bg-emerald-50/50">जमा Cr (₹)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredRows.map((r, i) => (
+                  <tr key={r.id || i} className="hover:bg-slate-50">
+                    <td className="border border-slate-900 py-1 px-1 text-center font-mono">{i + 1}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-center font-mono">
+                      <span className="font-bold text-[#5A1A14]">{r.cifNo || '-'}</span>
+                      {r.legacyCustomerNo && <div className="text-[9.5px] text-amber-900">जुना: {r.legacyCustomerNo}</div>}
+                    </td>
+                    <td className="border border-slate-900 py-1 px-2 font-semibold">{r.customerName}</td>
+                    <td className="border border-slate-900 py-1 px-2">{r.branchName}</td>
+                    <td className="border border-slate-900 py-1 px-2">{r.ledgerName}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-center text-[10px] font-mono">{r.sourceModule}</td>
+                    <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-rose-800 bg-rose-50/20">
+                      {r.debitAmount > 0 ? fmtCurrency(r.debitAmount) : '-'}
+                    </td>
+                    <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-emerald-800 bg-emerald-50/20">
+                      {r.creditAmount > 0 ? fmtCurrency(r.creditAmount) : '-'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr className="bg-slate-100 font-bold border-t-2 border-slate-900">
+                  <td colSpan={6} className="border border-slate-900 py-1.5 px-2 text-right">एकूण खातेदार आरंभिक शिल्लक ({filteredRows.length} नोंदी):</td>
+                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-rose-900 bg-rose-100/60">₹ {fmtCurrency(sumDr)}</td>
+                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-emerald-900 bg-emerald-100/60">₹ {fmtCurrency(sumCr)}</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        );
+      }
+
+      default:
+        return null;
+    }
+  };
+
+  const hasData = activeModule === 'summary'
+    ? Boolean(summaryData?.modules?.length)
+    : (activeModule !== '' && filteredRows.length > 0);
+
+  return (
+    <div className="space-y-2">
+      {/* Sleek Single-Row Report Selector & Filter Toolbar (Hidden on Print) */}
+      <div className="bg-white/95 border border-amber-200/90 border-b-2 border-b-[#B44814] rounded-xl px-3 py-2 shadow-2xs no-print">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          {/* Primary Report Type Dropdown */}
+          <div className="flex items-center gap-1.5 bg-[#FFF8F1] border-2 border-[#B44814]/70 rounded-lg px-2 py-1 shadow-2xs">
+            <FileBarChart2 size={14} className="text-[#7C2418] shrink-0" />
+            <label htmlFor="ob-report-select" className="text-[11px] font-extrabold text-[#5A1A14] whitespace-nowrap">
+              अहवाल प्रकार:
+            </label>
+            <select
+              id="ob-report-select"
+              value={activeModule}
+              onChange={(e) => handleModuleSwitch(e.target.value as SelectedReportKey)}
+              className="h-6 text-[11.5px] border-none bg-transparent focus:ring-0 p-0 pr-5 text-[#4A1410] font-bold cursor-pointer min-w-[235px] sm:min-w-[290px]"
+            >
+              <option value="">-- आरंभिक शिल्लक अहवाल निवडा --</option>
+              {MODULE_META.map((m) => (
+                <option key={m.key} value={m.key}>
+                  {m.dropdownLabel}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Branch Selector */}
+          {branches.length > 0 && (
+            <div className="flex items-center gap-1 bg-slate-50 border border-slate-300 rounded-md px-2 py-1">
+              <Building2 size={12} className="text-slate-500 shrink-0" />
+              <label className="text-[10.5px] text-slate-600 font-semibold whitespace-nowrap">शाखा:</label>
+              <select
+                value={branchId}
+                onChange={(e) => setBranchId(parseInt(e.target.value, 10))}
+                disabled={!isHOUser}
+                className="h-5 text-[11px] border-none bg-transparent focus:ring-0 p-0 text-slate-800 font-semibold cursor-pointer max-w-[150px] disabled:text-slate-500"
+              >
+                {isHOUser && <option value={0}>सर्व शाखा (All)</option>}
+                {(isHOUser ? branches : branches.filter((b) => Number(b.branchID) === (user?.branchID || branchId))).map((b) => (
+                  <option key={b.branchID} value={b.branchID}>{b.branchName}</option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {/* Financial Year Selector */}
+          {financialYears.length > 0 && (
+            <div className="flex items-center gap-1 bg-slate-50 border border-slate-300 rounded-md px-2 py-1">
+              <Calendar size={12} className="text-slate-500 shrink-0" />
+              <label className="text-[10.5px] text-slate-600 font-semibold whitespace-nowrap">आर्थिक वर्ष:</label>
+              <select
+                value={financialYearId}
+                onChange={(e) => {
+                  setFinancialYearId(parseInt(e.target.value, 10));
+                  setAsOfDate('');
+                }}
+                className="h-5 text-[11px] border-none bg-transparent focus:ring-0 p-0 text-slate-800 font-bold cursor-pointer"
+              >
+                {financialYears.map((fy) => (
+                  <option key={fy.financialYearID} value={fy.financialYearID}>
+                    {fy.yearCode}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {/* Optional Custom Opening As-Of Date (supports mid-year e.g. 30/06/2025 or 31/03/2027) */}
+          <div className="flex items-center gap-1 bg-slate-50 border border-slate-300 rounded-md px-2 py-0.5" title="रिकामी ठेवल्यास निवडलेल्या आर्थिक वर्षाची मूळ ओपनिंग तारीख आपोआप वापरली जाते">
+            <label className="text-[10.5px] text-slate-600 font-semibold whitespace-nowrap">अखेर तारीख:</label>
+            <CbsDateInput
+              value={asOfDate}
+              onChange={(e) => setAsOfDate(e.target.value)}
+              className="h-5 text-[11px] border-none bg-transparent focus:ring-0 p-0 text-slate-800 font-bold w-[96px]"
+            />
+            {asOfDate && (
+              <button
+                type="button"
+                onClick={() => setAsOfDate('')}
+                className="text-[10px] text-slate-500 hover:text-rose-700 font-bold cursor-pointer px-0.5"
+                title="मूळ ओपनिंग तारखेवर परत जा"
+              >
+                ✕
+              </button>
+            )}
+          </div>
+
+          {/* Dynamic Scheme / Agent / Group / Ledger Filter */}
+          {activeModule !== '' && activeModule !== 'summary' && moduleData && moduleData.filterOptions?.length > 0 && (
+            <div className="flex items-center gap-1 bg-slate-50 border border-slate-300 rounded-md px-2 py-1">
+              <label className="text-[10.5px] text-slate-600 font-semibold whitespace-nowrap">{moduleData.filterLabel}:</label>
+              <select
+                value={selectedFilterId}
+                onChange={(e) => setSelectedFilterId(parseInt(e.target.value, 10))}
+                className="h-5 text-[11px] border-none bg-transparent focus:ring-0 p-0 text-slate-900 font-bold cursor-pointer max-w-[175px]"
+              >
+                <option value={0}>सर्व ({moduleData.filterOptions.reduce((s, o) => s + o.count, 0)})</option>
+                {moduleData.filterOptions.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.name} ({opt.count})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {/* Status Filter */}
+          {activeMeta?.hasStatus && (
+            <div className="flex items-center gap-1 bg-slate-50 border border-slate-300 rounded-md px-2 py-1">
+              <label className="text-[10.5px] text-slate-600 font-semibold whitespace-nowrap">स्थिती:</label>
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                className="h-5 text-[11px] border-none bg-transparent focus:ring-0 p-0 text-slate-800 font-semibold cursor-pointer"
+              >
+                <option value="ALL">सर्व</option>
+                <option value="Active">Active</option>
+                <option value="Matured">Matured</option>
+                <option value="Closed">Closed</option>
+              </select>
+            </div>
+          )}
+
+          {/* Quick Search */}
+          {activeModule !== '' && activeModule !== 'summary' && (
+            <div className="relative w-40 sm:w-48">
+              <Search size={12} className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                placeholder="नाव / क्र. / CIF शोधा..."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                className="w-full pl-6 pr-2 py-1 h-7 border border-slate-300 rounded-md text-[11px] focus:outline-none focus:border-[#B44814] bg-white"
+              />
+            </div>
+          )}
+
+          {/* Right-side compact utility actions */}
+          <div className="flex items-center gap-1.5 ml-auto">
+            {/* Signature Tier */}
+            <div className="flex items-center gap-1 bg-slate-50 border border-slate-300 rounded-md px-2 py-1">
+              <label className="text-[10.5px] text-slate-600 font-semibold whitespace-nowrap">स्वाक्षरी:</label>
+              <select
+                value={signatureTier}
+                onChange={(e) => setSignatureTier(e.target.value as CbsSignatureTier)}
+                className="h-5 text-[11px] border-none bg-transparent focus:ring-0 p-0 text-slate-800 font-semibold cursor-pointer"
+              >
+                <option value="3-tier">३-स्तरीय</option>
+                <option value="4-tier">४-स्तरीय</option>
+              </select>
+            </div>
+
+            {/* Multi-Sheet All Modules Excel Export */}
+            <button
+              type="button"
+              onClick={handleExportAllModulesWorkbook}
+              disabled={exportingAll}
+              title="सर्व १२ मॉड्यूल्सचे एकत्रित Multi-Sheet Excel डाउनलोड करा"
+              className="h-7 bg-emerald-700 hover:bg-emerald-800 text-white px-2.5 rounded-md text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+            >
+              <FileSpreadsheet size={12} />
+              <span>{exportingAll ? 'तयार होत आहे...' : 'सर्व मॉड्यूल्स Excel'}</span>
+            </button>
+
+            {/* Refresh */}
+            <button
+              type="button"
+              onClick={handleRefreshCurrent}
+              disabled={loading || !activeModule}
+              className="h-7 bg-slate-100 hover:bg-slate-200 text-slate-700 px-2 rounded-md border border-slate-300 flex items-center cursor-pointer disabled:opacity-40"
+              title="निवडलेला अहवाल रिफ्रेश करा"
+            >
+              <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Prompt Card when no report is selected yet (Zero auto-load) */}
+      {!activeModule ? (
+        <div className="bg-[#FFFBF7] border border-dashed border-amber-300 rounded-xl py-14 px-6 text-center shadow-2xs">
+          <div className="w-12 h-12 rounded-full bg-amber-100/80 border border-amber-300 text-[#7C2418] flex items-center justify-center mx-auto mb-3">
+            <FileBarChart2 size={24} />
+          </div>
+          <h3 className="text-sm font-extrabold text-[#5A1A14] mb-1">
+            कृपया वरील &quot;अहवाल प्रकार&quot; ड्रॉपडाऊनमधून आवश्यक मॉड्यूल निवडा
+          </h3>
+          <p className="text-xs text-[#7C2418]/80 max-w-xl mx-auto">
+            तुम्ही मॉड्यूल निवडताच फक्त तोच अहवाल जलद उघडेल. त्यानंतर तुम्ही तो थेट A4 / Legal वर प्रिंट करू शकता किंवा Excel मध्ये डाउनलोड करू शकता.
+          </p>
+        </div>
+      ) : (
+        /* Printable CBS Report Layout */
+        <CbsReportLayout
+          defaultPaperSize={paperSize}
+          allowPaperSizeToggle={true}
+          reportTitle={reportTitle}
+          reportSubtitle={reportSubtitle}
+          periodText={periodText}
+          branchName={activeBranchName}
+          sansthaInfo={sansthaDetail}
+          summaryBanner={renderSummaryBanner()}
+          signatureTier={signatureTier}
+          signatureTitles={signatureTitles}
+          onExportExcel={handleExportCurrentExcel}
+          isLoading={loading}
+          hasData={hasData}
+          preparedBy={user?.username || 'Admin'}
+          emptyState={
+            <div className="py-12 text-center text-slate-500 font-medium border border-dashed border-slate-300 rounded bg-white">
+              <p className="text-xs font-bold text-slate-700">या मॉड्यूलसाठी निवडलेल्या निकषांनुसार कोणतीही आरंभिक शिल्लक नोंद आढळली नाही.</p>
+            </div>
+          }
+        >
+          {renderModuleTable()}
+        </CbsReportLayout>
+      )}
+    </div>
+  );
+};
+
+export default OpeningBalanceReportsMaster;

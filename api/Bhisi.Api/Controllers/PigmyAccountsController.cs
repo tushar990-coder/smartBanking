@@ -207,7 +207,138 @@ namespace Bhisi.Api.Controllers
         }
 
         // GET: api/PigmyAccounts
-        // GET: api/PigmyAccounts?agentId=2&branchId=1&status=Active&excludeClosed=true&sortOrder=asc
+        private async Task<DateTime> ResolveOpeningCutoffDateAsync()
+        {
+            int initialFyId = await Helpers.BranchLedgerBalanceHelper.GetInitialFinancialYearIdAsync(_context);
+            DateTime initialFyStart = initialFyId > 0
+                ? await _context.FinancialYears.AsNoTracking()
+                    .Where(fy => fy.FinancialYearID == initialFyId)
+                    .Select(fy => fy.StartDate.Date)
+                    .FirstOrDefaultAsync()
+                : default;
+            return initialFyStart != default ? initialFyStart.AddDays(-1) : new DateTime(2026, 3, 31);
+        }
+
+        private async Task<Dictionary<int, DateTime>> GetLatestPigmyClosureDateMapAsync()
+        {
+            var rows = await _context.PigmyAccountClosures.AsNoTracking()
+                .Select(c => new { c.PigmyAccountID, ClosureDate = c.ClosureDate.Date })
+                .ToListAsync();
+            return rows
+                .GroupBy(c => c.PigmyAccountID)
+                .ToDictionary(g => g.Key, g => g.Max(x => x.ClosureDate));
+        }
+
+        private async Task<decimal> SumLatestPigmyOpeningBalancesAsync(
+            List<int> accountIds,
+            DateTime initialCutoffDate,
+            Dictionary<int, DateTime> closureMap)
+        {
+            if (accountIds.Count == 0) return 0m;
+            var latestByAcc = new Dictionary<int, (int Id, decimal Amount, DateTime AsOfDate)>();
+            for (int i = 0; i < accountIds.Count; i += 1000)
+            {
+                var chunk = accountIds.Skip(i).Take(1000).ToList();
+                var rows = await _context.PigmyOpeningBalances
+                    .AsNoTracking()
+                    .Where(o => chunk.Contains(o.PigmyAccountID))
+                    .Select(o => new { o.PigmyAccountID, o.PigmyOpeningBalanceID, o.MigratedBalanceAmount, AsOfDate = o.AsOfDate.Date })
+                    .ToListAsync();
+                foreach (var r in rows)
+                {
+                    if (!latestByAcc.TryGetValue(r.PigmyAccountID, out var cur) || r.PigmyOpeningBalanceID > cur.Id)
+                    {
+                        latestByAcc[r.PigmyAccountID] = (r.PigmyOpeningBalanceID, r.MigratedBalanceAmount, r.AsOfDate);
+                    }
+                }
+            }
+
+            decimal sum = 0m;
+            foreach (var kv in latestByAcc)
+            {
+                DateTime accCutoff = kv.Value.AsOfDate > initialCutoffDate ? kv.Value.AsOfDate : initialCutoffDate;
+                if (closureMap.TryGetValue(kv.Key, out var closeDt) && closeDt <= accCutoff)
+                {
+                    continue;
+                }
+                sum += kv.Value.Amount;
+            }
+            return Math.Round(sum, 2, MidpointRounding.AwayFromZero);
+        }
+
+        private async Task<HashSet<int>> PopulatePigmyOpeningBalancesAsync(List<PigmyAccount> accounts)
+        {
+            var migratedIds = new HashSet<int>();
+            if (accounts.Count == 0) return migratedIds;
+
+            var accountIds = accounts.Select(a => a.PigmyAccountID).ToList();
+            var opBalMap = new Dictionary<int, PigmyOpeningBalance>();
+            for (int i = 0; i < accountIds.Count; i += 1000)
+            {
+                var chunk = accountIds.Skip(i).Take(1000).ToList();
+                var chunkObs = await _context.PigmyOpeningBalances
+                    .AsNoTracking()
+                    .Where(o => chunk.Contains(o.PigmyAccountID))
+                    .ToListAsync();
+                foreach (var grp in chunkObs.GroupBy(o => o.PigmyAccountID))
+                {
+                    opBalMap[grp.Key] = grp.OrderByDescending(x => x.PigmyOpeningBalanceID).First();
+                }
+            }
+
+            var missingObIds = accountIds.Where(id => !opBalMap.ContainsKey(id)).ToList();
+            var preCutoffTxMap = new Dictionary<int, decimal>();
+            DateTime cutoffDate = new DateTime(2026, 3, 31);
+            if (missingObIds.Count > 0)
+            {
+                cutoffDate = await ResolveOpeningCutoffDateAsync();
+                DateTime cutoffEnd = cutoffDate.AddDays(1);
+                for (int i = 0; i < missingObIds.Count; i += 1000)
+                {
+                    var chunk = missingObIds.Skip(i).Take(1000).ToList();
+                    var preRows = await _context.PigmyTransactions
+                        .AsNoTracking()
+                        .Where(t => chunk.Contains(t.PigmyAccountID) && t.TransactionDate < cutoffEnd)
+                        .GroupBy(t => t.PigmyAccountID)
+                        .Select(g => new { PigmyAccountID = g.Key, Net = g.Sum(t => t.CrAmount - t.DrAmount) })
+                        .ToListAsync();
+                    foreach (var pr in preRows)
+                    {
+                        if (pr.Net > 0m)
+                        {
+                            preCutoffTxMap[pr.PigmyAccountID] = Math.Round(pr.Net, 2, MidpointRounding.AwayFromZero);
+                        }
+                    }
+                }
+            }
+
+            foreach (var acc in accounts)
+            {
+                acc.FormattedAccountNo = LuhnHelper.Format14Digit(acc.AccountNo);
+                if (opBalMap.TryGetValue(acc.PigmyAccountID, out var ob))
+                {
+                    acc.OpeningBalance = ob.MigratedBalanceAmount;
+                    acc.FinancialYear = ob.FinancialYear;
+                    acc.AsOfDate = ob.AsOfDate;
+                    migratedIds.Add(acc.PigmyAccountID);
+                }
+                else if (preCutoffTxMap.TryGetValue(acc.PigmyAccountID, out var preNet))
+                {
+                    acc.OpeningBalance = preNet;
+                    acc.AsOfDate = cutoffDate;
+                    migratedIds.Add(acc.PigmyAccountID);
+                }
+                else
+                {
+                    // Never fall back to live TotalDepositedAmount so post-FY collections never inflate Opening Balance
+                    acc.OpeningBalance = 0m;
+                }
+            }
+
+            return migratedIds;
+        }
+
+        // GET: api/PigmyAccounts?agentId=2&branchId=1&status=Active&excludeClosed=true&sortOrder=asc&migratedOnly=true
         [HttpGet]
         public async Task<ActionResult<IEnumerable<PigmyAccount>>> GetPigmyAccounts(
             [FromQuery] int? agentId,
@@ -216,7 +347,8 @@ namespace Bhisi.Api.Controllers
             [FromQuery] string? status,
             [FromQuery] string? search = null,
             [FromQuery] string? sortOrder = null,
-            [FromQuery] bool excludeClosed = false)
+            [FromQuery] bool excludeClosed = false,
+            [FromQuery] bool migratedOnly = false)
         {
             var query = _context.PigmyAccounts
                 .AsNoTracking()
@@ -288,38 +420,10 @@ namespace Bhisi.Api.Controllers
                 accounts = await query.OrderByDescending(p => p.PigmyAccountID).ToListAsync();
             }
 
-            if (excludeClosed)
+            var migratedIds = await PopulatePigmyOpeningBalancesAsync(accounts);
+            if (migratedOnly)
             {
-                foreach (var acc in accounts)
-                {
-                    acc.FormattedAccountNo = LuhnHelper.Format14Digit(acc.AccountNo);
-                    acc.OpeningBalance = acc.TotalDepositedAmount;
-                }
-                return accounts;
-            }
-
-            var accountIds = accounts.Select(a => a.PigmyAccountID).ToList();
-            var openingBals = await _context.PigmyOpeningBalances
-                .Where(o => accountIds.Contains(o.PigmyAccountID))
-                .ToListAsync();
-
-            var opBalMap = openingBals
-                .GroupBy(o => o.PigmyAccountID)
-                .ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.PigmyOpeningBalanceID).First());
-
-            foreach (var acc in accounts)
-            {
-                acc.FormattedAccountNo = LuhnHelper.Format14Digit(acc.AccountNo);
-                if (opBalMap.TryGetValue(acc.PigmyAccountID, out var ob))
-                {
-                    acc.OpeningBalance = ob.MigratedBalanceAmount;
-                    acc.FinancialYear = ob.FinancialYear;
-                    acc.AsOfDate = ob.AsOfDate;
-                }
-                else
-                {
-                    acc.OpeningBalance = acc.TotalDepositedAmount;
-                }
+                accounts = accounts.Where(a => migratedIds.Contains(a.PigmyAccountID)).ToList();
             }
 
             return accounts;
@@ -618,31 +722,7 @@ namespace Bhisi.Api.Controllers
                 .OrderByDescending(p => p.PigmyAccountID)
                 .ToListAsync();
 
-            var accountIds = accounts.Select(a => a.PigmyAccountID).ToList();
-            var openingBals = await _context.PigmyOpeningBalances
-                .AsNoTracking()
-                .Where(o => accountIds.Contains(o.PigmyAccountID))
-                .ToListAsync();
-
-            var opBalMap = openingBals
-                .GroupBy(o => o.PigmyAccountID)
-                .ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.PigmyOpeningBalanceID).First());
-
-            foreach (var acc in accounts)
-            {
-                acc.FormattedAccountNo = LuhnHelper.Format14Digit(acc.AccountNo);
-                if (opBalMap.TryGetValue(acc.PigmyAccountID, out var ob))
-                {
-                    acc.OpeningBalance = ob.MigratedBalanceAmount;
-                    acc.FinancialYear = ob.FinancialYear;
-                    acc.AsOfDate = ob.AsOfDate;
-                }
-                else
-                {
-                    acc.OpeningBalance = acc.TotalDepositedAmount;
-                }
-            }
-
+            await PopulatePigmyOpeningBalancesAsync(accounts);
             return accounts;
         }
 
@@ -663,24 +743,7 @@ namespace Bhisi.Api.Controllers
                 return NotFound();
             }
 
-            pigmyAccount.FormattedAccountNo = LuhnHelper.Format14Digit(pigmyAccount.AccountNo);
-
-            var ob = await _context.PigmyOpeningBalances
-                .Where(o => o.PigmyAccountID == id)
-                .OrderByDescending(x => x.PigmyOpeningBalanceID)
-                .FirstOrDefaultAsync();
-
-            if (ob != null)
-            {
-                pigmyAccount.OpeningBalance = ob.MigratedBalanceAmount;
-                pigmyAccount.FinancialYear = ob.FinancialYear;
-                pigmyAccount.AsOfDate = ob.AsOfDate;
-            }
-            else
-            {
-                pigmyAccount.OpeningBalance = pigmyAccount.TotalDepositedAmount;
-            }
-
+            await PopulatePigmyOpeningBalancesAsync(new List<PigmyAccount> { pigmyAccount });
             return pigmyAccount;
         }
 
@@ -1440,14 +1503,16 @@ namespace Bhisi.Api.Controllers
                         _context.PigmyOpeningBalances.Add(opBalRecord);
                     }
 
-                    // 2. Sync PigmyTransactions (Passbook opening entry)
+                    // 2. Sync PigmyTransactions (Passbook opening entry — include OPENING_IMPORT to prevent duplicate OB tx)
                     var opTx = await _context.PigmyTransactions
                         .Where(t => t.PigmyAccountID == id)
                         .OrderBy(t => t.TransactionDate)
                         .ThenBy(t => t.PigmyTransactionID)
                         .FirstOrDefaultAsync(t => t.TransactionType == "OPENING_BALANCE" 
                                                || t.ReferenceId == "SYS-OP-BAL"
-                                               || (t.TransactionType == "DEPOSIT" && t.Narration.Contains("Initial Opening Deposit")));
+                                               || (t.TransactionType == "DEPOSIT" &&
+                                                   (t.Narration.Contains("Initial Opening Deposit") ||
+                                                    t.Narration.Contains("Pigmy Opening/Historical Balance"))));
 
                     DateTime txDate = dto.AsOfDate ?? dto.OpeningDate ?? existing.OpeningDate;
 
@@ -1817,22 +1882,19 @@ namespace Bhisi.Api.Controllers
                     item.StatusMessage = "योजनेला मुख्य खतावणी लिंक केलेली नाही.";
                 }
 
+                // Include ALL migrated accounts (honors per-account AsOfDate e.g. 30/06/2025 or 31/03/2026) — exclude only pre-cutoff closures
+                DateTime reconCutoffDate = await ResolveOpeningCutoffDateAsync();
+                var closureMapRecon = await GetLatestPigmyClosureDateMapAsync();
+
                 var accounts = await _context.PigmyAccounts
-                    .Where(a => a.PigmySchemeID == scheme.PigmySchemeID && (branchId <= 0 || a.BranchID == branchId) && a.Status == "Active")
+                    .AsNoTracking()
+                    .Where(a => a.PigmySchemeID == scheme.PigmySchemeID && (branchId <= 0 || a.BranchID == branchId))
                     .Select(a => a.PigmyAccountID)
                     .ToListAsync();
 
                 item.TotalAccountsCount = accounts.Count;
 
-                decimal totalSl = 0;
-                if (accounts.Any())
-                {
-                    totalSl = await _context.PigmyOpeningBalances
-                        .Where(o => accounts.Contains(o.PigmyAccountID))
-                        .GroupBy(o => o.PigmyAccountID)
-                        .Select(g => g.OrderByDescending(x => x.PigmyOpeningBalanceID).Select(x => x.MigratedBalanceAmount).FirstOrDefault())
-                        .SumAsync();
-                }
+                decimal totalSl = await SumLatestPigmyOpeningBalancesAsync(accounts, reconCutoffDate, closureMapRecon);
 
                 item.SlTotalMigratedBalance = totalSl;
 
@@ -1849,19 +1911,12 @@ namespace Bhisi.Api.Controllers
                     }
 
                     var allAccountsUnderLedger = await _context.PigmyAccounts
-                        .Where(a => mappedSchemeIds.Contains(a.PigmySchemeID) && (branchId <= 0 || a.BranchID == branchId) && a.Status == "Active")
+                        .AsNoTracking()
+                        .Where(a => mappedSchemeIds.Contains(a.PigmySchemeID) && (branchId <= 0 || a.BranchID == branchId))
                         .Select(a => a.PigmyAccountID)
                         .ToListAsync();
 
-                    decimal totalSlForLedger = 0;
-                    if (allAccountsUnderLedger.Any())
-                    {
-                        totalSlForLedger = await _context.PigmyOpeningBalances
-                            .Where(o => allAccountsUnderLedger.Contains(o.PigmyAccountID))
-                            .GroupBy(o => o.PigmyAccountID)
-                            .Select(g => g.OrderByDescending(x => x.PigmyOpeningBalanceID).Select(x => x.MigratedBalanceAmount).FirstOrDefault())
-                            .SumAsync();
-                    }
+                    decimal totalSlForLedger = await SumLatestPigmyOpeningBalancesAsync(allAccountsUnderLedger, reconCutoffDate, closureMapRecon);
 
                     item.Difference = item.GlLiabilityOpeningBalance - totalSlForLedger;
 
@@ -1962,22 +2017,19 @@ namespace Bhisi.Api.Controllers
                 var allBranchIds = await _context.Branches.AsNoTracking().Select(b => b.BranchID).ToListAsync();
                 if (allBranchIds.Count == 0) allBranchIds.Add(1);
 
+                DateTime syncCutoffDate = await ResolveOpeningCutoffDateAsync();
+                var closureMapSync = await GetLatestPigmyClosureDateMapAsync();
+
                 foreach (int bId in allBranchIds)
                 {
+                    // Honors per-account AsOfDate (e.g. 30/06/2025 or 31/03/2026) — never excludes accounts closed AFTER opening cutoff
                     var accounts = await _context.PigmyAccounts
-                        .Where(a => a.BranchID == bId && mappedSchemeIds.Contains(a.PigmySchemeID) && a.Status == "Active")
+                        .AsNoTracking()
+                        .Where(a => a.BranchID == bId && mappedSchemeIds.Contains(a.PigmySchemeID))
                         .Select(a => a.PigmyAccountID)
                         .ToListAsync();
 
-                    decimal totalOpeningCr = 0;
-                    if (accounts.Any())
-                    {
-                        totalOpeningCr = await _context.PigmyOpeningBalances
-                            .Where(o => accounts.Contains(o.PigmyAccountID))
-                            .GroupBy(o => o.PigmyAccountID)
-                            .Select(g => g.OrderByDescending(x => x.PigmyOpeningBalanceID).Select(x => x.MigratedBalanceAmount).FirstOrDefault())
-                            .SumAsync();
-                    }
+                    decimal totalOpeningCr = await SumLatestPigmyOpeningBalancesAsync(accounts, syncCutoffDate, closureMapSync);
 
                     await Helpers.BranchLedgerBalanceHelper.SetBranchLedgerOpeningBalanceAsync(
                         _context, bId, liabilityLedgerId, totalOpeningCr, "Cr", "पिग्मी सुरुवातीची शिल्लक सिंक", initialFyId);

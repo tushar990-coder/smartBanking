@@ -319,7 +319,70 @@ namespace Bhisi.Api.Controllers
                 })
                 .ToListAsync();
 
-            return Ok(accounts);
+            // Reconstruct immutable baseline OpeningBalance (supports mid-year e.g. 30/06/2025, 31/03/2026, 31/03/2027)
+            // for legacy RD accounts so post-opening installments never mutate displayed Opening Balances.
+            var legacyIds = accounts.Where(a => a.IsLegacyAccount).Select(a => a.RdAccountID).ToList();
+            var legacyOpeningMap = legacyIds.Count > 0
+                ? await Helpers.RdDepositQueryHelper.GetLegacyMigrationOpeningMapAsync(_context, branchId, legacyIds)
+                : new Dictionary<int, Helpers.RdLegacyOpeningItem>();
+
+            var enriched = accounts.Select(r =>
+            {
+                Helpers.RdLegacyOpeningItem? obInfo = null;
+                bool hasOb = r.IsLegacyAccount && legacyOpeningMap.TryGetValue(r.RdAccountID, out obInfo);
+                decimal openingBalance = hasOb ? obInfo!.OpeningBalance : (r.IsLegacyAccount ? r.TotalDepositedAmount : 0m);
+                int openingPaidInstallments = hasOb ? obInfo!.OpeningPaidInstallments : (r.IsLegacyAccount ? r.TotalPaidInstallments : 0);
+
+                return new
+                {
+                    r.RdAccountID,
+                    r.BranchID,
+                    r.BranchName,
+                    r.CustomerID,
+                    r.MemberID,
+                    r.CIFNo,
+                    r.CustomerName,
+                    r.MemberName,
+                    r.MemberCode,
+                    r.RdSchemeID,
+                    r.SchemeName,
+                    r.SchemeCode,
+                    r.SchemePenaltyAmount,
+                    r.PenaltyAmount,
+                    r.GracePeriodDays,
+                    r.AccountNo,
+                    r.FormattedAccountNo,
+                    r.LegacyAccountNumber,
+                    r.OpeningDate,
+                    r.InstallmentAmount,
+                    r.DurationMonths,
+                    r.InterestRate,
+                    r.MaturityDate,
+                    r.MaturityAmount,
+                    r.TotalPaidInstallments,
+                    r.TotalDepositedAmount,
+                    OpeningBalance = openingBalance,
+                    OpeningPaidInstallments = openingPaidInstallments,
+                    OpeningAsOfDate = hasOb ? (DateTime?)obInfo!.OpeningAsOfDate : null,
+                    r.IsLegacyAccount,
+                    r.LegacyAccruedInt,
+                    r.Status,
+                    r.AccountType,
+                    r.JointCustomerID,
+                    r.GuardianName,
+                    r.GuardianRelation,
+                    r.PaymentMode,
+                    r.SavingAccountID,
+                    r.MaturityInstruction,
+                    r.AgentID,
+                    r.PassbookNo,
+                    r.NomineeName,
+                    r.NomineeRelation,
+                    r.Remarks
+                };
+            }).ToList();
+
+            return Ok(enriched);
         }
 
         // GET: api/RdAccounts/5
@@ -2807,24 +2870,9 @@ namespace Bhisi.Api.Controllers
 
         private async Task<object> SyncRdOpeningBalancesInternalAsync()
         {
-            // 1. Resolve baseline FY cutoff (e.g. 2026-03-31 before FY 2026-2027 starting 2026-04-01)
-            // so post-FY installments never leak into Opening Balances and Matured / later-closed accounts stay preserved.
-            var initialFyId = await Helpers.BranchLedgerBalanceHelper.GetInitialFinancialYearIdAsync(_context);
-            DateTime initialFyStart = initialFyId > 0
-                ? await _context.FinancialYears
-                    .AsNoTracking()
-                    .Where(fy => fy.FinancialYearID == initialFyId)
-                    .Select(fy => fy.StartDate.Date)
-                    .FirstOrDefaultAsync()
-                : default;
-
-            DateTime cutoffDate = initialFyStart != default ? initialFyStart.AddDays(-1) : DateTime.Today;
-
-            var preFySnapshots = (await Helpers.RdDepositQueryHelper.GetLiveRdSnapshotsAsOfAsync(_context, cutoffDate))
-                .Where(s => s.IsLegacyAccount)
-                .ToList();
-
-            var snapshotByAccId = preFySnapshots.ToDictionary(s => s.RdAccountID);
+            // 1. Resolve exact per-account legacy migration Opening Balance (works for 31/03 as well as mid-year e.g. 30/06/2025 or 2027)
+            // so post-migration installments never leak into Opening Balances and later-closed accounts stay preserved.
+            var legacyOpeningMap = await Helpers.RdDepositQueryHelper.GetLegacyMigrationOpeningMapAsync(_context);
 
             var legacyAccountsRaw = await _context.RdAccounts
                 .AsNoTracking()
@@ -2833,11 +2881,11 @@ namespace Bhisi.Api.Controllers
                 .ToListAsync();
 
             var legacyEntries = legacyAccountsRaw
-                .Where(a => snapshotByAccId.ContainsKey(a.RdAccountID))
+                .Where(a => legacyOpeningMap.ContainsKey(a.RdAccountID))
                 .Select(a => new
                 {
                     Account = a,
-                    PreFyDeposit = snapshotByAccId[a.RdAccountID].DepositedAmountAsOf
+                    PreFyDeposit = legacyOpeningMap[a.RdAccountID].OpeningBalance
                 })
                 .ToList();
 

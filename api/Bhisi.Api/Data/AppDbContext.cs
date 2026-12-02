@@ -441,6 +441,14 @@ namespace Bhisi.Api.Data
             {
                 entity.HasIndex(e => e.CIFNo).IsUnique();
                 entity.HasIndex(e => e.EmployeeID).IsUnique();
+                entity.HasIndex(e => e.CustomerID)
+                      .IsUnique()
+                      .HasFilter("[CustomerID] IS NOT NULL");
+
+                entity.HasOne(e => e.Customer)
+                      .WithMany()
+                      .HasForeignKey(e => e.CustomerID)
+                      .OnDelete(DeleteBehavior.Restrict);
 
                 entity.HasOne(e => e.Branch)
                       .WithMany()
@@ -510,6 +518,16 @@ namespace Bhisi.Api.Data
                       .IsUnique()
                       .HasFilter("[IdempotencyKey] IS NOT NULL")
                       .HasDatabaseName("UQ_DemandRecoveries_IdempotencyKey");
+            });
+
+            modelBuilder.Entity<DemandMemberDetail>(entity =>
+            {
+                entity.HasIndex(d => d.CustomerId);
+
+                entity.HasOne(d => d.Customer)
+                      .WithMany()
+                      .HasForeignKey(d => d.CustomerId)
+                      .OnDelete(DeleteBehavior.Restrict);
             });
 
             modelBuilder.Entity<DemandMemberColumnItem>(entity =>

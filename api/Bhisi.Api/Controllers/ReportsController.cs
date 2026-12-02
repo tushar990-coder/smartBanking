@@ -5447,10 +5447,14 @@ namespace Bhisi.Api.Controllers
 
                 var bankDetailsTask = RunScopedAsync(async db =>
                 {
-                    if (string.IsNullOrWhiteSpace(targetCifNo)) return (HasBank: false, Summary: (string?)null);
+                    if (!targetCustId.HasValue && string.IsNullOrWhiteSpace(targetCifNo)) return (HasBank: false, Summary: (string?)null);
+                    string trimmedCif = targetCifNo?.Trim() ?? string.Empty;
                     var bd = await db.EmployeeBankDetails
                         .AsNoTracking()
-                        .Where(e => e.CIFNo == targetCifNo.Trim())
+                        .Where(e =>
+                            (targetCustId.HasValue && e.CustomerID == targetCustId.Value) ||
+                            (!e.CustomerID.HasValue && !string.IsNullOrEmpty(trimmedCif) && e.CIFNo == trimmedCif))
+                        .OrderByDescending(e => e.CustomerID.HasValue)
                         .Select(e => new { e.BankName, e.AccountNumber, e.IFSCCode })
                         .FirstOrDefaultAsync();
                     if (bd == null || (string.IsNullOrWhiteSpace(bd.BankName) && string.IsNullOrWhiteSpace(bd.AccountNumber)))

@@ -79,6 +79,7 @@ namespace Bhisi.Api.Controllers
                     .ThenInclude(dn => dn!.Branch)
                 .Include(r => r.Allocations)
                     .ThenInclude(a => a.DemandMemberDetail)
+                        .ThenInclude(md => md!.Customer)
                 .Include(r => r.Allocations)
                     .ThenInclude(a => a.DemandMemberColumnItem)
                 .FirstOrDefaultAsync(r => r.DemandRecoveryId == recoveryId);
@@ -113,9 +114,10 @@ namespace Bhisi.Api.Controllers
                     return new
                     {
                         DemandMemberDetailId = g.Key,
+                        CustomerId = md?.CustomerId ?? 0,
                         EmpCode = md?.EmpCode ?? "",
-                        CIFNo = md?.CIFNo ?? "",
-                        MemberName = md?.MemberName ?? "",
+                        CIFNo = !string.IsNullOrWhiteSpace(md?.Customer?.CIFNo) ? md!.Customer!.CIFNo! : (md?.CIFNo ?? ""),
+                        MemberName = !string.IsNullOrWhiteSpace(md?.Customer?.FullName) ? md!.Customer!.FullName : (md?.MemberName ?? ""),
                         TotalAllocated = Math.Round(itemRows.Sum(x => x.TotalAllocated), 2, MidpointRounding.AwayFromZero),
                         Items = itemRows
                     };
@@ -158,6 +160,8 @@ namespace Bhisi.Api.Controllers
 
             var notice = await _context.DemandNotices
                 .AsNoTracking()
+                .Include(n => n.MemberDetails)
+                    .ThenInclude(m => m.Customer)
                 .Include(n => n.MemberDetails)
                     .ThenInclude(m => m.ColumnItems)
                 .FirstOrDefaultAsync(n => n.DemandNoticeId == request.DemandNoticeId);
@@ -221,9 +225,10 @@ namespace Bhisi.Api.Controllers
                 memberPreviews.Add(new
                 {
                     md.DemandMemberDetailId,
+                    CustomerId = md.CustomerId ?? 0,
                     md.EmpCode,
-                    md.CIFNo,
-                    md.MemberName,
+                    CIFNo = !string.IsNullOrWhiteSpace(md.Customer?.CIFNo) ? md.Customer!.CIFNo! : (md.CIFNo ?? ""),
+                    MemberName = !string.IsNullOrWhiteSpace(md.Customer?.FullName) ? md.Customer!.FullName : (md.MemberName ?? ""),
                     PendingAmount = pendingTotal,
                     ActualReceivedAmount = actualAmt,
                     UnallocatedExcess = pool,
@@ -472,8 +477,7 @@ namespace Bhisi.Api.Controllers
             var notices = await _context.DemandNotices
                 .Include(n => n.Employer)
                 .Include(n => n.MemberDetails)
-                    .ThenInclude(md => md.Member)
-                        .ThenInclude(m => m!.Customer)
+                    .ThenInclude(md => md.Customer)
                 .Include(n => n.MemberDetails)
                     .ThenInclude(md => md.ColumnItems)
                 .Where(n => noticeIds.Contains(n.DemandNoticeId))
@@ -590,9 +594,9 @@ namespace Bhisi.Api.Controllers
                     });
 
                     // Aggregate Credits by LedgerID so 500-employee payroll stays clean & fast in Voucher Passing;
-                    // DEPOSIT_LEDGER preserves per-customer lines (with CustomerID/MemberID) for customer sub-ledger continuity.
+                    // DEPOSIT_LEDGER preserves per-customer lines strictly via CustomerID for customer sub-ledger continuity.
                     var creditByLedger = new Dictionary<int, decimal>();
-                    var customerCreditVoucherLines = new List<(int LedgerId, int? CustomerId, int? MemberId, decimal Amount)>();
+                    var customerCreditVoucherLines = new List<(int LedgerId, int? CustomerId, decimal Amount)>();
                     void AddCreditLedger(int ledgerId, decimal amt)
                     {
                         if (amt <= 0m) return;
@@ -646,31 +650,23 @@ namespace Bhisi.Api.Controllers
                             }
 
                             decimal memberPool = Math.Round(memIn.ActualReceivedAmount, 2, MidpointRounding.AwayFromZero);
-                            Member? member = null;
-                            if (detail.MemberId.HasValue && detail.MemberId.Value > 0)
-                            {
-                                member = detail.Member ?? await _context.Members
-                                    .Include(m => m.Customer)
-                                    .FirstOrDefaultAsync(m => m.MemberID == detail.MemberId.Value);
-                            }
-
-                            Customer? customer = member?.Customer;
+                            Customer? customer = detail.Customer;
                             if (customer == null && detail.CustomerId.HasValue && detail.CustomerId.Value > 0)
                             {
                                 customer = await _context.Customers
                                     .FirstOrDefaultAsync(c => c.CustomerID == detail.CustomerId.Value);
                             }
 
-                            if (member == null && customer == null)
+                            int custId = detail.CustomerId ?? customer?.CustomerID ?? 0;
+                            if (customer == null || custId <= 0)
                             {
                                 await transaction.RollbackAsync();
-                                return BadRequest($"खातेदार / सभासद ID {detail.CustomerId ?? detail.MemberId} आढळला नाही.");
+                                return BadRequest($"खातेदार ID {detail.CustomerId} आढळला नाही.");
                             }
 
-                            int custId = detail.CustomerId ?? member?.CustomerID ?? customer?.CustomerID ?? 0;
-                            string memberName = !string.IsNullOrWhiteSpace(detail.MemberName)
-                                ? detail.MemberName
-                                : (customer?.FullName ?? $"Customer #{custId}");
+                            string memberName = !string.IsNullOrWhiteSpace(customer.FullName)
+                                ? customer.FullName
+                                : (!string.IsNullOrWhiteSpace(detail.MemberName) ? detail.MemberName : $"Customer #{custId}");
 
                             var orderedItems = detail.ColumnItems
                                 .OrderBy(c => c.SequenceOrder)
@@ -701,7 +697,7 @@ namespace Bhisi.Api.Controllers
                                         .Include(l => l.LoanRate)
                                         .Where(l => loanIds.Any()
                                             ? loanIds.Contains(l.LoanAccountID)
-                                            : (((detail.MemberId.HasValue && l.MemberID == detail.MemberId.Value) || (custId > 0 && l.CustomerID == custId)) &&
+                                            : (l.CustomerID == custId &&
                                                (!ci.SchemeId.HasValue || l.LoanRateID == ci.SchemeId.Value)));
 
                                     var memberLoans = await loanQuery
@@ -1024,7 +1020,7 @@ namespace Bhisi.Api.Controllers
                                     var shareAcc = ci.AccountId.HasValue && ci.AccountId.Value > 0
                                         ? await _context.ShareAccounts.FirstOrDefaultAsync(s => s.ShareAccountId == ci.AccountId.Value)
                                         : await _context.ShareAccounts.FirstOrDefaultAsync(s =>
-                                            ((member != null && s.MemberId == member.MemberID) || (custId > 0 && s.CustomerID == custId)) &&
+                                            s.CustomerID == custId &&
                                             s.Status == "Active");
 
                                     if (shareAcc == null)
@@ -1115,7 +1111,7 @@ namespace Bhisi.Api.Controllers
                                         await transaction.RollbackAsync();
                                         return BadRequest($"{memberName} ({ci.ColumnHeaderMr}): ठेव जमा लेजर मॅप केलेले नाही.");
                                     }
-                                    customerCreditVoucherLines.Add((depLedgerId, custId > 0 ? custId : (int?)null, member?.MemberID, allocPrin));
+                                    customerCreditVoucherLines.Add((depLedgerId, custId > 0 ? custId : (int?)null, allocPrin));
                                 }
                                 else // LEDGER_OTHER
                                 {
@@ -1205,12 +1201,11 @@ namespace Bhisi.Api.Controllers
                     }
 
                     foreach (var custLine in customerCreditVoucherLines
-                        .GroupBy(x => (x.LedgerId, x.CustomerId, x.MemberId))
+                        .GroupBy(x => (x.LedgerId, x.CustomerId))
                         .Select(g => new
                         {
                             g.Key.LedgerId,
                             g.Key.CustomerId,
-                            g.Key.MemberId,
                             Amount = Math.Round(g.Sum(i => i.Amount), 2, MidpointRounding.AwayFromZero)
                         })
                         .Where(x => x.Amount > 0m))
@@ -1220,7 +1215,6 @@ namespace Bhisi.Api.Controllers
                             VoucherID = voucher.VoucherID,
                             LedgerID = custLine.LedgerId,
                             CustomerID = custLine.CustomerId,
-                            MemberID = custLine.MemberId,
                             DrCr = "Cr",
                             Amount = custLine.Amount
                         });

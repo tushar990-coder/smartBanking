@@ -128,25 +128,26 @@ namespace Bhisi.Api.Controllers
 
             var bankDetails = await _context.EmployeeBankDetails.AsNoTracking().ToListAsync();
 
-            var bankDict = bankDetails
-                .Where(b => !string.IsNullOrWhiteSpace(b.CIFNo))
+            // Primary lookup by immutable CustomerID; exact CIFNo fallback ONLY for un-backfilled legacy rows (CustomerID == null)
+            var bankByCustomerId = bankDetails
+                .Where(b => b.CustomerID.HasValue)
+                .GroupBy(b => b.CustomerID!.Value)
+                .ToDictionary(g => g.Key, g => g.First());
+
+            var legacyBankByCif = bankDetails
+                .Where(b => !b.CustomerID.HasValue && !string.IsNullOrWhiteSpace(b.CIFNo))
                 .GroupBy(b => b.CIFNo.Trim(), StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
 
             var result = customers.Select(c =>
             {
                 string rawCif = c.CIFNo?.Trim() ?? string.Empty;
-                string fallbackCif = $"CIF{c.CustomerID:D6}";
-                string displayCif = string.IsNullOrEmpty(rawCif) ? fallbackCif : rawCif;
+                string displayCif = string.IsNullOrEmpty(rawCif) ? $"CIF{c.CustomerID:D6}" : rawCif;
 
                 EmployeeBankDetail? detail = null;
-                if (!string.IsNullOrEmpty(rawCif))
+                if (!bankByCustomerId.TryGetValue(c.CustomerID, out detail) && !string.IsNullOrEmpty(rawCif))
                 {
-                    bankDict.TryGetValue(rawCif, out detail);
-                }
-                if (detail == null)
-                {
-                    bankDict.TryGetValue(fallbackCif, out detail);
+                    legacyBankByCif.TryGetValue(rawCif, out detail);
                 }
 
                 string fullName = string.Join(" ",
@@ -305,7 +306,11 @@ namespace Bhisi.Api.Controllers
                 })
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-            using var transaction = await _context.Database.BeginTransactionAsync();
+            Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction? transaction = null;
+            if (_context.Database.IsRelational())
+            {
+                transaction = await _context.Database.BeginTransactionAsync();
+            }
             try
             {
                 int savedCount = 0;
@@ -324,8 +329,9 @@ namespace Bhisi.Api.Controllers
                     string custLabel = string.IsNullOrWhiteSpace(item.CustomerName) ? resolvedCif : item.CustomerName;
 
                     var existing = allExistingDetails.FirstOrDefault(e =>
-                        e.CIFNo.Equals(resolvedCif, StringComparison.OrdinalIgnoreCase) ||
-                        (item.EmployeeBankDetailID.HasValue && e.EmployeeBankDetailID == item.EmployeeBankDetailID.Value));
+                        (e.CustomerID.HasValue && e.CustomerID.Value == cust.CustomerID) ||
+                        (item.EmployeeBankDetailID.HasValue && e.EmployeeBankDetailID == item.EmployeeBankDetailID.Value) ||
+                        (!e.CustomerID.HasValue && e.CIFNo.Equals(resolvedCif, StringComparison.OrdinalIgnoreCase)));
 
                     bool mobileDiffersFromCustomer = !string.IsNullOrWhiteSpace(nextMobile) &&
                         !string.Equals(nextMobile, cust.MobileNo?.Trim() ?? string.Empty, StringComparison.Ordinal);
@@ -401,6 +407,8 @@ namespace Bhisi.Api.Controllers
                     if (existing != null)
                     {
                         bool changed =
+                            existing.CustomerID != cust.CustomerID ||
+                            !string.Equals(existing.CIFNo, resolvedCif, StringComparison.OrdinalIgnoreCase) ||
                             !string.Equals(existing.EmployeeID, empId, StringComparison.Ordinal) ||
                             existing.DepartmentID != item.DepartmentID ||
                             existing.JoiningDate != item.JoiningDate ||
@@ -417,6 +425,8 @@ namespace Bhisi.Api.Controllers
                             continue;
                         }
 
+                        existing.CustomerID = cust.CustomerID;
+                        existing.CIFNo = resolvedCif;
                         existing.EmployeeID = empId;
                         existing.DepartmentID = item.DepartmentID;
                         existing.JoiningDate = item.JoiningDate;
@@ -435,6 +445,7 @@ namespace Bhisi.Api.Controllers
                     {
                         var newDetail = new EmployeeBankDetail
                         {
+                            CustomerID = cust.CustomerID,
                             CIFNo = resolvedCif,
                             EmployeeID = empId,
                             DepartmentID = item.DepartmentID,
@@ -458,7 +469,7 @@ namespace Bhisi.Api.Controllers
 
                 if (savedCount == 0)
                 {
-                    await transaction.RollbackAsync();
+                    if (transaction != null) await transaction.RollbackAsync();
                     return Ok(new { message = "कोणताही नवीन बदल आढळला नाही.", savedCount = 0 });
                 }
 
@@ -479,14 +490,18 @@ namespace Bhisi.Api.Controllers
                 _context.AuditLogs.Add(auditLog);
                 await _context.SaveChangesAsync();
 
-                await transaction.CommitAsync();
+                if (transaction != null) await transaction.CommitAsync();
 
                 return Ok(new { message = $"{savedCount} खातेदार/कर्मचाऱ्यांची बँक व विभाग माहिती यशस्वीरित्या सेव्ह झाली!", savedCount });
             }
             catch (Exception ex)
             {
-                await transaction.RollbackAsync();
+                if (transaction != null) await transaction.RollbackAsync();
                 return StatusCode(500, new { message = "माहिती सेव्ह करताना त्रुटी आली. कृपया सर्व्हर कनेक्शन तपासा.", error = ex.Message });
+            }
+            finally
+            {
+                if (transaction != null) await transaction.DisposeAsync();
             }
         }
 
@@ -572,18 +587,9 @@ namespace Bhisi.Api.Controllers
                     {
                         cust = cById;
                     }
-                    if (cust == null && !string.IsNullOrEmpty(rawCif))
+                    if (cust == null && !string.IsNullOrEmpty(rawCif) && custByCif.TryGetValue(rawCif, out var cByCif))
                     {
-                        if (custByCif.TryGetValue(rawCif, out var cByCif))
-                        {
-                            cust = cByCif;
-                        }
-                        else if (rawCif.StartsWith("CIF", StringComparison.OrdinalIgnoreCase) &&
-                                 int.TryParse(rawCif.Substring(3), out int parsedId) &&
-                                 custById.TryGetValue(parsedId, out var cByFallback))
-                        {
-                            cust = cByFallback;
-                        }
+                        cust = cByCif;
                     }
                     if (cust == null && !string.IsNullOrEmpty(rawLegacy) && custByLegacy.TryGetValue(rawLegacy, out var cByLeg))
                     {
@@ -728,7 +734,9 @@ namespace Bhisi.Api.Controllers
                         }
                     }
 
-                    var existing = allExistingDetails.FirstOrDefault(e => e.CIFNo.Equals(resolvedCif, StringComparison.OrdinalIgnoreCase));
+                    var existing = allExistingDetails.FirstOrDefault(e =>
+                        (e.CustomerID.HasValue && e.CustomerID.Value == cust.CustomerID) ||
+                        (!e.CustomerID.HasValue && e.CIFNo.Equals(resolvedCif, StringComparison.OrdinalIgnoreCase)));
 
                     // Safe Merge vs Full Replace
                     string finalBank = request.MergeOnlyNonEmpty && string.IsNullOrEmpty(inBank) ? (existing?.BankName ?? string.Empty) : inBank;
@@ -790,6 +798,8 @@ namespace Bhisi.Api.Controllers
 
                     if (existing != null)
                     {
+                        existing.CustomerID = cust.CustomerID;
+                        existing.CIFNo = resolvedCif;
                         existing.EmployeeID = finalEmpId;
                         existing.DepartmentID = finalDeptId;
                         existing.JoiningDate = finalJoinDate;
@@ -809,6 +819,7 @@ namespace Bhisi.Api.Controllers
                     {
                         var created = new EmployeeBankDetail
                         {
+                            CustomerID = cust.CustomerID,
                             CIFNo = resolvedCif,
                             EmployeeID = finalEmpId,
                             DepartmentID = finalDeptId,

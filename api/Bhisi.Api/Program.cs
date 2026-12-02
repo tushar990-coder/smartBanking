@@ -1490,6 +1490,8 @@ try
                 IF COL_LENGTH('Customers', 'RiskCategory') IS NULL ALTER TABLE [Customers] ADD [RiskCategory] nvarchar(20) NOT NULL DEFAULT 'Low';
                 IF COL_LENGTH('Customers', 'HomeBranchID') IS NULL ALTER TABLE [Customers] ADD [HomeBranchID] int NULL;
                 IF COL_LENGTH('Customers', 'ImportBatchID') IS NULL ALTER TABLE [Customers] ADD [ImportBatchID] bigint NULL;
+                IF COL_LENGTH('Customers', 'HomeBranchID') IS NOT NULL
+                    EXEC(N'UPDATE [Customers] SET [HomeBranchID] = [BranchID] WHERE [HomeBranchID] IS NULL AND [BranchID] > 0;');
             END
 
             -- -----------------------------------------------------------------------------------------
@@ -3898,7 +3900,7 @@ try
 
         try
         {
-            // Ensure EmployeeBankDetails allows nullable JoiningDate, DepartmentID, and BranchID
+            // Ensure EmployeeBankDetails allows nullable JoiningDate, DepartmentID, BranchID and has CustomerID FK column
             db.Database.ExecuteSqlRaw(@"
             IF OBJECT_ID(N'[dbo].[EmployeeBankDetails]', N'U') IS NOT NULL
             BEGIN
@@ -3908,12 +3910,51 @@ try
                     ALTER TABLE [dbo].[EmployeeBankDetails] ALTER COLUMN [DepartmentID] int NULL;
                 IF EXISTS (SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = 'dbo' AND TABLE_NAME = 'EmployeeBankDetails' AND COLUMN_NAME = 'BranchID' AND IS_NULLABLE = 'NO')
                     ALTER TABLE [dbo].[EmployeeBankDetails] ALTER COLUMN [BranchID] int NULL;
+                IF COL_LENGTH('dbo.EmployeeBankDetails', 'CustomerID') IS NULL
+                    ALTER TABLE [dbo].[EmployeeBankDetails] ADD [CustomerID] int NULL;
+            END
+        ");
+
+            // Separate batch so SQL Server compiles against the newly added CustomerID column cleanly:
+            // Backfill CustomerID via exact CIFNo match and create filtered unique index.
+            db.Database.ExecuteSqlRaw(@"
+            SET QUOTED_IDENTIFIER ON;
+            SET ANSI_NULLS ON;
+            IF OBJECT_ID(N'[dbo].[EmployeeBankDetails]', N'U') IS NOT NULL AND COL_LENGTH('dbo.EmployeeBankDetails', 'CustomerID') IS NOT NULL
+            BEGIN
+                UPDATE e
+                SET e.[CustomerID] = c.[CustomerID]
+                FROM [dbo].[EmployeeBankDetails] e
+                INNER JOIN [dbo].[Customers] c
+                    ON LTRIM(RTRIM(e.[CIFNo])) = LTRIM(RTRIM(c.[CIFNo]))
+                WHERE e.[CustomerID] IS NULL
+                  AND c.[CIFNo] IS NOT NULL AND LTRIM(RTRIM(c.[CIFNo])) <> ''
+                  AND NOT EXISTS (
+                      SELECT 1 FROM [dbo].[EmployeeBankDetails] existing
+                      WHERE existing.[CustomerID] = c.[CustomerID]
+                  );
+
+                IF NOT EXISTS (
+                    SELECT 1 FROM sys.indexes
+                    WHERE name = 'IX_EmployeeBankDetails_CustomerID'
+                      AND object_id = OBJECT_ID(N'[dbo].[EmployeeBankDetails]')
+                )
+                AND NOT EXISTS (
+                    SELECT [CustomerID] FROM [dbo].[EmployeeBankDetails]
+                    WHERE [CustomerID] IS NOT NULL
+                    GROUP BY [CustomerID] HAVING COUNT(*) > 1
+                )
+                BEGIN
+                    CREATE UNIQUE NONCLUSTERED INDEX [IX_EmployeeBankDetails_CustomerID]
+                    ON [dbo].[EmployeeBankDetails] ([CustomerID])
+                    WHERE [CustomerID] IS NOT NULL;
+                END
             END
         ");
         }
         catch (Exception ex)
         {
-            Log.Warning(ex, "Failed to verify EmployeeBankDetails nullable columns DDL");
+            Log.Warning(ex, "Failed to verify EmployeeBankDetails columns/CustomerID backfill DDL");
         }
 
         try
@@ -4080,7 +4121,6 @@ try
                 CREATE TABLE [dbo].[DemandMemberDetails] (
                     [DemandMemberDetailId] int IDENTITY(1,1) NOT NULL PRIMARY KEY,
                     [DemandNoticeId] int NOT NULL,
-                    [MemberId] int NULL,
                     [CustomerId] int NULL,
                     [EmpCode] nvarchar(50) NULL,
                     [CIFNo] nvarchar(20) NULL,
@@ -4097,6 +4137,7 @@ try
                     [Remarks] nvarchar(250) NULL,
                     [IsProcessed] bit NOT NULL DEFAULT 0
                 );
+                CREATE NONCLUSTERED INDEX [IX_DemandMemberDetails_CustomerId] ON [dbo].[DemandMemberDetails] ([CustomerId]);
             END
             ELSE
             BEGIN
@@ -4132,17 +4173,31 @@ try
                     ALTER TABLE [dbo].[DemandMemberDetails] ADD [Remarks] nvarchar(250) NULL;
                 IF COL_LENGTH('DemandMemberDetails', 'IsProcessed') IS NULL
                     ALTER TABLE [dbo].[DemandMemberDetails] ADD [IsProcessed] bit NOT NULL CONSTRAINT [DF_DemandMemberDetails_IsProcessed] DEFAULT 0;
-                IF COLUMNPROPERTY(OBJECT_ID(N'[dbo].[DemandMemberDetails]'), N'MemberId', 'AllowsNull') = 0
+
+                -- CustomerID-First migration: backfill CustomerId from legacy MemberId before decoupling Members FK
+                IF COL_LENGTH('DemandMemberDetails', 'MemberId') IS NOT NULL
                 BEGIN
+                    IF OBJECT_ID(N'[dbo].[Members]', N'U') IS NOT NULL
+                    BEGIN
+                        EXEC(N'
+                            UPDATE d
+                            SET d.[CustomerId] = m.[CustomerID]
+                            FROM [dbo].[DemandMemberDetails] d
+                            INNER JOIN [dbo].[Members] m ON d.[MemberId] = m.[MemberID]
+                            WHERE d.[CustomerId] IS NULL AND m.[CustomerID] IS NOT NULL;
+                        ');
+                    END
+
                     IF EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = 'FK_DemandMemberDetails_Members_MemberId' AND parent_object_id = OBJECT_ID(N'[dbo].[DemandMemberDetails]'))
                         ALTER TABLE [dbo].[DemandMemberDetails] DROP CONSTRAINT [FK_DemandMemberDetails_Members_MemberId];
                     IF EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_DemandMemberDetails_MemberId' AND object_id = OBJECT_ID(N'[dbo].[DemandMemberDetails]'))
                         DROP INDEX [IX_DemandMemberDetails_MemberId] ON [dbo].[DemandMemberDetails];
-                    ALTER TABLE [dbo].[DemandMemberDetails] ALTER COLUMN [MemberId] int NULL;
-                    CREATE NONCLUSTERED INDEX [IX_DemandMemberDetails_MemberId] ON [dbo].[DemandMemberDetails] ([MemberId]);
-                    IF OBJECT_ID(N'[dbo].[Members]', N'U') IS NOT NULL
-                        ALTER TABLE [dbo].[DemandMemberDetails] WITH CHECK ADD CONSTRAINT [FK_DemandMemberDetails_Members_MemberId] FOREIGN KEY ([MemberId]) REFERENCES [dbo].[Members] ([MemberID]);
+                    IF COLUMNPROPERTY(OBJECT_ID(N'[dbo].[DemandMemberDetails]'), N'MemberId', 'AllowsNull') = 0
+                        ALTER TABLE [dbo].[DemandMemberDetails] ALTER COLUMN [MemberId] int NULL;
                 END
+
+                IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_DemandMemberDetails_CustomerId' AND object_id = OBJECT_ID(N'[dbo].[DemandMemberDetails]'))
+                    EXEC(N'CREATE NONCLUSTERED INDEX [IX_DemandMemberDetails_CustomerId] ON [dbo].[DemandMemberDetails] ([CustomerId]);');
             END
 
             IF OBJECT_ID(N'[dbo].[DemandRecoveries]', N'U') IS NULL

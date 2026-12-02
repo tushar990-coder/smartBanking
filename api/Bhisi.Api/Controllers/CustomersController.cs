@@ -441,6 +441,7 @@ namespace Bhisi.Api.Controllers
                 .AsNoTracking()
                 .Where(c => !c.IsDeleted)
                 .AsQueryable();
+            int effectiveBranchId = isHeadOfficeAdmin ? (branchId.HasValue && branchId.Value > 0 ? branchId.Value : 0) : userBranchId;
             if (!isHeadOfficeAdmin)
             {
                 statsQuery = statsQuery.Where(c => c.BranchID == userBranchId);
@@ -492,6 +493,7 @@ namespace Bhisi.Api.Controllers
             return Ok(new { 
                 nextCifNo = candidateCif, 
                 cifNo = candidateCif,
+                branchId = effectiveBranchId,
                 totalActiveCustomers = activeCustomers,
                 totalCustomers = totalCustomers,
                 activeCustomers = activeCustomers,
@@ -539,103 +541,391 @@ namespace Bhisi.Api.Controllers
             });
         }
 
-        // POST: api/Customers/harmonize-cifs
-        [HttpPost("harmonize-cifs")]
-        public async Task<IActionResult> HarmonizeCifs()
+        // GET: api/Customers/harmonize-cifs/preview
+        [HttpGet("harmonize-cifs/preview")]
+        public async Task<IActionResult> PreviewHarmonizeCifs()
         {
             try
             {
-                // Execute direct atomic SQL update for high performance and zero timeout
-                string sql = @"
-                    IF EXISTS (SELECT 1 FROM [Customers] WHERE [CustomerID] = 0)
-                    BEGIN
-                        DECLARE @TargetCustId INT = 1;
-                        IF EXISTS (SELECT 1 FROM [Customers] WHERE [CustomerID] = 1)
-                            SET @TargetCustId = (SELECT ISNULL(MAX([CustomerID]), 1) + 1 FROM [Customers]);
+                var activeCustomers = await _context.Customers
+                    .AsNoTracking()
+                    .Where(c => !c.IsDeleted)
+                    .OrderBy(c => c.CustomerID)
+                    .Select(c => new
+                    {
+                        c.CustomerID,
+                        c.CIFNo,
+                        c.LegacyCustomerNo,
+                        c.FirstName,
+                        c.LastName
+                    })
+                    .ToListAsync();
 
-                        DECLARE @CorrectedCif NVARCHAR(20) = 'CIF' + RIGHT('000000' + CAST(@TargetCustId AS VARCHAR(10)), 6);
+                int affectedCount = 0;
+                int gapCount = 0;
+                long prevNumericCif = 0;
+                var sampleChanges = new List<object>();
 
-                        SET IDENTITY_INSERT [Customers] ON;
-                        INSERT INTO [Customers] (
-                            [CustomerID], [BranchID], [CIFNo], [LegacyCustomerNo], [FirstName], [MiddleName], [LastName],
-                            [NickName], [FirstNameEng], [MiddleNameEng], [LastNameEng], [Address], [AddressEng], [Village],
-                            [Taluka], [District], [MobileNo], [AadhaarNo], [PANNo], [RegistrationDate], [NomineeName],
-                            [NomineeNameEng], [NomineeRelation], [NomineeAddress], [NomineeBirthDate], [NomineeIsMinor],
-                            [NomineeGuardianName], [PhotoPath], [SignaturePath], [AadhaarDocPath], [PanDocPath], [Gender],
-                            [BirthDate], [Occupation], [CasteCategory], [Caste], [Email], [IsMinor], [GuardianName],
-                            [GuardianNameEng], [GuardianRelation], [GuardianAadhaarNo], [GuardianMobileNo], [GuardianAddress],
-                            [Status], [EmployerId], [EmployeeCode], [IsDeleted], [CreatedBy], [CreatedOn], [UpdatedBy], [UpdatedOn]
-                        )
-                        SELECT 
-                            @TargetCustId, [BranchID], @CorrectedCif, [LegacyCustomerNo],
-                            [FirstName], [MiddleName], [LastName], [NickName], [FirstNameEng], [MiddleNameEng], [LastNameEng],
-                            [Address], [AddressEng], [Village], [Taluka], [District], [MobileNo], [AadhaarNo], [PANNo],
-                            [RegistrationDate], [NomineeName], [NomineeNameEng], [NomineeRelation], [NomineeAddress],
-                            [NomineeBirthDate], [NomineeIsMinor], [NomineeGuardianName], [PhotoPath], [SignaturePath],
-                            [AadhaarDocPath], [PanDocPath], [Gender], [BirthDate], [Occupation], [CasteCategory], [Caste],
-                            [Email], [IsMinor], [GuardianName], [GuardianNameEng], [GuardianRelation], [GuardianAadhaarNo],
-                            [GuardianMobileNo], [GuardianAddress], [Status], [EmployerId], [EmployeeCode], [IsDeleted], [CreatedBy],
-                            [CreatedOn], [UpdatedBy], [UpdatedOn]
-                        FROM [Customers]
-                        WHERE [CustomerID] = 0;
-                        SET IDENTITY_INSERT [Customers] OFF;
+                for (int i = 0; i < activeCustomers.Count; i++)
+                {
+                    var cust = activeCustomers[i];
+                    long expectedSeq = i + 1;
+                    string expectedCif = Bhisi.Api.Helpers.AccountNumberHelper.FormatCif(expectedSeq);
+                    string currentCif = (cust.CIFNo ?? string.Empty).Trim();
 
-                        IF OBJECT_ID(N'[Members]', N'U') IS NOT NULL
-                            UPDATE [Members] SET [CustomerID] = @TargetCustId, [CIFNo] = @CorrectedCif WHERE [CustomerID] = 0 OR [CIFNo] = 'CIF000000';
-                        IF OBJECT_ID(N'[SavingAccountMasters]', N'U') IS NOT NULL
-                            UPDATE [SavingAccountMasters] SET [CustomerID] = @TargetCustId WHERE [CustomerID] = 0;
-                        IF OBJECT_ID(N'[LoanAccounts]', N'U') IS NOT NULL
-                            UPDATE [LoanAccounts] SET [CustomerID] = @TargetCustId WHERE [CustomerID] = 0;
-                        IF OBJECT_ID(N'[FdAccounts]', N'U') IS NOT NULL
-                            UPDATE [FdAccounts] SET [CustomerID] = @TargetCustId WHERE [CustomerID] = 0;
-                        IF OBJECT_ID(N'[RdAccounts]', N'U') IS NOT NULL
-                            UPDATE [RdAccounts] SET [CustomerID] = @TargetCustId WHERE [CustomerID] = 0;
-                        IF OBJECT_ID(N'[PigmyAccounts]', N'U') IS NOT NULL
-                            UPDATE [PigmyAccounts] SET [CustomerID] = @TargetCustId WHERE [CustomerID] = 0;
-                        IF OBJECT_ID(N'[CustomerOpeningBalances]', N'U') IS NOT NULL
-                            UPDATE [CustomerOpeningBalances] SET [CustomerID] = @TargetCustId WHERE [CustomerID] = 0;
-                        IF OBJECT_ID(N'[LockerAllotments]', N'U') IS NOT NULL
-                            UPDATE [LockerAllotments] SET [CustomerID] = @TargetCustId WHERE [CustomerID] = 0;
-                        IF OBJECT_ID(N'[ShareAccounts]', N'U') IS NOT NULL
-                            UPDATE [ShareAccounts] SET [CustomerID] = @TargetCustId WHERE [CustomerID] = 0;
+                    if (currentCif.StartsWith("CIF", StringComparison.OrdinalIgnoreCase)
+                        && long.TryParse(currentCif.Substring(3).Trim(), out long currNum))
+                    {
+                        if (currNum - prevNumericCif > 1)
+                        {
+                            gapCount++;
+                        }
+                        prevNumericCif = currNum;
+                    }
 
-                        DELETE FROM [Customers] WHERE [CustomerID] = 0;
+                    if (!string.Equals(currentCif, expectedCif, StringComparison.OrdinalIgnoreCase))
+                    {
+                        affectedCount++;
+                        if (sampleChanges.Count < 5)
+                        {
+                            sampleChanges.Add(new
+                            {
+                                customerID = cust.CustomerID,
+                                name = $"{cust.FirstName} {cust.LastName}".Trim(),
+                                legacyCustomerNo = cust.LegacyCustomerNo ?? "",
+                                currentCif = string.IsNullOrEmpty(currentCif) ? "-" : currentCif,
+                                newCif = expectedCif
+                            });
+                        }
+                    }
+                }
 
-                        DECLARE @MaxIdNow INT = (SELECT ISNULL(MAX([CustomerID]), 0) FROM [Customers]);
-                        DBCC CHECKIDENT ('Customers', RESEED, @MaxIdNow);
-                    END;
+                int linkedEmployeeBankCount = 0;
+                int linkedDemandDetailCount = 0;
+                try
+                {
+                    linkedEmployeeBankCount = await _context.EmployeeBankDetails.AsNoTracking().CountAsync();
+                }
+                catch { }
+                try
+                {
+                    linkedDemandDetailCount = await _context.DemandMemberDetails
+                        .AsNoTracking()
+                        .CountAsync(d => d.CustomerId.HasValue);
+                }
+                catch { }
 
-                    UPDATE c
-                    SET c.[CIFNo] = 'CIF' + RIGHT('000000' + CAST(c.[CustomerID] AS VARCHAR(10)), 6)
-                    FROM [Customers] c;
-
-                    IF EXISTS (SELECT * FROM sys.tables WHERE name = 'Members')
-                    BEGIN
-                        UPDATE m
-                        SET m.[CIFNo] = ISNULL(c.[CIFNo], 'CIF' + RIGHT('000000' + CAST(m.[MemberID] AS VARCHAR(10)), 6))
-                        FROM [Members] m
-                        LEFT JOIN [Customers] c ON (m.[CustomerID] = c.[CustomerID] OR m.[MemberID] = c.[CustomerID]);
-                    END
-                ";
-
-                await _context.Database.ExecuteSqlRawAsync(sql);
-
-                var totalCount = await _context.Customers.CountAsync();
-                string nextCif = await GenerateUniqueCifAsync();
-                await LogAuditAsync("HARMONIZE_CIFS", "ALL", $"Harmonized {totalCount} customer CIF numbers 1-to-1 with CustomerID.");
-                InvalidateCustomersCache();
-
+                string nextCifAfter = Bhisi.Api.Helpers.AccountNumberHelper.FormatCif(activeCustomers.Count + 1);
                 return Ok(new
                 {
-                    message = "सर्व खातेदारांचे CIF क्रमांक आणि CustomerID यशस्वीरित्या 1-to-1 जुळवण्यात आले.",
-                    totalCustomers = totalCount,
-                    nextCifNo = nextCif
+                    totalActiveCustomers = activeCustomers.Count,
+                    affectedCount,
+                    gapCount,
+                    hasChanges = affectedCount > 0,
+                    nextCifAfter,
+                    linkedEmployeeBankCount,
+                    linkedDemandDetailCount,
+                    sampleChanges
                 });
             }
             catch (Exception ex)
             {
                 string detailed = ex.InnerException?.Message ?? ex.Message;
+                return StatusCode(500, new { message = "CIF पूर्वावलोकन तपासताना त्रुटी आली: " + detailed });
+            }
+        }
+
+        // POST: api/Customers/harmonize-cifs
+        [HttpPost("harmonize-cifs")]
+        public async Task<IActionResult> HarmonizeCifs()
+        {
+            Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction? transaction = null;
+            try
+            {
+                if (_context.Database.IsRelational())
+                {
+                    transaction = await _context.Database.BeginTransactionAsync();
+                }
+
+                int updatedCount = 0;
+
+                if (_context.Database.IsSqlServer())
+                {
+                    // Execute atomic SQL re-sequencing for active customers ordered by CustomerID ASC.
+                    // CustomerID (PK & Foreign Keys across all account tables) is NEVER altered for valid (>0) customers.
+                    string sql = @"
+                        IF EXISTS (SELECT 1 FROM [Customers] WHERE [CustomerID] = 0)
+                        BEGIN
+                            DECLARE @TargetCustId INT = 1;
+                            IF EXISTS (SELECT 1 FROM [Customers] WHERE [CustomerID] = 1)
+                                SET @TargetCustId = (SELECT ISNULL(MAX([CustomerID]), 1) + 1 FROM [Customers]);
+
+                            DECLARE @CorrectedCif NVARCHAR(20) = 'CIF' + RIGHT('000000' + CAST(@TargetCustId AS VARCHAR(10)), 6);
+
+                            SET IDENTITY_INSERT [Customers] ON;
+                            INSERT INTO [Customers] (
+                                [CustomerID], [BranchID], [CIFNo], [LegacyCustomerNo], [FirstName], [MiddleName], [LastName],
+                                [NickName], [FirstNameEng], [MiddleNameEng], [LastNameEng], [Address], [AddressEng], [Village],
+                                [Taluka], [District], [MobileNo], [AadhaarNo], [PANNo], [RegistrationDate], [NomineeName],
+                                [NomineeNameEng], [NomineeRelation], [NomineeAddress], [NomineeBirthDate], [NomineeIsMinor],
+                                [NomineeGuardianName], [PhotoPath], [SignaturePath], [AadhaarDocPath], [PanDocPath], [Gender],
+                                [BirthDate], [Occupation], [CasteCategory], [Caste], [Email], [IsMinor], [GuardianName],
+                                [GuardianNameEng], [GuardianRelation], [GuardianAadhaarNo], [GuardianMobileNo], [GuardianAddress],
+                                [Status], [EmployerId], [EmployeeCode], [IsDeleted], [CreatedBy], [CreatedOn], [UpdatedBy], [UpdatedOn]
+                            )
+                            SELECT 
+                                @TargetCustId, [BranchID], @CorrectedCif, [LegacyCustomerNo],
+                                [FirstName], [MiddleName], [LastName], [NickName], [FirstNameEng], [MiddleNameEng], [LastNameEng],
+                                [Address], [AddressEng], [Village], [Taluka], [District], [MobileNo], [AadhaarNo], [PANNo],
+                                [RegistrationDate], [NomineeName], [NomineeNameEng], [NomineeRelation], [NomineeAddress],
+                                [NomineeBirthDate], [NomineeIsMinor], [NomineeGuardianName], [PhotoPath], [SignaturePath],
+                                [AadhaarDocPath], [PanDocPath], [Gender], [BirthDate], [Occupation], [CasteCategory], [Caste],
+                                [Email], [IsMinor], [GuardianName], [GuardianNameEng], [GuardianRelation], [GuardianAadhaarNo],
+                                [GuardianMobileNo], [GuardianAddress], [Status], [EmployerId], [EmployeeCode], [IsDeleted], [CreatedBy],
+                                [CreatedOn], [UpdatedBy], [UpdatedOn]
+                            FROM [Customers]
+                            WHERE [CustomerID] = 0;
+                            SET IDENTITY_INSERT [Customers] OFF;
+
+                            IF OBJECT_ID(N'[Members]', N'U') IS NOT NULL
+                                UPDATE [Members] SET [CustomerID] = @TargetCustId, [CIFNo] = @CorrectedCif WHERE [CustomerID] = 0 OR [CIFNo] = 'CIF000000';
+                            IF OBJECT_ID(N'[SavingAccountMasters]', N'U') IS NOT NULL
+                                UPDATE [SavingAccountMasters] SET [CustomerID] = @TargetCustId WHERE [CustomerID] = 0;
+                            IF OBJECT_ID(N'[LoanAccounts]', N'U') IS NOT NULL
+                                UPDATE [LoanAccounts] SET [CustomerID] = @TargetCustId WHERE [CustomerID] = 0;
+                            IF OBJECT_ID(N'[FdAccounts]', N'U') IS NOT NULL
+                                UPDATE [FdAccounts] SET [CustomerID] = @TargetCustId WHERE [CustomerID] = 0;
+                            IF OBJECT_ID(N'[RdAccounts]', N'U') IS NOT NULL
+                                UPDATE [RdAccounts] SET [CustomerID] = @TargetCustId WHERE [CustomerID] = 0;
+                            IF OBJECT_ID(N'[PigmyAccounts]', N'U') IS NOT NULL
+                                UPDATE [PigmyAccounts] SET [CustomerID] = @TargetCustId WHERE [CustomerID] = 0;
+                            IF OBJECT_ID(N'[CustomerOpeningBalances]', N'U') IS NOT NULL
+                                UPDATE [CustomerOpeningBalances] SET [CustomerID] = @TargetCustId WHERE [CustomerID] = 0;
+                            IF OBJECT_ID(N'[LockerAllotments]', N'U') IS NOT NULL
+                                UPDATE [LockerAllotments] SET [CustomerID] = @TargetCustId WHERE [CustomerID] = 0;
+                            IF OBJECT_ID(N'[ShareAccounts]', N'U') IS NOT NULL
+                                UPDATE [ShareAccounts] SET [CustomerID] = @TargetCustId WHERE [CustomerID] = 0;
+
+                            DELETE FROM [Customers] WHERE [CustomerID] = 0;
+
+                            DECLARE @MaxIdNow INT = (SELECT ISNULL(MAX([CustomerID]), 0) FROM [Customers]);
+                            DBCC CHECKIDENT ('Customers', RESEED, @MaxIdNow);
+                        END;
+
+                        -- 0. Ensure every EmployeeBankDetails row has CustomerID linked BEFORE Customers.CIFNo changes
+                        IF OBJECT_ID(N'[EmployeeBankDetails]', N'U') IS NOT NULL AND COL_LENGTH('EmployeeBankDetails', 'CustomerID') IS NOT NULL
+                        BEGIN
+                            EXEC(N'
+                                UPDATE e
+                                SET e.[CustomerID] = c.[CustomerID]
+                                FROM [EmployeeBankDetails] e
+                                INNER JOIN [Customers] c
+                                    ON LTRIM(RTRIM(e.[CIFNo])) = LTRIM(RTRIM(c.[CIFNo]))
+                                WHERE e.[CustomerID] IS NULL
+                                  AND c.[CIFNo] IS NOT NULL AND LTRIM(RTRIM(c.[CIFNo])) <> ''''
+                                  AND NOT EXISTS (
+                                      SELECT 1 FROM [EmployeeBankDetails] existing
+                                      WHERE existing.[CustomerID] = c.[CustomerID]
+                                  );
+                            ');
+                        END;
+
+                        -- 1. Move any soft-deleted rows off the active 'CIF' namespace so they never collide
+                        UPDATE [Customers]
+                        SET [CIFNo] = 'DEL' + CAST([CustomerID] AS VARCHAR(15))
+                        WHERE [IsDeleted] = 1 AND ([CIFNo] LIKE 'CIF%' OR [CIFNo] IS NULL);
+
+                        -- 2. Two-phase gap-free sequential CIF assignment for active customers (avoids unique-index collision)
+                        UPDATE [Customers]
+                        SET [CIFNo] = 'TMP_' + CAST([CustomerID] AS VARCHAR(15))
+                        WHERE [IsDeleted] = 0;
+
+                        ;WITH OrderedCustomers AS (
+                            SELECT [CustomerID], ROW_NUMBER() OVER (ORDER BY [CustomerID] ASC) AS SeqNo
+                            FROM [Customers]
+                            WHERE [IsDeleted] = 0
+                        )
+                        UPDATE c
+                        SET c.[CIFNo] = CASE
+                            WHEN o.SeqNo >= 1000000 THEN 'CIF' + CAST(o.SeqNo AS VARCHAR(15))
+                            ELSE 'CIF' + RIGHT('000000' + CAST(o.SeqNo AS VARCHAR(10)), 6)
+                        END
+                        FROM [Customers] c
+                        INNER JOIN OrderedCustomers o ON c.[CustomerID] = o.[CustomerID];
+
+                        -- 3. Keep legacy Members.CIFNo column synced if present on this schema
+                        IF EXISTS (SELECT * FROM sys.tables WHERE name = 'Members') AND COL_LENGTH('Members', 'CIFNo') IS NOT NULL
+                        BEGIN
+                            EXEC(N'
+                                UPDATE m
+                                SET m.[CIFNo] = c.[CIFNo]
+                                FROM [Members] m
+                                INNER JOIN [Customers] c ON m.[CustomerID] = c.[CustomerID];
+                            ');
+                        END;
+
+                        -- 4. Two-phase atomic sync of EmployeeBankDetails.CIFNo via immutable CustomerID (zero cross-customer swap, zero unique-index collision)
+                        IF OBJECT_ID(N'[EmployeeBankDetails]', N'U') IS NOT NULL AND COL_LENGTH('EmployeeBankDetails', 'CustomerID') IS NOT NULL
+                        BEGIN
+                            EXEC(N'
+                                UPDATE e
+                                SET e.[CIFNo] = ''DEL'' + CAST(e.[EmployeeBankDetailID] AS VARCHAR(15))
+                                FROM [EmployeeBankDetails] e
+                                INNER JOIN [Customers] c ON e.[CustomerID] = c.[CustomerID]
+                                WHERE c.[IsDeleted] = 1 AND e.[CIFNo] LIKE ''CIF%'';
+
+                                UPDATE e
+                                SET e.[CIFNo] = ''TMP_'' + CAST(e.[EmployeeBankDetailID] AS VARCHAR(15))
+                                FROM [EmployeeBankDetails] e
+                                INNER JOIN [Customers] c ON e.[CustomerID] = c.[CustomerID]
+                                WHERE c.[IsDeleted] = 0;
+
+                                UPDATE e
+                                SET e.[CIFNo] = c.[CIFNo]
+                                FROM [EmployeeBankDetails] e
+                                INNER JOIN [Customers] c ON e.[CustomerID] = c.[CustomerID]
+                                WHERE c.[IsDeleted] = 0 AND c.[CIFNo] IS NOT NULL;
+                            ');
+                        END;
+
+                        -- 5. Sync DemandMemberDetails.CIFNo snapshots via immutable CustomerId
+                        IF OBJECT_ID(N'[DemandMemberDetails]', N'U') IS NOT NULL
+                        BEGIN
+                            EXEC(N'
+                                UPDATE d
+                                SET d.[CIFNo] = c.[CIFNo]
+                                FROM [DemandMemberDetails] d
+                                INNER JOIN [Customers] c ON d.[CustomerId] = c.[CustomerID]
+                                WHERE c.[IsDeleted] = 0 AND c.[CIFNo] IS NOT NULL;
+                            ');
+                        END;
+
+                        -- 6. Keep CifSequences synced with the new sequential active max
+                        IF EXISTS (SELECT * FROM sys.tables WHERE name = 'CifSequences')
+                        BEGIN
+                            DECLARE @ActiveMax BIGINT = (SELECT COUNT_BIG(*) FROM [Customers] WHERE [IsDeleted] = 0);
+                            IF EXISTS (SELECT 1 FROM [CifSequences] WHERE [SequenceCode] = 'CORE_CIF_SEQ')
+                                UPDATE [CifSequences] SET [CurrentValue] = @ActiveMax, [LastUpdated] = GETUTCDATE() WHERE [SequenceCode] = 'CORE_CIF_SEQ';
+                            ELSE
+                                INSERT INTO [CifSequences] ([SequenceCode], [Prefix], [CurrentValue], [PaddingLength], [LastUpdated])
+                                VALUES ('CORE_CIF_SEQ', 'CIF', @ActiveMax, 6, GETUTCDATE());
+                        END;
+                    ";
+
+                    await _context.Database.ExecuteSqlRawAsync(sql);
+                    updatedCount = await _context.Customers.CountAsync(c => !c.IsDeleted);
+                }
+                else
+                {
+                    // EF Core fallback path (SQLite / InMemory unit tests)
+                    var allCustomers = await _context.Customers.ToListAsync();
+                    var oldCifToCustomerId = allCustomers
+                        .Where(c => !string.IsNullOrWhiteSpace(c.CIFNo))
+                        .GroupBy(c => c.CIFNo!.Trim(), StringComparer.OrdinalIgnoreCase)
+                        .ToDictionary(g => g.Key, g => g.First().CustomerID, StringComparer.OrdinalIgnoreCase);
+
+                    // 0. Backfill CustomerID on any unlinked EmployeeBankDetails BEFORE mutating Customers.CIFNo
+                    var bankDetails = await _context.EmployeeBankDetails.ToListAsync();
+                    var usedBankCustIds = bankDetails
+                        .Where(b => b.CustomerID.HasValue)
+                        .Select(b => b.CustomerID!.Value)
+                        .ToHashSet();
+                    foreach (var bd in bankDetails)
+                    {
+                        if (!bd.CustomerID.HasValue && !string.IsNullOrWhiteSpace(bd.CIFNo)
+                            && oldCifToCustomerId.TryGetValue(bd.CIFNo.Trim(), out int matchedCustId)
+                            && usedBankCustIds.Add(matchedCustId))
+                        {
+                            bd.CustomerID = matchedCustId;
+                        }
+                    }
+
+                    // 1. Move soft-deleted customers off CIF namespace
+                    var deletedCustomers = allCustomers.Where(c => c.IsDeleted).ToList();
+                    var deletedCustomerIds = deletedCustomers.Select(c => c.CustomerID).ToHashSet();
+                    foreach (var del in deletedCustomers)
+                    {
+                        if (string.IsNullOrEmpty(del.CIFNo) || del.CIFNo.StartsWith("CIF", StringComparison.OrdinalIgnoreCase))
+                        {
+                            del.CIFNo = $"DEL{del.CustomerID}";
+                        }
+                    }
+
+                    // 2. Assign gap-free sequential CIFs to active customers ordered by CustomerID ASC
+                    var activeCustomers = allCustomers
+                        .Where(c => !c.IsDeleted)
+                        .OrderBy(c => c.CustomerID)
+                        .ToList();
+
+                    for (int i = 0; i < activeCustomers.Count; i++)
+                    {
+                        string targetCif = Bhisi.Api.Helpers.AccountNumberHelper.FormatCif(i + 1);
+                        if (!string.Equals(activeCustomers[i].CIFNo, targetCif, StringComparison.OrdinalIgnoreCase))
+                        {
+                            activeCustomers[i].CIFNo = targetCif;
+                            updatedCount++;
+                        }
+                    }
+
+                    var newCifByCustId = activeCustomers.ToDictionary(c => c.CustomerID, c => c.CIFNo ?? string.Empty);
+
+                    // 4. Sync EmployeeBankDetails.CIFNo via immutable CustomerID
+                    foreach (var bd in bankDetails)
+                    {
+                        if (bd.CustomerID.HasValue && deletedCustomerIds.Contains(bd.CustomerID.Value))
+                        {
+                            if (bd.CIFNo.StartsWith("CIF", StringComparison.OrdinalIgnoreCase))
+                                bd.CIFNo = $"DEL{bd.EmployeeBankDetailID}";
+                        }
+                        else if (bd.CustomerID.HasValue && newCifByCustId.TryGetValue(bd.CustomerID.Value, out string? syncedCif) && !string.IsNullOrEmpty(syncedCif))
+                        {
+                            bd.CIFNo = syncedCif;
+                        }
+                    }
+
+                    // 5. Sync DemandMemberDetails.CIFNo via immutable CustomerId
+                    var demandDetails = await _context.DemandMemberDetails
+                        .Where(d => d.CustomerId.HasValue)
+                        .ToListAsync();
+                    foreach (var d in demandDetails)
+                    {
+                        if (d.CustomerId.HasValue && newCifByCustId.TryGetValue(d.CustomerId.Value, out string? syncedCif) && !string.IsNullOrEmpty(syncedCif))
+                        {
+                            d.CIFNo = syncedCif;
+                        }
+                    }
+
+                    await _context.SaveChangesAsync();
+                    await Bhisi.Api.Helpers.AccountNumberHelper.SyncCifSequenceToMaxAsync(_context);
+                }
+
+                if (transaction != null)
+                {
+                    await transaction.CommitAsync();
+                }
+
+                var totalCount = await _context.Customers.CountAsync(c => !c.IsDeleted);
+                string nextCif = await GenerateUniqueCifAsync();
+                await LogAuditAsync("HARMONIZE_CIFS", "ALL", $"Sequentially harmonized {totalCount} active customer CIF numbers without changing CustomerID.");
+                InvalidateCustomersCache();
+
+                return Ok(new
+                {
+                    message = $"एकूण {totalCount} खातेदारांचे CIF क्रमांक CustomerID व खाती सुरक्षित ठेवून सलग (CIF000001 ते {Bhisi.Api.Helpers.AccountNumberHelper.FormatCif(Math.Max(1, totalCount))}) करण्यात आले.",
+                    totalCustomers = totalCount,
+                    updatedCount,
+                    nextCifNo = nextCif
+                });
+            }
+            catch (Exception ex)
+            {
+                if (transaction != null) await transaction.RollbackAsync();
+                string detailed = ex.InnerException?.Message ?? ex.Message;
                 return StatusCode(500, new { message = "CIF सिंक्रोनायझेशन करताना त्रुटी आली: " + detailed });
+            }
+            finally
+            {
+                if (transaction != null) await transaction.DisposeAsync();
             }
         }
 
@@ -660,78 +950,113 @@ namespace Bhisi.Api.Controllers
             customer.AadhaarNo = string.IsNullOrWhiteSpace(customer.AadhaarNo) ? null : customer.AadhaarNo.Trim();
             customer.PANNo = string.IsNullOrWhiteSpace(customer.PANNo) ? null : customer.PANNo.Trim().ToUpper();
             customer.LegacyCustomerNo = string.IsNullOrWhiteSpace(customer.LegacyCustomerNo) ? null : customer.LegacyCustomerNo.Trim();
-
-            // Duplicate checks (Branch-wise unique LegacyCustomerNo)
-            if (!string.IsNullOrWhiteSpace(customer.LegacyCustomerNo))
-            {
-                var existingLegacyCust = await _context.Customers
-                    .AsNoTracking()
-                    .FirstOrDefaultAsync(c => !c.IsDeleted && c.BranchID == customer.BranchID && c.LegacyCustomerNo != null && c.LegacyCustomerNo == customer.LegacyCustomerNo);
-                if (existingLegacyCust != null)
-                {
-                    return BadRequest(new { message = $"हा जुना ग्राहक आयडी ({customer.LegacyCustomerNo}) या शाखेत आधीच ग्राहक '{existingLegacyCust.FirstName} {existingLegacyCust.LastName}' (CIF: {existingLegacyCust.CIFNo}) साठी नोंदवला आहे." });
-                }
-            }
-
-            if (!string.IsNullOrWhiteSpace(customer.AadhaarNo))
-            {
-                if (!KycValidationHelper.IsValidAadhaar(customer.AadhaarNo, out var aadhaarErr))
-                {
-                    return BadRequest(new { message = $"आधार क्रमांक अमान्य: {aadhaarErr}" });
-                }
-                bool aadhaarExists = await _context.Customers.AnyAsync(c => c.AadhaarNo == customer.AadhaarNo);
-                if (aadhaarExists)
-                {
-                    return BadRequest(new { message = $"हा आधार नंबर ({customer.AadhaarNo}) आधीच दुसऱ्या ग्राहकाकडे नोंदवला आहे." });
-                }
-            }
-
-            if (!string.IsNullOrWhiteSpace(customer.PANNo))
-            {
-                if (!KycValidationHelper.IsValidPan(customer.PANNo, out var panErr))
-                {
-                    return BadRequest(new { message = $"पॅन क्रमांक अमान्य: {panErr}" });
-                }
-                bool panExists = await _context.Customers.AnyAsync(c => c.PANNo == customer.PANNo);
-                if (panExists)
-                {
-                    return BadRequest(new { message = $"हा पॅन नंबर ({customer.PANNo}) आधीच दुसऱ्या ग्राहकाकडे नोंदवला आहे." });
-                }
-            }
-
-            if (!string.IsNullOrWhiteSpace(customer.MobileNo))
-            {
-                bool mobileExists = await _context.Customers.AnyAsync(c => c.MobileNo == customer.MobileNo);
-                if (mobileExists)
-                {
-                    return BadRequest(new { message = $"हा मोबाईल नंबर ({customer.MobileNo}) आधीच दुसऱ्या ग्राहकाकडे नोंदवला आहे." });
-                }
-            }
-
-            if (string.IsNullOrWhiteSpace(customer.CIFNo) || await _context.Customers.AnyAsync(c => c.CIFNo == customer.CIFNo))
-            {
-                customer.CIFNo = await GenerateUniqueCifAsync();
-            }
-
-            customer.Branch = null;
-            customer.Employer = null;
-            customer.MemberProfile = null;
             customer.BranchID = customer.BranchID > 0 ? customer.BranchID : (userBranchId > 0 ? userBranchId : 1);
-            customer.CreatedBy = userId;
-            customer.CreatedOn = DateTime.Now;
-            customer.IsDeleted = false;
 
-            _context.Customers.Add(customer);
+            // Validate active BranchID (when Branches table is populated)
+            if (await _context.Branches.AsNoTracking().AnyAsync())
+            {
+                bool validBranch = await _context.Branches
+                    .AsNoTracking()
+                    .AnyAsync(b => b.BranchID == customer.BranchID && b.IsActive);
+                if (!validBranch)
+                {
+                    return BadRequest(new { message = $"निवडलेली शाखा (Branch ID: {customer.BranchID}) वैध किंवा सक्रिय नाही." });
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(customer.AadhaarNo) && !KycValidationHelper.IsValidAadhaar(customer.AadhaarNo, out var aadhaarErr))
+            {
+                return BadRequest(new { message = $"आधार क्रमांक अमान्य: {aadhaarErr}" });
+            }
+
+            if (!string.IsNullOrWhiteSpace(customer.PANNo) && !KycValidationHelper.IsValidPan(customer.PANNo, out var panErr))
+            {
+                return BadRequest(new { message = $"पॅन क्रमांक अमान्य: {panErr}" });
+            }
+
+            Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction? transaction = null;
+            if (_context.Database.IsRelational())
+            {
+                transaction = await _context.Database.BeginTransactionAsync();
+            }
+
             try
             {
+                // Lock CORE_CIF_SEQ row early (on SQL Server) to serialize concurrent customer creations
+                // BEFORE running duplicate checks so double-submits never race or burn SQL IDENTITY.
+                await Bhisi.Api.Helpers.AccountNumberHelper.AcquireCifSequenceLockAsync(_context);
+
+                // Duplicate checks (Branch-wise unique LegacyCustomerNo)
+                if (!string.IsNullOrWhiteSpace(customer.LegacyCustomerNo))
+                {
+                    var existingLegacyCust = await _context.Customers
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync(c => !c.IsDeleted && c.BranchID == customer.BranchID && c.LegacyCustomerNo != null && c.LegacyCustomerNo == customer.LegacyCustomerNo);
+                    if (existingLegacyCust != null)
+                    {
+                        if (transaction != null) await transaction.RollbackAsync();
+                        return BadRequest(new { message = $"हा जुना ग्राहक आयडी ({customer.LegacyCustomerNo}) या शाखेत आधीच ग्राहक '{existingLegacyCust.FirstName} {existingLegacyCust.LastName}' (CIF: {existingLegacyCust.CIFNo}) साठी नोंदवला आहे." });
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(customer.AadhaarNo))
+                {
+                    var dupAadhaar = await _context.Customers
+                        .AsNoTracking()
+                        .Include(c => c.Branch)
+                        .FirstOrDefaultAsync(c => !c.IsDeleted && c.AadhaarNo == customer.AadhaarNo);
+                    if (dupAadhaar != null)
+                    {
+                        if (transaction != null) await transaction.RollbackAsync();
+                        string brName = dupAadhaar.Branch?.BranchName ?? $"Branch #{dupAadhaar.BranchID}";
+                        return BadRequest(new { message = $"हा आधार नंबर ({customer.AadhaarNo}) आधीच शाखा '{brName}' मधील खातेदार '{dupAadhaar.FirstName} {dupAadhaar.LastName}' (CIF: {dupAadhaar.CIFNo}) यांच्याकडे नोंदवला आहे." });
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(customer.PANNo))
+                {
+                    var dupPan = await _context.Customers
+                        .AsNoTracking()
+                        .Include(c => c.Branch)
+                        .FirstOrDefaultAsync(c => !c.IsDeleted && c.PANNo == customer.PANNo);
+                    if (dupPan != null)
+                    {
+                        if (transaction != null) await transaction.RollbackAsync();
+                        string brName = dupPan.Branch?.BranchName ?? $"Branch #{dupPan.BranchID}";
+                        return BadRequest(new { message = $"हा पॅन नंबर ({customer.PANNo}) आधीच शाखा '{brName}' मधील खातेदार '{dupPan.FirstName} {dupPan.LastName}' (CIF: {dupPan.CIFNo}) यांच्याकडे नोंदवला आहे." });
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(customer.MobileNo))
+                {
+                    var dupMobile = await _context.Customers
+                        .AsNoTracking()
+                        .Include(c => c.Branch)
+                        .FirstOrDefaultAsync(c => !c.IsDeleted && c.MobileNo == customer.MobileNo);
+                    if (dupMobile != null)
+                    {
+                        if (transaction != null) await transaction.RollbackAsync();
+                        string brName = dupMobile.Branch?.BranchName ?? $"Branch #{dupMobile.BranchID}";
+                        return BadRequest(new { message = $"हा मोबाईल नंबर ({customer.MobileNo}) आधीच शाखा '{brName}' मधील खातेदार '{dupMobile.FirstName} {dupMobile.LastName}' (CIF: {dupMobile.CIFNo}) यांच्याकडे नोंदवला आहे." });
+                    }
+                }
+
+                // Assign strictly sequential CIF decoupled from SQL Server CustomerID IDENTITY gaps
+                customer.CIFNo = await Bhisi.Api.Helpers.AccountNumberHelper.ReserveNextCifAsync(_context);
+                customer.HomeBranchID = customer.BranchID;
+                customer.Branch = null;
+                customer.Employer = null;
+                customer.MemberProfile = null;
+                customer.CreatedBy = userId;
+                customer.CreatedOn = DateTime.Now;
+                customer.IsDeleted = false;
+
+                _context.Customers.Add(customer);
                 await _context.SaveChangesAsync();
 
-                // 100% strict 1-to-1 sync: CustomerID and CIFNo always match (e.g. ID: 15 -> CIF000015)
-                string standardCif = $"CIF{customer.CustomerID:D6}";
-                if (customer.CIFNo != standardCif && !await _context.Customers.AnyAsync(c => c.CustomerID != customer.CustomerID && c.CIFNo == standardCif))
+                if (transaction != null)
                 {
-                    customer.CIFNo = standardCif;
-                    await _context.SaveChangesAsync();
+                    await transaction.CommitAsync();
                 }
 
                 await LogAuditAsync("CUSTOMER_CREATE", customer.CustomerID.ToString(), $"नवीन ग्राहक नोंदणी: {customer.FirstName} {customer.LastName}, CIF: {customer.CIFNo}");
@@ -739,8 +1064,19 @@ namespace Bhisi.Api.Controllers
             }
             catch (DbUpdateException ex)
             {
+                if (transaction != null) await transaction.RollbackAsync();
                 string detailedError = ex.InnerException?.Message ?? ex.Message;
                 return BadRequest(new { message = "ग्राहक सेव्ह करताना डेटाबेस त्रुटी आली: " + detailedError });
+            }
+            catch (Exception ex)
+            {
+                if (transaction != null) await transaction.RollbackAsync();
+                string detailedError = ex.InnerException?.Message ?? ex.Message;
+                return BadRequest(new { message = "ग्राहक सेव्ह करताना त्रुटी आली: " + detailedError });
+            }
+            finally
+            {
+                if (transaction != null) await transaction.DisposeAsync();
             }
 
             return CreatedAtAction("GetCustomer", new { id = customer.CustomerID }, customer);
@@ -769,19 +1105,111 @@ namespace Bhisi.Api.Controllers
                 return StatusCode(403, new { message = "आपण केवळ आपल्या शाखेतील ग्राहकांची माहिती अद्ययावत करू शकता." });
             }
 
-            // Duplicate checks for update (Branch-wise unique LegacyCustomerNo)
+            // HO Admin safe branch transfer (allowed ONLY if customer has zero linked accounts/transactions)
+            int targetBranchId = existingCustomer.BranchID;
+            int previousBranchId = existingCustomer.BranchID;
+            if (isHeadOfficeAdmin && customer.BranchID > 0 && customer.BranchID != existingCustomer.BranchID)
+            {
+                if (await _context.Branches.AsNoTracking().AnyAsync())
+                {
+                    bool validTargetBranch = await _context.Branches
+                        .AsNoTracking()
+                        .AnyAsync(b => b.BranchID == customer.BranchID && b.IsActive);
+                    if (!validTargetBranch)
+                    {
+                        return BadRequest(new { message = $"निवडलेली नवीन शाखा (Branch ID: {customer.BranchID}) वैध किंवा सक्रिय नाही." });
+                    }
+                }
+
+                var transferMember = await _context.Members.AsNoTracking().FirstOrDefaultAsync(m => m.CustomerID == id);
+                int transferMemberId = transferMember?.MemberID ?? 0;
+
+                bool hasLinkedActivity =
+                    await _context.SavingAccountMasters.AnyAsync(s => s.CustomerID == id) ||
+                    await _context.LoanAccounts.AnyAsync(l => l.CustomerID == id || l.CoCustomerID == id || l.CoCustomer2ID == id || l.Guarantor1CustomerID == id || l.Guarantor2CustomerID == id || (transferMemberId > 0 && l.MemberID == transferMemberId)) ||
+                    await _context.FdAccounts.AnyAsync(f => f.CustomerID == id) ||
+                    await _context.RdAccounts.AnyAsync(r => r.CustomerID == id) ||
+                    await _context.PigmyAccounts.AnyAsync(p => p.CustomerID == id) ||
+                    await _context.ShareAccounts.AnyAsync(s => (s.CustomerID == id || (transferMemberId > 0 && s.MemberId == transferMemberId)) && s.TotalShareCount > 0) ||
+                    await _context.LockerAllotments.AnyAsync(l => l.CustomerID == id || (transferMemberId > 0 && l.MemberID == transferMemberId)) ||
+                    await _context.CustomerOpeningBalances.AnyAsync(o => o.CustomerID == id) ||
+                    (transferMemberId > 0 && await _context.MemberOpeningBalances.AnyAsync(o => o.MemberID == transferMemberId)) ||
+                    await _context.DemandMemberDetails.AnyAsync(d => d.CustomerId == id);
+
+                if (hasLinkedActivity)
+                {
+                    return BadRequest(new { message = "या खातेदारावर खाती, ठेवी, शेअर्स किंवा व्यवहार नोंद असल्यामुळे खातेदाराची शाखा बदलता येत नाही." });
+                }
+
+                targetBranchId = customer.BranchID;
+            }
+
+            // Duplicate checks for update (Branch-wise unique LegacyCustomerNo against targetBranchId)
             customer.LegacyCustomerNo = string.IsNullOrWhiteSpace(customer.LegacyCustomerNo) ? null : customer.LegacyCustomerNo.Trim();
             if (!string.IsNullOrWhiteSpace(customer.LegacyCustomerNo))
             {
                 var existingLegacyCust = await _context.Customers
                     .AsNoTracking()
-                    .FirstOrDefaultAsync(c => c.CustomerID != id && !c.IsDeleted && c.BranchID == existingCustomer.BranchID && c.LegacyCustomerNo != null && c.LegacyCustomerNo == customer.LegacyCustomerNo);
+                    .FirstOrDefaultAsync(c => c.CustomerID != id && !c.IsDeleted && c.BranchID == targetBranchId && c.LegacyCustomerNo != null && c.LegacyCustomerNo == customer.LegacyCustomerNo);
                 if (existingLegacyCust != null)
                 {
                     return BadRequest(new { message = $"हा जुना ग्राहक आयडी ({customer.LegacyCustomerNo}) या शाखेत आधीच ग्राहक '{existingLegacyCust.FirstName} {existingLegacyCust.LastName}' (CIF: {existingLegacyCust.CIFNo}) साठी नोंदवला आहे." });
                 }
             }
 
+            string? cleanMobile = string.IsNullOrWhiteSpace(customer.MobileNo) ? null : customer.MobileNo.Trim();
+            customer.AadhaarNo = string.IsNullOrWhiteSpace(customer.AadhaarNo) ? null : customer.AadhaarNo.Trim();
+            customer.PANNo = string.IsNullOrWhiteSpace(customer.PANNo) ? null : customer.PANNo.Trim().ToUpper();
+
+            if (!string.IsNullOrWhiteSpace(cleanMobile))
+            {
+                var dupMobile = await _context.Customers
+                    .AsNoTracking()
+                    .Include(c => c.Branch)
+                    .FirstOrDefaultAsync(c => c.CustomerID != id && !c.IsDeleted && c.MobileNo == cleanMobile);
+                if (dupMobile != null)
+                {
+                    string brName = dupMobile.Branch?.BranchName ?? $"Branch #{dupMobile.BranchID}";
+                    return BadRequest(new { message = $"हा मोबाईल नंबर ({cleanMobile}) आधीच शाखा '{brName}' मधील खातेदार '{dupMobile.FirstName} {dupMobile.LastName}' (CIF: {dupMobile.CIFNo}) यांच्याकडे नोंदवला आहे." });
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(customer.AadhaarNo))
+            {
+                if (!KycValidationHelper.IsValidAadhaar(customer.AadhaarNo, out var aadhaarErr))
+                {
+                    return BadRequest(new { message = $"आधार क्रमांक अमान्य: {aadhaarErr}" });
+                }
+                var dupAadhaar = await _context.Customers
+                    .AsNoTracking()
+                    .Include(c => c.Branch)
+                    .FirstOrDefaultAsync(c => c.CustomerID != id && !c.IsDeleted && c.AadhaarNo == customer.AadhaarNo);
+                if (dupAadhaar != null)
+                {
+                    string brName = dupAadhaar.Branch?.BranchName ?? $"Branch #{dupAadhaar.BranchID}";
+                    return BadRequest(new { message = $"हा आधार नंबर ({customer.AadhaarNo}) आधीच शाखा '{brName}' मधील खातेदार '{dupAadhaar.FirstName} {dupAadhaar.LastName}' (CIF: {dupAadhaar.CIFNo}) यांच्याकडे नोंदवला आहे." });
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(customer.PANNo))
+            {
+                if (!KycValidationHelper.IsValidPan(customer.PANNo, out var panErr))
+                {
+                    return BadRequest(new { message = $"पॅन क्रमांक अमान्य: {panErr}" });
+                }
+                var dupPan = await _context.Customers
+                    .AsNoTracking()
+                    .Include(c => c.Branch)
+                    .FirstOrDefaultAsync(c => c.CustomerID != id && !c.IsDeleted && c.PANNo == customer.PANNo);
+                if (dupPan != null)
+                {
+                    string brName = dupPan.Branch?.BranchName ?? $"Branch #{dupPan.BranchID}";
+                    return BadRequest(new { message = $"हा पॅन नंबर ({customer.PANNo}) आधीच शाखा '{brName}' मधील खातेदार '{dupPan.FirstName} {dupPan.LastName}' (CIF: {dupPan.CIFNo}) यांच्याकडे नोंदवला आहे." });
+                }
+            }
+
+            existingCustomer.BranchID = targetBranchId;
+            existingCustomer.HomeBranchID = targetBranchId;
             existingCustomer.LegacyCustomerNo = customer.LegacyCustomerNo;
             existingCustomer.RegistrationDate = customer.RegistrationDate;
             existingCustomer.FirstName = customer.FirstName;
@@ -796,36 +1224,7 @@ namespace Bhisi.Api.Controllers
             existingCustomer.Village = customer.Village;
             existingCustomer.Taluka = customer.Taluka;
             existingCustomer.District = customer.District;
-            existingCustomer.MobileNo = string.IsNullOrWhiteSpace(customer.MobileNo) ? null : customer.MobileNo.Trim();
-            customer.AadhaarNo = string.IsNullOrWhiteSpace(customer.AadhaarNo) ? null : customer.AadhaarNo.Trim();
-            customer.PANNo = string.IsNullOrWhiteSpace(customer.PANNo) ? null : customer.PANNo.Trim().ToUpper();
-
-            if (!string.IsNullOrWhiteSpace(customer.AadhaarNo))
-            {
-                if (!KycValidationHelper.IsValidAadhaar(customer.AadhaarNo, out var aadhaarErr))
-                {
-                    return BadRequest(new { message = $"आधार क्रमांक अमान्य: {aadhaarErr}" });
-                }
-                bool aadhaarExists = await _context.Customers.AnyAsync(c => c.CustomerID != id && c.AadhaarNo == customer.AadhaarNo);
-                if (aadhaarExists)
-                {
-                    return BadRequest(new { message = $"हा आधार नंबर ({customer.AadhaarNo}) आधीच दुसऱ्या ग्राहकाकडे नोंदवला आहे." });
-                }
-            }
-
-            if (!string.IsNullOrWhiteSpace(customer.PANNo))
-            {
-                if (!KycValidationHelper.IsValidPan(customer.PANNo, out var panErr))
-                {
-                    return BadRequest(new { message = $"पॅन क्रमांक अमान्य: {panErr}" });
-                }
-                bool panExists = await _context.Customers.AnyAsync(c => c.CustomerID != id && c.PANNo == customer.PANNo);
-                if (panExists)
-                {
-                    return BadRequest(new { message = $"हा पॅन नंबर ({customer.PANNo}) आधीच दुसऱ्या ग्राहकाकडे नोंदवला आहे." });
-                }
-            }
-
+            existingCustomer.MobileNo = cleanMobile;
             existingCustomer.AadhaarNo = customer.AadhaarNo;
             existingCustomer.PANNo = customer.PANNo;
             existingCustomer.PhotoPath = customer.PhotoPath;
@@ -872,6 +1271,7 @@ namespace Bhisi.Api.Controllers
             if (linkedMember != null)
             {
                 if (linkedMember.CustomerID != id) linkedMember.CustomerID = id;
+                linkedMember.BranchID = targetBranchId;
                 linkedMember.Status = customer.Status;
                 linkedMember.UpdatedBy = userId;
                 linkedMember.UpdatedOn = DateTime.Now;
@@ -880,7 +1280,8 @@ namespace Bhisi.Api.Controllers
             try
             {
                 await _context.SaveChangesAsync();
-                await LogAuditAsync("CUSTOMER_UPDATE", id.ToString(), $"ग्राहक माहिती अद्ययावत केली: {existingCustomer.FirstName} {existingCustomer.LastName}, CIF: {existingCustomer.CIFNo}");
+                string branchTransferNote = targetBranchId != previousBranchId ? $" (शाखा बदल: #{previousBranchId} → #{targetBranchId})" : "";
+                await LogAuditAsync("CUSTOMER_UPDATE", id.ToString(), $"ग्राहक माहिती अद्ययावत केली: {existingCustomer.FirstName} {existingCustomer.LastName}, CIF: {existingCustomer.CIFNo}{branchTransferNote}");
                 InvalidateCustomersCache();
             }
             catch (DbUpdateException ex)
@@ -962,12 +1363,18 @@ namespace Bhisi.Api.Controllers
                 // If the deleted record was the highest CustomerID, automatically decrement/reseed identity counter
                 try
                 {
-                    var maxRemainingId = await _context.Customers.MaxAsync(c => (int?)c.CustomerID) ?? 0;
-                    if (id >= maxRemainingId)
+                    if (_context.Database.IsSqlServer())
                     {
-                        int reseedVal = maxRemainingId;
-                        await _context.Database.ExecuteSqlInterpolatedAsync($"DBCC CHECKIDENT ('Customers', RESEED, {reseedVal});");
+                        var maxRemainingId = await _context.Customers.MaxAsync(c => (int?)c.CustomerID) ?? 0;
+                        if (id >= maxRemainingId)
+                        {
+                            int reseedVal = maxRemainingId;
+                            await _context.Database.ExecuteSqlInterpolatedAsync($"DBCC CHECKIDENT ('Customers', RESEED, {reseedVal});");
+                        }
                     }
+
+                    // Keep independent CIF sequence synced to remaining max CIF so deleting the latest customer never leaves a CIF gap
+                    await Bhisi.Api.Helpers.AccountNumberHelper.SyncCifSequenceToMaxAsync(_context);
                 }
                 catch (Exception reseedEx)
                 {

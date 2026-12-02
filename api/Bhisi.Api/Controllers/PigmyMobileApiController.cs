@@ -364,16 +364,10 @@ namespace Bhisi.Api.Controllers
                     CreatedOn = DateTime.UtcNow,
                     CreatedBy = creatorUserId,
                     Status = "Active",
-                    IsDeleted = false
+                    IsDeleted = false,
+                    CIFNo = await AccountNumberHelper.ReserveNextCifAsync(_context)
                 };
                 _context.Customers.Add(customer);
-                await _context.SaveChangesAsync();
-
-                // Assign Standard 1-to-1 CBS CIF
-                string standardCif = $"CIF{customer.CustomerID:D6}";
-                customer.CIFNo = !await _context.Customers.AnyAsync(c => c.CustomerID != customer.CustomerID && c.CIFNo == standardCif)
-                    ? standardCif
-                    : await AccountNumberHelper.GenerateUniqueCifAsync(_context);
                 await _context.SaveChangesAsync();
 
                 // 3. Generate Standard CBS 14-digit Account No
@@ -406,6 +400,7 @@ namespace Bhisi.Api.Controllers
                 await _context.SaveChangesAsync();
 
                 await transaction.CommitAsync();
+                ShareCleanupHelper.InvalidateCustomerListCache(null, HttpContext);
 
                 return Ok(new
                 {

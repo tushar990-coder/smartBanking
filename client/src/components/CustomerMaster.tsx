@@ -89,6 +89,12 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
   const [directoryPage, setDirectoryPage] = useState<number>(1);
   const [directoryPageSize, setDirectoryPageSize] = useState<number>(50);
   const [directorySortDir, setDirectorySortDir] = useState<'asc' | 'desc'>('asc');
+  const [directoryBranchFilter, setDirectoryBranchFilter] = useState<string>(() => {
+    const locked = getLockedBranchId(user);
+    if (locked) return String(locked);
+    const globalBr = localStorage.getItem('globalBranchId');
+    return globalBr && globalBr !== 'all' && Number(globalBr) > 0 ? String(Number(globalBr)) : '';
+  });
   const [directoryTotalCount, setDirectoryTotalCount] = useState<number>(0);
   const [directoryLoading, setDirectoryLoading] = useState<boolean>(false);
   const [customerStats, setCustomerStats] = useState({
@@ -165,6 +171,9 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
   const firstNameInputRef = useRef<HTMLInputElement>(null);
   const legacyCustomerNoInputRef = useRef<HTMLInputElement>(null);
   const isMountedRef = useRef<boolean>(true);
+  const isSubmittingRef = useRef<boolean>(false);
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [isHarmonizing, setIsHarmonizing] = useState<boolean>(false);
 
   // Persistent / Sticky Registration Date (खाते सुरू दिनांक) across form saves & resets
   const [stickyRegistrationDate, setStickyRegistrationDate] = useState<string>(() => {
@@ -244,12 +253,27 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
 
   useEffect(() => {
     isMountedRef.current = true;
-    fetchNextCif();
     fetchBranches();
     fetchEmployers();
     fetchSansthaDetails();
     fetchPendingAgentRequests();
     fetchPigmyDependencies();
+
+    const handleGlobalBranchChanged = () => {
+      if (!isMountedRef.current) return;
+      const locked = getLockedBranchId(user);
+      const rawGlobal = localStorage.getItem('globalBranchId');
+      const nextDirFilter = locked
+        ? String(locked)
+        : (rawGlobal && rawGlobal !== 'all' && Number(rawGlobal) > 0 ? String(Number(rawGlobal)) : '');
+      setDirectoryBranchFilter(nextDirFilter);
+      setDirectoryPage(1);
+
+      const nextWriteBranch = resolveWriteBranchId(user, rawGlobal);
+      setFormData(prev => (prev.branchID === nextWriteBranch ? prev : { ...prev, branchID: nextWriteBranch }));
+    };
+
+    window.addEventListener('globalBranchChanged', handleGlobalBranchChanged);
 
     setTimeout(() => {
       legacyCustomerNoInputRef.current?.focus();
@@ -257,8 +281,17 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
 
     return () => {
       isMountedRef.current = false;
+      window.removeEventListener('globalBranchChanged', handleGlobalBranchChanged);
     };
   }, []);
+
+  // Refresh branch-scoped nextLegacyCustomerNo & KPI stats whenever selected branch changes in create mode
+  useEffect(() => {
+    const targetBranch = Number(formData.branchID || 0);
+    if (targetBranch > 0 && editingId === null) {
+      fetchNextCif(true, targetBranch);
+    }
+  }, [formData.branchID, editingId]);
 
   // Debounce directory search query by 300ms
   useEffect(() => {
@@ -272,11 +305,11 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
   // Fetch paginated directory only when the modal is open
   useEffect(() => {
     if (isListModalOpen) {
-      fetchCustomers(directoryPage, directoryPageSize, debouncedSearchQuery, directorySortDir);
+      fetchCustomers(directoryPage, directoryPageSize, debouncedSearchQuery, directorySortDir, directoryBranchFilter);
     }
-  }, [isListModalOpen, directoryPage, directoryPageSize, debouncedSearchQuery, directorySortDir]);
+  }, [isListModalOpen, directoryPage, directoryPageSize, debouncedSearchQuery, directorySortDir, directoryBranchFilter]);
 
-  // Debounced server-side duplicate check for legacyCustomerNo
+  // Debounced server-side duplicate check for legacyCustomerNo (strictly branch-scoped)
   useEffect(() => {
     const trimmed = formData.legacyCustomerNo?.trim();
     if (!trimmed) {
@@ -287,6 +320,10 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
     const timer = setTimeout(async () => {
       try {
         const params = new URLSearchParams({ legacyNo: trimmed });
+        const targetBranch = Number(formData.branchID || 0);
+        if (targetBranch > 0) {
+          params.set('branchId', String(targetBranch));
+        }
         if (editingId !== null) {
           params.set('excludeId', String(editingId));
         }
@@ -303,11 +340,15 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
     }, 300);
 
     return () => clearTimeout(timer);
-  }, [formData.legacyCustomerNo, editingId]);
+  }, [formData.legacyCustomerNo, formData.branchID, editingId]);
 
-  const fetchNextCif = async (updateFormCif: boolean = true) => {
+  const fetchNextCif = async (updateFormCif: boolean = true, targetBranchId?: number) => {
     try {
-      const response = await fetch(`${API_URL}/next-cif`, { headers: getAuthHeaders() });
+      const effectiveBranch = Number(targetBranchId || formData.branchID || 0);
+      const nextCifUrl = effectiveBranch > 0
+        ? `${API_URL}/next-cif?branchId=${effectiveBranch}`
+        : `${API_URL}/next-cif`;
+      const response = await fetch(nextCifUrl, { headers: getAuthHeaders() });
       if (response.ok && isMountedRef.current) {
         const text = await response.text();
         let generatedCif = '';
@@ -346,7 +387,8 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
     page: number = directoryPage,
     pageSize: number = directoryPageSize,
     search: string = debouncedSearchQuery,
-    sortDir: 'asc' | 'desc' = directorySortDir
+    sortDir: 'asc' | 'desc' = directorySortDir,
+    branchFilter: string = directoryBranchFilter
   ) => {
     try {
       setDirectoryLoading(true);
@@ -357,6 +399,9 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
         pageSize: String(effectivePageSize),
         sortDir: sortDir
       });
+      if (branchFilter && Number(branchFilter) > 0) {
+        params.set('branchId', String(Number(branchFilter)));
+      }
       if (search) {
         params.set('search', search);
       }
@@ -366,10 +411,8 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
         const data = await response.json();
         const rows = Array.isArray(data) ? data : [];
         setCustomers(rows);
-        if (totalHeader !== null && Number(totalHeader) > 0) {
+        if (totalHeader !== null) {
           setDirectoryTotalCount(Number(totalHeader));
-        } else if (!search && customerStats.totalCustomers > rows.length) {
-          setDirectoryTotalCount(customerStats.totalCustomers);
         } else {
           setDirectoryTotalCount(rows.length);
         }
@@ -696,6 +739,15 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
       return;
     }
 
+    if (name === 'branchID') {
+      const nextBranch = Number(value) || 1;
+      setFormData(prev => ({
+        ...prev,
+        branchID: nextBranch
+      }));
+      return;
+    }
+
     setFormData(prev => ({
       ...prev,
       [name]: type === 'checkbox' ? checked : value
@@ -705,75 +757,83 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
+    // Prevent double-click / rapid Enter duplicate submissions that can burn DB sequence or cause race errors
+    if (isSubmittingRef.current) return;
+
     if (!formData.firstName?.trim() || !formData.lastName?.trim()) {
       alert("कृपया खातेदाराचे पहिले नाव आणि आडनाव भरा.");
       return;
     }
 
-    if (formData.legacyCustomerNo && formData.legacyCustomerNo.trim()) {
-      const trimmedLegacy = formData.legacyCustomerNo.trim();
-      if (legacyDuplicate && legacyDuplicate.customerID !== editingId) {
-        alert(`हा जुना खातेदार आयडी (${formData.legacyCustomerNo}) आधीच खातेदार '${legacyDuplicate.firstName} ${legacyDuplicate.lastName}' (CIF: ${legacyDuplicate.cifNo}) साठी नोंदवला आहे.`);
-        legacyCustomerNoInputRef.current?.focus();
-        return;
-      }
-      try {
-        const params = new URLSearchParams({ legacyNo: trimmedLegacy });
-        if (editingId !== null) params.set('excludeId', String(editingId));
-        const checkRes = await fetch(`${API_URL}/check-legacy?${params.toString()}`, { headers: getAuthHeaders() });
-        if (checkRes.ok) {
-          const checkData = await checkRes.json();
-          if (checkData.exists && checkData.customer) {
-            alert(`हा जुना खातेदार आयडी (${formData.legacyCustomerNo}) आधीच खातेदार '${checkData.customer.firstName} ${checkData.customer.lastName}' (CIF: ${checkData.customer.cifNo}) साठी नोंदवला आहे.`);
-            legacyCustomerNoInputRef.current?.focus();
-            return;
-          }
-        }
-      } catch (err) {
-        console.error('Error verifying legacy ID before submit:', err);
-      }
-    }
-
-    if (isMobileCompulsory && !formData.mobileNo?.trim()) {
-      alert("मोबाईल नंबर अनिवार्य आहे.");
-      return;
-    }
-
-    if (formData.aadhaarNo && formData.aadhaarNo.trim()) {
-      const aadhaarCheck = isValidAadhaar(formData.aadhaarNo);
-      if (!aadhaarCheck.isValid) {
-        alert(`आधार क्रमांक अमान्य: ${aadhaarCheck.error}`);
-        return;
-      }
-    } else if (isAadhaarCompulsory) {
-      alert("आधार नंबर अनिवार्य आहे.");
-      return;
-    }
-
-    if (formData.panNo && formData.panNo.trim()) {
-      const panCheck = isValidPAN(formData.panNo);
-      if (!panCheck.isValid) {
-        alert(`पॅन क्रमांक अमान्य: ${panCheck.error}`);
-        return;
-      }
-    } else if (isPanCompulsory) {
-      alert("पॅन नंबर अनिवार्य आहे.");
-      return;
-    }
-
-    const payload: any = {
-      ...formData,
-      branchID: Number(formData.branchID),
-      employerId: formData.employerId ? Number(formData.employerId) : null,
-      employeeCode: formData.employeeCode ? formData.employeeCode.trim() : null,
-      birthDate: formData.birthDate ? new Date(formData.birthDate).toISOString() : null,
-      registrationDate: formData.registrationDate ? new Date(formData.registrationDate).toISOString() : new Date().toISOString(),
-      nomineeBirthDate: formData.nomineeBirthDate ? new Date(formData.nomineeBirthDate).toISOString() : null,
-      isMinor: Boolean(formData.isMinor),
-      nomineeIsMinor: Boolean(formData.nomineeIsMinor)
-    };
+    isSubmittingRef.current = true;
+    setIsSubmitting(true);
 
     try {
+      if (formData.legacyCustomerNo && formData.legacyCustomerNo.trim()) {
+        const trimmedLegacy = formData.legacyCustomerNo.trim();
+        if (legacyDuplicate && legacyDuplicate.customerID !== editingId) {
+          alert(`हा जुना खातेदार आयडी (${formData.legacyCustomerNo}) आधीच खातेदार '${legacyDuplicate.firstName} ${legacyDuplicate.lastName}' (CIF: ${legacyDuplicate.cifNo}) साठी नोंदवला आहे.`);
+          legacyCustomerNoInputRef.current?.focus();
+          return;
+        }
+        try {
+          const params = new URLSearchParams({ legacyNo: trimmedLegacy });
+          const targetBranch = Number(formData.branchID || 0);
+          if (targetBranch > 0) params.set('branchId', String(targetBranch));
+          if (editingId !== null) params.set('excludeId', String(editingId));
+          const checkRes = await fetch(`${API_URL}/check-legacy?${params.toString()}`, { headers: getAuthHeaders() });
+          if (checkRes.ok) {
+            const checkData = await checkRes.json();
+            if (checkData.exists && checkData.customer) {
+              alert(`हा जुना खातेदार आयडी (${formData.legacyCustomerNo}) आधीच खातेदार '${checkData.customer.firstName} ${checkData.customer.lastName}' (CIF: ${checkData.customer.cifNo}) साठी नोंदवला आहे.`);
+              legacyCustomerNoInputRef.current?.focus();
+              return;
+            }
+          }
+        } catch (err) {
+          console.error('Error verifying legacy ID before submit:', err);
+        }
+      }
+
+      if (isMobileCompulsory && !formData.mobileNo?.trim()) {
+        alert("मोबाईल नंबर अनिवार्य आहे.");
+        return;
+      }
+
+      if (formData.aadhaarNo && formData.aadhaarNo.trim()) {
+        const aadhaarCheck = isValidAadhaar(formData.aadhaarNo);
+        if (!aadhaarCheck.isValid) {
+          alert(`आधार क्रमांक अमान्य: ${aadhaarCheck.error}`);
+          return;
+        }
+      } else if (isAadhaarCompulsory) {
+        alert("आधार नंबर अनिवार्य आहे.");
+        return;
+      }
+
+      if (formData.panNo && formData.panNo.trim()) {
+        const panCheck = isValidPAN(formData.panNo);
+        if (!panCheck.isValid) {
+          alert(`पॅन क्रमांक अमान्य: ${panCheck.error}`);
+          return;
+        }
+      } else if (isPanCompulsory) {
+        alert("पॅन नंबर अनिवार्य आहे.");
+        return;
+      }
+
+      const payload: any = {
+        ...formData,
+        branchID: Number(formData.branchID),
+        employerId: formData.employerId ? Number(formData.employerId) : null,
+        employeeCode: formData.employeeCode ? formData.employeeCode.trim() : null,
+        birthDate: formData.birthDate ? new Date(formData.birthDate).toISOString() : null,
+        registrationDate: formData.registrationDate ? new Date(formData.registrationDate).toISOString() : new Date().toISOString(),
+        nomineeBirthDate: formData.nomineeBirthDate ? new Date(formData.nomineeBirthDate).toISOString() : null,
+        isMinor: Boolean(formData.isMinor),
+        nomineeIsMinor: Boolean(formData.nomineeIsMinor)
+      };
+
       if (selectedRequestId) {
         const approvePayload = {
           customerData: payload,
@@ -795,7 +855,7 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
         if (res.ok) {
           const resData = await res.json();
           alert(`नवीन खातेदार आणि पिग्मी खाते यशस्वीरित्या तयार झाले.\nCIF: ${resData.cifNo}\nPigmy A/c: ${resData.pigmyAccountNo || 'N/A'}`);
-          resetForm();
+          resetForm(Number(formData.branchID));
           if (isListModalOpen) fetchCustomers(directoryPage, directoryPageSize, debouncedSearchQuery);
           fetchPendingAgentRequests();
           setTimeout(() => legacyCustomerNoInputRef.current?.focus(), 100);
@@ -842,6 +902,7 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
           savedCustomer = {};
         }
         const targetCustomerId = (editingId !== null) ? editingId : savedCustomer.customerID;
+        const savedCif = savedCustomer.cifNo || savedCustomer.CIFNo || formData.cifNo;
 
         // If open pigmy account was selected
         if (pigmyFormData.openPigmyAccount && pigmyFormData.pigmySchemeID && pigmyFormData.pigmyAgentID) {
@@ -865,8 +926,12 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
           }
         }
 
-        alert(editingId !== null ? "खातेदार माहिती यशस्वीरित्या अपडेट झाली!" : "नवीन खातेदार (CIF) यशस्वीरित्या सेव्ह झाला!");
-        resetForm();
+        alert(
+          editingId !== null
+            ? "खातेदार माहिती यशस्वीरित्या अपडेट झाली!"
+            : `नवीन खातेदार यशस्वीरित्या सेव्ह झाला!${savedCif ? `\nCIF क्र.: ${savedCif}` : ''}`
+        );
+        resetForm(Number(formData.branchID));
         if (isListModalOpen) fetchCustomers(directoryPage, directoryPageSize, debouncedSearchQuery);
         fetchPendingAgentRequests();
         setTimeout(() => {
@@ -890,6 +955,11 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
     } catch (error: any) {
       console.error("Submit error:", error);
       alert(`सर्व्हरशी संपर्क साधताना एरर आली: ${error?.message || error}`);
+    } finally {
+      isSubmittingRef.current = false;
+      if (isMountedRef.current) {
+        setIsSubmitting(false);
+      }
     }
   };
 
@@ -1011,7 +1081,16 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
     }
   };
 
-  const resetForm = () => {
+  const resetForm = (preserveBranchId?: number | React.SyntheticEvent) => {
+    const lockedBranch = getLockedBranchId(user);
+    const keepBranch = lockedBranch
+      ? lockedBranch
+      : (typeof preserveBranchId === 'number' && preserveBranchId > 0
+          ? preserveBranchId
+          : (Number(formData.branchID) > 0
+              ? Number(formData.branchID)
+              : resolveWriteBranchId(user, localStorage.getItem('globalBranchId'))));
+
     setEditingId(null);
     setSelectedRequestId(null);
     setLoadedAgentName('');
@@ -1023,7 +1102,7 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
       initialDepositAmount: 0
     });
     setFormData({
-      branchID: resolveWriteBranchId(user, localStorage.getItem('globalBranchId')),
+      branchID: keepBranch,
       cifNo: '',
       legacyCustomerNo: '',
       firstName: '',
@@ -1074,7 +1153,7 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
       riskCategory: 'Low',
       ckycNo: ''
     });
-    fetchNextCif();
+    fetchNextCif(true, keepBranch);
     setTimeout(() => {
       legacyCustomerNoInputRef.current?.focus();
     }, 100);
@@ -1152,25 +1231,72 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
   };
 
   const handleHarmonizeCifs = async () => {
-    if (!window.confirm("तुम्हाला सर्व जुन्या खातेदारांचे CIF कोड सिरीयल प्रमाणे (Harmonize) करायचे आहेत का?")) return;
+    if (isHarmonizing) return;
+    setIsHarmonizing(true);
     try {
+      let confirmText = "तुम्हाला सर्व खातेदारांचे CIF कोड सलग (Sequential) करायचे आहेत का?\n(CustomerID व सर्व खाती सुरक्षित राहतील.)";
+      try {
+        const previewRes = await fetch(`${API_URL}/harmonize-cifs/preview`, {
+          headers: getAuthHeaders()
+        });
+        if (previewRes.ok) {
+          const preview = await previewRes.json();
+          if (!preview.hasChanges) {
+            alert(`सर्व ${preview.totalActiveCustomers ?? 0} खातेदारांचे CIF क्रमांक आधीपासून सलग आहेत! कोणत्याही बदलाची आवश्यकता नाही.`);
+            return;
+          }
+          const samples = Array.isArray(preview.sampleChanges)
+            ? preview.sampleChanges
+                .slice(0, 3)
+                .map((s: any) => `• ${s.name || 'खातेदार'} (जुना क्र.: ${s.legacyCustomerNo || '-'}): ${s.currentCif} → ${s.newCif}`)
+                .join('\n')
+            : '';
+          const linkedNotes: string[] = [];
+          if (Number(preview.linkedEmployeeBankCount || 0) > 0) {
+            linkedNotes.push(`${preview.linkedEmployeeBankCount} बँक तपशील (EmployeeBankDetails)`);
+          }
+          if (Number(preview.linkedDemandDetailCount || 0) > 0) {
+            linkedNotes.push(`${preview.linkedDemandDetailCount} डिमांड नोंदी (DemandMemberDetails)`);
+          }
+          confirmText =
+            `एकूण ${preview.totalActiveCustomers} पैकी ${preview.affectedCount} खातेदारांचे CIF क्रमांक सलग केले जातील` +
+            (preview.gapCount > 0 ? ` (${preview.gapCount} ठिकाणी गॅप आढळले).` : '.') +
+            (samples ? `\n\nनमुना बदल:\n${samples}` : '') +
+            (linkedNotes.length > 0 ? `\n\nसोबतच आपोआप सुरक्षित सिंक होतील: ${linkedNotes.join(' व ')}.` : '') +
+            `\n\nटीप: CustomerID व बचत/ठेव/कर्ज/शेअर्स खाती १००% सुरक्षित राहतील.\nआधीपासून प्रिंट केलेल्या पासबुक/पावत्यांवरील जुन्या CIF ची नोंद घेऊन पुढे जा.\n\nपुढे जायचे का?`;
+        }
+      } catch (previewErr) {
+        console.warn('Harmonize preview failed, falling back to direct confirmation:', previewErr);
+      }
+
+      if (!window.confirm(confirmText)) return;
+
       const res = await fetch(`${API_URL}/harmonize-cifs`, {
         method: 'POST',
         headers: getAuthHeaders()
       });
       if (res.ok) {
         const data = await res.json();
-        alert(data.message || "CIF कोड यशस्वीरित्या सुसंगत केले.");
+        alert(data.message || "CIF कोड यशस्वीरित्या सलग करण्यात आले.");
         if (isListModalOpen) {
           fetchCustomers(directoryPage, directoryPageSize, debouncedSearchQuery);
         }
         fetchNextCif(editingId === null);
       } else {
-        alert("CIF सुसंगत करताना त्रुटी आली.");
+        let errText = "CIF सुसंगत करताना त्रुटी आली.";
+        try {
+          const errData = await res.json();
+          if (errData?.message) errText = errData.message;
+        } catch {}
+        alert(errText);
       }
     } catch (e) {
       console.error(e);
       alert("सर्व्हरशी संपर्क साधताना त्रुटी आली.");
+    } finally {
+      if (isMountedRef.current) {
+        setIsHarmonizing(false);
+      }
     }
   };
 
@@ -2569,7 +2695,10 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
 
                   <button
                     type="submit"
-                    className="px-5 py-2 text-white font-bold rounded-lg text-xs cursor-pointer shadow-md hover:brightness-105 active:scale-[0.98] inline-flex items-center gap-1.5 transition-all"
+                    disabled={isSubmitting}
+                    className={`px-5 py-2 text-white font-bold rounded-lg text-xs shadow-md inline-flex items-center gap-1.5 transition-all ${
+                      isSubmitting ? 'opacity-65 cursor-not-allowed' : 'cursor-pointer hover:brightness-105 active:scale-[0.98]'
+                    }`}
                     style={{
                       background:
                         editingId !== null
@@ -2578,7 +2707,13 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
                     }}
                   >
                     <CheckSquare className="w-4 h-4" />
-                    <span>{editingId !== null ? 'खातेदार अपडेट करा' : 'खातेदार (CIF) सेव्ह करा'}</span>
+                    <span>
+                      {isSubmitting
+                        ? 'जतन होत आहे...'
+                        : editingId !== null
+                          ? 'खातेदार अपडेट करा'
+                          : 'खातेदार (CIF) सेव्ह करा'}
+                    </span>
                   </button>
                 </div>
               </div>
@@ -2870,11 +3005,14 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
                 <button
                   type="button"
                   onClick={handleHarmonizeCifs}
-                  className="bg-emerald-600 hover:bg-emerald-700 text-white text-[10.5px] font-bold px-2.5 py-1 rounded-md shadow-xs cursor-pointer flex items-center gap-1 border border-emerald-500/40 transition"
-                  title="सर्व खातेदारांचे CIF क्रमांक सलग (Sequential) करा"
+                  disabled={isHarmonizing}
+                  className={`bg-emerald-600 text-white text-[10.5px] font-bold px-2.5 py-1 rounded-md shadow-xs flex items-center gap-1 border border-emerald-500/40 transition ${
+                    isHarmonizing ? 'opacity-65 cursor-not-allowed' : 'hover:bg-emerald-700 cursor-pointer'
+                  }`}
+                  title="सर्व खातेदारांचे CIF क्रमांक सलग (Sequential) करा (CustomerID सुरक्षित राहतो)"
                 >
-                  <RefreshCw className="w-3 h-3" />
-                  <span>CIF सिंक (Auto-Harmonize)</span>
+                  <RefreshCw className={`w-3 h-3 ${isHarmonizing ? 'animate-spin' : ''}`} />
+                  <span>{isHarmonizing ? 'तपासत आहे...' : 'CIF सिंक (Auto-Harmonize)'}</span>
                 </button>
                 <button
                   onClick={() => setIsListModalOpen(false)}
@@ -2909,6 +3047,24 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                {isHeadOfficeUser(user) && branches.length > 0 && (
+                  <select
+                    value={directoryBranchFilter}
+                    onChange={(e) => {
+                      setDirectoryBranchFilter(e.target.value);
+                      setDirectoryPage(1);
+                    }}
+                    className="px-2 py-0.5 bg-white border border-amber-200 rounded-md font-bold text-[#4A1410] h-[26px] cursor-pointer text-[10.5px] focus:outline-none focus:ring-1 focus:ring-[#B44814]"
+                    title="शाखेनुसार खातेदार यादी फिल्टर करा"
+                  >
+                    <option value="">सर्व शाखा (All Branches)</option>
+                    {branches.map(b => (
+                      <option key={b.branchID} value={String(b.branchID)}>
+                        {b.branchName} ({b.branchCode})
+                      </option>
+                    ))}
+                  </select>
+                )}
                 {directoryLoading && (
                   <span className="text-[#9A3412] font-bold flex items-center gap-1">
                     <RefreshCw className="w-3 h-3 animate-spin" />

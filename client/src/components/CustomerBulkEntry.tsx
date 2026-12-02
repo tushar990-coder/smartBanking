@@ -624,13 +624,15 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
     return map;
   }, [rows, nextCifPreview]);
 
-  // DEBOUNCED SERVER DUPLICATE VALIDATION
+  // DEBOUNCED SERVER DUPLICATE VALIDATION (strictly branch-scoped)
   const validateWithServer = useCallback(async (sourceRows: BulkCustomerRow[]) => {
+    const parsedBranchId = selectedBranchId && Number(selectedBranchId) > 0 ? Number(selectedBranchId) : undefined;
     const candidateRows = sourceRows
       .map((r, i) => ({
         rowIndex: i + 1,
         clientRowId: r.id,
         customerID: r.customerID || 0,
+        branchID: r.customerID ? undefined : parsedBranchId,
         firstName: r.firstName,
         lastName: r.lastName,
         mobileNo: r.mobileNo,
@@ -654,7 +656,9 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
 
     try {
       setIsValidatingServer(true);
-      const res = await axios.post('/api/CustomerBulk/validate-live', candidateRows);
+      const res = await axios.post('/api/CustomerBulk/validate-live', candidateRows, {
+        params: parsedBranchId ? { branchId: parsedBranchId } : undefined
+      });
       const errMap: Record<string, string[]> = {};
       if (res.data?.results) {
         res.data.results.forEach((item: any) => {
@@ -671,7 +675,7 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
     } finally {
       setIsValidatingServer(false);
     }
-  }, []);
+  }, [selectedBranchId]);
 
   useEffect(() => {
     const timer = setTimeout(() => {

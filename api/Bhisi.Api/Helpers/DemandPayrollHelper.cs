@@ -10,11 +10,20 @@ namespace Bhisi.Api.Helpers
 {
     public static class DemandPayrollHelper
     {
-        public static string ResolveEmpCode(Customer? customer, Dictionary<string, string> empBankCodeByCif)
+        public static string ResolveEmpCode(
+            Customer? customer,
+            Dictionary<string, string> empBankCodeByCif,
+            Dictionary<int, string>? empBankCodeByCustomerId = null)
         {
             if (customer == null) return string.Empty;
             if (!string.IsNullOrWhiteSpace(customer.EmployeeCode))
                 return customer.EmployeeCode.Trim();
+            if (empBankCodeByCustomerId != null &&
+                empBankCodeByCustomerId.TryGetValue(customer.CustomerID, out string? bankEmpIdByCust) &&
+                !string.IsNullOrWhiteSpace(bankEmpIdByCust))
+            {
+                return bankEmpIdByCust.Trim();
+            }
             if (!string.IsNullOrWhiteSpace(customer.CIFNo) &&
                 empBankCodeByCif.TryGetValue(customer.CIFNo.Trim(), out string? bankEmpId) &&
                 !string.IsNullOrWhiteSpace(bankEmpId))

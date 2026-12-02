@@ -112,8 +112,7 @@ namespace Bhisi.Api.Controllers
                 .Include(d => d.Employer)
                 .Include(d => d.Branch)
                 .Include(d => d.MemberDetails)
-                    .ThenInclude(md => md.Member)
-                        .ThenInclude(m => m!.Customer)
+                    .ThenInclude(md => md.Customer)
                 .Include(d => d.MemberDetails)
                     .ThenInclude(md => md.ColumnItems.OrderBy(c => c.SequenceOrder).ThenBy(c => c.SubRowIndex))
                 .FirstOrDefaultAsync(d => d.DemandNoticeId == id);
@@ -121,6 +120,18 @@ namespace Bhisi.Api.Controllers
             if (demandNotice == null)
             {
                 return NotFound("डिमान्ड नोटीस आढळली नाही.");
+            }
+
+            // Always project live Customer.CIFNo & FullName over historical snapshot
+            foreach (var md in demandNotice.MemberDetails)
+            {
+                if (md.Customer != null)
+                {
+                    if (!string.IsNullOrWhiteSpace(md.Customer.CIFNo))
+                        md.CIFNo = md.Customer.CIFNo;
+                    if (!string.IsNullOrWhiteSpace(md.Customer.FullName))
+                        md.MemberName = md.Customer.FullName;
+                }
             }
 
             return demandNotice;
@@ -135,8 +146,7 @@ namespace Bhisi.Api.Controllers
                 .Include(d => d.Employer)
                 .Include(d => d.Branch)
                 .Include(d => d.MemberDetails)
-                    .ThenInclude(md => md.Member)
-                        .ThenInclude(m => m!.Customer)
+                    .ThenInclude(md => md.Customer)
                 .Include(d => d.MemberDetails)
                     .ThenInclude(md => md.ColumnItems)
                 .FirstOrDefaultAsync(d => d.DemandNoticeId == id);
@@ -176,7 +186,7 @@ namespace Bhisi.Api.Controllers
                 .ToList();
 
             var detailCustomerIds = orderedDetails
-                .Select(d => d.CustomerId ?? d.Member?.CustomerID ?? 0)
+                .Select(d => d.CustomerId ?? 0)
                 .Where(cid => cid > 0)
                 .Distinct()
                 .ToList();
@@ -280,20 +290,18 @@ namespace Bhisi.Api.Controllers
 
                 decimal rowPending = Math.Max(0m, Math.Round(md.TotalDeduction - rowRecovered, 2, MidpointRounding.AwayFromZero));
 
-                int resolvedCustId = md.CustomerId ?? md.Member?.CustomerID ?? 0;
+                int resolvedCustId = md.CustomerId ?? 0;
                 detailCustomersMap.TryGetValue(resolvedCustId, out var custEntity);
-                var resolvedCustomer = md.Member?.Customer ?? custEntity;
+                var resolvedCustomer = md.Customer ?? custEntity;
 
                 return new
                 {
                     srNo = idx + 1,
                     md.DemandMemberDetailId,
-                    md.MemberId,
                     CustomerId = resolvedCustId,
-                    IsMember = md.MemberId.HasValue && md.MemberId.Value > 0,
                     EmpCode = md.EmpCode ?? string.Empty,
-                    CIFNo = md.CIFNo ?? resolvedCustomer?.CIFNo ?? string.Empty,
-                    MemberName = md.MemberName ?? resolvedCustomer?.FullName ?? $"Customer #{resolvedCustId}",
+                    CIFNo = !string.IsNullOrWhiteSpace(resolvedCustomer?.CIFNo) ? resolvedCustomer!.CIFNo! : (md.CIFNo ?? string.Empty),
+                    MemberName = !string.IsNullOrWhiteSpace(resolvedCustomer?.FullName) ? resolvedCustomer!.FullName : (md.MemberName ?? $"Customer #{resolvedCustId}"),
                     md.IsSelected,
                     md.TotalDeduction,
                     RecoveredAmount = rowRecovered,
@@ -415,61 +423,53 @@ namespace Bhisi.Api.Controllers
 
             var customers = await customersQuery.ToListAsync();
 
-            var rawCustomerIds = customers.Select(c => c.CustomerID).ToList();
-            var activeMembersByCust = rawCustomerIds.Any()
-                ? (await _context.Members
-                    .AsNoTracking()
-                    .Where(m => m.CustomerID.HasValue && rawCustomerIds.Contains(m.CustomerID.Value) && m.Status == "Active")
-                    .OrderBy(m => m.MemberID)
-                    .ToListAsync())
-                    .GroupBy(m => m.CustomerID!.Value)
-                    .ToDictionary(g => g.Key, g => g.First())
-                : new Dictionary<int, Member>();
-
             if (request.BranchId > 0)
             {
                 customers = customers
-                    .Where(c => c.BranchID == request.BranchId ||
-                                (activeMembersByCust.TryGetValue(c.CustomerID, out var am) && am.BranchID == request.BranchId))
+                    .Where(c => c.BranchID == request.BranchId)
                     .ToList();
             }
 
             var customerIds = customers.Select(c => c.CustomerID).Distinct().ToList();
-            var memberIds = customerIds
-                .Where(cid => activeMembersByCust.ContainsKey(cid))
-                .Select(cid => activeMembersByCust[cid].MemberID)
-                .Distinct()
-                .ToList();
             var cifNos = customers
                 .Where(c => !string.IsNullOrWhiteSpace(c.CIFNo))
                 .Select(c => c.CIFNo!.Trim())
                 .Distinct()
                 .ToList();
 
-            var empBankMap = cifNos.Any()
-                ? (await _context.EmployeeBankDetails
+            var empBankRows = (customerIds.Any() || cifNos.Any())
+                ? await _context.EmployeeBankDetails
                     .AsNoTracking()
-                    .Where(e => cifNos.Contains(e.CIFNo))
-                    .ToListAsync())
-                    .GroupBy(e => e.CIFNo.Trim(), StringComparer.OrdinalIgnoreCase)
-                    .ToDictionary(g => g.Key, g => g.First().EmployeeID, StringComparer.OrdinalIgnoreCase)
-                : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    .Where(e =>
+                        (e.CustomerID.HasValue && customerIds.Contains(e.CustomerID.Value)) ||
+                        (!e.CustomerID.HasValue && cifNos.Contains(e.CIFNo)))
+                    .ToListAsync()
+                : new List<EmployeeBankDetail>();
 
-            // Preload Loans + Schedules + Collections for these members/customers
+            var empBankMapByCustId = empBankRows
+                .Where(e => e.CustomerID.HasValue && !string.IsNullOrWhiteSpace(e.EmployeeID))
+                .GroupBy(e => e.CustomerID!.Value)
+                .ToDictionary(g => g.Key, g => g.First().EmployeeID);
+
+            var empBankMap = empBankRows
+                .Where(e => !e.CustomerID.HasValue && !string.IsNullOrWhiteSpace(e.CIFNo) && !string.IsNullOrWhiteSpace(e.EmployeeID))
+                .GroupBy(e => e.CIFNo.Trim(), StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.First().EmployeeID, StringComparer.OrdinalIgnoreCase);
+
+            // Preload Loans + Schedules + Collections strictly by CustomerID
             var configuredLoanRateIds = settings.Where(s => s.ItemType == "LOAN" && s.LoanRateID.HasValue)
                 .Select(s => s.LoanRateID!.Value)
                 .Distinct()
                 .ToList();
 
-            var loans = configuredLoanRateIds.Any()
+            var loans = configuredLoanRateIds.Any() && customerIds.Any()
                 ? await _context.LoanAccounts
                     .AsNoTracking()
                     .Include(l => l.LoanRate)
                     .Where(l => configuredLoanRateIds.Contains(l.LoanRateID) &&
                                 l.Status != "Closed" &&
                                 l.Status != "Closed_OTS" &&
-                                ((l.CustomerID.HasValue && customerIds.Contains(l.CustomerID.Value)) ||
-                                 (l.MemberID.HasValue && memberIds.Contains(l.MemberID.Value))))
+                                l.CustomerID.HasValue && customerIds.Contains(l.CustomerID.Value))
                     .ToListAsync()
                 : new List<LoanAccount>();
 
@@ -525,7 +525,6 @@ namespace Bhisi.Api.Controllers
 
             var depositCustObMap = new Dictionary<(int CustomerId, int LedgerId), decimal>();
             var depositVchCustMap = new Dictionary<(int CustomerId, int LedgerId), decimal>();
-            var depositVchMemMap = new Dictionary<(int MemberId, int LedgerId), decimal>();
 
             if (configuredDepositLedgerIds.Any() && customerIds.Any())
             {
@@ -547,8 +546,7 @@ namespace Bhisi.Api.Controllers
                                  vd.Voucher != null &&
                                  vd.Voucher.Status != "Rejected" &&
                                  vd.Voucher.Status != "Cancelled" &&
-                                 ((vd.CustomerID.HasValue && customerIds.Contains(vd.CustomerID.Value)) ||
-                                  (vd.MemberID.HasValue && memberIds.Contains(vd.MemberID.Value))))
+                                 vd.CustomerID.HasValue && customerIds.Contains(vd.CustomerID.Value))
                     .ToListAsync();
                 foreach (var vd in depVds)
                 {
@@ -557,11 +555,6 @@ namespace Bhisi.Api.Controllers
                     {
                         var key = (vd.CustomerID.Value, vd.LedgerID);
                         depositVchCustMap[key] = (depositVchCustMap.TryGetValue(key, out decimal cur) ? cur : 0m) + signed;
-                    }
-                    else if (vd.MemberID.HasValue && vd.MemberID.Value > 0)
-                    {
-                        var key = (vd.MemberID.Value, vd.LedgerID);
-                        depositVchMemMap[key] = (depositVchMemMap.TryGetValue(key, out decimal cur) ? cur : 0m) + signed;
                     }
                 }
             }
@@ -584,10 +577,10 @@ namespace Bhisi.Api.Controllers
                     .ToListAsync()
                 : new List<RdAccount>();
 
-            var shareAccounts = (customerIds.Any() || memberIds.Any())
+            var shareAccounts = customerIds.Any()
                 ? await _context.ShareAccounts
                     .AsNoTracking()
-                    .Where(s => (customerIds.Contains(s.CustomerID) || memberIds.Contains(s.MemberId)) && s.Status == "Active")
+                    .Where(s => customerIds.Contains(s.CustomerID) && s.Status == "Active")
                     .ToListAsync()
                 : new List<ShareAccount>();
 
@@ -602,8 +595,7 @@ namespace Bhisi.Api.Controllers
 
             foreach (var c in customers)
             {
-                activeMembersByCust.TryGetValue(c.CustomerID, out var m);
-                string empCode = DemandPayrollHelper.ResolveEmpCode(c, empBankMap);
+                string empCode = DemandPayrollHelper.ResolveEmpCode(c, empBankMap, empBankMapByCustId);
                 string cif = c.CIFNo ?? string.Empty;
                 string fullName = c.FullName;
 
@@ -615,7 +607,7 @@ namespace Bhisi.Api.Controllers
                     if (!matches) continue;
                 }
 
-                var mLoans = loans.Where(l => (l.CustomerID == c.CustomerID) || (m != null && l.MemberID == m.MemberID)).ToList();
+                var mLoans = loans.Where(l => l.CustomerID == c.CustomerID).ToList();
                 bool hasAnyActiveLoan = mLoans.Any(l => l.PrincipalBalance > 0m || l.InterestBalance > 0m || l.OverdueInterestBalance > 0m);
 
                 if (request.OnlyBorrowers && !hasAnyActiveLoan)
@@ -740,10 +732,7 @@ namespace Bhisi.Api.Controllers
                     {
                         int depLedgerId = st.PrincipalOrDepositLedgerID ?? 0;
                         decimal obBal = depLedgerId > 0 && depositCustObMap.TryGetValue((c.CustomerID, depLedgerId), out var obVal) ? obVal : 0m;
-                        decimal vchBal = depLedgerId > 0
-                            ? ((depositVchCustMap.TryGetValue((c.CustomerID, depLedgerId), out var cVal) ? cVal : 0m) +
-                               (m != null && depositVchMemMap.TryGetValue((m.MemberID, depLedgerId), out var mVal) ? mVal : 0m))
-                            : 0m;
+                        decimal vchBal = depLedgerId > 0 && depositVchCustMap.TryGetValue((c.CustomerID, depLedgerId), out var cVal) ? cVal : 0m;
                         decimal curDepBal = Math.Max(0m, Math.Round(obBal + vchBal, 2, MidpointRounding.AwayFromZero));
 
                         decimal prefillDep = st.IsContributionTarget && contributionInput > 0m
@@ -792,7 +781,7 @@ namespace Bhisi.Api.Controllers
                     }
                     else if (st.ItemType == "SHARE")
                     {
-                        var shAcc = shareAccounts.FirstOrDefault(s => s.CustomerID == c.CustomerID || (m != null && s.MemberId == m.MemberID));
+                        var shAcc = shareAccounts.FirstOrDefault(s => s.CustomerID == c.CustomerID);
                         cells.Add(new PreviewCellDto
                         {
                             DemandColumnSettingId = st.DemandColumnSettingId,
@@ -877,9 +866,7 @@ namespace Bhisi.Api.Controllers
 
                 previewRows.Add(new PreviewMemberRowDto
                 {
-                    MemberId = m?.MemberID,
                     CustomerId = c.CustomerID,
-                    IsMember = m != null,
                     EmpCode = empCode,
                     CIFNo = cif,
                     MemberName = fullName,
@@ -1006,9 +993,7 @@ namespace Bhisi.Api.Controllers
 
             foreach (var r in selectedRows)
             {
-                int rowIssueKey = (r.MemberId.HasValue && r.MemberId.Value > 0)
-                    ? r.MemberId.Value
-                    : (r.CustomerId ?? 0);
+                int rowIssueKey = r.CustomerId ?? 0;
 
                 decimal memberSum = 0m;
                 foreach (var cell in r.Cells ?? new List<SaveDemandCellDto>())
@@ -1322,7 +1307,6 @@ namespace Bhisi.Api.Controllers
 
                     newMemberDetails.Add(new DemandMemberDetail
                     {
-                        MemberId = row.MemberId.HasValue && row.MemberId.Value > 0 ? row.MemberId.Value : null,
                         CustomerId = row.CustomerId,
                         EmpCode = row.EmpCode,
                         CIFNo = row.CIFNo,
@@ -1389,14 +1373,13 @@ namespace Bhisi.Api.Controllers
             var employer = await _context.EmployerMasters.FindAsync(request.EmployerId);
             if (employer == null) return NotFound("Employer not found.");
 
-            var members = await _context.Members
-                .Include(m => m.Customer)
-                .Where(m => m.Customer != null && m.Customer.EmployerId == request.EmployerId && m.Status == "Active")
+            var employerCustomers = await _context.Customers
+                .Where(c => !c.IsDeleted && c.EmployerId == request.EmployerId && c.Status == "Active")
                 .ToListAsync();
 
-            var memberIds = members.Select(m => m.MemberID).ToList();
+            var employerCustomerIds = employerCustomers.Select(c => c.CustomerID).ToList();
             var activeLoans = await _context.LoanAccounts
-                .Where(l => l.MemberID.HasValue && memberIds.Contains(l.MemberID.Value) && l.Status == "Active")
+                .Where(l => l.CustomerID.HasValue && employerCustomerIds.Contains(l.CustomerID.Value) && l.Status == "Active")
                 .ToListAsync();
 
             var demandNotice = new DemandNotice
@@ -1410,19 +1393,18 @@ namespace Bhisi.Api.Controllers
             };
 
             var details = new List<DemandMemberDetail>();
-            foreach (var member in members)
+            foreach (var cust in employerCustomers)
             {
-                var memberLoans = activeLoans.Where(l => l.MemberID == member.MemberID).ToList();
-                decimal emiTotal = memberLoans.Sum(l => l.InstallmentAmount);
+                var customerLoans = activeLoans.Where(l => l.CustomerID == cust.CustomerID).ToList();
+                decimal emiTotal = customerLoans.Sum(l => l.InstallmentAmount);
                 decimal savingDeduction = 500;
                 decimal shareDeduction = 100;
 
                 var detail = new DemandMemberDetail
                 {
-                    MemberId = member.MemberID,
-                    CustomerId = member.CustomerID,
-                    CIFNo = member.Customer?.CIFNo,
-                    MemberName = member.Customer?.FullName,
+                    CustomerId = cust.CustomerID,
+                    CIFNo = cust.CIFNo,
+                    MemberName = cust.FullName,
                     LoanInstallment = emiTotal,
                     SavingDeposit = savingDeduction,
                     ShareDeposit = shareDeduction,
@@ -1492,9 +1474,7 @@ namespace Bhisi.Api.Controllers
     public class PreviewMemberRowDto
     {
         public int SrNo { get; set; }
-        public int? MemberId { get; set; }
         public int CustomerId { get; set; }
-        public bool IsMember { get; set; } = true;
         public string EmpCode { get; set; } = string.Empty;
         public string CIFNo { get; set; } = string.Empty;
         public string MemberName { get; set; } = string.Empty;
@@ -1556,7 +1536,6 @@ namespace Bhisi.Api.Controllers
 
     public class SaveDemandMemberRowDto
     {
-        public int? MemberId { get; set; }
         public int? CustomerId { get; set; }
         public string? EmpCode { get; set; }
         public string? CIFNo { get; set; }

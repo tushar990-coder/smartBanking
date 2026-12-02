@@ -75,9 +75,7 @@ interface DemandRdItem {
 
 interface DemandRow {
   srNo: number;
-  memberId?: number | null;
   customerId: number;
-  isMember?: boolean;
   empCode: string;
   cifNo: string;
   memberName: string;
@@ -88,8 +86,7 @@ interface DemandRow {
   totalDeduction: number;
 }
 
-const getRowKey = (row: Pick<DemandRow, 'customerId' | 'memberId'>): number =>
-  row.customerId > 0 ? row.customerId : Number(row.memberId || 0);
+const getRowKey = (row: Pick<DemandRow, 'customerId'>): number => row.customerId;
 
 interface SavedNoticeSummary {
   demandNoticeId: number;
@@ -330,8 +327,6 @@ export default function EmployeeDemandForm({ onNavigate }: EmployeeDemandFormPro
       setRows(
         (data.rows || []).map((r: DemandRow) => ({
           ...r,
-          memberId: r.memberId ?? null,
-          isMember: r.isMember ?? Boolean(r.memberId && r.memberId > 0),
           isSelected: true,
           rdSubRows: r.rdSubRows || []
         }))
@@ -581,9 +576,7 @@ export default function EmployeeDemandForm({ onNavigate }: EmployeeDemandFormPro
       setRows(
         (data.rows || []).map((r: any) => ({
           srNo: r.srNo,
-          memberId: r.memberId ?? null,
           customerId: r.customerId,
-          isMember: r.isMember ?? Boolean(r.memberId && r.memberId > 0),
           empCode: r.empCode,
           cifNo: r.cifNo,
           memberName: r.memberName,
@@ -1167,9 +1160,7 @@ export default function EmployeeDemandForm({ onNavigate }: EmployeeDemandFormPro
             ) : (
               visibleRows.map((row) => {
                 const rowKey = getRowKey(row);
-                const rowErr =
-                  validationReport?.rowIssues?.[String(rowKey)] ||
-                  (row.memberId ? validationReport?.rowIssues?.[String(row.memberId)] : undefined);
+                const rowErr = validationReport?.rowIssues?.[String(rowKey)];
                 const rowHighlight = rowErr && rowErr.length > 0 ? 'bg-red-50/70' : row.isSelected ? 'bg-white' : 'bg-slate-100/70 opacity-75';
 
                 return (
@@ -1191,11 +1182,6 @@ export default function EmployeeDemandForm({ onNavigate }: EmployeeDemandFormPro
                       </td>
                       <td className="border border-slate-300 px-2 py-1 font-semibold text-slate-800 align-middle">
                         {row.memberName}
-                        {row.isMember === false && (
-                          <span className="ml-1.5 px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 text-[9px] font-bold">
-                            ब-वर्ग / अ-सभासद
-                          </span>
-                        )}
                         {rowErr && rowErr.length > 0 && (
                           <div className="text-[10px] text-red-700 font-normal">{rowErr[0]}</div>
                         )}

@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using Bhisi.Api.Data;
 using Bhisi.Api.Models;
 using Bhisi.Api.Helpers;
@@ -21,6 +22,7 @@ namespace Bhisi.Api.Controllers
     public class CustomerBulkController : ControllerBase
     {
         private readonly AppDbContext _context;
+        private readonly IMemoryCache? _cache;
 
         private static readonly int[][] VerhoeffD =
         {
@@ -63,9 +65,10 @@ namespace Bhisi.Api.Controllers
             "Low", "Medium", "High"
         };
 
-        public CustomerBulkController(AppDbContext context)
+        public CustomerBulkController(AppDbContext context, IMemoryCache? cache = null)
         {
             _context = context;
+            _cache = cache;
         }
 
         private (int userId, string username, int branchId, string role) GetCurrentUserContext()
@@ -220,43 +223,9 @@ namespace Bhisi.Api.Controllers
             });
         }
 
-        private async Task<long> GetMaxCifNumberAsync(string prefix)
+        private Task<string> GetNextCifPreviewAsync()
         {
-            var cifs = await _context.Customers
-                .AsNoTracking()
-                .Where(c => c.CIFNo != null && c.CIFNo.StartsWith(prefix))
-                .Select(c => c.CIFNo!)
-                .ToListAsync();
-
-            long maxNum = 0;
-            foreach (var cif in cifs)
-            {
-                if (cif.Length > prefix.Length && long.TryParse(cif.Substring(prefix.Length), out long parsed) && parsed > maxNum)
-                {
-                    maxNum = parsed;
-                }
-            }
-            return maxNum;
-        }
-
-        private async Task<string> GetNextCifPreviewAsync()
-        {
-            try
-            {
-                var seq = await _context.CifSequences
-                    .AsNoTracking()
-                    .FirstOrDefaultAsync(s => s.SequenceCode == "CORE_CIF_SEQ");
-
-                string prefix = string.IsNullOrWhiteSpace(seq?.Prefix) ? "CIF" : seq!.Prefix;
-                long maxNum = Math.Max(seq?.CurrentValue ?? 0, await GetMaxCifNumberAsync(prefix));
-
-                long nextNum = maxNum + 1;
-                return $"{prefix}{nextNum.ToString().PadLeft(seq?.PaddingLength ?? 6, '0')}";
-            }
-            catch
-            {
-                return "CIF000001";
-            }
+            return Bhisi.Api.Helpers.AccountNumberHelper.GenerateUniqueCifAsync(_context);
         }
 
         // GET: api/CustomerBulk/existing-customers
@@ -739,7 +708,11 @@ namespace Bhisi.Api.Controllers
             var toInsert = validCandidates.Where(c => c.CustomerID <= 0).ToList();
             var toUpdate = validCandidates.Where(c => c.CustomerID > 0).ToList();
 
-            using var transaction = await _context.Database.BeginTransactionAsync();
+            Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction? transaction = null;
+            if (_context.Database.IsRelational())
+            {
+                transaction = await _context.Database.BeginTransactionAsync();
+            }
             try
             {
                 int actualUpdatedCount = 0;
@@ -759,13 +732,13 @@ namespace Bhisi.Api.Controllers
                     {
                         if (!existingMap.TryGetValue(dto.CustomerID, out var existing))
                         {
-                            await transaction.RollbackAsync();
+                            if (transaction != null) await transaction.RollbackAsync();
                             return BadRequest(new { message = $"खातेदार क्रमांक {dto.CustomerID} सक्रिय स्थितीत सापडला नाही (किंवा डिलीट झाला आहे)." });
                         }
 
                         if (!isHoAdmin && existing.BranchID != targetBranchId)
                         {
-                            await transaction.RollbackAsync();
+                            if (transaction != null) await transaction.RollbackAsync();
                             return StatusCode(403, new { message = $"खातेदार '{existing.FirstName} {existing.LastName}' आपल्या शाखेतील नसल्यामुळे अद्यतनित करण्याची परवानगी नाही." });
                         }
                     }
@@ -979,7 +952,8 @@ namespace Bhisi.Api.Controllers
                 });
                 await _context.SaveChangesAsync();
 
-                await transaction.CommitAsync();
+                if (transaction != null) await transaction.CommitAsync();
+                ShareCleanupHelper.InvalidateCustomerListCache(_cache, HttpContext);
 
                 string msg;
                 if (toInsert.Count > 0 && actualUpdatedCount > 0)
@@ -1016,7 +990,7 @@ namespace Bhisi.Api.Controllers
             }
             catch (Exception ex)
             {
-                await transaction.RollbackAsync();
+                if (transaction != null) await transaction.RollbackAsync();
                 string details = ex.InnerException?.Message ?? ex.Message;
                 return StatusCode(500, new
                 {
@@ -1024,60 +998,15 @@ namespace Bhisi.Api.Controllers
                     message = "बल्क ग्राहक जतन करताना त्रुटी आली: " + details
                 });
             }
+            finally
+            {
+                if (transaction != null) await transaction.DisposeAsync();
+            }
         }
 
-        private async Task<(string startCif, string endCif, List<string> cifList)> ReserveCifBlockAsync(int count)
+        private Task<(string startCif, string endCif, List<string> cifList)> ReserveCifBlockAsync(int count)
         {
-            if (count <= 0) return (string.Empty, string.Empty, new List<string>());
-
-            CifSequence? seq = null;
-            try
-            {
-                seq = await _context.CifSequences
-                    .FromSqlInterpolated($"SELECT * FROM CifSequences WITH (UPDLOCK, ROWLOCK) WHERE SequenceCode = 'CORE_CIF_SEQ'")
-                    .FirstOrDefaultAsync();
-            }
-            catch
-            {
-                seq = await _context.CifSequences.FirstOrDefaultAsync(s => s.SequenceCode == "CORE_CIF_SEQ");
-            }
-
-            string prefix = string.IsNullOrWhiteSpace(seq?.Prefix) ? "CIF" : seq!.Prefix;
-            long maxExisting = await GetMaxCifNumberAsync(prefix);
-
-            if (seq == null)
-            {
-                seq = new CifSequence
-                {
-                    SequenceCode = "CORE_CIF_SEQ",
-                    Prefix = "CIF",
-                    CurrentValue = maxExisting,
-                    PaddingLength = 6,
-                    LastUpdated = DateTime.UtcNow
-                };
-                _context.CifSequences.Add(seq);
-                await _context.SaveChangesAsync();
-            }
-            else if (seq.CurrentValue < maxExisting)
-            {
-                seq.CurrentValue = maxExisting;
-                seq.LastUpdated = DateTime.UtcNow;
-                await _context.SaveChangesAsync();
-            }
-
-            long startNum = seq.CurrentValue + 1;
-            long endNum = seq.CurrentValue + count;
-            seq.CurrentValue = endNum;
-            seq.LastUpdated = DateTime.UtcNow;
-            await _context.SaveChangesAsync();
-
-            var list = new List<string>(count);
-            for (long n = startNum; n <= endNum; n++)
-            {
-                list.Add($"{seq.Prefix}{n.ToString().PadLeft(seq.PaddingLength, '0')}");
-            }
-
-            return (list.First(), list.Last(), list);
+            return Bhisi.Api.Helpers.AccountNumberHelper.ReserveNextCifBlockAsync(_context, count);
         }
 
         // GET: api/CustomerBulk/batches

@@ -197,9 +197,6 @@ namespace Bhisi.Api.Helpers
                             var linkedVoucherDetails = await context.VoucherDetails.Where(v => v.MemberID == resolvedMemberId).ToListAsync();
                             foreach (var v in linkedVoucherDetails) v.MemberID = null;
 
-                            var linkedDemandDetails = await context.DemandMemberDetails.Where(d => d.MemberId == resolvedMemberId).ToListAsync();
-                            foreach (var d in linkedDemandDetails) d.MemberId = null;
-
                             var linkedCases = await context.Sec101CaseMasters.Where(s => s.MemberId == resolvedMemberId).ToListAsync();
                             foreach (var s in linkedCases) s.MemberId = null;
 

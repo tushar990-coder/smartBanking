@@ -360,6 +360,7 @@ namespace Bhisi.Api.Controllers
                 // 1. Create Customer using active CBS BusinessDate
                 var customer = dto.CustomerData;
                 customer.BranchID = branchId;
+                customer.HomeBranchID = branchId;
                 customer.AadhaarNo = aadhaar;
                 customer.PANNo = pan;
                 customer.RegistrationDate = businessDate;
@@ -367,15 +368,9 @@ namespace Bhisi.Api.Controllers
                 customer.CreatedOn = DateTime.UtcNow;
                 customer.Status = "Active";
                 customer.IsDeleted = false;
+                customer.CIFNo = await Bhisi.Api.Helpers.AccountNumberHelper.ReserveNextCifAsync(_context);
                 
                 _context.Customers.Add(customer);
-                await _context.SaveChangesAsync();
-
-                // Generate Unified 1-to-1 Standard CBS CIF (e.g. CIF000123)
-                string standardCif = $"CIF{customer.CustomerID:D6}";
-                customer.CIFNo = !await _context.Customers.AnyAsync(c => c.CustomerID != customer.CustomerID && c.CIFNo == standardCif)
-                    ? standardCif
-                    : await Bhisi.Api.Helpers.AccountNumberHelper.GenerateUniqueCifAsync(_context);
                 await _context.SaveChangesAsync();
 
                 PigmyAccount? createdPigmyAccount = null;
@@ -483,6 +478,7 @@ namespace Bhisi.Api.Controllers
 
                 await _context.SaveChangesAsync();
                 await transaction.CommitAsync();
+                ShareCleanupHelper.InvalidateCustomerListCache(null, HttpContext);
 
                 return Ok(new { 
                     message = "विनंती यशस्वीरित्या मंजूर झाली आणि खाते उघडले.", 

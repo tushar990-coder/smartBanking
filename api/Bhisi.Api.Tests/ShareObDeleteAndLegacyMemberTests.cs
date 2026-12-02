@@ -187,7 +187,6 @@ namespace Bhisi.Api.Tests
                 DemandMemberDetailId = 1,
                 DemandNoticeId = 1,
                 CustomerId = 5,
-                MemberId = createdMember.MemberID,
                 TotalDeduction = 1000m
             });
             db.AgentCustomerRequests.Add(new AgentCustomerRequest
@@ -219,9 +218,9 @@ namespace Bhisi.Api.Tests
             Assert.Empty(await db.MemberOpeningBalances.AsNoTracking().ToListAsync());
             Assert.Empty(await db.Members.AsNoTracking().ToListAsync()); // 0-share Member row 100% hard-deleted!
 
-            // Customer 5, DemandMemberDetail (unlinked MemberId=null), and AgentCustomerRequest (CreatedMemberID=null) remain safe!
+            // Customer 5, DemandMemberDetail (CustomerId=5 intact without MemberId dependency), and AgentCustomerRequest (CreatedMemberID=null) remain safe!
             Assert.Equal(2, await db.Customers.CountAsync());
-            Assert.Null((await db.DemandMemberDetails.AsNoTracking().SingleAsync()).MemberId);
+            Assert.Equal(5, (await db.DemandMemberDetails.AsNoTracking().SingleAsync()).CustomerId);
             Assert.Null((await db.AgentCustomerRequests.AsNoTracking().SingleAsync()).CreatedMemberID);
 
             // Cache was immediately invalidated: Customer 5 no longer has MemberProfile!

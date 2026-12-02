@@ -405,7 +405,6 @@ namespace Bhisi.Api.Tests
                 {
                     new SaveDemandMemberRowDto
                     {
-                        MemberId = 101,
                         CustomerId = 11,
                         EmpCode = "7",
                         CIFNo = "CIF0011",
@@ -470,7 +469,6 @@ namespace Bhisi.Api.Tests
                     },
                     new SaveDemandMemberRowDto
                     {
-                        MemberId = 102,
                         CustomerId = 12,
                         EmpCode = "43",
                         CIFNo = "CIF0012",
@@ -498,8 +496,8 @@ namespace Bhisi.Api.Tests
             Assert.Equal(3500m, saveDoc.RootElement.GetProperty("totalDemandAmount").GetDecimal());
 
             var savedMdList = await db.DemandMemberDetails.Include(m => m.ColumnItems).Where(m => m.DemandNoticeId == noticeId).ToListAsync();
-            int md1Id = savedMdList.First(m => m.MemberId == 101).DemandMemberDetailId;
-            int md2Id = savedMdList.First(m => m.MemberId == 102).DemandMemberDetailId;
+            int md1Id = savedMdList.First(m => m.CustomerId == 11).DemandMemberDetailId;
+            int md2Id = savedMdList.First(m => m.CustomerId == 12).DemandMemberDetailId;
 
             var recCtrl = new DemandRecoveriesController(db) { ControllerContext = BuildAdminContext() };
 
@@ -818,7 +816,7 @@ namespace Bhisi.Api.Tests
                 {
                     new SaveDemandMemberRowDto
                     {
-                        MemberId = 101,
+                        CustomerId = 11,
                         EmpCode = "7",
                         MemberName = "दिगंबर चव्हाण",
                         IsSelected = true,
@@ -976,9 +974,7 @@ namespace Bhisi.Api.Tests
             var rows = prevDoc.RootElement.GetProperty("rows");
             Assert.Equal(1, rows.GetArrayLength());
             var nonMemberRow = rows[0];
-            Assert.Equal(JsonValueKind.Null, nonMemberRow.GetProperty("memberId").ValueKind);
             Assert.Equal(50, nonMemberRow.GetProperty("customerId").GetInt32());
-            Assert.False(nonMemberRow.GetProperty("isMember").GetBoolean());
             Assert.Equal(500m, nonMemberRow.GetProperty("totalDeduction").GetDecimal());
 
             var cells = nonMemberRow.GetProperty("cells").EnumerateArray().ToList();
@@ -996,7 +992,6 @@ namespace Bhisi.Api.Tests
             {
                 new SaveDemandMemberRowDto
                 {
-                    MemberId = null,
                     CustomerId = 50,
                     EmpCode = "B50",
                     CIFNo = "CIF0050",
@@ -1048,19 +1043,17 @@ namespace Bhisi.Api.Tests
             }));
             int noticeId = saveDoc.RootElement.GetProperty("demandNoticeId").GetInt32();
             var savedMd = await db.DemandMemberDetails.FirstAsync(m => m.DemandNoticeId == noticeId);
-            Assert.Null(savedMd.MemberId);
             Assert.Equal(50, savedMd.CustomerId);
             Assert.Equal(200m, savedMd.PigmyDeposit);
             Assert.Equal(300m, savedMd.SavingDeposit);
 
-            // 3. GetDemandNoticeGrid preserves ShowBalanceColumn=false on Loan col & non-member flag
+            // 3. GetDemandNoticeGrid preserves ShowBalanceColumn=false on Loan col & CustomerId-first structure
             using var gridDoc = ParseResultJson(await noticeCtrl.GetDemandNoticeGrid(noticeId));
             var gridCols = gridDoc.RootElement.GetProperty("columns").EnumerateArray().ToList();
             var depCol = Assert.Single(gridCols, c => c.GetProperty("itemType").GetString() == "DEPOSIT_LEDGER");
             Assert.False(depCol.GetProperty("showBalanceColumn").GetBoolean());
             var gridRow = gridDoc.RootElement.GetProperty("rows")[0];
-            Assert.False(gridRow.GetProperty("isMember").GetBoolean());
-            Assert.Equal(JsonValueKind.Null, gridRow.GetProperty("memberId").ValueKind);
+            Assert.Equal(50, gridRow.GetProperty("customerId").GetInt32());
 
             // 4. Bulk recovery creates per-customer VoucherDetail on 470 and PigmyTransaction DEPOSIT on 601
             var recCtrl = new DemandRecoveriesController(db) { ControllerContext = BuildAdminContext() };
@@ -1201,7 +1194,6 @@ namespace Bhisi.Api.Tests
                 {
                     new SaveDemandMemberRowDto
                     {
-                        MemberId = 160,
                         CustomerId = 60,
                         EmpCode = "60",
                         MemberName = "समीर कुलकर्णी",

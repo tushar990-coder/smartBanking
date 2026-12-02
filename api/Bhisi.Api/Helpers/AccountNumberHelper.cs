@@ -62,43 +62,118 @@ namespace Bhisi.Api.Helpers
             return $"{thirteen}{checkDigit}";
         }
 
-        // Standardized Pure CBS 9-character Unique CIF Generator: CIF + 6 sequential digits (e.g. CIF000001)
+        private const string CoreCifSequenceCode = "CORE_CIF_SEQ";
+
+        public static string FormatCif(long sequenceNumber, string prefix = "CIF", int paddingLength = 6)
+        {
+            string cleanPrefix = string.IsNullOrWhiteSpace(prefix) ? "CIF" : prefix.Trim().ToUpperInvariant();
+            int pad = paddingLength > 0 ? paddingLength : 6;
+            long safeNum = sequenceNumber < 1 ? 1 : sequenceNumber;
+            return $"{cleanPrefix}{safeNum.ToString().PadLeft(pad, '0')}";
+        }
+
+        private static async Task<(long maxNumericCif, HashSet<string> existingCifs)> GetExistingCifStatsAsync(AppDbContext context, string prefix = "CIF")
+        {
+            string cleanPrefix = string.IsNullOrWhiteSpace(prefix) ? "CIF" : prefix.Trim().ToUpperInvariant();
+
+            var allCifsInDb = await context.Customers
+                .AsNoTracking()
+                .Where(c => c.CIFNo != null && c.CIFNo != "")
+                .Select(c => c.CIFNo!)
+                .ToListAsync();
+
+            long maxNumericCif = 0;
+            var cifSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var rawCif in allCifsInDb)
+            {
+                string cif = rawCif.Trim();
+                if (string.IsNullOrEmpty(cif)) continue;
+                cifSet.Add(cif);
+
+                if (cif.StartsWith(cleanPrefix, StringComparison.OrdinalIgnoreCase) && cif.Length > cleanPrefix.Length)
+                {
+                    string suffix = cif.Substring(cleanPrefix.Length).Trim();
+                    if (long.TryParse(suffix, out long parsed) && parsed > maxNumericCif)
+                    {
+                        maxNumericCif = parsed;
+                    }
+                }
+            }
+
+            return (maxNumericCif, cifSet);
+        }
+
+        private static async Task<CifSequence?> LoadCifSequenceForUpdateAsync(AppDbContext context)
+        {
+            if (context.Database.IsSqlServer())
+            {
+                try
+                {
+                    return await context.CifSequences
+                        .FromSqlInterpolated($"SELECT * FROM CifSequences WITH (UPDLOCK, ROWLOCK) WHERE SequenceCode = {CoreCifSequenceCode}")
+                        .FirstOrDefaultAsync();
+                }
+                catch
+                {
+                    // Fallback to standard EF lookup if hint is unsupported in a test/provider
+                }
+            }
+
+            return await context.CifSequences
+                .FirstOrDefaultAsync(s => s.SequenceCode == CoreCifSequenceCode);
+        }
+
+        public static async Task AcquireCifSequenceLockAsync(AppDbContext context)
+        {
+            if (!context.Database.IsSqlServer())
+            {
+                return;
+            }
+
+            try
+            {
+                await context.CifSequences
+                    .FromSqlInterpolated($"SELECT * FROM CifSequences WITH (UPDLOCK, ROWLOCK) WHERE SequenceCode = {CoreCifSequenceCode}")
+                    .FirstOrDefaultAsync();
+            }
+            catch
+            {
+                // Best-effort lock if table is unavailable in a minimal schema
+            }
+        }
+
+        // Standardized Pure CBS 9-character Unique CIF Preview: CIF + 6 sequential digits (e.g. CIF000001)
+        // Completely decoupled from SQL Server CustomerID IDENTITY gaps.
         public static async Task<string> GenerateUniqueCifAsync(AppDbContext context)
         {
             try
             {
-                var maxCustomerId = await context.Customers
-                    .AsNoTracking()
-                    .MaxAsync(c => (int?)c.CustomerID) ?? 0;
-
-                var allCifsInDb = await context.Customers
-                    .AsNoTracking()
-                    .Where(c => c.CIFNo != null && c.CIFNo != "")
-                    .Select(c => c.CIFNo!)
-                    .ToListAsync();
-
-                int maxNumericCif = 0;
-                foreach (var cif in allCifsInDb)
+                CifSequence? seq = null;
+                try
                 {
-                    if (cif.StartsWith("CIF", StringComparison.OrdinalIgnoreCase))
-                    {
-                        var digits = new string(cif.Where(char.IsDigit).ToArray());
-                        if (int.TryParse(digits, out int parsed) && parsed > maxNumericCif)
-                        {
-                            maxNumericCif = parsed;
-                        }
-                    }
+                    seq = await context.CifSequences
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync(s => s.SequenceCode == CoreCifSequenceCode);
+                }
+                catch
+                {
+                    // Table may not exist in minimal test schemas
                 }
 
-                int candidateNum = Math.Max(maxCustomerId, maxNumericCif) + 1;
-                if (candidateNum < 1) candidateNum = 1;
-                string candidateCif = $"CIF{candidateNum:D6}";
+                string prefix = string.IsNullOrWhiteSpace(seq?.Prefix) ? "CIF" : seq!.Prefix.Trim().ToUpperInvariant();
+                int padding = (seq?.PaddingLength ?? 6) > 0 ? (seq?.PaddingLength ?? 6) : 6;
 
-                var cifSet = new HashSet<string>(allCifsInDb, StringComparer.OrdinalIgnoreCase);
+                var (maxNumericCif, cifSet) = await GetExistingCifStatsAsync(context, prefix);
+
+                long candidateNum = maxNumericCif + 1;
+                if (candidateNum < 1) candidateNum = 1;
+                string candidateCif = FormatCif(candidateNum, prefix, padding);
+
                 while (cifSet.Contains(candidateCif))
                 {
                     candidateNum++;
-                    candidateCif = $"CIF{candidateNum:D6}";
+                    candidateCif = FormatCif(candidateNum, prefix, padding);
                 }
 
                 return candidateCif;
@@ -106,6 +181,117 @@ namespace Bhisi.Api.Helpers
             catch
             {
                 return $"CIF{DateTime.Now.Ticks % 1000000:D6}";
+            }
+        }
+
+        // Transactional Atomic CIF Reservation using CifSequences (UPDLOCK, ROWLOCK on SQL Server).
+        // Must be called inside the same DB transaction as Customer INSERT so rollbacks never burn a CIF.
+        public static async Task<(string startCif, string endCif, List<string> cifList)> ReserveNextCifBlockAsync(AppDbContext context, int count = 1)
+        {
+            if (count <= 0)
+            {
+                return (string.Empty, string.Empty, new List<string>());
+            }
+
+            CifSequence? seq = null;
+            bool sequenceTableAvailable = true;
+            try
+            {
+                seq = await LoadCifSequenceForUpdateAsync(context);
+            }
+            catch
+            {
+                sequenceTableAvailable = false;
+            }
+
+            string prefix = string.IsNullOrWhiteSpace(seq?.Prefix) ? "CIF" : seq!.Prefix.Trim().ToUpperInvariant();
+            int padding = (seq?.PaddingLength ?? 6) > 0 ? (seq?.PaddingLength ?? 6) : 6;
+
+            var (maxExisting, existingCifs) = await GetExistingCifStatsAsync(context, prefix);
+
+            if (sequenceTableAvailable)
+            {
+                if (seq == null)
+                {
+                    seq = new CifSequence
+                    {
+                        SequenceCode = CoreCifSequenceCode,
+                        Prefix = prefix,
+                        CurrentValue = maxExisting,
+                        PaddingLength = padding,
+                        LastUpdated = DateTime.UtcNow
+                    };
+                    context.CifSequences.Add(seq);
+                }
+                else
+                {
+                    seq.CurrentValue = maxExisting;
+                    seq.LastUpdated = DateTime.UtcNow;
+                }
+            }
+
+            var reserved = new List<string>(count);
+            long nextNum = maxExisting;
+            while (reserved.Count < count)
+            {
+                nextNum++;
+                string candidate = FormatCif(nextNum, prefix, padding);
+                if (existingCifs.Add(candidate))
+                {
+                    reserved.Add(candidate);
+                }
+            }
+
+            if (sequenceTableAvailable && seq != null)
+            {
+                seq.CurrentValue = nextNum;
+                seq.LastUpdated = DateTime.UtcNow;
+                await context.SaveChangesAsync();
+            }
+
+            return (reserved[0], reserved[reserved.Count - 1], reserved);
+        }
+
+        public static async Task<string> ReserveNextCifAsync(AppDbContext context)
+        {
+            var (_, _, list) = await ReserveNextCifBlockAsync(context, 1);
+            return list[0];
+        }
+
+        public static async Task<long> SyncCifSequenceToMaxAsync(AppDbContext context)
+        {
+            try
+            {
+                var seq = await LoadCifSequenceForUpdateAsync(context);
+                string prefix = string.IsNullOrWhiteSpace(seq?.Prefix) ? "CIF" : seq!.Prefix.Trim().ToUpperInvariant();
+                int padding = (seq?.PaddingLength ?? 6) > 0 ? (seq?.PaddingLength ?? 6) : 6;
+
+                var (maxExisting, _) = await GetExistingCifStatsAsync(context, prefix);
+
+                if (seq == null)
+                {
+                    seq = new CifSequence
+                    {
+                        SequenceCode = CoreCifSequenceCode,
+                        Prefix = prefix,
+                        CurrentValue = maxExisting,
+                        PaddingLength = padding,
+                        LastUpdated = DateTime.UtcNow
+                    };
+                    context.CifSequences.Add(seq);
+                }
+                else
+                {
+                    seq.CurrentValue = maxExisting;
+                    seq.LastUpdated = DateTime.UtcNow;
+                }
+
+                await context.SaveChangesAsync();
+                return maxExisting;
+            }
+            catch
+            {
+                return 0;
             }
         }
 

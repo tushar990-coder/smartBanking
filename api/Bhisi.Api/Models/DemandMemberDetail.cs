@@ -16,12 +16,10 @@ namespace Bhisi.Api.Models
         [ForeignKey("DemandNoticeId")]
         public virtual DemandNotice? DemandNotice { get; set; }
 
-        public int? MemberId { get; set; }
-
-        [ForeignKey("MemberId")]
-        public virtual Member? Member { get; set; }
-
         public int? CustomerId { get; set; }
+
+        [ForeignKey("CustomerId")]
+        public virtual Customer? Customer { get; set; }
 
         [MaxLength(50)]
         public string? EmpCode { get; set; }

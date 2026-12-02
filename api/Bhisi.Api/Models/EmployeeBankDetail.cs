@@ -9,6 +9,11 @@ namespace Bhisi.Api.Models
         [Key]
         public int EmployeeBankDetailID { get; set; }
 
+        public int? CustomerID { get; set; }
+
+        [ForeignKey("CustomerID")]
+        public Customer? Customer { get; set; }
+
         [Required]
         [MaxLength(20)]
         public string CIFNo { get; set; } = string.Empty;

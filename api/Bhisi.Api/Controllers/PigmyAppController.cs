@@ -333,6 +333,7 @@ namespace Bhisi.Api.Controllers
                 var customer = new Customer
                 {
                     BranchID = branchId,
+                    HomeBranchID = branchId,
                     FirstName = dto.FirstName.Trim(),
                     MiddleName = dto.MiddleName?.Trim(),
                     LastName = dto.LastName.Trim(),
@@ -344,17 +345,11 @@ namespace Bhisi.Api.Controllers
                     CreatedBy = creatorUserId,
                     CreatedOn = DateTime.UtcNow,
                     Status = "Active",
-                    IsDeleted = false
+                    IsDeleted = false,
+                    CIFNo = await Bhisi.Api.Helpers.AccountNumberHelper.ReserveNextCifAsync(_context)
                 };
 
                 _context.Customers.Add(customer);
-                await _context.SaveChangesAsync();
-
-                // Assign Standard 1-to-1 CBS CIF (e.g. CIF000123)
-                string standardCif = $"CIF{customer.CustomerID:D6}";
-                customer.CIFNo = !await _context.Customers.AnyAsync(c => c.CustomerID != customer.CustomerID && c.CIFNo == standardCif)
-                    ? standardCif
-                    : await Bhisi.Api.Helpers.AccountNumberHelper.GenerateUniqueCifAsync(_context);
                 await _context.SaveChangesAsync();
 
                 // Generate CBS Standard 14-digit Account Number
@@ -386,6 +381,7 @@ namespace Bhisi.Api.Controllers
                 await _context.SaveChangesAsync();
 
                 await transaction.CommitAsync();
+                ShareCleanupHelper.InvalidateCustomerListCache(null, HttpContext);
 
                 return Ok(new
                 {
@@ -708,6 +704,7 @@ namespace Bhisi.Api.Controllers
 
                 await _context.SaveChangesAsync();
                 await transaction.CommitAsync();
+                ShareCleanupHelper.InvalidateCustomerListCache(null, HttpContext);
 
                 return Ok(new
                 {

@@ -25,6 +25,7 @@ import {
 import SearchableSelect from './SearchableSelect';
 // @ts-ignore
 import * as XLSX from 'xlsx';
+import CbsDateInput from './common/CbsDateInput';
 
 interface Ledger {
   ledgerID: number;
@@ -765,37 +766,37 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
   }
 
   return (
-    <div className="p-2 sm:p-3 max-w-6xl mx-auto min-h-screen flex flex-col bg-slate-50 text-[11px] font-sans">
+    <div className="cbs-page-canvas p-2 sm:p-3 max-w-6xl mx-auto min-h-screen flex flex-col text-[11px] font-sans">
       
       {/* Top Sleek CBS Header Banner */}
-      <div className="bg-white px-3.5 py-2.5 rounded-sm shadow-xs border border-gray-200 border-b-2 border-primary mb-3 flex flex-wrap justify-between items-center gap-2">
+      <div className="cbs-top-banner px-3.5 py-2.5 mb-3 flex flex-wrap justify-between items-center gap-2">
         <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded bg-primary/10 border border-primary/20 flex items-center justify-center text-primary shadow-2xs">
+          <div className="w-8 h-8 rounded-lg bg-[#FDF4EF] border border-amber-300/80 flex items-center justify-center text-[#7C2418] shadow-2xs">
             <Landmark size={18} className="stroke-[2.5]" />
           </div>
           <div>
-            <h1 className="text-sm font-bold text-gray-900 tracking-tight flex items-center gap-2">
+            <h1 className="text-sm font-bold text-[#4A1410] tracking-tight flex items-center gap-2">
               <span>कर्ज दर पत्रक व नियम</span>
-              <span className="text-[10px] font-semibold text-primary font-mono hidden sm:inline">(Loan Rate Master)</span>
+              <span className="text-[10px] font-semibold text-[#9A3412] font-mono hidden sm:inline">(Loan Rate Master)</span>
               {isEditing && (
                 <span className="bg-amber-100 text-amber-900 text-[10px] font-black px-2 py-0.5 rounded-full border border-amber-300 animate-pulse">
                   ✏️ संपादन चालू (#{formData.loanCode || formData.loanRateID})
                 </span>
               )}
             </h1>
-            <p className="text-[11px] text-gray-500 font-medium">
+            <p className="text-[11px] text-[#7A5045] font-medium">
               कर्ज प्रकार, व्याजदर, थकीत दर, हप्ते नियम, आकारणी वारंवारता व खातावणी लेजर मॅपिंग व्यवस्थापन
             </p>
           </div>
         </div>
 
         {/* Action Controls */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           {isEditing && (
             <button
               type="button"
               onClick={handleNew}
-              className="px-2.5 py-1 bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-sm text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
+              className="px-2.5 py-1 bg-amber-100 hover:bg-amber-200 text-[#4A1410] border border-amber-300 rounded-md text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
               title="संपादन रद्द करा"
             >
               <RotateCcw className="w-3.5 h-3.5" />
@@ -806,7 +807,7 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
           <button
             type="button"
             onClick={handleNew}
-            className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-sm text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
+            className="px-2.5 py-1 bg-[#FFFBF7] hover:bg-[#FDF4EF] text-[#5A1A14] border border-amber-300/80 rounded-md text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
             title="नवीन फॉर्म रिकामा करा"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -816,7 +817,7 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
           <button
             type="button"
             onClick={() => window.print()}
-            className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-sm text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
+            className="px-2.5 py-1 bg-[#FFFBF7] hover:bg-[#FDF4EF] text-[#5A1A14] border border-amber-300/80 rounded-md text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
             title="प्रिंट करा"
           >
             <Printer className="w-3.5 h-3.5" />
@@ -831,7 +832,7 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
               setSelectedSchemeFilter('ALL');
               setShowHistoryModal(true);
             }}
-            className="px-3 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-sm text-[11px] font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-2xs"
+            className="px-3 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-md text-[11px] font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-2xs"
             title="सर्व व्याजदर बदल व संचालक मंडळ ठराव नोंदवही पहा"
           >
             <History className="w-3.5 h-3.5 text-amber-700" />
@@ -845,7 +846,7 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
               fetchLoanRates();
               setShowList(true);
             }}
-            className="px-3.5 py-1.5 bg-primary hover:opacity-90 text-white rounded-sm text-xs font-bold flex items-center gap-1.5 transition-all shadow-xs cursor-pointer"
+            className="cbs-btn-primary px-3.5 py-1.5 rounded-md text-xs font-bold flex items-center gap-1.5 transition-all shadow-xs cursor-pointer"
             title="सर्व कर्ज दर पत्रक यादी पॉप-अप मध्ये पहा"
           >
             <Layers className="w-4 h-4" />
@@ -1162,8 +1163,7 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
                     <label className={labelClass}>
                       ठराव दिनांक <span className="text-red-600 font-bold">*</span>
                     </label>
-                    <input
-                      type="date"
+                    <CbsDateInput
                       value={resolutionDate}
                       onChange={(e) => setResolutionDate(e.target.value)}
                       className={`${inputClass} border-amber-400 focus:ring-amber-500 font-bold`}
@@ -1175,8 +1175,7 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
                     <label className={labelClass}>
                       नवीन दर लागू दिनांक (Effective Date) <span className="text-red-600 font-bold">*</span>
                     </label>
-                    <input
-                      type="date"
+                    <CbsDateInput
                       value={effectiveDate}
                       onChange={(e) => setEffectiveDate(e.target.value)}
                       className={`${inputClass} border-amber-400 focus:ring-amber-500 font-bold`}
@@ -1377,16 +1376,19 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
       {/* POP-UP MODAL: SAVED LOAN RATES GRID LIST                                 */}
       {/* ========================================================================= */}
       {showList && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center z-50 p-2 sm:p-4 overflow-y-auto animate-in fade-in duration-150">
-          <div className="bg-white rounded-md shadow-2xl border border-gray-300 max-w-7xl w-full max-h-[92vh] flex flex-col overflow-hidden">
+        <div className="fixed inset-0 bg-[#3B100C]/60 backdrop-blur-xs flex items-center justify-center z-50 p-2 sm:p-4 overflow-y-auto animate-in fade-in duration-150">
+          <div className="cbs-list-modal-shell max-w-[98vw] xl:max-w-[1540px] w-full max-h-[92vh] flex flex-col overflow-hidden">
             
             {/* Modal Header */}
-            <div className="bg-primary text-white px-4 py-2.5 flex justify-between items-center shrink-0 border-b border-primary/20">
+            <div
+              className="text-white px-4 py-2.5 flex justify-between items-center shrink-0 border-b border-amber-400/30"
+              style={{ background: 'linear-gradient(135deg, #5A1A14 0%, #9A3412 58%, #B44814 100%)' }}
+            >
               <div className="flex items-center gap-2">
-                <Landmark className="w-5 h-5 text-white" />
+                <Landmark className="w-5 h-5 text-amber-200" />
                 <h2 className="text-sm font-bold flex items-center gap-2">
                   <span>नोंदवलेले कर्ज दर पत्रक यादी (Saved Loan Rates List)</span>
-                  <span className="bg-white/20 text-white text-[10px] px-2 py-0.5 rounded-full font-mono">
+                  <span className="bg-white/20 text-amber-50 text-[10px] px-2 py-0.5 rounded-full font-mono border border-amber-200/30">
                     {filteredLoanRates.length} योजना
                   </span>
                 </h2>
@@ -1394,7 +1396,7 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
               <button
                 type="button"
                 onClick={() => setShowList(false)}
-                className="text-white/80 hover:text-white hover:bg-white/10 p-1 rounded-sm transition-colors cursor-pointer"
+                className="text-amber-100 hover:text-white hover:bg-white/15 p-1 rounded-md transition-colors cursor-pointer"
                 title="बंद करा (Close)"
               >
                 <X className="w-5 h-5" />
@@ -1402,15 +1404,15 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
             </div>
 
             {/* Modal Filter Toolbar */}
-            <div className="p-2.5 bg-slate-50 border-b border-gray-200 flex flex-wrap justify-between items-center gap-2 shrink-0">
+            <div className="p-2.5 bg-[#FDF4EF] border-b border-amber-200/80 flex flex-wrap justify-between items-center gap-2 shrink-0">
               <div className="relative">
-                <Search className="w-3.5 h-3.5 text-gray-400 absolute left-2.5 top-2" />
+                <Search className="w-3.5 h-3.5 text-[#9A3412] absolute left-2.5 top-2" />
                 <input 
                   type="text" 
                   placeholder="प्रकार / कोड / संक्षिप्त नाव / खाते शोधा..." 
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
-                  className="pl-8 pr-6 py-1 border border-gray-300 rounded-sm text-xs h-[30px] w-64 lg:w-80 focus:outline-none focus:border-primary bg-white shadow-2xs"
+                  className="pl-8 pr-6 py-1 border border-amber-300/80 rounded-md text-xs h-[30px] w-64 lg:w-80 focus:outline-none focus:border-[#9A3412] bg-white text-[#4A1410] shadow-2xs"
                 />
                 {searchTerm && (
                   <button 
@@ -1426,7 +1428,7 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
                 type="button"
                 onClick={handleExportExcel}
                 disabled={filteredLoanRates.length === 0}
-                className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-3 py-1 rounded-sm text-xs font-bold transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer"
+                className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-3 py-1 rounded-md text-xs font-bold transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer"
                 title="एक्सेल फाइल डाउनलोड करा"
               >
                 <FileSpreadsheet size={13} />
@@ -1435,31 +1437,51 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
             </div>
 
             {/* Modal Table Content */}
-            <div className="flex-1 overflow-auto p-2 bg-slate-100">
-              <div className="bg-white rounded-sm shadow-xs border border-gray-200 overflow-hidden">
-                <table className="w-full text-left border-collapse text-[11px] leading-tight">
-                  <thead className="bg-[#5A1A14] sticky top-0 shadow-2xs text-amber-50 font-bold border-b border-amber-400/30">
+            <div className="flex-1 overflow-auto p-2 bg-[#FFFBF7]">
+              <div className="bg-white rounded-md shadow-xs border border-amber-200/80 overflow-x-auto">
+                <table className="cbs-list-table w-full text-left border-collapse">
+                  <thead>
                     <tr>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-center w-36 whitespace-nowrap">कृती</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-left whitespace-nowrap">कर्ज प्रकार</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-center whitespace-nowrap">कोड</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-left whitespace-nowrap">संक्षिप्त नाव</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-center whitespace-nowrap">तारणी प्रकार</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-right whitespace-nowrap">व्याजदर (%)</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-right whitespace-nowrap">थकीत दर (%)</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-center whitespace-nowrap">मुदत (महिने)</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-center whitespace-nowrap">हप्ता प्रकार</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-center whitespace-nowrap">हप्ता संख्या</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-left whitespace-nowrap">कर्ज खाते</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-left whitespace-nowrap">व्याज खाते</th>
-                      <th className="px-2 py-1.5 text-center w-20 whitespace-nowrap">स्थिती</th>
+                      <th className="text-center w-9 whitespace-nowrap">क्र.</th>
+                      <th className="text-center whitespace-nowrap">कोड</th>
+                      <th className="text-left whitespace-nowrap">कर्ज प्रकार</th>
+                      <th className="text-left whitespace-nowrap">संक्षिप्त नाव</th>
+                      <th className="text-center whitespace-nowrap">तारणी प्रकार</th>
+                      <th className="text-right whitespace-nowrap">व्याजदर (%)</th>
+                      <th className="text-right whitespace-nowrap">थकीत दर (%)</th>
+                      <th className="text-center whitespace-nowrap">मुदत (महिने)</th>
+                      <th className="text-center whitespace-nowrap">हप्ता प्रकार</th>
+                      <th className="text-center whitespace-nowrap">हप्ते</th>
+                      <th className="text-left whitespace-nowrap">कर्ज खाते</th>
+                      <th className="text-left whitespace-nowrap">व्याज खाते</th>
+                      <th className="text-center whitespace-nowrap">स्थिती</th>
+                      <th className="text-center whitespace-nowrap">कृती</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-amber-100 text-[11px] bg-white">
-                    {filteredLoanRates.map((rate) => (
-                      <tr key={rate.loanRateID} className="hover:bg-primary/5 transition-colors">
-                        <td className="px-2 py-1 border-r border-gray-200 text-center whitespace-nowrap align-middle">
-                          <div className="flex items-center justify-center gap-1">
+                  <tbody>
+                    {filteredLoanRates.map((rate, idx) => (
+                      <tr key={rate.loanRateID}>
+                        <td className="text-center font-mono text-[#7A5045] whitespace-nowrap">{idx + 1}</td>
+                        <td className="text-center font-mono font-bold text-[#7C2418] whitespace-nowrap">{rate.loanCode || '-'}</td>
+                        <td className="text-left font-bold text-[#4A1410] whitespace-nowrap">{rate.loanType}</td>
+                        <td className="text-left font-medium text-[#5A1A14] whitespace-nowrap">{rate.shortName || '-'}</td>
+                        <td className="text-center text-[#5A1A14] whitespace-nowrap">{rate.securityType || '-'}</td>
+                        <td className="text-right font-black text-emerald-700 font-mono whitespace-nowrap">{formatPercent(rate.interestRate)}</td>
+                        <td className="text-right font-black text-rose-700 font-mono whitespace-nowrap">{formatPercent(rate.overdueInterestRate)}</td>
+                        <td className="text-center font-bold text-[#4A1410] font-mono whitespace-nowrap">{rate.durationMonths || 0}</td>
+                        <td className="text-center font-medium text-[#5A1A14] whitespace-nowrap">{rate.installmentType || '-'}</td>
+                        <td className="text-center font-bold font-mono text-[#5A1A14] whitespace-nowrap">{rate.installmentCount || 0}</td>
+                        <td className="text-left whitespace-nowrap">{renderLedgerCell(rate.loanLedgerID)}</td>
+                        <td className="text-left whitespace-nowrap">{renderLedgerCell(rate.interestLedgerID)}</td>
+                        <td className="text-center whitespace-nowrap">
+                          <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
+                            rate.isActive ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-rose-100 text-rose-800 border border-rose-300'
+                          }`}>
+                            {rate.isActive ? 'Active' : 'Inactive'}
+                          </span>
+                        </td>
+                        <td className="text-center whitespace-nowrap">
+                          <div className="inline-flex items-center justify-center gap-1">
                             <button 
                               type="button" 
                               onClick={() => {
@@ -1467,7 +1489,7 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
                                 setSelectedSchemeFilter(rate.loanRateID.toString());
                                 setShowHistoryModal(true);
                               }}
-                              className="px-1.5 py-0.5 bg-orange-50 hover:bg-orange-100 text-[#7C2418] border border-amber-300 rounded text-[10px] font-bold flex items-center gap-0.5 transition-colors cursor-pointer"
+                              className="px-1.5 py-0.5 bg-[#FFF7ED] hover:bg-amber-100 text-[#7C2418] border border-amber-300 rounded text-[10px] font-bold flex items-center gap-0.5 transition-colors cursor-pointer"
                               title="या योजनेचा दर बदल इतिहास पहा"
                             >
                               <History className="w-3 h-3 text-[#9A3412]" />
@@ -1476,7 +1498,7 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
                             <button 
                               type="button" 
                               onClick={() => handleEdit(rate)} 
-                              className="px-1.5 py-0.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 rounded text-[10px] font-bold flex items-center gap-0.5 transition-colors cursor-pointer"
+                              className="px-1.5 py-0.5 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded text-[10px] font-bold flex items-center gap-0.5 transition-colors cursor-pointer"
                               title="योजना फॉर्ममध्ये लोड करा (Load in Form)"
                             >
                               <Edit2 className="w-3 h-3" />
@@ -1493,51 +1515,11 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
                             </button>
                           </div>
                         </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-left font-bold text-primary align-middle">
-                          {rate.loanType}
-                        </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-center font-mono font-bold text-gray-700 align-middle">
-                          {rate.loanCode || '-'}
-                        </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-left font-medium text-gray-800 align-middle">
-                          {rate.shortName || '-'}
-                        </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-center align-middle">
-                          {rate.securityType || '-'}
-                        </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-right font-black text-emerald-700 font-mono align-middle">
-                          {formatPercent(rate.interestRate)}
-                        </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-right font-black text-rose-600 font-mono align-middle">
-                          {formatPercent(rate.overdueInterestRate)}
-                        </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-center font-bold text-gray-800 font-mono align-middle">
-                          {rate.durationMonths || 0}
-                        </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-center font-medium align-middle">
-                          {rate.installmentType || '-'}
-                        </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-center font-bold font-mono align-middle">
-                          {rate.installmentCount || 0}
-                        </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-left align-middle">
-                          {renderLedgerCell(rate.loanLedgerID)}
-                        </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-left align-middle">
-                          {renderLedgerCell(rate.interestLedgerID)}
-                        </td>
-                        <td className="px-2 py-1 text-center align-middle">
-                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                            rate.isActive ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-rose-100 text-rose-800 border border-rose-300'
-                          }`}>
-                            {rate.isActive ? 'Active' : 'Inactive'}
-                          </span>
-                        </td>
                       </tr>
                     ))}
                     {filteredLoanRates.length === 0 && (
                       <tr>
-                        <td colSpan={13} className="px-6 py-10 text-center text-gray-400 font-bold">
+                        <td colSpan={14} className="px-6 py-10 text-center text-[#8C6858] font-bold">
                           कोणतीही कर्ज दर नोंद सापडली नाही.
                         </td>
                       </tr>
@@ -1548,14 +1530,14 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
             </div>
 
             {/* Modal Footer */}
-            <div className="p-2.5 bg-slate-50 border-t border-gray-200 flex justify-between items-center text-xs shrink-0">
-              <span className="text-gray-500 font-medium">
+            <div className="p-2.5 bg-[#FDF4EF] border-t border-amber-200/80 flex justify-between items-center text-xs shrink-0">
+              <span className="text-[#7A5045] font-medium">
                 टीप: 'सुधारा' वर क्लिक केल्यास नोंद थेट मुख्य फॉर्ममध्ये संपादन करण्यासाठी लोड होईल.
               </span>
               <button
                 type="button"
                 onClick={() => setShowList(false)}
-                className="px-4 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-sm text-xs font-bold transition-all cursor-pointer"
+                className="px-4 py-1.5 bg-[#FFFBF7] hover:bg-amber-100 text-[#5A1A14] border border-amber-300 rounded-md text-xs font-bold transition-all cursor-pointer"
               >
                 बंद करा (Close)
               </button>
@@ -1661,80 +1643,70 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
             </div>
 
             {/* Modal Table Content */}
-            <div className="flex-1 overflow-auto p-2 bg-slate-100">
+            <div className="flex-1 overflow-auto p-2 bg-[#FFFBF7]">
               {historyLoading ? (
-                <div className="p-8 text-center text-gray-500 font-bold">
+                <div className="p-8 text-center text-[#7A5045] font-bold">
                   माहिती लोड होत आहे, कृपया प्रतीक्षा करा...
                 </div>
               ) : (
-                <div className="bg-white rounded-sm shadow-xs border border-gray-200 overflow-hidden">
-                  <table className="w-full text-left border-collapse text-[11px] leading-tight">
-                    <thead className="bg-[#5A1A14] sticky top-0 shadow-2xs text-amber-50 font-bold border-b border-amber-400/30">
+                <div className="bg-white rounded-md shadow-xs border border-amber-200/80 overflow-x-auto">
+                  <table className="cbs-list-table w-full text-left border-collapse">
+                    <thead>
                       <tr>
-                        <th className="px-2 py-1.5 border-r border-amber-400/25 text-center w-12 whitespace-nowrap">अ.क्र.</th>
-                        <th className="px-2 py-1.5 border-r border-amber-400/25 text-left whitespace-nowrap">कर्ज योजना व कोड</th>
-                        <th className="px-2 py-1.5 border-r border-amber-400/25 text-center whitespace-nowrap">व्याजदर बदल (% p.a.)</th>
-                        <th className="px-2 py-1.5 border-r border-amber-400/25 text-center whitespace-nowrap">थकीत दर बदल (% p.a.)</th>
-                        <th className="px-2 py-1.5 border-r border-amber-400/25 text-left whitespace-nowrap">संचालक मंडळ ठराव क्र.</th>
-                        <th className="px-2 py-1.5 border-r border-amber-400/25 text-center whitespace-nowrap">ठराव दिनांक</th>
-                        <th className="px-2 py-1.5 border-r border-amber-400/25 text-center whitespace-nowrap">लागू दिनांक (Effective)</th>
-                        <th className="px-2 py-1.5 border-r border-amber-400/25 text-left whitespace-nowrap">बदलाचे कारण / टिपणी</th>
-                        <th className="px-2 py-1.5 border-r border-amber-400/25 text-center whitespace-nowrap">बदल दिनांक व ऑपरेटर</th>
+                        <th className="text-center w-9 whitespace-nowrap">क्र.</th>
+                        <th className="text-center whitespace-nowrap">कोड</th>
+                        <th className="text-left whitespace-nowrap">कर्ज योजना</th>
+                        <th className="text-center whitespace-nowrap">व्याजदर बदल (% p.a.)</th>
+                        <th className="text-center whitespace-nowrap">थकीत दर बदल (% p.a.)</th>
+                        <th className="text-left whitespace-nowrap">ठराव क्र.</th>
+                        <th className="text-center whitespace-nowrap">ठराव दिनांक</th>
+                        <th className="text-center whitespace-nowrap">लागू दिनांक</th>
+                        <th className="text-left whitespace-nowrap">बदलाचे कारण</th>
+                        <th className="text-center whitespace-nowrap">बदल दिनांक</th>
+                        <th className="text-center whitespace-nowrap">ऑपरेटर</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-amber-100 text-[11px] bg-white">
+                    <tbody>
                       {filteredHistory.map((item, idx) => (
-                        <tr key={item.historyID} className="hover:bg-amber-50/40 transition-colors">
-                          <td className="px-2 py-1 border-r border-gray-200 text-center font-bold text-gray-600 align-middle">
-                            {idx + 1}
-                          </td>
-                          <td className="px-2 py-1 border-r border-gray-200 text-left font-bold text-primary align-middle">
-                            <div>{item.loanType}</div>
-                            <span className="text-[10px] font-mono text-gray-500 font-semibold">{item.loanCode || '-'}</span>
-                          </td>
-                          <td className="px-2 py-1 border-r border-gray-200 text-center whitespace-nowrap align-middle">
-                            <span className="font-mono text-gray-500 line-through mr-1.5">
+                        <tr key={item.historyID}>
+                          <td className="text-center font-mono text-[#7A5045] whitespace-nowrap">{idx + 1}</td>
+                          <td className="text-center font-mono font-bold text-[#7C2418] whitespace-nowrap">{item.loanCode || '-'}</td>
+                          <td className="text-left font-bold text-[#4A1410] whitespace-nowrap">{item.loanType}</td>
+                          <td className="text-center whitespace-nowrap">
+                            <span className="font-mono text-[#8C6858] line-through mr-1.5">
                               {item.oldInterestRate !== undefined && item.oldInterestRate !== null ? `${item.oldInterestRate.toFixed(2)}%` : '0.00%'}
                             </span>
-                            <span className="font-bold text-gray-400 mr-1.5">➔</span>
+                            <span className="font-bold text-[#9A3412] mr-1.5">➔</span>
                             <span className="font-mono font-black text-emerald-700 bg-emerald-50 px-1 py-0.5 rounded border border-emerald-200">
                               {item.newInterestRate !== undefined && item.newInterestRate !== null ? `${item.newInterestRate.toFixed(2)}%` : '0.00%'}
                             </span>
                           </td>
-                          <td className="px-2 py-1 border-r border-gray-200 text-center whitespace-nowrap align-middle">
-                            <span className="font-mono text-gray-500 line-through mr-1.5">
+                          <td className="text-center whitespace-nowrap">
+                            <span className="font-mono text-[#8C6858] line-through mr-1.5">
                               {item.oldOverdueRate !== undefined && item.oldOverdueRate !== null ? `${item.oldOverdueRate.toFixed(2)}%` : '0.00%'}
                             </span>
-                            <span className="font-bold text-gray-400 mr-1.5">➔</span>
+                            <span className="font-bold text-[#9A3412] mr-1.5">➔</span>
                             <span className="font-mono font-black text-rose-700 bg-rose-50 px-1 py-0.5 rounded border border-rose-200">
                               {item.newOverdueRate !== undefined && item.newOverdueRate !== null ? `${item.newOverdueRate.toFixed(2)}%` : '0.00%'}
                             </span>
                           </td>
-                          <td className="px-2 py-1 border-r border-gray-200 text-left font-bold text-amber-900 font-sans align-middle">
-                            {item.resolutionNo || '-'}
-                          </td>
-                          <td className="px-2 py-1 border-r border-gray-200 text-center font-mono align-middle">
+                          <td className="text-left font-bold text-amber-900 whitespace-nowrap">{item.resolutionNo || '-'}</td>
+                          <td className="text-center font-mono whitespace-nowrap">
                             {item.resolutionDate ? new Date(item.resolutionDate).toLocaleDateString('en-GB') : '-'}
                           </td>
-                          <td className="px-2 py-1 border-r border-gray-200 text-center font-mono font-bold text-emerald-800 align-middle">
+                          <td className="text-center font-mono font-bold text-emerald-800 whitespace-nowrap">
                             {item.effectiveDate ? new Date(item.effectiveDate).toLocaleDateString('en-GB') : '-'}
                           </td>
-                          <td className="px-2 py-1 border-r border-gray-200 text-left text-gray-800 font-sans align-middle">
-                            {item.revisionReason || '-'}
+                          <td className="text-left text-[#5A1A14] whitespace-nowrap">{item.revisionReason || '-'}</td>
+                          <td className="text-center font-mono text-[#5A1A14] whitespace-nowrap">
+                            {item.changedAt ? new Date(item.changedAt).toLocaleString('en-GB') : '-'}
                           </td>
-                          <td className="px-2 py-1 border-r border-gray-200 text-center align-middle">
-                            <div className="font-mono text-[10px] text-gray-800">
-                              {item.changedAt ? new Date(item.changedAt).toLocaleString('en-GB') : '-'}
-                            </div>
-                            <div className="text-[10px] text-gray-500 font-semibold">
-                              {item.changedBy || 'System'}
-                            </div>
-                          </td>
+                          <td className="text-center text-[#7A5045] font-semibold whitespace-nowrap">{item.changedBy || 'System'}</td>
                         </tr>
                       ))}
                       {filteredHistory.length === 0 && (
                         <tr>
-                          <td colSpan={9} className="px-6 py-10 text-center text-gray-400 font-bold">
+                          <td colSpan={11} className="px-6 py-10 text-center text-[#8C6858] font-bold">
                             कोणतीही व्याजदर बदल नोंद सापडली नाही.
                           </td>
                         </tr>
@@ -1746,14 +1718,14 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
             </div>
 
             {/* Modal Footer */}
-            <div className="p-2.5 bg-slate-50 border-t border-gray-200 flex justify-between items-center text-xs shrink-0">
-              <span className="text-gray-500 font-medium">
+            <div className="p-2.5 bg-[#FDF4EF] border-t border-amber-200/80 flex justify-between items-center text-xs shrink-0">
+              <span className="text-[#7A5045] font-medium">
                 टीप: जेव्हा जेव्हा कोणत्याही योजनेचा व्याजदर किंवा थकीत दर बदलला जातो, तेव्हा सिस्टीम स्वयंचलितपणे येथे ऑडिट ट्रेल नोंदवते.
               </span>
               <button
                 type="button"
                 onClick={() => setShowHistoryModal(false)}
-                className="px-4 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-sm text-xs font-bold transition-all cursor-pointer"
+                className="px-4 py-1.5 bg-[#FFFBF7] hover:bg-amber-100 text-[#5A1A14] border border-amber-300 rounded-md text-xs font-bold transition-all cursor-pointer"
               >
                 बंद करा (Close)
               </button>

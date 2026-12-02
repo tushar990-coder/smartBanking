@@ -14,6 +14,7 @@ import {
   Sparkles,
   AlertCircle 
 } from 'lucide-react';
+import CbsDateInput from './common/CbsDateInput';
 
 export default function LoginForm() {
   const { login } = useAuth();
@@ -520,8 +521,7 @@ export default function LoginForm() {
                   const fyMin = (currentFy?.startDate || currentFy?.StartDate)?.split('T')[0] || '2000-01-01';
                   const fyMax = (currentFy?.endDate || currentFy?.EndDate)?.split('T')[0] || '2099-12-31';
                   return (
-                    <input
-                      type="date"
+                    <CbsDateInput
                       name="businessDate"
                       value={formData.businessDate}
                       onChange={handleChange}

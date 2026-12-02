@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import SearchableSelect from './SearchableSelect';
 import BankLedgerSelect from './common/BankLedgerSelect';
+import CbsDateInput from './common/CbsDateInput';
 
 interface AllotmentOption {
   allotmentID: number;
@@ -558,8 +559,7 @@ const LockerSurrenderMaster: React.FC<LockerSurrenderMasterProps> = ({ onNavigat
                   </div>
                   <div>
                     <label className={labelClass}>समर्पण दिनांक (Surrender Date) *</label>
-                    <input
-                      type="date"
+                    <CbsDateInput
                       name="surrenderDate"
                       value={formData.surrenderDate}
                       onChange={handleChange}

@@ -8,12 +8,17 @@ import {
   Save,
   Settings,
   AlertCircle,
+  AlertTriangle,
   CheckCircle2,
   Sparkles,
-  Info,
   Archive,
   RotateCcw,
-  Lock
+  Lock,
+  ArrowUpDown,
+  Search,
+  ChevronRight,
+  Check,
+  SlidersHorizontal
 } from 'lucide-react';
 import SearchableSelect, { SearchableSelectOption } from './SearchableSelect';
 import { useAuth } from '../context/AuthContext';
@@ -103,7 +108,6 @@ export interface DemandColumnSettingRow {
 interface DemandColumnSettingUiRow extends DemandColumnSettingRow {
   clientKey: string;
   defaultAmountDraft: string;
-  lastAutoHeader?: string;
 }
 
 interface DemandSettingsMasterProps {
@@ -115,14 +119,22 @@ type LedgerSlotRole = 'principal' | 'interest' | 'receivable' | 'overdue';
 const createClientKey = () =>
   `row-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 
-const toUiRow = (row: DemandColumnSettingRow, idx: number, lastAutoHeader?: string): DemandColumnSettingUiRow => ({
+const isDepositGroupType = (itemType: DemandColumnSettingRow['itemType']): boolean =>
+  itemType !== 'LOAN';
+
+const isContributionEligible = (itemType: DemandColumnSettingRow['itemType']): boolean =>
+  itemType === 'THRIFT_SAVING' ||
+  itemType === 'DEPOSIT_LEDGER' ||
+  itemType === 'PIGMY' ||
+  itemType === 'LEDGER_OTHER';
+
+const toUiRow = (row: DemandColumnSettingRow, idx: number): DemandColumnSettingUiRow => ({
   ...row,
   sequenceOrder: idx + 1,
   isActive: true,
   clientKey: createClientKey(),
   defaultAmount: Number(row.defaultAmount || 0),
-  defaultAmountDraft: Number(row.defaultAmount || 0) === 0 ? '' : String(Number(row.defaultAmount || 0)),
-  lastAutoHeader: lastAutoHeader ?? row.columnHeaderMr
+  defaultAmountDraft: Number(row.defaultAmount || 0) === 0 ? '' : String(Number(row.defaultAmount || 0))
 });
 
 const toPayloadRow = (row: DemandColumnSettingUiRow, seq: number): DemandColumnSettingRow => ({
@@ -142,13 +154,7 @@ const toPayloadRow = (row: DemandColumnSettingUiRow, seq: number): DemandColumnS
   showBalanceColumn: row.itemType === 'LOAN' ? row.showBalanceColumn : false,
   includeOverduePenalInterest: row.itemType === 'LOAN' ? row.includeOverduePenalInterest : false,
   loanIntraAllocationOrder: row.loanIntraAllocationOrder || 'INTEREST_FIRST',
-  isContributionTarget:
-    row.itemType === 'THRIFT_SAVING' ||
-    row.itemType === 'DEPOSIT_LEDGER' ||
-    row.itemType === 'PIGMY' ||
-    row.itemType === 'LEDGER_OTHER'
-      ? row.isContributionTarget
-      : false,
+  isContributionTarget: isContributionEligible(row.itemType) ? row.isContributionTarget : false,
   defaultAmount: Math.max(0, Math.round((Number(row.defaultAmount) || 0) * 100) / 100),
   isActive: true
 });
@@ -156,7 +162,8 @@ const toPayloadRow = (row: DemandColumnSettingUiRow, seq: number): DemandColumnS
 const serializeSnapshot = (list: DemandColumnSettingUiRow[]) =>
   JSON.stringify(list.map((r, i) => toPayloadRow(r, i + 1)));
 
-const isCashOrBankLedger = (l: LedgerOption): boolean => {
+const isCashOrBankLedger = (l?: LedgerOption): boolean => {
+  if (!l) return false;
   const acctType = (l.accountType || '').trim().toLowerCase();
   return acctType.includes('cash') || acctType.includes('bank');
 };
@@ -172,46 +179,29 @@ const getExpectedNatures = (
   return ['Liabilities'];
 };
 
-const getNatureBadgeColor = (nature?: string, isInvalid?: boolean): string => {
-  if (isInvalid) return 'bg-red-100 text-red-800 border-red-300';
-  const norm = (nature || '').trim().toLowerCase();
-  if (norm === 'liabilities') return 'bg-emerald-100 text-emerald-800 border-emerald-300';
-  if (norm === 'income') return 'bg-orange-100 text-[#7C2418] border-amber-300';
-  if (norm === 'assets') return 'bg-amber-100 text-amber-800 border-amber-300';
-  return 'bg-slate-100 text-slate-700 border-slate-300';
-};
-
-const isLedgerValidForSlot = (
-  ledger: LedgerOption | undefined,
-  itemType: DemandColumnSettingRow['itemType'],
-  slotRole: LedgerSlotRole
-): boolean => {
-  if (!ledger || isCashOrBankLedger(ledger)) return false;
-  const expected = getExpectedNatures(itemType, slotRole);
-  const nature = (ledger.natureOfGroup || '').trim().toLowerCase();
-  return expected.some((n) => n.toLowerCase() === nature);
-};
-
-const buildDemandLedgerOptions = (
+const buildFlexibleLedgerOptions = (
   ledgers: LedgerOption[],
   itemType: DemandColumnSettingRow['itemType'],
   slotRole: LedgerSlotRole,
-  currentLedgerId?: number | null,
   clearLabel?: string
 ): SearchableSelectOption[] => {
-  const expected = getExpectedNatures(itemType, slotRole);
-  const matching = ledgers
-    .filter((l) => !isCashOrBankLedger(l) && expected.some((n) => n.toLowerCase() === (l.natureOfGroup || '').trim().toLowerCase()))
-    .slice()
-    .sort((a, b) => {
-      if (slotRole === 'principal' && itemType !== 'LOAN') {
-        const depDiff = (b.isDepositLedger ? 1 : 0) - (a.isDepositLedger ? 1 : 0);
-        if (depDiff !== 0) return depDiff;
-        const srcDiff = (b.linkedSchemeSource ? 1 : 0) - (a.linkedSchemeSource ? 1 : 0);
-        if (srcDiff !== 0) return srcDiff;
-      }
-      return (a.ledgerName || '').localeCompare(b.ledgerName || '');
-    });
+  const expected = getExpectedNatures(itemType, slotRole).map((n) => n.toLowerCase());
+  const nonCash = ledgers.filter((l) => !isCashOrBankLedger(l));
+
+  // Put expected-nature and deposit-prioritized ledgers first, but allow ALL non-Cash/Bank ledgers (zero rigid locks!)
+  const sorted = nonCash.slice().sort((a, b) => {
+    const aMatches = expected.includes((a.natureOfGroup || '').trim().toLowerCase()) ? 1 : 0;
+    const bMatches = expected.includes((b.natureOfGroup || '').trim().toLowerCase()) ? 1 : 0;
+    if (aMatches !== bMatches) return bMatches - aMatches;
+
+    if (slotRole === 'principal' && itemType !== 'LOAN') {
+      const aDep = a.isDepositLedger ? 1 : 0;
+      const bDep = b.isDepositLedger ? 1 : 0;
+      if (aDep !== bDep) return bDep - aDep;
+    }
+
+    return a.ledgerName.localeCompare(b.ledgerName, 'mr');
+  });
 
   const options: SearchableSelectOption[] = [];
   if (clearLabel) {
@@ -222,178 +212,137 @@ const buildDemandLedgerOptions = (
     });
   }
 
-  matching.forEach((l) => {
+  sorted.forEach((l) => {
+    const nat = (l.natureOfGroup || '').trim();
+    const isExpected = expected.includes(nat.toLowerCase());
     const metaParts = [
       `ID: ${l.ledgerID}`,
       l.groupName || l.accountType || '',
       l.linkedSchemeSource || ''
     ].filter(Boolean);
-    const isPrioritizedDeposit = Boolean(l.isDepositLedger) && slotRole === 'principal' && itemType !== 'LOAN';
 
     options.push({
       value: l.ledgerID,
       label: `${l.ledgerName} (${l.ledgerCode || l.ledgerID})`,
       subLabel: metaParts.join(' | '),
-      badge: isPrioritizedDeposit ? 'ठेव लेजर' : (l.natureOfGroup || 'Ledger'),
-      badgeColor: getNatureBadgeColor(l.natureOfGroup, false)
+      badge: l.isDepositLedger && slotRole === 'principal' && itemType !== 'LOAN'
+        ? 'ठेव लेजर'
+        : (nat || 'लेजर'),
+      badgeColor: isExpected
+        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+        : 'bg-amber-50 text-amber-700 border-amber-200'
     });
   });
 
-  if (currentLedgerId && !matching.some((l) => l.ledgerID === currentLedgerId)) {
-    const legacy = ledgers.find((l) => l.ledgerID === currentLedgerId);
-    if (legacy) {
-      options.unshift({
-        value: legacy.ledgerID,
-        label: `⚠️ ${legacy.ledgerName} (${legacy.ledgerCode || legacy.ledgerID})`,
-        subLabel: `अमान्य खाते गट: ${legacy.natureOfGroup || legacy.accountType || 'Unknown'} — अपेक्षित: ${expected.join(' / ')}`,
-        badge: 'दुरुस्त करा',
-        badgeColor: getNatureBadgeColor(legacy.natureOfGroup, true)
-      });
-    }
-  }
-
   return options;
+};
+
+const getItemTypeMeta = (itemType: DemandColumnSettingRow['itemType']) => {
+  switch (itemType) {
+    case 'THRIFT_SAVING':
+      return {
+        shortLabel: 'बचत / संजीवनी ठेव',
+        pillClass: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+        emoji: '💰'
+      };
+    case 'DEPOSIT_LEDGER':
+      return {
+        shortLabel: 'ठेव लेजर',
+        pillClass: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+        emoji: '💰'
+      };
+    case 'RD':
+      return {
+        shortLabel: 'आवर्ती ठेव (RD)',
+        pillClass: 'bg-teal-50 text-teal-800 border-teal-200',
+        emoji: '🔄'
+      };
+    case 'PIGMY':
+      return {
+        shortLabel: 'पिग्मी ठेव',
+        pillClass: 'bg-cyan-50 text-cyan-800 border-cyan-200',
+        emoji: '🪙'
+      };
+    case 'SHARE':
+      return {
+        shortLabel: 'शेअर्स / भागभांडवल',
+        pillClass: 'bg-indigo-50 text-indigo-800 border-indigo-200',
+        emoji: '📜'
+      };
+    case 'LEDGER_OTHER':
+      return {
+        shortLabel: 'इतर सामान्य कपात',
+        pillClass: 'bg-slate-100 text-slate-700 border-slate-200',
+        emoji: '📌'
+      };
+    case 'LOAN':
+    default:
+      return {
+        shortLabel: 'कर्ज वसुली',
+        pillClass: 'bg-amber-50 text-amber-900 border-amber-300',
+        emoji: '🏦'
+      };
+  }
 };
 
 const extractApiErrorMessage = (err: any, fallback: string): string => {
   const status = err?.response?.status;
   const data = err?.response?.data;
 
-  if (typeof data === 'string' && data.trim().length > 0) {
-    return data.trim();
-  }
+  if (typeof data === 'string' && data.trim().length > 0) return data.trim();
 
   if (data && typeof data === 'object') {
     const fieldErrors = data.errors && typeof data.errors === 'object'
       ? Object.values(data.errors).flat().filter((x: any) => typeof x === 'string' && x.trim().length > 0)
       : [];
-    if (fieldErrors.length > 0) {
-      return fieldErrors.join(' | ');
-    }
-    if (typeof data.message === 'string' && data.message.trim().length > 0) {
-      return data.message.trim();
-    }
-    if (typeof data.title === 'string' && data.title.trim().length > 0) {
-      return data.title.trim();
-    }
+    if (fieldErrors.length > 0) return fieldErrors.join(' | ');
+    if (typeof data.message === 'string' && data.message.trim().length > 0) return data.message.trim();
+    if (typeof data.title === 'string' && data.title.trim().length > 0) return data.title.trim();
   }
 
-  if (status === 401) {
-    return 'तुमचे लॉगिन सत्र संपले आहे (401). कृपया पुन्हा लॉगिन करा.';
-  }
-  if (status === 403) {
-    return 'संस्थेचे डिमांड सेटिंग्ज पाहण्याची किंवा बदलण्याची परवानगी फक्त Head Office / Admin यांना आहे (403).';
-  }
-
+  if (status === 401) return 'तुमचे लॉगिन सत्र संपले आहे (401). कृपया पुन्हा लॉगिन करा.';
+  if (status === 403) return 'संस्थेचे डिमांड सेटिंग्ज बदलण्याची परवानगी फक्त Head Office / Admin यांना आहे (403).';
   return fallback;
+};
+
+const getRowLedgerIssue = (
+  row: DemandColumnSettingUiRow,
+  ledgersMap: Map<number, LedgerOption>
+): string | null => {
+  const prin = row.principalOrDepositLedgerID ? ledgersMap.get(row.principalOrDepositLedgerID) : undefined;
+  if (!prin) return 'जमा / मुद्दल लेजर निवडा';
+  if (isCashOrBankLedger(prin)) return 'रोख/बँक लेजर टाळा';
+
+  if (row.itemType === 'LOAN') {
+    const intL = row.interestLedgerID ? ledgersMap.get(row.interestLedgerID) : undefined;
+    if (!intL) return 'व्याज उत्पन्न लेजर निवडा';
+    if (isCashOrBankLedger(intL)) return 'व्याजासाठी रोख/बँक टाळा';
+  }
+  return null;
 };
 
 const validateSettingsRows = (
   rows: DemandColumnSettingUiRow[],
   ledgersMap: Map<number, LedgerOption>
 ): string | null => {
-  if (rows.length === 0) {
-    return 'कृपया किमान एक डिमांड रकाना जोडा.';
-  }
+  if (rows.length === 0) return 'कृपया किमान एक डिमांड कॉलम जोडा.';
 
-  const seenLoans = new Set<number>();
-  const seenSavings = new Set<number>();
-  const seenDepositLedgers = new Set<number>();
-  const seenRds = new Set<number>();
-  const seenPigmy = new Set<number>();
-  const seenShares = new Set<number>();
-  let seenGenericShare = false;
   let contribCount = 0;
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    const seq = i + 1;
+    const label = r.columnHeaderMr.trim() || `क्रम ${seq}`;
+    if (!r.columnHeaderMr.trim()) return `क्रम ${seq}: कॉलमचे नाव रिकामे ठेवता येत नाही.`;
+    if (r.isContributionTarget) contribCount++;
 
-  for (let idx = 0; idx < rows.length; idx++) {
-    const r = rows[idx];
-    const seq = idx + 1;
-    const header = r.columnHeaderMr.trim();
-
-    if (r.isContributionTarget) {
-      if (
-        r.itemType !== 'THRIFT_SAVING' &&
-        r.itemType !== 'DEPOSIT_LEDGER' &&
-        r.itemType !== 'PIGMY' &&
-        r.itemType !== 'LEDGER_OTHER'
-      ) {
-        return `क्रम ${seq}: 'वर्गणी ठेव Auto-Fill लक्ष्य' फक्त ठेव, पिग्मी किंवा इतर लेजर कॉलमसाठीच निवडता येते.`;
-      }
-      contribCount++;
-    }
-
-    if (r.itemType === 'LOAN') {
-      if (!r.loanRateID) return `क्रम ${seq}: कृपया वैध कर्ज योजना निवडा.`;
-      if (seenLoans.has(r.loanRateID)) return `क्रम ${seq} (${header || 'कर्ज'}): ही कर्ज योजना एकापेक्षा जास्त वेळा जोडता येत नाही.`;
-      seenLoans.add(r.loanRateID);
-    } else if (r.itemType === 'THRIFT_SAVING') {
-      if (!r.savingSchemeID) return `क्रम ${seq}: कृपया वैध संजीवनी / बचत ठेव योजना निवडा.`;
-      if (seenSavings.has(r.savingSchemeID)) return `क्रम ${seq} (${header || 'ठेव'}): ही ठेव योजना एकापेक्षा जास्त वेळा जोडता येत नाही.`;
-      seenSavings.add(r.savingSchemeID);
-    } else if (r.itemType === 'DEPOSIT_LEDGER') {
-      if (!r.principalOrDepositLedgerID) return `क्रम ${seq}: कृपया वैध ठेवीचे लेजर निवडा.`;
-      if (seenDepositLedgers.has(r.principalOrDepositLedgerID)) {
-        return `क्रम ${seq} (${header || 'ठेव लेजर'}): हे ठेवीचे लेजर एकापेक्षा जास्त वेळा जोडता येत नाही.`;
-      }
-      seenDepositLedgers.add(r.principalOrDepositLedgerID);
-    } else if (r.itemType === 'RD') {
-      if (!r.rdSchemeID) return `क्रम ${seq}: कृपया वैध आवर्ती ठेव (RD) योजना निवडा.`;
-      if (seenRds.has(r.rdSchemeID)) return `क्रम ${seq} (${header || 'RD'}): ही RD योजना एकापेक्षा जास्त वेळा जोडता येत नाही.`;
-      seenRds.add(r.rdSchemeID);
-    } else if (r.itemType === 'PIGMY') {
-      if (!r.pigmySchemeID) return `क्रम ${seq}: कृपया वैध पिग्मी (Pigmy) ठेव योजना निवडा.`;
-      if (seenPigmy.has(r.pigmySchemeID)) return `क्रम ${seq} (${header || 'पिग्मी'}): ही पिग्मी योजना एकापेक्षा जास्त वेळा जोडता येत नाही.`;
-      seenPigmy.add(r.pigmySchemeID);
-    } else if (r.itemType === 'SHARE') {
-      if (r.shareSchemeId) {
-        if (seenShares.has(r.shareSchemeId)) return `क्रम ${seq} (${header || 'शेअर्स'}): ही शेअर योजना एकापेक्षा जास्त वेळा जोडता येत नाही.`;
-        seenShares.add(r.shareSchemeId);
-      } else {
-        if (seenGenericShare) return `क्रम ${seq}: सामान्य 'शेअर्स' कॉलम एकापेक्षा जास्त वेळा जोडता येत नाही.`;
-        seenGenericShare = true;
-      }
-    }
-
-    if (!header) {
-      return `क्रम ${seq}: कॉलमचे नाव (Display Header) भरणे आवश्यक आहे.`;
-    }
-
-    const prinLedger = r.principalOrDepositLedgerID ? ledgersMap.get(r.principalOrDepositLedgerID) : undefined;
-    if (!r.principalOrDepositLedgerID) {
-      return `क्रम ${seq} ('${header}'): कृपया मुद्दल / ठेव जमा लेजर निवडा.`;
-    }
-    if (!isLedgerValidForSlot(prinLedger, r.itemType, 'principal')) {
-      const expected = getExpectedNatures(r.itemType, 'principal').join(' / ');
-      return `क्रम ${seq} ('${header}'): निवडलेले जमा लेजर अमान्य आहे (अपेक्षित खाते गट: ${expected}, रोख/बँक चालणार नाही).`;
-    }
-
-    if (r.itemType === 'LOAN') {
-      const intLedger = r.interestLedgerID ? ledgersMap.get(r.interestLedgerID) : undefined;
-      if (!r.interestLedgerID) {
-        return `क्रम ${seq} ('${header}'): कृपया चालू व्याज उत्पन्न लेजर निवडा.`;
-      }
-      if (!isLedgerValidForSlot(intLedger, 'LOAN', 'interest')) {
-        return `क्रम ${seq} ('${header}'): चालू व्याज लेजर 'Income' खाते गटातील असणे आवश्यक आहे.`;
-      }
-
-      if (r.receivableInterestLedgerID) {
-        const recLedger = ledgersMap.get(r.receivableInterestLedgerID);
-        if (!isLedgerValidForSlot(recLedger, 'LOAN', 'receivable')) {
-          return `क्रम ${seq} ('${header}'): येणे व्याज लेजर 'Assets' खाते गटातील असणे आवश्यक आहे.`;
-        }
-      }
-
-      if (r.overdueInterestLedgerID) {
-        const ovdLedger = ledgersMap.get(r.overdueInterestLedgerID);
-        if (!isLedgerValidForSlot(ovdLedger, 'LOAN', 'overdue')) {
-          return `क्रम ${seq} ('${header}'): थकीत दंडव्याज लेजर 'Income' खाते गटातील असणे आवश्यक आहे.`;
-        }
-      }
+    const issue = getRowLedgerIssue(r, ledgersMap);
+    if (issue) {
+      return `क्रम ${seq} ('${label}'): ${issue} (⚙️ बटणावर क्लिक करून लेजर निवडा).`;
     }
   }
 
   if (contribCount > 1) {
-    return "फक्त एकच ठेव/वर्गणी कॉलम 'वर्गणी ठेव Auto-Fill' म्हणून निवडता येईल.";
+    return "फक्त एकच ठेव कॉलम 'वर्गणी Auto-Fill' म्हणून निवडता येतो.";
   }
 
   return null;
@@ -415,12 +364,17 @@ export default function DemandSettingsMaster({ onNavigate }: DemandSettingsMaste
   const [ledgers, setLedgers] = useState<LedgerOption[]>([]);
   const [isConfigured, setIsConfigured] = useState(false);
   const [savedSnapshotJson, setSavedSnapshotJson] = useState<string>('[]');
+
+  const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
   const [showArchived, setShowArchived] = useState(false);
+  const [pickerSearch, setPickerSearch] = useState('');
+  const [customLedgerPick, setCustomLedgerPick] = useState<string | number>('');
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const [saveWarnings, setSaveWarnings] = useState<string[]>([]);
 
   const ledgersMap = useMemo(() => {
     const m = new Map<number, LedgerOption>();
@@ -432,6 +386,19 @@ export default function DemandSettingsMaster({ onNavigate }: DemandSettingsMaste
     if (loading) return false;
     return serializeSnapshot(rows) !== savedSnapshotJson;
   }, [rows, savedSnapshotJson, loading]);
+
+  // Check if any LOAN appears before any Deposit/Share row
+  const hasLoanBeforeDeposit = useMemo(() => {
+    let seenLoan = false;
+    for (const r of rows) {
+      if (r.itemType === 'LOAN') seenLoan = true;
+      else if (seenLoan) return true;
+    }
+    return false;
+  }, [rows]);
+
+  const depositCount = useMemo(() => rows.filter((r) => isDepositGroupType(r.itemType)).length, [rows]);
+  const loanCount = useMemo(() => rows.filter((r) => r.itemType === 'LOAN').length, [rows]);
 
   useEffect(() => {
     if (!isDirty || !canEditSettings) return;
@@ -487,6 +454,55 @@ export default function DemandSettingsMaster({ onNavigate }: DemandSettingsMaste
   const resequence = (list: DemandColumnSettingUiRow[]): DemandColumnSettingUiRow[] =>
     list.map((item, idx) => ({ ...item, sequenceOrder: idx + 1 }));
 
+  // Smart placement: Deposits insert BEFORE the first LOAN row; Loans append at the end
+  const smartInsertRow = (newRow: DemandColumnSettingUiRow) => {
+    setRows((prev) => {
+      const copy = prev.slice();
+      if (isDepositGroupType(newRow.itemType)) {
+        const firstLoanIdx = copy.findIndex((r) => r.itemType === 'LOAN');
+        if (firstLoanIdx === -1) {
+          copy.push(newRow);
+        } else {
+          copy.splice(firstLoanIdx, 0, newRow);
+        }
+      } else {
+        copy.push(newRow);
+      }
+      return resequence(copy);
+    });
+  };
+
+  const handleSortDepositsFirst = () => {
+    if (!canEditSettings) return;
+    setError('');
+    setSuccess('');
+    setRows((prev) => {
+      const deposits = prev.filter((r) => isDepositGroupType(r.itemType));
+      const loans = prev.filter((r) => r.itemType === 'LOAN');
+      return resequence([...deposits, ...loans]);
+    });
+    setSuccess('क्रम लावला: आधी खातेदाराच्या ठेवी ➔ नंतर कर्ज वसुली! बदल लागू करण्यासाठी "सेटिंग्ज जतन करा" दाबा.');
+  };
+
+  const handleApplyAutoSetup = () => {
+    if (!canEditSettings || suggestedDefaults.length === 0) return;
+    if (rows.length > 0) {
+      const ok = window.confirm(
+        'ऑटो-सेटअप सुरू केल्यास सध्याची यादी बदलून "आधी ठेवी ➔ नंतर कर्ज" या प्रमाणित क्रमाने सर्व सक्रिय योजना आपोआप भरल्या जातील. पुढे जायचे का?'
+      );
+      if (!ok) return;
+    }
+    const uiRows = suggestedDefaults
+      .slice()
+      .sort((a, b) => a.sequenceOrder - b.sequenceOrder)
+      .map((r, idx) => toUiRow(r, idx));
+    setRows(uiRows);
+    setExpandedKeys({});
+    setError('');
+    setSaveWarnings([]);
+    setSuccess('ऑटो-सेटअप लोड झाला! (आधी ठेवी ➔ नंतर कर्जे). आता कृपया "सेटिंग्ज जतन करा" वर क्लिक करा.');
+  };
+
   const handleMove = (clientKey: string, direction: -1 | 1) => {
     if (!canEditSettings) return;
     const index = rows.findIndex((r) => r.clientKey === clientKey);
@@ -498,257 +514,328 @@ export default function DemandSettingsMaster({ onNavigate }: DemandSettingsMaste
     setRows(resequence(copy));
   };
 
-  const handleAddRow = () => {
+  const handleRemoveRow = (clientKey: string) => {
+    if (!canEditSettings) return;
+    const target = rows.find((r) => r.clientKey === clientKey);
+    if (!target) return;
+    if (target.demandColumnSettingId > 0) {
+      const label = target.columnHeaderMr.trim() || 'हा कॉलम';
+      const ok = window.confirm(
+        `'${label}' डिमांड यादीतून काढायचा का? (जुन्या डिमांड व वसुली नोंदी सुरक्षित राहतील.)`
+      );
+      if (!ok) return;
+    }
+    setRows((prev) => resequence(prev.filter((r) => r.clientKey !== clientKey)));
+    setExpandedKeys((prev) => {
+      const next = { ...prev };
+      delete next[clientKey];
+      return next;
+    });
+  };
+
+  const updateRow = (clientKey: string, patch: Partial<DemandColumnSettingUiRow>) => {
     if (!canEditSettings) return;
     setRows((prev) =>
-      resequence([
-        ...prev,
-        toUiRow(
-          {
-            demandColumnSettingId: 0,
-            sequenceOrder: prev.length + 1,
-            columnHeaderMr: '',
-            itemType: 'LOAN',
-            loanRateID: null,
-            savingSchemeID: null,
-            rdSchemeID: null,
-            shareSchemeId: null,
-            principalOrDepositLedgerID: null,
-            interestLedgerID: null,
-            receivableInterestLedgerID: null,
-            overdueInterestLedgerID: null,
-            showBalanceColumn: true,
-            includeOverduePenalInterest: false,
-            loanIntraAllocationOrder: 'INTEREST_FIRST',
-            isContributionTarget: false,
-            defaultAmount: 0,
-            isActive: true
-          },
-          prev.length,
-          ''
-        )
-      ])
+      prev.map((r) => (r.clientKey === clientKey ? { ...r, ...patch } : r))
     );
   };
 
-  const handleRemoveRow = (row: DemandColumnSettingUiRow) => {
+  const handleToggleContributionTarget = (clientKey: string) => {
     if (!canEditSettings) return;
-    if (row.demandColumnSettingId > 0) {
-      const confirmed = window.confirm(
-        `हा रकाना ('${row.columnHeaderMr || row.itemType}') काढून टाकायचा का?\nजुन्या डिमांड नोटीसमध्ये वापरलेला असल्यास तो निष्क्रिय (Archived) केला जाईल.`
-      );
-      if (!confirmed) return;
-    }
-    setRows((prev) => resequence(prev.filter((r) => r.clientKey !== row.clientKey)));
+    setRows((prev) => {
+      const current = prev.find((r) => r.clientKey === clientKey);
+      const nextValue = !current?.isContributionTarget;
+      return prev.map((r) => ({
+        ...r,
+        isContributionTarget: r.clientKey === clientKey ? nextValue : false
+      }));
+    });
   };
 
-  const handleRestoreArchived = (archived: DemandColumnSettingRow) => {
+  const toggleAdvanced = (clientKey: string) => {
+    setExpandedKeys((prev) => ({ ...prev, [clientKey]: !prev[clientKey] }));
+  };
+
+  // --- 1-Click Catalog Toggles ---
+  const findValidNonCashLedger = (id?: number | null): number | null => {
+    if (!id || id <= 0) return null;
+    const l = ledgersMap.get(id);
+    if (!l || isCashOrBankLedger(l)) return null;
+    return id;
+  };
+
+  const hasContributionTargetAlready = rows.some((r) => r.isContributionTarget);
+
+  const handleToggleSavingScheme = (ss: SavingSchemeOption) => {
     if (!canEditSettings) return;
-    setError('');
+    const existing = rows.find((r) => r.itemType === 'THRIFT_SAVING' && r.savingSchemeID === ss.settingID);
+    if (existing) {
+      handleRemoveRow(existing.clientKey);
+      return;
+    }
+    const ledgerId = findValidNonCashLedger(ss.savingLiabilityLedgerID ?? ss.ledgerID);
+    const newRow = toUiRow(
+      {
+        demandColumnSettingId: 0,
+        sequenceOrder: 1,
+        columnHeaderMr: ss.schemeName || ss.schemeCode || 'बचत ठेव',
+        itemType: 'THRIFT_SAVING',
+        loanRateID: null,
+        savingSchemeID: ss.settingID,
+        rdSchemeID: null,
+        pigmySchemeID: null,
+        shareSchemeId: null,
+        principalOrDepositLedgerID: ledgerId,
+        interestLedgerID: null,
+        receivableInterestLedgerID: null,
+        overdueInterestLedgerID: null,
+        showBalanceColumn: false,
+        includeOverduePenalInterest: false,
+        loanIntraAllocationOrder: 'INTEREST_FIRST',
+        isContributionTarget: !hasContributionTargetAlready,
+        defaultAmount: 0,
+        isActive: true
+      },
+      rows.length
+    );
+    smartInsertRow(newRow);
+    if (!ledgerId) setExpandedKeys((p) => ({ ...p, [newRow.clientKey]: true }));
+  };
 
-    const duplicate = rows.some((r) => {
-      if (r.itemType !== archived.itemType) return false;
-      if (archived.itemType === 'LOAN') return r.loanRateID === archived.loanRateID;
-      if (archived.itemType === 'THRIFT_SAVING') return r.savingSchemeID === archived.savingSchemeID;
-      if (archived.itemType === 'RD') return r.rdSchemeID === archived.rdSchemeID;
-      if (archived.itemType === 'SHARE') return r.shareSchemeId === archived.shareSchemeId;
-      return false;
-    });
+  const handleToggleRdScheme = (rd: RdSchemeOption) => {
+    if (!canEditSettings) return;
+    const existing = rows.find((r) => r.itemType === 'RD' && r.rdSchemeID === rd.rdSchemeID);
+    if (existing) {
+      handleRemoveRow(existing.clientKey);
+      return;
+    }
+    const ledgerId = findValidNonCashLedger(rd.rdLiabilityLedgerID);
+    const newRow = toUiRow(
+      {
+        demandColumnSettingId: 0,
+        sequenceOrder: 1,
+        columnHeaderMr: rd.schemeName || 'आर.डी. ठेव',
+        itemType: 'RD',
+        loanRateID: null,
+        savingSchemeID: null,
+        rdSchemeID: rd.rdSchemeID,
+        pigmySchemeID: null,
+        shareSchemeId: null,
+        principalOrDepositLedgerID: ledgerId,
+        interestLedgerID: null,
+        receivableInterestLedgerID: null,
+        overdueInterestLedgerID: null,
+        showBalanceColumn: false,
+        includeOverduePenalInterest: false,
+        loanIntraAllocationOrder: 'INTEREST_FIRST',
+        isContributionTarget: false,
+        defaultAmount: Number(rd.minimumInstallment || 0),
+        isActive: true
+      },
+      rows.length
+    );
+    smartInsertRow(newRow);
+    if (!ledgerId) setExpandedKeys((p) => ({ ...p, [newRow.clientKey]: true }));
+  };
 
-    if (duplicate) {
-      setError(`'${archived.columnHeaderMr}' ही योजना आधीच सक्रिय यादीत जोडलेली आहे.`);
+  const handleTogglePigmyScheme = (pg: PigmySchemeOption) => {
+    if (!canEditSettings) return;
+    const existing = rows.find((r) => r.itemType === 'PIGMY' && r.pigmySchemeID === pg.pigmySchemeID);
+    if (existing) {
+      handleRemoveRow(existing.clientKey);
+      return;
+    }
+    const ledgerId = findValidNonCashLedger(pg.pigmyLiabilityLedgerID);
+    const newRow = toUiRow(
+      {
+        demandColumnSettingId: 0,
+        sequenceOrder: 1,
+        columnHeaderMr: pg.schemeName || 'पिग्मी ठेव',
+        itemType: 'PIGMY',
+        loanRateID: null,
+        savingSchemeID: null,
+        rdSchemeID: null,
+        pigmySchemeID: pg.pigmySchemeID,
+        shareSchemeId: null,
+        principalOrDepositLedgerID: ledgerId,
+        interestLedgerID: null,
+        receivableInterestLedgerID: null,
+        overdueInterestLedgerID: null,
+        showBalanceColumn: false,
+        includeOverduePenalInterest: false,
+        loanIntraAllocationOrder: 'INTEREST_FIRST',
+        isContributionTarget: false,
+        defaultAmount: 0,
+        isActive: true
+      },
+      rows.length
+    );
+    smartInsertRow(newRow);
+    if (!ledgerId) setExpandedKeys((p) => ({ ...p, [newRow.clientKey]: true }));
+  };
+
+  const handleToggleShareScheme = (sh?: ShareSchemeOption) => {
+    if (!canEditSettings) return;
+    const existing = sh
+      ? rows.find((r) => r.itemType === 'SHARE' && r.shareSchemeId === sh.shareSchemeId)
+      : rows.find((r) => r.itemType === 'SHARE' && !r.shareSchemeId);
+    if (existing) {
+      handleRemoveRow(existing.clientKey);
+      return;
+    }
+    const ledgerId = sh ? findValidNonCashLedger(sh.shareCapitalLedgerID) : null;
+    const newRow = toUiRow(
+      {
+        demandColumnSettingId: 0,
+        sequenceOrder: 1,
+        columnHeaderMr: sh?.schemeName || 'शेअर्स',
+        itemType: 'SHARE',
+        loanRateID: null,
+        savingSchemeID: null,
+        rdSchemeID: null,
+        pigmySchemeID: null,
+        shareSchemeId: sh ? sh.shareSchemeId : null,
+        principalOrDepositLedgerID: ledgerId,
+        interestLedgerID: null,
+        receivableInterestLedgerID: null,
+        overdueInterestLedgerID: null,
+        showBalanceColumn: false,
+        includeOverduePenalInterest: false,
+        loanIntraAllocationOrder: 'INTEREST_FIRST',
+        isContributionTarget: false,
+        defaultAmount: Number(sh?.shareFaceValue || 0),
+        isActive: true
+      },
+      rows.length
+    );
+    smartInsertRow(newRow);
+    if (!ledgerId) setExpandedKeys((p) => ({ ...p, [newRow.clientKey]: true }));
+  };
+
+  const handleToggleLoanScheme = (lr: LoanRateOption) => {
+    if (!canEditSettings) return;
+    const existing = rows.find((r) => r.itemType === 'LOAN' && r.loanRateID === lr.loanRateID);
+    if (existing) {
+      handleRemoveRow(existing.clientKey);
+      return;
+    }
+    const prinId = findValidNonCashLedger(lr.loanLedgerID);
+    const intId = findValidNonCashLedger(lr.interestLedgerID);
+    const recId = findValidNonCashLedger(lr.receivableInterestLedgerID);
+    const ovdId = findValidNonCashLedger(lr.overdueInterestLedgerID);
+
+    const newRow = toUiRow(
+      {
+        demandColumnSettingId: 0,
+        sequenceOrder: rows.length + 1,
+        columnHeaderMr: lr.shortName?.trim() || lr.loanType || 'कर्ज',
+        itemType: 'LOAN',
+        loanRateID: lr.loanRateID,
+        savingSchemeID: null,
+        rdSchemeID: null,
+        pigmySchemeID: null,
+        shareSchemeId: null,
+        principalOrDepositLedgerID: prinId,
+        interestLedgerID: intId,
+        receivableInterestLedgerID: recId,
+        overdueInterestLedgerID: ovdId,
+        showBalanceColumn: true,
+        includeOverduePenalInterest: false,
+        loanIntraAllocationOrder: 'INTEREST_FIRST',
+        isContributionTarget: false,
+        defaultAmount: 0,
+        isActive: true
+      },
+      rows.length
+    );
+    smartInsertRow(newRow);
+    if (!prinId || !intId) setExpandedKeys((p) => ({ ...p, [newRow.clientKey]: true }));
+  };
+
+  const handleAddCustomLedger = (ledgerVal: string | number) => {
+    if (!canEditSettings || !ledgerVal) return;
+    const lid = Number(ledgerVal);
+    const ledger = ledgersMap.get(lid);
+    if (!ledger) return;
+
+    const alreadyUsed = rows.some(
+      (r) =>
+        (r.itemType === 'DEPOSIT_LEDGER' || r.itemType === 'LEDGER_OTHER') &&
+        r.principalOrDepositLedgerID === lid
+    );
+    if (alreadyUsed) {
+      setError(`'${ledger.ledgerName}' हे लेजर आधीच डिमांड यादीत जोडलेले आहे.`);
+      setCustomLedgerPick('');
       return;
     }
 
-    setRows((prev) =>
-      resequence([
-        ...prev,
-        toUiRow(
-          {
-            ...archived,
-            isContributionTarget: false,
-            isActive: true
-          },
-          prev.length
-        )
-      ])
+    const itemType: DemandColumnSettingRow['itemType'] = ledger.isDepositLedger
+      ? 'DEPOSIT_LEDGER'
+      : 'LEDGER_OTHER';
+
+    const newRow = toUiRow(
+      {
+        demandColumnSettingId: 0,
+        sequenceOrder: 1,
+        columnHeaderMr: ledger.ledgerName,
+        itemType,
+        loanRateID: null,
+        savingSchemeID: null,
+        rdSchemeID: null,
+        pigmySchemeID: null,
+        shareSchemeId: null,
+        principalOrDepositLedgerID: lid,
+        interestLedgerID: null,
+        receivableInterestLedgerID: null,
+        overdueInterestLedgerID: null,
+        showBalanceColumn: false,
+        includeOverduePenalInterest: false,
+        loanIntraAllocationOrder: 'INTEREST_FIRST',
+        isContributionTarget: itemType === 'DEPOSIT_LEDGER' && !hasContributionTargetAlready,
+        defaultAmount: 0,
+        isActive: true
+      },
+      rows.length
     );
+    smartInsertRow(newRow);
+    setCustomLedgerPick('');
+    setError('');
+  };
+
+  const handleRestoreArchived = (arch: DemandColumnSettingRow) => {
+    if (!canEditSettings) return;
+    const restored = toUiRow(
+      {
+        ...arch,
+        isActive: true,
+        isContributionTarget: arch.isContributionTarget && !hasContributionTargetAlready
+      },
+      rows.length
+    );
+    smartInsertRow(restored);
     setInactiveSettings((prev) =>
-      prev.filter((x) => x.demandColumnSettingId !== archived.demandColumnSettingId)
+      prev.filter((x) => x.demandColumnSettingId !== arch.demandColumnSettingId)
     );
-    setSuccess(`'${archived.columnHeaderMr}' यादीत पुनर्स्थापित केले — बदल कायम करण्यासाठी "सेटिंग्ज जतन करा" क्लिक करा.`);
-  };
-
-  const handleTypeChange = (clientKey: string, newType: DemandColumnSettingRow['itemType']) => {
-    if (!canEditSettings) return;
-    setRows((prev) =>
-      prev.map((row) => {
-        if (row.clientKey !== clientKey) return row;
-        const headerWasAuto = !row.columnHeaderMr.trim() || row.columnHeaderMr === row.lastAutoHeader;
-        const nextAmt = newType === 'LOAN' ? 0 : row.defaultAmount;
-        return {
-          ...row,
-          itemType: newType,
-          loanRateID: null,
-          savingSchemeID: null,
-          rdSchemeID: null,
-          pigmySchemeID: null,
-          shareSchemeId: null,
-          principalOrDepositLedgerID: null,
-          interestLedgerID: null,
-          receivableInterestLedgerID: null,
-          overdueInterestLedgerID: null,
-          columnHeaderMr: headerWasAuto ? '' : row.columnHeaderMr,
-          lastAutoHeader: headerWasAuto ? '' : row.lastAutoHeader,
-          showBalanceColumn: newType === 'LOAN',
-          includeOverduePenalInterest: false,
-          isContributionTarget:
-            newType === 'THRIFT_SAVING' ||
-            newType === 'DEPOSIT_LEDGER' ||
-            newType === 'PIGMY' ||
-            newType === 'LEDGER_OTHER'
-              ? row.isContributionTarget
-              : false,
-          defaultAmount: nextAmt,
-          defaultAmountDraft: nextAmt === 0 ? '' : String(nextAmt)
-        };
-      })
-    );
-  };
-
-  const handleSchemeChange = (clientKey: string, schemeIdStr: string) => {
-    if (!canEditSettings) return;
-    const schemeId = schemeIdStr ? Number(schemeIdStr) : null;
-    setRows((prev) =>
-      prev.map((row) => {
-        if (row.clientKey !== clientKey) return row;
-
-        if (row.itemType === 'LOAN') {
-          const lr = loanRates.find((l) => l.loanRateID === schemeId);
-          const autoName = lr ? (lr.shortName || lr.loanType) : '';
-          return {
-            ...row,
-            loanRateID: schemeId,
-            columnHeaderMr: lr ? autoName : row.columnHeaderMr,
-            lastAutoHeader: lr ? autoName : row.lastAutoHeader,
-            principalOrDepositLedgerID: lr?.loanLedgerID ?? null,
-            interestLedgerID: lr?.interestLedgerID ?? null,
-            receivableInterestLedgerID: lr?.receivableInterestLedgerID ?? null,
-            overdueInterestLedgerID: lr?.overdueInterestLedgerID ?? null
-          };
-        }
-
-        if (row.itemType === 'THRIFT_SAVING') {
-          const ss = savingSchemes.find((s) => s.settingID === schemeId);
-          const autoName = ss ? ss.schemeName : '';
-          return {
-            ...row,
-            savingSchemeID: schemeId,
-            columnHeaderMr: ss ? autoName : row.columnHeaderMr,
-            lastAutoHeader: ss ? autoName : row.lastAutoHeader,
-            principalOrDepositLedgerID: ss?.savingLiabilityLedgerID ?? ss?.ledgerID ?? null
-          };
-        }
-
-        if (row.itemType === 'DEPOSIT_LEDGER') {
-          const dep = (depositLedgers.length > 0 ? depositLedgers : ledgers).find((l) => l.ledgerID === schemeId);
-          const autoName = dep ? dep.ledgerName : '';
-          const headerWasAuto = !row.columnHeaderMr.trim() || row.columnHeaderMr === row.lastAutoHeader;
-          return {
-            ...row,
-            principalOrDepositLedgerID: schemeId,
-            columnHeaderMr: dep && headerWasAuto ? autoName : row.columnHeaderMr,
-            lastAutoHeader: dep ? autoName : row.lastAutoHeader
-          };
-        }
-
-        if (row.itemType === 'RD') {
-          const rd = rdSchemes.find((r) => r.rdSchemeID === schemeId);
-          const autoName = rd ? rd.schemeName : '';
-          const minInst = rd ? Number(rd.minimumInstallment || 0) : row.defaultAmount;
-          return {
-            ...row,
-            rdSchemeID: schemeId,
-            columnHeaderMr: rd ? autoName : row.columnHeaderMr,
-            lastAutoHeader: rd ? autoName : row.lastAutoHeader,
-            principalOrDepositLedgerID: rd?.rdLiabilityLedgerID ?? null,
-            defaultAmount: minInst,
-            defaultAmountDraft: minInst === 0 ? '' : String(minInst)
-          };
-        }
-
-        if (row.itemType === 'PIGMY') {
-          const pg = pigmySchemes.find((p) => p.pigmySchemeID === schemeId);
-          const autoName = pg ? pg.schemeName : '';
-          return {
-            ...row,
-            pigmySchemeID: schemeId,
-            columnHeaderMr: pg ? autoName : row.columnHeaderMr,
-            lastAutoHeader: pg ? autoName : row.lastAutoHeader,
-            principalOrDepositLedgerID: pg?.pigmyLiabilityLedgerID ?? null
-          };
-        }
-
-        if (row.itemType === 'SHARE') {
-          const sh = shareSchemes.find((s) => s.shareSchemeId === schemeId);
-          const autoName = sh ? sh.schemeName : '';
-          return {
-            ...row,
-            shareSchemeId: schemeId,
-            columnHeaderMr: sh ? autoName : row.columnHeaderMr,
-            lastAutoHeader: sh ? autoName : row.lastAutoHeader,
-            principalOrDepositLedgerID: sh?.shareCapitalLedgerID ?? null
-          };
-        }
-
-        return row;
-      })
-    );
-  };
-
-  const handleContributionTargetSelect = (clientKey: string | null) => {
-    if (!canEditSettings) return;
-    setRows((prev) =>
-      prev.map((row) => ({
-        ...row,
-        isContributionTarget: clientKey !== null && row.clientKey === clientKey
-      }))
-    );
-  };
-
-  const handleDefaultAmountDraftChange = (clientKey: string, raw: string) => {
-    if (!canEditSettings) return;
-    if (raw !== '' && !/^\d*(\.\d{0,2})?$/.test(raw)) return;
-    const parsed = raw === '' || raw === '.' ? 0 : Math.max(0, Number(raw) || 0);
-    setRows((prev) =>
-      prev.map((r) =>
-        r.clientKey === clientKey ? { ...r, defaultAmountDraft: raw, defaultAmount: parsed } : r
-      )
-    );
-  };
-
-  const handleDefaultAmountBlur = (clientKey: string) => {
-    setRows((prev) =>
-      prev.map((r) => {
-        if (r.clientKey !== clientKey) return r;
-        const cleanNum = Math.max(0, Math.round((Number(r.defaultAmount) || 0) * 100) / 100);
-        return {
-          ...r,
-          defaultAmount: cleanNum,
-          defaultAmountDraft: cleanNum === 0 ? '' : String(cleanNum)
-        };
-      })
-    );
+    setSuccess(`'${arch.columnHeaderMr}' पुन्हा जोडले आहे. कायम करण्यासाठी "सेटिंग्ज जतन करा" दाबा.`);
   };
 
   const handleSave = async () => {
     if (!canEditSettings) return;
     setError('');
     setSuccess('');
+    setSaveWarnings([]);
 
-    const clientError = validateSettingsRows(rows, ledgersMap);
-    if (clientError) {
-      setError(clientError);
+    const validationErr = validateSettingsRows(rows, ledgersMap);
+    if (validationErr) {
+      setError(validationErr);
+      // Auto-expand any rows that have ledger issues so user can fix them immediately
+      const autoExpand: Record<string, boolean> = {};
+      rows.forEach((r) => {
+        if (getRowLedgerIssue(r, ledgersMap)) autoExpand[r.clientKey] = true;
+      });
+      if (Object.keys(autoExpand).length > 0) {
+        setExpandedKeys((prev) => ({ ...prev, ...autoExpand }));
+      }
       return;
     }
 
@@ -758,24 +845,20 @@ export default function DemandSettingsMaster({ onNavigate }: DemandSettingsMaste
         items: rows.map((r, idx) => toPayloadRow(r, idx + 1))
       };
       const res = await axios.put('/api/DemandSettings', payload);
-      setIsConfigured(true);
-
       const savedSettings: DemandColumnSettingRow[] = res.data?.settings || [];
-      if (savedSettings.length > 0) {
-        const uiRows = savedSettings
-          .slice()
-          .sort((a, b) => a.sequenceOrder - b.sequenceOrder)
-          .map((s, idx) => toUiRow(s, idx));
-        setRows(uiRows);
-        setSavedSnapshotJson(serializeSnapshot(uiRows));
-      } else {
-        setSavedSnapshotJson(serializeSnapshot(rows));
-      }
+      const savedInactive: DemandColumnSettingRow[] = res.data?.inactiveSettings || [];
+      const warningsList: string[] = Array.isArray(res.data?.warnings) ? res.data.warnings : [];
 
-      if (Array.isArray(res.data?.inactiveSettings)) {
-        setInactiveSettings(res.data.inactiveSettings);
-      }
+      const uiRows = savedSettings
+        .slice()
+        .sort((a, b) => a.sequenceOrder - b.sequenceOrder)
+        .map((r, idx) => toUiRow(r, idx));
 
+      setRows(uiRows);
+      setInactiveSettings(savedInactive);
+      setIsConfigured(true);
+      setSavedSnapshotJson(serializeSnapshot(uiRows));
+      setSaveWarnings(warningsList);
       setSuccess(res.data?.message || 'डिमांड सेटिंग्ज यशस्वीरीत्या जतन केल्या आहेत!');
     } catch (err: any) {
       setError(extractApiErrorMessage(err, 'डिमांड सेटिंग्ज जतन करताना त्रुटी आली.'));
@@ -784,656 +867,1094 @@ export default function DemandSettingsMaster({ onNavigate }: DemandSettingsMaste
     }
   };
 
-  const handleNavigateBack = () => {
-    if (!onNavigate) return;
-    if (isDirty && canEditSettings) {
-      const proceed = window.confirm(
-        'डिमांड सेटिंग्जमधील बदल अद्याप जतन केलेले नाहीत. जतन न करता डिमांड फॉर्मवर जायचे का?'
-      );
-      if (!proceed) return;
-    }
-    onNavigate('demand-notice');
-  };
+  // Custom ledger dropdown options (non-Cash/Bank, Deposit ledgers first)
+  const customLedgerOptions = useMemo(() => {
+    const usedCustomIds = new Set(
+      rows
+        .filter((r) => r.itemType === 'DEPOSIT_LEDGER' || r.itemType === 'LEDGER_OTHER')
+        .map((r) => r.principalOrDepositLedgerID)
+        .filter(Boolean)
+    );
+    return ledgers
+      .filter((l) => !isCashOrBankLedger(l) && !usedCustomIds.has(l.ledgerID))
+      .slice()
+      .sort((a, b) => {
+        const aDep = a.isDepositLedger ? 1 : 0;
+        const bDep = b.isDepositLedger ? 1 : 0;
+        if (aDep !== bDep) return bDep - aDep;
+        return a.ledgerName.localeCompare(b.ledgerName, 'mr');
+      })
+      .map((l): SearchableSelectOption => ({
+        value: l.ledgerID,
+        label: `${l.ledgerName} (${l.ledgerCode || l.ledgerID})`,
+        subLabel: [l.groupName || l.accountType || '', l.linkedSchemeSource || ''].filter(Boolean).join(' | '),
+        badge: l.isDepositLedger ? 'ठेव लेजर' : (l.natureOfGroup || 'लेजर'),
+        badgeColor: l.isDepositLedger
+          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+          : 'bg-slate-100 text-slate-600 border-slate-200'
+      }));
+  }, [ledgers, rows]);
+
+  // Deposit ledgers not already represented by a Saving/RD/Pigmy/Share scheme (quick-pick chips)
+  const standaloneDepositLedgers = useMemo(() => {
+    const schemeLedgerIds = new Set<number>();
+    savingSchemes.forEach((s) => {
+      const id = s.savingLiabilityLedgerID || s.ledgerID;
+      if (id) schemeLedgerIds.add(id);
+    });
+    rdSchemes.forEach((r) => { if (r.rdLiabilityLedgerID) schemeLedgerIds.add(r.rdLiabilityLedgerID); });
+    pigmySchemes.forEach((p) => { if (p.pigmyLiabilityLedgerID) schemeLedgerIds.add(p.pigmyLiabilityLedgerID); });
+    shareSchemes.forEach((s) => { if (s.shareCapitalLedgerID) schemeLedgerIds.add(s.shareCapitalLedgerID); });
+
+    return depositLedgers.filter(
+      (d) =>
+        !schemeLedgerIds.has(d.ledgerID) &&
+        !(d.groupName || '').includes('देणे') &&
+        !(d.ledgerName || '').includes('अनामत')
+    ).slice(0, 8);
+  }, [depositLedgers, savingSchemes, rdSchemes, pigmySchemes, shareSchemes]);
+
+  const searchQ = pickerSearch.trim().toLowerCase();
+  const matchesSearch = (text?: string) => !searchQ || (text || '').toLowerCase().includes(searchQ);
+
+  if (loading) {
+    return (
+      <div className="p-8 text-center text-slate-500 font-medium">
+        डिमांड सेटिंग्ज लोड होत आहेत...
+      </div>
+    );
+  }
 
   return (
-    <div className="p-2 max-w-[1440px] mx-auto font-sans text-xs">
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 mb-3 border-b-2 border-primary">
-        <div className="flex items-center gap-2">
-          <div className="p-1.5 rounded bg-primary text-white">
-            <Settings size={18} />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-base font-bold text-slate-800">
-                कर्मचारी पगार डिमांड सेटिंग्ज (Sanstha Default Sequence &amp; Ledger Setting)
-              </h1>
-              {!canEditSettings && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold">
-                  <Lock size={11} /> फक्त पाहण्यासाठी (Read-Only)
-                </span>
-              )}
-              {isDirty && canEditSettings && (
-                <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold">
-                  ● जतन बाकी
-                </span>
-              )}
+    <div className="cbs-page-canvas p-2 sm:p-3 space-y-3 rounded-lg">
+      {/* 1. Header & Action Bar */}
+      <div className="cbs-top-banner p-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="p-2.5 rounded-xl bg-gradient-to-br from-[#5A1A14] to-[#B44814] text-white shadow-sm">
+              <Settings className="w-5 h-5" />
             </div>
-            <p className="text-[11px] text-slate-500">
-              संपूर्ण संस्थेसाठी एकमेव डिफॉल्ट सेटिंग — डिमांड कॉलम्सचा क्रम, एकापेक्षा जास्त RD स्कीम उप-ओळी व वसुली प्राधान्यक्रम
-            </p>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base font-bold text-[#4A1410]">
+                  कर्मचारी पगार डिमांड सेटिंग्ज
+                </h2>
+                {!isConfigured && (
+                  <span className="px-2 py-0.5 text-[11px] font-bold rounded-full bg-amber-100 text-amber-800 border border-amber-200">
+                    प्रथम सेटअप
+                  </span>
+                )}
+                {isDirty && canEditSettings && (
+                  <span className="px-2 py-0.5 text-[11px] font-bold rounded-full bg-orange-100 text-orange-800 border border-orange-200 animate-pulse">
+                    बदल जतन बाकी
+                  </span>
+                )}
+                {!canEditSettings && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold rounded-full bg-slate-100 text-slate-600 border border-slate-200">
+                    <Lock className="w-3 h-3" /> Read-Only
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-500 mt-0.5">
+                डावीकडून योजना टिक करा — <strong className="text-emerald-700">आधी खातेदाराच्या ठेवी</strong> आणि नंतर <strong className="text-amber-800">कर्ज वसुली</strong> आपोआप लावली जाईल.
+              </p>
+            </div>
           </div>
-        </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {canEditSettings && !isConfigured && suggestedDefaults.length > 0 && (
-            <button
-              type="button"
-              onClick={() =>
-                setRows(
-                  suggestedDefaults
-                    .slice()
-                    .sort((a, b) => a.sequenceOrder - b.sequenceOrder)
-                    .map((d, idx) => toUiRow(d, idx))
-                )
-              }
-              className="px-2.5 py-1.5 rounded bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 font-semibold flex items-center gap-1 cursor-pointer"
-            >
-              <Sparkles size={14} /> डिफॉल्ट सुचवलेला क्रम भरा
-            </button>
-          )}
-          {inactiveSettings.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setShowArchived((v) => !v)}
-              className="px-2.5 py-1.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 font-semibold flex items-center gap-1 cursor-pointer"
-            >
-              <Archive size={14} /> निष्क्रिय सेटिंग्ज ({inactiveSettings.length})
-            </button>
-          )}
-          {canEditSettings && (
-            <>
+          <div className="flex flex-wrap items-center gap-2">
+            {canEditSettings && rows.length > 1 && (
               <button
                 type="button"
-                onClick={handleAddRow}
-                className="px-2.5 py-1.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 font-semibold flex items-center gap-1 cursor-pointer"
+                onClick={handleSortDepositsFirst}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold rounded-lg border transition-colors ${
+                  hasLoanBeforeDeposit
+                    ? 'bg-emerald-600 text-white border-emerald-700 hover:bg-emerald-700 shadow-sm'
+                    : 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                }`}
+                title="सर्व ठेवी व शेअर्स वर (क्रम 1, 2...) आणि सर्व कर्जे खाली लावा"
               >
-                <Plus size={14} /> नवीन योजना / कॉलम जोडा
+                <ArrowUpDown className="w-3.5 h-3.5" />
+                आधी ठेवी ➔ नंतर कर्ज
               </button>
+            )}
+
+            {canEditSettings && suggestedDefaults.length > 0 && (
+              <button
+                type="button"
+                onClick={handleApplyAutoSetup}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg bg-slate-50 text-slate-700 border border-slate-200 hover:bg-slate-100 transition-colors"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-amber-600" />
+                ऑटो-सेटअप
+              </button>
+            )}
+
+            {inactiveSettings.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowArchived((s) => !s)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg bg-slate-50 text-slate-700 border border-slate-200 hover:bg-slate-100 transition-colors"
+              >
+                <Archive className="w-3.5 h-3.5" />
+                निष्क्रिय ({inactiveSettings.length})
+              </button>
+            )}
+
+            {canEditSettings && (
               <button
                 type="button"
                 onClick={handleSave}
-                disabled={saving || loading}
-                className="px-3.5 py-1.5 rounded bg-primary hover:opacity-95 text-white font-bold shadow-sm flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                disabled={saving}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-lg bg-[#7c1d23] text-white hover:bg-[#64171c] disabled:opacity-60 shadow-sm transition-colors"
               >
-                <Save size={14} /> {saving ? 'जतन होत आहे...' : 'सेटिंग्ज जतन करा'}
+                <Save className="w-3.5 h-3.5" />
+                {saving ? 'जतन होत आहे...' : 'सेटिंग्ज जतन करा'}
               </button>
-            </>
-          )}
-          {onNavigate && (
-            <button
-              type="button"
-              onClick={handleNavigateBack}
-              className="px-3 py-1.5 rounded bg-emerald-700 hover:bg-emerald-800 text-white font-bold shadow-sm cursor-pointer"
-            >
-              डिमांड फॉर्मवर जा →
-            </button>
-          )}
-        </div>
-      </div>
+            )}
 
-      {/* Info Banner */}
-      <div className="mb-3 p-2.5 rounded border border-amber-200 bg-amber-50/80 text-[#4A1410] flex items-start gap-2">
-        <Info size={16} className="shrink-0 mt-0.5 text-[#9A3412]" />
-        <div className="space-y-0.5 text-[11px] leading-relaxed">
-          <div>
-            <strong>१) `क्रम (Sequence)` चा दुहेरी उपयोग:</strong> फॉर्म व प्रिंट यादीत कॉलम्स डावीकडून उजवीकडे याच क्रमाने दिसतील, आणि पगारातून अपुरी (कमी) कपात आल्यास याच प्राधान्यक्रमाने वसुली जमा होईल.
-          </div>
-          <div>
-            <strong>२) एकापेक्षा जास्त RD स्कीम:</strong> प्रत्येक सक्रिय RD स्कीम येथे स्वतंत्र ओळीत जोडा व क्रम द्या. डिमांड फॉर्म व प्रिंटवर एकत्रित RD कॉलम पहिल्या RD च्या क्रमावर दिसेल, तर एकाच कर्मचाऱ्याच्या खाली प्रत्येक अतिरिक्त RD साठी सेटिंगच्या क्रमाप्रमाणे उप-ओळ (Sub-Row) व वसुली प्राधान्य चालेल.
-          </div>
-          <div>
-            <strong>३) संजीवनी ठेव / वर्गणी ठेव:</strong> या प्रकाराला <strong>'वर्गणी ठेव Auto-Fill'</strong> चिन्हांकित केल्यास डिमांड फॉर्मवरील वर्गणी रक्कम टाकून 'पहा' क्लिक करताच सर्व कर्मचाऱ्यांत ती रक्कम आपोआप भरली जाईल.
-          </div>
-        </div>
-      </div>
-
-      {!isConfigured && (
-        <div className="mb-2 p-2 rounded border border-amber-300 bg-amber-50 text-amber-900 font-semibold text-[11px]">
-          ⚠️ संस्थेची डिमांड सेटिंग अद्याप जतन केलेली नाही. खालील सुचवलेला क्रम तपासा, सर्व लेजर (Credit / Interest) जुळवा आणि <strong>"सेटिंग्ज जतन करा"</strong> क्लिक करा.
-        </div>
-      )}
-
-      {showArchived && inactiveSettings.length > 0 && (
-        <div className="mb-3 p-2.5 rounded border border-slate-300 bg-slate-50 space-y-1.5">
-          <div className="font-bold text-slate-700 flex items-center gap-1.5">
-            <Archive size={14} /> निष्क्रिय (Archived) डिमांड कॉलम सेटिंग्ज — जुन्या नोटीससाठी जतन केलेले
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {inactiveSettings.map((arch) => (
-              <div
-                key={arch.demandColumnSettingId}
-                className="flex items-center gap-2 px-2.5 py-1 bg-white border border-slate-300 rounded text-[11px]"
+            {onNavigate && (
+              <button
+                type="button"
+                onClick={() => onNavigate('employee-demand')}
+                className="inline-flex items-center gap-1 px-3 py-2 text-xs font-semibold rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 transition-colors"
               >
-                <span className="font-semibold text-slate-800">{arch.columnHeaderMr}</span>
-                <span className="text-[10px] px-1.5 py-0.2 rounded bg-slate-100 text-slate-600">{arch.itemType}</span>
-                {canEditSettings && (
-                  <button
-                    type="button"
-                    onClick={() => handleRestoreArchived(arch)}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold cursor-pointer"
-                  >
-                    <RotateCcw size={11} /> पुन्हा सक्रिय करा
-                  </button>
-                )}
-              </div>
-            ))}
+                डिमांड फॉर्म
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         </div>
-      )}
 
+        {/* Live Demand Sheet Column & Recovery Priority Preview Strip */}
+        <div className="mt-3 pt-3 border-t border-slate-100">
+          <div className="flex items-center justify-between gap-2 mb-1.5">
+            <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+              लाईव्ह डिमांड पत्रक व वसुली कपात क्रम (डावीकडून उजवीकडे)
+            </span>
+            <div className="flex items-center gap-3 text-[11px] font-semibold">
+              <span className="text-emerald-700">💰 ठेवी: {depositCount}</span>
+              <span className="text-amber-800">🏦 कर्जे: {loanCount}</span>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 p-2 rounded-lg bg-slate-50 border border-slate-200/80">
+            <span className="px-2 py-1 text-[11px] font-semibold rounded bg-slate-200/80 text-slate-700">
+              अ.क्र. | खातेदार नाव
+            </span>
+            {rows.length === 0 ? (
+              <span className="text-xs text-slate-400 italic px-2">
+                डाव्या यादीतून योजना टिक करा...
+              </span>
+            ) : (
+              rows.map((r, idx) => {
+                const isDep = isDepositGroupType(r.itemType);
+                const prevRow = idx > 0 ? rows[idx - 1] : null;
+                const isTransitionToLoan =
+                  prevRow && isDepositGroupType(prevRow.itemType) && r.itemType === 'LOAN';
+                return (
+                  <React.Fragment key={r.clientKey}>
+                    {isTransitionToLoan && (
+                      <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-slate-200 text-slate-600">
+                        ➔ नंतर कर्ज ➔
+                      </span>
+                    )}
+                    <span
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold rounded-md border ${
+                        isDep
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                          : 'bg-amber-50 text-amber-900 border-amber-300'
+                      }`}
+                    >
+                      <span>{isDep ? '💰' : '🏦'}</span>
+                      <span>
+                        {idx + 1}. {r.columnHeaderMr.trim() || '(नाव रिकामे)'}
+                      </span>
+                      {r.isContributionTarget && (
+                        <span className="text-[10px] text-emerald-700" title="वर्गणी Auto-Fill">
+                          ★
+                        </span>
+                      )}
+                      {r.itemType === 'LOAN' && r.showBalanceColumn && (
+                        <span className="text-[9px] px-1 rounded bg-amber-200/70 text-amber-900">
+                          +बाकी
+                        </span>
+                      )}
+                    </span>
+                  </React.Fragment>
+                );
+              })
+            )}
+            <span className="px-2 py-1 text-[11px] font-bold rounded bg-slate-800 text-white ml-auto">
+              एकूण कपात ₹
+            </span>
+          </div>
+
+          {hasLoanBeforeDeposit && (
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
+              <span className="flex items-center gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                सध्या कर्ज कॉलम ठेवीच्या आधी आलेला आहे — पगार कमी आल्यास कर्ज आधी वसुली होईल.
+              </span>
+              {canEditSettings && (
+                <button
+                  type="button"
+                  onClick={handleSortDepositsFirst}
+                  className="px-2.5 py-1 rounded bg-emerald-600 text-white font-bold text-[11px] hover:bg-emerald-700"
+                >
+                  १-क्लिक: आधी ठेवी ➔ नंतर कर्ज लावा
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Feedback Banners */}
       {error && (
-        <div className="mb-2 p-2 rounded border border-red-300 bg-red-50 text-red-700 font-semibold flex items-center gap-1.5">
-          <AlertCircle size={15} className="shrink-0" /> <span>{error}</span>
+        <div className="flex items-start gap-2.5 p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-medium">
+          <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+          <div className="flex-1">{error}</div>
         </div>
       )}
 
       {success && (
-        <div className="mb-2 p-2 rounded border border-green-300 bg-green-50 text-green-800 font-semibold flex items-center gap-1.5">
-          <CheckCircle2 size={15} className="shrink-0" /> <span>{success}</span>
+        <div className="flex items-start gap-2.5 p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-medium">
+          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+          <div className="flex-1">{success}</div>
         </div>
       )}
 
-      {loading ? (
-        <div className="p-8 text-center text-slate-500 bg-white border rounded">डिमांड सेटिंग्ज लोड होत आहेत...</div>
-      ) : (
-        <div className="bg-white border border-slate-300 rounded shadow-sm overflow-x-auto">
-          <table className="min-w-full border-collapse text-[11px]">
-            <thead className="bg-primary text-white">
-              <tr>
-                <th className="px-2 py-2 border border-slate-400/40 w-20 text-center">क्रम (Seq)</th>
-                <th className="px-2 py-2 border border-slate-400/40 w-36 text-left">प्रकार (Type)</th>
-                <th className="px-2 py-2 border border-slate-400/40 w-52 text-left">योजना निवडा (Scheme)</th>
-                <th className="px-2 py-2 border border-slate-400/40 w-44 text-left">कॉलमचे नाव (Display Header)</th>
-                <th className="px-2 py-2 border border-slate-400/40 w-60 text-left">मुद्दल / ठेव जमा लेजर (Credit Ledger) *</th>
-                <th className="px-2 py-2 border border-slate-400/40 w-64 text-left">व्याज / दंडव्याज लेजर (Loan Interest)</th>
-                <th className="px-2 py-2 border border-slate-400/40 w-52 text-left">नियम व ऑटो-फिल</th>
-                <th className="px-2 py-2 border border-slate-400/40 w-14 text-center">काढा</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.length === 0 ? (
-                <tr>
-                  <td colSpan={8} className="p-6 text-center text-slate-500">
-                    कोणताही कॉलम जोडलेला नाही. "नवीन योजना / कॉलम जोडा" क्लिक करा.
-                  </td>
-                </tr>
-              ) : (
-                rows.map((row, idx) => {
-                  const prinLedger = row.principalOrDepositLedgerID
-                    ? ledgersMap.get(row.principalOrDepositLedgerID)
-                    : undefined;
-                  const prinInvalid =
-                    !row.principalOrDepositLedgerID || !isLedgerValidForSlot(prinLedger, row.itemType, 'principal');
+      {saveWarnings.length > 0 && (
+        <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs space-y-1">
+          <div className="font-bold flex items-center gap-1.5">
+            <AlertTriangle className="w-4 h-4 text-amber-600" />
+            सेटिंग्ज सुरक्षितपणे जतन झाल्या — काही सौम्य सूचना:
+          </div>
+          <ul className="list-disc pl-5 space-y-0.5 text-[11px]">
+            {saveWarnings.map((w, i) => (
+              <li key={i}>{w}</li>
+            ))}
+          </ul>
+        </div>
+      )}
 
-                  const intLedger = row.interestLedgerID ? ledgersMap.get(row.interestLedgerID) : undefined;
-                  const intInvalid =
-                    row.itemType === 'LOAN' &&
-                    (!row.interestLedgerID || !isLedgerValidForSlot(intLedger, 'LOAN', 'interest'));
+      {/* Archived Settings Drawer */}
+      {showArchived && inactiveSettings.length > 0 && (
+        <div className="bg-slate-50 rounded-xl border border-slate-200 p-3 space-y-2">
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+              <Archive className="w-3.5 h-3.5" />
+              पूर्वीचे निष्क्रिय केलेले डिमांड कॉलम्स ({inactiveSettings.length})
+            </h3>
+            <button
+              type="button"
+              onClick={() => setShowArchived(false)}
+              className="text-xs text-slate-500 hover:text-slate-800"
+            >
+              बंद करा
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {inactiveSettings.map((arch) => {
+              const meta = getItemTypeMeta(arch.itemType);
+              return (
+                <div
+                  key={arch.demandColumnSettingId}
+                  className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-xs"
+                >
+                  <span>{meta.emoji}</span>
+                  <span className="font-semibold text-slate-800">{arch.columnHeaderMr}</span>
+                  <span className="text-[10px] text-slate-400">({meta.shortLabel})</span>
+                  {canEditSettings && (
+                    <button
+                      type="button"
+                      onClick={() => handleRestoreArchived(arch)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 font-bold text-[11px]"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      पुन्हा जोडा
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
-                  const recLedger = row.receivableInterestLedgerID
-                    ? ledgersMap.get(row.receivableInterestLedgerID)
-                    : undefined;
-                  const recInvalid =
-                    Boolean(row.receivableInterestLedgerID) &&
-                    !isLedgerValidForSlot(recLedger, 'LOAN', 'receivable');
+      {/* 2. Main 2-Panel Layout */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+        {/* LEFT PANEL: 1-Click Scheme Catalog (Deposits First, Loans Second) */}
+        <div className="lg:col-span-4 bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+          <div className="p-3 bg-slate-50 border-b border-slate-200 space-y-2">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-800">
+                १-क्लिक योजना निवड
+              </h3>
+              <span className="text-[11px] text-slate-500 font-medium">
+                टिक करा = यादीत जोडा
+              </span>
+            </div>
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={pickerSearch}
+                onChange={(e) => setPickerSearch(e.target.value)}
+                placeholder="योजना शोधा (उदा. संजीवनी, RD, साधारण कर्ज)..."
+                className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-[#7c1d23]/20 focus:border-[#7c1d23]"
+              />
+            </div>
+          </div>
 
-                  const ovdLedger = row.overdueInterestLedgerID
-                    ? ledgersMap.get(row.overdueInterestLedgerID)
-                    : undefined;
-                  const ovdInvalid =
-                    Boolean(row.overdueInterestLedgerID) &&
-                    !isLedgerValidForSlot(ovdLedger, 'LOAN', 'overdue');
+          <div className="p-3 space-y-4 max-h-[680px] overflow-y-auto">
+            {/* Group A: Deposits & Shares (Priority 1) */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between px-2 py-1 rounded-lg bg-emerald-50 border border-emerald-200/70">
+                <span className="text-xs font-bold text-emerald-900">
+                  💰 टप्पा १: खातेदाराच्या ठेवी व शेअर्स
+                </span>
+                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-600 text-white">
+                  प्रथम प्राधान्य
+                </span>
+              </div>
 
-                  return (
-                    <tr key={row.clientKey} className={idx % 2 === 0 ? 'bg-white' : 'bg-slate-50/70'}>
-                      {/* Sequence */}
-                      <td className="px-1.5 py-1.5 border border-slate-200 text-center">
-                        <div className="flex items-center justify-center gap-1">
-                          <span className="inline-block w-6 font-bold text-primary text-xs">{row.sequenceOrder}</span>
-                          <div className="flex flex-col gap-0.5">
-                            <button
-                              type="button"
-                              onClick={() => handleMove(row.clientKey, -1)}
-                              disabled={!canEditSettings || idx === 0}
-                              title="वर घ्या"
-                              className="p-0.5 rounded bg-slate-100 hover:bg-slate-200 disabled:opacity-30 cursor-pointer"
-                            >
-                              <ArrowUp size={11} />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleMove(row.clientKey, 1)}
-                              disabled={!canEditSettings || idx === rows.length - 1}
-                              title="खाली घ्या"
-                              className="p-0.5 rounded bg-slate-100 hover:bg-slate-200 disabled:opacity-30 cursor-pointer"
-                            >
-                              <ArrowDown size={11} />
-                            </button>
-                          </div>
+              <div className="space-y-1.5">
+                {/* Saving / Thrift Schemes */}
+                {savingSchemes
+                  .filter((s) => matchesSearch(s.schemeName) || matchesSearch(s.schemeCode))
+                  .map((ss) => {
+                    const checked = rows.some(
+                      (r) => r.itemType === 'THRIFT_SAVING' && r.savingSchemeID === ss.settingID
+                    );
+                    return (
+                      <button
+                        key={`sav-${ss.settingID}`}
+                        type="button"
+                        disabled={!canEditSettings}
+                        onClick={() => handleToggleSavingScheme(ss)}
+                        className={`w-full text-left flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-xs transition-all ${
+                          checked
+                            ? 'bg-emerald-50/90 border-emerald-400 text-emerald-950 font-bold shadow-xs'
+                            : 'bg-white border-slate-200 text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/30'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className={`w-4 h-4 rounded flex items-center justify-center shrink-0 border ${
+                              checked
+                                ? 'bg-emerald-600 border-emerald-600 text-white'
+                                : 'bg-white border-slate-300'
+                            }`}
+                          >
+                            {checked && <Check className="w-3 h-3" />}
+                          </span>
+                          <span className="truncate">{ss.schemeName || ss.schemeCode}</span>
                         </div>
-                      </td>
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 shrink-0">
+                          बचत ठेव
+                        </span>
+                      </button>
+                    );
+                  })}
 
-                      {/* Type */}
-                      <td className="px-1.5 py-1.5 border border-slate-200">
-                        <select
+                {/* RD Schemes */}
+                {rdSchemes
+                  .filter((rd) => matchesSearch(rd.schemeName) || matchesSearch(rd.schemeCode))
+                  .map((rd) => {
+                    const checked = rows.some(
+                      (r) => r.itemType === 'RD' && r.rdSchemeID === rd.rdSchemeID
+                    );
+                    return (
+                      <button
+                        key={`rd-${rd.rdSchemeID}`}
+                        type="button"
+                        disabled={!canEditSettings}
+                        onClick={() => handleToggleRdScheme(rd)}
+                        className={`w-full text-left flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-xs transition-all ${
+                          checked
+                            ? 'bg-teal-50/90 border-teal-400 text-teal-950 font-bold'
+                            : 'bg-white border-slate-200 text-slate-700 hover:border-teal-300 hover:bg-teal-50/30'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className={`w-4 h-4 rounded flex items-center justify-center shrink-0 border ${
+                              checked
+                                ? 'bg-teal-600 border-teal-600 text-white'
+                                : 'bg-white border-slate-300'
+                            }`}
+                          >
+                            {checked && <Check className="w-3 h-3" />}
+                          </span>
+                          <span className="truncate">{rd.schemeName}</span>
+                        </div>
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-teal-100 text-teal-800 shrink-0">
+                          RD
+                        </span>
+                      </button>
+                    );
+                  })}
+
+                {/* Pigmy Schemes */}
+                {pigmySchemes
+                  .filter((pg) => matchesSearch(pg.schemeName) || matchesSearch(pg.schemeCode))
+                  .map((pg) => {
+                    const checked = rows.some(
+                      (r) => r.itemType === 'PIGMY' && r.pigmySchemeID === pg.pigmySchemeID
+                    );
+                    return (
+                      <button
+                        key={`pg-${pg.pigmySchemeID}`}
+                        type="button"
+                        disabled={!canEditSettings}
+                        onClick={() => handleTogglePigmyScheme(pg)}
+                        className={`w-full text-left flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-xs transition-all ${
+                          checked
+                            ? 'bg-cyan-50/90 border-cyan-400 text-cyan-950 font-bold'
+                            : 'bg-white border-slate-200 text-slate-700 hover:border-cyan-300 hover:bg-cyan-50/30'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className={`w-4 h-4 rounded flex items-center justify-center shrink-0 border ${
+                              checked
+                                ? 'bg-cyan-600 border-cyan-600 text-white'
+                                : 'bg-white border-slate-300'
+                            }`}
+                          >
+                            {checked && <Check className="w-3 h-3" />}
+                          </span>
+                          <span className="truncate">{pg.schemeName}</span>
+                        </div>
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-100 text-cyan-800 shrink-0">
+                          पिग्मी
+                        </span>
+                      </button>
+                    );
+                  })}
+
+                {/* Share Schemes */}
+                {shareSchemes.length > 0 ? (
+                  shareSchemes
+                    .filter((sh) => matchesSearch(sh.schemeName) || matchesSearch(sh.schemeCode))
+                    .map((sh) => {
+                      const checked = rows.some(
+                        (r) => r.itemType === 'SHARE' && r.shareSchemeId === sh.shareSchemeId
+                      );
+                      return (
+                        <button
+                          key={`sh-${sh.shareSchemeId}`}
+                          type="button"
                           disabled={!canEditSettings}
-                          value={row.itemType}
-                          onChange={(e) => handleTypeChange(row.clientKey, e.target.value as any)}
-                          className="w-full border border-slate-300 rounded px-1.5 py-1 bg-white font-semibold disabled:bg-slate-100"
-                        >
-                          <option value="LOAN">कर्ज (Loan)</option>
-                          <option value="THRIFT_SAVING">संजीवनी / वर्गणी ठेव</option>
-                          <option value="DEPOSIT_LEDGER">ठेवीचे लेजर (Deposit Ledger)</option>
-                          <option value="RD">आवर्ती ठेव (RD)</option>
-                          <option value="PIGMY">पिग्मी / दैनिक ठेव (Pigmy)</option>
-                          <option value="SHARE">शेअर्स (Share)</option>
-                          <option value="LEDGER_OTHER">इतर सामान्य लेजर</option>
-                        </select>
-                      </td>
-
-                      {/* Scheme */}
-                      <td className="px-1.5 py-1.5 border border-slate-200">
-                        {row.itemType === 'LOAN' && (
-                          <select
-                            disabled={!canEditSettings}
-                            value={row.loanRateID ?? ''}
-                            onChange={(e) => handleSchemeChange(row.clientKey, String(e.target.value ?? ''))}
-                            className={`w-full border rounded px-1.5 py-1 bg-white disabled:bg-slate-100 ${
-                              !row.loanRateID ? 'border-red-400 bg-red-50' : 'border-slate-300'
-                            }`}
-                          >
-                            <option value="">-- कर्ज योजना निवडा --</option>
-                            {loanRates.map((l) => (
-                              <option key={l.loanRateID} value={l.loanRateID}>
-                                {l.loanType} ({l.loanCode})
-                              </option>
-                            ))}
-                          </select>
-                        )}
-
-                        {row.itemType === 'THRIFT_SAVING' && (
-                          <select
-                            disabled={!canEditSettings}
-                            value={row.savingSchemeID ?? ''}
-                            onChange={(e) => handleSchemeChange(row.clientKey, String(e.target.value ?? ''))}
-                            className={`w-full border rounded px-1.5 py-1 bg-white disabled:bg-slate-100 ${
-                              !row.savingSchemeID ? 'border-red-400 bg-red-50' : 'border-slate-300'
-                            }`}
-                          >
-                            <option value="">-- ठेव योजना निवडा --</option>
-                            {savingSchemes.map((s) => (
-                              <option key={s.settingID} value={s.settingID}>
-                                {s.schemeName} ({s.schemeCode}) - {s.postingFrequency}
-                              </option>
-                            ))}
-                          </select>
-                        )}
-
-                        {row.itemType === 'DEPOSIT_LEDGER' && (
-                          <SearchableSelect
-                            disabled={!canEditSettings}
-                            value={row.principalOrDepositLedgerID ?? ''}
-                            options={buildDemandLedgerOptions(
-                              depositLedgers.length > 0 ? depositLedgers : ledgers,
-                              'DEPOSIT_LEDGER',
-                              'principal',
-                              row.principalOrDepositLedgerID
-                            )}
-                            onChange={(e) => handleSchemeChange(row.clientKey, String(e.target.value ?? ''))}
-                            placeholder="-- ठेवीचे लेजर निवडा --"
-                            searchPlaceholder="लेजर नाव, कोड, गट शोधा..."
-                            countLabel="ठेव लेजर"
-                            minMenuWidth={360}
-                            className={`rounded ${!row.principalOrDepositLedgerID ? 'ring-1 ring-red-400 bg-red-50' : ''}`}
-                          />
-                        )}
-
-                        {row.itemType === 'RD' && (
-                          <select
-                            disabled={!canEditSettings}
-                            value={row.rdSchemeID ?? ''}
-                            onChange={(e) => handleSchemeChange(row.clientKey, String(e.target.value ?? ''))}
-                            className={`w-full border rounded px-1.5 py-1 bg-white disabled:bg-slate-100 ${
-                              !row.rdSchemeID ? 'border-red-400 bg-red-50' : 'border-slate-300'
-                            }`}
-                          >
-                            <option value="">-- RD योजना निवडा --</option>
-                            {rdSchemes.map((r) => (
-                              <option key={r.rdSchemeID} value={r.rdSchemeID}>
-                                {r.schemeName} ({r.durationMonths} महिने)
-                              </option>
-                            ))}
-                          </select>
-                        )}
-
-                        {row.itemType === 'PIGMY' && (
-                          <select
-                            disabled={!canEditSettings}
-                            value={row.pigmySchemeID ?? ''}
-                            onChange={(e) => handleSchemeChange(row.clientKey, String(e.target.value ?? ''))}
-                            className={`w-full border rounded px-1.5 py-1 bg-white disabled:bg-slate-100 ${
-                              !row.pigmySchemeID ? 'border-red-400 bg-red-50' : 'border-slate-300'
-                            }`}
-                          >
-                            <option value="">-- पिग्मी योजना निवडा --</option>
-                            {pigmySchemes.map((p) => (
-                              <option key={p.pigmySchemeID} value={p.pigmySchemeID}>
-                                {p.schemeName} ({p.schemeCode}) - {p.interestRate}%
-                              </option>
-                            ))}
-                          </select>
-                        )}
-
-                        {row.itemType === 'SHARE' && (
-                          <select
-                            disabled={!canEditSettings}
-                            value={row.shareSchemeId ?? ''}
-                            onChange={(e) => handleSchemeChange(row.clientKey, String(e.target.value ?? ''))}
-                            className="w-full border border-slate-300 rounded px-1.5 py-1 bg-white disabled:bg-slate-100"
-                          >
-                            <option value="">-- शेअर योजना (ऐच्छिक) --</option>
-                            {shareSchemes.map((s) => (
-                              <option key={s.shareSchemeId} value={s.shareSchemeId}>
-                                {s.schemeName} (₹{s.shareFaceValue})
-                              </option>
-                            ))}
-                          </select>
-                        )}
-
-                        {row.itemType === 'LEDGER_OTHER' && (
-                          <span className="text-slate-400 italic">थेट लेजरवर जमा (योजना लागू नाही)</span>
-                        )}
-                      </td>
-
-                      {/* Header Name */}
-                      <td className="px-1.5 py-1.5 border border-slate-200">
-                        <input
-                          type="text"
-                          disabled={!canEditSettings}
-                          value={row.columnHeaderMr}
-                          onChange={(e) =>
-                            setRows((prev) =>
-                              prev.map((r) =>
-                                r.clientKey === row.clientKey ? { ...r, columnHeaderMr: e.target.value } : r
-                              )
-                            )
-                          }
-                          placeholder="उदा. आकस्मिक कर्ज"
-                          className={`w-full border rounded px-1.5 py-1 font-medium disabled:bg-slate-100 ${
-                            !row.columnHeaderMr.trim() ? 'border-red-400 bg-red-50' : 'border-slate-300'
+                          onClick={() => handleToggleShareScheme(sh)}
+                          className={`w-full text-left flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-xs transition-all ${
+                            checked
+                              ? 'bg-indigo-50/90 border-indigo-400 text-indigo-950 font-bold'
+                              : 'bg-white border-slate-200 text-slate-700 hover:border-indigo-300 hover:bg-indigo-50/30'
                           }`}
-                        />
-                      </td>
-
-                      {/* Principal / Deposit Credit Ledger */}
-                      <td className="px-1.5 py-1.5 border border-slate-200">
-                        <SearchableSelect
-                          disabled={!canEditSettings}
-                          value={row.principalOrDepositLedgerID ?? ''}
-                          options={buildDemandLedgerOptions(
-                            ledgers,
-                            row.itemType,
-                            'principal',
-                            row.principalOrDepositLedgerID
-                          )}
-                          onChange={(e) =>
-                            setRows((prev) =>
-                              prev.map((r) =>
-                                r.clientKey === row.clientKey
-                                  ? {
-                                      ...r,
-                                      principalOrDepositLedgerID: e.target.value ? Number(e.target.value) : null
-                                    }
-                                  : r
-                              )
-                            )
-                          }
-                          placeholder="-- जमा लेजर शोधा / निवडा * --"
-                          searchPlaceholder="लेजर नाव, कोड किंवा ID शोधा..."
-                          countLabel="योग्य लेजर"
-                          minMenuWidth={380}
-                          className={`rounded ${prinInvalid ? 'ring-1 ring-red-400 bg-red-50' : ''}`}
-                        />
-                      </td>
-
-                      {/* Loan Interest Ledgers (Regular + Receivable + Overdue Penal) */}
-                      <td className="px-1.5 py-1.5 border border-slate-200">
-                        {row.itemType === 'LOAN' ? (
-                          <div className="space-y-1">
-                            <SearchableSelect
-                              disabled={!canEditSettings}
-                              value={row.interestLedgerID ?? ''}
-                              options={buildDemandLedgerOptions(
-                                ledgers,
-                                'LOAN',
-                                'interest',
-                                row.interestLedgerID
-                              )}
-                              onChange={(e) =>
-                                setRows((prev) =>
-                                  prev.map((r) =>
-                                    r.clientKey === row.clientKey
-                                      ? { ...r, interestLedgerID: e.target.value ? Number(e.target.value) : null }
-                                      : r
-                                  )
-                                )
-                              }
-                              placeholder="-- चालू व्याज उत्पन्न लेजर * --"
-                              searchPlaceholder="व्याज उत्पन्न लेजर शोधा..."
-                              countLabel="उत्पन्न लेजर"
-                              minMenuWidth={380}
-                              className={`rounded ${intInvalid ? 'ring-1 ring-red-400 bg-red-50' : ''}`}
-                            />
-
-                            <SearchableSelect
-                              disabled={!canEditSettings}
-                              value={row.receivableInterestLedgerID ?? ''}
-                              options={buildDemandLedgerOptions(
-                                ledgers,
-                                'LOAN',
-                                'receivable',
-                                row.receivableInterestLedgerID,
-                                '-- येणे व्याज लेजर नाही (ऐच्छिक) --'
-                              )}
-                              onChange={(e) =>
-                                setRows((prev) =>
-                                  prev.map((r) =>
-                                    r.clientKey === row.clientKey
-                                      ? {
-                                          ...r,
-                                          receivableInterestLedgerID: e.target.value ? Number(e.target.value) : null
-                                        }
-                                      : r
-                                  )
-                                )
-                              }
-                              placeholder="-- येणे व्याज लेजर (ऐच्छिक) --"
-                              searchPlaceholder="येणे व्याज लेजर शोधा..."
-                              countLabel="Assets लेजर"
-                              minMenuWidth={380}
-                              className={`rounded text-[10px] ${recInvalid ? 'ring-1 ring-red-400 bg-red-50' : ''}`}
-                            />
-
-                            <SearchableSelect
-                              disabled={!canEditSettings}
-                              value={row.overdueInterestLedgerID ?? ''}
-                              options={buildDemandLedgerOptions(
-                                ledgers,
-                                'LOAN',
-                                'overdue',
-                                row.overdueInterestLedgerID,
-                                '-- दंडव्याज लेजर नाही (चालू व्याज लागू) --'
-                              )}
-                              onChange={(e) =>
-                                setRows((prev) =>
-                                  prev.map((r) =>
-                                    r.clientKey === row.clientKey
-                                      ? {
-                                          ...r,
-                                          overdueInterestLedgerID: e.target.value ? Number(e.target.value) : null
-                                        }
-                                      : r
-                                  )
-                                )
-                              }
-                              placeholder="-- थकीत दंडव्याज लेजर (ऐच्छिक) --"
-                              searchPlaceholder="दंडव्याज उत्पन्न लेजर शोधा..."
-                              countLabel="उत्पन्न लेजर"
-                              minMenuWidth={380}
-                              className={`rounded text-[10px] ${
-                                ovdInvalid
-                                  ? 'ring-1 ring-red-400 bg-red-50'
-                                  : row.includeOverduePenalInterest && !row.overdueInterestLedgerID
-                                  ? 'ring-1 ring-amber-400 bg-amber-50/70'
-                                  : ''
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className={`w-4 h-4 rounded flex items-center justify-center shrink-0 border ${
+                                checked
+                                  ? 'bg-indigo-600 border-indigo-600 text-white'
+                                  : 'bg-white border-slate-300'
                               }`}
-                            />
-                            {ovdInvalid && ovdLedger && (
-                              <div className="text-[10px] text-red-700 font-medium leading-tight">
-                                ⚠️ '{ovdLedger.ledgerName}' हे '{ovdLedger.natureOfGroup || ovdLedger.accountType}' गटात आहे; दंडव्याजासाठी Income लेजर निवडा किंवा रिकामे ठेवा.
-                              </div>
-                            )}
-                          </div>
-                        ) : (
-                          <span className="text-slate-400 text-[10px]">फक्त कर्जासाठी लागू</span>
-                        )}
-                      </td>
-
-                      {/* Rules */}
-                      <td className="px-2 py-1.5 border border-slate-200 space-y-1">
-                        {row.itemType === 'LOAN' ? (
-                          <>
-                            <label className="flex items-center gap-1.5 cursor-pointer">
-                              <input
-                                type="checkbox"
-                                disabled={!canEditSettings}
-                                checked={row.showBalanceColumn}
-                                onChange={(e) =>
-                                  setRows((prev) =>
-                                    prev.map((r) =>
-                                      r.clientKey === row.clientKey ? { ...r, showBalanceColumn: e.target.checked } : r
-                                    )
-                                  )
-                                }
-                              />
-                              <span>'बाकी' कॉलम दाखवा</span>
-                            </label>
-                            <label className="flex items-center gap-1.5 cursor-pointer">
-                              <input
-                                type="checkbox"
-                                disabled={!canEditSettings}
-                                checked={row.includeOverduePenalInterest}
-                                onChange={(e) =>
-                                  setRows((prev) =>
-                                    prev.map((r) =>
-                                      r.clientKey === row.clientKey
-                                        ? { ...r, includeOverduePenalInterest: e.target.checked }
-                                        : r
-                                    )
-                                  )
-                                }
-                              />
-                              <span>थकीत दंडव्याज समाविष्ट करा</span>
-                            </label>
-                            <select
-                              disabled={!canEditSettings}
-                              value={row.loanIntraAllocationOrder}
-                              onChange={(e) =>
-                                setRows((prev) =>
-                                  prev.map((r) =>
-                                    r.clientKey === row.clientKey
-                                      ? { ...r, loanIntraAllocationOrder: e.target.value as any }
-                                      : r
-                                  )
-                                )
-                              }
-                              className="w-full border border-slate-200 rounded px-1 py-0.5 text-[10px] disabled:bg-slate-100"
                             >
-                              <option value="INTEREST_FIRST">वसुली क्रम: आधी व्याज → मुद्दल</option>
-                              <option value="PRINCIPAL_FIRST">वसुली क्रम: आधी मुद्दल → व्याज</option>
-                            </select>
-                          </>
-                        ) : (
-                          <>
-                            {(row.itemType === 'THRIFT_SAVING' ||
-                              row.itemType === 'DEPOSIT_LEDGER' ||
-                              row.itemType === 'PIGMY' ||
-                              row.itemType === 'LEDGER_OTHER') && (
-                              <div className="flex items-center justify-between gap-1">
-                                <label className="flex items-center gap-1.5 cursor-pointer font-semibold text-emerald-800">
-                                  <input
-                                    type="radio"
-                                    name="demandContributionTarget"
-                                    disabled={!canEditSettings}
-                                    checked={row.isContributionTarget}
-                                    onChange={() => handleContributionTargetSelect(row.clientKey)}
-                                  />
-                                  <span>'वर्गणी ठेव' लक्ष्य</span>
-                                </label>
-                                {row.isContributionTarget && canEditSettings && (
+                              {checked && <Check className="w-3 h-3" />}
+                            </span>
+                            <span className="truncate">{sh.schemeName}</span>
+                          </div>
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 shrink-0">
+                            शेअर्स
+                          </span>
+                        </button>
+                      );
+                    })
+                ) : (
+                  matchesSearch('शेअर्स shares') && (
+                    <button
+                      type="button"
+                      disabled={!canEditSettings}
+                      onClick={() => handleToggleShareScheme(undefined)}
+                      className={`w-full text-left flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-xs transition-all ${
+                        rows.some((r) => r.itemType === 'SHARE' && !r.shareSchemeId)
+                          ? 'bg-indigo-50/90 border-indigo-400 text-indigo-950 font-bold'
+                          : 'bg-white border-slate-200 text-slate-700 hover:border-indigo-300'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`w-4 h-4 rounded flex items-center justify-center shrink-0 border ${
+                            rows.some((r) => r.itemType === 'SHARE' && !r.shareSchemeId)
+                              ? 'bg-indigo-600 border-indigo-600 text-white'
+                              : 'bg-white border-slate-300'
+                          }`}
+                        >
+                          {rows.some((r) => r.itemType === 'SHARE' && !r.shareSchemeId) && (
+                            <Check className="w-3 h-3" />
+                          )}
+                        </span>
+                        <span>शेअर्स / भागभांडवल</span>
+                      </div>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800">
+                        शेअर्स
+                      </span>
+                    </button>
+                  )
+                )}
+
+                {/* Standalone Deposit Ledgers */}
+                {standaloneDepositLedgers
+                  .filter((d) => matchesSearch(d.ledgerName) || matchesSearch(d.ledgerCode))
+                  .map((depL) => {
+                    const existing = rows.find(
+                      (r) =>
+                        (r.itemType === 'DEPOSIT_LEDGER' || r.itemType === 'LEDGER_OTHER') &&
+                        r.principalOrDepositLedgerID === depL.ledgerID
+                    );
+                    const checked = Boolean(existing);
+                    return (
+                      <button
+                        key={`dep-${depL.ledgerID}`}
+                        type="button"
+                        disabled={!canEditSettings}
+                        onClick={() => {
+                          if (existing) handleRemoveRow(existing.clientKey);
+                          else handleAddCustomLedger(depL.ledgerID);
+                        }}
+                        className={`w-full text-left flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-xs transition-all ${
+                          checked
+                            ? 'bg-emerald-50/90 border-emerald-400 text-emerald-950 font-bold'
+                            : 'bg-white border-slate-200 text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/30'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className={`w-4 h-4 rounded flex items-center justify-center shrink-0 border ${
+                              checked
+                                ? 'bg-emerald-600 border-emerald-600 text-white'
+                                : 'bg-white border-slate-300'
+                            }`}
+                          >
+                            {checked && <Check className="w-3 h-3" />}
+                          </span>
+                          <span className="truncate">{depL.ledgerName}</span>
+                        </div>
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 shrink-0">
+                          ठेव लेजर
+                        </span>
+                      </button>
+                    );
+                  })}
+              </div>
+
+              {/* Add any custom Deposit / General Ledger */}
+              {canEditSettings && (
+                <div className="pt-1.5">
+                  <label className="block text-[11px] font-semibold text-slate-500 mb-1 flex items-center gap-1">
+                    <Plus className="w-3 h-3 text-emerald-600" />
+                    इतर ठेव किंवा सामान्य लेजर जोडा:
+                  </label>
+                  <SearchableSelect
+                    options={customLedgerOptions}
+                    value={customLedgerPick}
+                    onChange={(val) => handleAddCustomLedger(val)}
+                    placeholder="लेजर शोधा व क्लिक करा..."
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* Group B: Loan Recovery Schemes (Priority 2) */}
+            <div className="space-y-2 pt-2 border-t border-slate-100">
+              <div className="flex items-center justify-between px-2 py-1 rounded-lg bg-amber-50 border border-amber-200">
+                <span className="text-xs font-bold text-amber-950">
+                  🏦 टप्पा २: कर्ज वसुली योजना
+                </span>
+                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-700 text-white">
+                  ठेवींनंतर
+                </span>
+              </div>
+
+              <div className="space-y-1.5">
+                {loanRates
+                  .filter(
+                    (lr) =>
+                      matchesSearch(lr.loanType) ||
+                      matchesSearch(lr.shortName) ||
+                      matchesSearch(lr.loanCode)
+                  )
+                  .map((lr) => {
+                    const checked = rows.some(
+                      (r) => r.itemType === 'LOAN' && r.loanRateID === lr.loanRateID
+                    );
+                    return (
+                      <button
+                        key={`loan-${lr.loanRateID}`}
+                        type="button"
+                        disabled={!canEditSettings}
+                        onClick={() => handleToggleLoanScheme(lr)}
+                        className={`w-full text-left flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-xs transition-all ${
+                          checked
+                            ? 'bg-amber-50 border-amber-400 text-amber-950 font-bold shadow-xs'
+                            : 'bg-white border-slate-200 text-slate-700 hover:border-amber-300 hover:bg-amber-50/30'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className={`w-4 h-4 rounded flex items-center justify-center shrink-0 border ${
+                              checked
+                                ? 'bg-amber-700 border-amber-700 text-white'
+                                : 'bg-white border-slate-300'
+                            }`}
+                          >
+                            {checked && <Check className="w-3 h-3" />}
+                          </span>
+                          <span className="truncate">{lr.shortName || lr.loanType}</span>
+                        </div>
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 shrink-0">
+                          कर्ज
+                        </span>
+                      </button>
+                    );
+                  })}
+
+                {loanRates.length === 0 && (
+                  <p className="text-xs text-slate-400 italic px-2 py-1">
+                    सक्रिय कर्ज योजना सापडल्या नाहीत.
+                  </p>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* RIGHT PANEL: Clean 4-Column Active Demand Table + Collapsible Advanced Drawer */}
+        <div className="lg:col-span-8 bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+          <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-slate-800">
+                सक्रिय डिमांड कॉलम्स ({rows.length})
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                ↑ / ↓ बाणांनी हवा तो क्रम बदला · लेजर्स आपोआप लिंक होतात (बदलण्यासाठी ⚙️ दाबा).
+              </p>
+            </div>
+            {rows.length > 0 && (
+              <span className="text-[11px] px-2.5 py-1 rounded-full bg-white border border-slate-200 text-slate-600 font-medium">
+                वसुली प्राधान्य: १ ➔ {rows.length}
+              </span>
+            )}
+          </div>
+
+          {rows.length === 0 ? (
+            <div className="p-10 text-center space-y-3">
+              <div className="text-3xl">📋</div>
+              <p className="text-sm font-bold text-slate-700">
+                अद्याप कोणताही डिमांड कॉलम निवडलेला नाही
+              </p>
+              <p className="text-xs text-slate-500 max-w-md mx-auto">
+                डाव्या बाजूच्या यादीतून हव्या त्या ठेवी व कर्ज योजना फक्त टिक करा, किंवा वरच्या{' '}
+                <strong>"ऑटो-सेटअप"</strong> बटणावर क्लिक करा.
+              </p>
+              {canEditSettings && suggestedDefaults.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleApplyAutoSetup}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 shadow-sm"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  आधी ठेवी ➔ नंतर कर्ज (ऑटो-सेटअप सुरू करा)
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="overflow-x-auto border border-amber-200/80 rounded-md">
+              <table className="cbs-list-table w-full text-left border-collapse">
+                <thead>
+                  <tr>
+                    <th className="w-20 text-center whitespace-nowrap">क्रम</th>
+                    <th className="whitespace-nowrap">डिमांड कॉलमचे नाव</th>
+                    <th className="whitespace-nowrap">सोपे पर्याय</th>
+                    <th className="w-24 text-right whitespace-nowrap">कृती</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {rows.map((row, idx) => {
+                    const isDep = isDepositGroupType(row.itemType);
+                    const meta = getItemTypeMeta(row.itemType);
+                    const ledgerIssue = getRowLedgerIssue(row, ledgersMap);
+                    const isExpanded = Boolean(expandedKeys[row.clientKey]);
+                    const prinLedgerName = row.principalOrDepositLedgerID
+                      ? ledgersMap.get(row.principalOrDepositLedgerID)?.ledgerName
+                      : undefined;
+
+                    return (
+                      <React.Fragment key={row.clientKey}>
+                        <tr
+                          className={`transition-colors ${
+                            ledgerIssue
+                              ? 'bg-red-50/30 hover:bg-red-50/50'
+                              : isExpanded
+                                ? 'bg-slate-50/80'
+                                : 'hover:bg-slate-50/60'
+                          }`}
+                        >
+                          {/* Col 1: Sequence & Reorder */}
+                          <td className="py-2.5 px-3 align-middle">
+                            <div className="flex items-center justify-center gap-1">
+                              <span
+                                className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${
+                                  isDep
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : 'bg-amber-100 text-amber-900'
+                                }`}
+                              >
+                                {idx + 1}
+                              </span>
+                              {canEditSettings && (
+                                <div className="flex flex-col">
                                   <button
                                     type="button"
-                                    onClick={() => handleContributionTargetSelect(null)}
-                                    className="text-[9px] text-slate-500 hover:text-red-600 underline cursor-pointer"
+                                    disabled={idx === 0}
+                                    onClick={() => handleMove(row.clientKey, -1)}
+                                    className="p-0.5 text-slate-400 hover:text-slate-800 disabled:opacity-25"
+                                    title="वर न्या"
                                   >
-                                    काढा
+                                    <ArrowUp className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={idx === rows.length - 1}
+                                    onClick={() => handleMove(row.clientKey, 1)}
+                                    className="p-0.5 text-slate-400 hover:text-slate-800 disabled:opacity-25"
+                                    title="खाली न्या"
+                                  >
+                                    <ArrowDown className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          </td>
+
+                          {/* Col 2: Editable Header + Priority Badge + Auto-Ledger Health */}
+                          <td className="py-2.5 px-3 align-middle min-w-[220px]">
+                            <input
+                              type="text"
+                              disabled={!canEditSettings}
+                              value={row.columnHeaderMr}
+                              onChange={(e) =>
+                                updateRow(row.clientKey, { columnHeaderMr: e.target.value })
+                              }
+                              placeholder="डिमांड कॉलमचे नाव"
+                              className="w-full px-2.5 py-1.5 text-xs font-bold text-slate-900 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#7c1d23]/20 focus:border-[#7c1d23] disabled:bg-slate-50"
+                            />
+                            <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                              <span
+                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-bold rounded border ${meta.pillClass}`}
+                              >
+                                <span>{meta.emoji}</span>
+                                <span>{meta.shortLabel}</span>
+                              </span>
+
+                              {ledgerIssue ? (
+                                <button
+                                  type="button"
+                                  onClick={() => toggleAdvanced(row.clientKey)}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-bold rounded bg-red-100 text-red-700 border border-red-200 hover:bg-red-200"
+                                >
+                                  <AlertTriangle className="w-3 h-3" />
+                                  {ledgerIssue}
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => toggleAdvanced(row.clientKey)}
+                                  title={prinLedgerName ? `लेजर: ${prinLedgerName}` : 'लेजर पहा / बदला'}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-medium rounded bg-slate-100 text-slate-600 hover:bg-slate-200 max-w-[190px] truncate"
+                                >
+                                  <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0" />
+                                  <span className="truncate">{prinLedgerName || 'लेजर ऑटो'}</span>
+                                </button>
+                              )}
+                            </div>
+                          </td>
+
+                          {/* Col 3: Simple Options */}
+                          <td className="py-2.5 px-3 align-middle min-w-[210px]">
+                            {row.itemType === 'LOAN' ? (
+                              <div className="flex flex-wrap items-center gap-2">
+                                <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer select-none">
+                                  <input
+                                    type="checkbox"
+                                    disabled={!canEditSettings}
+                                    checked={row.showBalanceColumn}
+                                    onChange={(e) =>
+                                      updateRow(row.clientKey, {
+                                        showBalanceColumn: e.target.checked
+                                      })
+                                    }
+                                    className="rounded border-slate-300 text-[#7c1d23] focus:ring-[#7c1d23]"
+                                  />
+                                  <span className="font-medium">'बाकी' कॉलम दाखवा</span>
+                                </label>
+                                <button
+                                  type="button"
+                                  onClick={() => toggleAdvanced(row.clientKey)}
+                                  className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100"
+                                  title="वसुली क्रम बदलण्यासाठी क्लिक करा"
+                                >
+                                  {row.loanIntraAllocationOrder === 'PRINCIPAL_FIRST'
+                                    ? 'मुद्दल ➔ व्याज'
+                                    : 'व्याज ➔ मुद्दल'}
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="flex flex-wrap items-center gap-2">
+                                <div className="inline-flex items-center gap-1">
+                                  <span className="text-[11px] text-slate-500">डिफॉल्ट ₹</span>
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    step="1"
+                                    disabled={!canEditSettings}
+                                    value={row.defaultAmountDraft}
+                                    onChange={(e) => {
+                                      const raw = e.target.value;
+                                      const num = raw === '' ? 0 : Math.max(0, Number(raw) || 0);
+                                      updateRow(row.clientKey, {
+                                        defaultAmountDraft: raw,
+                                        defaultAmount: num
+                                      });
+                                    }}
+                                    placeholder="0"
+                                    className="w-20 px-2 py-1 text-xs font-semibold text-right border border-slate-200 rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 disabled:bg-slate-50"
+                                  />
+                                </div>
+
+                                {isContributionEligible(row.itemType) && (
+                                  <button
+                                    type="button"
+                                    disabled={!canEditSettings}
+                                    onClick={() => handleToggleContributionTarget(row.clientKey)}
+                                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-bold border transition-colors ${
+                                      row.isContributionTarget
+                                        ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs'
+                                        : 'bg-white text-slate-500 border-slate-200 hover:border-emerald-300 hover:text-emerald-700'
+                                    }`}
+                                    title="कर्मचाऱ्याची मासिक वर्गणी या कॉलममध्ये आपोआप भरेल"
+                                  >
+                                    <span>{row.isContributionTarget ? '★' : '☆'}</span>
+                                    <span>वर्गणी Auto-Fill</span>
                                   </button>
                                 )}
                               </div>
                             )}
-                            {row.itemType === 'RD' && (
-                              <div className="text-[10px] text-[#9A3412] font-medium">
-                                &gt; १ RD असल्यास फॉर्मवर खाली उप-ओळ तयार होईल
-                              </div>
-                            )}
-                            <div className="flex items-center gap-1">
-                              <span className="text-[10px] text-slate-600">डिफॉल्ट ₹:</span>
-                              <input
-                                type="text"
-                                inputMode="decimal"
-                                disabled={!canEditSettings}
-                                placeholder="0"
-                                value={row.defaultAmountDraft}
-                                onChange={(e) => handleDefaultAmountDraftChange(row.clientKey, e.target.value)}
-                                onBlur={() => handleDefaultAmountBlur(row.clientKey)}
-                                className="w-20 border border-slate-300 rounded px-1 py-0.5 text-right font-mono disabled:bg-slate-100"
-                              />
-                            </div>
-                          </>
-                        )}
-                      </td>
+                          </td>
 
-                      {/* Remove */}
-                      <td className="px-1.5 py-1.5 border border-slate-200 text-center">
-                        <button
-                          type="button"
-                          disabled={!canEditSettings}
-                          onClick={() => handleRemoveRow(row)}
-                          title="काढून टाका"
-                          className="p-1 text-red-600 hover:bg-red-50 rounded cursor-pointer disabled:opacity-30"
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
+                          {/* Col 4: Actions (Advanced Settings Gear + Remove) */}
+                          <td className="py-2.5 px-3 align-middle text-right">
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => toggleAdvanced(row.clientKey)}
+                                className={`p-1.5 rounded-lg border transition-colors ${
+                                  isExpanded || ledgerIssue
+                                    ? 'bg-slate-800 text-white border-slate-800'
+                                    : 'bg-white text-slate-500 border-slate-200 hover:text-slate-800 hover:bg-slate-50'
+                                }`}
+                                title="प्रगत लेजर व नियम पहा / बदला"
+                              >
+                                <SlidersHorizontal className="w-3.5 h-3.5" />
+                              </button>
+
+                              {canEditSettings && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveRow(row.clientKey)}
+                                  className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-400 hover:text-red-600 hover:border-red-200 hover:bg-red-50 transition-colors"
+                                  title="कॉलम काढा"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+
+                        {/* Collapsible Inline Advanced Drawer (Only shown on click or if ledger missing) */}
+                        {isExpanded && (
+                          <tr className="bg-slate-50/90 border-b border-slate-200">
+                            <td colSpan={4} className="px-4 py-3">
+                              <div className="space-y-3">
+                                <div className="flex items-center justify-between">
+                                  <span className="text-[11px] font-bold text-slate-700 flex items-center gap-1.5">
+                                    <SlidersHorizontal className="w-3.5 h-3.5 text-[#7c1d23]" />
+                                    प्रगत लेजर मॅपिंग व नियम — {row.columnHeaderMr || `क्रम ${idx + 1}`}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleAdvanced(row.clientKey)}
+                                    className="text-[11px] font-semibold text-slate-500 hover:text-slate-800"
+                                  >
+                                    लपवा ✕
+                                  </button>
+                                </div>
+
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                  {/* Principal / Deposit Ledger */}
+                                  <div>
+                                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                                      {row.itemType === 'LOAN'
+                                        ? 'कर्ज मुद्दल जमा लेजर *'
+                                        : 'ठेव / जमा लेजर *'}
+                                    </label>
+                                    <SearchableSelect
+                                      disabled={!canEditSettings}
+                                      options={buildFlexibleLedgerOptions(
+                                        ledgers,
+                                        row.itemType,
+                                        'principal'
+                                      )}
+                                      value={row.principalOrDepositLedgerID ?? ''}
+                                      onChange={(val) =>
+                                        updateRow(row.clientKey, {
+                                          principalOrDepositLedgerID: val ? Number(val) : null
+                                        })
+                                      }
+                                      placeholder="लेजर निवडा..."
+                                    />
+                                  </div>
+
+                                  {/* Loan-specific ledgers & rules */}
+                                  {row.itemType === 'LOAN' && (
+                                    <>
+                                      <div>
+                                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                                          चालू व्याज उत्पन्न लेजर *
+                                        </label>
+                                        <SearchableSelect
+                                          disabled={!canEditSettings}
+                                          options={buildFlexibleLedgerOptions(
+                                            ledgers,
+                                            'LOAN',
+                                            'interest'
+                                          )}
+                                          value={row.interestLedgerID ?? ''}
+                                          onChange={(val) =>
+                                            updateRow(row.clientKey, {
+                                              interestLedgerID: val ? Number(val) : null
+                                            })
+                                          }
+                                          placeholder="व्याज लेजर निवडा..."
+                                        />
+                                      </div>
+
+                                      <div>
+                                        <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                                          येणे व्याज लेजर (ऐच्छिक)
+                                        </label>
+                                        <SearchableSelect
+                                          disabled={!canEditSettings}
+                                          options={buildFlexibleLedgerOptions(
+                                            ledgers,
+                                            'LOAN',
+                                            'receivable',
+                                            '— काहीही नाही (ऐच्छिक) —'
+                                          )}
+                                          value={row.receivableInterestLedgerID ?? ''}
+                                          onChange={(val) =>
+                                            updateRow(row.clientKey, {
+                                              receivableInterestLedgerID: val ? Number(val) : null
+                                            })
+                                          }
+                                          placeholder="ऐच्छिक..."
+                                        />
+                                      </div>
+
+                                      <div>
+                                        <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                                          थकीत दंडव्याज लेजर (ऐच्छिक)
+                                        </label>
+                                        <SearchableSelect
+                                          disabled={!canEditSettings}
+                                          options={buildFlexibleLedgerOptions(
+                                            ledgers,
+                                            'LOAN',
+                                            'overdue',
+                                            '— काहीही नाही (ऐच्छिक) —'
+                                          )}
+                                          value={row.overdueInterestLedgerID ?? ''}
+                                          onChange={(val) =>
+                                            updateRow(row.clientKey, {
+                                              overdueInterestLedgerID: val ? Number(val) : null
+                                            })
+                                          }
+                                          placeholder="ऐच्छिक..."
+                                        />
+                                      </div>
+
+                                      <div className="md:col-span-2 flex flex-wrap items-center gap-4 pt-1 border-t border-slate-200/70">
+                                        <div className="flex items-center gap-2">
+                                          <label className="text-[11px] font-bold text-slate-600">
+                                            कर्जांतर्गत वसुली क्रम:
+                                          </label>
+                                          <select
+                                            disabled={!canEditSettings}
+                                            value={row.loanIntraAllocationOrder || 'INTEREST_FIRST'}
+                                            onChange={(e) =>
+                                              updateRow(row.clientKey, {
+                                                loanIntraAllocationOrder: e.target.value as
+                                                  | 'INTEREST_FIRST'
+                                                  | 'PRINCIPAL_FIRST'
+                                              })
+                                            }
+                                            className="px-2.5 py-1 text-xs rounded-lg border border-slate-200 bg-white font-semibold text-slate-700"
+                                          >
+                                            <option value="INTEREST_FIRST">
+                                              आधी व्याज, नंतर मुद्दल (प्रमाणित)
+                                            </option>
+                                            <option value="PRINCIPAL_FIRST">
+                                              आधी मुद्दल, नंतर व्याज
+                                            </option>
+                                          </select>
+                                        </div>
+
+                                        <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
+                                          <input
+                                            type="checkbox"
+                                            disabled={!canEditSettings}
+                                            checked={row.includeOverduePenalInterest}
+                                            onChange={(e) =>
+                                              updateRow(row.clientKey, {
+                                                includeOverduePenalInterest: e.target.checked
+                                              })
+                                            }
+                                            className="rounded border-slate-300 text-[#7c1d23]"
+                                          />
+                                          <span className="font-medium">
+                                            थकीत दंडव्याज डिमांडमध्ये समाविष्ट करा
+                                          </span>
+                                        </label>
+                                      </div>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                      </React.Fragment>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
-      )}
+      </div>
     </div>
   );
 }

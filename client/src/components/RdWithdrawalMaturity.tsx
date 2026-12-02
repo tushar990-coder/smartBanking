@@ -4,6 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import SearchableSelect from './SearchableSelect';
 import BankLedgerSelect from './common/BankLedgerSelect';
 import CashLedgerReflectBadge from './common/CashLedgerReflectBadge';
+import CbsDateInput from './common/CbsDateInput';
 
 interface RdAccount {
   rdAccountID: number;
@@ -1373,8 +1374,7 @@ export default function RdWithdrawalMaturity({
                         <label className={labelClass}>
                           मुदतपूर्ती पावती तारीख (Maturity Payout Date) <span className="text-red-500">*</span>
                         </label>
-                        <input
-                          type="date"
+                        <CbsDateInput
                           value={closureDate}
                           onChange={(e) => setClosureDate(e.target.value)}
                           className={inputClass}
@@ -1392,8 +1392,7 @@ export default function RdWithdrawalMaturity({
                         <label className={labelClass}>
                           बंद केल्याची तारीख (Closure Date) <span className="text-red-500">*</span>
                         </label>
-                        <input
-                          type="date"
+                        <CbsDateInput
                           value={closureDate}
                           onChange={(e) => {
                             setClosureDate(e.target.value);
@@ -1414,8 +1413,7 @@ export default function RdWithdrawalMaturity({
                         <label className={labelClass}>
                           नूतनीकरण तारीख (Renewal Date) <span className="text-red-500">*</span>
                         </label>
-                        <input
-                          type="date"
+                        <CbsDateInput
                           value={closureDate}
                           onChange={(e) => setClosureDate(e.target.value)}
                           className={inputClass}

@@ -5,6 +5,7 @@ import AddLoanRecoveryExpenseModal from './common/AddLoanRecoveryExpenseModal';
 import { useAuth } from '../context/AuthContext';
 import { getBusinessDateStr } from '../utils/businessDateUtils';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
+import CbsDateInput from './common/CbsDateInput';
 
 interface CaseReportItem {
   caseId: number;
@@ -380,8 +381,8 @@ export default function Sec101LegalReports({
             <option value="STAYED">स्थगिती (STAYED)</option>
             <option value="CLOSED_RECOVERED">वसूल / बंद</option>
           </select>
-          <input type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} title="या तारखेपासून" className="border border-gray-300 rounded-md px-2 py-1 text-xs" />
-          <input type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} title="या तारखेपर्यंत" className="border border-gray-300 rounded-md px-2 py-1 text-xs" />
+          <CbsDateInput value={fromDate} onChange={(e) => setFromDate(e.target.value)} title="या तारखेपासून" className="border border-gray-300 rounded-md px-2 py-1 text-xs" />
+          <CbsDateInput value={toDate} onChange={(e) => setToDate(e.target.value)} title="या तारखेपर्यंत" className="border border-gray-300 rounded-md px-2 py-1 text-xs" />
         </div>
       </div>
 

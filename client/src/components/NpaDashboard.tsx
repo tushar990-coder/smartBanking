@@ -3,6 +3,7 @@ import axios from 'axios';
 import { AlertOctagon, Building2, Calculator, FileSpreadsheet, Settings, ShieldAlert, ShieldCheck, Users } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
+import CbsDateInput from './common/CbsDateInput';
 
 interface NpaDashboardProps {
   onNavigate?: (tab: string, params?: any) => void;
@@ -137,8 +138,7 @@ const NpaDashboard: React.FC<NpaDashboardProps> = ({ onNavigate }) => {
             </select>
           </div>
 
-          <input
-            type="date"
+          <CbsDateInput
             value={runDate}
             onChange={(e) => setRunDate(e.target.value)}
             className="h-7 px-2 border border-slate-300 rounded-sm text-[11px] font-mono font-bold bg-white focus:outline-none focus:border-primary"

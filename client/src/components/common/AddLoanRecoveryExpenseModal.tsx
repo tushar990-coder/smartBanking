@@ -5,6 +5,7 @@ import SearchableSelect from '../SearchableSelect';
 import BankLedgerSelect from './BankLedgerSelect';
 import { useAuth } from '../../context/AuthContext';
 import { getBusinessDateStr } from '../../utils/businessDateUtils';
+import CbsDateInput from './CbsDateInput';
 
 export interface AddLoanRecoveryExpenseModalProps {
   isOpen: boolean;
@@ -409,8 +410,7 @@ export default function AddLoanRecoveryExpenseModal({
             </div>
             <div>
               <label className="font-bold text-gray-800 block mb-1">खर्च तारीख:</label>
-              <input
-                type="date"
+              <CbsDateInput
                 value={expenseDate}
                 onChange={(e) => setExpenseDate(e.target.value)}
                 required

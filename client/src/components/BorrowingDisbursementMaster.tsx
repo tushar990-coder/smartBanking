@@ -11,6 +11,7 @@ import SearchableSelect, { SearchableSelectOption } from './SearchableSelect';
 import BankLedgerSelect from './common/BankLedgerSelect';
 import { useAuth } from '../context/AuthContext';
 import { getBusinessDateStr } from '../utils/businessDateUtils';
+import CbsDateInput from './common/CbsDateInput';
 
 interface BorrowingDisbursementMasterProps {
   onNavigate?: (tab: string, params?: any) => void;
@@ -286,8 +287,7 @@ export default function BorrowingDisbursementMaster({ onNavigate }: BorrowingDis
             <div className="grid grid-cols-1 md:grid-cols-5 gap-2.5">
               <div>
                 <label className="block font-bold text-slate-700 mb-0.5">निधी प्राप्ती दिनांक *</label>
-                <input
-                  type="date"
+                <CbsDateInput
                   value={form.disbursementDate}
                   onChange={(e) => setForm((p) => ({ ...p, disbursementDate: e.target.value }))}
                   className="w-full border border-slate-300 rounded px-2 py-1.5 font-mono"

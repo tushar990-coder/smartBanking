@@ -46,6 +46,7 @@ import {
 } from 'lucide-react';
 import LoanApplicationPrintModal from './LoanApplicationPrintModal';
 import DepositCollateralSelectorModal, { EligibleDeposit } from './DepositCollateralSelectorModal';
+import CbsDateInput from './common/CbsDateInput';
 
 export interface Member extends MemberOption {
   name?: string;
@@ -2075,8 +2076,7 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
                     <label className={labelClass}>
                       अर्ज दिनांक (Date) <span className="text-red-500">*</span>
                     </label>
-                    <input
-                      type="date"
+                    <CbsDateInput
                       name="applicationDate"
                       value={formData.applicationDate ? formData.applicationDate.split('T')[0] : ''}
                       onChange={handleInputChange}
@@ -2341,8 +2341,7 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
                 <div className="grid grid-cols-2 gap-2">
                   <div>
                     <label className={labelClass}>पहिले हप्ता दि. (First Due)</label>
-                    <input
-                      type="date"
+                    <CbsDateInput
                       name="firstInstallmentDate"
                       value={formData.firstInstallmentDate ? formData.firstInstallmentDate.split('T')[0] : ''}
                       onChange={handleInputChange}
@@ -2352,8 +2351,7 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
 
                   <div>
                     <label className={labelClass}>परतफेड दि. (Maturity)</label>
-                    <input
-                      type="date"
+                    <CbsDateInput
                       name="maturityDate"
                       value={formData.maturityDate ? formData.maturityDate.split('T')[0] : ''}
                       onChange={handleInputChange}
@@ -3727,8 +3725,7 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
 
                     <div>
                       <label className="text-[10px] font-bold text-gray-700 mb-0.5 block">व्हॅल्युएशन दिनांक (Valuation Date)</label>
-                      <input
-                        type="date"
+                      <CbsDateInput
                         value={goldForm.valuationDate}
                         onChange={(e) => setGoldForm(prev => ({ ...prev, valuationDate: e.target.value }))}
                         className={`${inputClass} bg-white`}

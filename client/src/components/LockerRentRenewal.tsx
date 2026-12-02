@@ -18,6 +18,7 @@ import {
   XCircle
 } from 'lucide-react';
 import BankLedgerSelect from './common/BankLedgerSelect';
+import CbsDateInput from './common/CbsDateInput';
 
 interface PendingRenewal {
   allotmentID: number;
@@ -511,8 +512,7 @@ const LockerRentRenewal: React.FC<LockerRentRenewalProps> = ({ onNavigate, vouch
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
                   <label className={labelClass}>जमा दिनांक (Payment Date)</label>
-                  <input
-                    type="date"
+                  <CbsDateInput
                     value={payData.paymentDate}
                     readOnly
                     className={`${inputClass} bg-slate-100 cursor-not-allowed`}
@@ -771,8 +771,7 @@ const LockerRentRenewal: React.FC<LockerRentRenewalProps> = ({ onNavigate, vouch
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
                   <label className={labelClass}>जमा दिनांक (Payment Date) *</label>
-                  <input
-                    type="date"
+                  <CbsDateInput
                     value={payData.paymentDate}
                     readOnly={true}
                     disabled={true}

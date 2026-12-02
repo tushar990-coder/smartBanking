@@ -30,6 +30,7 @@ import {
   FileCheck,
   ChevronsUpDown
 } from 'lucide-react';
+import CbsDateInput from './common/CbsDateInput';
 
 interface CategoryConfig {
   categoryCode: string;
@@ -718,8 +719,7 @@ export default function SwanidhiReport() {
               <div className="flex items-center gap-1.5">
                 <Calendar className="w-3.5 h-3.5 text-primary" />
                 <label className="font-bold text-gray-700 whitespace-nowrap">दिनांक:</label>
-                <input
-                  type="date"
+                <CbsDateInput
                   value={asOnDate}
                   onChange={e => setAsOnDate(e.target.value)}
                   className="px-2 py-1 border border-gray-300 rounded-sm focus:ring-1 focus:ring-primary focus:border-primary font-medium text-gray-800 bg-white h-[30px]"

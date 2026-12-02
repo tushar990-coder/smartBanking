@@ -5,6 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import BankLedgerSelect from './common/BankLedgerSelect';
 import { RawLedgerItem } from '../utils/bankLedgerUtils';
 import { isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
+import CbsDateInput from './common/CbsDateInput';
 
 interface Category {
   categoryID: number;
@@ -386,8 +387,7 @@ const AssetPurchaseForm: React.FC<AssetPurchaseFormProps> = ({ onNavigate, vouch
               </div>
               <div>
                 <label className="block text-[11px] font-medium text-gray-600 mb-0.5">बिल दिनांक (Invoice Date) *</label>
-                <input 
-                  type="date" 
+                <CbsDateInput 
                   name="invoiceDate" 
                   value={formData.purchase.invoiceDate} 
                   readOnly={true}

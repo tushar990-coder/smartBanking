@@ -11,6 +11,7 @@ import {
   Calendar
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
+import CbsDateInput from './common/CbsDateInput';
 
 interface WaiverRecord {
   loanCollectionID: number;
@@ -263,8 +264,7 @@ export default function InterestWaiverRegister() {
             {/* From Date */}
             <div className="flex items-center gap-1">
               <label className="text-[11px] font-semibold text-gray-600 whitespace-nowrap">पासून:</label>
-              <input
-                type="date"
+              <CbsDateInput
                 value={startDate}
                 onChange={(e) => setStartDate(e.target.value)}
                 className="h-6 border border-gray-300 rounded-sm px-1 text-[11px] font-medium bg-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary w-28"
@@ -274,8 +274,7 @@ export default function InterestWaiverRegister() {
             {/* To Date */}
             <div className="flex items-center gap-1">
               <label className="text-[11px] font-semibold text-gray-600 whitespace-nowrap">पर्यंत:</label>
-              <input
-                type="date"
+              <CbsDateInput
                 value={endDate}
                 onChange={(e) => setEndDate(e.target.value)}
                 className="h-6 border border-gray-300 rounded-sm px-1 text-[11px] font-medium bg-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary w-28"

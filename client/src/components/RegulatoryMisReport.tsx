@@ -32,6 +32,7 @@ import {
   AlertTriangle,
   X
 } from 'lucide-react';
+import CbsDateInput from './common/CbsDateInput';
 
 interface SansthaInfo {
   sansthaName: string;
@@ -676,8 +677,7 @@ export default function RegulatoryMisReport() {
 
           <div className="flex items-center gap-2">
             <label className="font-bold text-gray-700">अखेर दिनांक:</label>
-            <input 
-              type="date" 
+            <CbsDateInput 
               value={asOnDate} 
               onChange={(e) => setAsOnDate(e.target.value)}
               className="px-2.5 py-1 border border-gray-300 rounded-sm focus:ring-1 focus:ring-primary focus:border-primary font-medium text-gray-800 bg-white h-[30px]"
@@ -792,8 +792,7 @@ export default function RegulatoryMisReport() {
                 </div>
                 <div>
                   <label className="text-gray-600 block font-semibold mb-0.5">निवडणूक / पदभार दिनांक:</label>
-                  <input
-                    type="date"
+                  <CbsDateInput
                     disabled={isLocked}
                     value={generalInfo.electionDate}
                     onChange={(e) => setGeneralInfo({ ...generalInfo, electionDate: e.target.value })}
@@ -1934,8 +1933,7 @@ export default function RegulatoryMisReport() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-3 pt-2.5 border-t border-amber-200">
                 <div>
                   <span className="text-gray-700 block font-semibold mb-0.5">घोषणा दिनांक:</span>
-                  <input
-                    type="date"
+                  <CbsDateInput
                     disabled={isLocked}
                     value={other.declarationDate}
                     onChange={(e) => setOther({ ...other, declarationDate: e.target.value })}

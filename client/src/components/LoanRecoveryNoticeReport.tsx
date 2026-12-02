@@ -3,6 +3,7 @@ import axios from 'axios';
 import { exportHtmlElementToPdf } from '../utils/daybookPdfExport';
 import { Printer, Download, FileText } from 'lucide-react';
 import SearchableSelect from './SearchableSelect';
+import CbsDateInput from './common/CbsDateInput';
 
 interface LoanAccountOption {
   value: string;
@@ -413,8 +414,7 @@ export default function LoanRecoveryNoticeReport() {
             <label className="text-[11px] font-semibold text-gray-700 mb-0.5 block">
               २. नोटीस दिनांक:
             </label>
-            <input
-              type="date"
+            <CbsDateInput
               value={noticeDate}
               onChange={(e) => setNoticeDate(e.target.value)}
               className="w-full h-6 border border-gray-300 rounded-sm px-2 text-[11px] text-gray-800 focus:ring-1 focus:ring-primary focus:border-primary focus:outline-none"

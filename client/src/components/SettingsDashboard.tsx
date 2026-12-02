@@ -28,7 +28,6 @@ import DataImportMaster from './DataImportMaster';
 import CommitteeMaster from './CommitteeMaster';
 import YearEndClosure from './YearEndClosure';
 import DatabaseBackup from './DatabaseBackup';
-import ThemeSettingsMaster from './ThemeSettingsMaster';
 import LicenseMaster from './LicenseMaster';
 import SystemUpdateMaster from './SystemUpdateMaster';
 import CashSchemeSettingMaster from './CashSchemeSettingMaster';
@@ -77,7 +76,6 @@ const SettingsDashboard: React.FC<SettingsDashboardProps> = ({ defaultCategory, 
   const subTabs: Record<string, { id: string; label: string; icon?: string }[]> = {
     'general': [
       { id: 'sanstha', label: 'संस्था माहिती (Sanstha Profile)', icon: '🏛️' },
-      { id: 'theme-settings', label: 'थीम व डिझाईन (Theme & Colors)', icon: '🎨' },
       { id: 'branch', label: 'शाखा माहिती (Branch Master)', icon: '🏢' },
       { id: 'branch-ledger-ob', label: 'शाखानिहाय लेजर शिल्लक (Branch Ledger OB)', icon: '⚖️' },
       { id: 'department', label: 'विभाग माहिती (Department Master)', icon: '📁' },
@@ -133,8 +131,6 @@ const SettingsDashboard: React.FC<SettingsDashboardProps> = ({ defaultCategory, 
     switch (activeSubTab) {
       case 'system-update': return <SystemUpdateMaster />;
       case 'sanstha': return <SansthaMaster />;
-      case 'theme-settings-sub':
-      case 'theme-settings': return <ThemeSettingsMaster />;
       case 'branch': return <BranchMaster onNavigateToOpeningBalance={() => {
         setActiveTab('opening-balance');
         setActiveSubTab('branch-ledger-ob');
@@ -234,10 +230,10 @@ const SettingsDashboard: React.FC<SettingsDashboardProps> = ({ defaultCategory, 
             <button
               key={subTab.id}
               onClick={() => setActiveSubTab(subTab.id)}
-              className={`w-full text-left px-2.5 py-1.5 text-[11px] font-semibold rounded-sm mb-0.5 transition-all flex items-center cursor-pointer ${
+              className={`w-full text-left px-2.5 py-1.5 text-[11px] font-semibold rounded-md mb-0.5 transition-all flex items-center cursor-pointer ${
                 activeSubTab === subTab.id
-                  ? 'bg-amber-50/90 text-primary border-l-3 border-primary shadow-2xs font-bold'
-                  : 'text-gray-700 hover:bg-gray-100/80 hover:text-gray-900'
+                  ? 'bg-[#FDF4EF] text-[#7C2418] border-l-3 border-[#9A3412] shadow-2xs font-bold'
+                  : 'text-[#5A1A14]/80 hover:bg-amber-50/70 hover:text-[#4A1410]'
               }`}
             >
               <span className="mr-2 text-xs">{subTab.icon || '›'}</span>
@@ -247,7 +243,7 @@ const SettingsDashboard: React.FC<SettingsDashboardProps> = ({ defaultCategory, 
         </div>
 
         {/* Component Content Area */}
-        <div className="flex-1 bg-white border border-gray-200 rounded-sm shadow-sm overflow-y-auto p-2 min-h-[550px]">
+        <div className="flex-1 bg-[#FFFBF7]/60 border border-amber-200/80 rounded-lg shadow-sm overflow-y-auto p-2 min-h-[550px]">
           {renderComponent()}
         </div>
       </div>

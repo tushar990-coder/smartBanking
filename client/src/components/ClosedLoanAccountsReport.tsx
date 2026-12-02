@@ -3,6 +3,7 @@ import axios from 'axios';
 import { RefreshCw, Search, CheckCircle2 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import CbsReportLayout, { formatDisplayDate, CbsPaperSize } from './common/CbsReportLayout';
+import CbsDateInput from './common/CbsDateInput';
 
 interface SansthaHeaderInfo {
   sansthaID?: number;
@@ -366,8 +367,7 @@ export default function ClosedLoanAccountsReport() {
         <>
           <div className="flex items-center gap-1">
             <label className="text-[10.5px] font-semibold text-slate-700 whitespace-nowrap">पासून:</label>
-            <input
-              type="date"
+            <CbsDateInput
               value={fromDate}
               onChange={e => setFromDate(e.target.value)}
               className="h-6 border border-slate-300 rounded px-1.5 text-[10.5px] font-mono bg-white focus:outline-none focus:border-primary"
@@ -375,8 +375,7 @@ export default function ClosedLoanAccountsReport() {
           </div>
           <div className="flex items-center gap-1">
             <label className="text-[10.5px] font-semibold text-slate-700 whitespace-nowrap">पर्यंत:</label>
-            <input
-              type="date"
+            <CbsDateInput
               value={toDate}
               onChange={e => setToDate(e.target.value)}
               className="h-6 border border-slate-300 rounded px-1.5 text-[10.5px] font-mono bg-white focus:outline-none focus:border-primary"

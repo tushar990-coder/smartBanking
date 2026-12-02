@@ -16,6 +16,7 @@ import {
   Building,
   LayoutDashboard
 } from 'lucide-react';
+import CbsDateInput from './common/CbsDateInput';
 
 const fmt = (n: number) => '₹ ' + (Number(n) || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
@@ -348,8 +349,7 @@ export default function CashDenominationEntry({ onNavigate, initialCashierId }: 
 
                   <div className="flex items-center bg-slate-100 border border-gray-200 rounded-sm px-2 py-0.5 text-xs">
                     <Calendar size={12} className="mr-1 text-gray-500" />
-                    <input 
-                      type="date"
+                    <CbsDateInput
                       value={selectedDate}
                       onChange={(e) => setSelectedDate(e.target.value)}
                       className="bg-transparent font-semibold text-gray-800 outline-none cursor-pointer text-xs"

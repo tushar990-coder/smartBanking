@@ -28,6 +28,7 @@ import toast from 'react-hot-toast';
 import * as XLSX from 'xlsx';
 import { transliterateMarathi } from '../utils/transliterateMarathi';
 import { isValidAadhaar, isValidPAN } from '../utils/kycValidation';
+import CbsDateInput from './common/CbsDateInput';
 
 export interface BulkCustomerRow {
   id: string; // unique client id
@@ -2180,8 +2181,7 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
                     </td>
 
                     <td className="p-0 border-r border-slate-200 align-middle">
-                      <input
-                        type="date"
+                      <CbsDateInput
                         max={new Date().toISOString().slice(0, 10)}
                         value={row.birthDate}
                         onChange={(e) => handleCellChange(row.id, 'birthDate', e.target.value)}

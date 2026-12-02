@@ -759,19 +759,19 @@ const convertMarathiDigits = (val: string): string => {
   const inputClass = "w-full border border-gray-300 rounded px-2.5 py-1.5 text-xs text-gray-800 bg-white focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary transition-all";
 
   return (
-    <div className="p-2 sm:p-4 max-w-7xl mx-auto bg-slate-50/50 min-h-screen font-sans pb-10">
+    <div className="cbs-page-canvas p-2 sm:p-3 max-w-7xl mx-auto min-h-screen font-sans pb-10">
       
-      {/* 🏛️ Top Header Bar (Matching SavingOpeningBalance.tsx) */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 mb-3 bg-white p-3 rounded-sm border border-gray-200 shadow-2xs">
+      {/* 🏛️ Top Header Bar */}
+      <div className="cbs-top-banner flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 mb-3 p-3">
         <div className="flex items-center gap-2.5">
-          <div className="p-2 bg-primary/10 text-primary border border-primary/20 rounded">
+          <div className="p-2 bg-[#FDF4EF] text-[#7C2418] border border-amber-300/80 rounded-lg">
             <BookOpen className="w-5 h-5" />
           </div>
           <div>
-            <h1 className="text-sm font-bold text-gray-900 flex items-center gap-2">
+            <h1 className="text-sm font-bold text-[#4A1410] flex items-center gap-2">
               <span>खाते माहिती (Ledger Master) व खातावणी संरचना</span>
             </h1>
-            <p className="text-[11px] text-gray-500 font-medium">
+            <p className="text-[11px] text-[#7A5045] font-medium">
               Core Banking System • सामान्य खातेवही (General Ledger), बँक, रोख व नफा-तोटा खाती व्यवस्थापन
             </p>
           </div>
@@ -782,7 +782,7 @@ const convertMarathiDigits = (val: string): string => {
           <button
             type="button"
             onClick={resetForm}
-            className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-sm text-xs font-bold flex items-center gap-1.5 transition-all shadow-2xs cursor-pointer border border-slate-300"
+            className="px-3 py-1.5 bg-[#FFFBF7] hover:bg-[#FDF4EF] text-[#5A1A14] rounded-md text-xs font-bold flex items-center gap-1.5 transition-all shadow-2xs cursor-pointer border border-amber-300/80"
             title="नवीन नोंद फॉर्म सुरू करा"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -796,7 +796,7 @@ const convertMarathiDigits = (val: string): string => {
               fetchGroups();
               setShowListModal(true);
             }}
-            className="px-3.5 py-1.5 bg-primary hover:opacity-90 text-white rounded-sm text-xs font-bold flex items-center gap-1.5 transition-all shadow-xs cursor-pointer"
+            className="cbs-btn-primary px-3.5 py-1.5 rounded-md text-xs font-bold flex items-center gap-1.5 transition-all shadow-xs cursor-pointer"
             title="सर्व खाती यादी पॉप-अप मध्ये पहा"
           >
             <Layers className="w-4 h-4" />
@@ -1180,7 +1180,7 @@ const convertMarathiDigits = (val: string): string => {
         {/* 📊 CLEAN FLAT TABLE VIEW (Default - Simple, Direct, No Clutter) */}
         {viewMode === 'flat' ? (
           <div className="overflow-x-auto max-h-[520px] overflow-y-auto">
-            <table className="min-w-full divide-y divide-gray-200 text-[11px] text-left leading-tight border-collapse">
+            <table className="cbs-list-table min-w-full text-left border-collapse">
               <thead className="bg-primary text-white sticky top-0 z-10 shadow-xs">
                 <tr>
                   <th className="px-2.5 py-1.5 border-r border-amber-400 font-bold text-center w-20 whitespace-nowrap">खाते क्र. (ID)</th>
@@ -1408,37 +1408,40 @@ const convertMarathiDigits = (val: string): string => {
 
       {/* 📋 POP-UP MODAL LIST (Matching SavingOpeningBalance.tsx) */}
       {showListModal && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 p-3 sm:p-5">
-          <div className="bg-white rounded-sm shadow-2xl border border-gray-200 w-full max-w-[97vw] xl:max-w-[1460px] max-h-[90vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+        <div className="fixed inset-0 bg-[#3B100C]/60 backdrop-blur-xs flex items-center justify-center z-50 p-3 sm:p-5">
+          <div className="cbs-list-modal-shell w-full max-w-[98vw] xl:max-w-[1540px] max-h-[90vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150">
             
             {/* Modal Header */}
-            <div className="p-3 bg-primary text-white flex items-center justify-between">
+            <div
+              className="px-4 py-2.5 text-white flex items-center justify-between border-b border-amber-400/30"
+              style={{ background: 'linear-gradient(135deg, #5A1A14 0%, #9A3412 58%, #B44814 100%)' }}
+            >
               <div className="flex items-center gap-2">
-                <BookOpen className="w-5 h-5" />
+                <BookOpen className="w-5 h-5 text-amber-200" />
                 <h2 className="text-sm font-bold">नोंदवलेली सामान्य खाती यादी (Registered Ledgers List)</h2>
-                <span className="bg-white/20 text-white text-[10px] font-bold px-2 py-0.5 rounded-full">
+                <span className="bg-white/20 text-amber-50 text-[10px] font-bold px-2 py-0.5 rounded-full border border-amber-200/30">
                   एकूण: {totalLedgersCount}
                 </span>
               </div>
               <button
                 type="button"
                 onClick={() => setShowListModal(false)}
-                className="p-1 text-white/80 hover:text-white hover:bg-white/10 rounded transition-all cursor-pointer"
+                className="p-1 text-amber-100 hover:text-white hover:bg-white/15 rounded-md transition-all cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             {/* Modal Filter Controls */}
-            <div className="p-3 bg-slate-100 border-b border-gray-200 flex flex-col sm:flex-row items-center justify-between gap-2.5">
+            <div className="p-2.5 bg-[#FDF4EF] border-b border-amber-200/80 flex flex-col sm:flex-row items-center justify-between gap-2.5">
               <div className="relative flex-1 w-full sm:w-80">
-                <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400" />
+                <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[#9A3412]" />
                 <input
                   type="text"
                   placeholder="खाते क्र., नाव किंवा इंग्रजी नावाने शोधा..."
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
-                  className="w-full pl-8 pr-7 py-1 text-xs border border-gray-300 rounded bg-white focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary"
+                  className="w-full pl-8 pr-7 py-1 text-xs border border-amber-300/80 rounded-md bg-white text-[#4A1410] focus:outline-none focus:ring-1 focus:ring-[#9A3412]"
                 />
                 {searchTerm && (
                   <button
@@ -1455,7 +1458,7 @@ const convertMarathiDigits = (val: string): string => {
                 <button
                   type="button"
                   onClick={exportToExcel}
-                  className="px-3.5 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded text-xs font-bold flex items-center gap-1.5 transition-all shadow-2xs cursor-pointer"
+                  className="px-3.5 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-md text-xs font-bold flex items-center gap-1.5 transition-all shadow-2xs cursor-pointer"
                 >
                   <FileSpreadsheet className="w-4 h-4" />
                   <span>एक्सेल डाऊनलोड</span>
@@ -1464,8 +1467,8 @@ const convertMarathiDigits = (val: string): string => {
             </div>
 
             {/* Modal Table Content (Flat Clean Table) */}
-            <div className="overflow-auto flex-1 p-3">
-              <table className="min-w-full divide-y divide-gray-200 text-[11px] text-left leading-tight border-collapse">
+            <div className="overflow-auto flex-1 p-2.5 bg-[#FFFBF7]">
+              <table className="cbs-list-table min-w-full text-left border-collapse">
                 <thead className="bg-[#5A1A14] text-amber-50 sticky top-0 z-10 shadow-2xs">
                   <tr>
                     <th className="px-2.5 py-1.5 border-r border-amber-400/25 font-bold text-center w-20 whitespace-nowrap">खाते क्र.</th>

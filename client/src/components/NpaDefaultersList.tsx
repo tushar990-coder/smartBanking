@@ -4,6 +4,7 @@ import * as XLSX from 'xlsx';
 import { ArrowLeft, Building2, FileSpreadsheet, Printer } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
+import CbsDateInput from './common/CbsDateInput';
 
 interface NpaDefaultersListProps {
   onBack?: () => void;
@@ -134,8 +135,7 @@ const NpaDefaultersList: React.FC<NpaDefaultersListProps> = ({ onBack }) => {
             </select>
           </div>
 
-          <input
-            type="date"
+          <CbsDateInput
             value={selectedDate}
             onChange={(e) => setSelectedDate(e.target.value)}
             className="h-6 px-2 border border-slate-300 rounded-sm text-[11px] font-mono font-bold bg-white focus:outline-none focus:border-primary"

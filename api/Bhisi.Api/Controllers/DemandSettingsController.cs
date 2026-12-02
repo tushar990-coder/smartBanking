@@ -36,6 +36,16 @@ namespace Bhisi.Api.Controllers
                    acctType.Contains("Bank", StringComparison.OrdinalIgnoreCase);
         }
 
+        private static int? FilterValidNonCashLedger(
+            Dictionary<int, Ledger> ledgersMap,
+            int? candidateLedgerId)
+        {
+            if (!candidateLedgerId.HasValue || candidateLedgerId.Value <= 0) return null;
+            if (!ledgersMap.TryGetValue(candidateLedgerId.Value, out var ledger)) return null;
+            if (IsCashOrBankLedger(ledger)) return null;
+            return candidateLedgerId.Value;
+        }
+
         private static int? FilterSuggestedLedger(
             Dictionary<int, Ledger> ledgersMap,
             int? candidateLedgerId,
@@ -249,42 +259,14 @@ namespace Bhisi.Api.Controllers
                 .ThenBy(l => l.LedgerName)
                 .ToList();
 
-            // Build non-persisted suggested defaults if institution has not saved settings yet
+            // Always build suggested defaults in cooperative priority order:
+            // Phase 1 (Deposits FIRST): Thrift/Saving -> Deposit Ledgers -> RD -> Pigmy
+            // Phase 2 (Loans SECOND): All active Loan schemes
             var suggestedDefaults = new List<object>();
-            if (!settings.Any())
             {
                 int seq = 1;
-                foreach (var lr in loanRates)
-                {
-                    int? safePrinLedger = FilterSuggestedLedger(ledgersMap, lr.LoanLedgerID, "Assets") ?? lr.LoanLedgerID;
-                    int? safeIntLedger = FilterSuggestedLedger(ledgersMap, lr.InterestLedgerID, "Income") ?? lr.InterestLedgerID;
-                    int? safeRecLedger = FilterSuggestedLedger(ledgersMap, lr.ReceivableInterestLedgerID, "Assets");
-                    int? safeOvdLedger = FilterSuggestedLedger(ledgersMap, lr.OverdueInterestLedgerID, "Income");
 
-                    suggestedDefaults.Add(new
-                    {
-                        demandColumnSettingId = 0,
-                        sequenceOrder = seq++,
-                        columnHeaderMr = !string.IsNullOrWhiteSpace(lr.ShortName) ? lr.ShortName : lr.LoanType,
-                        itemType = "LOAN",
-                        loanRateID = (int?)lr.LoanRateID,
-                        savingSchemeID = (int?)null,
-                        rdSchemeID = (int?)null,
-                        pigmySchemeID = (int?)null,
-                        shareSchemeId = (int?)null,
-                        principalOrDepositLedgerID = safePrinLedger,
-                        interestLedgerID = safeIntLedger,
-                        receivableInterestLedgerID = safeRecLedger,
-                        overdueInterestLedgerID = safeOvdLedger,
-                        showBalanceColumn = true,
-                        includeOverduePenalInterest = false,
-                        loanIntraAllocationOrder = "INTEREST_FIRST",
-                        isContributionTarget = false,
-                        defaultAmount = 0m,
-                        isActive = true
-                    });
-                }
-
+                // 1. Preferred Thrift / Sanjivani Saving Deposit (First priority)
                 var preferredThrift = savingSchemes
                     .OrderByDescending(s => (s.PostingFrequency ?? "").Contains("Year", StringComparison.OrdinalIgnoreCase)
                                             || (s.SchemeName ?? "").Contains("संजीवनी")
@@ -305,7 +287,7 @@ namespace Bhisi.Api.Controllers
                         rdSchemeID = (int?)null,
                         pigmySchemeID = (int?)null,
                         shareSchemeId = (int?)null,
-                        principalOrDepositLedgerID = preferredThrift.SavingLiabilityLedgerID ?? preferredThrift.LedgerID,
+                        principalOrDepositLedgerID = FilterValidNonCashLedger(ledgersMap, preferredThrift.SavingLiabilityLedgerID ?? preferredThrift.LedgerID),
                         interestLedgerID = (int?)null,
                         receivableInterestLedgerID = (int?)null,
                         overdueInterestLedgerID = (int?)null,
@@ -318,7 +300,7 @@ namespace Bhisi.Api.Controllers
                     });
                 }
 
-                // Suggest active Liability Customer Opening Deposit Ledgers (e.g. मेंबर ठेव / ब वर्ग ठेव) not covered by Saving/FD/RD/Pigmy/Share schemes
+                // 2. Active Customer Opening Deposit Ledgers not covered by Saving/FD/RD/Pigmy/Share schemes
                 var schemeMappedIds = savingSchemes.Select(s => s.SavingLiabilityLedgerID ?? s.LedgerID ?? 0)
                     .Concat(rdSchemes.Select(r => r.RdLiabilityLedgerID ?? 0))
                     .Concat(fdSchemes.Select(f => f.FdLiabilityLedgerID ?? 0))
@@ -360,6 +342,7 @@ namespace Bhisi.Api.Controllers
                     });
                 }
 
+                // 3. Active Recurring Deposit (RD) Schemes
                 foreach (var rd in rdSchemes)
                 {
                     suggestedDefaults.Add(new
@@ -373,7 +356,7 @@ namespace Bhisi.Api.Controllers
                         rdSchemeID = (int?)rd.RdSchemeID,
                         pigmySchemeID = (int?)null,
                         shareSchemeId = (int?)null,
-                        principalOrDepositLedgerID = rd.RdLiabilityLedgerID,
+                        principalOrDepositLedgerID = FilterValidNonCashLedger(ledgersMap, rd.RdLiabilityLedgerID),
                         interestLedgerID = (int?)null,
                         receivableInterestLedgerID = (int?)null,
                         overdueInterestLedgerID = (int?)null,
@@ -382,6 +365,67 @@ namespace Bhisi.Api.Controllers
                         loanIntraAllocationOrder = "INTEREST_FIRST",
                         isContributionTarget = false,
                         defaultAmount = rd.MinimumInstallment,
+                        isActive = true
+                    });
+                }
+
+                // 4. Active Pigmy Schemes
+                foreach (var pg in pigmySchemes)
+                {
+                    suggestedDefaults.Add(new
+                    {
+                        demandColumnSettingId = 0,
+                        sequenceOrder = seq++,
+                        columnHeaderMr = pg.SchemeName,
+                        itemType = "PIGMY",
+                        loanRateID = (int?)null,
+                        savingSchemeID = (int?)null,
+                        rdSchemeID = (int?)null,
+                        pigmySchemeID = (int?)pg.PigmySchemeID,
+                        shareSchemeId = (int?)null,
+                        principalOrDepositLedgerID = FilterValidNonCashLedger(ledgersMap, pg.PigmyLiabilityLedgerID),
+                        interestLedgerID = (int?)null,
+                        receivableInterestLedgerID = (int?)null,
+                        overdueInterestLedgerID = (int?)null,
+                        showBalanceColumn = false,
+                        includeOverduePenalInterest = false,
+                        loanIntraAllocationOrder = "INTEREST_FIRST",
+                        isContributionTarget = false,
+                        defaultAmount = 0m,
+                        isActive = true
+                    });
+                }
+
+                // 5. Loan Schemes (Second priority — deducted after deposits!)
+                foreach (var lr in loanRates)
+                {
+                    int? safePrinLedger = FilterSuggestedLedger(ledgersMap, lr.LoanLedgerID, "Assets")
+                        ?? FilterValidNonCashLedger(ledgersMap, lr.LoanLedgerID);
+                    int? safeIntLedger = FilterSuggestedLedger(ledgersMap, lr.InterestLedgerID, "Income")
+                        ?? FilterValidNonCashLedger(ledgersMap, lr.InterestLedgerID);
+                    int? safeRecLedger = FilterSuggestedLedger(ledgersMap, lr.ReceivableInterestLedgerID, "Assets");
+                    int? safeOvdLedger = FilterSuggestedLedger(ledgersMap, lr.OverdueInterestLedgerID, "Income");
+
+                    suggestedDefaults.Add(new
+                    {
+                        demandColumnSettingId = 0,
+                        sequenceOrder = seq++,
+                        columnHeaderMr = !string.IsNullOrWhiteSpace(lr.ShortName) ? lr.ShortName : lr.LoanType,
+                        itemType = "LOAN",
+                        loanRateID = (int?)lr.LoanRateID,
+                        savingSchemeID = (int?)null,
+                        rdSchemeID = (int?)null,
+                        pigmySchemeID = (int?)null,
+                        shareSchemeId = (int?)null,
+                        principalOrDepositLedgerID = safePrinLedger,
+                        interestLedgerID = safeIntLedger,
+                        receivableInterestLedgerID = safeRecLedger,
+                        overdueInterestLedgerID = safeOvdLedger,
+                        showBalanceColumn = true,
+                        includeOverduePenalInterest = false,
+                        loanIntraAllocationOrder = "INTEREST_FIRST",
+                        isContributionTarget = false,
+                        defaultAmount = 0m,
                         isActive = true
                     });
                 }
@@ -406,41 +450,56 @@ namespace Bhisi.Api.Controllers
 
         private static string? ValidateLedgerRole(
             Dictionary<int, Ledger> validLedgersMap,
-            int? ledgerId,
+            ref int? ledgerId,
             bool required,
             string columnHeader,
             string ledgerRoleLabel,
+            List<string> warnings,
             params string[] allowedNatures)
         {
             if (!ledgerId.HasValue || ledgerId.Value <= 0)
             {
+                ledgerId = null;
                 return required
-                    ? $"'{columnHeader}' साठी वैध '{ledgerRoleLabel}' निवडणे आवश्यक आहे."
+                    ? $"'{columnHeader}' साठी '{ledgerRoleLabel}' निवडणे आवश्यक आहे."
                     : null;
             }
 
             if (!validLedgersMap.TryGetValue(ledgerId.Value, out var ledger))
             {
+                if (!required)
+                {
+                    warnings.Add($"'{columnHeader}' मधील पर्यायी '{ledgerRoleLabel}' सक्रिय नसल्यामुळे रिकामे ठेवले आहे.");
+                    ledgerId = null;
+                    return null;
+                }
                 return $"'{columnHeader}' साठी निवडलेले '{ledgerRoleLabel}' सक्रिय लेजर यादीत नाही.";
             }
 
-            string acctType = (ledger.AccountType ?? string.Empty).Trim();
-            if (acctType.Contains("Cash", StringComparison.OrdinalIgnoreCase) ||
-                acctType.Contains("Bank", StringComparison.OrdinalIgnoreCase))
+            if (IsCashOrBankLedger(ledger))
             {
+                if (!required)
+                {
+                    warnings.Add($"'{columnHeader}' मधील पर्यायी '{ledgerRoleLabel}' रोख/बँक लेजर असल्यामुळे रिकामे ठेवले आहे.");
+                    ledgerId = null;
+                    return null;
+                }
                 return $"'{columnHeader}' साठी '{ledgerRoleLabel}' म्हणून रोख/बँक ('{ledger.LedgerName}') लेजर निवडता येत नाही.";
             }
 
+            // Soft advisory only for NatureOfGroup — never hard-block saving!
             string nature = (ledger.AccountGroup?.NatureOfGroup ?? string.Empty).Trim();
-            if (string.IsNullOrWhiteSpace(nature))
+            if (allowedNatures != null && allowedNatures.Length > 0)
             {
-                return $"'{columnHeader}' मधील लेजर '{ledger.LedgerName}' चा खाते गट (NatureOfGroup) कॉन्फिगर केलेला नाही.";
-            }
-
-            if (!allowedNatures.Any(n => string.Equals(n, nature, StringComparison.OrdinalIgnoreCase)))
-            {
-                string expectedStr = string.Join(" / ", allowedNatures);
-                return $"'{columnHeader}' साठी '{ledgerRoleLabel}' मध्ये '{ledger.LedgerName}' ({nature}) लेजर वापरता येत नाही — अपेक्षित खाते गट: {expectedStr}.";
+                if (string.IsNullOrWhiteSpace(nature))
+                {
+                    warnings.Add($"सूचना: '{columnHeader}' मधील '{ledger.LedgerName}' ({ledgerRoleLabel}) चा खाते गट (NatureOfGroup) कॉन्फिगर केलेला नाही.");
+                }
+                else if (!allowedNatures.Any(n => string.Equals(n, nature, StringComparison.OrdinalIgnoreCase)))
+                {
+                    string expectedStr = string.Join(" / ", allowedNatures);
+                    warnings.Add($"सूचना: '{columnHeader}' मध्ये '{ledgerRoleLabel}' साठी '{ledger.LedgerName}' ({nature}) वापरले आहे (सामान्यतः {expectedStr} अपेक्षित).");
+                }
             }
 
             return null;
@@ -501,6 +560,7 @@ namespace Bhisi.Api.Controllers
                 .ToDictionaryAsync(l => l.LedgerID);
 
             var validatedRows = new List<DemandColumnSettingDto>();
+            var warnings = new List<string>();
             int seqCounter = 1;
             var usedLoanIds = new HashSet<int>();
             var usedSavingIds = new HashSet<int>();
@@ -545,13 +605,17 @@ namespace Bhisi.Api.Controllers
                     }
                     if (string.IsNullOrWhiteSpace(header)) header = !string.IsNullOrWhiteSpace(lr.ShortName) ? lr.ShortName : lr.LoanType;
 
-                    var intErr = ValidateLedgerRole(validLedgersMap, intLedger, true, header, "चालू व्याज उत्पन्न लेजर", "Income");
+                    // Auto-resolve missing ledgers directly from Loan Scheme Master
+                    if (!prinLedger.HasValue || prinLedger.Value <= 0) prinLedger = lr.LoanLedgerID;
+                    if (!intLedger.HasValue || intLedger.Value <= 0) intLedger = lr.InterestLedgerID;
+
+                    var intErr = ValidateLedgerRole(validLedgersMap, ref intLedger, true, header, "चालू व्याज उत्पन्न लेजर", warnings, "Income");
                     if (intErr != null) return BadRequest(intErr);
 
-                    var recErr = ValidateLedgerRole(validLedgersMap, recIntLedger, false, header, "येणे व्याज लेजर", "Assets");
+                    var recErr = ValidateLedgerRole(validLedgersMap, ref recIntLedger, false, header, "येणे व्याज लेजर", warnings, "Assets");
                     if (recErr != null) return BadRequest(recErr);
 
-                    var ovdErr = ValidateLedgerRole(validLedgersMap, ovdIntLedger, false, header, "थकीत दंडव्याज उत्पन्न लेजर", "Income");
+                    var ovdErr = ValidateLedgerRole(validLedgersMap, ref ovdIntLedger, false, header, "थकीत दंडव्याज उत्पन्न लेजर", warnings, "Income");
                     if (ovdErr != null) return BadRequest(ovdErr);
                 }
                 else if (type == "THRIFT_SAVING")
@@ -565,6 +629,7 @@ namespace Bhisi.Api.Controllers
                         return BadRequest($"ठेव योजना '{ss.SchemeName ?? ss.SchemeCode}' एकापेक्षा जास्त वेळा जोडता येत नाही.");
                     }
                     if (string.IsNullOrWhiteSpace(header)) header = ss.SchemeName ?? "संजीवनी ठेव";
+                    if (!prinLedger.HasValue || prinLedger.Value <= 0) prinLedger = ss.SavingLiabilityLedgerID ?? ss.LedgerID;
                 }
                 else if (type == "DEPOSIT_LEDGER")
                 {
@@ -589,6 +654,7 @@ namespace Bhisi.Api.Controllers
                         return BadRequest($"RD योजना '{rds.SchemeName}' एकापेक्षा जास्त वेळा जोडता येत नाही.");
                     }
                     if (string.IsNullOrWhiteSpace(header)) header = rds.SchemeName;
+                    if (!prinLedger.HasValue || prinLedger.Value <= 0) prinLedger = rds.RdLiabilityLedgerID;
                 }
                 else if (type == "PIGMY")
                 {
@@ -601,6 +667,7 @@ namespace Bhisi.Api.Controllers
                         return BadRequest($"पिग्मी योजना '{pgs.SchemeName}' एकापेक्षा जास्त वेळा जोडता येत नाही.");
                     }
                     if (string.IsNullOrWhiteSpace(header)) header = pgs.SchemeName;
+                    if (!prinLedger.HasValue || prinLedger.Value <= 0) prinLedger = pgs.PigmyLiabilityLedgerID;
                 }
                 else if (type == "SHARE")
                 {
@@ -615,6 +682,7 @@ namespace Bhisi.Api.Controllers
                             return BadRequest($"शेअर योजना '{shs.SchemeName}' एकापेक्षा जास्त वेळा जोडता येत नाही.");
                         }
                         if (string.IsNullOrWhiteSpace(header)) header = shs.SchemeName;
+                        if (!prinLedger.HasValue || prinLedger.Value <= 0) prinLedger = shs.ShareCapitalLedgerID;
                     }
                     else
                     {
@@ -638,7 +706,7 @@ namespace Bhisi.Api.Controllers
                     "LEDGER_OTHER" => new[] { "Liabilities", "Income", "Assets" },
                     _ => new[] { "Liabilities" }
                 };
-                var prinErr = ValidateLedgerRole(validLedgersMap, prinLedger, true, header, "जमा (Credit/Principal) लेजर", allowedPrincipalNatures);
+                var prinErr = ValidateLedgerRole(validLedgersMap, ref prinLedger, true, header, "जमा (Credit/Principal) लेजर", warnings, allowedPrincipalNatures);
                 if (prinErr != null) return BadRequest(prinErr);
 
                 validatedRows.Add(new DemandColumnSettingDto
@@ -762,6 +830,7 @@ namespace Bhisi.Api.Controllers
                 return Ok(new
                 {
                     message = "डिमांड सेटिंग्ज यशस्वीरीत्या जतन केल्या आहेत!",
+                    warnings,
                     settings = updated,
                     inactiveSettings = inactiveUpdated
                 });

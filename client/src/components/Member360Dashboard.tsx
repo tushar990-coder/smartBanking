@@ -204,8 +204,8 @@ export default function Member360Dashboard({ onNavigate }: Member360DashboardPro
     const { user, globalBranchId } = useAuth();
     const effectiveBranchId = getEffectiveBranchId(user, globalBranchId);
     const defaultBusinessDate = (user?.businessDate ? user.businessDate.split('T')[0] : new Date().toISOString().split('T')[0]);
-
-    const [selectedAsOfDate, setSelectedAsOfDate] = useState<string>(defaultBusinessDate);
+    // Locked strictly to the active session Business Date (Read-Only — cannot be manually altered)
+    const selectedAsOfDate = defaultBusinessDate;
     const [sansthaInfo, setSansthaInfo] = useState<any>(null);
 
     const customerListCacheUrl = effectiveBranchId ? `/api/Customers?branchId=${effectiveBranchId}` : '/api/Customers';
@@ -314,13 +314,6 @@ export default function Member360Dashboard({ onNavigate }: Member360DashboardPro
     };
 
     const isPdfDocUrl = (url: string) => /\.pdf(\?.*)?$/i.test(url) || url.startsWith('data:application/pdf');
-
-    useEffect(() => {
-        if (user?.businessDate) {
-            const biz = user.businessDate.split('T')[0];
-            if (biz) setSelectedAsOfDate(biz);
-        }
-    }, [user?.businessDate]);
 
     useEffect(() => {
         api.get('/SansthaDetails')
@@ -965,17 +958,16 @@ export default function Member360Dashboard({ onNavigate }: Member360DashboardPro
                             </div>
                         </div>
 
-                        {/* As-Of Date Selector */}
-                        <div className="flex items-center gap-1 bg-white/95 border border-amber-200/90 rounded-xl px-2 py-1 shadow-2xs shrink-0" title="स्थिती दिनांक (As-Of Date)">
+                        {/* Locked System Business Date (Read-Only) */}
+                        <div
+                            className="flex items-center gap-1.5 bg-amber-50/90 border border-amber-200/90 rounded-xl px-2.5 py-1.5 shadow-2xs shrink-0 select-none cursor-default"
+                            title="संस्थेचा चालू व्यवहार दिनांक — लॉक केलेला (Read-Only)"
+                        >
                             <Calendar className="w-3.5 h-3.5 text-[#B44814] shrink-0" />
-                            <input
-                                type="date"
-                                value={selectedAsOfDate}
-                                onChange={(e) => {
-                                    if (e.target.value) setSelectedAsOfDate(e.target.value);
-                                }}
-                                className="text-[11px] font-bold text-[#5A1A14] bg-transparent focus:outline-none w-[112px] cursor-pointer"
-                            />
+                            <span className="text-[11px] font-bold text-[#5A1A14] tabular-nums">
+                                {formatDate(selectedAsOfDate)}
+                            </span>
+                            <Lock className="w-3 h-3 text-[#B44814]/75 shrink-0" />
                         </div>
 
                         {/* Refresh */}

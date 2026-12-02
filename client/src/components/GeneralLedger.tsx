@@ -10,6 +10,7 @@ import {
   RefreshCw, 
   BookOpen
 } from 'lucide-react';
+import CbsDateInput from './common/CbsDateInput';
 
 const fmtCurrency = (n: number | null | undefined) => {
   return (n || 0).toLocaleString('en-IN', {
@@ -206,8 +207,7 @@ export default function GeneralLedger() {
       {/* From Date */}
       <div className="flex items-center gap-1">
         <label className="text-[10.5px] font-semibold text-gray-600 whitespace-nowrap">पासून:</label>
-        <input
-          type="date"
+        <CbsDateInput
           value={fromDate}
           onChange={(e) => setFromDate(e.target.value)}
           className="h-6 border border-gray-300 rounded-xs px-1 text-[10.5px] font-medium bg-white focus:outline-none focus:border-primary w-28"
@@ -217,8 +217,7 @@ export default function GeneralLedger() {
       {/* To Date */}
       <div className="flex items-center gap-1">
         <label className="text-[10.5px] font-semibold text-gray-600 whitespace-nowrap">पर्यंत:</label>
-        <input
-          type="date"
+        <CbsDateInput
           value={toDate}
           onChange={(e) => setToDate(e.target.value)}
           className="h-6 border border-gray-300 rounded-xs px-1 text-[10.5px] font-medium bg-white focus:outline-none focus:border-primary w-28"

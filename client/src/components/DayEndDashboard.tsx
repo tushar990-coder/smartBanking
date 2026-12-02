@@ -8,6 +8,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { getCachedMasterData } from '../utils/apiCache';
 import { isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
+import CbsDateInput from './common/CbsDateInput';
 
 interface Branch {
   branchID: number;
@@ -513,8 +514,7 @@ const DayEndDashboard: React.FC = () => {
             </div>
             {!lastClosedDateStr && isHeadOfficeOrAdmin ? (
               <div className="flex items-center gap-1.5">
-                <input
-                  type="date"
+                <CbsDateInput
                   value={initialDateInput}
                   onChange={e => setInitialDateInput(e.target.value)}
                   className="text-xs border border-amber-400 rounded-sm px-2 py-0.5 bg-white text-slate-900 font-semibold h-6"

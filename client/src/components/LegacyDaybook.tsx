@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { exportDaybookPagesToPdf } from '../utils/daybookPdfExport';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
+import CbsDateInput from './common/CbsDateInput';
 
 export interface LegacyDaybookProps {
   initialVoucherStatus?: 'approved' | 'pending';
@@ -478,8 +479,7 @@ export default function LegacyDaybook({ initialVoucherStatus }: LegacyDaybookPro
             {/* Dates */}
             <div className="flex items-center gap-1">
               <label className="text-[11px] font-semibold text-gray-600 whitespace-nowrap">पासून:</label>
-              <input
-                type="date"
+              <CbsDateInput
                 value={fromDate}
                 onChange={e => setFromDate(e.target.value)}
                 className="h-6 border border-gray-300 rounded-sm px-1 text-[11px] font-medium bg-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary w-28"
@@ -488,8 +488,7 @@ export default function LegacyDaybook({ initialVoucherStatus }: LegacyDaybookPro
 
             <div className="flex items-center gap-1">
               <label className="text-[11px] font-semibold text-gray-600 whitespace-nowrap">पर्यंत:</label>
-              <input
-                type="date"
+              <CbsDateInput
                 value={toDate}
                 onChange={e => setToDate(e.target.value)}
                 className="h-6 border border-gray-300 rounded-sm px-1 text-[11px] font-medium bg-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary w-28"

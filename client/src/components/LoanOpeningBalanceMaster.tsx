@@ -37,6 +37,7 @@ import DepositCollateralSelectorModal, { EligibleDeposit } from './DepositCollat
 import { safeArray } from '../utils/apiCache';
 import { useAuth } from '../context/AuthContext';
 import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
+import CbsDateInput from './common/CbsDateInput';
 
 interface Customer {
   customerID: number;
@@ -1740,25 +1741,25 @@ export default function LoanOpeningBalanceMaster() {
   const totalInterest = allAccounts.reduce((sum, a) => sum + (a.interestBalance || 0), 0);
 
   return (
-    <div className="p-2 sm:p-3 max-w-6xl mx-auto min-h-screen flex flex-col bg-slate-50 text-[11px] font-sans">
+    <div className="cbs-page-canvas p-2 sm:p-3 max-w-6xl mx-auto min-h-screen flex flex-col text-[11px] font-sans">
       
       {/* Top Sleek CBS Header Banner */}
-      <div className="bg-white px-3.5 py-2.5 rounded-sm shadow-xs border border-gray-200 border-b-2 border-primary mb-3 flex flex-wrap justify-between items-center gap-2">
+      <div className="cbs-top-banner px-3.5 py-2.5 mb-3 flex flex-wrap justify-between items-center gap-2">
         <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded bg-primary/10 border border-primary/20 flex items-center justify-center text-primary shadow-2xs">
+          <div className="w-8 h-8 rounded-lg bg-[#FDF4EF] border border-amber-300/80 flex items-center justify-center text-[#7C2418] shadow-2xs">
             <CreditCard size={18} className="stroke-[2.5]" />
           </div>
           <div>
-            <h1 className="text-sm font-bold text-gray-900 tracking-tight flex items-center gap-2">
+            <h1 className="text-sm font-bold text-[#4A1410] tracking-tight flex items-center gap-2">
               <span>कर्ज आरंभिक शिल्लक नोंदणी</span>
-              <span className="text-[10px] font-semibold text-primary font-mono hidden sm:inline">(Loan Opening Balance Master)</span>
+              <span className="text-[10px] font-semibold text-[#9A3412] font-mono hidden sm:inline">(Loan Opening Balance Master)</span>
               {isEditing && (
                 <span className="bg-amber-100 text-amber-900 text-[10px] font-black px-2 py-0.5 rounded-full border border-amber-300 animate-pulse">
                   ✏️ संपादन चालू (#{formData.loanOpeningBalanceID})
                 </span>
               )}
             </h1>
-            <p className="text-[11px] text-gray-500 font-medium">जुनी कर्ज शिल्लक, मुद्दल, देय व्याज, जामीनदार व सिक्युरिटी माहिती स्थलांतर</p>
+            <p className="text-[11px] text-[#7A5045] font-medium">जुनी कर्ज शिल्लक, मुद्दल, देय व्याज, जामीनदार व सिक्युरिटी माहिती स्थलांतर</p>
           </div>
         </div>
 
@@ -1768,7 +1769,7 @@ export default function LoanOpeningBalanceMaster() {
             <button
               type="button"
               onClick={handleNew}
-              className="px-2.5 py-1 bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-sm text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
+              className="px-2.5 py-1 bg-amber-100 hover:bg-amber-200 text-[#4A1410] border border-amber-300 rounded-md text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
               title="संपादन रद्द करा"
             >
               <RotateCcw className="w-3.5 h-3.5" />
@@ -1779,7 +1780,7 @@ export default function LoanOpeningBalanceMaster() {
           <button
             type="button"
             onClick={handleNew}
-            className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-sm text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
+            className="px-2.5 py-1 bg-[#FFFBF7] hover:bg-[#FDF4EF] text-[#5A1A14] border border-amber-300/80 rounded-md text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
             title="नवीन नोंद फॉर्म रिकामा करा"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -1793,7 +1794,7 @@ export default function LoanOpeningBalanceMaster() {
               fetchBalances();
               setShowListModal(true);
             }}
-            className="px-3.5 py-1.5 bg-primary hover:opacity-90 text-white rounded-sm text-xs font-bold flex items-center gap-1.5 transition-all shadow-xs cursor-pointer"
+            className="cbs-btn-primary px-3.5 py-1.5 rounded-md text-xs font-bold flex items-center gap-1.5 transition-all shadow-xs cursor-pointer"
             title="सर्व नोंदवलेली कर्ज बाकी यादी पॉप-अप मध्ये पहा"
           >
             <List className="w-4 h-4" />
@@ -1804,45 +1805,45 @@ export default function LoanOpeningBalanceMaster() {
 
       {/* Summary KPI Cards */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-primary/10 text-primary border border-primary/20 rounded">
+        <div className="cbs-card p-2.5 flex items-center gap-2.5">
+          <div className="p-2 bg-[#FDF4EF] text-[#7C2418] border border-amber-200/80 rounded-lg">
             <Users className="w-4 h-4" />
           </div>
           <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">नोंदवलेली एकूण कर्ज खाती</div>
-            <div className="text-sm font-black text-gray-900 flex items-center gap-1.5">
+            <div className="text-[10px] text-[#7A5045] font-bold uppercase tracking-wider">नोंदवलेली एकूण कर्ज खाती</div>
+            <div className="text-sm font-black text-[#4A1410] flex items-center gap-1.5">
               <span>{allAccounts.length}</span>
               <span className="text-[10px] bg-emerald-50 text-emerald-700 px-1 py-0.2 rounded border border-emerald-200 font-normal">आरंभिक बाकी: {openingAccounts.length}</span>
             </div>
           </div>
         </div>
 
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-orange-50 text-[#9A3412] border border-amber-200 rounded">
+        <div className="cbs-card p-2.5 flex items-center gap-2.5">
+          <div className="p-2 bg-[#FFF7ED] text-[#9A3412] border border-amber-200 rounded-lg">
             <Award className="w-4 h-4" />
           </div>
           <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">एकूण मंजूर रक्कम (₹)</div>
+            <div className="text-[10px] text-[#7A5045] font-bold uppercase tracking-wider">एकूण मंजूर रक्कम (₹)</div>
             <div className="text-sm font-black text-[#4A1410]">₹ {totalSanctioned.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
           </div>
         </div>
 
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded">
+        <div className="cbs-card p-2.5 flex items-center gap-2.5">
+          <div className="p-2 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-lg">
             <Coins className="w-4 h-4" />
           </div>
           <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">एकूण मुद्दल बाकी (₹)</div>
+            <div className="text-[10px] text-[#7A5045] font-bold uppercase tracking-wider">एकूण मुद्दल बाकी (₹)</div>
             <div className="text-sm font-black text-emerald-800">₹ {totalPrincipal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
           </div>
         </div>
 
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-amber-50 text-amber-700 border border-amber-200 rounded">
+        <div className="cbs-card p-2.5 flex items-center gap-2.5">
+          <div className="p-2 bg-amber-50 text-amber-700 border border-amber-200 rounded-lg">
             <Wallet className="w-4 h-4" />
           </div>
           <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">एकूण येणे व्याज बाकी (₹)</div>
+            <div className="text-[10px] text-[#7A5045] font-bold uppercase tracking-wider">एकूण येणे व्याज बाकी (₹)</div>
             <div className="text-sm font-black text-amber-800">₹ {totalInterest.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
           </div>
         </div>
@@ -1980,7 +1981,7 @@ export default function LoanOpeningBalanceMaster() {
               </div>
               <div>
                 <label className={labelClass}>कर्ज वाटप दिनांक *</label>
-                <input type="date" name="loanDisbursementDate" value={formData.loanDisbursementDate} onChange={handleChange} max={cutoffDate} className={inputClass} title="कर्ज प्रत्यक्ष वाटप केल्याची तारीख" />
+                <CbsDateInput name="loanDisbursementDate" value={formData.loanDisbursementDate} onChange={handleChange} max={cutoffDate} className={inputClass} title="कर्ज प्रत्यक्ष वाटप केल्याची तारीख" />
               </div>
               <div>
                 <label className={labelClass}>व्याज दर (%) *</label>
@@ -2050,15 +2051,15 @@ export default function LoanOpeningBalanceMaster() {
               </div>
               <div>
                 <label className={labelClass}>पहिली हप्ता दिनांक</label>
-                <input type="date" name="firstInstallmentDate" value={formData.firstInstallmentDate} onChange={handleChange} className={inputClass} />
+                <CbsDateInput name="firstInstallmentDate" value={formData.firstInstallmentDate} onChange={handleChange} className={inputClass} />
               </div>
               <div>
                 <label className={labelClass}>कर्ज परतफेड दिनांक (Maturity)</label>
-                <input type="date" name="maturityDate" value={formData.maturityDate} onChange={handleChange} className={inputClass} />
+                <CbsDateInput name="maturityDate" value={formData.maturityDate} onChange={handleChange} className={inputClass} />
               </div>
               <div>
                 <label className={labelClass}>शेवटचा हप्ता भरल्याची दिनांक</label>
-                <input type="date" name="lastInstallmentPaidDate" value={formData.lastInstallmentPaidDate} onChange={handleChange} max={cutoffDate} className={inputClass} />
+                <CbsDateInput name="lastInstallmentPaidDate" value={formData.lastInstallmentPaidDate} onChange={handleChange} max={cutoffDate} className={inputClass} />
               </div>
             </div>
           </div>
@@ -2135,8 +2136,7 @@ export default function LoanOpeningBalanceMaster() {
 
                       <div>
                           <label className={labelClass}>बाकी दिनांक (As of Date) <span className="text-red-500">*</span></label>
-                          <input 
-                            type="date" 
+                          <CbsDateInput 
                             name="openingDate" 
                             value={formData.openingDate} 
                             onChange={handleChange} 
@@ -2952,8 +2952,7 @@ export default function LoanOpeningBalanceMaster() {
 
                     <div>
                       <label className="text-[10px] font-bold text-gray-700 mb-0.5 block">व्हॅल्युएशन दिनांक (Valuation Date)</label>
-                      <input
-                        type="date"
+                      <CbsDateInput
                         value={goldForm.valuationDate}
                         onChange={(e) => setGoldForm(prev => ({ ...prev, valuationDate: e.target.value }))}
                         className={`${inputClass} bg-white`}
@@ -3283,16 +3282,19 @@ export default function LoanOpeningBalanceMaster() {
       {/* POP-UP MODAL: SAVED LOAN OPENING BALANCES LIST                            */}
       {/* ========================================================================= */}
       {showListModal && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center z-50 p-2 sm:p-4 overflow-y-auto animate-in fade-in duration-150">
-          <div className="bg-white rounded-md shadow-2xl border border-gray-300 max-w-[97vw] xl:max-w-[1460px] w-full max-h-[92vh] flex flex-col overflow-hidden">
+        <div className="fixed inset-0 bg-[#3B100C]/60 backdrop-blur-xs flex items-center justify-center z-50 p-2 sm:p-4 overflow-y-auto animate-in fade-in duration-150">
+          <div className="cbs-list-modal-shell max-w-[98vw] xl:max-w-[1540px] w-full max-h-[92vh] flex flex-col overflow-hidden">
             
             {/* Modal Header */}
-            <div className="bg-primary text-white px-4 py-2.5 flex justify-between items-center shrink-0 border-b border-primary/20">
+            <div
+              className="text-white px-4 py-2.5 flex justify-between items-center shrink-0 border-b border-amber-400/30"
+              style={{ background: 'linear-gradient(135deg, #5A1A14 0%, #9A3412 58%, #B44814 100%)' }}
+            >
               <div className="flex items-center gap-2">
-                <List className="w-5 h-5 text-white" />
+                <List className="w-5 h-5 text-amber-200" />
                 <h2 className="text-sm font-bold flex items-center gap-2">
                   <span>नोंदवलेली कर्ज बाकी यादी (Saved Loan Opening Balances)</span>
-                  <span className="bg-white/20 text-white text-[10px] px-2 py-0.5 rounded-full font-mono">
+                  <span className="bg-white/20 text-amber-50 text-[10px] px-2 py-0.5 rounded-full font-mono border border-amber-200/30">
                     {filteredBalances.length} खाती
                   </span>
                 </h2>
@@ -3300,7 +3302,7 @@ export default function LoanOpeningBalanceMaster() {
               <button
                 type="button"
                 onClick={() => setShowListModal(false)}
-                className="text-white/80 hover:text-white hover:bg-white/10 p-1 rounded-sm transition-colors cursor-pointer"
+                className="text-amber-100 hover:text-white hover:bg-white/15 p-1 rounded-md transition-colors cursor-pointer"
                 title="बंद करा (Close)"
               >
                 <X className="w-5 h-5" />
@@ -3308,7 +3310,7 @@ export default function LoanOpeningBalanceMaster() {
             </div>
 
             {/* Modal Filter Toolbar */}
-            <div className="p-2.5 bg-slate-50 border-b border-gray-200 flex flex-wrap justify-between items-center gap-2 shrink-0">
+            <div className="p-2.5 bg-[#FDF4EF] border-b border-amber-200/80 flex flex-wrap justify-between items-center gap-2 shrink-0">
               <div className="flex items-center gap-1.5 bg-slate-200/70 p-0.5 rounded-sm border border-slate-300">
                 <button
                   type="button"
@@ -3378,147 +3380,155 @@ export default function LoanOpeningBalanceMaster() {
               </div>
             </div>
 
-            {/* Modal Table Content */}
-            <div className="flex-1 overflow-auto p-2 bg-slate-100">
-              <div className="bg-white rounded-sm shadow-xs border border-gray-200 overflow-hidden">
-                <table className="w-full text-left border-collapse text-[11px] leading-tight">
-                  <thead className="bg-[#5A1A14] sticky top-0 shadow-2xs text-amber-50 font-bold border-b border-amber-400/30">
+            {/* Modal Table Content (Ultra-Compact Single-Line 20-Column .cbs-list-table) */}
+            <div className="flex-1 overflow-auto p-2 bg-[#FFFBF7] slim-scrollbar">
+              <div className="bg-white rounded-lg shadow-2xs border border-amber-200/90 overflow-x-auto slim-scrollbar">
+                <table className="cbs-list-table min-w-[2050px]">
+                  <thead>
                     <tr>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-center w-24 whitespace-nowrap">कृती</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-left whitespace-nowrap">शाखा</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-left whitespace-nowrap">खातेदार नाव</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-left whitespace-nowrap">कर्ज प्रकार</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-left whitespace-nowrap">खाते क्र.</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-left bg-[#5A1A14]/80 font-black text-amber-50 whitespace-nowrap" title="यादी जुना खाते क्र. च्या चढत्या क्रमाने (1, 2, 3...) लावली आहे">
-                        जुना खाते क्र. ⇅
-                      </th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-right whitespace-nowrap">मंजूर रक्कम (₹)</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-right whitespace-nowrap">वाटप रक्कम (₹)</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-center whitespace-nowrap">वाटप दिनांक</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-right whitespace-nowrap">मुद्दल बाकी (₹)</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-right whitespace-nowrap">व्याज बाकी (₹)</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-right whitespace-nowrap">व्याज तरतूद (₹)</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-center whitespace-nowrap">NPA वर्ग</th>
-                      <th className="px-2 py-1.5 text-center w-24 whitespace-nowrap">दिनांक</th>
+                      <th className="text-center w-10 border-r border-amber-200/20">अ.क्र.</th>
+                      <th className="text-center w-24 border-r border-amber-200/20 sticky left-0 bg-[#5A1A14] z-20">कृती</th>
+                      <th className="text-left border-r border-amber-200/20">शाखा</th>
+                      <th className="text-center border-r border-amber-200/20">CIF क्र.</th>
+                      <th className="text-left border-r border-amber-200/20">खातेदार नाव</th>
+                      <th className="text-center border-r border-amber-200/20">मोबाईल क्र.</th>
+                      <th className="text-left border-r border-amber-200/20">कर्ज प्रकार</th>
+                      <th className="text-left border-r border-amber-200/20">CBS खाते क्र.</th>
+                      <th className="text-center border-r border-amber-200/20">प्रकार</th>
+                      <th className="text-center border-r border-amber-200/20">जुना खाते क्र. ⇅</th>
+                      <th className="text-right border-r border-amber-200/20">मंजूर रक्कम (₹)</th>
+                      <th className="text-right border-r border-amber-200/20">वाटप रक्कम (₹)</th>
+                      <th className="text-center border-r border-amber-200/20">वाटप दिनांक</th>
+                      <th className="text-center border-r border-amber-200/20">व्याजदर (%)</th>
+                      <th className="text-right border-r border-amber-200/20">हप्ता EMI (₹)</th>
+                      <th className="text-right border-r border-amber-200/20">मुद्दल बाकी (₹)</th>
+                      <th className="text-right border-r border-amber-200/20">व्याज बाकी (₹)</th>
+                      <th className="text-right border-r border-amber-200/20">व्याज तरतूद (₹)</th>
+                      <th className="text-center border-r border-amber-200/20">NPA वर्ग</th>
+                      <th className="text-center">दिनांक</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-amber-100 text-[11px] bg-white">
-                    {filteredBalances.map((balance) => (
-                      <tr key={balance.loanAccountID} className="hover:bg-primary/5 transition-colors">
-                        <td className="px-2 py-1 border-r border-gray-200 text-center whitespace-nowrap align-middle">
-                          <div className="flex items-center justify-center gap-1">
+                  <tbody>
+                    {filteredBalances.map((balance, idx) => (
+                      <tr key={balance.loanAccountID} className="whitespace-nowrap">
+                        <td className="text-center font-mono text-[#7A5243] font-bold border-r border-amber-100">{idx + 1}</td>
+                        <td className="text-center border-r border-amber-100 sticky left-0 bg-inherit z-10">
+                          <div className="inline-flex items-center gap-1">
                             <button 
                               type="button" 
                               onClick={() => handleEdit(balance)} 
-                              className="px-1.5 py-0.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 rounded text-[10px] font-bold flex items-center gap-0.5 transition-colors cursor-pointer"
-                              title="नोंद फॉर्ममध्ये लोड करा (Load in Form)"
+                              className="px-1.5 py-0.5 bg-amber-50 hover:bg-amber-100 text-[#7C2418] border border-amber-300 rounded text-[10px] font-bold inline-flex items-center gap-0.5 cursor-pointer"
                             >
-                              <Edit3 className="w-3 h-3" />
+                              <Edit3 className="w-2.5 h-2.5" />
                               <span>बदला</span>
                             </button>
                             <button 
                               type="button" 
                               onClick={() => handleDelete(balance.loanAccountID)} 
-                              className="px-1.5 py-0.5 bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-300 rounded text-[10px] font-bold flex items-center gap-0.5 transition-colors cursor-pointer"
-                              title="नोंद डिलीट करा (Delete)"
+                              className="px-1.5 py-0.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 rounded text-[10px] font-bold inline-flex items-center gap-0.5 cursor-pointer"
                             >
-                              <Trash2 className="w-3 h-3" />
+                              <Trash2 className="w-2.5 h-2.5" />
                               <span>बाद</span>
                             </button>
                           </div>
                         </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-left font-medium text-gray-600 align-middle">
-                          {balance.branch?.branchName || '-'}
-                        </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-left font-bold text-primary align-middle">
+                        <td className="text-[#5C3A2E] font-medium border-r border-amber-100">{balance.branch?.branchName || '-'}</td>
+                        <td className="text-center font-mono font-bold text-[#7C2418] border-r border-amber-100">{(balance.customer as any)?.cifNo || '-'}</td>
+                        <td className="font-bold text-[#4A1410] border-r border-amber-100">
                           {balance.customer 
-                            ? `${balance.customer.firstName || ''} ${balance.customer.lastName || ''}`.trim() 
+                            ? `${balance.customer.firstName || ''} ${(balance.customer as any).middleName ? (balance.customer as any).middleName + ' ' : ''}${balance.customer.lastName || ''}`.trim() 
                             : '-'}
                         </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-left text-gray-700 align-middle">
-                          {balance.loanRate?.loanCode} - {balance.loanRate?.shortName}
+                        <td className="text-center font-mono text-[#5C3A2E] border-r border-amber-100">{(balance.customer as any)?.mobileNo || '-'}</td>
+                        <td className="text-[#4A1410] font-medium border-r border-amber-100">{balance.loanRate?.loanCode} - {balance.loanRate?.shortName}</td>
+                        <td className="font-mono font-bold text-[#9A3412] border-r border-amber-100">{format14DigitDisplay(balance.loanAccountNo)}</td>
+                        <td className="text-center border-r border-amber-100">
+                          {balance.isOpeningBalance ? (
+                            <span className="text-[9.5px] bg-emerald-50 text-emerald-800 font-bold px-1.5 py-0.2 rounded border border-emerald-300">OB</span>
+                          ) : (
+                            <span className="text-[9.5px] bg-amber-50 text-[#7C2418] font-bold px-1.5 py-0.2 rounded border border-amber-200">नियमित</span>
+                          )}
                         </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-left font-bold text-gray-900 font-mono align-middle">
-                          <div className="flex items-center gap-1">
-                            <span>{format14DigitDisplay(balance.loanAccountNo)}</span>
-                            {balance.isOpeningBalance ? (
-                              <span className="text-[9px] bg-emerald-100 text-emerald-800 font-bold px-1 py-0.2 rounded border border-emerald-300">OB</span>
-                            ) : (
-                              <span className="text-[9px] bg-slate-100 text-slate-700 font-bold px-1 py-0.2 rounded border border-slate-300">नियमित</span>
-                            )}
-                          </div>
-                        </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-left font-mono align-middle">
+                        <td className="text-center font-mono border-r border-amber-100">
                           {balance.legacyAccountNumber ? (
-                            <span className="font-extrabold text-slate-950 bg-slate-100 px-2 py-0.5 rounded border border-slate-300 shadow-2xs inline-block">
+                            <span className="font-bold text-[#7C2418] bg-amber-50 px-1.5 py-0.2 rounded border border-amber-200 text-[10px]">
                               {balance.legacyAccountNumber}
                             </span>
-                          ) : (
-                            <span className="text-gray-400 font-normal">-</span>
-                          )}
+                          ) : <span className="text-slate-400">-</span>}
                         </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-right font-mono font-bold text-gray-800 align-middle">
-                          {(balance.sanctionedAmount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-                        </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-right font-mono font-bold text-[#4A1410] bg-orange-50/20 align-middle">
-                          {getDisbursedAmt(balance).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-                        </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-center font-mono text-slate-700 font-medium whitespace-nowrap align-middle">
+                        <td className="text-right font-mono font-semibold text-[#4A1410] border-r border-amber-100">₹{(balance.sanctionedAmount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                        <td className="text-right font-mono font-bold text-[#5A1A14] border-r border-amber-100">₹{getDisbursedAmt(balance).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                        <td className="text-center font-mono text-[#5C3A2E] border-r border-amber-100">
                           {balance.loanDisbursementDate ? new Date(balance.loanDisbursementDate).toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' }) : '-'}
                         </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-right font-mono align-middle">
-                          <div className="font-bold text-emerald-700">
-                            {balance.principalBalance.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-                          </div>
-                          {(balance.capitalizedInterestAmount || 0) > 0 && (
-                            <div className="text-[9px] text-[#9A3412] font-semibold">
-                              (समाविष्ट: ₹{(balance.capitalizedInterestAmount || 0).toLocaleString('en-IN')})
-                            </div>
-                          )}
+                        <td className="text-center font-mono font-bold text-[#9A3412] border-r border-amber-100">{Number((balance as any).interestRate || 0).toFixed(2)}%</td>
+                        <td className="text-right font-mono text-[#5C3A2E] border-r border-amber-100">₹{Number((balance as any).installmentAmount || 0).toLocaleString('en-IN')}</td>
+                        <td className="text-right font-mono font-bold text-emerald-700 border-r border-amber-100" title={(balance.capitalizedInterestAmount || 0) > 0 ? `समाविष्ट व्याज: ₹${balance.capitalizedInterestAmount}` : undefined}>
+                          ₹{balance.principalBalance.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                         </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-right font-bold text-amber-700 font-mono align-middle">
-                          {balance.interestBalance.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                        <td className="text-right font-bold text-amber-800 font-mono border-r border-amber-100">₹{balance.interestBalance.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                        <td className="text-right font-mono text-[#7C2418] font-semibold border-r border-amber-100">
+                          {(balance.interestProvisionBalance || 0) > 0 ? `₹${(balance.interestProvisionBalance || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}` : '-'}
                         </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-right font-mono text-purple-800 font-semibold align-middle">
-                          {(balance.interestProvisionBalance || 0) > 0 
-                            ? `₹${(balance.interestProvisionBalance || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}` 
-                            : '-'}
-                        </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-center font-bold text-[10px] align-middle">
+                        <td className="text-center font-bold text-[10px] border-r border-amber-100">
                           {balance.initialNpaClassification && balance.initialNpaClassification !== 'Standard' ? (
-                            <span className="bg-rose-100 text-rose-800 px-1.5 py-0.5 rounded border border-rose-300">
-                              {balance.initialNpaClassification}
-                            </span>
+                            <span className="bg-rose-50 text-rose-800 px-1.5 py-0.2 rounded border border-rose-300">{balance.initialNpaClassification}</span>
                           ) : (
-                            <span className="text-gray-500 font-normal">नियमित</span>
+                            <span className="text-emerald-700 font-semibold">नियमित</span>
                           )}
                         </td>
-                        <td className="px-2 py-1 text-center font-mono text-gray-600 align-middle">
+                        <td className="text-center font-mono text-[#5C3A2E]">
                           {new Date(balance.openingDate).toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' })}
                         </td>
                       </tr>
                     ))}
                     {filteredBalances.length === 0 && (
                       <tr>
-                        <td colSpan={14} className="px-6 py-10 text-center text-gray-400 font-bold">
+                        <td colSpan={20} className="px-6 py-10 text-center text-[#8C5E4F] font-bold bg-[#FFFBF7]">
                           कोणतीही नोंद सापडली नाही (No loan opening balances found).
                         </td>
                       </tr>
                     )}
                   </tbody>
+                  {filteredBalances.length > 0 && (
+                    <tfoot className="sticky bottom-0 bg-[#FDF4EF] border-t-2 border-amber-300 font-extrabold text-[#4A1410]">
+                      <tr className="whitespace-nowrap">
+                        <td colSpan={10} className="px-3 py-1.5 text-right border-r border-amber-200 text-[11px]">
+                          एकूण ({filteredBalances.length} खाती):
+                        </td>
+                        <td className="px-2 py-1.5 text-right font-mono text-[11px] border-r border-amber-200">
+                          ₹{filteredBalances.reduce((s, b) => s + Number(b.sanctionedAmount || 0), 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                        </td>
+                        <td className="px-2 py-1.5 text-right font-mono text-[11px] border-r border-amber-200">
+                          ₹{filteredBalances.reduce((s, b) => s + getDisbursedAmt(b), 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                        </td>
+                        <td colSpan={3} className="px-2 py-1.5 border-r border-amber-200"></td>
+                        <td className="px-2 py-1.5 text-right font-mono text-[11px] text-emerald-800 border-r border-amber-200">
+                          ₹{filteredBalances.reduce((s, b) => s + Number(b.principalBalance || 0), 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                        </td>
+                        <td className="px-2 py-1.5 text-right font-mono text-[11px] text-amber-900 border-r border-amber-200">
+                          ₹{filteredBalances.reduce((s, b) => s + Number(b.interestBalance || 0), 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                        </td>
+                        <td className="px-2 py-1.5 text-right font-mono text-[11px] text-[#7C2418] border-r border-amber-200">
+                          ₹{filteredBalances.reduce((s, b) => s + Number(b.interestProvisionBalance || 0), 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                        </td>
+                        <td colSpan={2}></td>
+                      </tr>
+                    </tfoot>
+                  )}
                 </table>
               </div>
             </div>
 
             {/* Modal Footer */}
-            <div className="p-2.5 bg-slate-50 border-t border-gray-200 flex justify-between items-center text-xs shrink-0">
-              <span className="text-gray-500 font-medium">
-                टीप: 'बदला' वर क्लिक केल्यास नोंद थेट मुख्य फॉर्ममध्ये संपादन करण्यासाठी लोड होईल.
+            <div className="px-3.5 py-2 bg-[#FDF4EF] border-t border-amber-200/80 flex justify-between items-center text-[11px] shrink-0">
+              <span className="text-[#7A5243] font-medium">
+                💡 टीप: 'बदला' वर क्लिक केल्यास नोंद थेट मुख्य फॉर्ममध्ये संपादन करण्यासाठी लोड होईल.
               </span>
               <button
                 type="button"
                 onClick={() => setShowListModal(false)}
-                className="px-4 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-sm text-xs font-bold transition-all cursor-pointer"
+                className="px-4 py-1 bg-white hover:bg-amber-50 text-[#5A1A14] border border-amber-300 rounded-md text-xs font-bold transition-all cursor-pointer"
               >
                 बंद करा (Close)
               </button>

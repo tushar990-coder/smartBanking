@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
 import { formatLocalYmd, getBusinessDateStr, parseYmdAsLocalDate } from '../utils/businessDateUtils';
+import CbsDateInput from './common/CbsDateInput';
 
 interface CalculatedInterest {
   savingAccountID: number;
@@ -209,8 +210,7 @@ const SavingInterestPostingMaster: React.FC = () => {
 
           <div>
             <label className="block text-xs font-semibold text-gray-700 mb-0.5">पासून तारीख (Start Date) *</label>
-            <input
-              type="date"
+            <CbsDateInput
               name="periodStart"
               value={dateRange.periodStart}
               onChange={handleDateChange}
@@ -221,8 +221,7 @@ const SavingInterestPostingMaster: React.FC = () => {
 
           <div>
             <label className="block text-xs font-semibold text-gray-700 mb-0.5">पर्यंत तारीख (End Date) *</label>
-            <input
-              type="date"
+            <CbsDateInput
               name="periodEnd"
               value={dateRange.periodEnd}
               onChange={handleDateChange}
@@ -233,8 +232,7 @@ const SavingInterestPostingMaster: React.FC = () => {
 
           <div>
             <label className="block text-xs font-semibold text-gray-700 mb-0.5">जमा / व्हाउचर तारीख (Posting Date) *</label>
-            <input
-              type="date"
+            <CbsDateInput
               name="postingDate"
               value={postingDate}
               onChange={(e) => setPostingDate(e.target.value)}

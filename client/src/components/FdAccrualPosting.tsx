@@ -4,6 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import { getCachedMasterData } from '../utils/apiCache';
 import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
 import { Calculator, Search, AlertCircle, CheckCircle2 } from 'lucide-react';
+import CbsDateInput from './common/CbsDateInput';
 
 interface PreviewItem {
   fdAccountID: number;
@@ -255,8 +256,7 @@ const FdAccrualPosting: React.FC = () => {
 
           <div>
             <label className="block text-[11px] font-medium text-gray-600 mb-0.5">तरतूद तारीख (Provision Date) *</label>
-            <input
-              type="date"
+            <CbsDateInput
               value={accrualDate}
               onChange={(e) => setAccrualDate(e.target.value)}
               className="w-full border border-gray-300 rounded-sm px-2 py-1 text-xs focus:outline-none focus:ring-1 focus:ring-[#B44814] bg-white"

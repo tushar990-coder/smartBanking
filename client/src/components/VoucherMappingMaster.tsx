@@ -249,9 +249,12 @@ export default function VoucherMappingMaster() {
   };
 
   return (
-    <div className="p-3 max-w-7xl mx-auto bg-gray-50 min-h-screen font-sans pb-8 text-xs">
+    <div className="cbs-page-canvas p-2 sm:p-3 max-w-7xl mx-auto min-h-screen font-sans pb-8 text-xs">
       {/* Top Banner Header */}
-      <div className="bg-primary text-white p-3 rounded-sm shadow-xs mb-3 flex flex-wrap justify-between items-center gap-2">
+      <div
+        className="text-white p-3 rounded-lg shadow-xs mb-3 flex flex-wrap justify-between items-center gap-2 border border-amber-400/30"
+        style={{ background: 'linear-gradient(135deg, #5A1A14 0%, #9A3412 58%, #B44814 100%)' }}
+      >
         <div>
           <h1 className="text-sm font-bold flex items-center gap-2">
             <span>⚙️</span> व्हाउचर मॅपिंग सेटिंग्ज (Voucher Mapping Master)
@@ -265,13 +268,13 @@ export default function VoucherMappingMaster() {
             type="button"
             onClick={handleAutoSyncFromScheme}
             disabled={loading}
-            className="px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-white font-bold rounded-sm text-[11px] shadow-xs flex items-center gap-1.5 transition cursor-pointer border border-amber-600"
+            className="px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-white font-bold rounded-md text-[11px] shadow-xs flex items-center gap-1.5 transition cursor-pointer border border-amber-400"
             title="भाग भांडवल योजना मास्टरमध्ये सेट केलेले लेजर्स व्हाउचर मॅपिंगशी थेट सिंक करा"
           >
             <span>⚡</span>
             <span>योजना मास्टरनुसार सिंक करा (Auto-Sync)</span>
           </button>
-          <span className="bg-white/20 px-2.5 py-1.5 rounded-sm text-[11px] font-bold border border-white/30 backdrop-blur-xs">
+          <span className="bg-white/20 px-2.5 py-1.5 rounded-md text-[11px] font-bold border border-amber-200/30 backdrop-blur-xs">
             एकूण मॅपिंग्ज: {mappings.length}
           </span>
         </div>
@@ -429,28 +432,28 @@ export default function VoucherMappingMaster() {
       </div>
 
       {/* Mappings Table */}
-      <div className="bg-white rounded-sm shadow-xs overflow-hidden border border-gray-200">
-        <div className="bg-gray-100 p-2.5 border-b border-gray-200 font-bold text-gray-800 flex justify-between items-center text-xs">
-          <span className="flex items-center gap-1.5">
+      <div className="cbs-card overflow-hidden">
+        <div className="cbs-card-header p-2.5 font-bold text-[#4A1410] flex justify-between items-center text-xs">
+          <span className="flex items-center gap-1.5 text-[#7C2418]">
             <span>📋</span> अस्तित्वातील व्हाउचर मॅपिंग्ज (Configured Voucher Mappings)
           </span>
-          <span className="text-[10px] text-gray-500 font-normal">
+          <span className="text-[10px] text-[#7A5045] font-normal">
             (ऑटो-व्हॉउचर जनरेशनसाठी ही खाती वापरली जातात)
           </span>
         </div>
 
         <div className="overflow-x-auto">
-          <table className="min-w-full divide-y divide-gray-200 text-[11px] leading-tight border-collapse">
-            <thead className="bg-[#5A1A14] text-amber-50 font-bold">
+          <table className="cbs-list-table min-w-full border-collapse">
+            <thead>
               <tr>
-                <th className="px-2 py-1.5 text-left border-r border-amber-400/25 w-12 whitespace-nowrap">क्र.</th>
-                <th className="px-2 py-1.5 text-left border-r border-amber-400/25 whitespace-nowrap">व्यवहाराचा प्रकार (Transaction Type)</th>
-                <th className="px-2 py-1.5 text-left border-r border-amber-400/25 whitespace-nowrap">नावे खाते (Debit Ledger - Dr)</th>
-                <th className="px-2 py-1.5 text-left border-r border-amber-400/25 whitespace-nowrap">जमा खाते (Credit Ledger - Cr)</th>
-                <th className="px-2 py-1.5 text-center w-28 whitespace-nowrap">कृती (Actions)</th>
+                <th className="text-center w-10 whitespace-nowrap">क्र.</th>
+                <th className="text-left whitespace-nowrap">व्यवहाराचा प्रकार (Transaction Type)</th>
+                <th className="text-left whitespace-nowrap">नावे खाते (Debit Ledger - Dr)</th>
+                <th className="text-left whitespace-nowrap">जमा खाते (Credit Ledger - Cr)</th>
+                <th className="text-center w-28 whitespace-nowrap">कृती</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-amber-100">
+            <tbody>
               {mappings.length === 0 ? (
                 <tr>
                   <td colSpan={5} className="px-4 py-8 text-center text-gray-400 font-medium italic">

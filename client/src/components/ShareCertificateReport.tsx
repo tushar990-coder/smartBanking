@@ -16,6 +16,7 @@ import {
   ChevronLeft,
   ChevronRight
 } from 'lucide-react';
+import CbsDateInput from './common/CbsDateInput';
 
 interface Props {
   onBack?: () => void;
@@ -604,8 +605,7 @@ const ShareCertificateReport: React.FC<Props> = ({ onBack }) => {
             {/* From Date */}
             <div className="lg:col-span-2">
               <label className="block text-[10.5px] font-bold text-gray-700 mb-1">वाटप दिनांक पासून</label>
-              <input
-                type="date"
+              <CbsDateInput
                 value={fromDate}
                 onChange={e => setFromDate(e.target.value)}
                 className="w-full h-[30px] border border-gray-300 px-2 rounded-sm focus:outline-none focus:border-primary text-xs font-medium bg-white"
@@ -616,8 +616,7 @@ const ShareCertificateReport: React.FC<Props> = ({ onBack }) => {
             <div className="lg:col-span-2 flex gap-1.5 items-end">
               <div className="flex-1 min-w-0">
                 <label className="block text-[10.5px] font-bold text-gray-700 mb-1 truncate">वाटप दिनांक पर्यंत</label>
-                <input
-                  type="date"
+                <CbsDateInput
                   value={toDate}
                   onChange={e => setToDate(e.target.value)}
                   className="w-full h-[30px] border border-gray-300 px-2 rounded-sm focus:outline-none focus:border-primary text-xs font-medium bg-white"
@@ -928,8 +927,7 @@ const ShareCertificateReport: React.FC<Props> = ({ onBack }) => {
             <div className="space-y-3 text-xs">
               <div>
                 <label className="block font-bold text-gray-700 mb-1">वाटप दिनांक (Issue Date) *</label>
-                <input
-                  type="date"
+                <CbsDateInput
                   value={editIssueDate}
                   onChange={e => setEditIssueDate(e.target.value)}
                   className="w-full border border-gray-300 rounded-sm px-2.5 py-1.5 text-gray-900 focus:outline-none focus:border-primary"

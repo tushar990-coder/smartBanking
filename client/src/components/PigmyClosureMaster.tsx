@@ -14,6 +14,7 @@ import {
   CheckCircleIcon,
   ScaleIcon
 } from '@heroicons/react/24/outline';
+import CbsDateInput from './common/CbsDateInput';
 
 interface ActiveLoan {
   loanAccountId: number;
@@ -1150,8 +1151,7 @@ const PigmyClosureMaster: React.FC<PigmyClosureMasterProps> = ({
         </div>
         <div>
           <label className="block text-[11px] font-bold text-gray-700 mb-0.5">व्यवहार तारीख (Business Date)</label>
-          <input
-            type="date"
+          <CbsDateInput
             className="w-full border border-gray-300 rounded px-2 py-1.5 text-xs bg-slate-100 font-mono font-bold text-slate-800 cursor-not-allowed"
             value={transactionDate}
             readOnly

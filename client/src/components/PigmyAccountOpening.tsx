@@ -34,6 +34,7 @@ import {
   Info,
   ListOrdered
 } from 'lucide-react';
+import CbsDateInput from './common/CbsDateInput';
 
 interface Branch {
   branchID?: number;
@@ -906,8 +907,7 @@ export default function PigmyAccountOpening() {
               <label className="block font-semibold text-slate-700 mb-1">
                 खाते उघडण्याची तारीख (Opening Date) <span className="text-rose-500">*</span>
               </label>
-              <input 
-                type="date" 
+              <CbsDateInput 
                 required
                 className="w-full border border-slate-300 rounded-xl px-3 py-1.5 bg-slate-50 focus:bg-white focus:border-primary outline-none"
                 value={formData.openingDate}

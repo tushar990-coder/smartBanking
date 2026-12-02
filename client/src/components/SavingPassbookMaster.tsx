@@ -15,6 +15,7 @@ import {
   PiggyBank,
   UserCheck
 } from 'lucide-react';
+import CbsDateInput from './common/CbsDateInput';
 
 interface SavingAccountSummary {
   savingAccountID: number;
@@ -539,15 +540,13 @@ const SavingPassbookMaster: React.FC = () => {
 
           {filterType === 'date_range' && (
             <div className="flex items-center gap-1 bg-white border border-slate-300 rounded-xs px-1.5 py-0.5">
-              <input
-                type="date"
+              <CbsDateInput
                 value={fromDate}
                 onChange={(e) => setFromDate(e.target.value)}
                 className="text-[10.5px] border-none focus:outline-none bg-transparent"
               />
               <span className="text-slate-400 text-[10px]">ते</span>
-              <input
-                type="date"
+              <CbsDateInput
                 value={toDate}
                 onChange={(e) => setToDate(e.target.value)}
                 className="text-[10.5px] border-none focus:outline-none bg-transparent"

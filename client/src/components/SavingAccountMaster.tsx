@@ -6,6 +6,7 @@ import BankLedgerSelect from './common/BankLedgerSelect';
 import { useAuth } from '../context/AuthContext';
 import { getCachedMasterData, invalidateApiCache } from '../utils/apiCache';
 import { isHeadOfficeUser } from '../utils/branchAccess';
+import CbsDateInput from './common/CbsDateInput';
 
 interface Customer extends Partial<CustomerOption> {
   customerID?: number;
@@ -990,8 +991,7 @@ const SavingAccountMaster: React.FC = () => {
             {/* Opening Date - 3 cols */}
             <div className="lg:col-span-3">
               <label className="block text-xs font-semibold text-gray-700 mb-0.5">तारीख (Opening Date) *</label>
-              <input
-                type="date"
+              <CbsDateInput
                 name="openingDate"
                 value={formData.openingDate}
                 onChange={handleInputChange}

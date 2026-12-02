@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { getEffectiveBranchId, isHeadOfficeUser } from '../utils/branchAccess';
+import CbsDateInput from './common/CbsDateInput';
 
 export const format14DigitDisplay = (num?: string) => {
   if (!num) return '-';
@@ -2267,8 +2268,7 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
         <div className="flex items-center gap-1 bg-slate-50 border border-slate-300 rounded px-1.5 py-0.5">
           <Calendar size={11} className="text-slate-500" />
           <label className="text-[10px] text-slate-600 font-semibold">अखेर तारीख:</label>
-          <input
-            type="date"
+          <CbsDateInput
             value={asOfDate}
             onChange={(e) => setAsOfDate(e.target.value)}
             className="h-5 text-[11px] font-mono border-none bg-transparent focus:ring-0 p-0 text-slate-800 font-bold"
@@ -2312,8 +2312,7 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
             </label>
           )}
           <Calendar size={11} className="text-slate-500" />
-          <input
-            type="date"
+          <CbsDateInput
             value={fromDate}
             onChange={(e) => setFromDate(e.target.value)}
             disabled={(reportType === 'MemberLedger' && ledgerFullHistory) || (reportType === 'RenewedFD' && renewalAllDates)}
@@ -2331,8 +2330,7 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
             }
           />
           <span className="text-slate-400 text-xs">-</span>
-          <input
-            type="date"
+          <CbsDateInput
             value={toDate}
             onChange={(e) => setToDate(e.target.value)}
             disabled={reportType === 'RenewedFD' && renewalAllDates}

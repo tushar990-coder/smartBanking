@@ -40,6 +40,7 @@ import {
   Sparkles
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
+import CbsDateInput from './common/CbsDateInput';
 
 interface Member {
   memberID: number;
@@ -1131,8 +1132,7 @@ export default function ShareMaster({ initialMemberId, onNavigate, voucherId, is
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2.5 pt-1.5 border-t border-gray-200">
               <div>
                 <label className={labelClass}>वाटप तारीख (Date) <span className="text-red-500">*</span></label>
-                <input 
-                  type="date" 
+                <CbsDateInput 
                   className={`${inputClass} font-mono font-bold bg-slate-100 text-slate-800 cursor-not-allowed select-none`}
                   value={transactionDate}
                   readOnly={true}
@@ -1840,8 +1840,7 @@ export default function ShareMaster({ initialMemberId, onNavigate, voucherId, is
               <div className="grid grid-cols-1 gap-2.5">
                 <div>
                   <label className={labelClass}>व्यवहार तारीख (Date) <span className="text-red-500">*</span></label>
-                  <input
-                    type="date"
+                  <CbsDateInput
                     value={editTxnDate}
                     onChange={(e) => setEditTxnDate(e.target.value)}
                     className={inputClass}

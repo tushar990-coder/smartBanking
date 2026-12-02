@@ -208,22 +208,25 @@ const AssetCategoryMaster: React.FC = () => {
   });
 
   return (
-    <div className="p-2 max-w-full h-full flex flex-col bg-gray-50 text-[11px] font-sans relative overflow-y-auto">
+    <div className="cbs-page-canvas p-2 max-w-full h-full flex flex-col text-[11px] font-sans relative overflow-y-auto">
       {/* Container */}
       <div 
         ref={formContainerRef}
-        className={`bg-white rounded-md shadow-sm border overflow-hidden flex flex-col transition-all duration-300 ${
-          isEditMode ? 'border-primary ring-2 ring-primary/20 shadow-md' : 'border-gray-300'
+        className={`cbs-card overflow-hidden flex flex-col transition-all duration-300 ${
+          isEditMode ? 'border-[#9A3412] ring-2 ring-[#9A3412]/20 shadow-md' : ''
         }`}
       >
 
-        {/* Hero Header Banner matching Investment Institution Master */}
-        <div className="bg-gradient-to-r from-slate-900 via-[#0E8A5A] to-emerald-950 text-white px-3 py-2 flex items-center justify-between shadow-sm">
+        {/* Hero Header Banner — Pastel Maroon Gold */}
+        <div
+          className="text-white px-3.5 py-2.5 flex items-center justify-between shadow-sm"
+          style={{ background: 'linear-gradient(135deg, #5A1A14 0%, #9A3412 58%, #B44814 100%)' }}
+        >
           <h2 className="text-xs font-bold tracking-wide flex items-center gap-1.5">
-            <Package className="w-4 h-4 text-emerald-400" />
+            <Package className="w-4 h-4 text-amber-200" />
             <span>मालमत्ता वर्ग मास्टर (Asset Category Master)</span>
             {isEditMode && editId && (
-              <span className="bg-amber-400 text-slate-950 text-[10px] px-1.5 py-0.2 rounded font-extrabold ml-1 animate-pulse">
+              <span className="bg-amber-300 text-[#4A1410] text-[10px] px-1.5 py-0.2 rounded font-extrabold ml-1 animate-pulse">
                 ✏️ संपादन चालू (#{editId})
               </span>
             )}
@@ -234,7 +237,7 @@ const AssetCategoryMaster: React.FC = () => {
               <button
                 type="button"
                 onClick={resetForm}
-                className="px-2.5 py-0.5 rounded bg-red-600/80 hover:bg-red-600 text-white text-xs font-medium border border-red-400/40 transition-all cursor-pointer"
+                className="px-2.5 py-0.5 rounded-md bg-rose-600/90 hover:bg-rose-600 text-white text-xs font-medium border border-rose-300/40 transition-all cursor-pointer"
               >
                 ✕ संपादन रद्द करा (Cancel)
               </button>
@@ -242,7 +245,7 @@ const AssetCategoryMaster: React.FC = () => {
             <button
               type="button"
               onClick={() => setIsListModalOpen(true)}
-              className="px-2.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-white text-xs font-medium border border-white/20 transition-all flex items-center gap-1 cursor-pointer"
+              className="px-2.5 py-0.5 rounded-md bg-white/15 hover:bg-white/25 text-amber-50 text-xs font-bold border border-amber-200/30 transition-all flex items-center gap-1 cursor-pointer"
             >
               <Eye className="w-3.5 h-3.5" />
               <span>मालमत्ता वर्ग यादी ({categories.length})</span>
@@ -450,61 +453,61 @@ const AssetCategoryMaster: React.FC = () => {
             </div>
           </div>
 
-          <div className="overflow-x-auto border border-gray-200 rounded-sm">
-            <table className="w-full text-[11px] border-collapse leading-tight">
+          <div className="overflow-x-auto border border-amber-200/80 rounded-md">
+            <table className="cbs-list-table w-full border-collapse">
               <thead>
-                <tr className="bg-slate-900 text-white font-semibold border-b border-slate-800">
-                  <th className="px-2 py-1.5 text-left w-10 whitespace-nowrap">#</th>
-                  <th className="px-2 py-1.5 text-left whitespace-nowrap">वर्ग कोड (Code)</th>
-                  <th className="px-2 py-1.5 text-left whitespace-nowrap">मालमत्ता वर्ग नाव (Name)</th>
-                  <th className="px-2 py-1.5 text-left whitespace-nowrap">मॅप्ड खाते (Asset GL Ledger)</th>
-                  <th className="px-2 py-1.5 text-right whitespace-nowrap">उपयुक्त आयुष्य</th>
-                  <th className="px-2 py-1.5 text-right whitespace-nowrap">घसारा दर (%)</th>
-                  <th className="px-2 py-1.5 text-left whitespace-nowrap">घसारा पद्धत</th>
-                  <th className="px-2 py-1.5 text-center whitespace-nowrap">स्थिती</th>
-                  <th className="px-2 py-1.5 text-center w-20 whitespace-nowrap">कृती</th>
+                <tr>
+                  <th className="text-center w-9 whitespace-nowrap">#</th>
+                  <th className="text-left whitespace-nowrap">वर्ग कोड</th>
+                  <th className="text-left whitespace-nowrap">मालमत्ता वर्ग नाव</th>
+                  <th className="text-left whitespace-nowrap">मॅप्ड खाते (Asset GL)</th>
+                  <th className="text-right whitespace-nowrap">उपयुक्त आयुष्य</th>
+                  <th className="text-right whitespace-nowrap">घसारा दर (%)</th>
+                  <th className="text-left whitespace-nowrap">घसारा पद्धत</th>
+                  <th className="text-center whitespace-nowrap">स्थिती</th>
+                  <th className="text-center w-20 whitespace-nowrap">कृती</th>
                 </tr>
               </thead>
               <tbody>
                 {loading ? (
-                  <tr><td colSpan={9} className="text-center py-4 text-gray-400">लोड होत आहे...</td></tr>
+                  <tr><td colSpan={9} className="text-center py-4 text-[#8C6858]">लोड होत आहे...</td></tr>
                 ) : filteredCategories.length === 0 ? (
-                  <tr><td colSpan={9} className="text-center py-4 text-gray-400">कोणतेही मालमत्ता वर्ग आढळले नाहीत.</td></tr>
+                  <tr><td colSpan={9} className="text-center py-4 text-[#8C6858]">कोणतेही मालमत्ता वर्ग आढळले नाहीत.</td></tr>
                 ) : filteredCategories.map((c, idx) => (
-                  <tr key={c.categoryID} className="hover:bg-emerald-50/50 border-b border-gray-100 transition-colors">
-                    <td className="px-2 py-1 font-bold text-gray-500 align-middle">{idx + 1}</td>
-                    <td className="px-2 py-1 font-mono font-bold text-[#5A1A14] align-middle">{c.categoryCode}</td>
-                    <td className="px-2 py-1 font-bold text-gray-800 align-middle">{c.categoryName}</td>
-                    <td className="px-2 py-1 font-medium align-middle">
+                  <tr key={c.categoryID}>
+                    <td className="text-center font-mono text-[#7A5045] whitespace-nowrap">{idx + 1}</td>
+                    <td className="font-mono font-bold text-[#7C2418] whitespace-nowrap">{c.categoryCode}</td>
+                    <td className="font-bold text-[#4A1410] whitespace-nowrap">{c.categoryName}</td>
+                    <td className="whitespace-nowrap">
                       {c.assetLedger?.ledgerName ? (
-                        <span className="inline-flex items-center gap-1 text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200 font-bold text-[10px]">
-                          <BookOpen className="w-3 h-3 text-emerald-600" />
+                        <span className="inline-flex items-center gap-1 text-[#7C2418] bg-[#FDF4EF] px-1.5 py-0.5 rounded border border-amber-300/70 font-semibold text-[10px]">
+                          <BookOpen className="w-3 h-3 text-[#9A3412]" />
                           {c.assetLedger.ledgerName}
                         </span>
                       ) : (
-                        <span className="text-gray-400 italic text-[10px]">मॅप्ड नाही</span>
+                        <span className="text-[#8C6858] italic text-[10px]">मॅप्ड नाही</span>
                       )}
                     </td>
-                    <td className="px-2 py-1 text-right font-medium align-middle">{c.usefulLifeMonths} महिने</td>
-                    <td className="px-2 py-1 text-right font-extrabold text-emerald-700 align-middle">{c.depreciationRate}%</td>
-                    <td className="px-2 py-1 font-medium align-middle">{c.depreciationMethod}</td>
-                    <td className="px-2 py-1 text-center align-middle">
-                      <span className={`inline-block px-2 py-0.2 rounded-full text-[10px] font-bold ${c.status === 'Active' ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-red-100 text-red-800 border border-red-300'}`}>
+                    <td className="text-right font-mono text-[#5A1A14] whitespace-nowrap">{c.usefulLifeMonths} महिने</td>
+                    <td className="text-right font-extrabold text-emerald-700 font-mono whitespace-nowrap">{c.depreciationRate}%</td>
+                    <td className="text-[#5A1A14] whitespace-nowrap">{c.depreciationMethod}</td>
+                    <td className="text-center whitespace-nowrap">
+                      <span className={`inline-block px-1.5 py-0.5 rounded-full text-[10px] font-bold ${c.status === 'Active' ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-rose-100 text-rose-800 border border-rose-300'}`}>
                         {c.status === 'Active' ? 'Active' : 'Inactive'}
                       </span>
                     </td>
-                    <td className="px-2 py-1 text-center align-middle">
-                      <div className="flex items-center justify-center gap-1.5">
+                    <td className="text-center whitespace-nowrap">
+                      <div className="inline-flex items-center justify-center gap-1">
                         <button
                           onClick={() => handleEdit(c)}
-                          className="p-1 text-[#B44814] hover:text-[#7C2418] hover:bg-amber-100 rounded transition-colors"
+                          className="p-1 text-[#B44814] hover:text-[#7C2418] hover:bg-amber-100 rounded transition-colors cursor-pointer"
                           title="संपादित करा"
                         >
                           <Edit className="w-3.5 h-3.5" />
                         </button>
                         <button
                           onClick={() => handleDelete(c.categoryID)}
-                          className="p-1 text-red-600 hover:text-red-800 hover:bg-red-100 rounded transition-colors"
+                          className="p-1 text-rose-600 hover:text-rose-800 hover:bg-rose-100 rounded transition-colors cursor-pointer"
                           title="डिलीट करा"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -521,96 +524,101 @@ const AssetCategoryMaster: React.FC = () => {
 
       {/* SEARCH LIST MODAL POPUP */}
       {isListModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 animate-fade-in">
-          <div className="bg-white rounded-xl max-w-[97vw] xl:max-w-[1460px] w-full shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[85vh]">
-            <div className="px-4 py-3 bg-gradient-to-r from-slate-900 via-[#0E8A5A] to-emerald-950 text-white flex justify-between items-center">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#3B100C]/60 backdrop-blur-xs p-4 animate-fade-in">
+          <div className="cbs-list-modal-shell max-w-[98vw] xl:max-w-[1540px] w-full overflow-hidden flex flex-col max-h-[85vh]">
+            <div
+              className="px-4 py-2.5 text-white flex justify-between items-center border-b border-amber-400/30"
+              style={{ background: 'linear-gradient(135deg, #5A1A14 0%, #9A3412 58%, #B44814 100%)' }}
+            >
               <div className="flex items-center gap-2">
-                <Package className="w-4 h-4 text-emerald-400" />
+                <Package className="w-4 h-4 text-amber-200" />
                 <h3 className="font-bold text-sm">सर्व मालमत्ता वर्ग यादी (Asset Categories List)</h3>
               </div>
               <button
                 onClick={() => setIsListModalOpen(false)}
-                className="p-1 rounded-full hover:bg-white/10 text-slate-300 hover:text-white transition-colors"
+                className="p-1 rounded-md hover:bg-white/15 text-amber-100 hover:text-white transition-colors cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="p-3 border-b border-gray-200 bg-gray-50 flex items-center justify-between gap-3">
+            <div className="p-2.5 border-b border-amber-200/80 bg-[#FDF4EF] flex items-center justify-between gap-3">
               <div className="relative flex-1">
-                <Search className="w-4 h-4 absolute left-2.5 top-2 text-gray-400" />
+                <Search className="w-4 h-4 absolute left-2.5 top-1.5 text-[#9A3412]" />
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="वर्ग कोड, नाव किंवा पद्धतीनुसार शोधा..."
-                  className="w-full pl-8 pr-3 py-1 border border-gray-300 rounded text-xs focus:outline-none focus:ring-1 focus:ring-emerald-500 bg-white"
+                  className="w-full pl-8 pr-3 py-1 border border-amber-300/80 rounded-md text-xs focus:outline-none focus:ring-1 focus:ring-[#9A3412] bg-white text-[#4A1410]"
                 />
               </div>
-              <div className="text-xs font-semibold text-gray-600">
-                एकूण नोंदी: <span className="text-emerald-700 font-extrabold">{filteredCategories.length}</span>
+              <div className="text-xs font-semibold text-[#5A1A14]">
+                एकूण नोंदी: <span className="text-[#7C2418] font-extrabold">{filteredCategories.length}</span>
               </div>
             </div>
 
-            <div className="p-3 overflow-y-auto flex-1">
-              <table className="w-full text-[11px] border-collapse leading-tight">
-                <thead>
-                  <tr className="bg-slate-900 text-white font-semibold border-b border-slate-800">
-                    <th className="px-2 py-1.5 text-left w-10 whitespace-nowrap">#</th>
-                    <th className="px-2 py-1.5 text-left whitespace-nowrap">वर्ग कोड (Code)</th>
-                    <th className="px-2 py-1.5 text-left whitespace-nowrap">वर्ग नाव (Name)</th>
-                    <th className="px-2 py-1.5 text-left whitespace-nowrap">मॅप्ड खाते (Asset GL Ledger)</th>
-                    <th className="px-2 py-1.5 text-right whitespace-nowrap">उपयुक्त आयुष्य</th>
-                    <th className="px-2 py-1.5 text-right whitespace-nowrap">घसारा दर (%)</th>
-                    <th className="px-2 py-1.5 text-left whitespace-nowrap">घसारा पद्धत</th>
-                    <th className="px-2 py-1.5 text-center whitespace-nowrap">स्थिती</th>
-                    <th className="px-2 py-1.5 text-center w-16 whitespace-nowrap">निवडा</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredCategories.length === 0 ? (
-                    <tr><td colSpan={9} className="text-center py-6 text-gray-400">कोणत्याही नोंदी सापडल्या नाहीत.</td></tr>
-                  ) : filteredCategories.map((c, idx) => (
-                    <tr key={c.categoryID} className="hover:bg-emerald-50/60 border-b border-gray-100 transition-colors">
-                      <td className="px-2 py-1 font-bold text-gray-500 align-middle">{idx + 1}</td>
-                      <td className="px-2 py-1 font-mono font-bold text-[#5A1A14] align-middle">{c.categoryCode}</td>
-                      <td className="px-2 py-1 font-bold text-gray-800 align-middle">{c.categoryName}</td>
-                      <td className="px-2 py-1 font-medium align-middle">
-                        {c.assetLedger?.ledgerName ? (
-                          <span className="inline-flex items-center gap-1 text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200 font-bold text-[10px]">
-                            <BookOpen className="w-3 h-3 text-emerald-600" />
-                            {c.assetLedger.ledgerName}
-                          </span>
-                        ) : (
-                          <span className="text-gray-400 italic text-[10px]">मॅप्ड नाही</span>
-                        )}
-                      </td>
-                      <td className="px-2 py-1 text-right font-medium align-middle">{c.usefulLifeMonths} महिने</td>
-                      <td className="px-2 py-1 text-right font-extrabold text-emerald-700 align-middle">{c.depreciationRate}%</td>
-                      <td className="px-2 py-1 font-medium align-middle">{c.depreciationMethod}</td>
-                      <td className="px-2 py-1 text-center align-middle">
-                        <span className={`inline-block px-2 py-0.2 rounded-full text-[10px] font-bold ${c.status === 'Active' ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-800'}`}>
-                          {c.status}
-                        </span>
-                      </td>
-                      <td className="px-2 py-1 text-center align-middle">
-                        <button
-                          onClick={() => handleEdit(c)}
-                          className="px-2 py-0.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-[10px] font-bold cursor-pointer transition-colors"
-                        >
-                          निवडा
-                        </button>
-                      </td>
+            <div className="p-2.5 overflow-y-auto flex-1 bg-[#FFFBF7]">
+              <div className="bg-white rounded-md border border-amber-200/80 overflow-x-auto">
+                <table className="cbs-list-table w-full border-collapse">
+                  <thead>
+                    <tr>
+                      <th className="text-center w-9 whitespace-nowrap">#</th>
+                      <th className="text-left whitespace-nowrap">वर्ग कोड</th>
+                      <th className="text-left whitespace-nowrap">वर्ग नाव</th>
+                      <th className="text-left whitespace-nowrap">मॅप्ड खाते (Asset GL)</th>
+                      <th className="text-right whitespace-nowrap">उपयुक्त आयुष्य</th>
+                      <th className="text-right whitespace-nowrap">घसारा दर (%)</th>
+                      <th className="text-left whitespace-nowrap">घसारा पद्धत</th>
+                      <th className="text-center whitespace-nowrap">स्थिती</th>
+                      <th className="text-center w-16 whitespace-nowrap">निवडा</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {filteredCategories.length === 0 ? (
+                      <tr><td colSpan={9} className="text-center py-6 text-[#8C6858]">कोणत्याही नोंदी सापडल्या नाहीत.</td></tr>
+                    ) : filteredCategories.map((c, idx) => (
+                      <tr key={c.categoryID}>
+                        <td className="text-center font-mono text-[#7A5045] whitespace-nowrap">{idx + 1}</td>
+                        <td className="font-mono font-bold text-[#7C2418] whitespace-nowrap">{c.categoryCode}</td>
+                        <td className="font-bold text-[#4A1410] whitespace-nowrap">{c.categoryName}</td>
+                        <td className="whitespace-nowrap">
+                          {c.assetLedger?.ledgerName ? (
+                            <span className="inline-flex items-center gap-1 text-[#7C2418] bg-[#FDF4EF] px-1.5 py-0.5 rounded border border-amber-300/70 font-semibold text-[10px]">
+                              <BookOpen className="w-3 h-3 text-[#9A3412]" />
+                              {c.assetLedger.ledgerName}
+                            </span>
+                          ) : (
+                            <span className="text-[#8C6858] italic text-[10px]">मॅप्ड नाही</span>
+                          )}
+                        </td>
+                        <td className="text-right font-mono text-[#5A1A14] whitespace-nowrap">{c.usefulLifeMonths} महिने</td>
+                        <td className="text-right font-extrabold text-emerald-700 font-mono whitespace-nowrap">{c.depreciationRate}%</td>
+                        <td className="text-[#5A1A14] whitespace-nowrap">{c.depreciationMethod}</td>
+                        <td className="text-center whitespace-nowrap">
+                          <span className={`inline-block px-1.5 py-0.5 rounded-full text-[10px] font-bold ${c.status === 'Active' ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-rose-100 text-rose-800 border border-rose-300'}`}>
+                            {c.status}
+                          </span>
+                        </td>
+                        <td className="text-center whitespace-nowrap">
+                          <button
+                            onClick={() => handleEdit(c)}
+                            className="cbs-btn-primary px-2 py-0.5 rounded text-[10px] font-bold cursor-pointer transition-colors"
+                          >
+                            निवडा
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
 
-            <div className="p-3 bg-gray-50 border-t border-gray-200 flex justify-end">
+            <div className="p-2.5 bg-[#FDF4EF] border-t border-amber-200/80 flex justify-end">
               <button
                 onClick={() => setIsListModalOpen(false)}
-                className="px-4 py-1 bg-gray-200 hover:bg-gray-300 text-gray-700 font-semibold rounded text-xs"
+                className="px-4 py-1 bg-[#FFFBF7] hover:bg-amber-100 text-[#5A1A14] border border-amber-300 font-bold rounded-md text-xs cursor-pointer"
               >
                 बंद करा (Close)
               </button>

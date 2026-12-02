@@ -517,17 +517,6 @@ function App() {
 
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
 
-  const [theme, setTheme] = useState(() => {
-    const migrated = localStorage.getItem('app-theme-pastel-v1');
-    if (!migrated) {
-      localStorage.setItem('app-theme-pastel-v1', '1');
-      localStorage.setItem('app-theme', 'pastel-maroon');
-      localStorage.setItem('app-bg-theme', 'pastel-warm');
-      return 'pastel-maroon';
-    }
-    return localStorage.getItem('app-theme') || 'pastel-maroon';
-  });
-
   useEffect(() => {
     let isMounted = true;
     if (user) {
@@ -540,10 +529,15 @@ function App() {
     return () => { isMounted = false; };
   }, [user?.token]);
 
+  // Enforce Pastel Maroon Gold as the single permanent default theme
   useEffect(() => {
-    document.documentElement.setAttribute('data-theme', theme);
-    localStorage.setItem('app-theme', theme);
-  }, [theme]);
+    document.documentElement.setAttribute('data-theme', 'pastel-maroon');
+    document.documentElement.setAttribute('data-bg-theme', 'pastel-warm');
+    try {
+      localStorage.setItem('app-theme', 'pastel-maroon');
+      localStorage.setItem('app-bg-theme', 'pastel-warm');
+    } catch {}
+  }, []);
 
   useEffect(() => {
     const handlePopState = () => {
@@ -771,22 +765,6 @@ function App() {
               <Headset size={12} className="text-[#D97706] shrink-0" />
               <span className="hidden sm:inline">सपोर्ट / तक्रार</span>
             </button>
-            <div className="hidden md:flex items-center space-x-1">
-              <label className="text-[10px] font-bold text-[#8C5E4F]">Theme:</label>
-              <select 
-                value={theme}
-                onChange={(e) => {
-                  setTheme(e.target.value);
-                  window.dispatchEvent(new Event('storage'));
-                }}
-                className="text-[10px] border border-amber-300/80 text-[#5A1A14] font-semibold rounded px-1.5 py-0 outline-none focus:border-[#B44814] focus:ring-1 focus:ring-[#B44814] cursor-pointer bg-white h-5.5"
-              >
-                <option value="pastel-maroon">Pastel Maroon Gold (डीफॉल्ट)</option>
-                <option value="wine-red">Wine Red (वाइन रेड)</option>
-                <option value="green">Emerald Green (अमला)</option>
-                <option value="blue">Corporate Blue (निळा)</option>
-              </select>
-            </div>
             <button 
               onClick={() => setShowChangePasswordModal(true)}
               className="px-2 sm:px-2.5 py-0.5 bg-orange-50 text-[#7C2418] rounded text-[11px] font-bold hover:bg-orange-100 transition-colors border border-orange-200 h-6 flex items-center justify-center shrink-0 gap-1 shadow-2xs cursor-pointer"

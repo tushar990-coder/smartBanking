@@ -304,15 +304,15 @@ export default function CustomerOpeningBalanceForm() {
     : null;
 
   return (
-    <div className="p-2 bg-gray-50 rounded-sm text-xs">
-      <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-3 mb-3 flex flex-wrap justify-between items-center gap-2">
-        <div className="flex items-center gap-2">
-          <div className="bg-emerald-600 text-white p-2 rounded-md">
+    <div className="cbs-page-canvas p-2 sm:p-3 rounded-lg text-xs">
+      <div className="cbs-top-banner p-3 mb-3 flex flex-wrap justify-between items-center gap-2">
+        <div className="flex items-center gap-2.5">
+          <div className="bg-[#FDF4EF] border border-amber-300/80 text-[#7C2418] p-2 rounded-lg shadow-2xs">
             <Wallet className="w-5 h-5" />
           </div>
           <div>
-            <h1 className="text-base font-bold text-gray-800">खातेदार आरंभी शिल्लक (Customer Opening Balance)</h1>
-            <p className="text-[11px] text-gray-500">
+            <h1 className="text-sm font-bold text-[#4A1410]">खातेदार आरंभी शिल्लक <span className="text-[10px] font-semibold text-[#9A3412] font-mono">(Customer Opening Balance)</span></h1>
+            <p className="text-[11px] text-[#7A5045]">
               {isFilteringByLedger && selectedLedger
                 ? `निवडलेले लेजर: ${selectedLedger.ledgerName} (${selectedLedger.accountType})`
                 : 'खातेदारांच्या वैयक्तिक लेजर खात्यांची आरंभी शिल्लक (नावे / जमा) नोंदणी'}
@@ -322,18 +322,18 @@ export default function CustomerOpeningBalanceForm() {
 
         <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
           {isFilteringByLedger && selectedLedger && (
-            <div className="px-2.5 py-1 bg-amber-50 text-[#7C2418] border border-amber-200 rounded flex items-center gap-1 shadow-2xs">
+            <div className="px-2.5 py-1 bg-amber-50 text-[#7C2418] border border-amber-200 rounded-md flex items-center gap-1 shadow-2xs">
               <span className="text-[10px] text-[#D97706] font-normal">लेजर:</span>
               <span className="font-bold truncate max-w-[150px]">{selectedLedger.ledgerName}</span>
             </div>
           )}
-          <div className="px-3 py-1 bg-red-50 text-red-700 border border-red-200 rounded shadow-2xs">
+          <div className="px-2.5 py-1 bg-rose-50 text-rose-800 border border-rose-200 rounded-md shadow-2xs">
             एकूण नावे (Dr): ₹{totalDebit.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
           </div>
-          <div className="px-3 py-1 bg-green-50 text-green-700 border border-green-200 rounded shadow-2xs">
+          <div className="px-2.5 py-1 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-md shadow-2xs">
             एकूण जमा (Cr): ₹{totalCredit.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
           </div>
-          <div className="px-3 py-1 bg-gray-100 text-gray-800 border border-gray-300 rounded shadow-2xs">
+          <div className="px-2.5 py-1 bg-[#FDF4EF] text-[#4A1410] border border-amber-300/80 rounded-md shadow-2xs">
             निव्वळ बाकी: ₹{netDifference.toLocaleString('en-IN', { minimumFractionDigits: 2 })} {netType}
           </div>
           <button
@@ -345,7 +345,7 @@ export default function CustomerOpeningBalanceForm() {
               window.history.pushState({}, '', url);
               window.dispatchEvent(new PopStateEvent('popstate'));
             }}
-            className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded font-bold flex items-center gap-1.5 shadow-xs transition cursor-pointer"
+            className="cbs-btn-primary px-3 py-1.5 rounded-md font-bold flex items-center gap-1.5 shadow-xs transition cursor-pointer"
             title="खातेदार बाकी रिपोर्ट उघडा"
           >
             <BookOpen className="w-3.5 h-3.5" />
@@ -354,9 +354,9 @@ export default function CustomerOpeningBalanceForm() {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
         {/* Entry Form */}
-        <div className={`bg-white rounded-lg shadow-sm border p-4 transition-all ${editingId ? 'border-amber-400 ring-2 ring-amber-200' : 'border-gray-200'}`}>
+        <div className={`cbs-card p-3.5 transition-all ${editingId ? 'border-[#9A3412] ring-2 ring-amber-200' : ''}`}>
           <div className="flex justify-between items-center mb-3 pb-2 border-b">
             <h2 className="text-sm font-bold text-gray-800 flex items-center gap-1.5">
               {editingId ? (
@@ -487,14 +487,14 @@ export default function CustomerOpeningBalanceForm() {
         </div>
 
         {/* List Table */}
-        <div className="lg:col-span-2 bg-white rounded-lg shadow-sm border border-gray-200 p-4 flex flex-col">
-          <div className="flex flex-wrap justify-between items-center gap-2 mb-3 pb-2 border-b">
+        <div className="lg:col-span-2 cbs-card p-3.5 flex flex-col">
+          <div className="flex flex-wrap justify-between items-center gap-2 mb-2.5 pb-2 border-b border-amber-200/80">
             <div className="flex items-center gap-2">
-              <h2 className="text-sm font-bold text-gray-800">
+              <h2 className="text-xs font-bold text-[#4A1410]">
                 {isFilteringByLedger && selectedLedger ? (
                   <span className="flex items-center gap-1.5">
-                    <span className="text-emerald-700">📌 {selectedLedger.ledgerName}</span>
-                    <span className="text-gray-500 font-normal text-xs">({filteredBalances.length} नोंदी)</span>
+                    <span className="text-[#7C2418]">📌 {selectedLedger.ledgerName}</span>
+                    <span className="text-[#7A5045] font-normal text-xs">({filteredBalances.length} नोंदी)</span>
                   </span>
                 ) : (
                   <span>नोंदवलेली खातेदार आरंभी शिल्लक यादी ({filteredBalances.length})</span>
@@ -507,7 +507,7 @@ export default function CustomerOpeningBalanceForm() {
                   className={`px-2 py-0.5 rounded text-[10px] font-bold border transition cursor-pointer ${
                     showAllLedgers 
                       ? 'bg-[#B44814] text-white border-[#9A3412] shadow-2xs' 
-                      : 'bg-gray-100 text-gray-700 border-gray-300 hover:bg-gray-200'
+                      : 'bg-[#FFFBF7] text-[#5A1A14] border-amber-300/80 hover:bg-amber-50'
                   }`}
                   title={showAllLedgers ? "फक्त निवडलेले लेजर पाहा" : "सर्व लेजर्सच्या नोंदी पाहा"}
                 >
@@ -517,58 +517,56 @@ export default function CustomerOpeningBalanceForm() {
             </div>
 
             <div className="relative w-60">
-              <Search className="w-3.5 h-3.5 text-gray-400 absolute left-2.5 top-2" />
+              <Search className="w-3.5 h-3.5 text-[#9A3412] absolute left-2.5 top-2" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={e => setSearchQuery(e.target.value)}
                 placeholder="नाव, CIF किंवा लेजरने शोधा..."
-                className="w-full pl-8 pr-2 py-1 border border-gray-300 rounded text-xs focus:ring-1 focus:ring-emerald-500"
+                className="w-full pl-8 pr-2 py-1 border border-amber-300/80 rounded-md text-xs focus:ring-1 focus:ring-[#9A3412] bg-white text-[#4A1410]"
               />
             </div>
           </div>
 
-          <div className="overflow-y-auto max-h-[500px]">
-            <table className="w-full text-left border-collapse text-[11px] leading-tight">
+          <div className="overflow-auto max-h-[500px] border border-amber-200/80 rounded-md">
+            <table className="cbs-list-table w-full text-left border-collapse">
               <thead>
-                <tr className="bg-[#5A1A14] text-amber-50 border-b">
-                  <th className="px-2 py-1.5 whitespace-nowrap">CIF कोड</th>
-                  <th className="px-2 py-1.5 whitespace-nowrap">खातेदाराचे नाव</th>
-                  <th className="px-2 py-1.5 whitespace-nowrap">लेजर खाते</th>
-                  <th className="px-2 py-1.5 text-right whitespace-nowrap">रक्कम (₹)</th>
-                  <th className="px-2 py-1.5 text-center whitespace-nowrap">प्रकार</th>
-                  <th className="px-2 py-1.5 text-center whitespace-nowrap">कृती</th>
+                <tr>
+                  <th className="text-center w-9 whitespace-nowrap">क्र.</th>
+                  <th className="whitespace-nowrap">CIF कोड</th>
+                  <th className="whitespace-nowrap">खातेदाराचे नाव</th>
+                  <th className="whitespace-nowrap">लेजर खाते</th>
+                  <th className="text-right whitespace-nowrap">रक्कम (₹)</th>
+                  <th className="text-center whitespace-nowrap">प्रकार</th>
+                  <th className="text-center whitespace-nowrap">कृती</th>
                 </tr>
               </thead>
               <tbody>
-                {filteredBalances.map(b => (
+                {filteredBalances.map((b, idx) => (
                   <tr 
                     key={b.customerOpeningBalanceID} 
-                    className={`border-b transition-colors ${
-                      editingId === b.customerOpeningBalanceID 
-                        ? 'bg-amber-100/70 border-amber-300 font-semibold' 
-                        : 'hover:bg-gray-50'
-                    }`}
+                    className={editingId === b.customerOpeningBalanceID ? '!bg-amber-100/80 font-semibold' : ''}
                   >
-                    <td className="px-2 py-1 font-bold text-[#5A1A14] align-middle">{b.customer?.cifNo}</td>
-                    <td className="px-2 py-1 font-semibold text-gray-800 align-middle">
+                    <td className="text-center font-mono text-[#7A5045] whitespace-nowrap">{idx + 1}</td>
+                    <td className="font-mono font-bold text-[#7C2418] whitespace-nowrap">{b.customer?.cifNo}</td>
+                    <td className="font-semibold text-[#4A1410] whitespace-nowrap">
                       {b.customer?.firstName} {b.customer?.middleName || ''} {b.customer?.lastName}
                     </td>
-                    <td className="px-2 py-1 text-gray-600 align-middle">{b.ledger?.ledgerName}</td>
-                    <td className="px-2 py-1 text-right font-bold align-middle">
+                    <td className="text-[#5A1A14] whitespace-nowrap">{b.ledger?.ledgerName}</td>
+                    <td className="text-right font-mono font-bold text-[#4A1410] whitespace-nowrap">
                       ₹{Number(b.amount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                     </td>
-                    <td className="px-2 py-1 text-center align-middle">
-                      <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${b.balanceType === 'Dr' ? 'bg-red-100 text-red-700' : 'bg-green-100 text-green-700'}`}>
+                    <td className="text-center whitespace-nowrap">
+                      <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${b.balanceType === 'Dr' ? 'bg-rose-100 text-rose-800 border border-rose-200' : 'bg-emerald-100 text-emerald-800 border border-emerald-200'}`}>
                         {b.balanceType === 'Dr' ? 'नावे (Dr)' : 'जमा (Cr)'}
                       </span>
                     </td>
-                    <td className="px-2 py-1 text-center whitespace-nowrap align-middle">
+                    <td className="text-center whitespace-nowrap">
                       <button
                         onClick={() => handleEdit(b)}
-                        className={`p-1 rounded transition cursor-pointer mr-1.5 ${
+                        className={`p-1 rounded transition cursor-pointer mr-1 ${
                           editingId === b.customerOpeningBalanceID
-                            ? 'text-amber-700 bg-amber-100 font-bold'
+                            ? 'text-amber-800 bg-amber-100 font-bold'
                             : 'text-[#B44814] hover:bg-amber-50'
                         }`}
                         title="दुरुस्त करा (Edit)"
@@ -577,7 +575,7 @@ export default function CustomerOpeningBalanceForm() {
                       </button>
                       <button
                         onClick={() => handleDelete(b.customerOpeningBalanceID)}
-                        className="p-1 text-red-600 hover:bg-red-50 rounded transition cursor-pointer"
+                        className="p-1 text-rose-600 hover:bg-rose-50 rounded transition cursor-pointer"
                         title="डिलीट करा"
                       >
                         <Trash2 className="w-3.5 h-3.5 inline" />
@@ -587,7 +585,7 @@ export default function CustomerOpeningBalanceForm() {
                 ))}
                 {filteredBalances.length === 0 && (
                   <tr>
-                    <td colSpan={6} className="p-8 text-center text-gray-500 bg-gray-50/50 rounded-sm">
+                    <td colSpan={7} className="p-8 text-center text-[#7A5045] bg-[#FFFBF7]">
                       {!formData.ledgerID && !showAllLedgers ? (
                         <div className="flex flex-col items-center justify-center">
                           <AlertCircle className="w-8 h-8 text-amber-500 mb-2" />

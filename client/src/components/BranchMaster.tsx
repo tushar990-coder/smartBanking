@@ -266,25 +266,25 @@ export default function BranchMaster({ onNavigateToOpeningBalance }: BranchMaste
   const inputClass = "w-full text-[11px] border border-gray-300 rounded-sm px-2 py-1 focus:ring-1 focus:ring-primary focus:border-primary focus:outline-none bg-white text-gray-900 font-medium transition duration-150 h-[28px]";
 
   return (
-    <div className="p-2 sm:p-3 max-w-6xl mx-auto min-h-screen flex flex-col bg-slate-50 text-[11px] font-sans pb-8">
+    <div className="cbs-page-canvas p-2 sm:p-3 max-w-6xl mx-auto min-h-screen flex flex-col text-[11px] font-sans pb-8">
       
       {/* 🌟 1. TOP SLEEK CBS HEADER BANNER */}
-      <div className="bg-white px-3.5 py-2.5 rounded-sm shadow-xs border border-gray-200 border-b-2 border-primary mb-3 flex flex-wrap justify-between items-center gap-2">
+      <div className="cbs-top-banner px-3.5 py-2.5 mb-3 flex flex-wrap justify-between items-center gap-2">
         <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded bg-primary/10 border border-primary/20 flex items-center justify-center text-primary shadow-2xs">
+          <div className="w-8 h-8 rounded-lg bg-[#FDF4EF] border border-amber-300/80 flex items-center justify-center text-[#7C2418] shadow-2xs">
             <Building2 size={18} className="stroke-[2.5]" />
           </div>
           <div>
-            <h1 className="text-sm font-bold text-gray-900 tracking-tight flex items-center gap-2">
+            <h1 className="text-sm font-bold text-[#4A1410] tracking-tight flex items-center gap-2">
               <span>शाखा व्यवस्थापन मास्टर</span>
-              <span className="text-[10px] font-semibold text-primary font-mono hidden sm:inline">(Branch & Head Office Master)</span>
+              <span className="text-[10px] font-semibold text-[#9A3412] font-mono hidden sm:inline">(Branch & Head Office Master)</span>
               {editingId && (
                 <span className="bg-amber-100 text-amber-900 text-[10px] font-black px-2 py-0.5 rounded-full border border-amber-300 animate-pulse">
                   ✏️ संपादन चालू (#{editingId})
                 </span>
               )}
             </h1>
-            <p className="text-[11px] text-gray-500 font-medium">
+            <p className="text-[11px] text-[#7A5045] font-medium">
               मुख्य कार्यालय (Head Office) व विविध शाखांची नोंदणी, रोख खाते मॅपिंग, संपर्क व पत्ता व्यवस्थापन
             </p>
           </div>
@@ -600,22 +600,22 @@ export default function BranchMaster({ onNavigateToOpeningBalance }: BranchMaste
       </div>
 
       {/* 📜 4. REGISTERED BRANCHES TABLE */}
-      <div className="bg-white rounded-sm shadow-xs overflow-hidden border border-gray-200 border-t-2 border-primary">
-        <div className="bg-slate-50 px-3.5 py-2 border-b border-gray-200 font-bold text-gray-900 flex justify-between items-center text-xs flex-wrap gap-2">
-          <span className="flex items-center gap-1.5 text-primary">
-            <Layers className="w-4 h-4 text-primary" />
+      <div className="cbs-card overflow-hidden">
+        <div className="cbs-card-header px-3.5 py-2 font-bold text-[#4A1410] flex justify-between items-center text-xs flex-wrap gap-2">
+          <span className="flex items-center gap-1.5 text-[#7C2418]">
+            <Layers className="w-4 h-4 text-[#9A3412]" />
             <span>नोंदणीकृत शाखांची यादी (Registered Branches List - {filteredBranches.length})</span>
           </span>
 
           <div className="flex items-center gap-2">
             <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <Search className="w-3.5 h-3.5 text-[#9A3412] absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 placeholder="शाखा कोड, नाव, IFSC किंवा मोबाईल शोधा..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                className="pl-8 pr-3 py-1 text-[11px] border border-slate-300 rounded-sm bg-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary h-[28px] w-64"
+                className="pl-8 pr-3 py-1 text-[11px] border border-amber-300/80 rounded-md bg-white text-[#4A1410] focus:outline-none focus:border-[#9A3412] h-[28px] w-64"
               />
               {searchTerm && (
                 <button
@@ -630,23 +630,26 @@ export default function BranchMaster({ onNavigateToOpeningBalance }: BranchMaste
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-[11px] whitespace-nowrap leading-tight">
+          <table className="cbs-list-table w-full text-left border-collapse whitespace-nowrap">
             <thead>
-              <tr className="bg-[#5A1A14] text-amber-50 font-bold border-b border-amber-400/30">
-                <th className="px-2 py-1.5 text-center border-r border-amber-400/25 w-24 whitespace-nowrap">प्रकार (Type)</th>
-                <th className="px-2 py-1.5 border-r border-amber-400/25 w-24 whitespace-nowrap">शाखा कोड</th>
-                <th className="px-2 py-1.5 border-r border-amber-400/25 whitespace-nowrap">शाखेचे नाव</th>
-                <th className="px-2 py-1.5 border-r border-amber-400/25 whitespace-nowrap">रोख व IBT खाते (Cash & IBT)</th>
-                <th className="px-2 py-1.5 border-r border-amber-400/25 whitespace-nowrap">मोबाईल / ईमेल</th>
-                <th className="px-2 py-1.5 border-r border-amber-400/25 whitespace-nowrap">पत्ता / IFSC</th>
-                <th className="px-2 py-1.5 text-center border-r border-amber-400/25 w-20 whitespace-nowrap">स्थिती</th>
-                <th className="px-2 py-1.5 text-center w-36 whitespace-nowrap">क्रिया (Actions)</th>
+              <tr>
+                <th className="text-center whitespace-nowrap">प्रकार</th>
+                <th className="whitespace-nowrap">शाखा कोड</th>
+                <th className="whitespace-nowrap">शाखेचे नाव</th>
+                <th className="whitespace-nowrap">रोख खाते (Cash GL)</th>
+                <th className="whitespace-nowrap">IBT खाते</th>
+                <th className="whitespace-nowrap">मोबाईल</th>
+                <th className="whitespace-nowrap">ईमेल</th>
+                <th className="whitespace-nowrap">IFSC</th>
+                <th className="whitespace-nowrap">पत्ता</th>
+                <th className="text-center whitespace-nowrap">स्थिती</th>
+                <th className="text-center whitespace-nowrap">कृती</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-amber-100 bg-white">
+            <tbody>
               {filteredBranches.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="p-6 text-center text-gray-400 italic">
+                  <td colSpan={11} className="p-6 text-center text-[#8C6858] italic">
                     कोणत्याही शाखा उपलब्ध नाहीत.
                   </td>
                 </tr>
@@ -654,72 +657,68 @@ export default function BranchMaster({ onNavigateToOpeningBalance }: BranchMaste
                 filteredBranches.map((b) => {
                   const isHo = (b.branchType || '').toLowerCase() === 'headoffice';
                   return (
-                    <tr key={b.branchID} className="hover:bg-amber-50/50 transition-colors">
-                      <td className="px-2 py-1 border-r border-gray-200 text-center align-middle">
-                        <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                          isHo ? 'bg-purple-100 text-purple-900 border border-purple-300' : 'bg-amber-100 text-[#7C2418] border border-amber-200'
+                    <tr key={b.branchID}>
+                      <td className="text-center whitespace-nowrap">
+                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                          isHo ? 'bg-amber-100 text-[#5A1A14] border border-amber-300' : 'bg-[#FFF7ED] text-[#9A3412] border border-amber-200'
                         }`}>
-                          {isHo ? '👑 Head Office' : '🏢 Branch'}
+                          {isHo ? '👑 HO' : '🏢 Branch'}
                         </span>
                       </td>
-                      <td className="px-2 py-1 border-r border-gray-200 font-bold text-primary font-mono align-middle">{b.branchCode}</td>
-                      <td className="px-2 py-1 border-r border-gray-200 font-bold text-gray-900 align-middle">{b.branchName}</td>
-                      <td className="px-2 py-1 border-r border-gray-200 text-emerald-800 font-medium align-middle">
-                        <div className="flex flex-col gap-0.5">
-                          {b.defaultCashLedger ? (
-                            <span className="bg-emerald-50 text-emerald-800 px-1.5 py-0.5 rounded border border-emerald-200 text-[10px] font-semibold flex items-center gap-1">
-                              <span>💵</span> {b.defaultCashLedger.ledgerName}
-                            </span>
-                          ) : (
-                            <span className="text-gray-400 italic text-[10px]">
-                              ⚙️ रोख: ऑटोमॅटिक
-                            </span>
-                          )}
-                          {b.defaultIbtLedger && (
-                            <span className="bg-amber-50 text-[#7C2418] px-1.5 py-0.5 rounded border border-amber-200 text-[9px] font-semibold flex items-center gap-1">
-                              <span>🔄</span> {b.defaultIbtLedger.ledgerName}
-                            </span>
-                          )}
-                        </div>
+                      <td className="font-bold text-[#7C2418] font-mono whitespace-nowrap">{b.branchCode}</td>
+                      <td className="font-bold text-[#4A1410] whitespace-nowrap">{b.branchName}</td>
+                      <td className="whitespace-nowrap">
+                        {b.defaultCashLedger ? (
+                          <span className="bg-emerald-50 text-emerald-800 px-1.5 py-0.5 rounded border border-emerald-200 text-[10px] font-semibold">
+                            💵 {b.defaultCashLedger.ledgerName}
+                          </span>
+                        ) : (
+                          <span className="text-[#8C6858] italic text-[10px]">ऑटोमॅटिक</span>
+                        )}
                       </td>
-                      <td className="px-2 py-1 border-r border-gray-200 text-gray-700 align-middle">
-                        <div>📞 {b.mobileNo || '-'}</div>
-                        <div className="text-[10px] text-gray-500">✉️ {b.email || '-'}</div>
+                      <td className="whitespace-nowrap">
+                        {b.defaultIbtLedger ? (
+                          <span className="bg-amber-50 text-[#7C2418] px-1.5 py-0.5 rounded border border-amber-200 text-[10px] font-semibold">
+                            🔄 {b.defaultIbtLedger.ledgerName}
+                          </span>
+                        ) : (
+                          <span className="text-[#8C6858]">-</span>
+                        )}
                       </td>
-                      <td className="px-2 py-1 border-r border-gray-200 text-gray-600 align-middle">
-                        <div>{b.address || '-'}</div>
-                        <div className="text-[10px] text-gray-500 font-mono">IFSC: {b.ifscCode || '-'}</div>
-                      </td>
-                      <td className="px-2 py-1 border-r border-gray-200 text-center align-middle">
-                        <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                          b.isActive ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-red-100 text-red-800 border border-red-300'
+                      <td className="font-mono text-[#5A1A14] whitespace-nowrap">{b.mobileNo || '-'}</td>
+                      <td className="text-[#7A5045] whitespace-nowrap">{b.email || '-'}</td>
+                      <td className="font-mono text-[#5A1A14] whitespace-nowrap">{b.ifscCode || '-'}</td>
+                      <td className="text-[#7A5045] whitespace-nowrap">{b.address || '-'}</td>
+                      <td className="text-center whitespace-nowrap">
+                        <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
+                          b.isActive ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-rose-100 text-rose-800 border border-rose-300'
                         }`}>
                           {b.isActive ? 'सक्रिय' : 'निष्क्रिय'}
                         </span>
                       </td>
-                      <td className="px-2 py-1 text-center align-middle">
-                        <div className="flex items-center justify-center gap-1">
+                      <td className="text-center whitespace-nowrap">
+                        <div className="inline-flex items-center justify-center gap-1">
                           {onNavigateToOpeningBalance && (
                             <button
                               type="button"
                               onClick={() => onNavigateToOpeningBalance(b.branchID)}
                               title="या शाखेची सुरुवातीची लेजर शिल्लक भरा"
-                              className="px-2 py-0.5 bg-purple-50 text-purple-800 hover:bg-purple-100 border border-purple-200 rounded-sm font-bold text-[10px] transition-colors cursor-pointer flex items-center gap-1"
+                              className="px-1.5 py-0.5 bg-[#FDF4EF] text-[#7C2418] hover:bg-amber-100 border border-amber-300 rounded font-bold text-[10px] transition-colors cursor-pointer flex items-center gap-1"
                             >
-                              <Scale className="w-3 h-3 text-purple-700" />
+                              <Scale className="w-3 h-3 text-[#9A3412]" />
                               <span>शिल्लक</span>
                             </button>
                           )}
                           <button 
                             onClick={() => handleEdit(b)}
-                            className="px-2 py-0.5 bg-amber-50 text-primary hover:bg-amber-100 border border-amber-200 rounded-sm font-bold text-[10px] transition-colors cursor-pointer"
+                            className="px-1.5 py-0.5 bg-amber-50 text-amber-900 hover:bg-amber-100 border border-amber-300 rounded font-bold text-[10px] transition-colors cursor-pointer"
                           >
                             संपादन
                           </button>
                           {!isHo && b.branchID !== 1 && (
                             <button 
                               onClick={() => handleDelete(b.branchID)}
-                              className="px-2 py-0.5 bg-red-50 text-red-700 hover:bg-red-100 border border-red-200 rounded-sm font-bold text-[10px] transition-colors cursor-pointer"
+                              className="px-1.5 py-0.5 bg-rose-50 text-rose-800 hover:bg-rose-100 border border-rose-300 rounded font-bold text-[10px] transition-colors cursor-pointer"
                             >
                               डिलीट
                             </button>

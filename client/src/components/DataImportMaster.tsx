@@ -426,14 +426,14 @@ const DataImportMaster: React.FC = () => {
     };
 
   return (
-    <div className="p-3 max-w-4xl mx-auto space-y-4">
+    <div className="cbs-page-canvas p-3 max-w-4xl mx-auto space-y-3 rounded-lg">
       {/* Header */}
-      <div className="bg-white p-2.5 rounded-sm shadow-sm border border-gray-200">
-        <h1 className="text-base font-bold text-primary">डेटा इम्पोर्ट हब (Data Import Hub)</h1>
-        <p className="text-[10px] text-gray-500">Excel फाईल वापरून मोठ्या प्रमाणावर डेटा सॉफ्टवेअरमध्ये अपलोड करण्यासाठी या सुविधेचा वापर करा.</p>
+      <div className="cbs-top-banner p-3">
+        <h1 className="text-sm font-bold text-[#4A1410]">डेटा इम्पोर्ट हब <span className="text-[10px] font-semibold text-[#9A3412] font-mono">(Data Import Hub)</span></h1>
+        <p className="text-[11px] text-[#7A5045] mt-0.5">Excel फाईल वापरून मोठ्या प्रमाणावर डेटा सॉफ्टवेअरमध्ये अपलोड करण्यासाठी या सुविधेचा वापर करा.</p>
       </div>
 
-      <div className="bg-white p-4 rounded-sm shadow-sm border border-gray-200 space-y-4">
+      <div className="cbs-card p-4 space-y-4">
         
         {/* Module Selection */}
         <div>

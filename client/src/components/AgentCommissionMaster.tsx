@@ -22,6 +22,7 @@ import {
   FileText,
   Search
 } from 'lucide-react';
+import CbsDateInput from './common/CbsDateInput';
 
 interface Agent {
   pigmyAgentID: number;
@@ -484,12 +485,12 @@ export default function AgentCommissionMaster() {
 
             <div>
               <label className={labelClass}>पासून दिनांक (From Date)</label>
-              <input type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} className={inputClass} />
+              <CbsDateInput value={fromDate} onChange={(e) => setFromDate(e.target.value)} className={inputClass} />
             </div>
 
             <div>
               <label className={labelClass}>पर्यंत दिनांक (To Date)</label>
-              <input type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} className={inputClass} />
+              <CbsDateInput value={toDate} onChange={(e) => setToDate(e.target.value)} className={inputClass} />
             </div>
 
             <div>
@@ -829,12 +830,12 @@ export default function AgentCommissionMaster() {
 
             <div>
               <label className={labelClass}>पासून दिनांक (From Date)</label>
-              <input type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} className={inputClass} />
+              <CbsDateInput value={fromDate} onChange={(e) => setFromDate(e.target.value)} className={inputClass} />
             </div>
 
             <div>
               <label className={labelClass}>पर्यंत दिनांक (To Date)</label>
-              <input type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} className={inputClass} />
+              <CbsDateInput value={toDate} onChange={(e) => setToDate(e.target.value)} className={inputClass} />
             </div>
 
             <div className="flex items-end">
@@ -1010,8 +1011,7 @@ export default function AgentCommissionMaster() {
 
               <div>
                 <label className={labelClass}>पेमेंट / व्हाउचर तारीख (Payment Date)</label>
-                <input
-                  type="date"
+                <CbsDateInput
                   value={paymentDate}
                   onChange={(e) => setPaymentDate(e.target.value)}
                   className={inputClass}

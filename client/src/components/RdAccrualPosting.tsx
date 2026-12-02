@@ -3,6 +3,7 @@ import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
 import { getBusinessDateStr } from '../utils/businessDateUtils';
 import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
+import CbsDateInput from './common/CbsDateInput';
 
 interface Branch {
   branchID: number;
@@ -109,8 +110,7 @@ export default function RdAccrualPosting() {
             </div>
             <div>
               <label className={labelClass}>तरतूद तारीख (Accrual Effective Date)</label>
-              <input
-                type="date"
+              <CbsDateInput
                 value={accrualDate}
                 onChange={(e) => setAccrualDate(e.target.value)}
                 className={inputClass}

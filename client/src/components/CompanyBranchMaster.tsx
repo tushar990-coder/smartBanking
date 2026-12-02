@@ -197,18 +197,21 @@ export default function CompanyBranchMaster() {
   const inactiveBranchesCount = totalBranches - activeBranchesCount;
 
   return (
-    <div className="p-2 max-w-full h-full flex flex-col bg-gray-50 text-[11px] font-sans overflow-y-auto">
+    <div className="cbs-page-canvas p-2 sm:p-3 max-w-6xl mx-auto h-full flex flex-col text-[11px] font-sans overflow-y-auto">
       {/* Header Bar */}
-      <div className="text-xs font-bold text-primary border-b border-gray-300 pb-1.5 mb-2 flex justify-between items-center bg-white p-2.5 rounded-sm shadow-2xs">
-        <div className="flex items-center gap-2">
-          <div className="p-1.5 bg-primary/10 text-primary rounded-sm">
+      <div className="cbs-top-banner px-3.5 py-2.5 mb-3 flex justify-between items-center">
+        <div className="flex items-center gap-2.5">
+          <div className="p-1.5 bg-[#FDF4EF] text-[#7C2418] border border-amber-300/80 rounded-lg">
             <Building size={16} />
           </div>
           <div>
-            <h1 className="text-xs font-bold text-primary tracking-tight">कंपनी शाखा व्यवस्थापन (Company Branch Management)</h1>
-            <p className="text-[10px] text-gray-500 font-normal">संस्थेच्या सर्व प्रादेशिक व कंपनी शाखांची माहिती व पत्ता नोंदणी</p>
+            <h1 className="text-sm font-bold text-[#4A1410] tracking-tight">कंपनी शाखा व्यवस्थापन <span className="text-[10px] font-semibold text-[#9A3412] font-mono">(Company Branch Management)</span></h1>
+            <p className="text-[11px] text-[#7A5045] font-medium">संस्थेच्या सर्व प्रादेशिक व कंपनी शाखांची माहिती व पत्ता नोंदणी</p>
           </div>
         </div>
+        <span className="bg-[#FDF4EF] text-[#7C2418] border border-amber-300/80 text-[10px] font-bold px-2.5 py-0.5 rounded-full font-mono">
+          {totalBranches} शाखा
+        </span>
       </div>
 
       {/* Messages */}
@@ -444,79 +447,78 @@ export default function CompanyBranchMaster() {
       </div>
 
       {/* Company Branch Table Card */}
-      <div className="bg-white p-2.5 rounded-sm shadow-2xs border border-gray-200 flex-1 flex flex-col">
-        <div className="flex justify-between items-center border-b border-gray-200 pb-1.5 mb-2">
-          <div className="text-[11px] font-bold text-primary flex items-center gap-1.5">
-            <Building size={14} />
-            <span>कंपनी शाखांची यादी (Company Branches List)</span>
+      <div className="cbs-card p-3 flex-1 flex flex-col">
+        <div className="flex justify-between items-center border-b border-amber-200/80 pb-1.5 mb-2">
+          <div className="text-xs font-bold text-[#7C2418] flex items-center gap-1.5">
+            <Building size={14} className="text-[#9A3412]" />
+            <span>कंपनी शाखांची यादी (Company Branches List - {filteredBranches.length})</span>
           </div>
           <div className="flex items-center gap-2">
-            <span className="text-[10px] text-gray-500 font-medium">शोधा:</span>
+            <span className="text-[10px] text-[#7A5045] font-bold">शोधा:</span>
             <div className="relative">
               <input
                 type="text"
                 placeholder="शाखा कोड / नाव / शहर / मोबाईल..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                className="pl-6 pr-2 py-0.5 text-[11px] border border-gray-300 rounded-sm focus:outline-none focus:border-primary bg-white w-56"
+                className="pl-6 pr-2 py-0.5 text-[11px] border border-amber-300/80 rounded-md focus:outline-none focus:border-[#9A3412] bg-white text-[#4A1410] w-56"
               />
-              <Search size={12} className="absolute left-1.5 top-1.5 text-gray-400" />
+              <Search size={12} className="absolute left-1.5 top-1.5 text-[#9A3412]" />
             </div>
           </div>
         </div>
 
-        <div className="overflow-x-auto flex-1">
-          <table className="w-full text-[11px] border-collapse leading-tight">
+        <div className="overflow-x-auto flex-1 border border-amber-200/80 rounded-md">
+          <table className="cbs-list-table w-full border-collapse">
             <thead>
-              <tr className="bg-primary text-white font-medium">
-                <th className="p-1.5 border border-amber-400/25 text-left whitespace-nowrap">कोड</th>
-                <th className="p-1.5 border border-amber-400/25 text-left whitespace-nowrap">शाखेचे नाव</th>
-                <th className="p-1.5 border border-amber-400/25 text-left whitespace-nowrap">संपूर्ण पत्ता</th>
-                <th className="p-1.5 border border-amber-400/25 text-left whitespace-nowrap">शहर / जिल्हा</th>
-                <th className="p-1.5 border border-amber-400/25 text-left whitespace-nowrap">संपर्क (मोबाईल / ई-मेल)</th>
-                <th className="p-1.5 border border-amber-400/25 text-center whitespace-nowrap">स्थिती</th>
-                <th className="p-1.5 border border-amber-400/25 text-center whitespace-nowrap">क्रिया (Actions)</th>
+              <tr>
+                <th className="text-center w-9 whitespace-nowrap">क्र.</th>
+                <th className="text-left whitespace-nowrap">कोड</th>
+                <th className="text-left whitespace-nowrap">शाखेचे नाव</th>
+                <th className="text-left whitespace-nowrap">पत्ता</th>
+                <th className="text-left whitespace-nowrap">शहर / जिल्हा</th>
+                <th className="text-center whitespace-nowrap">पिनकोड</th>
+                <th className="text-left whitespace-nowrap">मोबाईल</th>
+                <th className="text-left whitespace-nowrap">ई-मेल</th>
+                <th className="text-center whitespace-nowrap">स्थिती</th>
+                <th className="text-center whitespace-nowrap">कृती</th>
               </tr>
             </thead>
             <tbody>
               {filteredBranches.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="p-4 text-center text-gray-500 italic">कोणत्याही कंपनी शाखा उपलब्ध नाहीत.</td>
+                  <td colSpan={10} className="p-4 text-center text-[#8C6858] italic">कोणत्याही कंपनी शाखा उपलब्ध नाहीत.</td>
                 </tr>
               ) : (
-                filteredBranches.map((b) => (
-                  <tr key={b.branchID} className="border-b border-gray-200 hover:bg-amber-50/50 transition-colors">
-                    <td className="p-1.5 border-r border-gray-200 font-bold text-primary uppercase align-middle">{b.branchCode}</td>
-                    <td className="p-1.5 border-r border-gray-200 font-bold text-gray-800 align-middle">{b.branchName}</td>
-                    <td className="p-1.5 border-r border-gray-200 text-gray-600 align-middle">{b.address || '-'}</td>
-                    <td className="p-1.5 border-r border-gray-200 text-gray-700 align-middle">
-                      {[b.city, b.district, b.state].filter(Boolean).join(', ') || '-'}
-                      {b.pincode && <span className="text-[10px] font-mono text-gray-500 block">पिन: {b.pincode}</span>}
-                    </td>
-                    <td className="p-1.5 border-r border-gray-200 text-gray-700 align-middle">
-                      {b.mobileNo && <div>📞 {b.mobileNo}</div>}
-                      {b.email && <div className="text-[10px] text-gray-500">✉️ {b.email}</div>}
-                      {!b.mobileNo && !b.email && '-'}
-                    </td>
-                    <td className="p-1.5 border-r border-gray-200 text-center align-middle">
-                      <span className={`px-2 py-0.5 rounded-xs text-[9px] font-bold ${
-                        b.status ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-red-100 text-red-800 border border-red-300'
+                filteredBranches.map((b, idx) => (
+                  <tr key={b.branchID}>
+                    <td className="text-center font-mono text-[#7A5045] whitespace-nowrap">{idx + 1}</td>
+                    <td className="font-bold text-[#7C2418] font-mono uppercase whitespace-nowrap">{b.branchCode}</td>
+                    <td className="font-bold text-[#4A1410] whitespace-nowrap">{b.branchName}</td>
+                    <td className="text-[#5A1A14] whitespace-nowrap">{b.address || '-'}</td>
+                    <td className="text-[#5A1A14] whitespace-nowrap">{[b.city, b.district, b.state].filter(Boolean).join(', ') || '-'}</td>
+                    <td className="text-center font-mono text-[#7A5045] whitespace-nowrap">{b.pincode || '-'}</td>
+                    <td className="font-mono text-[#5A1A14] whitespace-nowrap">{b.mobileNo || '-'}</td>
+                    <td className="text-[#7A5045] whitespace-nowrap">{b.email || '-'}</td>
+                    <td className="text-center whitespace-nowrap">
+                      <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
+                        b.status ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-rose-100 text-rose-800 border border-rose-300'
                       }`}>
                         {b.status ? 'सक्रिय' : 'निष्क्रिय'}
                       </span>
                     </td>
-                    <td className="px-2 py-1 text-center whitespace-nowrap align-middle">
-                      <div className="inline-flex items-center justify-center gap-1.5">
+                    <td className="text-center whitespace-nowrap">
+                      <div className="inline-flex items-center justify-center gap-1">
                         <button 
                           onClick={() => handleEdit(b)}
-                          className="px-2 py-0.5 bg-amber-50 text-primary hover:bg-amber-100 border border-amber-200 rounded-sm font-bold text-[10px] transition-colors cursor-pointer inline-flex items-center gap-1"
+                          className="px-1.5 py-0.5 bg-amber-50 text-amber-900 hover:bg-amber-100 border border-amber-300 rounded font-bold text-[10px] transition-colors cursor-pointer inline-flex items-center gap-1"
                         >
                           <Edit3 size={11} />
                           संपादन
                         </button>
                         <button 
                           onClick={() => handleDelete(b.branchID)}
-                          className="px-2 py-0.5 bg-red-50 text-red-700 hover:bg-red-100 border border-red-200 rounded-sm font-bold text-[10px] transition-colors cursor-pointer inline-flex items-center gap-1"
+                          className="px-1.5 py-0.5 bg-rose-50 text-rose-800 hover:bg-rose-100 border border-rose-300 rounded font-bold text-[10px] transition-colors cursor-pointer inline-flex items-center gap-1"
                         >
                           <Trash2 size={11} />
                           डिलीट

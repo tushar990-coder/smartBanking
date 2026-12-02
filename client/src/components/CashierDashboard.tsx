@@ -32,6 +32,7 @@ import {
   Layers
 } from 'lucide-react';
 import SearchableSelect from './SearchableSelect';
+import CbsDateInput from './common/CbsDateInput';
 
 const fmt = (n: number) => '₹ ' + (Number(n) || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
@@ -394,8 +395,7 @@ export default function CashierDashboard({ onNavigate, initialTab = 'dashboard' 
 
             <div className="flex items-center bg-white/15 border border-white/25 rounded-sm px-2 py-1 text-white text-xs">
               <Clock size={13} className="mr-1.5 text-white/80" />
-              <input 
-                type="date" 
+              <CbsDateInput 
                 value={selectedDate} 
                 onChange={(e) => setSelectedDate(e.target.value)}
                 className="bg-transparent font-bold text-white outline-none cursor-pointer"

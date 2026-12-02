@@ -73,20 +73,28 @@ const DatabaseBackup: React.FC = () => {
     };
 
     return (
-        <div className="p-6 max-w-4xl">
-            <h2 className="text-xl font-bold text-slate-800 mb-4 flex items-center gap-2">
-                <span>💾</span> डेटाबेस बॅकअप (System Backup)
-            </h2>
-            <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
-                <p className="mb-4 text-slate-600 text-sm font-medium">
+        <div className="cbs-page-canvas p-4 max-w-4xl mx-auto rounded-lg space-y-3">
+            <div className="cbs-top-banner px-4 py-3 flex items-center gap-2.5">
+                <span className="text-xl">💾</span>
+                <div>
+                    <h2 className="text-base font-bold text-[#4A1410]">
+                        डेटाबेस बॅकअप <span className="text-xs font-semibold text-[#9A3412] font-mono">(System Backup)</span>
+                    </h2>
+                    <p className="text-[11px] text-[#7A5045] font-medium">
+                        सुरक्षित `.bak` डेटाबेस बॅकअप जनरेट व डाउनलोड केंद्र
+                    </p>
+                </div>
+            </div>
+            <div className="cbs-card p-5">
+                <p className="mb-4 text-[#5A1A14] text-xs font-medium">
                     सध्याच्या पूर्ण डेटाबेसची `.bak` बॅकअप फाईल जनरेट करून डाऊनलोड करण्यासाठी खालील बटणावर क्लिक करा.
                 </p>
                 
                 <button 
                     onClick={handleBackup} 
                     disabled={loading}
-                    className={`px-5 py-2.5 text-white font-bold rounded-lg transition-all text-sm flex items-center gap-2 cursor-pointer shadow-sm ${
-                        loading ? 'bg-slate-400 cursor-not-allowed' : 'bg-primary hover:opacity-90 active:scale-95'
+                    className={`px-5 py-2.5 text-white font-bold rounded-lg transition-all text-xs flex items-center gap-2 cursor-pointer shadow-sm ${
+                        loading ? 'bg-slate-400 cursor-not-allowed' : 'cbs-btn-primary active:scale-95'
                     }`}
                 >
                     {loading ? (

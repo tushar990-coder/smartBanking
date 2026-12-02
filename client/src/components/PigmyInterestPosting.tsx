@@ -4,6 +4,7 @@ import { toast } from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
 import { getEffectiveBranchId, resolveWriteBranchId } from '../utils/branchAccess';
 import { formatLocalYmd, getBusinessDateStr, parseYmdAsLocalDate } from '../utils/businessDateUtils';
+import CbsDateInput from './common/CbsDateInput';
 
 interface InterestPreviewResult {
   pigmyAccountId: number;
@@ -150,8 +151,7 @@ const PigmyInterestPosting: React.FC = () => {
               <div className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
                 <div>
                   <label className="block text-[11px] font-bold text-[#1E3A5F] mb-1">सुरुवातीची तारीख (Start Date) *</label>
-                  <input
-                    type="date"
+                  <CbsDateInput
                     className="w-full border border-amber-200 rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-[#B44814]/25 focus:border-[#B44814] bg-white font-semibold text-slate-800"
                     value={startDate}
                     onChange={(e) => setStartDate(e.target.value)}
@@ -159,8 +159,7 @@ const PigmyInterestPosting: React.FC = () => {
                 </div>
                 <div>
                   <label className="block text-[11px] font-bold text-[#1E3A5F] mb-1">अखेरची तारीख (End Date) *</label>
-                  <input
-                    type="date"
+                  <CbsDateInput
                     className="w-full border border-amber-200 rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-[#B44814]/25 focus:border-[#B44814] bg-white font-semibold text-slate-800"
                     value={endDate}
                     onChange={(e) => {
@@ -171,8 +170,7 @@ const PigmyInterestPosting: React.FC = () => {
                 </div>
                 <div>
                   <label className="block text-[11px] font-bold text-[#1E3A5F] mb-1">जमा / व्हाउचर तारीख (Posting Date) *</label>
-                  <input
-                    type="date"
+                  <CbsDateInput
                     className="w-full border border-amber-200 rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-[#B44814]/25 focus:border-[#B44814] bg-white font-mono font-bold text-slate-800"
                     value={postingDate}
                     onChange={(e) => setPostingDate(e.target.value)}

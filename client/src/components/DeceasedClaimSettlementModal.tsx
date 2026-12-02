@@ -14,6 +14,7 @@ import {
   Printer, 
   ShieldAlert 
 } from 'lucide-react';
+import CbsDateInput from './common/CbsDateInput';
 
 interface DeceasedClaimInfo {
   memberID: number;
@@ -277,8 +278,7 @@ export default function DeceasedClaimSettlementModal({ isOpen, onClose, memberId
                 <div className="grid grid-cols-1 md:grid-cols-4 gap-2.5">
                   <div>
                     <label className="block text-[11px] font-semibold text-gray-700 mb-0.5">मृत्यू दिनांक *</label>
-                    <input
-                      type="date"
+                    <CbsDateInput
                       name="deathDate"
                       value={formData.deathDate}
                       onChange={handleChange}
@@ -289,8 +289,7 @@ export default function DeceasedClaimSettlementModal({ isOpen, onClose, memberId
 
                   <div>
                     <label className="block text-[11px] font-semibold text-gray-700 mb-0.5">सेटलमेंट / व्हाउचर दिनांक *</label>
-                    <input
-                      type="date"
+                    <CbsDateInput
                       name="settlementDate"
                       value={formData.settlementDate}
                       onChange={handleChange}
@@ -396,8 +395,7 @@ export default function DeceasedClaimSettlementModal({ isOpen, onClose, memberId
 
                   <div>
                     <label className="block text-[11px] font-semibold text-gray-700 mb-0.5">ठराव दिनांक</label>
-                    <input
-                      type="date"
+                    <CbsDateInput
                       name="resolutionDate"
                       value={formData.resolutionDate}
                       onChange={handleChange}

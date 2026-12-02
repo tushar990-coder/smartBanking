@@ -21,6 +21,7 @@ import {
   Edit3
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
+import CbsDateInput from './common/CbsDateInput';
 
 interface Member extends MemberOption {}
 
@@ -824,30 +825,30 @@ const ShareOpeningBalanceBulk: React.FC<ShareOpeningBalanceBulkProps> = ({ onSwi
   };
 
   return (
-    <div className="p-2 sm:p-3 max-w-6xl mx-auto min-h-screen flex flex-col bg-slate-50 text-[11px] font-sans">
+    <div className="cbs-page-canvas p-2 sm:p-3 max-w-6xl mx-auto min-h-screen flex flex-col text-[11px] font-sans">
       
       {/* Top Sleek CBS Header Banner */}
-      <div className="bg-white px-3.5 py-2.5 rounded-sm shadow-xs border border-gray-200 border-b-2 border-primary mb-3 flex flex-wrap justify-between items-center gap-2">
+      <div className="cbs-top-banner px-3.5 py-2.5 mb-3 flex flex-wrap justify-between items-center gap-2">
         <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded bg-primary/10 border border-primary/20 flex items-center justify-center text-primary shadow-2xs">
+          <div className="w-8 h-8 rounded-lg bg-[#FDF4EF] border border-amber-300/80 flex items-center justify-center text-[#7C2418] shadow-2xs">
             <Coins size={18} className="stroke-[2.5]" />
           </div>
           <div>
-            <h1 className="text-sm font-bold text-gray-900 tracking-tight flex items-center gap-2">
+            <h1 className="text-sm font-bold text-[#4A1410] tracking-tight flex items-center gap-2">
               <span>शेअर ओपनिंग बॅलन्स स्थलांतर - बल्क ग्रिड</span>
-              <span className="text-[10px] font-semibold text-primary font-mono hidden sm:inline">(Share Bulk Grid Migration)</span>
+              <span className="text-[10px] font-semibold text-[#9A3412] font-mono hidden sm:inline">(Share Bulk Grid Migration)</span>
             </h1>
-            <p className="text-[11px] text-gray-500 font-medium">एकाच वेळी अनेक सभासदांचे शेअर्स एक्सेलसारखे भरून किंवा आधीच्या नोंदी संपादन करून सेव्ह करा</p>
+            <p className="text-[11px] text-[#7A5045] font-medium">एकाच वेळी अनेक सभासदांचे शेअर्स एक्सेलसारखे भरून किंवा आधीच्या नोंदी संपादन करून सेव्ह करा</p>
           </div>
         </div>
 
         {/* Action Controls */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           {/* Load All Existing Records Button */}
           <button
             type="button"
             onClick={handleLoadAllExisting}
-            className="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-sm text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
+            className="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-md text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
             title="नोंदवलेल्या सर्व शिल्लक नोंदी ग्रिडमध्ये लोड करा व एडिट करा"
           >
             <Edit3 className="w-3.5 h-3.5 text-amber-700" />
@@ -858,7 +859,7 @@ const ShareOpeningBalanceBulk: React.FC<ShareOpeningBalanceBulkProps> = ({ onSwi
             <button
               type="button"
               onClick={onSwitchToSingle}
-              className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-sm text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
+              className="px-2.5 py-1 bg-[#FFFBF7] hover:bg-[#FDF4EF] text-[#5A1A14] border border-amber-300/80 rounded-md text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
               title="मॅन्युअल एक-एक फॉर्मवर जा"
             >
               <List className="w-3.5 h-3.5" />
@@ -869,7 +870,7 @@ const ShareOpeningBalanceBulk: React.FC<ShareOpeningBalanceBulkProps> = ({ onSwi
           <button
             type="button"
             onClick={() => setShowPasteModal(true)}
-            className="px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-sm text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
+            className="px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-md text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
             title="एक्सेलवरून डेटा पेस्ट करा"
           >
             <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
@@ -879,7 +880,7 @@ const ShareOpeningBalanceBulk: React.FC<ShareOpeningBalanceBulkProps> = ({ onSwi
           <button
             type="button"
             onClick={handleDownloadTemplate}
-            className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-sm text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
+            className="px-2.5 py-1 bg-[#FFFBF7] hover:bg-[#FDF4EF] text-[#5A1A14] border border-amber-300/80 rounded-md text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
             title="नमुना एक्सेल फॉरमॅट डाऊनलोड करा"
           >
             <Download className="w-3.5 h-3.5" />
@@ -890,51 +891,51 @@ const ShareOpeningBalanceBulk: React.FC<ShareOpeningBalanceBulkProps> = ({ onSwi
 
       {/* Summary KPI Cards */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-primary/10 text-primary border border-primary/20 rounded">
+        <div className="cbs-card p-2.5 flex items-center gap-2.5">
+          <div className="p-2 bg-[#FDF4EF] text-[#7C2418] border border-amber-200/80 rounded-lg">
             <Users className="w-4 h-4" />
           </div>
           <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">वैध सभासद नोंदी</div>
-            <div className="text-sm font-black text-gray-900 font-mono">
+            <div className="text-[10px] text-[#7A5045] font-bold uppercase tracking-wider">वैध सभासद नोंदी</div>
+            <div className="text-sm font-black text-[#4A1410] font-mono">
               {validRows.length} {existingCount > 0 && <span className="text-[10px] text-amber-700 font-sans font-bold">({existingCount} आधीच्या)</span>}
             </div>
           </div>
         </div>
 
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded">
+        <div className="cbs-card p-2.5 flex items-center gap-2.5">
+          <div className="p-2 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-lg">
             <Layers className="w-4 h-4" />
           </div>
           <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">एकूण शेअर्स संख्या</div>
+            <div className="text-[10px] text-[#7A5045] font-bold uppercase tracking-wider">एकूण शेअर्स संख्या</div>
             <div className="text-sm font-black text-emerald-700 font-mono">{totalBatchShares.toLocaleString('en-IN')}</div>
           </div>
         </div>
 
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-amber-50 text-[#9A3412] border border-amber-200 rounded">
+        <div className="cbs-card p-2.5 flex items-center gap-2.5">
+          <div className="p-2 bg-[#FFF7ED] text-[#9A3412] border border-amber-200 rounded-lg">
             <Coins className="w-4 h-4" />
           </div>
           <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">एकूण शेअर रक्कम</div>
+            <div className="text-[10px] text-[#7A5045] font-bold uppercase tracking-wider">एकूण शेअर रक्कम</div>
             <div className="text-sm font-black text-[#9A3412] font-mono">₹{totalBatchAmount.toLocaleString('en-IN')}</div>
           </div>
         </div>
 
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-amber-50 text-amber-700 border border-amber-200 rounded">
+        <div className="cbs-card p-2.5 flex items-center gap-2.5">
+          <div className="p-2 bg-amber-50 text-amber-700 border border-amber-200 rounded-lg">
             <Calculator className="w-4 h-4" />
           </div>
           <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">येणे लाभांश</div>
+            <div className="text-[10px] text-[#7A5045] font-bold uppercase tracking-wider">येणे लाभांश</div>
             <div className="text-sm font-black text-amber-700 font-mono">₹{totalBatchDividend.toLocaleString('en-IN')}</div>
           </div>
         </div>
       </div>
 
       {/* Global Batch Controls Bar */}
-      <div className="bg-white p-3 rounded-sm border border-slate-200 shadow-xs mb-3">
+      <div className="cbs-card p-3 mb-3">
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-12 gap-3 items-end">
           
           {/* 1. आरंभी दिनांक */}
@@ -942,8 +943,7 @@ const ShareOpeningBalanceBulk: React.FC<ShareOpeningBalanceBulkProps> = ({ onSwi
             <label className="block text-[11px] font-bold text-gray-700 mb-1 truncate">
               आरंभी दिनांक <span className="text-red-500">*</span>
             </label>
-            <input
-              type="date"
+            <CbsDateInput
               value={openingDate}
               onChange={(e) => setOpeningDate(e.target.value)}
               className={inputClass}
@@ -1108,9 +1108,9 @@ const ShareOpeningBalanceBulk: React.FC<ShareOpeningBalanceBulkProps> = ({ onSwi
       )}
 
       {/* High Performance CBS Spreadsheet Grid */}
-      <div className="bg-white rounded-sm border border-slate-200 shadow-xs flex-1 flex flex-col mb-3 overflow-hidden">
+      <div className="cbs-card flex-1 flex flex-col mb-3 overflow-hidden">
         <div className="overflow-x-auto max-h-[500px] scrollbar-thin">
-          <table className="w-full text-left border-collapse text-[11px] leading-tight">
+          <table className="cbs-list-table w-full text-left border-collapse">
             <thead className="bg-[#5A1A14] text-amber-50 font-bold border-b border-amber-400/30 sticky top-0 z-10 select-none">
               <tr>
                 <th className="py-1.5 px-1 text-center w-7 border-r border-amber-400/25 whitespace-nowrap">#</th>

@@ -26,6 +26,7 @@ import { useAuth } from '../context/AuthContext';
 import { getBusinessDateStr } from '../utils/businessDateUtils';
 import { getCachedMasterData } from '../utils/apiCache';
 import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
+import CbsDateInput from './common/CbsDateInput';
 
 export interface LoanBulkChargesMasterProps {
   onNavigate?: (tab: string, params?: any) => void;
@@ -1037,8 +1038,7 @@ export default function LoanBulkChargesMaster({ onNavigate }: LoanBulkChargesMas
             <label className="text-[11px] font-bold text-slate-700 whitespace-nowrap">
               दिनांक:
             </label>
-            <input
-              type="date"
+            <CbsDateInput
               value={chargeDate}
               onChange={(e) => setChargeDate(e.target.value)}
               className="h-7 w-[124px] border border-slate-300 rounded-sm px-1.5 text-[11px] font-mono font-bold bg-white text-slate-900 focus:outline-none focus:border-primary"
@@ -1526,15 +1526,13 @@ export default function LoanBulkChargesMaster({ onNavigate }: LoanBulkChargesMas
             <div className="px-4 py-2 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 print:hidden">
               <div className="flex flex-wrap items-center gap-2">
                 <label className="font-bold text-slate-700">दिनांक पासून:</label>
-                <input
-                  type="date"
+                <CbsDateInput
                   value={batchFromDate}
                   onChange={(e) => setBatchFromDate(e.target.value)}
                   className="h-7 border border-slate-300 rounded-sm px-2 text-xs font-mono"
                 />
                 <label className="font-bold text-slate-700">पर्यंत:</label>
-                <input
-                  type="date"
+                <CbsDateInput
                   value={batchToDate}
                   onChange={(e) => setBatchToDate(e.target.value)}
                   className="h-7 border border-slate-300 rounded-sm px-2 text-xs font-mono"

@@ -28,6 +28,7 @@ import BankLedgerSelect from './common/BankLedgerSelect';
 import MemberSearchSelect, { MemberOption } from './common/MemberSearchSelect';
 import { getCachedMasterData } from '../utils/apiCache';
 import { useAuth } from '../context/AuthContext';
+import CbsDateInput from './common/CbsDateInput';
 
 interface Member extends MemberOption {
   memberNo?: string;
@@ -647,8 +648,7 @@ const LockerAllotmentMaster: React.FC<LockerAllotmentMasterProps> = ({ initialLo
                 </div>
                 <div>
                   <label className={labelClass}>वाटप दिनांक (Allotment Date) *</label>
-                  <input
-                    type="date"
+                  <CbsDateInput
                     name="allotmentDate"
                     value={formData.allotmentDate}
                     readOnly={true}
@@ -716,8 +716,7 @@ const LockerAllotmentMaster: React.FC<LockerAllotmentMasterProps> = ({ initialLo
 
                 <div>
                   <label className={labelClass}>भाडे सुरू दिनांक (Rent Start Date) *</label>
-                  <input
-                    type="date"
+                  <CbsDateInput
                     name="rentStartDate"
                     value={formData.rentStartDate}
                     onChange={handleChange}

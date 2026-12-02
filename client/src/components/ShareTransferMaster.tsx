@@ -8,6 +8,7 @@ import {
   ShieldCheck, Printer, List, Trash2, X, Search, Users, CheckCircle2, RotateCcw, 
   CheckSquare, Plus, Layers, BookOpen, CreditCard, Calendar
 } from 'lucide-react';
+import CbsDateInput from './common/CbsDateInput';
 
 interface Member extends MemberOption {}
 
@@ -834,8 +835,7 @@ export default function ShareTransferMaster({ onNavigate, voucherId, isPassingMo
               <label className={labelClass}>
                 हस्तांतरण / व्यवहार दिनांक <span className="text-red-500">*</span>
               </label>
-              <input
-                type="date"
+              <CbsDateInput
                 value={transferDate}
                 onChange={(e) => setTransferDate(e.target.value)}
                 className={`${inputClass} font-bold text-primary font-mono bg-amber-50/40 border-amber-300`}
@@ -897,8 +897,7 @@ export default function ShareTransferMaster({ onNavigate, voucherId, isPassingMo
               <label className={labelClass}>
                 ठराव दिनांक (Resolution Date)
               </label>
-              <input
-                type="date"
+              <CbsDateInput
                 value={resolutionDate}
                 onChange={(e) => setResolutionDate(e.target.value)}
                 className={inputClass}

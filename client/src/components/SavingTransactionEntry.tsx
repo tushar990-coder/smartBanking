@@ -23,6 +23,7 @@ import {
 import SearchableSelect from './SearchableSelect';
 import { filterBankAccountLedgers, buildBankLedgerOptions } from '../utils/bankLedgerUtils';
 import { getCachedMasterData } from '../utils/apiCache';
+import CbsDateInput from './common/CbsDateInput';
 
 interface SavingAccount {
   savingAccountID: number;
@@ -1199,8 +1200,7 @@ const SavingTransactionEntry: React.FC<SavingTransactionEntryProps> = ({ voucher
                     <label className={labelClass}>
                       व्यवहार दिनांक (Date) <span className="text-rose-600">*</span>
                     </label>
-                    <input
-                      type="date"
+                    <CbsDateInput
                       name="transactionDate"
                       value={formData.transactionDate}
                       readOnly={true}

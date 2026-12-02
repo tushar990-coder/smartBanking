@@ -13,6 +13,7 @@ import {
   Download, 
   Filter 
 } from 'lucide-react';
+import CbsDateInput from './common/CbsDateInput';
 
 const LockerReports: React.FC = () => {
   const [activeReportTab, setActiveReportTab] = useState<'occupancy' | 'allotment' | 'visits' | 'notices'>(() => {
@@ -287,15 +288,13 @@ const LockerReports: React.FC = () => {
         <div className="space-y-3">
           <div className="bg-white p-2.5 rounded-lg border border-slate-200 flex items-center space-x-2 print:hidden">
             <span className="text-xs font-bold text-slate-700">तारीख निवडा:</span>
-            <input
-              type="date"
+            <CbsDateInput
               value={fromDate}
               onChange={(e) => setFromDate(e.target.value)}
               className="text-xs px-2 py-1 rounded border border-slate-300 bg-white"
             />
             <span className="text-xs text-slate-500">ते</span>
-            <input
-              type="date"
+            <CbsDateInput
               value={toDate}
               onChange={(e) => setToDate(e.target.value)}
               className="text-xs px-2 py-1 rounded border border-slate-300 bg-white"

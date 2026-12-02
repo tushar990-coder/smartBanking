@@ -9,7 +9,6 @@ import {
   Search,
   BookOpen,
   Lock,
-  Unlock,
   Calculator,
   Printer,
   AlertTriangle
@@ -20,6 +19,7 @@ import BankLedgerSelect from './common/BankLedgerSelect';
 import VoucherPrint from './VoucherPrint';
 import { useAuth } from '../context/AuthContext';
 import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
+import CbsDateInput from './common/CbsDateInput';
 
 interface AccrualPreviewRow {
   investmentAccountID: number;
@@ -73,7 +73,6 @@ const InvestmentInterestAccrualPosting: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'accrual' | 'receipt'>('accrual');
   const [receiptType, setReceiptType] = useState<'DepositInterest' | 'ShareDividend'>('DepositInterest');
   const [searchTerm, setSearchTerm] = useState('');
-  const [allowDateOverride, setAllowDateOverride] = useState(false);
   const [printingVoucherId, setPrintingVoucherId] = useState<number | null>(null);
   const [previewRows, setPreviewRows] = useState<AccrualPreviewRow[]>([]);
 
@@ -111,12 +110,12 @@ const InvestmentInterestAccrualPosting: React.FC = () => {
   }, [isHOUser, user?.branchID]);
 
   useEffect(() => {
-    if (user?.businessDate && !allowDateOverride) {
+    if (user?.businessDate) {
       const bStr = getActiveBizDate();
       setAccrualForm(prev => ({ ...prev, accrualDate: bStr }));
       setReceiptForm(prev => ({ ...prev, receiptDate: bStr }));
     }
-  }, [user?.businessDate, allowDateOverride]);
+  }, [user?.businessDate]);
 
   useEffect(() => {
     fetchBranches();
@@ -361,7 +360,7 @@ const InvestmentInterestAccrualPosting: React.FC = () => {
       setSuccess(response.data.message || 'उत्पन्न प्राप्ती यशस्वीरीत्या नोंदवली!');
       setReceiptForm({
         investmentAccountID: 0,
-        receiptDate: allowDateOverride ? receiptForm.receiptDate : getActiveBizDate(),
+        receiptDate: getActiveBizDate(),
         grossAmount: 0,
         tdsAmount: 0,
         tdsLedgerID: 0,
@@ -518,23 +517,15 @@ const InvestmentInterestAccrualPosting: React.FC = () => {
           </div>
         </div>
 
-        {/* Action Tabs + Date Override Lock */}
+        {/* Action Tabs + Locked Business Date Badge */}
         <div className="flex flex-wrap items-center gap-2">
-          {isHOUser && (
-            <button
-              type="button"
-              onClick={() => setAllowDateOverride(prev => !prev)}
-              className={`px-2.5 py-1 rounded-sm border text-[10.5px] font-bold flex items-center gap-1 cursor-pointer transition-all ${
-                allowDateOverride
-                  ? 'bg-amber-50 text-amber-800 border-amber-300'
-                  : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
-              }`}
-              title="HO युझरसाठी मागील तारखेचे लॉक उघडा/बंद करा"
-            >
-              {allowDateOverride ? <Unlock className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
-              <span>{allowDateOverride ? 'तारीख अनलॉक' : 'CBS तारीख लॉक'}</span>
-            </button>
-          )}
+          <span
+            className="px-2.5 py-1 rounded-sm border text-[10.5px] font-bold flex items-center gap-1 bg-emerald-50 text-emerald-700 border-emerald-200 select-none"
+            title="व्यवहार दिनांक चालू CBS बिझनेस तारखेवर लॉक आहे"
+          >
+            <Lock className="w-3 h-3" />
+            <span>CBS तारीख लॉक</span>
+          </span>
 
           <div className="flex items-center bg-slate-100 p-0.5 border border-slate-200 rounded-sm gap-1">
             <button
@@ -674,16 +665,16 @@ const InvestmentInterestAccrualPosting: React.FC = () => {
 
                   <div>
                     <label className={labelClass}>तरतूद तारीख (Accrual Date) *</label>
-                    <input
-                      type="date"
+                    <CbsDateInput
                       value={accrualForm.accrualDate}
-                      readOnly={!isHOUser || !allowDateOverride}
+                      disabled
+                      readOnly
                       onChange={e => {
                         setAccrualForm(prev => ({ ...prev, accrualDate: e.target.value }));
                         setPreviewRows([]);
                       }}
                       required
-                      className={`${inputClass} ${!isHOUser || !allowDateOverride ? 'bg-slate-100 text-slate-600' : ''}`}
+                      className={`${inputClass} bg-slate-100 text-slate-600 cursor-not-allowed select-none`}
                     />
                   </div>
 
@@ -1015,13 +1006,13 @@ const InvestmentInterestAccrualPosting: React.FC = () => {
 
                 <div>
                   <label className={labelClass}>प्राप्ती तारीख *</label>
-                  <input
-                    type="date"
+                  <CbsDateInput
                     value={receiptForm.receiptDate}
-                    readOnly={!isHOUser || !allowDateOverride}
+                    disabled
+                    readOnly
                     onChange={e => setReceiptForm(prev => ({ ...prev, receiptDate: e.target.value }))}
                     required
-                    className={`${inputClass} ${!isHOUser || !allowDateOverride ? 'bg-slate-100 text-slate-600' : ''}`}
+                    className={`${inputClass} bg-slate-100 text-slate-600 cursor-not-allowed select-none`}
                   />
                 </div>
 

@@ -12,6 +12,7 @@ import {
   Building2,
   Calendar
 } from 'lucide-react';
+import CbsDateInput from './common/CbsDateInput';
 
 interface ReportRow {
   accountNo: string;
@@ -427,8 +428,7 @@ export default function RdReports() {
             {(reportType === 'register' || reportType === 'closed') && (
               <div className="flex items-center gap-1">
                 <label className="text-[11px] font-semibold text-gray-600 whitespace-nowrap">पासून:</label>
-                <input
-                  type="date"
+                <CbsDateInput
                   value={fromDate}
                   onChange={(e) => setFromDate(e.target.value)}
                   className="h-6 border border-gray-300 rounded-sm px-1 text-[11px] font-medium bg-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary w-28"
@@ -440,8 +440,7 @@ export default function RdReports() {
               <label className="text-[11px] font-semibold text-gray-600 whitespace-nowrap">
                 {reportType === 'register' || reportType === 'closed' ? 'पर्यंत:' : 'पर्यंत (दिनांक):'}
               </label>
-              <input
-                type="date"
+              <CbsDateInput
                 value={toDate}
                 onChange={(e) => setToDate(e.target.value)}
                 className="h-6 border border-gray-300 rounded-sm px-1 text-[11px] font-medium bg-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary w-28"

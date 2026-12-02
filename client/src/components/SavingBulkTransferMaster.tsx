@@ -27,6 +27,7 @@ import { useAuth } from '../context/AuthContext';
 import { getBusinessDateStr } from '../utils/businessDateUtils';
 import { getCachedMasterArray, invalidateApiCache } from '../utils/apiCache';
 import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
+import CbsDateInput from './common/CbsDateInput';
 
 export interface SavingBulkTransferMasterProps {
   onNavigate?: (tab: string, params?: any) => void;
@@ -960,8 +961,7 @@ const SavingBulkTransferMaster: React.FC<SavingBulkTransferMasterProps> = ({ onN
             {/* Transaction Date */}
             <div className="flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-md px-1.5 h-6">
               <span className="text-[10.5px] font-bold text-slate-600">दिनांक:</span>
-              <input
-                type="date"
+              <CbsDateInput
                 value={transactionDate}
                 onChange={(e) => setTransactionDate(e.target.value)}
                 className="bg-transparent text-[11px] font-bold text-slate-800 focus:outline-none"
@@ -1562,15 +1562,13 @@ const SavingBulkTransferMaster: React.FC<SavingBulkTransferMasterProps> = ({ onN
             <div className="px-4 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-bold text-slate-600">पासून:</span>
-                <input
-                  type="date"
+                <CbsDateInput
                   value={batchFromDate}
                   onChange={(e) => setBatchFromDate(e.target.value)}
                   className="h-7 px-2 rounded border border-slate-300 bg-white text-xs font-bold"
                 />
                 <span className="text-xs font-bold text-slate-600">पर्यंत:</span>
-                <input
-                  type="date"
+                <CbsDateInput
                   value={batchToDate}
                   onChange={(e) => setBatchToDate(e.target.value)}
                   className="h-7 px-2 rounded border border-slate-300 bg-white text-xs font-bold"

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 import MemberSearchSelect, { MemberOption } from './common/MemberSearchSelect';
+import CbsDateInput from './common/CbsDateInput';
 
 interface Member extends MemberOption {}
 
@@ -216,17 +217,20 @@ export default function CommitteeMaster() {
   };
 
   return (
-    <div className="p-3 font-sans space-y-3">
-      {/* Investment Institution Master Styled Container */}
+    <div className="cbs-page-canvas p-2 sm:p-3 font-sans space-y-3 rounded-lg">
+      {/* Pastel Maroon Gold Styled Container */}
       <div 
         ref={formContainerRef}
-        className={`bg-white rounded shadow-sm border transition-all duration-300 ${
-          editId ? 'border-primary ring-2 ring-primary/20 shadow-md' : 'border-gray-200'
+        className={`cbs-card overflow-hidden transition-all duration-300 ${
+          editId ? 'border-[#9A3412] ring-2 ring-[#9A3412]/20 shadow-md' : ''
         }`}
       >
         
         {/* Header */}
-        <div className="bg-primary text-white px-4 py-2 rounded-t flex items-center justify-between shadow-xs">
+        <div
+          className="text-white px-4 py-2.5 flex items-center justify-between shadow-xs border-b border-amber-400/30"
+          style={{ background: 'linear-gradient(135deg, #5A1A14 0%, #9A3412 58%, #B44814 100%)' }}
+        >
           <h2 className="text-sm font-bold flex items-center gap-2">
             <span>📊 पंच कमिटी मास्टर (Board of Directors Master)</span>
             {editId && (
@@ -402,8 +406,7 @@ export default function CommitteeMaster() {
               <label className="block text-[11px] font-medium text-gray-600 mb-0.5">
                 निवडीची तारीख <span className="text-red-500">*</span>
               </label>
-              <input
-                type="date"
+              <CbsDateInput
                 name="joiningDate"
                 value={formData.joiningDate}
                 onChange={handleChange}
@@ -414,8 +417,7 @@ export default function CommitteeMaster() {
 
             <div>
               <label className="block text-[11px] font-medium text-gray-600 mb-0.5">कार्यकाळ समाप्ती तारीख</label>
-              <input
-                type="date"
+              <CbsDateInput
                 name="endDate"
                 value={formData.endDate}
                 onChange={handleChange}
@@ -505,72 +507,76 @@ export default function CommitteeMaster() {
         {/* Listing Register */}
         <div className="p-3">
           {viewMode === 'table' ? (
-            <div className="overflow-x-auto border border-gray-200 rounded-sm">
-              <table className="w-full text-[11px] text-left leading-tight border-collapse">
+            <div className="overflow-x-auto border border-amber-200/80 rounded-md">
+              <table className="cbs-list-table w-full text-left border-collapse">
                 <thead>
-                  <tr className="bg-[#5A1A14] text-amber-50 font-semibold border-b border-amber-400/30">
-                    <th className="border-b border-amber-400/25 px-2 py-1.5 text-center whitespace-nowrap">#</th>
-                    <th className="border-b border-amber-400/25 px-2 py-1.5 text-left whitespace-nowrap">संचालकाचे नाव</th>
-                    <th className="border-b border-amber-400/25 px-2 py-1.5 text-left whitespace-nowrap">पद</th>
-                    <th className="border-b border-amber-400/25 px-2 py-1.5 text-left whitespace-nowrap">मुदत वर्ष</th>
-                    <th className="border-b border-amber-400/25 px-2 py-1.5 text-left whitespace-nowrap">वर्गवारी</th>
-                    <th className="border-b border-amber-400/25 px-2 py-1.5 text-left whitespace-nowrap">DIN क्र.</th>
-                    <th className="border-b border-amber-400/25 px-2 py-1.5 text-left whitespace-nowrap">निवड दिनांक</th>
-                    <th className="border-b border-amber-400/25 px-2 py-1.5 text-left whitespace-nowrap">ठराव क्र.</th>
-                    <th className="border-b border-amber-400/25 px-2 py-1.5 text-center whitespace-nowrap">स्थिती / अनुपालन</th>
-                    <th className="border-b border-amber-400/25 px-2 py-1.5 text-center whitespace-nowrap">कृती</th>
+                  <tr>
+                    <th className="text-center w-9 whitespace-nowrap">#</th>
+                    <th className="text-center whitespace-nowrap">सभासद कोड</th>
+                    <th className="text-left whitespace-nowrap">संचालकाचे नाव</th>
+                    <th className="text-left whitespace-nowrap">पद</th>
+                    <th className="text-left whitespace-nowrap">मुदत वर्ष</th>
+                    <th className="text-left whitespace-nowrap">वर्गवारी</th>
+                    <th className="text-left whitespace-nowrap">DIN क्र.</th>
+                    <th className="text-center whitespace-nowrap">निवड दिनांक</th>
+                    <th className="text-left whitespace-nowrap">ठराव क्र.</th>
+                    <th className="text-center whitespace-nowrap">स्थिती</th>
+                    <th className="text-center whitespace-nowrap">अनुपालन</th>
+                    <th className="text-center whitespace-nowrap">कृती</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-amber-100">
+                <tbody>
                   {loading ? (
                     <tr>
-                      <td colSpan={10} className="text-center py-4 text-gray-400">लोड होत आहे...</td>
+                      <td colSpan={12} className="text-center py-4 text-[#8C6858]">लोड होत आहे...</td>
                     </tr>
                   ) : filteredCommittee.length === 0 ? (
                     <tr>
-                      <td colSpan={10} className="text-center py-4 text-gray-400">कोणतेही संचालक आढळले नाहीत.</td>
+                      <td colSpan={12} className="text-center py-4 text-[#8C6858]">कोणतेही संचालक आढळले नाहीत.</td>
                     </tr>
                   ) : (
                     filteredCommittee.map((item, idx) => (
-                      <tr key={item.committeeMemberID} className="hover:bg-amber-50 transition-colors">
-                        <td className="border-b border-gray-100 px-2 py-1 text-center font-medium text-gray-500 align-middle">{idx + 1}</td>
-                        <td className="border-b border-gray-100 px-2 py-1 font-medium text-gray-800 align-middle">
-                          {item.memberName}
-                          <span className="block text-[10px] font-normal text-gray-500">कोड: {item.memberCode}</span>
-                        </td>
-                        <td className="border-b border-gray-100 px-2 py-1 align-middle">
-                          <span className="inline-block bg-amber-50 text-[#9A3412] px-1.5 py-0.5 rounded text-[10px]">
+                      <tr key={item.committeeMemberID}>
+                        <td className="text-center font-mono text-[#7A5045] whitespace-nowrap">{idx + 1}</td>
+                        <td className="text-center font-mono font-bold text-[#7C2418] whitespace-nowrap">{item.memberCode || '-'}</td>
+                        <td className="font-semibold text-[#4A1410] whitespace-nowrap">{item.memberName}</td>
+                        <td className="whitespace-nowrap">
+                          <span className="inline-block bg-amber-50 text-[#9A3412] border border-amber-200 px-1.5 py-0.5 rounded text-[10px] font-bold">
                             {item.designation}
                           </span>
                         </td>
-                        <td className="border-b border-gray-100 px-2 py-1 text-gray-700 align-middle">{item.termYear || '-'}</td>
-                        <td className="border-b border-gray-100 px-2 py-1 text-gray-700 align-middle">{item.category || 'सर्वसाधारण'}</td>
-                        <td className="border-b border-gray-100 px-2 py-1 font-mono text-gray-600 align-middle">{item.dinNo || '-'}</td>
-                        <td className="border-b border-gray-100 px-2 py-1 text-gray-700 align-middle">
+                        <td className="text-[#5A1A14] whitespace-nowrap">{item.termYear || '-'}</td>
+                        <td className="text-[#5A1A14] whitespace-nowrap">{item.category || 'सर्वसाधारण'}</td>
+                        <td className="font-mono text-[#7A5045] whitespace-nowrap">{item.dinNo || '-'}</td>
+                        <td className="text-center font-mono text-[#5A1A14] whitespace-nowrap">
                           {item.joiningDate ? new Date(item.joiningDate).toLocaleDateString('en-GB') : '-'}
                         </td>
-                        <td className="border-b border-gray-100 px-2 py-1 text-gray-700 align-middle">{item.resolutionNo || '-'}</td>
-                        <td className="border-b border-gray-100 px-2 py-1 text-center align-middle">
-                          <span className={`inline-block px-1.5 py-0.5 rounded text-[10px] ${
-                            item.status === 'Active' ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-700'
+                        <td className="text-[#5A1A14] whitespace-nowrap">{item.resolutionNo || '-'}</td>
+                        <td className="text-center whitespace-nowrap">
+                          <span className={`inline-block px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
+                            item.status === 'Active' ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-rose-100 text-rose-800 border border-rose-300'
                           }`}>
                             {item.status === 'Active' ? 'सक्रिय' : item.status}
                           </span>
-                          {item.hasOverdue && item.status === 'Active' && (
-                            <span className="block text-[9px] font-bold text-red-600 mt-0.5">⚠️ ७३/C थकबाकीदार</span>
+                        </td>
+                        <td className="text-center whitespace-nowrap">
+                          {item.hasOverdue && item.status === 'Active' ? (
+                            <span className="text-[10px] font-bold text-rose-700 bg-rose-50 px-1.5 py-0.5 rounded border border-rose-200">⚠️ ७३/C थकबाकी</span>
+                          ) : (
+                            <span className="text-[10px] text-emerald-700 font-semibold">✓ नियमित</span>
                           )}
                         </td>
-                        <td className="border-b border-gray-100 px-2 py-1 text-center align-middle">
+                        <td className="text-center whitespace-nowrap">
                           <button
                             onClick={() => handleEdit(item)}
-                            className="text-[#B44814] hover:text-[#7C2418] mr-2 text-[11px]"
+                            className="text-[#B44814] hover:text-[#7C2418] mr-2 text-[11px] cursor-pointer"
                             title="संपादन"
                           >
                             ✏️
                           </button>
                           <button
                             onClick={() => handleDelete(item.committeeMemberID)}
-                            className="text-red-600 hover:text-red-800 text-[11px]"
+                            className="text-rose-600 hover:text-rose-800 text-[11px] cursor-pointer"
                             title="काढा"
                           >
                             🗑️

@@ -30,6 +30,7 @@ import * as XLSX from 'xlsx';
 import SearchableSelect from './SearchableSelect';
 import { useAuth } from '../context/AuthContext';
 import { resolveWriteBranchId } from '../utils/branchAccess';
+import CbsDateInput from './common/CbsDateInput';
 
 interface Ledger {
   ledgerID: number;
@@ -521,25 +522,25 @@ const ShareSchemeMaster: React.FC = () => {
   const inputClass = 'w-full text-[11px] border border-gray-300 rounded-sm px-2 py-1 focus:ring-1 focus:ring-primary focus:border-primary focus:outline-none bg-white text-gray-900 font-medium transition duration-150 h-[28px]';
 
   return (
-    <div className="p-2 sm:p-3 max-w-6xl mx-auto min-h-screen flex flex-col bg-slate-50 text-[11px] font-sans">
+    <div className="cbs-page-canvas p-2 sm:p-3 max-w-6xl mx-auto min-h-screen flex flex-col text-[11px] font-sans">
       
       {/* Top Sleek CBS Header Banner */}
-      <div className="bg-white px-3.5 py-2.5 rounded-sm shadow-xs border border-gray-200 border-b-2 border-primary mb-3 flex flex-wrap justify-between items-center gap-2">
+      <div className="cbs-top-banner px-3.5 py-2.5 mb-3 flex flex-wrap justify-between items-center gap-2">
         <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded bg-primary/10 border border-primary/20 flex items-center justify-center text-primary shadow-2xs">
+          <div className="w-8 h-8 rounded-lg bg-[#FDF4EF] border border-amber-300/80 flex items-center justify-center text-[#7C2418] shadow-2xs">
             <Coins size={18} className="stroke-[2.5]" />
           </div>
           <div>
-            <h1 className="text-sm font-bold text-gray-900 tracking-tight flex items-center gap-2">
+            <h1 className="text-sm font-bold text-[#4A1410] tracking-tight flex items-center gap-2">
               <span>भाग भांडवल व सभासद योजना मास्टर</span>
-              <span className="text-[10px] font-semibold text-primary font-mono hidden sm:inline">(Share & Customer Scheme Master)</span>
+              <span className="text-[10px] font-semibold text-[#9A3412] font-mono hidden sm:inline">(Share & Customer Scheme Master)</span>
               {isEditMode && (
                 <span className="bg-amber-100 text-amber-900 text-[10px] font-black px-2 py-0.5 rounded-full border border-amber-300 animate-pulse">
                   ✏️ संपादन चालू (#{formData.schemeCode})
                 </span>
               )}
             </h1>
-            <p className="text-[11px] text-gray-500 font-medium">
+            <p className="text-[11px] text-[#7A5045] font-medium">
               सभासद वर्ग, दर्शनी मूल्य, प्रवेश व हस्तांतरण फी, लाभांश आणि कोर खातावणी लेजर (GL Mappings) व्यवस्थापन
             </p>
           </div>
@@ -551,7 +552,7 @@ const ShareSchemeMaster: React.FC = () => {
             <button
               type="button"
               onClick={resetForm}
-              className="px-2.5 py-1 bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-sm text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
+              className="px-2.5 py-1 bg-amber-100 hover:bg-amber-200 text-[#4A1410] border border-amber-300 rounded-md text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
               title="संपादन रद्द करा"
             >
               <RotateCcw className="w-3.5 h-3.5" />
@@ -562,7 +563,7 @@ const ShareSchemeMaster: React.FC = () => {
           <button
             type="button"
             onClick={resetForm}
-            className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-sm text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
+            className="px-2.5 py-1 bg-[#FFFBF7] hover:bg-[#FDF4EF] text-[#5A1A14] border border-amber-300/80 rounded-md text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
             title="नवीन फॉर्म रिकामा करा"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -576,7 +577,7 @@ const ShareSchemeMaster: React.FC = () => {
               fetchSchemes();
               setShowListModal(true);
             }}
-            className="px-3.5 py-1.5 bg-primary hover:opacity-90 text-white rounded-sm text-xs font-bold flex items-center gap-1.5 transition-all shadow-xs cursor-pointer"
+            className="cbs-btn-primary px-3.5 py-1.5 rounded-md text-xs font-bold flex items-center gap-1.5 transition-all shadow-xs cursor-pointer"
             title="सर्व भाग भांडवल योजना यादी पॉप-अप मध्ये पहा"
           >
             <List className="w-4 h-4" />
@@ -858,8 +859,7 @@ const ShareSchemeMaster: React.FC = () => {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-1.5 border-t border-gray-200">
             <div>
               <label className={labelClass}>लागू दिनांक (Effective Date)</label>
-              <input
-                type="date"
+              <CbsDateInput
                 name="effectiveDate"
                 value={formData.effectiveDate}
                 onChange={handleChange}
@@ -1072,16 +1072,19 @@ const ShareSchemeMaster: React.FC = () => {
       {/* POP-UP MODAL: SAVED SHARE SCHEMES LIST                                   */}
       {/* ========================================================================= */}
       {showListModal && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center z-50 p-2 sm:p-4 overflow-y-auto animate-in fade-in duration-150">
-          <div className="bg-white rounded-md shadow-2xl border border-gray-300 max-w-[97vw] xl:max-w-[1460px] w-full max-h-[92vh] flex flex-col overflow-hidden">
+        <div className="fixed inset-0 bg-[#3B100C]/60 backdrop-blur-xs flex items-center justify-center z-50 p-2 sm:p-4 overflow-y-auto animate-in fade-in duration-150">
+          <div className="cbs-list-modal-shell max-w-[98vw] xl:max-w-[1540px] w-full max-h-[92vh] flex flex-col overflow-hidden">
             
             {/* Modal Header */}
-            <div className="bg-primary text-white px-4 py-2.5 flex justify-between items-center shrink-0 border-b border-primary/20">
+            <div
+              className="text-white px-4 py-2.5 flex justify-between items-center shrink-0 border-b border-amber-400/30"
+              style={{ background: 'linear-gradient(135deg, #5A1A14 0%, #9A3412 58%, #B44814 100%)' }}
+            >
               <div className="flex items-center gap-2">
-                <Coins className="w-5 h-5 text-white" />
+                <Coins className="w-5 h-5 text-amber-200" />
                 <h2 className="text-sm font-bold flex items-center gap-2">
                   <span>नोंदवलेली भाग भांडवल योजना यादी (Saved Share Schemes List)</span>
-                  <span className="bg-white/20 text-white text-[10px] px-2 py-0.5 rounded-full font-mono">
+                  <span className="bg-white/20 text-amber-50 text-[10px] px-2 py-0.5 rounded-full font-mono border border-amber-200/30">
                     {filteredSchemes.length} योजना
                   </span>
                 </h2>
@@ -1089,7 +1092,7 @@ const ShareSchemeMaster: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setShowListModal(false)}
-                className="text-white/80 hover:text-white hover:bg-white/10 p-1 rounded-sm transition-colors cursor-pointer"
+                className="text-amber-100 hover:text-white hover:bg-white/15 p-1 rounded-md transition-colors cursor-pointer"
                 title="बंद करा (Close)"
               >
                 <X className="w-5 h-5" />
@@ -1097,15 +1100,15 @@ const ShareSchemeMaster: React.FC = () => {
             </div>
 
             {/* Modal Filter Toolbar */}
-            <div className="p-2.5 bg-slate-50 border-b border-gray-200 flex flex-wrap justify-between items-center gap-2 shrink-0">
+            <div className="p-2.5 bg-[#FDF4EF] border-b border-amber-200/80 flex flex-wrap justify-between items-center gap-2 shrink-0">
               <div className="relative">
-                <Search className="w-3.5 h-3.5 text-gray-400 absolute left-2.5 top-2" />
+                <Search className="w-3.5 h-3.5 text-[#9A3412] absolute left-2.5 top-2" />
                 <input 
                   type="text" 
                   placeholder="योजना कोड, नाव, सभासद वर्ग किंवा लेजर शोधा..." 
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
-                  className="pl-8 pr-6 py-1 border border-gray-300 rounded-sm text-xs h-[30px] w-64 lg:w-80 focus:outline-none focus:border-primary bg-white shadow-2xs"
+                  className="pl-8 pr-6 py-1 border border-amber-300/80 rounded-md text-xs h-[30px] w-64 lg:w-80 focus:outline-none focus:border-[#9A3412] bg-white text-[#4A1410] shadow-2xs"
                 />
                 {searchTerm && (
                   <button 
@@ -1121,7 +1124,7 @@ const ShareSchemeMaster: React.FC = () => {
                 type="button"
                 onClick={handleExportExcel}
                 disabled={filteredSchemes.length === 0}
-                className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-3 py-1 rounded-sm text-xs font-bold transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer"
+                className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-3 py-1 rounded-md text-xs font-bold transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer"
                 title="एक्सेल फाइल डाउनलोड करा"
               >
                 <FileSpreadsheet size={13} />
@@ -1130,29 +1133,59 @@ const ShareSchemeMaster: React.FC = () => {
             </div>
 
             {/* Modal Table Content */}
-            <div className="flex-1 overflow-auto p-2 bg-slate-100">
-              <div className="bg-white rounded-sm shadow-xs border border-gray-200 overflow-hidden">
-                <table className="w-full text-left border-collapse text-[11px] leading-tight">
-                  <thead className="bg-[#5A1A14] sticky top-0 shadow-2xs text-amber-50 font-bold border-b border-amber-400/30">
+            <div className="flex-1 overflow-auto p-2 bg-[#FFFBF7]">
+              <div className="bg-white rounded-md shadow-xs border border-amber-200/80 overflow-x-auto">
+                <table className="cbs-list-table w-full text-left border-collapse">
+                  <thead>
                     <tr>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-center w-24 whitespace-nowrap">कृती</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-left whitespace-nowrap">योजना कोड & नाव</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-center whitespace-nowrap">सभासद वर्ग</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-right whitespace-nowrap">दर्शनी मूल्य (₹)</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-center whitespace-nowrap">लाभांश (%)</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-left whitespace-nowrap">मॅप्ड भांडवल खाते</th>
-                      <th className="px-2 py-1.5 text-center w-20 whitespace-nowrap">स्थिती</th>
+                      <th className="text-center w-9 whitespace-nowrap">क्र.</th>
+                      <th className="text-center whitespace-nowrap">कोड</th>
+                      <th className="text-left whitespace-nowrap">योजनेचे नाव</th>
+                      <th className="text-center whitespace-nowrap">सभासद वर्ग</th>
+                      <th className="text-right whitespace-nowrap">दर्शनी मूल्य (₹)</th>
+                      <th className="text-right whitespace-nowrap">लाभांश (%)</th>
+                      <th className="text-left whitespace-nowrap">मॅप्ड भांडवल खाते</th>
+                      <th className="text-center whitespace-nowrap">स्थिती</th>
+                      <th className="text-center whitespace-nowrap">कृती</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-amber-100 text-[11px] bg-white">
-                    {filteredSchemes.map((s) => (
-                      <tr key={s.shareSchemeId} className="hover:bg-primary/5 transition-colors">
-                        <td className="px-2 py-1 border-r border-gray-200 text-center whitespace-nowrap align-middle">
-                          <div className="flex items-center justify-center gap-1">
+                  <tbody>
+                    {filteredSchemes.map((s, idx) => (
+                      <tr key={s.shareSchemeId}>
+                        <td className="text-center font-mono text-[#7A5045] whitespace-nowrap">{idx + 1}</td>
+                        <td className="text-center font-bold text-[#7C2418] font-mono whitespace-nowrap">{s.schemeCode}</td>
+                        <td className="text-left font-semibold text-[#4A1410] whitespace-nowrap">{s.schemeName}</td>
+                        <td className="text-center font-bold text-[#7C2418] whitespace-nowrap">
+                          {s.memberType === 'Regular' ? 'नियमित' : s.memberType === 'Nominal' ? 'नाममात्र' : s.memberType === 'Associate' ? 'सहयोगी' : s.memberType}
+                        </td>
+                        <td className="text-right font-bold text-emerald-700 font-mono whitespace-nowrap">
+                          ₹{s.shareFaceValue.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                        </td>
+                        <td className="text-right font-bold text-[#9A3412] font-mono whitespace-nowrap">
+                          {s.dividendRate}%
+                        </td>
+                        <td className="text-left whitespace-nowrap">
+                          {s.shareCapitalLedger?.ledgerName ? (
+                            <span className="bg-[#FDF4EF] text-[#7C2418] px-1.5 py-0.5 rounded border border-amber-300/70 font-semibold" title={s.shareCapitalLedger.ledgerName}>
+                              {s.shareCapitalLedger.ledgerName}
+                            </span>
+                          ) : (
+                            <span className="text-[#8C6858] italic">डिफॉल्ट भाग भांडवल लेजर</span>
+                          )}
+                        </td>
+                        <td className="text-center whitespace-nowrap">
+                          <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
+                            s.isActive ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-rose-100 text-rose-800 border border-rose-300'
+                          }`}>
+                            {s.isActive ? 'Active' : 'Inactive'}
+                          </span>
+                        </td>
+                        <td className="text-center whitespace-nowrap">
+                          <div className="inline-flex items-center justify-center gap-1">
                             <button 
                               type="button" 
                               onClick={() => handleEdit(s)} 
-                              className="px-1.5 py-0.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 rounded text-[10px] font-bold flex items-center gap-0.5 transition-colors cursor-pointer"
+                              className="px-1.5 py-0.5 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded text-[10px] font-bold flex items-center gap-0.5 transition-colors cursor-pointer"
                               title="योजना फॉर्ममध्ये लोड करा (Load in Form)"
                             >
                               <Edit2 className="w-3 h-3" />
@@ -1169,40 +1202,11 @@ const ShareSchemeMaster: React.FC = () => {
                             </button>
                           </div>
                         </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-left align-middle">
-                          <div className="font-bold text-gray-900 font-mono">{s.schemeCode}</div>
-                          <div className="text-gray-600 font-medium">{s.schemeName}</div>
-                        </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-center font-bold text-primary align-middle">
-                          {s.memberType === 'Regular' ? 'नियमित' : s.memberType === 'Nominal' ? 'नाममात्र' : s.memberType === 'Associate' ? 'सहयोगी' : s.memberType}
-                        </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-right font-bold text-emerald-700 font-mono align-middle">
-                          ₹{s.shareFaceValue.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-                        </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-center font-bold text-[#9A3412] font-mono align-middle">
-                          {s.dividendRate}%
-                        </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-left align-middle">
-                          {s.shareCapitalLedger?.ledgerName ? (
-                            <span className="bg-primary/10 text-primary px-1.5 py-0.5 rounded border border-primary/20 font-bold" title={s.shareCapitalLedger.ledgerName}>
-                              {s.shareCapitalLedger.ledgerName}
-                            </span>
-                          ) : (
-                            <span className="text-gray-400 italic">डिफॉल्ट भाग भांडवल लेजर</span>
-                          )}
-                        </td>
-                        <td className="px-2 py-1 text-center align-middle">
-                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                            s.isActive ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-rose-100 text-rose-800 border border-rose-300'
-                          }`}>
-                            {s.isActive ? 'Active' : 'Inactive'}
-                          </span>
-                        </td>
                       </tr>
                     ))}
                     {filteredSchemes.length === 0 && (
                       <tr>
-                        <td colSpan={7} className="px-6 py-10 text-center text-gray-400 font-bold">
+                        <td colSpan={9} className="px-6 py-10 text-center text-[#8C6858] font-bold">
                           कोणतीही भाग भांडवल योजना सापडली नाही.
                         </td>
                       </tr>
@@ -1213,14 +1217,14 @@ const ShareSchemeMaster: React.FC = () => {
             </div>
 
             {/* Modal Footer */}
-            <div className="p-2.5 bg-slate-50 border-t border-gray-200 flex justify-between items-center text-xs shrink-0">
-              <span className="text-gray-500 font-medium">
+            <div className="p-2.5 bg-[#FDF4EF] border-t border-amber-200/80 flex justify-between items-center text-xs shrink-0">
+              <span className="text-[#7A5045] font-medium">
                 टीप: 'सुधारा' वर क्लिक केल्यास योजना थेट मुख्य फॉर्ममध्ये संपादन करण्यासाठी लोड होईल.
               </span>
               <button
                 type="button"
                 onClick={() => setShowListModal(false)}
-                className="px-4 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-sm text-xs font-bold transition-all cursor-pointer"
+                className="px-4 py-1.5 bg-[#FFFBF7] hover:bg-amber-100 text-[#5A1A14] border border-amber-300 rounded-md text-xs font-bold transition-all cursor-pointer"
               >
                 बंद करा (Close)
               </button>

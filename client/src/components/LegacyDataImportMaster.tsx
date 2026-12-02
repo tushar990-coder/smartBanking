@@ -359,7 +359,7 @@ export default function LegacyDataImportMaster() {
                   >
                     <option value={0}>-- Select Financial Year --</option>
                     {financialYears.map(fy => (
-                      <option key={fy.financialYearID} value={fy.financialYearID}>{fy.yearCode} (From {new Date(fy.startDate).toLocaleDateString()})</option>
+                      <option key={fy.financialYearID} value={fy.financialYearID}>{fy.yearCode} (From {new Date(fy.startDate).toLocaleDateString('en-GB')})</option>
                     ))}
                   </select>
                 </div>

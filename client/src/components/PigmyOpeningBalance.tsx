@@ -32,6 +32,7 @@ import SearchableSelect from './SearchableSelect';
 import CustomerSearchSelect from './common/CustomerSearchSelect';
 import { getCachedMasterArray, safeArray } from '../utils/apiCache';
 import * as XLSX from 'xlsx';
+import CbsDateInput from './common/CbsDateInput';
 
 export default function PigmyOpeningBalance() {
   const [customers, setCustomers] = useState<any[]>(
@@ -51,6 +52,8 @@ export default function PigmyOpeningBalance() {
   );
   const [showMigratedModal, setShowMigratedModal] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
+  const [modalSchemeFilter, setModalSchemeFilter] = useState('ALL');
+  const [modalAgentFilter, setModalAgentFilter] = useState('ALL');
   const [editingAccountId, setEditingAccountId] = useState<number | null>(null);
   const [successModalData, setSuccessModalData] = useState<any | null>(null);
   const [glRecon, setGlRecon] = useState<any | null>(null);
@@ -711,34 +714,56 @@ export default function PigmyOpeningBalance() {
     return accNo;
   };
 
+  const formatDateDisplay = (raw?: string | null) => {
+    if (!raw) return '-';
+    const s = String(raw).trim().split('T')[0];
+    const parts = s.split('-');
+    if (parts.length === 3 && parts[0].length === 4) return `${parts[2]}/${parts[1]}/${parts[0]}`;
+    return s || '-';
+  };
+
   const filteredAccounts = migratedAccounts.filter(acc => {
+    if (modalSchemeFilter !== 'ALL' && String(acc.pigmySchemeID || acc.pigmyScheme?.pigmySchemeID || '') !== modalSchemeFilter) {
+      return false;
+    }
+    if (modalAgentFilter !== 'ALL' && String(acc.pigmyAgentID || acc.pigmyAgent?.pigmyAgentID || '') !== modalAgentFilter) {
+      return false;
+    }
     if (!searchTerm.trim()) return true;
     const term = searchTerm.toLowerCase();
     const custName = acc.customer ? `${acc.customer.firstName} ${acc.customer.lastName}`.toLowerCase() : '';
     const cifNo = acc.customer?.cifNo ? acc.customer.cifNo.toLowerCase() : '';
+    const mob = acc.customer?.mobileNo ? String(acc.customer.mobileNo).toLowerCase() : '';
     const accNo = acc.accountNo ? acc.accountNo.toLowerCase() : '';
     const formattedAccNo = format14DigitDisplay(acc.accountNo || '').toLowerCase();
     const previousAccNo = acc.previousAccountNo ? acc.previousAccountNo.toLowerCase() : '';
     const legacyAccNo = acc.legacyAccountNumber ? acc.legacyAccountNumber.toLowerCase() : '';
+    const oldAccNo = acc.oldAccountNo ? acc.oldAccountNo.toLowerCase() : '';
     const agentName = acc.pigmyAgent?.agentName ? acc.pigmyAgent.agentName.toLowerCase() : '';
-    return accNo.includes(term) || formattedAccNo.includes(term) || previousAccNo.includes(term) || legacyAccNo.includes(term) || custName.includes(term) || cifNo.includes(term) || agentName.includes(term);
+    return accNo.includes(term) || formattedAccNo.includes(term) || previousAccNo.includes(term) || legacyAccNo.includes(term) || oldAccNo.includes(term) || custName.includes(term) || cifNo.includes(term) || mob.includes(term) || agentName.includes(term);
   });
+
+  const filteredOpeningTotal = filteredAccounts.reduce((s, a) => s + Number((a.openingBalance !== undefined && a.openingBalance !== null && a.openingBalance !== '') ? a.openingBalance : (a.totalDepositedAmount || 0)), 0);
+  const filteredCurrentTotal = filteredAccounts.reduce((s, a) => s + Number(a.totalDepositedAmount ?? a.openingBalance ?? 0), 0);
 
   // KPI Calculations
   const totalBalance = migratedAccounts.reduce((sum, a) => sum + Number((a.openingBalance !== undefined && a.openingBalance !== null && a.openingBalance !== '') ? a.openingBalance : (a.totalDepositedAmount || 0)), 0);
   const activeAgentsCount = new Set(migratedAccounts.map(a => a.pigmyAgentID).filter(Boolean)).size;
 
-  const labelClass = 'block text-[11px] font-bold text-gray-700 mb-0.5';
-  const inputClass = 'w-full text-[11px] border border-gray-300 rounded-sm px-2 py-1 focus:ring-1 focus:ring-primary focus:border-primary focus:outline-none bg-white text-gray-900 font-medium transition duration-150 h-[28px]';
+  const labelClass = 'block text-[11px] font-bold text-[#5A1A14] mb-0.5';
+  const inputClass = 'w-full text-[11px] border border-amber-300/80 rounded-md px-2 py-1 focus:ring-2 focus:ring-[#B44814]/20 focus:border-[#B44814] focus:outline-none bg-white text-[#4A1410] font-medium transition duration-150 h-[28px]';
 
   return (
-    <div className="p-2 sm:p-3 max-w-6xl mx-auto min-h-screen flex flex-col bg-slate-50 text-[11px] font-sans">
+    <div className="p-2.5 sm:p-3.5 max-w-6xl mx-auto min-h-full flex flex-col cbs-page-canvas text-[11px] font-sans">
       
-      {/* Top Sleek CBS Header Banner */}
-      <div className="bg-white px-3.5 py-2.5 rounded-sm shadow-xs border border-gray-200 border-b-2 border-primary mb-3 flex flex-wrap justify-between items-center gap-2">
+      {/* Top Sleek Pastel Maroon Gold Header Banner */}
+      <div className="cbs-top-banner rounded-xl px-4 py-2.5 mb-3 flex flex-wrap justify-between items-center gap-2">
         <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded bg-primary/10 border border-primary/20 flex items-center justify-center text-primary shadow-2xs">
-            <Coins size={18} className="stroke-[2.5]" />
+          <div
+            className="w-8 h-8 rounded-lg text-white flex items-center justify-center shadow-sm border border-amber-200/60 shrink-0"
+            style={{ background: 'linear-gradient(135deg, #7C2418 0%, #B44814 55%, #D97706 100%)' }}
+          >
+            <Coins size={17} className="stroke-[2.4]" />
           </div>
           <div>
             <h1 className="text-sm font-bold text-gray-900 tracking-tight flex items-center gap-2">
@@ -1010,8 +1035,7 @@ export default function PigmyOpeningBalance() {
                 <label className={labelClass}>
                   मूळ उघडल्याची तारीख (Opening Date) <span className="text-red-500">*</span>
                 </label>
-                <input 
-                  type="date" 
+                <CbsDateInput 
                   required
                   max={maxAllowedOpeningDate}
                   className={inputClass}
@@ -1044,8 +1068,7 @@ export default function PigmyOpeningBalance() {
                 <label className={labelClass}>
                   शिल्लक तारीख (As Of Date) <span className="text-red-500">*</span>
                 </label>
-                <input 
-                  type="date" 
+                <CbsDateInput 
                   required
                   className={`${inputClass} font-mono font-bold text-primary`}
                   value={formData.asOfDate}
@@ -1088,24 +1111,29 @@ export default function PigmyOpeningBalance() {
       {/* POP-UP MODAL: MIGRATED PIGMY ACCOUNTS LIST                                */}
       {/* ========================================================================= */}
       {showMigratedModal && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center z-50 p-2 sm:p-4 overflow-y-auto animate-in fade-in duration-150">
-          <div className="bg-white rounded-md shadow-2xl border border-gray-300 max-w-[97vw] xl:max-w-[1460px] w-full max-h-[92vh] flex flex-col overflow-hidden">
+        <div className="fixed inset-0 bg-[#3B0F0B]/55 backdrop-blur-xs flex items-center justify-center z-50 p-1.5 sm:p-3 overflow-y-auto animate-in fade-in duration-150">
+          <div className="cbs-list-modal-shell w-[98vw] max-w-[1560px] max-h-[94vh] flex flex-col overflow-hidden">
             
             {/* Modal Header */}
-            <div className="bg-primary text-white px-4 py-2.5 flex justify-between items-center shrink-0 border-b border-primary/20">
-              <div className="flex items-center gap-2">
-                <Coins className="w-5 h-5 text-white" />
-                <h2 className="text-sm font-bold flex items-center gap-2">
-                  <span>स्थलांतरित पिग्मी खाती यादी (Migrated Pigmy Accounts List)</span>
-                  <span className="bg-white/20 text-white text-[10px] px-2 py-0.5 rounded-full font-mono">
-                    {filteredAccounts.length} खाती
-                  </span>
+            <div
+              className="text-white px-4 py-2.5 flex justify-between items-center shrink-0 border-b border-amber-300/40"
+              style={{ background: 'linear-gradient(135deg, #5A1A14 0%, #9A3412 58%, #B44814 100%)' }}
+            >
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <div className="w-7 h-7 rounded-lg bg-white/15 border border-amber-200/40 flex items-center justify-center">
+                  <Coins className="w-4 h-4 text-amber-100" />
+                </div>
+                <h2 className="text-sm font-extrabold tracking-tight">
+                  स्थलांतरित पिग्मी खाती यादी (Migrated Pigmy Accounts)
                 </h2>
+                <span className="bg-amber-300/20 border border-amber-200/40 text-amber-50 text-[10.5px] px-2.5 py-0.5 rounded-full font-mono font-bold">
+                  एकूण: {filteredAccounts.length} खाती
+                </span>
               </div>
               <button
                 type="button"
                 onClick={() => setShowMigratedModal(false)}
-                className="text-white/80 hover:text-white hover:bg-white/10 p-1 rounded-sm transition-colors cursor-pointer"
+                className="text-amber-100 hover:text-white hover:bg-white/15 p-1 rounded-lg transition-colors cursor-pointer"
                 title="बंद करा (Close)"
               >
                 <X className="w-5 h-5" />
@@ -1113,126 +1141,227 @@ export default function PigmyOpeningBalance() {
             </div>
 
             {/* Modal Filter Toolbar */}
-            <div className="p-2.5 bg-slate-50 border-b border-gray-200 flex flex-wrap justify-between items-center gap-2 shrink-0">
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-gray-400 absolute left-2.5 top-2" />
-                <input 
-                  type="text" 
-                  placeholder="खाते क्र, जुना खाते क्र, CIF किंवा नावाने शोधा..." 
-                  value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
-                  className="pl-8 pr-6 py-1 border border-gray-300 rounded-sm text-xs h-[30px] w-64 lg:w-80 focus:outline-none focus:border-primary bg-white shadow-2xs"
-                />
-                {searchTerm && (
-                  <button 
-                    onClick={() => setSearchTerm('')} 
-                    className="absolute right-2.5 top-1.5 text-gray-400 hover:text-gray-600 text-xs cursor-pointer"
-                  >
-                    ✕
-                  </button>
-                )}
+            <div className="px-3 py-2 bg-[#FDF4EF] border-b border-amber-200/80 flex flex-wrap justify-between items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-1.5 flex-1">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-[#9A3412]/70 absolute left-2.5 top-2" />
+                  <input 
+                    type="text" 
+                    placeholder="खाते क्र., जुना क्र., CIF, नाव, मोबाईल, एजंट..." 
+                    value={searchTerm}
+                    onChange={(e) => setSearchTerm(e.target.value)}
+                    className="pl-8 pr-6 py-1 border border-amber-300/90 rounded-md text-[11px] h-[28px] w-56 lg:w-64 focus:outline-none focus:border-[#B44814] bg-white text-[#4A1410] font-medium"
+                  />
+                  {searchTerm && (
+                    <button 
+                      type="button"
+                      onClick={() => setSearchTerm('')} 
+                      className="absolute right-2 top-1.5 text-[#8C5E4F] hover:text-[#4A1410] text-xs cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
+
+                <select
+                  value={modalSchemeFilter}
+                  onChange={(e) => setModalSchemeFilter(e.target.value)}
+                  className="text-[11px] border border-amber-300/90 rounded-md px-2 py-0.5 h-[28px] bg-white text-[#4A1410] font-medium focus:outline-none focus:border-[#B44814]"
+                >
+                  <option value="ALL">सर्व पिग्मी योजना</option>
+                  {safeArray(schemes).map((s: any) => (
+                    <option key={s.pigmySchemeID} value={String(s.pigmySchemeID)}>
+                      {s.schemeName}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={modalAgentFilter}
+                  onChange={(e) => setModalAgentFilter(e.target.value)}
+                  className="text-[11px] border border-amber-300/90 rounded-md px-2 py-0.5 h-[28px] bg-white text-[#4A1410] font-medium focus:outline-none focus:border-[#B44814]"
+                >
+                  <option value="ALL">सर्व एजंट</option>
+                  {safeArray(agents).map((a: any) => (
+                    <option key={a.pigmyAgentID} value={String(a.pigmyAgentID)}>
+                      {a.agentName}
+                    </option>
+                  ))}
+                </select>
               </div>
 
-              <button
-                type="button"
-                onClick={handleExportExcel}
-                disabled={filteredAccounts.length === 0}
-                className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-3 py-1 rounded-sm text-xs font-bold transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer"
-                title="एक्सेल फाइल डाउनलोड करा"
-              >
-                <FileSpreadsheet size={13} />
-                <span>एक्सेल एक्सपोर्ट</span>
-              </button>
+              <div className="flex items-center gap-1.5">
+                <div className="hidden lg:flex items-center gap-1.5 text-[10.5px]">
+                  <div className="bg-white border border-amber-200 text-[#5A1A14] px-2 py-1 rounded-md font-bold font-mono">
+                    आरंभिक: ₹{filteredOpeningTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                  </div>
+                  <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 px-2 py-1 rounded-md font-bold font-mono">
+                    सध्याची: ₹{filteredCurrentTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleExportExcel}
+                  disabled={filteredAccounts.length === 0}
+                  className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-2.5 py-1 rounded-md text-[11px] font-bold transition-all shadow-2xs flex items-center gap-1 cursor-pointer h-[28px]"
+                  title="एक्सेल फाइल डाउनलोड करा"
+                >
+                  <FileSpreadsheet size={13} />
+                  <span>एक्सेल</span>
+                </button>
+              </div>
             </div>
 
-            {/* Modal Table Content */}
-            <div className="flex-1 overflow-auto p-2 bg-slate-100">
-              <div className="bg-white rounded-sm shadow-xs border border-gray-200 overflow-hidden">
-                <table className="w-full text-left border-collapse text-[11px] leading-tight">
-                  <thead className="bg-[#5A1A14] sticky top-0 shadow-2xs text-amber-50 font-bold border-b border-amber-400/30">
+            {/* Modal Table Content (Ultra-Compact Single-Line 18-Column .cbs-list-table) */}
+            <div className="flex-1 overflow-auto p-2 bg-[#FFFBF7] slim-scrollbar">
+              <div className="bg-white rounded-lg shadow-2xs border border-amber-200/90 overflow-x-auto slim-scrollbar">
+                <table className="cbs-list-table min-w-[1800px]">
+                  <thead>
                     <tr>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-center w-24 whitespace-nowrap">कृती</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-left whitespace-nowrap">खाते क्रमांक</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-left whitespace-nowrap">सभासद नाव & कोड</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-left whitespace-nowrap">पिग्मी योजना</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-left whitespace-nowrap">एजंट नाव</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-right whitespace-nowrap">आरंभिक शिल्लक (₹)</th>
-                      <th className="px-2 py-1.5 text-center w-24 whitespace-nowrap">उघडल्याची तारीख</th>
+                      <th className="text-center w-10 border-r border-amber-200/20">अ.क्र.</th>
+                      <th className="text-center w-24 border-r border-amber-200/20 sticky left-0 bg-[#5A1A14] z-20">कृती</th>
+                      <th className="text-left border-r border-amber-200/20">CBS खाते क्र.</th>
+                      <th className="text-center border-r border-amber-200/20">जुना खाते क्र.</th>
+                      <th className="text-center border-r border-amber-200/20">मागील खाते क्र.</th>
+                      <th className="text-left border-r border-amber-200/20">शाखा</th>
+                      <th className="text-center border-r border-amber-200/20">CIF क्र.</th>
+                      <th className="text-left border-r border-amber-200/20">खातेदाराचे नाव</th>
+                      <th className="text-center border-r border-amber-200/20">मोबाईल क्र.</th>
+                      <th className="text-left border-r border-amber-200/20">पिग्मी योजना</th>
+                      <th className="text-left border-r border-amber-200/20">एजंट नाव</th>
+                      <th className="text-right border-r border-amber-200/20">दैनिक हप्ता (₹)</th>
+                      <th className="text-right border-r border-amber-200/20">आरंभिक शिल्लक (₹)</th>
+                      <th className="text-right border-r border-amber-200/20">सध्याची शिल्लक (₹)</th>
+                      <th className="text-center border-r border-amber-200/20">व्याजदर (%)</th>
+                      <th className="text-center border-r border-amber-200/20">उघडल्याचा दिनांक</th>
+                      <th className="text-center border-r border-amber-200/20">मुदतपूर्ती दिनांक</th>
+                      <th className="text-center">स्थिती</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-amber-100 text-[11px] bg-white">
-                    {filteredAccounts.map((acc) => (
-                      <tr key={acc.pigmyAccountID} className="hover:bg-primary/5 transition-colors">
-                        <td className="px-2 py-1 border-r border-gray-200 text-center whitespace-nowrap align-middle">
-                          <div className="flex items-center justify-center gap-1">
-                            <button 
-                              type="button" 
-                              onClick={() => handleEdit(acc)} 
-                              className="px-1.5 py-0.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 rounded text-[10px] font-bold flex items-center gap-0.5 transition-colors cursor-pointer"
-                              title="खाते फॉर्ममध्ये लोड करा (Load in Form)"
-                            >
-                              <Edit2 className="w-3 h-3" />
-                              <span>सुधारा</span>
-                            </button>
-                            <button 
-                              type="button" 
-                              onClick={() => handleDelete(acc.pigmyAccountID, acc.accountNo)} 
-                              className="px-1.5 py-0.5 bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-300 rounded text-[10px] font-bold flex items-center gap-0.5 transition-colors cursor-pointer"
-                              title="खाते डिलीट करा (Delete)"
-                            >
-                              <Trash2 className="w-3 h-3" />
-                              <span>बाद</span>
-                            </button>
-                          </div>
-                        </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-left align-middle">
-                          <div className="font-mono font-bold text-primary">{acc.formattedAccountNo || format14DigitDisplay(acc.accountNo)}</div>
-                          {acc.previousAccountNo && (
-                            <div className="text-[10px] text-slate-500 font-mono">मागील: {acc.previousAccountNo}</div>
-                          )}
-                          {acc.legacyAccountNumber && (
-                            <div className="text-[10px] text-amber-700 font-mono font-bold">जुना: {acc.legacyAccountNumber}</div>
-                          )}
-                        </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-left align-middle">
-                          <div className="font-bold text-gray-900">{acc.customer ? `${acc.customer.firstName} ${acc.customer.lastName}` : `खातेदार ID: ${acc.customerID}`}</div>
-                          <div className="text-[10px] text-gray-500 font-mono">CIF: {acc.customer?.cifNo || '-'}</div>
-                        </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-left font-medium text-gray-800 align-middle">
-                          {acc.pigmyScheme?.schemeName || '-'}
-                        </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-left font-medium text-gray-700 align-middle">
-                          {acc.pigmyAgent?.agentName || '-'}
-                        </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-right font-mono font-bold text-emerald-700 align-middle">
-                          ₹{Number((acc.openingBalance !== undefined && acc.openingBalance !== null && acc.openingBalance !== '') ? acc.openingBalance : (acc.totalDepositedAmount || 0)).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-                        </td>
-                        <td className="px-2 py-1 text-center font-mono text-gray-600 align-middle">
-                          {acc.openingDate ? new Date(acc.openingDate).toLocaleDateString('en-IN') : '-'}
-                        </td>
-                      </tr>
-                    ))}
+                  <tbody>
+                    {filteredAccounts.map((acc, idx) => {
+                      const openBal = Number((acc.openingBalance !== undefined && acc.openingBalance !== null && acc.openingBalance !== '') ? acc.openingBalance : (acc.totalDepositedAmount || 0));
+                      const curBal = Number(acc.totalDepositedAmount ?? openBal);
+                      const legNo = acc.oldAccountNo || acc.legacyAccountNumber || '';
+                      return (
+                        <tr key={acc.pigmyAccountID} className="whitespace-nowrap">
+                          <td className="text-center font-mono text-[#7A5243] font-bold border-r border-amber-100">{idx + 1}</td>
+                          <td className="text-center border-r border-amber-100 sticky left-0 bg-inherit z-10">
+                            <div className="inline-flex items-center gap-1">
+                              <button 
+                                type="button" 
+                                onClick={() => handleEdit(acc)} 
+                                className="px-1.5 py-0.5 bg-amber-50 hover:bg-amber-100 text-[#7C2418] border border-amber-300 rounded text-[10px] font-bold inline-flex items-center gap-0.5 cursor-pointer"
+                              >
+                                <Edit2 className="w-2.5 h-2.5" />
+                                <span>सुधारा</span>
+                              </button>
+                              <button 
+                                type="button" 
+                                onClick={() => handleDelete(acc.pigmyAccountID, acc.accountNo)} 
+                                className="px-1.5 py-0.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 rounded text-[10px] font-bold inline-flex items-center gap-0.5 cursor-pointer"
+                              >
+                                <Trash2 className="w-2.5 h-2.5" />
+                                <span>बाद</span>
+                              </button>
+                            </div>
+                          </td>
+                          <td className="font-mono font-bold text-[#9A3412] border-r border-amber-100">
+                            {acc.formattedAccountNo || format14DigitDisplay(acc.accountNo)}
+                          </td>
+                          <td className="text-center font-mono border-r border-amber-100">
+                            {legNo ? (
+                              <span className="px-1.5 py-0.2 rounded bg-amber-50 text-[#7C2418] border border-amber-200 font-bold text-[10px]">
+                                {legNo}
+                              </span>
+                            ) : <span className="text-slate-400">-</span>}
+                          </td>
+                          <td className="text-center font-mono text-[#5C3A2E] border-r border-amber-100">
+                            {acc.previousAccountNo || '-'}
+                          </td>
+                          <td className="text-[#5C3A2E] font-medium border-r border-amber-100">
+                            {acc.branchName || acc.branch?.branchName || 'मुख्य शाखा'}
+                          </td>
+                          <td className="text-center font-mono font-bold text-[#7C2418] border-r border-amber-100">
+                            {acc.customer?.cifNo || acc.cifNo || '-'}
+                          </td>
+                          <td className="font-bold text-[#4A1410] border-r border-amber-100">
+                            {acc.customer ? `${acc.customer.firstName || ''} ${acc.customer.middleName ? acc.customer.middleName + ' ' : ''}${acc.customer.lastName || ''}`.trim() : (acc.customerName || `खातेदार #${acc.customerID}`)}
+                          </td>
+                          <td className="text-center font-mono text-[#5C3A2E] border-r border-amber-100">
+                            {acc.customer?.mobileNo || acc.mobileNo || '-'}
+                          </td>
+                          <td className="font-semibold text-[#4A1410] border-r border-amber-100">
+                            {acc.pigmyScheme?.schemeName || acc.schemeName || '-'}
+                          </td>
+                          <td className="text-[#5C3A2E] border-r border-amber-100">
+                            {acc.pigmyAgent?.agentName || acc.agentName || '-'}
+                          </td>
+                          <td className="text-right font-mono text-[#4A1410] border-r border-amber-100">
+                            ₹{Number(acc.dailyDepositAmount || 0).toLocaleString('en-IN')}
+                          </td>
+                          <td className="text-right font-mono font-bold text-[#4A1410] border-r border-amber-100">
+                            ₹{openBal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                          </td>
+                          <td className="text-right font-mono font-bold text-emerald-700 border-r border-amber-100">
+                            ₹{curBal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                          </td>
+                          <td className="text-center font-mono font-bold text-[#9A3412] border-r border-amber-100">
+                            {Number(acc.interestRate || 0).toFixed(2)}%
+                          </td>
+                          <td className="text-center font-mono text-[#5C3A2E] border-r border-amber-100">
+                            {formatDateDisplay(acc.openingDate)}
+                          </td>
+                          <td className="text-center font-mono text-[#5C3A2E] border-r border-amber-100">
+                            {formatDateDisplay(acc.maturityDate)}
+                          </td>
+                          <td className="text-center">
+                            <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold border ${
+                              (acc.status || 'Active') === 'Active' ? 'bg-emerald-50 text-emerald-800 border-emerald-300' : 'bg-rose-50 text-rose-800 border-rose-300'
+                            }`}>
+                              {(acc.status || 'Active') === 'Active' ? 'सक्रिय' : 'बंद'}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
                     {filteredAccounts.length === 0 && (
                       <tr>
-                        <td colSpan={7} className="px-6 py-10 text-center text-gray-400 font-bold">
+                        <td colSpan={18} className="px-6 py-10 text-center text-[#8C5E4F] font-bold bg-[#FFFBF7]">
                           कोणतेही स्थलांतरित पिग्मी खाते सापडले नाही.
                         </td>
                       </tr>
                     )}
                   </tbody>
+                  {filteredAccounts.length > 0 && (
+                    <tfoot className="sticky bottom-0 bg-[#FDF4EF] border-t-2 border-amber-300 font-extrabold text-[#4A1410]">
+                      <tr className="whitespace-nowrap">
+                        <td colSpan={12} className="px-3 py-1.5 text-right border-r border-amber-200 text-[11px]">
+                          एकूण ({filteredAccounts.length} खाती):
+                        </td>
+                        <td className="px-2 py-1.5 text-right font-mono text-[11px] border-r border-amber-200">
+                          ₹{filteredOpeningTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                        </td>
+                        <td className="px-2 py-1.5 text-right font-mono text-[11px] text-emerald-800 border-r border-amber-200">
+                          ₹{filteredCurrentTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                        </td>
+                        <td colSpan={4}></td>
+                      </tr>
+                    </tfoot>
+                  )}
                 </table>
               </div>
             </div>
 
             {/* Modal Footer */}
-            <div className="p-2.5 bg-slate-50 border-t border-gray-200 flex justify-between items-center text-xs shrink-0">
-              <span className="text-gray-500 font-medium">
-                टीप: 'सुधारा' वर क्लिक केल्यास खाते थेट मुख्य फॉर्ममध्ये संपादन करण्यासाठी लोड होईल.
+            <div className="px-3.5 py-2 bg-[#FDF4EF] border-t border-amber-200/80 flex justify-between items-center text-[11px] shrink-0">
+              <span className="text-[#7A5243] font-medium">
+                💡 टीप: 'सुधारा' वर क्लिक केल्यास खाते थेट मुख्य फॉर्ममध्ये संपादन करण्यासाठी लोड होईल.
               </span>
               <button
                 type="button"
                 onClick={() => setShowMigratedModal(false)}
-                className="px-4 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-sm text-xs font-bold transition-all cursor-pointer"
+                className="px-4 py-1 bg-white hover:bg-amber-50 text-[#5A1A14] border border-amber-300 rounded-md text-xs font-bold transition-all cursor-pointer"
               >
                 बंद करा (Close)
               </button>

@@ -13,6 +13,7 @@ import { isValidAadhaar, isValidPAN, maskAadhaar } from '../utils/kycValidation'
 import DeceasedClaimSettlementModal from './DeceasedClaimSettlementModal';
 import CustomerBulkEntry from './CustomerBulkEntry';
 import DoorstepPermissionsModal from './DoorstepPermissionsModal';
+import CbsDateInput from './common/CbsDateInput';
 
 interface Customer {
   customerID: number;
@@ -1645,8 +1646,7 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
                       <label className={labelClass}>
                         खाते सुरू दिनांक <span className="text-rose-500">*</span>
                       </label>
-                      <input
-                        type="date"
+                      <CbsDateInput
                         name="registrationDate"
                         value={formData.registrationDate}
                         onChange={handleChange}
@@ -1693,8 +1693,7 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
 
                     <div>
                       <label className={labelClass}>जन्म तारीख (Birth Date)</label>
-                      <input
-                        type="date"
+                      <CbsDateInput
                         name="birthDate"
                         value={formData.birthDate}
                         onChange={handleChange}
@@ -2388,8 +2387,7 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
 
                     <div>
                       <label className={labelClass}>वारसदाराची जन्मतारीख</label>
-                      <input
-                        type="date"
+                      <CbsDateInput
                         name="nomineeBirthDate"
                         value={formData.nomineeBirthDate || ''}
                         onChange={handleChange}

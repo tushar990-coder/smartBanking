@@ -19,6 +19,7 @@ import {
   FileSpreadsheet,
   Printer
 } from 'lucide-react';
+import CbsDateInput from './common/CbsDateInput';
 
 interface CustomerReportRowDto {
   srNo: number;
@@ -371,8 +372,7 @@ export default function CustomerListReport() {
             <label className="block text-[10px] font-bold text-gray-600 mb-0.5">
               दिनांक पासून (From)
             </label>
-            <input
-              type="date"
+            <CbsDateInput
               value={fromDate}
               onChange={(e) => setFromDate(e.target.value)}
               className="w-full px-2 py-0.5 text-xs border border-gray-300 rounded focus:ring-1 focus:ring-primary focus:outline-none font-medium h-7 bg-white"
@@ -384,8 +384,7 @@ export default function CustomerListReport() {
             <label className="block text-[10px] font-bold text-gray-600 mb-0.5">
               दिनांक पर्यंत (To)
             </label>
-            <input
-              type="date"
+            <CbsDateInput
               value={toDate}
               onChange={(e) => setToDate(e.target.value)}
               className="w-full px-2 py-0.5 text-xs border border-gray-300 rounded focus:ring-1 focus:ring-primary focus:outline-none font-medium h-7 bg-white"

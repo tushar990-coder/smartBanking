@@ -23,6 +23,7 @@ import {
 import toast from 'react-hot-toast';
 import * as XLSX from 'xlsx';
 import { useAuth } from '../context/AuthContext';
+import CbsDateInput from './common/CbsDateInput';
 
 interface EmployeeBankDetail {
   employeeBankDetailID?: number;
@@ -1821,8 +1822,7 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
 
                               {/* Joining Date */}
                               <td className="px-1 py-0.5 border-r border-amber-100 align-middle">
-                                <input
-                                  type="date"
+                                <CbsDateInput
                                   value={row.joiningDate ? row.joiningDate.split('T')[0] : ''}
                                   onChange={(e) =>
                                     handleInputChange(
@@ -2117,8 +2117,7 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
 
                   <div>
                     <label className="block font-bold text-[#4A1410] mb-1">रुजू तारीख</label>
-                    <input
-                      type="date"
+                    <CbsDateInput
                       value={editingRow.joiningDate ? editingRow.joiningDate.split('T')[0] : ''}
                       onChange={(e) =>
                         setEditingRow({

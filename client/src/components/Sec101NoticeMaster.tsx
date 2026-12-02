@@ -17,6 +17,7 @@ import BankLedgerSelect from './common/BankLedgerSelect';
 import { useAuth } from '../context/AuthContext';
 import { getBusinessDateStr, parseYmdAsLocalDate, formatLocalYmd } from '../utils/businessDateUtils';
 import { isHeadOfficeUser, getEffectiveBranchId } from '../utils/branchAccess';
+import CbsDateInput from './common/CbsDateInput';
 
 interface EligibleLoan {
   loanAccountID: number;
@@ -916,8 +917,7 @@ export default function Sec101NoticeMaster({
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <div>
                   <label className="text-[11px] font-bold text-gray-700">नोटीस तारीख (व्यवसाय दिनांक):</label>
-                  <input
-                    type="date"
+                  <CbsDateInput
                     value={noticeDate}
                     onChange={(e) => {
                       const nextDt = e.target.value;
@@ -930,8 +930,7 @@ export default function Sec101NoticeMaster({
                 </div>
                 <div>
                   <label className="text-[11px] font-bold text-gray-700">भरण्याची मुदत तारीख (Due Date):</label>
-                  <input
-                    type="date"
+                  <CbsDateInput
                     value={dueDate}
                     onChange={(e) => setDueDate(e.target.value)}
                     className="w-full mt-0.5 border border-gray-300 rounded-md px-2.5 py-1.5 text-xs font-semibold text-gray-800"
@@ -1222,8 +1221,7 @@ export default function Sec101NoticeMaster({
             {editPostalStatus === 'DELIVERED' && (
               <div>
                 <label className="font-bold text-gray-700">पोहोच दिनांक (Delivered Date):</label>
-                <input
-                  type="date"
+                <CbsDateInput
                   value={editDeliveredDate}
                   onChange={(e) => setEditDeliveredDate(e.target.value)}
                   className="w-full mt-1 border rounded-md px-2.5 py-1.5"

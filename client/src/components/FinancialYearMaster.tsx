@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { getCachedMasterData, invalidateApiCache, setCachedMasterData } from '../utils/apiCache';
+import CbsDateInput from './common/CbsDateInput';
 
 interface FinancialYear {
   financialYearID: number;
@@ -534,17 +535,17 @@ export default function FinancialYearMaster() {
     'w-full text-xs border border-gray-300 rounded-sm px-2.5 py-1 focus:ring-1 focus:ring-primary focus:border-primary focus:outline-none bg-white text-gray-900 font-semibold transition duration-150 h-7';
 
   return (
-    <div className="p-2 sm:p-3 max-w-6xl mx-auto min-h-screen flex flex-col bg-slate-50 text-xs font-sans pb-8">
-      {/* 🌟 1. TOP SLEEK CBS HEADER BANNER (Matches SansthaMaster & BranchMaster) */}
-      <div className="bg-white px-3.5 py-2.5 rounded-sm shadow-xs border border-gray-200 border-b-2 border-primary mb-3 flex flex-wrap justify-between items-center gap-2">
+    <div className="cbs-page-canvas p-2 sm:p-3 max-w-6xl mx-auto min-h-screen flex flex-col text-xs font-sans pb-8">
+      {/* 🌟 1. TOP SLEEK CBS HEADER BANNER */}
+      <div className="cbs-top-banner px-3.5 py-2.5 mb-3 flex flex-wrap justify-between items-center gap-2">
         <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded bg-primary/10 border border-primary/30 flex items-center justify-center text-primary shadow-2xs shrink-0">
+          <div className="w-8 h-8 rounded-lg bg-[#FDF4EF] border border-amber-300/80 flex items-center justify-center text-[#7C2418] shadow-2xs shrink-0">
             <Calendar className="w-4 h-4 stroke-[2.2]" />
           </div>
           <div>
-            <h1 className="text-sm font-bold text-gray-900 tracking-tight flex items-center gap-2">
+            <h1 className="text-sm font-bold text-[#4A1410] tracking-tight flex items-center gap-2">
               <span>आर्थिक वर्ष व ३१ मार्च वार्षिक अखेर नियंत्रण</span>
-              <span className="text-xs font-semibold text-primary font-mono hidden sm:inline">
+              <span className="text-xs font-semibold text-[#9A3412] font-mono hidden sm:inline">
                 (Financial Year & Year-End Closing)
               </span>
               {editingId && (
@@ -553,7 +554,7 @@ export default function FinancialYearMaster() {
                 </span>
               )}
             </h1>
-            <p className="text-xs text-gray-500 font-medium">
+            <p className="text-xs text-[#7A5045] font-medium">
               नवीन आर्थिक वर्ष नोंदणी, ३१ मार्चची शिल्लक व नफा-तोटा १ एप्रिलला पुढे ओढणे (Carry Forward) आणि ऑडिट लॉक
             </p>
           </div>
@@ -717,8 +718,7 @@ export default function FinancialYearMaster() {
             <label className={labelClass}>
               सुरुवात तारीख (Start Date) <span className="text-red-500">*</span>
             </label>
-            <input
-              type="date"
+            <CbsDateInput
               name="startDate"
               value={formData.startDate}
               onChange={handleChange}
@@ -731,8 +731,7 @@ export default function FinancialYearMaster() {
             <label className={labelClass}>
               शेवटची तारीख (End Date) <span className="text-red-500">*</span>
             </label>
-            <input
-              type="date"
+            <CbsDateInput
               name="endDate"
               value={formData.endDate}
               onChange={handleChange}
@@ -789,30 +788,30 @@ export default function FinancialYearMaster() {
       </div>
 
       {/* 📜 4. SECTION 2: REGISTERED FINANCIAL YEARS & YEAR-END ACTIONS */}
-      <div className="bg-white rounded-sm shadow-xs overflow-hidden border border-gray-200 border-t-2 border-t-primary mb-3">
-        <div className="bg-slate-50 px-3.5 py-2 border-b border-gray-200 font-bold text-gray-900 flex justify-between items-center text-xs flex-wrap gap-2">
-          <span className="flex items-center gap-1.5 text-primary">
-            <Layers className="w-4 h-4 text-primary" />
+      <div className="cbs-card overflow-hidden mb-3">
+        <div className="cbs-card-header px-3.5 py-2 font-bold text-[#4A1410] flex justify-between items-center text-xs flex-wrap gap-2">
+          <span className="flex items-center gap-1.5 text-[#7C2418]">
+            <Layers className="w-4 h-4 text-[#9A3412]" />
             <span>२. नोंदवलेली आर्थिक वर्षे व वार्षिक अखेर नियंत्रण (Financial Years List)</span>
           </span>
-          <span className="bg-primary/10 text-primary border border-primary/30 text-xs font-bold px-2.5 py-0.5 rounded-sm">
+          <span className="bg-[#FDF4EF] text-[#7C2418] border border-amber-300/80 text-xs font-bold px-2.5 py-0.5 rounded-full">
             एकूण: {years.length} वर्षे
           </span>
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-[11px] whitespace-nowrap leading-tight">
+          <table className="cbs-list-table w-full text-left border-collapse whitespace-nowrap">
             <thead>
-              <tr className="bg-[#5A1A14] text-amber-50 font-bold border-b border-amber-400/30">
-                <th className="px-2 py-1.5 border-r border-amber-400/25 text-left whitespace-nowrap">वर्षाचा कोड (Year Code)</th>
-                <th className="px-2 py-1.5 border-r border-amber-400/25 text-left whitespace-nowrap">सुरुवात तारीख (Start Date)</th>
-                <th className="px-2 py-1.5 border-r border-amber-400/25 text-left whitespace-nowrap">शेवटची तारीख (End Date)</th>
-                <th className="px-2 py-1.5 border-r border-amber-400/25 text-center whitespace-nowrap">सक्रिय स्थिती (Active)</th>
-                <th className="px-2 py-1.5 border-r border-amber-400/25 text-center whitespace-nowrap">ऑडिट लॉक स्थिती (Lock Status)</th>
-                <th className="px-2 py-1.5 text-center whitespace-nowrap">वार्षिक अखेर व कृती (Year-End & Actions)</th>
+              <tr>
+                <th className="text-left whitespace-nowrap">वर्षाचा कोड (Year Code)</th>
+                <th className="text-left whitespace-nowrap">सुरुवात तारीख</th>
+                <th className="text-left whitespace-nowrap">शेवटची तारीख</th>
+                <th className="text-center whitespace-nowrap">सक्रिय स्थिती</th>
+                <th className="text-center whitespace-nowrap">ऑडिट लॉक स्थिती</th>
+                <th className="text-center whitespace-nowrap">वार्षिक अखेर व कृती</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-amber-100 bg-white">
+            <tbody>
               {years.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="p-6 text-center text-gray-400 italic">

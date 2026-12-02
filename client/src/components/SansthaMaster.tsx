@@ -5,6 +5,7 @@ import {
   RotateCcw, CheckSquare, IndianRupee, Phone, Mail, Calendar, 
   FileText, Shield, Sparkles, Scale, Plus, Pencil, Trash2, AlertTriangle
 } from 'lucide-react';
+import CbsDateInput from './common/CbsDateInput';
 
 interface AuthorizedCapitalHistoryItem {
   historyID: number;
@@ -352,20 +353,20 @@ export default function SansthaMaster() {
   const inputClass = "w-full text-[11px] border border-gray-300 rounded-sm px-2 py-1 focus:ring-1 focus:ring-primary focus:border-primary focus:outline-none bg-white text-gray-900 font-medium transition duration-150 h-[28px]";
 
   return (
-    <div className="p-2 sm:p-3 max-w-6xl mx-auto min-h-screen flex flex-col bg-slate-50 text-[11px] font-sans pb-8">
+    <div className="cbs-page-canvas p-2 sm:p-3 max-w-6xl mx-auto min-h-screen flex flex-col text-[11px] font-sans pb-8">
       
       {/* 🌟 1. TOP SLEEK CBS HEADER BANNER */}
-      <div className="bg-white px-3.5 py-2.5 rounded-sm shadow-xs border border-gray-200 border-b-2 border-primary mb-3 flex flex-wrap justify-between items-center gap-2">
+      <div className="cbs-top-banner px-3.5 py-2.5 mb-3 flex flex-wrap justify-between items-center gap-2">
         <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded bg-primary/10 border border-primary/20 flex items-center justify-center text-primary shadow-2xs">
+          <div className="w-8 h-8 rounded-lg bg-[#FDF4EF] border border-amber-300/80 flex items-center justify-center text-[#7C2418] shadow-2xs">
             <Building2 size={18} className="stroke-[2.5]" />
           </div>
           <div>
-            <h1 className="text-sm font-bold text-gray-900 tracking-tight flex items-center gap-2">
+            <h1 className="text-sm font-bold text-[#4A1410] tracking-tight flex items-center gap-2">
               <span>संस्था प्रोफाईल व सिस्टीम नियम</span>
-              <span className="text-[10px] font-semibold text-primary font-mono hidden sm:inline">(Sanstha Profile & Core Banking Configurations)</span>
+              <span className="text-[10px] font-semibold text-[#9A3412] font-mono hidden sm:inline">(Sanstha Profile & Core Banking Configurations)</span>
             </h1>
-            <p className="text-[11px] text-gray-500 font-medium">
+            <p className="text-[11px] text-[#7A5045] font-medium">
               पतसंस्थेची अधिकृत माहिती, नोंदणी तपशील, पत्ता व केवायसी अनिवार्यतेचे नियम व्यवस्थापन
             </p>
           </div>
@@ -374,7 +375,7 @@ export default function SansthaMaster() {
         {/* Action Controls */}
         <div className="flex items-center gap-2">
           {saveSuccess && (
-            <span className="text-emerald-700 text-xs font-bold flex items-center gap-1 bg-emerald-50 px-2.5 py-1 rounded border border-emerald-200 animate-in fade-in">
+            <span className="text-emerald-700 text-xs font-bold flex items-center gap-1 bg-emerald-50 px-2.5 py-1 rounded-md border border-emerald-200 animate-in fade-in">
               <CheckCircle2 size={14} className="text-emerald-600" />
               <span>माहिती सेव्ह झाली!</span>
             </span>
@@ -384,7 +385,7 @@ export default function SansthaMaster() {
             type="button"
             onClick={fetchSansthaDetails}
             disabled={loading}
-            className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-sm text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs disabled:opacity-50"
+            className="px-2.5 py-1 bg-[#FFFBF7] hover:bg-[#FDF4EF] text-[#5A1A14] border border-amber-300/80 rounded-md text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs disabled:opacity-50"
             title="डेटा रिफ्रेश करा"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -485,8 +486,7 @@ export default function SansthaMaster() {
 
             <div>
               <label className={labelClass}>नोंदणी दिनांक (Registration Date)</label>
-              <input 
-                type="date" 
+              <CbsDateInput 
                 name="registrationDate" 
                 value={formData.registrationDate || ''} 
                 onChange={handleChange} 
@@ -859,8 +859,7 @@ export default function SansthaMaster() {
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 text-xs">
             <div>
               <label className="block text-[10.5px] font-bold text-slate-700 mb-0.5">प्रभावी दिनांक *</label>
-              <input
-                type="date"
+              <CbsDateInput
                 value={capEffectiveDate}
                 onChange={(e) => setCapEffectiveDate(e.target.value)}
                 className="w-full h-8 px-2 text-xs font-semibold bg-white border border-slate-300 rounded-sm focus:border-primary focus:outline-none"
@@ -945,34 +944,34 @@ export default function SansthaMaster() {
         </div>
 
         {/* History Table */}
-        <div className="border border-slate-200 rounded-sm overflow-x-auto">
-          <table className="w-full text-[11px] border-collapse leading-tight">
-            <thead className="bg-[#5A1A14] text-amber-50 font-bold border-b border-amber-400/30">
+        <div className="border border-amber-200/80 rounded-md overflow-x-auto">
+          <table className="cbs-list-table w-full border-collapse">
+            <thead>
               <tr>
-                <th className="px-2.5 py-1.5 text-left whitespace-nowrap">प्रभावी दिनांक</th>
-                <th className="px-2.5 py-1.5 text-right whitespace-nowrap">अधिकृत भागभांडवल (₹)</th>
-                <th className="px-2.5 py-1.5 text-right whitespace-nowrap">दर्शनी मूल्य (₹)</th>
-                <th className="px-2.5 py-1.5 text-right whitespace-nowrap">अधिकृत शेअर्स</th>
-                <th className="px-2.5 py-1.5 text-left whitespace-nowrap">ठराव / निबंधक मंजुरी</th>
-                <th className="px-2.5 py-1.5 text-left whitespace-nowrap">शेरा</th>
-                <th className="px-2.5 py-1.5 text-center w-24 whitespace-nowrap">कृती</th>
+                <th className="text-left whitespace-nowrap">प्रभावी दिनांक</th>
+                <th className="text-right whitespace-nowrap">अधिकृत भागभांडवल (₹)</th>
+                <th className="text-right whitespace-nowrap">दर्शनी मूल्य (₹)</th>
+                <th className="text-right whitespace-nowrap">अधिकृत शेअर्स</th>
+                <th className="text-left whitespace-nowrap">ठराव / निबंधक मंजुरी</th>
+                <th className="text-left whitespace-nowrap">शेरा</th>
+                <th className="text-center w-24 whitespace-nowrap">कृती</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-amber-100">
+            <tbody>
               {capLoading ? (
                 <tr>
-                  <td colSpan={7} className="px-3 py-4 text-center text-slate-500">लोड होत आहे...</td>
+                  <td colSpan={7} className="px-3 py-4 text-center text-[#7A5045]">लोड होत आहे...</td>
                 </tr>
               ) : !capOverview?.history || capOverview.history.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-3 py-4 text-center text-slate-500">
+                  <td colSpan={7} className="px-3 py-4 text-center text-[#8C6858]">
                     अद्याप कोणतीही अधिकृत भागभांडवल नोंद नाही. वरील फॉर्ममधून पहिली नोंद (उदा. ₹50,00,000) जोडा.
                   </td>
                 </tr>
               ) : (
                 capOverview.history.map((item, idx) => (
-                  <tr key={item.historyID} className={idx === 0 ? 'bg-amber-50/40 font-semibold' : 'hover:bg-slate-50'}>
-                    <td className="px-2.5 py-1 font-mono align-middle">
+                  <tr key={item.historyID} className={idx === 0 ? '!bg-amber-50/70 font-semibold' : ''}>
+                    <td className="font-mono whitespace-nowrap">
                       {item.effectiveDate ? item.effectiveDate.split('T')[0].split('-').reverse().join('/') : '-'}
                       {idx === 0 && (
                         <span className="ml-1.5 text-[9.5px] bg-emerald-100 text-emerald-800 border border-emerald-300 px-1.5 py-0.2 rounded font-bold">
@@ -980,20 +979,20 @@ export default function SansthaMaster() {
                         </span>
                       )}
                     </td>
-                    <td className="px-2.5 py-1 text-right font-mono font-bold text-slate-900 align-middle">
+                    <td className="text-right font-mono font-bold text-[#4A1410] whitespace-nowrap">
                       ₹ {Number(item.authorizedCapitalAmount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                     </td>
-                    <td className="px-2.5 py-1 text-right font-mono align-middle">
+                    <td className="text-right font-mono whitespace-nowrap">
                       ₹ {Number(item.shareFaceValue || 100).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                     </td>
-                    <td className="px-2.5 py-1 text-right font-mono align-middle">
+                    <td className="text-right font-mono whitespace-nowrap">
                       {Number(item.authorizedShareCount || 0).toLocaleString('en-IN')}
                     </td>
-                    <td className="px-2.5 py-1 text-slate-700 align-middle">
+                    <td className="text-[#5A1A14] whitespace-nowrap">
                       {[item.resolutionNo, item.registrarApprovalNo].filter(Boolean).join(' • ') || '-'}
                     </td>
-                    <td className="px-2.5 py-1 text-slate-600 align-middle">{item.remarks || '-'}</td>
-                    <td className="px-2.5 py-1 text-center align-middle">
+                    <td className="text-[#7A5045] whitespace-nowrap">{item.remarks || '-'}</td>
+                    <td className="text-center whitespace-nowrap">
                       <div className="inline-flex items-center gap-1">
                         <button
                           type="button"
@@ -1006,7 +1005,7 @@ export default function SansthaMaster() {
                         <button
                           type="button"
                           onClick={() => handleDeleteCapitalRow(item)}
-                          className="p-1 text-red-700 hover:bg-red-100 rounded cursor-pointer"
+                          className="p-1 text-rose-700 hover:bg-rose-100 rounded cursor-pointer"
                           title="हटवा"
                         >
                           <Trash2 className="w-3.5 h-3.5" />

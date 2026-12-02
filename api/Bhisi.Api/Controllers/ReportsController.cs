@@ -4596,11 +4596,28 @@ namespace Bhisi.Api.Controllers
         {
             try
             {
-                DateTime targetAsOfDate = (asOfDate ?? DateTime.Today).Date;
                 int lookupId = memberId ?? customerId ?? 0;
 
                 bool isHoUser = User.IsHeadOfficeAdmin();
                 int callerBranchId = isHoUser ? 0 : User.GetOperatingBranchId();
+
+                // Lock Member 360° strictly to the active session/branch System Business Date (never allow arbitrary date override)
+                DateTime targetAsOfDate;
+                var bizClaim = User?.FindFirst("BusinessDate")?.Value;
+                if (!string.IsNullOrWhiteSpace(bizClaim) &&
+                    DateTime.TryParseExact(bizClaim.Trim(), "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var parsedBizDate) &&
+                    parsedBizDate.Year >= 2000 && parsedBizDate.Year <= 2099)
+                {
+                    targetAsOfDate = parsedBizDate.Date;
+                }
+                else
+                {
+                    int guardBranchId = callerBranchId > 0 ? callerBranchId : 1;
+                    var dateGuard = new Services.BusinessDateGuardService(_context);
+                    var (branchBizDate, _) = await dateGuard.GetBranchBusinessDateAsync(guardBranchId);
+                    targetAsOfDate = branchBizDate.Date;
+                }
+
                 string cacheKey = $"customer_360_b{callerBranchId}_{lookupId}_{cifNo ?? ""}_{targetAsOfDate:yyyyMMdd}";
 
                 if (!refresh && _cache.TryGetValue(cacheKey, out Member360Dto? cachedDto) && cachedDto != null)

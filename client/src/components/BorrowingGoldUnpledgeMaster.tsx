@@ -4,6 +4,7 @@ import { toast } from 'react-hot-toast';
 import { Unlock, AlertTriangle, ShieldCheck, Search } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { getBusinessDateStr } from '../utils/businessDateUtils';
+import CbsDateInput from './common/CbsDateInput';
 
 interface BorrowingGoldUnpledgeMasterProps {
   onNavigate?: (tab: string, params?: any) => void;
@@ -371,8 +372,7 @@ export default function BorrowingGoldUnpledgeMaster({ onNavigate }: BorrowingGol
 
             <div>
               <label className="block text-[11px] font-bold text-slate-700 mb-1">सुटका तारीख (Release Date) *</label>
-              <input
-                type="date"
+              <CbsDateInput
                 value={releaseForm.releaseDate}
                 onChange={(e) => setReleaseForm((prev) => ({ ...prev, releaseDate: e.target.value }))}
                 className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs font-semibold"

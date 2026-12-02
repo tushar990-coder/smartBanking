@@ -16,6 +16,7 @@ import SearchableSelect, { SearchableSelectOption } from './SearchableSelect';
 import BankLedgerSelect from './common/BankLedgerSelect';
 import { useAuth } from '../context/AuthContext';
 import { getBusinessDateStr } from '../utils/businessDateUtils';
+import CbsDateInput from './common/CbsDateInput';
 
 interface BorrowingRepaymentMasterProps {
   onNavigate?: (tab: string, params?: any) => void;
@@ -596,8 +597,7 @@ export default function BorrowingRepaymentMaster({ onNavigate }: BorrowingRepaym
             <label className="block text-xs font-bold text-slate-700 mb-1">
               परतफेड तारीख (Repayment Date) *
             </label>
-            <input
-              type="date"
+            <CbsDateInput
               value={form.repaymentDate}
               onChange={(e) => {
                 const dt = e.target.value;

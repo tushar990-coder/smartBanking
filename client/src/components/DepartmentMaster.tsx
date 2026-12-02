@@ -156,49 +156,54 @@ export default function DepartmentMaster() {
   const inactiveDeptsCount = totalDepts - activeDeptsCount;
 
   return (
-    <div className="p-2 max-w-full h-full flex flex-col bg-gray-50 text-[11px] font-sans overflow-y-auto">
+    <div className="cbs-page-canvas p-2 sm:p-3 max-w-6xl mx-auto h-full flex flex-col text-[11px] font-sans overflow-y-auto">
       {/* Top Title Bar */}
-      <div className="text-xs font-bold text-primary border-b border-gray-400 pb-1 mb-2 flex justify-between items-center">
-        <span>विभाग व्यवस्थापन (Department Management)</span>
-        <span className="text-[10px] text-gray-500 font-normal">संस्थेच्या विभागांची माहिती</span>
+      <div className="cbs-top-banner px-3.5 py-2.5 mb-3 flex justify-between items-center">
+        <div>
+          <h1 className="text-sm font-bold text-[#4A1410]">विभाग व्यवस्थापन <span className="text-[10px] font-semibold text-[#9A3412] font-mono">(Department Management)</span></h1>
+          <p className="text-[11px] text-[#7A5045]">संस्थेच्या विभागांची माहिती व सक्रिय स्थिती व्यवस्थापन</p>
+        </div>
+        <span className="bg-[#FDF4EF] text-[#7C2418] border border-amber-300/80 text-[10px] font-bold px-2.5 py-0.5 rounded-full font-mono">
+          {totalDepts} विभाग
+        </span>
       </div>
 
       {/* Messages */}
       {successMsg && (
-        <div className="mb-2 p-1.5 bg-emerald-50 text-emerald-800 border border-emerald-300 rounded-sm text-[11px] font-bold flex justify-between items-center">
+        <div className="mb-2 p-2 bg-emerald-50 text-emerald-800 border border-emerald-300 rounded-md text-[11px] font-bold flex justify-between items-center">
           <span>✓ {successMsg}</span>
-          <button onClick={() => setSuccessMsg('')} className="text-emerald-700 font-bold">✕</button>
+          <button onClick={() => setSuccessMsg('')} className="text-emerald-700 font-bold cursor-pointer">✕</button>
         </div>
       )}
 
       {errorMsg && (
-        <div className="mb-2 p-1.5 bg-red-50 text-red-800 border border-red-300 rounded-sm text-[11px] font-bold flex justify-between items-center">
+        <div className="mb-2 p-2 bg-rose-50 text-rose-800 border border-rose-300 rounded-md text-[11px] font-bold flex justify-between items-center">
           <span>⚠️ {errorMsg}</span>
-          <button onClick={() => setErrorMsg('')} className="text-red-700 font-bold">✕</button>
+          <button onClick={() => setErrorMsg('')} className="text-rose-700 font-bold cursor-pointer">✕</button>
         </div>
       )}
 
       {/* Summary KPI Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-2 mb-2">
-        <div className="bg-white p-2 rounded-sm border border-gray-200 shadow-2xs">
-          <div className="text-[10px] font-bold text-gray-500 uppercase">एकूण विभाग (Total Departments)</div>
-          <div className="text-sm font-black text-gray-800 mt-0.5">{totalDepts}</div>
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-2 mb-3">
+        <div className="cbs-card p-2.5">
+          <div className="text-[10px] font-bold text-[#7A5045] uppercase">एकूण विभाग (Total Departments)</div>
+          <div className="text-sm font-black text-[#4A1410] mt-0.5">{totalDepts}</div>
         </div>
-        <div className="bg-white p-2 rounded-sm border border-gray-200 shadow-2xs">
-          <div className="text-[10px] font-bold text-gray-500 uppercase">सक्रिय विभाग (Active)</div>
+        <div className="cbs-card p-2.5">
+          <div className="text-[10px] font-bold text-[#7A5045] uppercase">सक्रिय विभाग (Active)</div>
           <div className="text-sm font-black text-emerald-700 mt-0.5">{activeDeptsCount}</div>
         </div>
-        <div className="bg-white p-2 rounded-sm border border-gray-200 shadow-2xs">
-          <div className="text-[10px] font-bold text-gray-500 uppercase">निष्क्रिय विभाग (Inactive)</div>
-          <div className="text-sm font-black text-red-600 mt-0.5">{inactiveDeptsCount}</div>
+        <div className="cbs-card p-2.5">
+          <div className="text-[10px] font-bold text-[#7A5045] uppercase">निष्क्रिय विभाग (Inactive)</div>
+          <div className="text-sm font-black text-rose-700 mt-0.5">{inactiveDeptsCount}</div>
         </div>
       </div>
 
       {/* Department Form Card */}
       <div 
         ref={formContainerRef}
-        className={`bg-white p-2.5 rounded-sm shadow-2xs border transition-all duration-300 mb-2 ${
-          editingId ? 'border-primary ring-2 ring-primary/20 shadow-md bg-amber-50/10' : 'border-gray-200'
+        className={`cbs-card p-3 transition-all duration-300 mb-3 ${
+          editingId ? 'border-[#9A3412] ring-2 ring-[#9A3412]/20 shadow-md' : ''
         }`}
       >
         <div className="text-[11px] font-bold text-primary border-b border-gray-200 pb-1 mb-2 flex items-center justify-between">
@@ -297,63 +302,65 @@ export default function DepartmentMaster() {
       </div>
 
       {/* Department Table Card */}
-      <div className="bg-white p-2.5 rounded-sm shadow-2xs border border-gray-200 flex-1 flex flex-col">
-        <div className="flex justify-between items-center border-b border-gray-200 pb-1 mb-2">
-          <div className="text-[11px] font-bold text-primary">
-            विभागांची यादी (Departments List)
+      <div className="cbs-card p-3 flex-1 flex flex-col">
+        <div className="flex justify-between items-center border-b border-amber-200/80 pb-1.5 mb-2">
+          <div className="text-xs font-bold text-[#7C2418]">
+            विभागांची यादी (Departments List - {filteredDepartments.length})
           </div>
           <div className="flex items-center gap-2">
-            <span className="text-[10px] text-gray-500">शोधा:</span>
+            <span className="text-[10px] text-[#7A5045] font-bold">शोधा:</span>
             <input
               type="text"
               placeholder="विभाग कोड / नाव..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              className="px-2 py-0.5 text-[11px] border border-gray-300 rounded-sm focus:outline-none focus:border-primary bg-white"
+              className="px-2 py-0.5 text-[11px] border border-amber-300/80 rounded-md focus:outline-none focus:border-[#9A3412] bg-white text-[#4A1410]"
             />
           </div>
         </div>
 
-        <div className="overflow-x-auto flex-1">
-          <table className="w-full text-[11px] border-collapse leading-tight">
+        <div className="overflow-x-auto flex-1 border border-amber-200/80 rounded-md">
+          <table className="cbs-list-table w-full border-collapse">
             <thead>
-              <tr className="bg-primary text-white font-medium">
-                <th className="p-1.5 border border-amber-400/25 text-left whitespace-nowrap">विभाग कोड</th>
-                <th className="p-1.5 border border-amber-400/25 text-left whitespace-nowrap">विभागाचे नाव</th>
-                <th className="p-1.5 border border-amber-400/25 text-left whitespace-nowrap">माहिती</th>
-                <th className="p-1.5 border border-amber-400/25 text-center whitespace-nowrap">स्थिती</th>
-                <th className="p-1.5 border border-amber-400/25 text-center whitespace-nowrap">क्रिया (Actions)</th>
+              <tr>
+                <th className="text-center w-9 whitespace-nowrap">क्र.</th>
+                <th className="text-left whitespace-nowrap">विभाग कोड</th>
+                <th className="text-left whitespace-nowrap">विभागाचे नाव</th>
+                <th className="text-left whitespace-nowrap">माहिती</th>
+                <th className="text-center whitespace-nowrap">स्थिती</th>
+                <th className="text-center whitespace-nowrap">कृती</th>
               </tr>
             </thead>
             <tbody>
               {filteredDepartments.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="p-3 text-center text-gray-500 italic">कोणतेही विभाग उपलब्ध नाहीत.</td>
+                  <td colSpan={6} className="p-3 text-center text-[#8C6858] italic">कोणतेही विभाग उपलब्ध नाहीत.</td>
                 </tr>
               ) : (
-                filteredDepartments.map((d) => (
-                  <tr key={d.departmentID} className="border-b border-gray-200 hover:bg-amber-50/50 transition-colors">
-                    <td className="p-1.5 border-r border-gray-200 font-bold text-primary align-middle">{d.departmentCode}</td>
-                    <td className="p-1.5 border-r border-gray-200 font-bold text-gray-800 align-middle">{d.departmentName}</td>
-                    <td className="p-1.5 border-r border-gray-200 text-gray-600 align-middle">{d.description || '-'}</td>
-                    <td className="p-1.5 border-r border-gray-200 text-center align-middle">
-                      <span className={`px-2 py-0.5 rounded-xs text-[9px] font-bold ${
-                        d.status ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-red-100 text-red-800 border border-red-300'
+                filteredDepartments.map((d, idx) => (
+                  <tr key={d.departmentID}>
+                    <td className="text-center font-mono text-[#7A5045] whitespace-nowrap">{idx + 1}</td>
+                    <td className="font-bold text-[#7C2418] font-mono whitespace-nowrap">{d.departmentCode}</td>
+                    <td className="font-bold text-[#4A1410] whitespace-nowrap">{d.departmentName}</td>
+                    <td className="text-[#5A1A14] whitespace-nowrap">{d.description || '-'}</td>
+                    <td className="text-center whitespace-nowrap">
+                      <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
+                        d.status ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-rose-100 text-rose-800 border border-rose-300'
                       }`}>
                         {d.status ? 'सक्रिय' : 'निष्क्रिय'}
                       </span>
                     </td>
-                    <td className="px-2 py-1 text-center whitespace-nowrap align-middle">
-                      <div className="inline-flex items-center justify-center gap-1.5">
+                    <td className="text-center whitespace-nowrap">
+                      <div className="inline-flex items-center justify-center gap-1">
                         <button 
                           onClick={() => handleEdit(d)}
-                          className="px-2 py-0.5 bg-amber-50 text-primary hover:bg-amber-100 border border-amber-200 rounded-sm font-bold text-[10px] transition-colors cursor-pointer"
+                          className="px-1.5 py-0.5 bg-amber-50 text-amber-900 hover:bg-amber-100 border border-amber-300 rounded font-bold text-[10px] transition-colors cursor-pointer"
                         >
                           संपादन
                         </button>
                         <button 
                           onClick={() => handleDelete(d.departmentID)}
-                          className="px-2 py-0.5 bg-red-50 text-red-700 hover:bg-red-100 border border-red-200 rounded-sm font-bold text-[10px] transition-colors cursor-pointer"
+                          className="px-1.5 py-0.5 bg-rose-50 text-rose-800 hover:bg-rose-100 border border-rose-300 rounded font-bold text-[10px] transition-colors cursor-pointer"
                         >
                           डिलीट
                         </button>

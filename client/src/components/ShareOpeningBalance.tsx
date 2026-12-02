@@ -21,6 +21,7 @@ import {
   Hash
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
+import CbsDateInput from './common/CbsDateInput';
 
 interface Member extends CustomerOption {
   memberProfile?: { memberID?: number; [key: string]: any };
@@ -742,25 +743,25 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
   const inputClass = 'w-full text-[11px] border border-gray-300 rounded-sm px-2 py-1 focus:ring-1 focus:ring-primary focus:border-primary focus:outline-none bg-white text-gray-900 font-medium transition duration-150 h-[28px]';
 
   return (
-    <div className="p-2 sm:p-3 max-w-6xl mx-auto min-h-screen flex flex-col bg-slate-50 text-[11px] font-sans">
+    <div className="cbs-page-canvas p-2 sm:p-3 max-w-6xl mx-auto min-h-screen flex flex-col text-[11px] font-sans">
       
       {/* Top Sleek CBS Header Banner */}
-      <div className="bg-white px-3.5 py-2.5 rounded-sm shadow-xs border border-gray-200 border-b-2 border-primary mb-3 flex flex-wrap justify-between items-center gap-2">
+      <div className="cbs-top-banner px-3.5 py-2.5 mb-3 flex flex-wrap justify-between items-center gap-2">
         <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded bg-primary/10 border border-primary/20 flex items-center justify-center text-primary shadow-2xs">
+          <div className="w-8 h-8 rounded-lg bg-[#FDF4EF] border border-amber-300/80 flex items-center justify-center text-[#7C2418] shadow-2xs">
             <Coins size={18} className="stroke-[2.5]" />
           </div>
           <div>
-            <h1 className="text-sm font-bold text-gray-900 tracking-tight flex items-center gap-2">
+            <h1 className="text-sm font-bold text-[#4A1410] tracking-tight flex items-center gap-2">
               <span>शेअर ओपनिंग बॅलन्स स्थलांतर</span>
-              <span className="text-[10px] font-semibold text-primary font-mono hidden sm:inline">(Share Opening Balance Migration)</span>
+              <span className="text-[10px] font-semibold text-[#9A3412] font-mono hidden sm:inline">(Share Opening Balance Migration)</span>
               {isEditMode && (
                 <span className="bg-amber-100 text-amber-900 text-[10px] font-black px-2 py-0.5 rounded-full border border-amber-300 animate-pulse">
                   ✏️ संपादन चालू (#{editAccountId})
                 </span>
               )}
             </h1>
-            <p className="text-[10px] sm:text-[11px] text-gray-500 font-medium">
+            <p className="text-[10px] sm:text-[11px] text-[#7A5045] font-medium">
               प्रारंभीचे भाग भांडवल, दर्शनी मूल्य, शेअर्स क्रमांक व देणे लाभांश स्थलांतर नोंदणी
             </p>
           </div>
@@ -772,7 +773,7 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
             <button
               type="button"
               onClick={onSwitchToBulk}
-              className="px-2.5 py-1 bg-orange-50 hover:bg-orange-100 text-[#9A3412] border border-amber-200 rounded-sm text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
+              className="px-2.5 py-1 bg-[#FFF7ED] hover:bg-amber-100 text-[#9A3412] border border-amber-300 rounded-md text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
               title="बल्क ग्रिड मोडवर जा (Bulk Grid Migration)"
             >
               <Layers className="w-3.5 h-3.5" />
@@ -784,7 +785,7 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
             <button
               type="button"
               onClick={resetForm}
-              className="px-2.5 py-1 bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-sm text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
+              className="px-2.5 py-1 bg-amber-100 hover:bg-amber-200 text-[#4A1410] border border-amber-300 rounded-md text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
               title="संपादन रद्द करा"
             >
               <RotateCcw className="w-3.5 h-3.5" />
@@ -795,7 +796,7 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
           <button
             type="button"
             onClick={resetForm}
-            className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-sm text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
+            className="px-2.5 py-1 bg-[#FFFBF7] hover:bg-[#FDF4EF] text-[#5A1A14] border border-amber-300/80 rounded-md text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
             title="नवीन नोंद फॉर्म रिकामा करा"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -809,7 +810,7 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
               fetchBalances();
               setShowListModal(true);
             }}
-            className="px-3.5 py-1.5 bg-primary hover:opacity-90 text-white rounded-sm text-xs font-bold flex items-center gap-1.5 transition-all shadow-xs cursor-pointer"
+            className="cbs-btn-primary px-3.5 py-1.5 rounded-md text-xs font-bold flex items-center gap-1.5 transition-all shadow-xs cursor-pointer"
             title="नोंदवलेली शेअर्स यादी पॉप-अप मध्ये पहा"
           >
             <List className="w-4 h-4" />
@@ -820,28 +821,28 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
 
       {/* Summary KPI Cards */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-primary/10 text-primary border border-primary/20 rounded">
+        <div className="cbs-card p-2.5 flex items-center gap-2.5">
+          <div className="p-2 bg-[#FDF4EF] text-[#7C2418] border border-amber-200/80 rounded-lg">
             <Users className="w-4 h-4" />
           </div>
           <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">स्थलांतरित सभासद</div>
-            <div className="text-sm font-black text-gray-900">{balances.length}</div>
+            <div className="text-[10px] text-[#7A5045] font-bold uppercase tracking-wider">स्थलांतरित सभासद</div>
+            <div className="text-sm font-black text-[#4A1410]">{balances.length}</div>
           </div>
         </div>
 
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-orange-50 text-[#9A3412] border border-amber-200 rounded">
+        <div className="cbs-card p-2.5 flex items-center gap-2.5">
+          <div className="p-2 bg-[#FFF7ED] text-[#9A3412] border border-amber-200/80 rounded-lg">
             <Award className="w-4 h-4" />
           </div>
           <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">एकूण शेअर्स संख्या</div>
+            <div className="text-[10px] text-[#7A5045] font-bold uppercase tracking-wider">एकूण शेअर्स संख्या</div>
             <div className="text-sm font-black text-[#4A1410]">{totalSharesCount.toLocaleString('en-IN')}</div>
           </div>
         </div>
 
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded">
+        <div className="cbs-card p-2.5 flex items-center gap-2.5">
+          <div className="p-2 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-lg">
             <Coins className="w-4 h-4" />
           </div>
           <div>
@@ -980,8 +981,7 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
                 <label className={labelClass}>
                   तारीख (Opening Date) <span className="text-red-500">*</span>
                 </label>
-                <input
-                  type="date"
+                <CbsDateInput
                   name="openingDate"
                   value={formData.openingDate}
                   onChange={handleChange}
@@ -1320,16 +1320,19 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
       {/* POP-UP MODAL: MIGRATED SHARES LIST (स्थलांतरित शेअर्स नोंद यादी)           */}
       {/* ========================================================================= */}
       {showListModal && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center z-50 p-2 sm:p-4 overflow-y-auto animate-in fade-in duration-150">
-          <div className="bg-white rounded-md shadow-2xl border border-gray-300 max-w-[97vw] xl:max-w-[1460px] w-full max-h-[92vh] flex flex-col overflow-hidden">
+        <div className="fixed inset-0 bg-[#3B100C]/60 backdrop-blur-xs flex items-center justify-center z-50 p-2 sm:p-4 overflow-y-auto animate-in fade-in duration-150">
+          <div className="cbs-list-modal-shell max-w-[98vw] xl:max-w-[1540px] w-full max-h-[92vh] flex flex-col overflow-hidden">
             
             {/* Modal Header */}
-            <div className="bg-primary text-white px-4 py-2.5 flex justify-between items-center shrink-0 border-b border-primary/20">
+            <div
+              className="text-white px-4 py-2.5 flex justify-between items-center shrink-0 border-b border-amber-400/30"
+              style={{ background: 'linear-gradient(135deg, #5A1A14 0%, #9A3412 58%, #B44814 100%)' }}
+            >
               <div className="flex items-center gap-2">
-                <List className="w-5 h-5 text-white" />
+                <List className="w-5 h-5 text-amber-200" />
                 <h2 className="text-sm font-bold flex items-center gap-2">
                   <span>स्थलांतरित शेअर्स नोंद यादी (Migrated Shares List)</span>
-                  <span className="bg-white/20 text-white text-[10px] px-2 py-0.5 rounded-full font-mono">
+                  <span className="bg-white/20 text-amber-50 text-[10px] px-2 py-0.5 rounded-full font-mono border border-amber-200/30">
                     {filteredBalances.length} / {balances.length} खाती
                   </span>
                 </h2>
@@ -1337,7 +1340,7 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
               <button 
                 type="button" 
                 onClick={() => setShowListModal(false)}
-                className="text-white hover:bg-white/20 p-1 rounded-sm transition-colors cursor-pointer"
+                className="text-amber-100 hover:text-white hover:bg-white/15 p-1 rounded-md transition-colors cursor-pointer"
                 title="बंद करा"
               >
                 <X size={18} />
@@ -1345,24 +1348,24 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
             </div>
 
             {/* Modal Toolbar */}
-            <div className="p-2.5 bg-slate-50 border-b border-gray-200 flex flex-wrap justify-between items-center gap-2 shrink-0">
+            <div className="p-2.5 bg-[#FDF4EF] border-b border-amber-200/80 flex flex-wrap justify-between items-center gap-2 shrink-0">
               <div className="relative flex-1 min-w-[240px] max-w-md">
-                <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400" />
+                <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[#9A3412]" />
                 <input 
                   type="text" 
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
                   placeholder="नाव, कोड, CIF, सर्टिफिकेट किंवा जुना क्र. शोधा..."
-                  className="w-full text-xs pl-8 pr-3 py-1.5 border border-gray-300 rounded-sm focus:ring-1 focus:ring-primary focus:border-primary focus:outline-none bg-white font-medium"
+                  className="w-full text-xs pl-8 pr-3 py-1.5 border border-amber-300/80 rounded-md focus:ring-1 focus:ring-[#9A3412] focus:border-[#9A3412] focus:outline-none bg-white text-[#4A1410] font-medium"
                 />
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <button
                   type="button"
                   onClick={handleResequenceMemberCodes}
                   disabled={loading}
-                  className="bg-[#B44814] hover:bg-[#9A3412] disabled:opacity-50 text-white px-3 py-1.5 rounded-sm text-xs font-bold transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer"
+                  className="bg-[#B44814] hover:bg-[#9A3412] disabled:opacity-50 text-white px-3 py-1.5 rounded-md text-xs font-bold transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer"
                   title="सर्व सभासद कोड १ ते N सलग अचूक क्रमाने रीसेट करा"
                 >
                   <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
@@ -1371,7 +1374,7 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
 
                 <button 
                   onClick={handleExportExcel}
-                  className="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-sm text-xs font-bold transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer"
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-md text-xs font-bold transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer"
                   title="एक्सेल फाइल डाउनलोड करा"
                 >
                   <FileSpreadsheet size={13} />
@@ -1381,7 +1384,7 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
                 <button 
                   onClick={handleSyncImported}
                   disabled={loading || !formData.ledgerId}
-                  className="bg-primary hover:opacity-90 disabled:opacity-50 text-white px-3 py-1.5 rounded-sm text-xs font-bold transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer"
+                  className="cbs-btn-primary disabled:opacity-50 px-3 py-1.5 rounded-md text-xs font-bold transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer"
                   title="सर्व शेअर्स लेजर शिल्लक पुनर्गणित (Sync) करा"
                 >
                   <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
@@ -1391,27 +1394,30 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
             </div>
 
             {/* Modal Table Content */}
-            <div className="flex-1 overflow-auto p-2 bg-slate-100">
-              <div className="bg-white rounded-sm shadow-xs border border-gray-200 overflow-hidden">
-                <table className="w-full text-left border-collapse text-[11px] leading-tight">
-                  <thead className="bg-[#5A1A14] sticky top-0 shadow-2xs text-amber-50 font-bold border-b border-amber-400/30">
+            <div className="flex-1 overflow-auto p-2 bg-[#FFFBF7]">
+              <div className="bg-white rounded-md shadow-xs border border-amber-200/80 overflow-x-auto">
+                <table className="cbs-list-table w-full text-left border-collapse">
+                  <thead>
                     <tr>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-center w-16 whitespace-nowrap">तारीख</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-center w-24 whitespace-nowrap">सभासद कोड (Code)</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-center w-28 whitespace-nowrap">जुना सभासद क्र.</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 whitespace-nowrap">सभासद (Member)</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-center w-24 whitespace-nowrap">सर्टिफिकेट नं.</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-right w-16 whitespace-nowrap">शेअर्स</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-right w-20 whitespace-nowrap">दर्शनी मूल्य</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-right w-24 whitespace-nowrap">एकूण रक्कम</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-right w-24 whitespace-nowrap">देणे लाभांश</th>
-                      <th className="px-2 py-1.5 text-center w-24 whitespace-nowrap">कृती</th>
+                      <th className="text-center w-9 whitespace-nowrap">क्र.</th>
+                      <th className="text-center whitespace-nowrap">तारीख</th>
+                      <th className="text-center whitespace-nowrap">सभासद कोड</th>
+                      <th className="text-center whitespace-nowrap">जुना क्र.</th>
+                      <th className="text-center whitespace-nowrap">CIF क्र.</th>
+                      <th className="whitespace-nowrap">सभासदाचे नाव</th>
+                      <th className="text-center whitespace-nowrap">सर्टिफिकेट नं.</th>
+                      <th className="text-center whitespace-nowrap">शेअर्स क्र.</th>
+                      <th className="text-right whitespace-nowrap">शेअर्स</th>
+                      <th className="text-right whitespace-nowrap">दर्शनी मूल्य</th>
+                      <th className="text-right whitespace-nowrap">एकूण रक्कम</th>
+                      <th className="text-right whitespace-nowrap">देणे लाभांश</th>
+                      <th className="text-center whitespace-nowrap">कृती</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-amber-100 text-[11px]">
+                  <tbody>
                     {filteredBalances.length === 0 ? (
                       <tr>
-                        <td colSpan={10} className="text-center py-8 text-gray-400 font-bold">
+                        <td colSpan={13} className="text-center py-8 text-[#8C6858] font-bold">
                           कोणतीही नोंद सापडली नाही (No records found).
                         </td>
                       </tr>
@@ -1423,43 +1429,48 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
                         return (
                         <tr 
                           key={rowKey} 
-                          className={`transition-colors hover:bg-primary/5 ${
-                            isSelected ? 'bg-amber-100 font-bold' : idx % 2 === 0 ? 'bg-white' : 'bg-slate-50/60'
-                          }`}
+                          className={isSelected ? '!bg-amber-100/90 font-bold' : ''}
                         >
-                          <td className="px-2 py-1 border-r border-gray-200 whitespace-nowrap text-gray-600 font-mono text-center align-middle">
+                          <td className="text-center font-mono text-[#7A5045] whitespace-nowrap">{idx + 1}</td>
+                          <td className="whitespace-nowrap text-[#5A1A14] font-mono text-center">
                             {new Date(b.openingDate).toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' })}
                           </td>
-                          <td className="px-2 py-1 border-r border-gray-200 font-bold text-primary font-mono text-center align-middle">
+                          <td className="font-bold text-[#7C2418] font-mono text-center whitespace-nowrap">
                             {b.memberNo || (b.cifNo ? b.cifNo.replace(/\D/g, '').replace(/^0+/, '') : b.memberId)}
                           </td>
-                          <td className="px-2 py-1 border-r border-gray-200 text-gray-600 font-semibold text-center font-mono align-middle">
+                          <td className="text-[#7A5045] font-semibold text-center font-mono whitespace-nowrap">
                             {b.legacyMemberNo || '-'}
                           </td>
-                          <td className="px-2 py-1 border-r border-gray-200 font-medium text-gray-900 align-middle">
-                            {b.cifNo ? `${b.cifNo} - ` : ''}{b.memberName}
+                          <td className="text-[#5A1A14] font-mono text-center whitespace-nowrap">
+                            {b.cifNo || '-'}
                           </td>
-                          <td className="px-2 py-1 border-r border-gray-200 text-gray-700 font-mono text-[10px] text-center align-middle">
+                          <td className="font-semibold text-[#4A1410] whitespace-nowrap">
+                            {b.memberName}
+                          </td>
+                          <td className="text-[#5A1A14] font-mono text-center whitespace-nowrap">
                             {b.certificateNo || '-'}
                           </td>
-                          <td className="px-2 py-1 border-r border-gray-200 text-right font-bold text-gray-900 font-mono align-middle">
+                          <td className="text-[#7A5045] font-mono text-center whitespace-nowrap">
+                            {b.fromShareNo && b.toShareNo ? `${b.fromShareNo}–${b.toShareNo}` : '-'}
+                          </td>
+                          <td className="text-right font-bold text-[#4A1410] font-mono whitespace-nowrap">
                             {b.shareQuantity}
                           </td>
-                          <td className="px-2 py-1 border-r border-gray-200 text-right text-gray-600 font-mono align-middle">
+                          <td className="text-right text-[#7A5045] font-mono whitespace-nowrap">
                             ₹{b.faceValue.toFixed(2)}
                           </td>
-                          <td className="px-2 py-1 border-r border-gray-200 text-right font-bold text-emerald-700 font-mono align-middle">
-                            ₹{b.shareAmount.toFixed(2)}
+                          <td className="text-right font-bold text-emerald-700 font-mono whitespace-nowrap">
+                            ₹{b.shareAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                           </td>
-                          <td className="px-2 py-1 border-r border-gray-200 text-right font-bold text-amber-700 font-mono align-middle">
-                            ₹{(b.dividendPayable || 0).toFixed(2)}
+                          <td className="text-right font-bold text-amber-800 font-mono whitespace-nowrap">
+                            ₹{(b.dividendPayable || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                           </td>
-                          <td className="px-2 py-1 text-center whitespace-nowrap align-middle">
-                            <div className="flex items-center justify-center gap-1">
+                          <td className="text-center whitespace-nowrap">
+                            <div className="inline-flex items-center justify-center gap-1">
                               <button 
                                 type="button"
                                 onClick={() => handleStartEdit(b)}
-                                className="px-2 py-0.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 rounded text-[10px] font-bold flex items-center gap-0.5 transition-colors cursor-pointer"
+                                className="px-1.5 py-0.5 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded text-[10px] font-bold flex items-center gap-0.5 transition-colors cursor-pointer"
                                 title="नोंद फॉर्ममध्ये लोड करा (Load & Edit in Form)"
                               >
                                 <Edit3 className="w-3 h-3" />
@@ -1468,7 +1479,7 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
                               <button 
                                 type="button"
                                 onClick={() => handleDelete(b.certificateId || b.shareAccountId, Boolean(b.certificateId))}
-                                className="px-2 py-0.5 bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-300 rounded text-[10px] font-bold flex items-center gap-0.5 transition-colors cursor-pointer"
+                                className="px-1.5 py-0.5 bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-300 rounded text-[10px] font-bold flex items-center gap-0.5 transition-colors cursor-pointer"
                                 title="नोंद डिलीट करा (Delete this certificate/entry)"
                               >
                                 <Trash2 className="w-3 h-3" />
@@ -1480,16 +1491,36 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
                       );})
                     )}
                   </tbody>
+                  {filteredBalances.length > 0 && (
+                    <tfoot className="sticky bottom-0 z-10 bg-[#FDF4EF] border-t-2 border-amber-300 font-bold text-[#4A1410]">
+                      <tr>
+                        <td colSpan={8} className="px-2 py-1.5 text-right text-[11px] border-r border-amber-200">
+                          एकूण ({filteredBalances.length} नोंदी):
+                        </td>
+                        <td className="px-2 py-1.5 text-right font-mono text-[11px] border-r border-amber-200">
+                          {filteredBalances.reduce((s, b) => s + (b.shareQuantity || 0), 0).toLocaleString('en-IN')}
+                        </td>
+                        <td className="px-2 py-1.5 text-right font-mono text-[11px] border-r border-amber-200">-</td>
+                        <td className="px-2 py-1.5 text-right font-mono text-[11px] text-emerald-800 border-r border-amber-200">
+                          ₹{filteredBalances.reduce((s, b) => s + (b.shareAmount || 0), 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                        </td>
+                        <td className="px-2 py-1.5 text-right font-mono text-[11px] text-amber-900 border-r border-amber-200">
+                          ₹{filteredBalances.reduce((s, b) => s + (b.dividendPayable || 0), 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                        </td>
+                        <td></td>
+                      </tr>
+                    </tfoot>
+                  )}
                 </table>
               </div>
             </div>
 
             {/* Modal Footer */}
-            <div className="p-2.5 bg-slate-50 border-t border-gray-200 flex justify-end shrink-0">
+            <div className="p-2.5 bg-[#FDF4EF] border-t border-amber-200/80 flex justify-end shrink-0">
               <button
                 type="button"
                 onClick={() => setShowListModal(false)}
-                className="px-4 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-sm text-xs font-bold transition-all cursor-pointer"
+                className="px-4 py-1.5 bg-[#FFFBF7] hover:bg-amber-100 text-[#5A1A14] border border-amber-300 rounded-md text-xs font-bold transition-all cursor-pointer"
               >
                 बंद करा (Close)
               </button>

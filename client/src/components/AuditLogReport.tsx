@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import axios from 'axios';
 import { ShieldCheck, Search, RotateCcw, Printer, FileSpreadsheet, ChevronLeft, ChevronRight } from 'lucide-react';
+import CbsDateInput from './common/CbsDateInput';
 
 interface AuditLog {
   auditLogID: number;
@@ -413,8 +414,7 @@ const AuditLogReport: React.FC = () => {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 items-end">
           <div className="lg:col-span-2">
             <label className="block text-[10.5px] font-bold text-gray-700 mb-1">पासून (From Date)</label>
-            <input
-              type="date"
+            <CbsDateInput
               value={fromDate}
               onChange={(e) => setFromDate(e.target.value)}
               className="w-full h-[30px] border border-gray-300 px-2 rounded-sm focus:outline-none focus:border-primary text-xs font-medium bg-white"
@@ -423,8 +423,7 @@ const AuditLogReport: React.FC = () => {
 
           <div className="lg:col-span-2">
             <label className="block text-[10.5px] font-bold text-gray-700 mb-1">पर्यंत (To Date)</label>
-            <input
-              type="date"
+            <CbsDateInput
               value={toDate}
               onChange={(e) => setToDate(e.target.value)}
               className="w-full h-[30px] border border-gray-300 px-2 rounded-sm focus:outline-none focus:border-primary text-xs font-medium bg-white"

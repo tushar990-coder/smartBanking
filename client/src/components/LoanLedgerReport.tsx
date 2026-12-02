@@ -6,6 +6,7 @@ import { exportHtmlElementToPdf } from '../utils/daybookPdfExport';
 import { Search, RefreshCw, Calendar, ShieldCheck, Landmark } from 'lucide-react';
 import CbsReportLayout, { formatDisplayDate, SansthaDetails } from './common/CbsReportLayout';
 import { useAuth } from '../context/AuthContext';
+import CbsDateInput from './common/CbsDateInput';
 
 interface LoanLedgerGuarantorDto {
   name: string;
@@ -1180,8 +1181,7 @@ const LoanLedgerReport: React.FC = () => {
       {/* From Date */}
       <div className="flex items-center gap-1">
         <label className="text-[10.5px] font-semibold text-gray-600 whitespace-nowrap">पासून:</label>
-        <input
-          type="date"
+        <CbsDateInput
           value={fromDate}
           onChange={(e) => setFromDate(e.target.value)}
           className="h-6 border border-gray-300 rounded-xs px-1 text-[10.5px] font-medium bg-white focus:outline-none focus:border-primary w-28"
@@ -1191,8 +1191,7 @@ const LoanLedgerReport: React.FC = () => {
       {/* To Date */}
       <div className="flex items-center gap-1">
         <label className="text-[10.5px] font-semibold text-gray-600 whitespace-nowrap">पर्यंत:</label>
-        <input
-          type="date"
+        <CbsDateInput
           value={toDate}
           onChange={(e) => setToDate(e.target.value)}
           className="h-6 border border-gray-300 rounded-xs px-1 text-[10.5px] font-medium bg-white focus:outline-none focus:border-primary w-28"

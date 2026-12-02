@@ -486,19 +486,19 @@ export default function AccountGroupMaster() {
   };
 
   return (
-    <div className="p-2 max-w-7xl mx-auto bg-slate-50/50 min-h-screen font-sans pb-8">
+    <div className="cbs-page-canvas p-2 sm:p-3 max-w-7xl mx-auto min-h-screen font-sans pb-8">
       
-      {/* 🌟 TOP SLEEK CBS HEADER BANNER (Matching SavingOpeningBalance.tsx) */}
-      <div className="bg-white p-3 rounded-sm border border-slate-200 shadow-xs mb-3 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+      {/* 🌟 TOP SLEEK CBS HEADER BANNER */}
+      <div className="cbs-top-banner p-3 mb-3 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
         <div className="flex items-center gap-2.5">
-          <div className="p-2 bg-primary/10 text-primary border border-primary/20 rounded">
-            <FolderTree className="w-5 h-5 text-primary" />
+          <div className="p-2 bg-[#FDF4EF] text-[#7C2418] border border-amber-300/80 rounded-lg">
+            <FolderTree className="w-5 h-5 text-[#7C2418]" />
           </div>
           <div>
-            <h1 className="text-sm font-bold text-gray-900 tracking-tight flex items-center gap-2">
+            <h1 className="text-sm font-bold text-[#4A1410] tracking-tight flex items-center gap-2">
               खाते गट (Account Group) माहिती व संरचना
             </h1>
-            <p className="text-[11px] text-gray-500 font-medium">
+            <p className="text-[11px] text-[#7A5045] font-medium">
               Core Banking System • ताळेबंद व नफा-तोटा खात्यांचे वर्गीकरण आणि क्रम नियंत्रण
             </p>
           </div>
@@ -509,7 +509,7 @@ export default function AccountGroupMaster() {
           <button
             type="button"
             onClick={resetForm}
-            className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-sm text-xs font-bold flex items-center gap-1.5 transition-all shadow-2xs cursor-pointer border border-slate-300"
+            className="px-3 py-1.5 bg-[#FFFBF7] hover:bg-[#FDF4EF] text-[#5A1A14] rounded-md text-xs font-bold flex items-center gap-1.5 transition-all shadow-2xs cursor-pointer border border-amber-300/80"
             title="नवीन नोंद फॉर्म सुरू करा"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -522,7 +522,7 @@ export default function AccountGroupMaster() {
               fetchGroups();
               setShowListModal(true);
             }}
-            className="px-3.5 py-1.5 bg-primary hover:opacity-90 text-white rounded-sm text-xs font-bold flex items-center gap-1.5 transition-all shadow-xs cursor-pointer"
+            className="cbs-btn-primary px-3.5 py-1.5 rounded-md text-xs font-bold flex items-center gap-1.5 transition-all shadow-xs cursor-pointer"
             title="सर्व खाते गट यादी पॉप-अप मध्ये पहा"
           >
             <Layers className="w-4 h-4" />
@@ -876,7 +876,7 @@ export default function AccountGroupMaster() {
 
         {/* Spreadsheet Data Grid */}
         <div className="overflow-x-auto max-h-[550px] scrollbar-thin">
-          <table className="min-w-full divide-y divide-slate-200 text-[11px] text-left border-collapse leading-tight">
+          <table className="cbs-list-table min-w-full text-left border-collapse">
             <thead className="bg-[#5A1A14] text-amber-50 font-bold border-b border-amber-400/30 sticky top-0 z-10 select-none">
               <tr>
                 <th className="px-2 py-1.5 border-r border-amber-400/25 font-bold text-center w-24 whitespace-nowrap">ताळेबंद क्रम</th>
@@ -1019,16 +1019,19 @@ export default function AccountGroupMaster() {
       {/* POP-UP MODAL: REGISTERED ACCOUNT GROUPS LIST (Matching SavingOpeningBalance)*/}
       {/* ========================================================================= */}
       {showListModal && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center z-50 p-2 sm:p-4 overflow-y-auto animate-in fade-in duration-150">
-          <div className="bg-white rounded-md shadow-2xl border border-gray-300 max-w-[97vw] xl:max-w-[1460px] w-full max-h-[92vh] flex flex-col overflow-hidden">
+        <div className="fixed inset-0 bg-[#3B100C]/60 backdrop-blur-xs flex items-center justify-center z-50 p-2 sm:p-4 overflow-y-auto animate-in fade-in duration-150">
+          <div className="cbs-list-modal-shell max-w-[98vw] xl:max-w-[1540px] w-full max-h-[92vh] flex flex-col overflow-hidden">
             
             {/* Modal Header */}
-            <div className="bg-primary text-white px-4 py-2.5 flex justify-between items-center shrink-0 border-b border-primary/20">
+            <div
+              className="text-white px-4 py-2.5 flex justify-between items-center shrink-0 border-b border-amber-400/30"
+              style={{ background: 'linear-gradient(135deg, #5A1A14 0%, #9A3412 58%, #B44814 100%)' }}
+            >
               <div className="flex items-center gap-2">
-                <FolderTree className="w-5 h-5 text-white" />
+                <FolderTree className="w-5 h-5 text-amber-200" />
                 <h2 className="text-sm font-bold flex items-center gap-2">
                   <span>नोंदवलेले खाते गट यादी (Registered Account Groups List)</span>
-                  <span className="bg-white/20 text-white text-[10px] px-2 py-0.5 rounded-full font-mono">
+                  <span className="bg-white/20 text-amber-50 text-[10px] px-2 py-0.5 rounded-full font-mono border border-amber-200/30">
                     {filteredGroups.length} गट
                   </span>
                 </h2>
@@ -1036,7 +1039,7 @@ export default function AccountGroupMaster() {
               <button
                 type="button"
                 onClick={() => setShowListModal(false)}
-                className="text-white/80 hover:text-white hover:bg-white/10 p-1 rounded-sm transition-colors cursor-pointer"
+                className="text-amber-100 hover:text-white hover:bg-white/15 p-1 rounded-md transition-colors cursor-pointer"
                 title="बंद करा (Close)"
               >
                 <X className="w-5 h-5" />
@@ -1044,15 +1047,15 @@ export default function AccountGroupMaster() {
             </div>
 
             {/* Modal Filter Toolbar */}
-            <div className="p-2.5 bg-slate-50 border-b border-gray-200 flex flex-wrap justify-between items-center gap-2 shrink-0">
+            <div className="p-2.5 bg-[#FDF4EF] border-b border-amber-200/80 flex flex-wrap justify-between items-center gap-2 shrink-0">
               <div className="relative">
-                <Search className="w-3.5 h-3.5 text-gray-400 absolute left-2.5 top-2" />
+                <Search className="w-3.5 h-3.5 text-[#9A3412] absolute left-2.5 top-2" />
                 <input 
                   type="text" 
                   placeholder="गट क्र, नाव किंवा मुख्य गट शोधा..." 
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
-                  className="pl-8 pr-6 py-1 border border-gray-300 rounded-sm text-xs h-[30px] w-64 lg:w-80 focus:outline-none focus:border-primary bg-white shadow-2xs"
+                  className="pl-8 pr-6 py-1 border border-amber-300/80 rounded-md text-xs h-[30px] w-64 lg:w-80 focus:outline-none focus:border-[#9A3412] bg-white text-[#4A1410] shadow-2xs"
                 />
                 {searchTerm && (
                   <button 
@@ -1068,7 +1071,7 @@ export default function AccountGroupMaster() {
                 type="button"
                 onClick={handleExportExcel}
                 disabled={filteredGroups.length === 0}
-                className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-3 py-1 rounded-sm text-xs font-bold transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer"
+                className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-3 py-1 rounded-md text-xs font-bold transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer"
                 title="एक्सेल फाइल डाउनलोड करा"
               >
                 <FileSpreadsheet size={13} />
@@ -1077,9 +1080,9 @@ export default function AccountGroupMaster() {
             </div>
 
             {/* Modal Table Content */}
-            <div className="flex-1 overflow-auto p-2 bg-slate-100">
-              <div className="bg-white rounded-sm shadow-xs border border-gray-200 overflow-hidden">
-                <table className="w-full text-left border-collapse text-[11px] leading-tight">
+            <div className="flex-1 overflow-auto p-2 bg-[#FFFBF7]">
+              <div className="bg-white rounded-md shadow-xs border border-amber-200/80 overflow-x-auto">
+                <table className="cbs-list-table w-full text-left border-collapse">
                   <thead className="bg-[#5A1A14] sticky top-0 shadow-2xs text-amber-50 font-bold border-b border-amber-400/30">
                     <tr>
                       <th className="px-2 py-1.5 border-r border-amber-400/25 text-center w-24 whitespace-nowrap">कृती</th>

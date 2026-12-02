@@ -5,6 +5,7 @@ import SearchableSelect from './SearchableSelect';
 import { useAuth } from '../context/AuthContext';
 import { getBusinessDateStr } from '../utils/businessDateUtils';
 import { isHeadOfficeUser, getEffectiveBranchId } from '../utils/branchAccess';
+import CbsDateInput from './common/CbsDateInput';
 
 interface HearingRecord {
   hearingLogId: number;
@@ -381,7 +382,7 @@ export default function Sec101HearingDiary({
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="text-[10px] font-bold text-gray-700">सुनावणी तारीख:</label>
-                <input type="date" value={hearingDate} onChange={(e) => setHearingDate(e.target.value)} className="w-full mt-0.5 border border-gray-300 rounded-sm px-2 py-1 text-xs text-gray-800 focus:border-primary focus:ring-1 focus:ring-primary outline-none" />
+                <CbsDateInput value={hearingDate} onChange={(e) => setHearingDate(e.target.value)} className="w-full mt-0.5 border border-gray-300 rounded-sm px-2 py-1 text-xs text-gray-800 focus:border-primary focus:ring-1 focus:ring-primary outline-none" />
               </div>
               <div>
                 <label className="text-[10px] font-bold text-gray-700">सुनावणी टप्पा (Stage):</label>
@@ -408,7 +409,7 @@ export default function Sec101HearingDiary({
             <div className="grid grid-cols-2 gap-2 bg-slate-50/70 p-2.5 rounded-sm border border-gray-200">
               <div>
                 <label className="text-[10px] font-bold text-gray-700">पुढील सुनावणी तारीख:</label>
-                <input type="date" value={nextHearingDate} onChange={(e) => setNextHearingDate(e.target.value)} className="w-full mt-0.5 border border-gray-300 rounded-sm px-2 py-1 text-xs text-gray-800 bg-white focus:border-primary focus:ring-1 focus:ring-primary outline-none" />
+                <CbsDateInput value={nextHearingDate} onChange={(e) => setNextHearingDate(e.target.value)} className="w-full mt-0.5 border border-gray-300 rounded-sm px-2 py-1 text-xs text-gray-800 bg-white focus:border-primary focus:ring-1 focus:ring-primary outline-none" />
               </div>
               <div>
                 <label className="text-[10px] font-bold text-gray-700">पुढील सुनावणीचे कामकाज:</label>
@@ -548,7 +549,7 @@ export default function Sec101HearingDiary({
                   </div>
                   <div>
                     <label className="font-bold text-gray-700">निवाडा दिनांक:</label>
-                    <input type="date" value={awardDate} onChange={(e) => setAwardDate(e.target.value)} className="w-full mt-1 border border-gray-300 rounded-sm px-2 py-1.5 focus:border-primary focus:ring-1 focus:ring-primary outline-none" />
+                    <CbsDateInput value={awardDate} onChange={(e) => setAwardDate(e.target.value)} className="w-full mt-1 border border-gray-300 rounded-sm px-2 py-1.5 focus:border-primary focus:ring-1 focus:ring-primary outline-none" />
                   </div>
                 </div>
               ) : (
@@ -559,7 +560,7 @@ export default function Sec101HearingDiary({
                   </div>
                   <div>
                     <label className="font-bold text-gray-700">दाखला दिनांक:</label>
-                    <input type="date" value={certificateDate} onChange={(e) => setCertificateDate(e.target.value)} className="w-full mt-1 border border-gray-300 rounded-sm px-2 py-1.5 focus:border-primary focus:ring-1 focus:ring-primary outline-none" />
+                    <CbsDateInput value={certificateDate} onChange={(e) => setCertificateDate(e.target.value)} className="w-full mt-1 border border-gray-300 rounded-sm px-2 py-1.5 focus:border-primary focus:ring-1 focus:ring-primary outline-none" />
                   </div>
                 </div>
               )}
@@ -616,13 +617,13 @@ export default function Sec101HearingDiary({
                 </div>
                 <div>
                   <label className="font-bold text-gray-700">आदेश दिनांक:</label>
-                  <input type="date" value={stayOrderDate} onChange={(e) => setStayOrderDate(e.target.value)} className="w-full mt-1 border border-gray-300 rounded-sm px-2.5 py-1.5 focus:border-primary focus:ring-1 focus:ring-primary outline-none" />
+                  <CbsDateInput value={stayOrderDate} onChange={(e) => setStayOrderDate(e.target.value)} className="w-full mt-1 border border-gray-300 rounded-sm px-2.5 py-1.5 focus:border-primary focus:ring-1 focus:ring-primary outline-none" />
                 </div>
               </div>
             ) : (
               <div>
                 <label className="font-bold text-gray-700">दिनांक:</label>
-                <input type="date" value={closedDate} onChange={(e) => setClosedDate(e.target.value)} className="w-full mt-1 border border-gray-300 rounded-sm px-2.5 py-1.5 focus:border-primary focus:ring-1 focus:ring-primary outline-none" />
+                <CbsDateInput value={closedDate} onChange={(e) => setClosedDate(e.target.value)} className="w-full mt-1 border border-gray-300 rounded-sm px-2.5 py-1.5 focus:border-primary focus:ring-1 focus:ring-primary outline-none" />
               </div>
             )}
 

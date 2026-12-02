@@ -13,6 +13,7 @@ import { filterBankLedgers, isBankAccountLedger, isCashLedgerOption } from '../u
 import { getCachedMasterData } from '../utils/apiCache';
 import { useAuth } from '../context/AuthContext';
 import { isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
+import CbsDateInput from './common/CbsDateInput';
 
 interface Ledger {
   ledgerID: number;
@@ -1672,8 +1673,7 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
 
               <div>
                 <label className={labelClass}>व्हाउचर तारीख (Voucher Date) <span className="text-red-500">*</span></label>
-                <input 
-                  type="date" 
+                <CbsDateInput 
                   value={voucherDate} 
                   readOnly={true}
                   disabled={true}

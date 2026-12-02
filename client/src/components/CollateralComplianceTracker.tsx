@@ -3,6 +3,7 @@ import axios from 'axios';
 import { ArrowLeft, Building2, CheckCircle2, ShieldCheck, Save } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
+import CbsDateInput from './common/CbsDateInput';
 
 interface CollateralComplianceTrackerProps {
   onBack?: () => void;
@@ -243,8 +244,7 @@ const CollateralComplianceTracker: React.FC<CollateralComplianceTrackerProps> = 
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="block font-bold text-slate-700 mb-0.5">मूल्यमापन तारीख</label>
-                <input
-                  type="date"
+                <CbsDateInput
                   value={valuationDate}
                   onChange={(e) => setValuationDate(e.target.value)}
                   className="w-full h-7 px-2 border border-slate-300 rounded-sm font-mono focus:outline-none focus:border-primary"
@@ -279,8 +279,7 @@ const CollateralComplianceTracker: React.FC<CollateralComplianceTrackerProps> = 
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="block font-bold text-slate-700 mb-0.5">पाहणी तारीख</label>
-                <input
-                  type="date"
+                <CbsDateInput
                   value={lastInspectionDate}
                   onChange={(e) => setLastInspectionDate(e.target.value)}
                   className="w-full h-7 px-2 border border-slate-300 rounded-sm font-mono focus:outline-none focus:border-primary"
@@ -289,8 +288,7 @@ const CollateralComplianceTracker: React.FC<CollateralComplianceTrackerProps> = 
               </div>
               <div>
                 <label className="block font-bold text-slate-700 mb-0.5">विमा मुदत संपण्याची तारीख</label>
-                <input
-                  type="date"
+                <CbsDateInput
                   value={insuranceExpiryDate}
                   onChange={(e) => setInsuranceExpiryDate(e.target.value)}
                   className="w-full h-7 px-2 border border-slate-300 rounded-sm font-mono focus:outline-none focus:border-primary"
@@ -303,8 +301,7 @@ const CollateralComplianceTracker: React.FC<CollateralComplianceTrackerProps> = 
               <div className="p-2 bg-primary/5 rounded-sm space-y-2 border border-primary/20">
                 <div>
                   <label className="block font-bold text-slate-700 mb-0.5">मालसाठा पत्रक तारीख</label>
-                  <input
-                    type="date"
+                  <CbsDateInput
                     value={lastStockStatementDate}
                     onChange={(e) => setLastStockStatementDate(e.target.value)}
                     className="w-full h-7 px-2 border border-slate-300 rounded-sm bg-white font-mono focus:outline-none focus:border-primary"

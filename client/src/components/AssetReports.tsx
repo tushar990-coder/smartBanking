@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
 import { isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
+import CbsDateInput from './common/CbsDateInput';
 
 interface Ledger {
   ledgerID: number;
@@ -386,7 +387,7 @@ const AssetReports: React.FC = () => {
                 </div>
                 <div>
                   <label className="block text-[10px] font-bold text-gray-600">गणना तारीख (As on Date) *</label>
-                  <input type="date" value={depDate} onChange={e => setDepDate(e.target.value)} required className="w-full border rounded px-2 py-1 mt-0.5" />
+                  <CbsDateInput value={depDate} onChange={e => setDepDate(e.target.value)} required className="w-full border rounded px-2 py-1 mt-0.5" />
                 </div>
                 <div>
                   <button type="submit" disabled={depLoading} className="w-full bg-[#B44814] hover:bg-[#9A3412] text-white py-1.5 rounded-sm font-semibold">

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import axios from 'axios';
-import { PlusCircle, Search, Save, Edit, Trash2, X, FileText, CheckSquare, Printer, Calendar, CheckCircle, AlertCircle, Clock, Layers, CreditCard, ArrowRight, Building2, Award, Lock, Unlock, Coins, Landmark, UserCheck, Users, RotateCcw, RefreshCw, Share2, ShieldCheck, Zap, ArrowLeft } from 'lucide-react';
+import { PlusCircle, Search, Save, Edit, Trash2, X, FileText, CheckSquare, Printer, Calendar, CheckCircle, AlertCircle, Clock, Layers, CreditCard, ArrowRight, Building2, Award, Lock, Coins, Landmark, UserCheck, Users, RotateCcw, RefreshCw, Share2, ShieldCheck, Zap, ArrowLeft } from 'lucide-react';
 import CustomerSearchSelect from './common/CustomerSearchSelect';
 import BankLedgerSelect from './common/BankLedgerSelect';
 import SearchableSelect, { SearchableSelectOption } from './SearchableSelect';
@@ -9,6 +9,7 @@ import LoanCollectionReceiptPrint from './LoanCollectionReceiptPrint';
 import AddLoanRecoveryExpenseModal from './common/AddLoanRecoveryExpenseModal';
 import { useAuth } from '../context/AuthContext';
 import { getCachedMasterData, markCustomer360Dirty } from '../utils/apiCache';
+import CbsDateInput from './common/CbsDateInput';
 
 export interface LoanCollectionMasterProps {
     onNavigate?: (tab: string, params?: any) => void;
@@ -332,7 +333,6 @@ const LoanCollectionMaster: React.FC<LoanCollectionMasterProps> = ({ onNavigate 
     const [feeIncomeLedgers, setFeeIncomeLedgers] = useState<Ledger[]>([]);
     const [isFormOpen, setIsFormOpen] = useState(false);
     const [loading, setLoading] = useState(false);
-    const [allowDateOverride, setAllowDateOverride] = useState(false);
     const [showAddRecoveryChargeModal, setShowAddRecoveryChargeModal] = useState(false);
 
     // Passing Mode State (व्हाउचर तपासणी व मंजुरी मोड)
@@ -2355,7 +2355,6 @@ const LoanCollectionMaster: React.FC<LoanCollectionMasterProps> = ({ onNavigate 
                 principalCollected: 0,
                 fees: []
             });
-            setAllowDateOverride(false);
             setShowFeesPanel(false);
             setIsManualInterestOverride(false);
             setSelectedBorrowerKey(null);
@@ -2508,7 +2507,6 @@ ${c.penaltyInterestCollected > 0 ? `• जादा व्याज: ₹ ${c.pe
             principalCollected: 0,
             fees: []
         });
-        setAllowDateOverride(false);
         setShowFeesPanel(false);
         setIsManualInterestOverride(false);
         setShowAllocationMismatchModal(false);
@@ -3059,47 +3057,19 @@ ${c.penaltyInterestCollected > 0 ? `• जादा व्याज: ₹ ${c.pe
                                         <label className="text-[11px] font-bold text-gray-700">
                                             दिनांक (Date) <span className="text-rose-600">*</span>
                                         </label>
-                                        {isHOUser && !isPassingMode ? (
-                                            <button
-                                                type="button"
-                                                onClick={() => {
-                                                    const next = !allowDateOverride;
-                                                    setAllowDateOverride(next);
-                                                    if (!next) {
-                                                        setFormData(p => ({ ...p, collectionDate: activeBusinessDate }));
-                                                    }
-                                                }}
-                                                className={`inline-flex items-center gap-0.5 text-[9.5px] font-bold px-1.5 py-0.2 rounded-sm border cursor-pointer ${
-                                                    allowDateOverride
-                                                        ? 'bg-amber-50 text-amber-800 border-amber-300'
-                                                        : 'bg-slate-100 text-gray-600 border-gray-300 hover:bg-slate-200'
-                                                }`}
-                                                title="तारीख बदलण्याची परवानगी (HO Override)"
-                                            >
-                                                {allowDateOverride ? <Unlock className="w-2.5 h-2.5" /> : <Lock className="w-2.5 h-2.5" />}
-                                                <span>{allowDateOverride ? 'बदला' : 'लॉक'}</span>
-                                            </button>
-                                        ) : (
-                                            <span className="inline-flex items-center gap-0.5 text-[9.5px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.2 rounded-sm border border-emerald-200">
-                                                <Lock className="w-2.5 h-2.5" /> लॉक
-                                            </span>
-                                        )}
+                                        <span className="inline-flex items-center gap-0.5 text-[9.5px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.2 rounded-sm border border-emerald-200">
+                                            <Lock className="w-2.5 h-2.5" /> लॉक
+                                        </span>
                                     </div>
-                                    <input
-                                        type="date"
+                                    <CbsDateInput
                                         name="collectionDate"
                                         value={formData.collectionDate || activeBusinessDate}
                                         onChange={(e) => setFormData(p => ({ ...p, collectionDate: e.target.value }))}
                                         required
-                                        disabled={isPassingMode || !allowDateOverride}
-                                        readOnly={!allowDateOverride}
-                                        className={`${inputClass} font-mono font-bold ${(!allowDateOverride || isPassingMode) ? 'bg-slate-100 text-slate-800 cursor-not-allowed select-none' : 'border-amber-400 bg-amber-50/30'}`}
+                                        disabled
+                                        readOnly
+                                        className={`${inputClass} font-mono font-bold bg-slate-100 text-slate-800 cursor-not-allowed select-none`}
                                     />
-                                    {allowDateOverride && formData.collectionDate !== activeBusinessDate && (
-                                        <p className="text-[9.5px] text-amber-700 font-semibold mt-0.5">
-                                            लॉगिन तारीख: {activeBusinessDate}
-                                        </p>
-                                    )}
                                     {duesSummary?.isCollectionBeforeDisbursement && (
                                         <p className="text-[9.5px] text-rose-700 bg-rose-50 border border-rose-200 rounded-xs px-1.5 py-0.5 font-bold mt-0.5">
                                             ⚠️ वसुली दिनांक कर्ज उचल दिनांकापूर्वीची ({formatDateSafe(duesSummary.disbursementDate)}) आहे!
@@ -5064,7 +5034,7 @@ ${c.penaltyInterestCollected > 0 ? `• जादा व्याज: ₹ ${c.pe
                                             <tr key={c.loanCollectionID} className="border-b hover:bg-amber-50/30 transition-colors">
                                                 <td className="p-1 border-r align-middle">
                                                     {isEditing ? (
-                                                        <input type="date" value={editData.collectionDate?.split('T')[0] || ''} onChange={e => setEditData({...editData, collectionDate: e.target.value})} className="border p-0.5 text-[11px] h-[22px] w-full" />
+                                                        <CbsDateInput value={editData.collectionDate?.split('T')[0] || ''} onChange={e => setEditData({...editData, collectionDate: e.target.value})} className="border p-0.5 text-[11px] h-[22px] w-full" />
                                                     ) : new Date(c.collectionDate).toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' })}
                                                 </td>
                                                 <td className="p-1 border-r font-semibold align-middle">{c.receiptNo}</td>

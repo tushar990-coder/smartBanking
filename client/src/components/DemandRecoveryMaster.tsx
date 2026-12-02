@@ -14,6 +14,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { getBusinessDateStr } from '../utils/businessDateUtils';
 import BankLedgerSelect from './common/BankLedgerSelect';
+import CbsDateInput from './common/CbsDateInput';
 
 interface NoticeOption {
   demandNoticeId: number;
@@ -573,8 +574,7 @@ export default function DemandRecoveryMaster({ initialNoticeId, onNavigate }: De
               <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-0.5">वसुली दिनांक (CBS Date) *</label>
-                  <input
-                    type="date"
+                  <CbsDateInput
                     value={recoveryDate}
                     onChange={(e) => setRecoveryDate(e.target.value)}
                     className="w-full border border-slate-300 rounded px-2 py-1 font-mono"

@@ -490,29 +490,29 @@ export default function BranchLedgerOpeningMaster({ initialBranchId }: BranchLed
   };
 
   return (
-    <div className="p-2 sm:p-3 max-w-7xl mx-auto min-h-screen flex flex-col bg-slate-50 text-[11px] font-sans pb-10">
+    <div className="cbs-page-canvas p-2 sm:p-3 max-w-7xl mx-auto min-h-screen flex flex-col text-[11px] font-sans pb-10">
       
       {/* 🌟 1. CBS HEADER BANNER */}
-      <div className="bg-white px-3.5 py-2.5 rounded-sm shadow-xs border border-gray-200 border-b-2 border-primary mb-3 flex flex-wrap justify-between items-center gap-2">
+      <div className="cbs-top-banner px-3.5 py-2.5 mb-3 flex flex-wrap justify-between items-center gap-2">
         <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded bg-primary/10 border border-primary/20 flex items-center justify-center text-primary shadow-2xs">
+          <div className="w-8 h-8 rounded-lg bg-[#FDF4EF] border border-amber-300/80 flex items-center justify-center text-[#7C2418] shadow-2xs">
             <Scale size={18} className="stroke-[2.5]" />
           </div>
           <div>
-            <h1 className="text-sm font-bold text-gray-900 tracking-tight flex items-center gap-2">
+            <h1 className="text-sm font-bold text-[#4A1410] tracking-tight flex items-center gap-2">
               <span>शाखानिहाय लेजर सुरुवातीची शिल्लक मास्टर</span>
-              <span className="text-[10px] font-semibold text-primary font-mono hidden sm:inline">(Branch Ledger Opening Balance)</span>
+              <span className="text-[10px] font-semibold text-[#9A3412] font-mono hidden sm:inline">(Branch Ledger Opening Balance)</span>
               {selectedBranch && (
                 <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
                   (selectedBranch.branchType || '').toLowerCase() === 'headoffice'
-                    ? 'bg-purple-100 text-purple-900 border-purple-300'
-                    : 'bg-amber-100 text-[#5A1A14] border-amber-300'
+                    ? 'bg-amber-100 text-[#5A1A14] border-amber-300'
+                    : 'bg-[#FFF7ED] text-[#9A3412] border-amber-300'
                 }`}>
                   {(selectedBranch.branchType || '').toLowerCase() === 'headoffice' ? '👑 मुख्य कार्यालय (HO)' : '🏢 शाखा'}
                 </span>
               )}
             </h1>
-            <p className="text-[11px] text-gray-500 font-medium">
+            <p className="text-[11px] text-[#7A5045] font-medium">
               प्रत्येक शाखेसाठी स्वतंत्र लेजर शिल्लक नोंदणी, शाखा ताळेबंद ताळमेळ आणि संस्थास्तरीय विभागणी व्यवस्थापन
             </p>
           </div>
@@ -811,9 +811,9 @@ export default function BranchLedgerOpeningMaster({ initialBranchId }: BranchLed
       </div>
 
       {/* 📜 4. SPREADSHEET-LIKE DATA TABLE */}
-      <div className="bg-white rounded-sm shadow-xs overflow-hidden border border-gray-200 border-t-2 border-primary">
+      <div className="cbs-card overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-[11px] whitespace-nowrap leading-tight">
+          <table className="cbs-list-table w-full text-left border-collapse whitespace-nowrap">
             <thead>
               <tr className="bg-[#5A1A14] text-amber-50 font-bold border-b border-amber-400/30">
                 <th className="px-2 py-1.5 border-r border-amber-400/25 w-12 text-center whitespace-nowrap">अ.क्र.</th>
@@ -1023,40 +1023,43 @@ export default function BranchLedgerOpeningMaster({ initialBranchId }: BranchLed
 
       {/* 📊 5. MULTI-BRANCH ALLOCATION SPLIT SUMMARY MODAL */}
       {showSplitModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3">
-          <div className="bg-white rounded-md shadow-2xl border border-gray-300 w-full max-w-[97vw] xl:max-w-[1460px] max-h-[90vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95">
+        <div className="fixed inset-0 z-50 bg-[#3B100C]/60 backdrop-blur-xs flex items-center justify-center p-3">
+          <div className="cbs-list-modal-shell w-full max-w-[98vw] xl:max-w-[1540px] max-h-[90vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95">
             
             {/* Modal Header */}
-            <div className="bg-slate-900 text-white px-4 py-3 flex items-center justify-between">
+            <div
+              className="text-white px-4 py-2.5 flex items-center justify-between border-b border-amber-400/30"
+              style={{ background: 'linear-gradient(135deg, #5A1A14 0%, #9A3412 58%, #B44814 100%)' }}
+            >
               <div className="flex items-center gap-2">
-                <Scale className="w-5 h-5 text-emerald-400" />
+                <Scale className="w-5 h-5 text-amber-200" />
                 <div>
                   <h3 className="text-sm font-bold tracking-tight">
                     सर्व शाखा शिल्लक विभागणी विहंगावलोकन (Multi-Branch Allocation Split Summary)
                   </h3>
-                  <p className="text-[10px] text-slate-300">
+                  <p className="text-[10px] text-amber-100/90">
                     संस्थेच्या मुख्य लेजर बॅलन्सची प्रत्येक शाखेत कशी विभागणी झाली आहे याचा संपूर्ण ताळेबंद
                   </p>
                 </div>
               </div>
               <button
                 onClick={() => setShowSplitModal(false)}
-                className="text-slate-400 hover:text-white p-1 rounded-sm text-base font-bold cursor-pointer"
+                className="text-amber-100 hover:text-white hover:bg-white/15 p-1 rounded-md text-base font-bold cursor-pointer"
               >
                 ✕
               </button>
             </div>
 
             {/* Modal Search & Filter */}
-            <div className="p-3 bg-slate-50 border-b border-gray-200 flex items-center justify-between gap-3">
+            <div className="p-2.5 bg-[#FDF4EF] border-b border-amber-200/80 flex items-center justify-between gap-3">
               <div className="relative flex-1 max-w-md">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <Search className="w-3.5 h-3.5 text-[#9A3412] absolute left-2.5 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   placeholder="लेजर किंवा खाते शोधा..."
                   value={splitSearchTerm}
                   onChange={(e) => setSplitSearchTerm(e.target.value)}
-                  className="w-full pl-8 pr-3 py-1 text-[11px] border border-slate-300 rounded-sm bg-white focus:outline-none focus:border-primary h-[28px]"
+                  className="w-full pl-8 pr-3 py-1 text-[11px] border border-amber-300/80 rounded-md bg-white text-[#4A1410] focus:outline-none focus:border-[#9A3412] h-[28px]"
                 />
               </div>
 
@@ -1074,8 +1077,9 @@ export default function BranchLedgerOpeningMaster({ initialBranchId }: BranchLed
             </div>
 
             {/* Modal Table */}
-            <div className="flex-1 overflow-auto p-3">
-              <table className="w-full text-left border-collapse text-[11px] whitespace-nowrap leading-tight">
+            <div className="flex-1 overflow-auto p-2.5 bg-[#FFFBF7]">
+              <div className="bg-white rounded-md border border-amber-200/80 overflow-x-auto">
+                <table className="cbs-list-table w-full text-left border-collapse whitespace-nowrap">
                 <thead>
                   <tr className="bg-[#5A1A14] text-amber-50 font-bold border-b border-amber-400/30">
                     <th className="px-2 py-1.5 border-r border-amber-400/25 w-12 text-center whitespace-nowrap">अ.क्र.</th>
@@ -1166,17 +1170,18 @@ export default function BranchLedgerOpeningMaster({ initialBranchId }: BranchLed
                     })}
                 </tbody>
               </table>
+              </div>
             </div>
 
             {/* Modal Footer */}
-            <div className="bg-slate-100 px-4 py-2.5 border-t border-gray-200 flex items-center justify-between">
-              <span className="text-[11px] text-gray-600">
-                एकूण खाती: <strong>{splitSummaryData.length}</strong>
+            <div className="bg-[#FDF4EF] px-4 py-2.5 border-t border-amber-200/80 flex items-center justify-between">
+              <span className="text-[11px] text-[#7A5045]">
+                एकूण खाती: <strong className="text-[#4A1410]">{splitSummaryData.length}</strong>
               </span>
               <button
                 type="button"
                 onClick={() => setShowSplitModal(false)}
-                className="px-4 py-1.5 bg-slate-800 hover:bg-slate-900 text-white rounded-sm text-xs font-bold cursor-pointer"
+                className="px-4 py-1.5 bg-[#FFFBF7] hover:bg-amber-100 text-[#5A1A14] border border-amber-300 rounded-md text-xs font-bold cursor-pointer"
               >
                 बंद करा (Close)
               </button>

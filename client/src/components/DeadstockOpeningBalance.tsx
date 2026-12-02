@@ -25,6 +25,7 @@ import {
 import * as XLSX from 'xlsx';
 import { useAuth } from '../context/AuthContext';
 import { isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
+import CbsDateInput from './common/CbsDateInput';
 
 interface AssetCategory {
   categoryID: number;
@@ -363,20 +364,20 @@ export default function DeadstockOpeningBalance() {
   const labelClass = "block text-[11px] font-bold text-slate-700 mb-1";
 
   return (
-    <div className="p-2 sm:p-3 max-w-7xl mx-auto min-h-screen flex flex-col bg-slate-50 text-[11px] font-sans">
+    <div className="cbs-page-canvas p-2 sm:p-3 max-w-7xl mx-auto min-h-screen flex flex-col text-[11px] font-sans">
 
       {/* 1. Header Banner */}
-      <div className="bg-white px-3.5 py-2.5 rounded-sm shadow-xs border border-gray-200 border-b-2 border-primary mb-3 flex flex-wrap justify-between items-center gap-2">
+      <div className="cbs-top-banner px-3.5 py-2.5 mb-3 flex flex-wrap justify-between items-center gap-2">
         <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded bg-primary/10 border border-primary/20 flex items-center justify-center text-primary shadow-2xs">
+          <div className="w-8 h-8 rounded-lg bg-[#FDF4EF] border border-amber-300/80 flex items-center justify-center text-[#7C2418] shadow-2xs">
             <Package size={18} className="stroke-[2.5]" />
           </div>
           <div>
-            <h1 className="text-sm font-bold text-gray-900 tracking-tight flex items-center gap-2">
+            <h1 className="text-sm font-bold text-[#4A1410] tracking-tight flex items-center gap-2">
               <span>डेडस्टॉक सुरुवातीची शिल्लक</span>
-              <span className="text-[10px] font-semibold text-primary font-mono hidden sm:inline">(Deadstock Opening Balances)</span>
+              <span className="text-[10px] font-semibold text-[#9A3412] font-mono hidden sm:inline">(Deadstock Opening Balances)</span>
             </h1>
-            <p className="text-[11px] text-gray-500 font-medium">
+            <p className="text-[11px] text-[#7A5045] font-medium">
               स्थिर मालमत्तांची नोंद, सुरुवातीची खरेदी किंमत, घसारा व ताळेबंद खतावणी सिंक व्यवस्थापन
             </p>
           </div>
@@ -387,11 +388,11 @@ export default function DeadstockOpeningBalance() {
           {/* Branch Filter */}
           {isHeadOfficeOrAdmin && (
             <div className="flex items-center gap-1.5">
-              <span className="text-[11px] font-bold text-slate-600 hidden md:inline">शाखा:</span>
+              <span className="text-[11px] font-bold text-[#5A1A14] hidden md:inline">शाखा:</span>
               <select
                 value={branchFilter}
                 onChange={e => setBranchFilter(e.target.value)}
-                className="text-xs px-2 py-1 border border-slate-300 rounded-sm bg-white text-slate-700 font-medium focus:outline-none focus:border-primary"
+                className="text-xs px-2 py-1 border border-amber-300/80 rounded-md bg-white text-[#4A1410] font-medium focus:outline-none focus:border-[#9A3412]"
               >
                 <option value="all">सर्व शाखा (All Branches)</option>
                 {branches.map((b: any) => (
@@ -405,7 +406,7 @@ export default function DeadstockOpeningBalance() {
             type="button"
             onClick={fetchData}
             disabled={loading}
-            className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-sm text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
+            className="px-2.5 py-1 bg-[#FFFBF7] hover:bg-[#FDF4EF] text-[#5A1A14] border border-amber-300/80 rounded-md text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
             title="डेटा रिफ्रेश करा"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -416,7 +417,7 @@ export default function DeadstockOpeningBalance() {
 
       {/* Notifications */}
       {error && (
-        <div className="mb-3 p-2.5 bg-rose-50 border border-rose-200 text-rose-700 rounded-sm flex items-center justify-between text-xs font-medium animate-in fade-in">
+        <div className="mb-3 p-2.5 bg-rose-50 border border-rose-200 text-rose-700 rounded-md flex items-center justify-between text-xs font-medium animate-in fade-in">
           <div className="flex items-center gap-2">
             <AlertCircle size={15} className="shrink-0 text-rose-500" />
             <span>{error}</span>
@@ -428,7 +429,7 @@ export default function DeadstockOpeningBalance() {
       )}
 
       {success && (
-        <div className="mb-3 p-2.5 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-sm flex items-center justify-between text-xs font-medium animate-in fade-in">
+        <div className="mb-3 p-2.5 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-md flex items-center justify-between text-xs font-medium animate-in fade-in">
           <div className="flex items-center gap-2">
             <CheckCircle2 size={15} className="shrink-0 text-emerald-600" />
             <span>{success}</span>
@@ -441,59 +442,59 @@ export default function DeadstockOpeningBalance() {
 
       {/* 2. Top KPI Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mb-3">
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-2xs flex items-center justify-between">
+        <div className="cbs-card p-2.5 flex items-center justify-between">
           <div>
-            <div className="text-[10px] font-bold text-slate-500 uppercase">एकूण डेडस्टॉक वस्तू</div>
-            <div className="text-base font-bold text-slate-800 mt-0.5">{totalItems} नग</div>
+            <div className="text-[10px] font-bold text-[#7A5045] uppercase">एकूण डेडस्टॉक वस्तू</div>
+            <div className="text-base font-bold text-[#4A1410] mt-0.5">{totalItems} नग</div>
           </div>
-          <div className="p-2 rounded bg-slate-100 text-slate-600">
+          <div className="p-2 rounded-lg bg-[#FDF4EF] text-[#7C2418] border border-amber-200/80">
             <Package size={18} />
           </div>
         </div>
 
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-2xs flex items-center justify-between">
+        <div className="cbs-card p-2.5 flex items-center justify-between">
           <div>
-            <div className="text-[10px] font-bold text-slate-500 uppercase">एकूण मूळ खरेदी किंमत</div>
+            <div className="text-[10px] font-bold text-[#7A5045] uppercase">एकूण मूळ खरेदी किंमत</div>
             <div className="text-base font-bold text-[#9A3412] mt-0.5">₹{totalCost.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
           </div>
-          <div className="p-2 rounded bg-amber-50 text-[#B44814]">
+          <div className="p-2 rounded-lg bg-[#FFF7ED] text-[#B44814] border border-amber-200/80">
             <IndianRupee size={18} />
           </div>
         </div>
 
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-2xs flex items-center justify-between">
+        <div className="cbs-card p-2.5 flex items-center justify-between">
           <div>
-            <div className="text-[10px] font-bold text-slate-500 uppercase">आजवरचा एकूण घसारा</div>
+            <div className="text-[10px] font-bold text-[#7A5045] uppercase">आजवरचा एकूण घसारा</div>
             <div className="text-base font-bold text-amber-700 mt-0.5">₹{totalDepreciation.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
           </div>
-          <div className="p-2 rounded bg-amber-50 text-amber-600">
+          <div className="p-2 rounded-lg bg-amber-50 text-amber-600 border border-amber-200/80">
             <Percent size={18} />
           </div>
         </div>
 
-        <div className="bg-white p-2.5 rounded-sm border border-emerald-200 shadow-2xs flex items-center justify-between bg-gradient-to-br from-emerald-50/50 to-white">
+        <div className="cbs-card p-2.5 flex items-center justify-between bg-gradient-to-br from-emerald-50/50 to-white">
           <div>
             <div className="text-[10px] font-bold text-emerald-700 uppercase">पुस्तकी मूल्य (WDV)</div>
             <div className="text-base font-bold text-emerald-800 mt-0.5">₹{totalBookValue.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
           </div>
-          <div className="p-2 rounded bg-emerald-100 text-emerald-700">
+          <div className="p-2 rounded-lg bg-emerald-100 text-emerald-700">
             <CheckCircle size={18} />
           </div>
         </div>
       </div>
 
       {/* 3. Opening Balance Entry Form */}
-      <div className="bg-white rounded-sm shadow-xs border border-gray-200 border-t-2 border-primary mb-3 overflow-hidden transition-all duration-200 animate-in fade-in">
-        <div className="bg-slate-50 px-3.5 py-2 border-b border-gray-200 flex justify-between items-center">
+      <div className="cbs-card mb-3 overflow-hidden transition-all duration-200 animate-in fade-in">
+        <div className="cbs-card-header px-3.5 py-2 flex justify-between items-center">
           <div className="flex items-center gap-2">
-            <div className="p-1 bg-primary/10 text-primary rounded">
+            <div className="p-1 bg-[#FDF4EF] text-[#7C2418] border border-amber-300/60 rounded">
               <Plus className="w-3.5 h-3.5" />
             </div>
             <div>
-              <h3 className="text-xs font-bold text-gray-800">
+              <h3 className="text-xs font-bold text-[#4A1410]">
                 {editingAssetId ? 'डेडस्टॉक नोंद दुरुस्ती (Edit Deadstock Opening Entry)' : 'नवीन डेडस्टॉक शिल्लक नोंद (New Deadstock Opening Balance Entry)'}
               </h3>
-              <p className="text-[10px] text-gray-500">प्रारंभिक शिल्लक (Opening Balance) मालमत्तेची माहिती, खरेदी किंमत व घसारा नोंदवा</p>
+              <p className="text-[10px] text-[#7A5045]">प्रारंभिक शिल्लक (Opening Balance) मालमत्तेची माहिती, खरेदी किंमत व घसारा नोंदवा</p>
             </div>
           </div>
           {editingAssetId && (
@@ -579,8 +580,7 @@ export default function DeadstockOpeningBalance() {
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2.5">
             <div>
               <label className={labelClass}>खरेदी तारीख (Purchase Date) *</label>
-              <input
-                type="date"
+              <CbsDateInput
                 name="purchaseDate"
                 value={formData.purchaseDate}
                 onChange={handleInputChange}
@@ -790,88 +790,88 @@ export default function DeadstockOpeningBalance() {
         </div>
 
         {/* Table Content */}
-        <div className="overflow-x-auto flex-1">
-          <table className="w-full text-left border-collapse text-[11px] leading-tight">
+        <div className="overflow-x-auto flex-1 slim-scrollbar">
+          <table className="cbs-list-table">
             <thead>
-              <tr className="bg-[#5A1A14] text-amber-50 font-bold text-[11px] border-b border-amber-400/30">
-                <th className="py-1.5 px-2.5 w-10 text-center whitespace-nowrap">अ.क्र.</th>
-                <th className="py-1.5 px-2.5 w-28 whitespace-nowrap">मालमत्ता कोड</th>
-                <th className="py-1.5 px-2.5 whitespace-nowrap">मालमत्ता नाव</th>
-                <th className="py-1.5 px-2.5 whitespace-nowrap">वर्ग (Category)</th>
-                <th className="py-1.5 px-2.5 whitespace-nowrap">शाखा</th>
-                <th className="py-1.5 px-2.5 w-24 whitespace-nowrap">खरेदी तारीख</th>
-                <th className="py-1.5 px-2.5 text-right w-24 whitespace-nowrap">मूळ किंमत (₹)</th>
-                <th className="py-1.5 px-2.5 text-right w-24 whitespace-nowrap">घसारा (₹)</th>
-                <th className="py-1.5 px-2.5 text-right w-28 font-bold text-emerald-200 whitespace-nowrap">पुस्तकी मूल्य (₹)</th>
-                <th className="py-1.5 px-2.5 whitespace-nowrap">स्थान / कस्टोडियन</th>
-                <th className="py-1.5 px-2.5 w-16 text-center whitespace-nowrap">कृती</th>
+              <tr>
+                <th className="w-10 text-center">अ.क्र.</th>
+                <th className="w-28">मालमत्ता कोड</th>
+                <th>मालमत्ता नाव</th>
+                <th>वर्ग (Category)</th>
+                <th>शाखा</th>
+                <th className="w-24 text-center">खरेदी तारीख</th>
+                <th className="text-right w-24">मूळ किंमत (₹)</th>
+                <th className="text-right w-24">घसारा (₹)</th>
+                <th className="text-right w-28">पुस्तकी मूल्य (₹)</th>
+                <th>स्थान / कस्टोडियन</th>
+                <th className="w-16 text-center">कृती</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-amber-100">
+            <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={11} className="py-8 text-center text-slate-400">
-                    <RefreshCw size={20} className="animate-spin mx-auto mb-2 text-primary" />
+                  <td colSpan={11} className="py-8 text-center text-[#8C5E4F]">
+                    <RefreshCw size={20} className="animate-spin mx-auto mb-2 text-[#B44814]" />
                     <span>डेटा लोड होत आहे, कृपया थांबा...</span>
                   </td>
                 </tr>
               ) : filteredAssets.length === 0 ? (
                 <tr>
-                  <td colSpan={11} className="py-10 text-center text-slate-400">
-                    <Package size={32} className="mx-auto mb-2 text-slate-300" />
-                    <p className="font-bold text-slate-600 text-xs">कोणतीही डेडस्टॉक शिल्लक नोंद आढळली नाही</p>
-                    <p className="text-[10px] text-slate-400 mt-0.5">नवीन डेडस्टॉक शिल्लक नोंदवण्यासाठी वरील फॉर्म वापरा</p>
+                  <td colSpan={11} className="py-10 text-center text-[#8C5E4F] bg-[#FFFBF7]">
+                    <Package size={32} className="mx-auto mb-2 text-amber-300" />
+                    <p className="font-bold text-[#5A1A14] text-xs">कोणतीही डेडस्टॉक शिल्लक नोंद आढळली नाही</p>
+                    <p className="text-[10px] text-[#8C5E4F] mt-0.5">नवीन डेडस्टॉक शिल्लक नोंदवण्यासाठी वरील फॉर्म वापरा</p>
                   </td>
                 </tr>
               ) : (
                 filteredAssets.map((asset, index) => (
                   <tr
                     key={asset.assetID}
-                    className="hover:bg-slate-50 transition-colors group text-slate-700"
+                    className="whitespace-nowrap group"
                   >
-                    <td className="py-1 px-2.5 text-center text-[10px] text-slate-400 font-mono align-middle">
+                    <td className="text-center font-mono text-[#7A5243] font-bold">
                       {index + 1}
                     </td>
-                    <td className="py-1 px-2.5 font-mono font-bold text-primary align-middle">
+                    <td className="font-mono font-bold text-[#9A3412]">
                       {asset.assetCode}
                     </td>
-                    <td className="py-1 px-2.5 font-medium text-slate-900 align-middle">
+                    <td className="font-bold text-[#4A1410]">
                       {asset.assetName}
                     </td>
-                    <td className="py-1 px-2.5 align-middle">
-                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] bg-slate-100 text-slate-700 border border-slate-200">
-                        <Tag size={10} className="text-slate-400" />
+                    <td>
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[10px] bg-amber-50 text-[#7C2418] border border-amber-200 font-semibold">
+                        <Tag size={10} className="text-[#B44814]" />
                         {asset.category?.categoryName || '-'}
                       </span>
                     </td>
-                    <td className="py-1 px-2.5 text-slate-600 align-middle">
+                    <td className="text-[#5C3A2E]">
                       {asset.branch?.branchName || `शाखा #${asset.branchID}`}
                     </td>
-                    <td className="py-1 px-2.5 text-slate-600 font-mono text-[11px] align-middle">
-                      {asset.purchaseDate ? asset.purchaseDate.split('T')[0] : '-'}
+                    <td className="text-center text-[#5C3A2E] font-mono">
+                      {asset.purchaseDate ? asset.purchaseDate.split('T')[0].split('-').reverse().join('/') : '-'}
                     </td>
-                    <td className="py-1 px-2.5 text-right font-mono font-medium text-slate-800 align-middle">
+                    <td className="text-right font-mono font-medium text-[#4A1410]">
                       ₹{Number(asset.originalCost).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                     </td>
-                    <td className="py-1 px-2.5 text-right font-mono text-amber-700 font-medium align-middle">
+                    <td className="text-right font-mono text-amber-800 font-medium">
                       ₹{Number(asset.accumulatedDepreciation).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                     </td>
-                    <td className="py-1 px-2.5 text-right font-mono font-bold text-emerald-700 bg-emerald-50/30 align-middle">
+                    <td className="text-right font-mono font-bold text-emerald-700 bg-emerald-50/30">
                       ₹{Number(asset.currentBookValue).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                     </td>
-                    <td className="py-1 px-2.5 text-slate-500 text-[11px] align-middle">
+                    <td className="text-[#5C3A2E] max-w-[180px] truncate" title={[asset.location, asset.custodian].filter(Boolean).join(' • ') || undefined}>
                       {asset.location || asset.custodian ? (
                         <span>
-                          {asset.location && <span className="font-medium text-slate-700">{asset.location}</span>}
+                          {asset.location && <span className="font-medium text-[#4A1410]">{asset.location}</span>}
                           {asset.location && asset.custodian && ' • '}
                           {asset.custodian && <span>{asset.custodian}</span>}
                         </span>
                       ) : (
-                        <span className="text-slate-300">-</span>
+                        <span className="text-slate-400">-</span>
                       )}
                     </td>
-                    <td className="py-1 px-2.5 text-center align-middle">
-                      <div className="flex items-center justify-center gap-1 opacity-80 group-hover:opacity-100 transition-opacity">
+                    <td className="text-center">
+                      <div className="inline-flex items-center justify-center gap-1">
                         <button
                           type="button"
                           onClick={() => handleEditClick(asset)}
@@ -895,21 +895,21 @@ export default function DeadstockOpeningBalance() {
               )}
             </tbody>
             {filteredAssets.length > 0 && (
-              <tfoot>
-                <tr className="bg-slate-100 font-bold border-t border-slate-300 text-slate-800">
-                  <td colSpan={6} className="py-2 px-2.5 text-right text-xs uppercase tracking-wider">
+              <tfoot className="sticky bottom-0 bg-[#FDF4EF] border-t-2 border-amber-300 font-extrabold text-[#4A1410]">
+                <tr className="whitespace-nowrap">
+                  <td colSpan={6} className="py-1.5 px-2.5 text-right text-[11px] uppercase tracking-wider">
                     एकूण (Total):
                   </td>
-                  <td className="py-2 px-2.5 text-right font-mono text-[#7C2418]">
+                  <td className="py-1.5 px-2.5 text-right font-mono text-[#7C2418]">
                     ₹{totalCost.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                   </td>
-                  <td className="py-2 px-2.5 text-right font-mono text-amber-800">
+                  <td className="py-1.5 px-2.5 text-right font-mono text-amber-900">
                     ₹{totalDepreciation.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                   </td>
-                  <td className="py-2 px-2.5 text-right font-mono text-emerald-800 bg-emerald-100/50">
+                  <td className="py-1.5 px-2.5 text-right font-mono text-emerald-800 bg-emerald-50/70">
                     ₹{totalBookValue.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                   </td>
-                  <td colSpan={2} className="py-2 px-2.5"></td>
+                  <td colSpan={2} className="py-1.5 px-2.5"></td>
                 </tr>
               </tfoot>
             )}

@@ -10,6 +10,7 @@ import CbsReportLayout, {
 import { VoucherPrintTemplate, fmtVoucherAmt, toMarathiNum } from './VoucherPrint';
 import { useAuth } from '../context/AuthContext';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
+import CbsDateInput from './common/CbsDateInput';
 
 export default function VoucherBatchPrint() {
   const { user, globalBranchId } = useAuth();
@@ -355,8 +356,7 @@ export default function VoucherBatchPrint() {
       {/* Start Date */}
       <div className="flex items-center gap-1">
         <label className="text-[10.5px] font-semibold text-slate-600 whitespace-nowrap">पासून:</label>
-        <input
-          type="date"
+        <CbsDateInput
           value={startDate}
           onChange={(e) => setStartDate(e.target.value)}
           className="h-6 border border-slate-300 rounded-xs px-1 text-[10.5px] font-medium bg-white text-slate-800 w-28"
@@ -366,8 +366,7 @@ export default function VoucherBatchPrint() {
       {/* End Date */}
       <div className="flex items-center gap-1">
         <label className="text-[10.5px] font-semibold text-slate-600 whitespace-nowrap">पर्यंत:</label>
-        <input
-          type="date"
+        <CbsDateInput
           value={endDate}
           onChange={(e) => setEndDate(e.target.value)}
           className="h-6 border border-slate-300 rounded-xs px-1 text-[10.5px] font-medium bg-white text-slate-800 w-28"

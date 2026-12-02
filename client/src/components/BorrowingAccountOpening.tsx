@@ -14,6 +14,7 @@ import {
 import SearchableSelect, { SearchableSelectOption } from './SearchableSelect';
 import { useAuth } from '../context/AuthContext';
 import { getBusinessDateStr } from '../utils/businessDateUtils';
+import CbsDateInput from './common/CbsDateInput';
 
 interface BorrowingAccountOpeningProps {
   onNavigate?: (tab: string, params?: any) => void;
@@ -524,8 +525,7 @@ export default function BorrowingAccountOpening({ onNavigate }: BorrowingAccount
         <div className="grid grid-cols-2 md:grid-cols-6 gap-2.5 bg-slate-50 p-2.5 rounded border border-slate-200">
           <div>
             <label className="block font-bold text-slate-700 mb-0.5">मंजुरी दिनांक *</label>
-            <input
-              type="date"
+            <CbsDateInput
               value={form.sanctionDate}
               onChange={(e) => setForm((p) => ({ ...p, sanctionDate: e.target.value }))}
               className="w-full border border-slate-300 rounded px-2 py-1 font-mono bg-white"
@@ -607,8 +607,7 @@ export default function BorrowingAccountOpening({ onNavigate }: BorrowingAccount
 
           <div>
             <label className="block font-bold text-slate-700 mb-0.5">पहिला हप्ता दिनांक</label>
-            <input
-              type="date"
+            <CbsDateInput
               value={form.firstInstallmentDueDate}
               onChange={(e) => setForm((p) => ({ ...p, firstInstallmentDueDate: e.target.value }))}
               className="w-full border border-slate-300 rounded px-2 py-1 font-mono bg-white"
@@ -617,8 +616,7 @@ export default function BorrowingAccountOpening({ onNavigate }: BorrowingAccount
 
           <div>
             <label className="block font-bold text-slate-700 mb-0.5">अंतिम मुदत दिनांक</label>
-            <input
-              type="date"
+            <CbsDateInput
               value={form.maturityDate}
               onChange={(e) => setForm((p) => ({ ...p, maturityDate: e.target.value }))}
               className="w-full border border-slate-300 rounded px-2 py-1 font-mono bg-white"
@@ -653,8 +651,7 @@ export default function BorrowingAccountOpening({ onNavigate }: BorrowingAccount
           <div className="grid grid-cols-1 md:grid-cols-4 gap-2.5 p-2.5 bg-amber-50 border border-amber-300 rounded">
             <div>
               <label className="block font-bold text-amber-950 mb-0.5">मूळ वाटप दिनांक</label>
-              <input
-                type="date"
+              <CbsDateInput
                 value={form.openingDisbursementDate}
                 onChange={(e) => setForm((p) => ({ ...p, openingDisbursementDate: e.target.value }))}
                 className="w-full border border-amber-300 rounded px-2 py-1 bg-white font-mono"
@@ -683,8 +680,7 @@ export default function BorrowingAccountOpening({ onNavigate }: BorrowingAccount
             </div>
             <div>
               <label className="block font-bold text-amber-950 mb-0.5">मागील व्याज भरणा दिनांक</label>
-              <input
-                type="date"
+              <CbsDateInput
                 value={form.lastInterestPaidDate}
                 onChange={(e) => setForm((p) => ({ ...p, lastInterestPaidDate: e.target.value }))}
                 className="w-full border border-amber-300 rounded px-2 py-1 bg-white font-mono"

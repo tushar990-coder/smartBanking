@@ -20,6 +20,7 @@ import {
 import SearchableSelect from './SearchableSelect';
 import { useAuth } from '../context/AuthContext';
 import { getBusinessDateStr } from '../utils/businessDateUtils';
+import CbsDateInput from './common/CbsDateInput';
 
 interface LoanDocumentItem {
   loanDocumentID: number;
@@ -736,8 +737,7 @@ export default function LoanDocumentsUpload({ onNavigate, initialLoanAccountId }
                       </div>
                       <div>
                         <label className="block text-[10.5px] font-semibold text-slate-700 mb-0.5">नोंद दिनांक</label>
-                        <input
-                          type="date"
+                        <CbsDateInput
                           disabled={isRepledged || isReleased}
                           value={movementDate}
                           onChange={(e) => setMovementDate(e.target.value)}
@@ -915,8 +915,7 @@ export default function LoanDocumentsUpload({ onNavigate, initialLoanAccountId }
                         <div className="grid grid-cols-2 gap-2">
                           <div>
                             <label className="block text-[10.5px] font-semibold text-slate-700 mb-0.5">सुपूर्द दिनांक *</label>
-                            <input
-                              type="date"
+                            <CbsDateInput
                               required
                               disabled={!ls.canReleaseToCustomer}
                               value={releaseDate}

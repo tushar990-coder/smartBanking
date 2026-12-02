@@ -13,6 +13,7 @@ import CbsReportLayout, { formatDisplayDate } from './common/CbsReportLayout';
 import GoldLoanReceiptPrintModal, { GoldLoanReceiptData } from './GoldLoanReceiptPrintModal';
 import { useAuth } from '../context/AuthContext';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
+import CbsDateInput from './common/CbsDateInput';
 
 export interface GoldJewelryItem {
   srNo: number;
@@ -642,8 +643,7 @@ export default function GoldJewelryReport({ onNavigate }: GoldJewelryReportProps
       <div className="flex items-center gap-1">
         <label className="text-[10.5px] font-semibold text-slate-600 whitespace-nowrap">दिनांक:</label>
         <div className="inline-flex items-center">
-          <input
-            type="date"
+          <CbsDateInput
             value={asOfDate}
             onChange={e => setAsOfDate(e.target.value)}
             title="निवडलेल्या तारखेअखेरचा अहवाल (सर्व तारखांसाठी बाजूचे ✕ बटण दाबा)"

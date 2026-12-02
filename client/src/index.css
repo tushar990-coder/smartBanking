@@ -15,19 +15,7 @@
 }
 
 :root[data-theme='pastel-maroon'] {
-  --color-primary: #9A3412; /* Faint Pastel Maroon-Terracotta-Gold (Default) */
-}
-
-:root[data-theme='blue'] {
-  --color-primary: #005689; /* Corporate Navy Blue */
-}
-
-:root[data-theme='green'] {
-  --color-primary: #0E8A5A; /* Emerald Green (Amla) */
-}
-
-:root[data-theme='wine-red'] {
-  --color-primary: #880E4F; /* Royal Wine Red / Burgundy */
+  --color-primary: #9A3412; /* Pastel Maroon-Terracotta-Gold (Single Default Theme) */
 }
 
 /* Support Tailwind opacity modifiers with --color-primary hex CSS variable */
@@ -67,41 +55,14 @@
 
 
 
-/* Application Background Modes */
+/* Application Default Background (Pastel Ivory Gold) */
+body,
+main,
+.app-main-content,
 :root[data-bg-theme='pastel-warm'] body,
 :root[data-bg-theme='pastel-warm'] main,
 :root[data-bg-theme='pastel-warm'] .app-main-content {
   background: linear-gradient(135deg, #FDF2EE 0%, #FFFBF7 46%, #FEF3E2 82%, #FCE3BE 100%) !important;
-}
-
-:root[data-bg-theme='slate-soft'] body,
-:root[data-bg-theme='slate-soft'] main,
-:root[data-bg-theme='slate-soft'] .app-main-content {
-  background-color: #f1f5f9 !important;
-}
-
-:root[data-bg-theme='ice-blue'] body,
-:root[data-bg-theme='ice-blue'] main,
-:root[data-bg-theme='ice-blue'] .app-main-content {
-  background-color: #e6eff8 !important;
-}
-
-:root[data-bg-theme='cream-warm'] body,
-:root[data-bg-theme='cream-warm'] main,
-:root[data-bg-theme='cream-warm'] .app-main-content {
-  background-color: #f7f4ee !important;
-}
-
-:root[data-bg-theme='pure-white'] body,
-:root[data-bg-theme='pure-white'] main,
-:root[data-bg-theme='pure-white'] .app-main-content {
-  background-color: #ffffff !important;
-}
-
-:root[data-bg-theme='neutral-gray'] body,
-:root[data-bg-theme='neutral-gray'] main,
-:root[data-bg-theme='neutral-gray'] .app-main-content {
-  background-color: #e2e8f0 !important;
 }
 
 /* ========================================================================= */

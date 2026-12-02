@@ -154,20 +154,20 @@ export default function LedgerOpeningBalance({ defaultFilter = 'All' }: LedgerOp
   const netDifference = Math.abs(totalDr - totalCr);
 
   return (
-    <div className="p-2 sm:p-3 max-w-6xl mx-auto min-h-screen flex flex-col bg-slate-50 text-[11px] font-sans">
+    <div className="cbs-page-canvas p-2 sm:p-3 max-w-6xl mx-auto min-h-screen flex flex-col text-[11px] font-sans">
       
       {/* Top Sleek CBS Header Banner */}
-      <div className="bg-white px-3.5 py-2.5 rounded-sm shadow-xs border border-gray-200 border-b-2 border-primary mb-3 flex flex-wrap justify-between items-center gap-2">
+      <div className="cbs-top-banner px-3.5 py-2.5 mb-3 flex flex-wrap justify-between items-center gap-2">
         <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded bg-primary/10 border border-primary/20 flex items-center justify-center text-primary shadow-2xs">
+          <div className="w-8 h-8 rounded-lg bg-[#FDF4EF] border border-amber-300/80 flex items-center justify-center text-[#7C2418] shadow-2xs">
             <BookOpen size={18} className="stroke-[2.5]" />
           </div>
           <div>
-            <h1 className="text-sm font-bold text-gray-900 tracking-tight flex items-center gap-2">
+            <h1 className="text-sm font-bold text-[#4A1410] tracking-tight flex items-center gap-2">
               <span>खाते सुरुवातीची शिल्लक</span>
-              <span className="text-[10px] font-semibold text-primary font-mono hidden sm:inline">(Ledger Opening Balances)</span>
+              <span className="text-[10px] font-semibold text-[#9A3412] font-mono hidden sm:inline">(Ledger Opening Balances)</span>
             </h1>
-            <p className="text-[11px] text-gray-500 font-medium">
+            <p className="text-[11px] text-[#7A5045] font-medium">
               सर्व खात्यांची (रोख, बँक, डेडस्टॉक व इतर जनरल लेजर्स) १ एप्रिल सुरुवातीची शिल्लक (Dr/Cr) व्यवस्थापन
             </p>
           </div>
@@ -179,7 +179,7 @@ export default function LedgerOpeningBalance({ defaultFilter = 'All' }: LedgerOp
             type="button"
             onClick={fetchLedgers}
             disabled={loading}
-            className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-sm text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
+            className="px-2.5 py-1 bg-[#FFFBF7] hover:bg-[#FDF4EF] text-[#5A1A14] border border-amber-300/80 rounded-md text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
             title="रिफ्रेश करा"
           >
             <RotateCcw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -190,7 +190,7 @@ export default function LedgerOpeningBalance({ defaultFilter = 'All' }: LedgerOp
             type="button"
             onClick={handleExportExcel}
             disabled={filteredLedgers.length === 0}
-            className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-sm text-xs font-bold transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer"
+            className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-md text-xs font-bold transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer"
             title="एक्सेल फाइल डाउनलोड करा"
           >
             <FileSpreadsheet size={13} />
@@ -278,18 +278,18 @@ export default function LedgerOpeningBalance({ defaultFilter = 'All' }: LedgerOp
       )}
 
       {/* Main Table Container */}
-      <div className="bg-white p-3 sm:p-4 rounded-sm shadow-xs border border-gray-200 space-y-3">
+      <div className="cbs-card p-3 sm:p-4 space-y-3">
         
         {/* Filter Toolbar */}
-        <div className="flex flex-wrap justify-between items-center gap-2 pb-2 border-b border-gray-200">
+        <div className="flex flex-wrap justify-between items-center gap-2 pb-2 border-b border-amber-200/80">
           <div className="relative">
-            <Search className="w-3.5 h-3.5 text-gray-400 absolute left-2.5 top-2" />
+            <Search className="w-3.5 h-3.5 text-[#9A3412] absolute left-2.5 top-2" />
             <input 
               type="text" 
               placeholder="खाते क्र किंवा नाव शोधा..." 
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              className="pl-8 pr-6 py-1 border border-gray-300 rounded-sm text-xs h-[30px] w-64 lg:w-80 focus:outline-none focus:border-primary bg-white shadow-2xs"
+              className="pl-8 pr-6 py-1 border border-amber-300/80 rounded-md text-xs h-[30px] w-64 lg:w-80 focus:outline-none focus:border-[#9A3412] bg-white text-[#4A1410] shadow-2xs"
             />
             {searchTerm && (
               <button 
@@ -302,11 +302,11 @@ export default function LedgerOpeningBalance({ defaultFilter = 'All' }: LedgerOp
           </div>
 
           <div className="flex items-center gap-2">
-            <span className="text-xs font-bold text-gray-700">वर्गवारी:</span>
+            <span className="text-xs font-bold text-[#5A1A14]">वर्गवारी:</span>
             <select 
               value={filterType} 
               onChange={(e) => setFilterType(e.target.value)}
-              className="border border-gray-300 px-2 py-1 rounded-sm text-xs font-bold focus:outline-none focus:border-primary bg-white h-[30px] shadow-2xs cursor-pointer"
+              className="border border-amber-300/80 px-2 py-1 rounded-md text-xs font-bold text-[#4A1410] focus:outline-none focus:border-[#9A3412] bg-white h-[30px] shadow-2xs cursor-pointer"
             >
               <option value="All">सर्व खाती (All)</option>
               <option value="Cash">रोख खाती (Cash)</option>
@@ -317,43 +317,43 @@ export default function LedgerOpeningBalance({ defaultFilter = 'All' }: LedgerOp
         </div>
 
         {/* Ledger Table */}
-        <div className="overflow-x-auto border border-gray-200 rounded-sm">
-          <table className="min-w-full divide-y divide-gray-200 text-[11px] text-left border-collapse leading-tight">
-            <thead className="bg-[#5A1A14] sticky top-0 shadow-2xs text-amber-50 font-bold border-b border-amber-400/30">
+        <div className="overflow-x-auto border border-amber-200/80 rounded-md">
+          <table className="cbs-list-table min-w-full text-left border-collapse">
+            <thead>
               <tr>
-                <th className="px-2 py-1.5 border-r border-amber-400/25 text-center w-14 whitespace-nowrap">ID</th>
-                <th className="px-2 py-1.5 border-r border-amber-400/25 text-left whitespace-nowrap">खात्याचे नाव (Ledger Name)</th>
-                <th className="px-2 py-1.5 border-r border-amber-400/25 text-left whitespace-nowrap">गट (Account Group)</th>
-                <th className="px-2 py-1.5 border-r border-amber-400/25 text-left whitespace-nowrap">प्रकार (Type)</th>
-                <th className="px-2 py-1.5 border-r border-amber-400/25 text-right w-64 whitespace-nowrap">सुरुवातीची शिल्लक (Opening Balance ₹)</th>
-                <th className="px-2 py-1.5 text-center w-28 whitespace-nowrap">कृती</th>
+                <th className="text-center w-14 whitespace-nowrap">ID</th>
+                <th className="text-left whitespace-nowrap">खात्याचे नाव (Ledger Name)</th>
+                <th className="text-left whitespace-nowrap">गट (Account Group)</th>
+                <th className="text-left whitespace-nowrap">प्रकार (Type)</th>
+                <th className="text-right whitespace-nowrap">सुरुवातीची शिल्लक (₹)</th>
+                <th className="text-center w-28 whitespace-nowrap">कृती</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-amber-100 text-[11px] bg-white">
+            <tbody>
               {loading ? (
-                <tr><td colSpan={6} className="px-4 py-8 text-center text-gray-500 font-bold">माहिती लोड होत आहे...</td></tr>
+                <tr><td colSpan={6} className="px-4 py-8 text-center text-[#7A5045] font-bold">माहिती लोड होत आहे...</td></tr>
               ) : filteredLedgers.length === 0 ? (
-                <tr><td colSpan={6} className="px-4 py-8 text-center text-gray-400 font-bold">कोणतेही खाते सापडले नाही.</td></tr>
+                <tr><td colSpan={6} className="px-4 py-8 text-center text-[#8C6858] font-bold">कोणतेही खाते सापडले नाही.</td></tr>
               ) : (
                 filteredLedgers.map(ledger => (
-                  <tr key={ledger.ledgerID} className={`transition-colors ${editingId === ledger.ledgerID ? 'bg-amber-50/60 ring-1 ring-primary/30' : 'hover:bg-primary/5'}`}>
-                    <td className="px-2 py-1 border-r border-gray-200 text-center font-mono font-bold text-gray-600 align-middle">{ledger.ledgerID}</td>
-                    <td className="px-2 py-1 border-r border-gray-200 font-bold text-gray-900 align-middle">{ledger.ledgerName}</td>
-                    <td className="px-2 py-1 border-r border-gray-200 text-gray-700 font-medium align-middle">{ledger.accountGroup?.groupName || '-'}</td>
-                    <td className="px-2 py-1 border-r border-gray-200 text-gray-600 align-middle">{ledger.accountType || ledger.reportType || '-'}</td>
-                    <td className="px-2 py-1 border-r border-gray-200 text-right align-middle">
+                  <tr key={ledger.ledgerID} className={editingId === ledger.ledgerID ? '!bg-amber-100/80' : ''}>
+                    <td className="text-center font-mono font-bold text-[#7A5045] whitespace-nowrap">{ledger.ledgerID}</td>
+                    <td className="font-bold text-[#4A1410] whitespace-nowrap">{ledger.ledgerName}</td>
+                    <td className="text-[#5A1A14] font-medium whitespace-nowrap">{ledger.accountGroup?.groupName || '-'}</td>
+                    <td className="text-[#7A5045] whitespace-nowrap">{ledger.accountType || ledger.reportType || '-'}</td>
+                    <td className="text-right whitespace-nowrap">
                       <span className={`font-mono font-bold ${ledger.openingBalanceType === 'Dr' ? 'text-[#9A3412]' : 'text-emerald-700'}`}>
-                        ₹{ledger.openingBalance.toLocaleString('en-IN', { minimumFractionDigits: 2 })} <span className="text-[10px] px-1 py-0.2 rounded bg-slate-100 border border-slate-300">{ledger.openingBalanceType}</span>
+                        ₹{ledger.openingBalance.toLocaleString('en-IN', { minimumFractionDigits: 2 })} <span className="text-[10px] px-1 py-0.2 rounded bg-[#FDF4EF] border border-amber-300/70">{ledger.openingBalanceType}</span>
                       </span>
                     </td>
-                    <td className="px-2 py-1 text-center whitespace-nowrap align-middle">
+                    <td className="text-center whitespace-nowrap">
                       <button
                         type="button"
                         onClick={() => {
                           window.history.pushState(null, '', '/?tab=branch-ledger-opening');
                           window.dispatchEvent(new PopStateEvent('popstate'));
                         }}
-                        className="px-2 py-0.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded text-[10px] font-bold mx-auto cursor-pointer"
+                        className="px-2 py-0.5 bg-[#FFFBF7] hover:bg-amber-100 text-[#5A1A14] border border-amber-300/80 rounded text-[10px] font-bold mx-auto cursor-pointer"
                         title="फक्त शाखानिहाय ओपनिंग बॅलन्स मधून बदला"
                       >
                         शाखानिहाय लॉक

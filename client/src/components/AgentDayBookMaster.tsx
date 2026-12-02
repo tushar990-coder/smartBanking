@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import BankLedgerSelect from './common/BankLedgerSelect';
 import { useAuth } from '../context/AuthContext';
 import { getBusinessDateStr } from '../utils/businessDateUtils';
+import CbsDateInput from './common/CbsDateInput';
 
 interface Agent {
   pigmyAgentID: number;
@@ -634,8 +635,7 @@ const AgentDayBookMaster: React.FC<AgentDayBookMasterProps> = ({ voucherId: prop
 
         <div>
           <label className="block text-[11px] font-bold text-gray-700 mb-0.5">📅 संकलन सुरू (From Date)</label>
-          <input
-            type="date"
+          <CbsDateInput
             className="border border-gray-300 px-2 py-1 rounded-sm focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-colors text-[11px] bg-white"
             value={collectionDateFrom}
             onChange={(e) => setCollectionDateFrom(e.target.value)}
@@ -644,8 +644,7 @@ const AgentDayBookMaster: React.FC<AgentDayBookMasterProps> = ({ voucherId: prop
 
         <div>
           <label className="block text-[11px] font-bold text-gray-700 mb-0.5">📅 संकलन शेवट (To Date)</label>
-          <input
-            type="date"
+          <CbsDateInput
             className="border border-gray-300 px-2 py-1 rounded-sm focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-colors text-[11px] bg-white"
             value={collectionDateTo}
             onChange={(e) => setCollectionDateTo(e.target.value)}
@@ -661,8 +660,7 @@ const AgentDayBookMaster: React.FC<AgentDayBookMasterProps> = ({ voucherId: prop
               <span>🔒</span> लॉगिन दिनांक
             </span>
           </div>
-          <input
-            type="date"
+          <CbsDateInput
             readOnly
             disabled
             tabIndex={-1}

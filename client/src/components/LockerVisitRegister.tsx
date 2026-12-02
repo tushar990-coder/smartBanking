@@ -19,6 +19,7 @@ import {
 import SearchableSelect from './SearchableSelect';
 import { useAuth } from '../context/AuthContext';
 import { resolveWriteBranchId } from '../utils/branchAccess';
+import CbsDateInput from './common/CbsDateInput';
 
 interface AllotmentOption {
   allotmentID: number;
@@ -331,8 +332,7 @@ const LockerVisitRegister: React.FC = () => {
             </div>
             <div>
               <label className={labelClass}>तारीख (Visit Date) *</label>
-              <input
-                type="date"
+              <CbsDateInput
                 name="visitDate"
                 value={formData.visitDate}
                 onChange={handleChange}
@@ -483,15 +483,13 @@ const LockerVisitRegister: React.FC = () => {
         <div className="p-3 border-b border-slate-100 flex flex-col md:flex-row justify-between items-center gap-2 bg-slate-50/50">
           <div className="flex items-center space-x-2 w-full md:w-auto">
             <span className="text-xs font-bold text-slate-700">कालावधी:</span>
-            <input
-              type="date"
+            <CbsDateInput
               value={fromDate}
               onChange={(e) => setFromDate(e.target.value)}
               className="text-xs px-2 py-1 rounded border border-slate-300 bg-white"
             />
             <span className="text-xs text-slate-500">ते</span>
-            <input
-              type="date"
+            <CbsDateInput
               value={toDate}
               onChange={(e) => setToDate(e.target.value)}
               className="text-xs px-2 py-1 rounded border border-slate-300 bg-white"

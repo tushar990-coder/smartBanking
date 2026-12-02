@@ -20,6 +20,7 @@ import * as XLSX from 'xlsx';
 import CbsReportLayout, { CbsPaperSize, CbsSignatureTier } from './common/CbsReportLayout';
 import { useAuth } from '../context/AuthContext';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
+import CbsDateInput from './common/CbsDateInput';
 
 interface InvestmentAccount {
   investmentAccountID: number;
@@ -639,8 +640,7 @@ const InvestmentReports: React.FC = () => {
               <span>सर्व तारखा</span>
             </label>
             <Calendar className="w-3 h-3 text-slate-500" />
-            <input
-              type="date"
+            <CbsDateInput
               value={fromDate}
               onChange={(e) => setFromDate(e.target.value)}
               disabled={renewalAllDates}
@@ -649,8 +649,7 @@ const InvestmentReports: React.FC = () => {
               }`}
             />
             <span className="text-slate-400 text-xs">-</span>
-            <input
-              type="date"
+            <CbsDateInput
               value={toDate}
               onChange={(e) => setToDate(e.target.value)}
               disabled={renewalAllDates}

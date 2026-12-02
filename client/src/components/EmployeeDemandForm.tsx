@@ -17,6 +17,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { getBusinessDateStr } from '../utils/businessDateUtils';
 import { hasPermission } from '../utils/permissionUtils';
+import CbsDateInput from './common/CbsDateInput';
 
 interface BranchOption {
   branchID: number;
@@ -910,8 +911,7 @@ export default function EmployeeDemandForm({ onNavigate }: EmployeeDemandFormPro
 
           <div className="flex items-center gap-1.5">
             <label className="font-bold text-slate-700">दिनांक</label>
-            <input
-              type="date"
+            <CbsDateInput
               value={demandDate}
               onChange={(e) => setDemandDate(e.target.value)}
               className="border border-slate-300 rounded px-2 py-1 font-mono"

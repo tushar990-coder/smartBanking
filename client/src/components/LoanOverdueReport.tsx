@@ -14,6 +14,7 @@ import {
 import * as XLSX from 'xlsx';
 import { useAuth } from '../context/AuthContext';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
+import CbsDateInput from './common/CbsDateInput';
 
 interface OverdueLoanRow {
   loanAccountID: number;
@@ -374,8 +375,7 @@ export default function LoanOverdueReport({ onNavigate }: { onNavigate?: (tab: s
             {/* As of Date */}
             <div className="flex items-center gap-1">
               <label className="text-[11px] font-semibold text-gray-600 whitespace-nowrap">दिनांक:</label>
-              <input
-                type="date"
+              <CbsDateInput
                 value={toDate}
                 onChange={(e) => setToDate(e.target.value)}
                 className="h-6 border border-gray-300 rounded-sm px-1 text-[11px] font-medium bg-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary w-28"

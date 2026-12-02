@@ -12,6 +12,7 @@ import {
   Building2,
   Calendar
 } from 'lucide-react';
+import CbsDateInput from './common/CbsDateInput';
 
 interface ReportNode {
   id: number;
@@ -363,8 +364,7 @@ export default function ProfitAndLoss() {
             {/* Dates */}
             <div className="flex items-center gap-1">
               <label className="text-[11px] font-semibold text-gray-600 whitespace-nowrap">पासून:</label>
-              <input
-                type="date"
+              <CbsDateInput
                 value={fromDate}
                 onChange={(e) => setFromDate(e.target.value)}
                 className="h-6 border border-gray-300 rounded-sm px-1 text-[11px] font-medium bg-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary w-28"
@@ -373,8 +373,7 @@ export default function ProfitAndLoss() {
 
             <div className="flex items-center gap-1">
               <label className="text-[11px] font-semibold text-gray-600 whitespace-nowrap">पर्यंत:</label>
-              <input
-                type="date"
+              <CbsDateInput
                 value={toDate}
                 onChange={(e) => setToDate(e.target.value)}
                 className="h-6 border border-gray-300 rounded-sm px-1 text-[11px] font-medium bg-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary w-28"

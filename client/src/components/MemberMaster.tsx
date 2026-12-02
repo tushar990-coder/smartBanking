@@ -15,6 +15,7 @@ import BankLedgerSelect from './common/BankLedgerSelect';
 import DeceasedClaimSettlementModal from './DeceasedClaimSettlementModal';
 import ShareCertificatePreview from './ShareCertificatePreview';
 import VoucherPrint from './VoucherPrint';
+import CbsDateInput from './common/CbsDateInput';
 
 interface Customer extends CustomerOption {
   customerID: number;
@@ -1389,8 +1390,7 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2.5">
               <div>
                 <label className={labelClass}>अर्ज दिनांक (Application Date) <span className="text-red-500">*</span></label>
-                <input
-                  type="date"
+                <CbsDateInput
                   value={resolutionData.applicationDate}
                   max={cbsDate}
                   onChange={e => handleApplicationDateChange(e.target.value)}
@@ -1412,8 +1412,7 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
 
               <div>
                 <label className={labelClass}>ठराव दिनांक (Resolution Date) <span className="text-red-500">*</span></label>
-                <input
-                  type="date"
+                <CbsDateInput
                   value={resolutionData.resolutionDate}
                   min={resolutionData.applicationDate}
                   max={cbsDate}
@@ -1425,8 +1424,7 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
 
               <div>
                 <label className={labelClass}>सभासदत्व सुरू दिनांक (Joining Date) <span className="text-red-500">*</span></label>
-                <input
-                  type="date"
+                <CbsDateInput
                   value={resolutionData.joiningDate}
                   min={resolutionData.resolutionDate || resolutionData.applicationDate}
                   max={cbsDate}
@@ -1451,8 +1449,7 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
               {/* Row 1: Share Basic Allotment */}
               <div>
                 <label className={labelClass}>वाटप तारीख (Date) <span className="text-red-500">*</span></label>
-                <input
-                  type="date"
+                <CbsDateInput
                   required
                   readOnly={true}
                   disabled={true}

@@ -22,6 +22,7 @@ import {
   getLedgerName,
   getLedgerCode
 } from '../utils/bankLedgerUtils';
+import CbsDateInput from './common/CbsDateInput';
 
 type MisDisbursementMode = 'SavingTransfer' | 'LoanRecovery' | 'Suspense' | 'Bank' | 'Cash';
 
@@ -1322,8 +1323,7 @@ export const FdMisInterestPayout: React.FC = () => {
           {/* Payout Date */}
           <div>
             <label className="block text-[11px] font-medium text-gray-600 mb-0.5">वाटप तारीख (Date) *</label>
-            <input
-              type="date"
+            <CbsDateInput
               value={payoutDate}
               onChange={(e) => setPayoutDate(e.target.value)}
               className="w-full border border-gray-300 rounded-sm px-2 py-1 text-xs focus:outline-none focus:border-primary bg-white"

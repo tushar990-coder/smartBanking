@@ -43,40 +43,6 @@ export default function LockerDashboard({ onNavigate }: LockerDashboardProps) {
   const [recentVisits, setRecentVisits] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
 
-  const getInitialTheme = () => {
-    return document.documentElement.getAttribute('data-theme') || 
-           localStorage.getItem('app-theme') || 
-           'wine-red';
-  };
-
-  const [appTheme, setAppTheme] = useState(getInitialTheme);
-
-  useEffect(() => {
-    const updateTheme = () => {
-      const current = document.documentElement.getAttribute('data-theme') || 
-                      localStorage.getItem('app-theme') || 
-                      'wine-red';
-      setAppTheme(current);
-    };
-
-    window.addEventListener('storage', updateTheme);
-
-    const observer = new MutationObserver((mutations) => {
-      mutations.forEach((mutation) => {
-        if (mutation.type === 'attributes' && mutation.attributeName === 'data-theme') {
-          updateTheme();
-        }
-      });
-    });
-
-    observer.observe(document.documentElement, { attributes: true });
-
-    return () => {
-      window.removeEventListener('storage', updateTheme);
-      observer.disconnect();
-    };
-  }, []);
-
   const selectedBranchId = getEffectiveBranchId(user, localStorage.getItem('globalBranchId'));
 
   const fetchDashboardData = async () => {
@@ -123,103 +89,36 @@ export default function LockerDashboard({ onNavigate }: LockerDashboardProps) {
     }
   };
 
-  const getThemeConfig = () => {
-    switch (appTheme) {
-      case 'green':
-        return {
-          bgGrad: 'from-emerald-50/40 via-slate-50 to-teal-50/30',
-          accentBg: 'bg-emerald-400/10',
-          textDark: 'text-emerald-950',
-          textSub: 'text-emerald-700',
-          badgeBg: 'bg-emerald-100 text-emerald-800 border-emerald-300',
-          cardBorder: 'border-emerald-200/80 shadow-emerald-100',
-          btnBorder: 'border-emerald-200/90 shadow-emerald-950/30 group-hover:shadow-emerald-500/50',
-          bannerGrad: 'from-emerald-950 via-[#0E8A5A] to-teal-900',
-          bannerBorder: 'border-emerald-400/30',
-          bannerMetricBg: 'bg-emerald-900/40 border-emerald-400/30',
-          bannerSubText: 'text-emerald-200',
-          featureIconBg: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-          featureCardBorder: 'border-emerald-200/80 hover:border-emerald-400',
-          backBtnHover: 'hover:bg-emerald-50 hover:text-emerald-800 hover:border-emerald-300',
-          accentText: 'text-emerald-700',
-          progressGrad: 'from-emerald-500 to-teal-600',
-          tableHeadBg: 'bg-emerald-50/70 text-emerald-950 border-emerald-200',
-          gradients: [
-            'from-emerald-400 via-emerald-600 to-teal-950',
-            'from-green-400 via-emerald-600 to-emerald-950',
-            'from-emerald-400 via-green-600 to-teal-950',
-            'from-teal-400 via-emerald-700 to-slate-900',
-            'from-emerald-400 via-teal-600 to-green-950',
-            'from-green-400 via-emerald-600 to-teal-900',
-            'from-emerald-400 via-green-700 to-teal-950',
-            'from-teal-400 via-emerald-800 to-slate-950'
-          ]
-        };
-      case 'blue':
-        return {
-          bgGrad: 'from-[#FDF2EE]/60 via-[#FFFBF7] to-[#FEF3E2]/60',
-          accentBg: 'bg-amber-400/10',
-          textDark: 'text-[#4A1410]',
-          textSub: 'text-[#7C2418]',
-          badgeBg: 'bg-amber-100 text-[#7C2418] border-amber-300',
-          cardBorder: 'border-amber-200/80 shadow-amber-200',
-          btnBorder: 'border-amber-200/90 shadow-[#5A1A14]/25 group-hover:shadow-[#7C2418]/45',
-          bannerGrad: 'from-[#5A1A14] via-[#9A3412] to-[#D97706]',
-          bannerBorder: 'border-amber-400/30',
-          bannerMetricBg: 'bg-[#5A1A14]/40 border-amber-400/30',
-          bannerSubText: 'text-amber-200',
-          featureIconBg: 'bg-amber-50 text-[#9A3412] border-amber-200',
-          featureCardBorder: 'border-amber-200/80 hover:border-amber-400',
-          backBtnHover: 'hover:bg-amber-50 hover:text-[#7C2418] hover:border-amber-300',
-          accentText: 'text-[#9A3412]',
-          progressGrad: 'from-[#7C2418] to-[#D97706]',
-          tableHeadBg: 'bg-amber-50/70 text-[#4A1410] border-amber-200',
-          gradients: [
-            'from-amber-200 via-[#B44814] to-[#D97706]',
-            'from-cyan-400 via-[#B44814] to-[#D97706]',
-            'from-amber-200 via-[#B44814] to-[#D97706]',
-            'from-[#7C2418] via-[#B44814] to-slate-900',
-            'from-cyan-500 via-[#B44814] to-[#D97706]',
-            'from-amber-200 via-[#B44814] to-[#D97706]',
-            'from-amber-200 via-[#B44814] to-[#D97706]',
-            'from-amber-200 via-[#B44814] to-slate-950'
-          ]
-        };
-      case 'wine-red':
-      default:
-        return {
-          bgGrad: 'from-rose-50/40 via-slate-50 to-pink-50/30',
-          accentBg: 'bg-rose-400/10',
-          textDark: 'text-[#4c0519]',
-          textSub: 'text-[#880e4f]',
-          badgeBg: 'bg-rose-100 text-[#880e4f] border-rose-300',
-          cardBorder: 'border-rose-200/80 shadow-rose-100/60',
-          btnBorder: 'border-rose-200/90 shadow-[#42051a]/40 group-hover:shadow-rose-600/50',
-          bannerGrad: 'from-[#380413] via-[#880E4F] to-[#4c0519]',
-          bannerBorder: 'border-rose-400/30',
-          bannerMetricBg: 'bg-pink-950/40 border-rose-400/30',
-          bannerSubText: 'text-pink-200',
-          featureIconBg: 'bg-rose-50 text-[#880e4f] border-rose-200',
-          featureCardBorder: 'border-rose-200/80 hover:border-rose-400',
-          backBtnHover: 'hover:bg-rose-50 hover:text-[#880e4f] hover:border-rose-300',
-          accentText: 'text-[#880e4f]',
-          progressGrad: 'from-rose-500 to-[#880e4f]',
-          tableHeadBg: 'bg-rose-50/70 text-[#4c0519] border-rose-200',
-          gradients: [
-            'from-rose-400 via-[#9b1142] to-[#42051a]',
-            'from-pink-400 via-[#880e4f] to-[#3a0017]',
-            'from-rose-400 via-[#831843] to-[#400318]',
-            'from-red-400 via-[#7f1d1d] to-[#3f0708]',
-            'from-rose-400 via-[#9f1239] to-[#4c0519]',
-            'from-pink-400 via-[#9d174d] to-[#470624]',
-            'from-rose-400 via-[#881337] to-[#380413]',
-            'from-red-400 via-[#9b1142] to-[#4c0519]'
-          ]
-        };
-    }
+  // Unified Pastel Maroon Gold palette
+  const themeCfg = {
+    bgGrad: 'from-[#FDF2EE]/60 via-[#FFFBF7] to-[#FEF3E2]/60',
+    accentBg: 'bg-amber-400/10',
+    textDark: 'text-[#4A1410]',
+    textSub: 'text-[#7C2418]',
+    badgeBg: 'bg-amber-100 text-[#7C2418] border-amber-300',
+    cardBorder: 'border-amber-200/80 shadow-amber-200',
+    btnBorder: 'border-amber-200/90 shadow-[#5A1A14]/25 group-hover:shadow-[#7C2418]/45',
+    bannerGrad: 'from-[#5A1A14] via-[#9A3412] to-[#D97706]',
+    bannerBorder: 'border-amber-400/30',
+    bannerMetricBg: 'bg-[#5A1A14]/40 border-amber-400/30',
+    bannerSubText: 'text-amber-200',
+    featureIconBg: 'bg-amber-50 text-[#9A3412] border-amber-200',
+    featureCardBorder: 'border-amber-200/80 hover:border-amber-400',
+    backBtnHover: 'hover:bg-amber-50 hover:text-[#7C2418] hover:border-amber-300',
+    accentText: 'text-[#9A3412]',
+    progressGrad: 'from-[#7C2418] to-[#D97706]',
+    tableHeadBg: 'bg-amber-50/70 text-[#4A1410] border-amber-200',
+    gradients: [
+      'from-amber-200 via-[#B44814] to-[#D97706]',
+      'from-amber-300 via-[#9A3412] to-[#7C2418]',
+      'from-amber-200 via-[#B44814] to-[#D97706]',
+      'from-[#7C2418] via-[#B44814] to-[#5A1A14]',
+      'from-orange-300 via-[#B44814] to-[#D97706]',
+      'from-amber-200 via-[#9A3412] to-[#7C2418]',
+      'from-amber-200 via-[#B44814] to-[#D97706]',
+      'from-amber-300 via-[#B44814] to-[#5A1A14]'
+    ]
   };
-
-  const themeCfg = getThemeConfig();
 
   const safeAllotments = Array.isArray(allotments) ? allotments : [];
   const safeVisits = Array.isArray(recentVisits) ? recentVisits : [];

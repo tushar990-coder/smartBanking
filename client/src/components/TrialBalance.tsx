@@ -14,6 +14,7 @@ import {
   BookOpen,
   FileText,
 } from 'lucide-react';
+import CbsDateInput from './common/CbsDateInput';
 
 interface ReportNode {
   id: number;
@@ -846,8 +847,7 @@ export default function TrialBalance() {
       {/* Dates */}
       <div className="flex items-center gap-1">
         <label className="text-[10.5px] font-semibold text-slate-700 whitespace-nowrap">पासून:</label>
-        <input
-          type="date"
+        <CbsDateInput
           value={fromDate}
           onChange={e => setFromDate(e.target.value)}
           className="h-6 border border-slate-300 rounded px-1 text-[10.5px] font-mono bg-white focus:outline-none focus:border-primary"
@@ -856,8 +856,7 @@ export default function TrialBalance() {
 
       <div className="flex items-center gap-1">
         <label className="text-[10.5px] font-semibold text-slate-700 whitespace-nowrap">पर्यंत:</label>
-        <input
-          type="date"
+        <CbsDateInput
           value={toDate}
           onChange={e => setToDate(e.target.value)}
           className="h-6 border border-slate-300 rounded px-1 text-[10.5px] font-mono bg-white focus:outline-none focus:border-primary"

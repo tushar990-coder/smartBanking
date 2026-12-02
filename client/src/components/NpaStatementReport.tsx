@@ -3,6 +3,7 @@ import axios from 'axios';
 import { ArrowLeft, Printer, ShieldAlert } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
+import CbsDateInput from './common/CbsDateInput';
 
 interface NpaStatementReportProps {
   onBack?: () => void;
@@ -184,8 +185,7 @@ const NpaStatementReport: React.FC<NpaStatementReportProps> = ({ onBack }) => {
 
           <div className="flex items-center gap-1">
             <label className="text-[11px] font-bold text-slate-600">दिनांक:</label>
-            <input
-              type="date"
+            <CbsDateInput
               value={selectedDate}
               onChange={(e) => setSelectedDate(e.target.value)}
               className="h-6 border border-slate-300 rounded-sm px-1.5 text-[11px] font-mono font-bold bg-white focus:outline-none focus:border-primary"

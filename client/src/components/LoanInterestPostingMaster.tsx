@@ -14,6 +14,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import CbsDateInput from './common/CbsDateInput';
 
 interface Branch {
   branchID: number;
@@ -377,8 +378,7 @@ const LoanInterestPostingMaster: React.FC<LoanInterestPostingMasterProps> = ({ o
               <label className="text-[11px] font-bold text-slate-700 whitespace-nowrap">
                 आकारणी अखेर तारीख:
               </label>
-              <input
-                type="date"
+              <CbsDateInput
                 value={postingDate}
                 onChange={(e) => {
                   setPostingDate(e.target.value);

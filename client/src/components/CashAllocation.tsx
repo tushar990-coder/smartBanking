@@ -14,6 +14,7 @@ import {
   Building,
   LayoutDashboard
 } from 'lucide-react';
+import CbsDateInput from './common/CbsDateInput';
 
 const fmt = (n: number) => '₹ ' + (Number(n) || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
@@ -334,8 +335,7 @@ export default function CashAllocation({ onNavigate, initialToCashierId }: CashA
                 <div className="space-y-3.5">
                   <div>
                     <label className="block font-bold text-gray-700 mb-1">तारीख *</label>
-                    <input 
-                      type="date"
+                    <CbsDateInput
                       required
                       value={formData.allocationDate}
                       onChange={(e) => setFormData({ ...formData, allocationDate: e.target.value })}
@@ -470,8 +470,7 @@ export default function CashAllocation({ onNavigate, initialToCashierId }: CashA
                 <div className="flex items-center gap-2">
                   <div className="flex items-center bg-slate-100 border border-gray-200 rounded-sm px-2.5 py-1 text-xs">
                     <Calendar size={13} className="mr-1.5 text-gray-500" />
-                    <input 
-                      type="date"
+                    <CbsDateInput
                       value={filterDate}
                       onChange={(e) => setFilterDate(e.target.value)}
                       className="bg-transparent font-semibold outline-none cursor-pointer text-gray-800 text-[11px]"

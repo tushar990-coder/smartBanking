@@ -14,6 +14,7 @@ import BankLedgerSelect from './common/BankLedgerSelect';
 import { useAuth } from '../context/AuthContext';
 import { getBusinessDateStr, parseYmdAsLocalDate, formatLocalYmd } from '../utils/businessDateUtils';
 import { isHeadOfficeUser, getEffectiveBranchId } from '../utils/branchAccess';
+import CbsDateInput from './common/CbsDateInput';
 
 interface ExecutionRecord {
   executionId: number;
@@ -489,7 +490,7 @@ export default function Sec101ExecutionAuctionMaster({
                 </div>
                 <div>
                   <label className="text-[10px] font-bold text-gray-700">वॉरंट जारी दिनांक (Order Date):</label>
-                  <input type="date" value={orderDate} onChange={(e) => setOrderDate(e.target.value)} className="w-full mt-0.5 border border-gray-300 rounded-sm px-2 py-1 text-xs focus:border-primary focus:ring-1 focus:ring-primary outline-none" />
+                  <CbsDateInput value={orderDate} onChange={(e) => setOrderDate(e.target.value)} className="w-full mt-0.5 border border-gray-300 rounded-sm px-2 py-1 text-xs focus:border-primary focus:ring-1 focus:ring-primary outline-none" />
                 </div>
               </div>
 
@@ -531,11 +532,11 @@ export default function Sec101ExecutionAuctionMaster({
                   <div className="grid grid-cols-2 gap-2">
                     <div>
                       <label className="text-[10px] font-bold text-rose-950">जाहीरनामा दिनांक (ऐच्छिक):</label>
-                      <input type="date" value={auctionNoticeDate} onChange={(e) => setAuctionNoticeDate(e.target.value)} className="w-full mt-0.5 border border-gray-300 rounded-sm px-2 py-1 text-xs bg-white" />
+                      <CbsDateInput value={auctionNoticeDate} onChange={(e) => setAuctionNoticeDate(e.target.value)} className="w-full mt-0.5 border border-gray-300 rounded-sm px-2 py-1 text-xs bg-white" />
                     </div>
                     <div>
                       <label className="text-[10px] font-bold text-rose-950">लिलाव दिनांक (ऐच्छिक):</label>
-                      <input type="date" value={auctionDate} onChange={(e) => setAuctionDate(e.target.value)} className="w-full mt-0.5 border border-gray-300 rounded-sm px-2 py-1 text-xs bg-white" />
+                      <CbsDateInput value={auctionDate} onChange={(e) => setAuctionDate(e.target.value)} className="w-full mt-0.5 border border-gray-300 rounded-sm px-2 py-1 text-xs bg-white" />
                     </div>
                   </div>
                 </div>
@@ -694,7 +695,7 @@ export default function Sec101ExecutionAuctionMaster({
             {nextStageStatus === 'ATTACHED' && (
               <div>
                 <label className="font-bold text-gray-700">जप्ती पंचनामा दिनांक:</label>
-                <input type="date" value={stPanchanamaDate} onChange={(e) => setStPanchanamaDate(e.target.value)} className="w-full mt-1 border border-gray-300 rounded-sm px-2.5 py-1.5 focus:border-primary focus:ring-1 focus:ring-primary outline-none" />
+                <CbsDateInput value={stPanchanamaDate} onChange={(e) => setStPanchanamaDate(e.target.value)} className="w-full mt-1 border border-gray-300 rounded-sm px-2.5 py-1.5 focus:border-primary focus:ring-1 focus:ring-primary outline-none" />
               </div>
             )}
 
@@ -703,11 +704,11 @@ export default function Sec101ExecutionAuctionMaster({
                 <div className="grid grid-cols-2 gap-2">
                   <div>
                     <label className="font-bold text-gray-700">लिलाव जाहीरनामा दिनांक:</label>
-                    <input type="date" value={stAuctionNoticeDate} onChange={(e) => setStAuctionNoticeDate(e.target.value)} className="w-full mt-1 border border-gray-300 rounded-sm px-2 py-1 bg-white" />
+                    <CbsDateInput value={stAuctionNoticeDate} onChange={(e) => setStAuctionNoticeDate(e.target.value)} className="w-full mt-1 border border-gray-300 rounded-sm px-2 py-1 bg-white" />
                   </div>
                   <div>
                     <label className="font-bold text-gray-700">नियोजित लिलाव दिनांक (३० दिवसांनंतर):</label>
-                    <input type="date" value={stAuctionDate} onChange={(e) => setStAuctionDate(e.target.value)} className="w-full mt-1 border border-gray-300 rounded-sm px-2 py-1 bg-white" />
+                    <CbsDateInput value={stAuctionDate} onChange={(e) => setStAuctionDate(e.target.value)} className="w-full mt-1 border border-gray-300 rounded-sm px-2 py-1 bg-white" />
                   </div>
                 </div>
                 <div>
@@ -744,7 +745,7 @@ export default function Sec101ExecutionAuctionMaster({
                   </div>
                   <div>
                     <label className="font-bold text-gray-700">उर्वरित मुदत दिनांक:</label>
-                    <input type="date" value={stBalanceDueDate} onChange={(e) => setStBalanceDueDate(e.target.value)} className="w-full mt-1 border border-gray-300 rounded-sm px-2 py-1 bg-white" />
+                    <CbsDateInput value={stBalanceDueDate} onChange={(e) => setStBalanceDueDate(e.target.value)} className="w-full mt-1 border border-gray-300 rounded-sm px-2 py-1 bg-white" />
                   </div>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
@@ -754,7 +755,7 @@ export default function Sec101ExecutionAuctionMaster({
                   </div>
                   <div>
                     <label className="font-bold text-gray-700">विक्री दाखला दिनांक:</label>
-                    <input type="date" value={stSaleCertDate} onChange={(e) => setStSaleCertDate(e.target.value)} className="w-full mt-1 border border-gray-300 rounded-sm px-2 py-1 bg-white" />
+                    <CbsDateInput value={stSaleCertDate} onChange={(e) => setStSaleCertDate(e.target.value)} className="w-full mt-1 border border-gray-300 rounded-sm px-2 py-1 bg-white" />
                   </div>
                 </div>
               </div>
@@ -798,7 +799,7 @@ export default function Sec101ExecutionAuctionMaster({
               </div>
               <div>
                 <label className="font-bold text-gray-700">सेटलमेंट दिनांक:</label>
-                <input type="date" value={settleDate} onChange={(e) => setSettleDate(e.target.value)} className="w-full mt-1 border border-gray-300 rounded-sm px-2.5 py-1.5 focus:border-primary focus:ring-1 focus:ring-primary outline-none" />
+                <CbsDateInput value={settleDate} onChange={(e) => setSettleDate(e.target.value)} className="w-full mt-1 border border-gray-300 rounded-sm px-2.5 py-1.5 focus:border-primary focus:ring-1 focus:ring-primary outline-none" />
               </div>
             </div>
 

@@ -34,6 +34,7 @@ import {
 import SearchableSelect from './SearchableSelect';
 import CustomerSearchSelect from './common/CustomerSearchSelect';
 import { getCachedMasterData } from '../utils/apiCache';
+import CbsDateInput from './common/CbsDateInput';
 
 interface Member {
   customerID?: number;
@@ -1159,8 +1160,7 @@ export default function RdAccountOpening({
                     <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
                       <div className="sm:col-span-4">
                         <label className={labelClass}>खाते उघडल्याची तारीख <span className="text-red-500">*</span></label>
-                        <input
-                          type="date"
+                        <CbsDateInput
                           name="openingDate"
                           value={formData.openingDate}
                           onChange={handleChange}

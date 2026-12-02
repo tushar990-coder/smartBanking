@@ -4,6 +4,7 @@ import SearchableSelect from './SearchableSelect';
 import BankLedgerSelect from './common/BankLedgerSelect';
 import { RotateCcw, Trash2, CheckCircle, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import CbsDateInput from './common/CbsDateInput';
 
 interface SavingAccount {
   savingAccountID: number;
@@ -482,8 +483,7 @@ const SavingAccountClosingMaster: React.FC<SavingAccountClosingMasterProps> = ({
 
               <div>
                 <label className="block text-xs font-semibold text-gray-700 mb-0.5">बंद करण्याची तारीख *</label>
-                <input
-                  type="date"
+                <CbsDateInput
                   name="closureDate"
                   value={formData.closureDate}
                   onChange={handleInputChange}

@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
+import CbsDateInput from './common/CbsDateInput';
 
 interface NpaRegisterDto {
   loanAccountID: number;
@@ -514,8 +515,7 @@ export default function NpaRegister({ onNavigate }: NpaRegisterProps) {
 
             <div className="flex items-center gap-1">
               <label className="text-[11px] font-bold text-slate-600 whitespace-nowrap">दिनांक:</label>
-              <input
-                type="date"
+              <CbsDateInput
                 value={asOfDate}
                 onChange={(e) => setAsOfDate(e.target.value)}
                 className="h-6 border border-slate-300 rounded-sm px-1.5 text-[11px] font-mono font-bold bg-white text-slate-900 focus:outline-none focus:border-primary"

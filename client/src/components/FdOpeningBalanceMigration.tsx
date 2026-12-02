@@ -30,6 +30,7 @@ import {
 import * as XLSX from 'xlsx';
 import { FdInterestScheduleModal } from './FdInterestScheduleModal';
 import { generateFdInterestSchedule, FdScheduleSummary } from '../utils/fdInterestSchedule';
+import CbsDateInput from './common/CbsDateInput';
 
 interface ScheduleModalData {
   summary: FdScheduleSummary;
@@ -163,6 +164,7 @@ const FdOpeningBalanceMigration: React.FC = () => {
   const [editingAccountId, setEditingAccountId] = useState<number | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [modalSchemeId, setModalSchemeId] = useState<number | 'ALL'>('ALL');
+  const [modalStatusFilter, setModalStatusFilter] = useState<'ALL' | 'Active' | 'Closed'>('ALL');
   const [isManualMaturityEdited, setIsManualMaturityEdited] = useState(false);
   const [isManualMaturityDateEdited, setIsManualMaturityDateEdited] = useState(false);
   const [matchedSlab, setMatchedSlab] = useState<FdSchemeInterestSlab | null>(null);
@@ -1269,13 +1271,38 @@ const FdOpeningBalanceMigration: React.FC = () => {
     return details ? `${fullName} (${details})` : fullName;
   };
 
+  const customerLookupMap = React.useMemo(() => {
+    const m = new Map<number, any>();
+    (Array.isArray(customers) ? customers : []).forEach((c: any) => {
+      const id = Number(c.customerID || c.id || c.customerId || 0);
+      if (id > 0) m.set(id, c);
+    });
+    return m;
+  }, [customers]);
+
+  const branchLookupMap = React.useMemo(() => {
+    const m = new Map<number, string>();
+    (Array.isArray(branches) ? branches : []).forEach((b: any) => {
+      const id = Number(b.branchID || b.id || 0);
+      if (id > 0) m.set(id, b.branchName || '');
+    });
+    return m;
+  }, [branches]);
+
   const filteredAccounts = (Array.isArray(migratedAccounts) ? migratedAccounts : [])
     .filter((acc) => {
       if (modalSchemeId !== 'ALL' && getSchemeId(acc) !== modalSchemeId) {
         return false;
       }
+      if (modalStatusFilter !== 'ALL') {
+        const st = (acc.status || 'Active') === 'Active' ? 'Active' : 'Closed';
+        if (st !== modalStatusFilter) return false;
+      }
       if (!searchTerm.trim()) return true;
       const term = searchTerm.toLowerCase();
+      const custObj = acc.customerID ? customerLookupMap.get(Number(acc.customerID)) : null;
+      const mobile = String((acc as any).mobileNo || custObj?.mobileNo || '');
+      const branchNm = (acc as any).branchName || (acc.branchID ? branchLookupMap.get(Number(acc.branchID)) : '') || '';
       return (
         (acc.accountNo && acc.accountNo.toLowerCase().includes(term)) ||
         (acc.legacyAccountNumber && acc.legacyAccountNumber.toLowerCase().includes(term)) ||
@@ -1283,10 +1310,17 @@ const FdOpeningBalanceMigration: React.FC = () => {
         (acc.memberName && acc.memberName.toLowerCase().includes(term)) ||
         (acc.cifNo && acc.cifNo.toLowerCase().includes(term)) ||
         (acc.memberCode && acc.memberCode.toLowerCase().includes(term)) ||
-        (acc.schemeName && acc.schemeName.toLowerCase().includes(term))
+        (mobile && mobile.toLowerCase().includes(term)) ||
+        (branchNm && branchNm.toLowerCase().includes(term)) ||
+        (acc.schemeName && acc.schemeName.toLowerCase().includes(term)) ||
+        (acc.nomineeName && acc.nomineeName.toLowerCase().includes(term))
       );
     })
     .sort((a, b) => (a.accountNo || '').localeCompare(b.accountNo || '') || (a.fdAccountID - b.fdAccountID));
+
+  const filteredDepositTotal = filteredAccounts.reduce((sum, a) => sum + (a.depositAmount || 0), 0);
+  const filteredMaturityTotal = filteredAccounts.reduce((sum, a) => sum + (a.maturityAmount || 0), 0);
+  const filteredAccruedTotal = filteredAccounts.reduce((sum, a) => sum + (a.legacyAccruedInt || 0), 0);
 
   // KPI Calculations
   const totalDepositAmount = (Array.isArray(migratedAccounts) ? migratedAccounts : []).reduce((sum, a) => sum + (a.depositAmount || 0), 0);
@@ -1303,41 +1337,44 @@ const FdOpeningBalanceMigration: React.FC = () => {
     getSchemeId(s) === Number(formData.fdSchemeID)
   );
 
-  const labelClass = 'block text-[11px] font-bold text-gray-700 mb-0.5';
-  const inputClass = 'w-full text-[11px] border border-gray-300 rounded-sm px-2 py-1 focus:ring-1 focus:ring-primary focus:border-primary focus:outline-none bg-white text-gray-900 font-medium transition duration-150 h-[28px]';
+  const labelClass = 'block text-[11px] font-bold text-[#5A1A14] mb-0.5';
+  const inputClass = 'w-full text-[11px] border border-amber-300/80 rounded-md px-2 py-1 focus:ring-2 focus:ring-[#B44814]/20 focus:border-[#B44814] focus:outline-none bg-white text-[#4A1410] font-medium transition duration-150 h-[28px]';
 
   return (
-    <div className="p-2 sm:p-3 max-w-6xl mx-auto min-h-screen flex flex-col bg-slate-50 text-[11px] font-sans">
+    <div className="p-2.5 sm:p-3.5 max-w-6xl mx-auto min-h-full flex flex-col cbs-page-canvas text-[11px] font-sans">
       
-      {/* Top Sleek CBS Header Banner */}
-      <div className="bg-white px-3.5 py-2.5 rounded-sm shadow-xs border border-gray-200 border-b-2 border-primary mb-3 flex flex-wrap justify-between items-center gap-2">
+      {/* Top Sleek Pastel Maroon Gold Header Banner */}
+      <div className="cbs-top-banner rounded-xl px-4 py-2.5 mb-3 flex flex-wrap justify-between items-center gap-2">
         <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded bg-primary/10 border border-primary/20 flex items-center justify-center text-primary shadow-2xs">
-            <Landmark size={18} className="stroke-[2.5]" />
+          <div
+            className="w-8 h-8 rounded-lg text-white flex items-center justify-center shadow-sm border border-amber-200/60 shrink-0"
+            style={{ background: 'linear-gradient(135deg, #7C2418 0%, #B44814 55%, #D97706 100%)' }}
+          >
+            <Landmark size={17} className="stroke-[2.4]" />
           </div>
           <div>
-            <h1 className="text-sm font-bold text-gray-900 tracking-tight flex items-center gap-2">
+            <h1 className="text-sm font-extrabold text-[#4A1410] tracking-tight flex items-center gap-2 flex-wrap">
               <span>मुदत ठेव सुरुवातीची शिल्लक स्थलांतर</span>
-              <span className="text-[10px] font-semibold text-primary font-mono hidden sm:inline">(FD Opening Balance Migration)</span>
+              <span className="text-[10px] font-semibold text-[#9A3412] font-mono hidden sm:inline">(FD Opening Balance Migration)</span>
               {editingAccountId && (
-                <span className="bg-amber-100 text-amber-900 text-[10px] font-black px-2 py-0.5 rounded-full border border-amber-300 animate-pulse">
+                <span className="bg-amber-100 text-[#7C2418] text-[10px] font-black px-2 py-0.5 rounded-full border border-amber-300 animate-pulse">
                   ✏️ संपादन चालू (#{editingAccountId})
                 </span>
               )}
             </h1>
-            <p className="text-[11px] text-gray-500 font-medium">
+            <p className="text-[11px] text-[#7A5243] font-medium">
               ३१ मार्च पूर्वीची जुनी मुदत ठेव खाती, पावती क्रमांक, मुद्दल रक्कम, व्याजदर व मुदतपूर्ती रक्कम स्थलांतर व्यवस्थापन
             </p>
           </div>
         </div>
 
         {/* Action Controls */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           {editingAccountId && (
             <button
               type="button"
               onClick={resetForm}
-              className="px-2.5 py-1 bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-sm text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
+              className="px-2.5 py-1.5 bg-amber-100/80 hover:bg-amber-200/80 text-[#5A1A14] border border-amber-300 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
               title="संपादन रद्द करा"
             >
               <RotateCcw className="w-3.5 h-3.5" />
@@ -1348,10 +1385,10 @@ const FdOpeningBalanceMigration: React.FC = () => {
           <button
             type="button"
             onClick={resetForm}
-            className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-sm text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
+            className="px-2.5 py-1.5 bg-white/90 hover:bg-amber-50 text-[#5A1A14] border border-amber-300/90 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
             title="नवीन फॉर्म रिकामा करा"
           >
-            <Plus className="w-3.5 h-3.5" />
+            <Plus className="w-3.5 h-3.5 text-[#B44814]" />
             <span>नवीन नोंद</span>
           </button>
 
@@ -1360,7 +1397,7 @@ const FdOpeningBalanceMigration: React.FC = () => {
             type="button"
             onClick={handleSyncFinancialStatements}
             disabled={syncingFinancials}
-            className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-sm text-xs font-bold flex items-center gap-1.5 transition-all shadow-xs cursor-pointer disabled:opacity-50"
+            className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all shadow-xs cursor-pointer disabled:opacity-50"
             title="मुदत ठेव सुरुवातीची शिल्लक व साचलेले व्याज आर्थिक पत्रके (ताळेबंद / तेरीज) सह सिंक करा"
           >
             <Scale className={`w-3.5 h-3.5 ${syncingFinancials ? 'animate-spin' : ''}`} />
@@ -1374,7 +1411,7 @@ const FdOpeningBalanceMigration: React.FC = () => {
               fetchMigratedAccounts();
               setShowMigratedModal(true);
             }}
-            className="px-3.5 py-1.5 bg-primary hover:opacity-90 text-white rounded-sm text-xs font-bold flex items-center gap-1.5 transition-all shadow-xs cursor-pointer"
+            className="cbs-btn-primary px-3.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer"
             title="सर्व स्थलांतरित मुदत ठेव यादी पॉप-अप मध्ये पहा"
           >
             <Layers className="w-4 h-4" />
@@ -1384,70 +1421,70 @@ const FdOpeningBalanceMigration: React.FC = () => {
       </div>
 
       {/* Summary KPI Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-primary/10 text-primary border border-primary/20 rounded">
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 mb-3">
+        <div className="cbs-card p-2.5 flex items-center gap-2.5">
+          <div className="p-2 bg-orange-50 text-[#9A3412] border border-amber-200 rounded-lg">
             <Landmark className="w-4 h-4" />
           </div>
           <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">एकूण स्थलांतरित FD</div>
-            <div className="text-sm font-black text-gray-900">{migratedAccounts.length}</div>
+            <div className="text-[10px] text-[#7A5243] font-bold uppercase tracking-wider">एकूण स्थलांतरित FD</div>
+            <div className="text-sm font-black text-[#4A1410]">{migratedAccounts.length}</div>
           </div>
         </div>
 
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded">
+        <div className="cbs-card p-2.5 flex items-center gap-2.5">
+          <div className="p-2 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-lg">
             <IndianRupee className="w-4 h-4" />
           </div>
           <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">एकूण ठेव मुद्दल (₹)</div>
-            <div className="text-sm font-black text-emerald-800">₹{totalDepositAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
+            <div className="text-[10px] text-[#7A5243] font-bold uppercase tracking-wider">एकूण ठेव मुद्दल (₹)</div>
+            <div className="text-sm font-black text-emerald-800 font-mono">₹{totalDepositAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
           </div>
         </div>
 
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-orange-50 text-[#9A3412] border border-amber-200 rounded">
+        <div className="cbs-card p-2.5 flex items-center gap-2.5">
+          <div className="p-2 bg-amber-50 text-[#B44814] border border-amber-200 rounded-lg">
             <Percent className="w-4 h-4" />
           </div>
           <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">सरासरी व्याजदर</div>
+            <div className="text-[10px] text-[#7A5243] font-bold uppercase tracking-wider">सरासरी व्याजदर</div>
             <div className="text-sm font-black text-[#4A1410]">{avgRate}% p.a.</div>
           </div>
         </div>
 
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-amber-50 text-amber-700 border border-amber-200 rounded">
+        <div className="cbs-card p-2.5 flex items-center gap-2.5">
+          <div className="p-2 bg-amber-50 text-amber-700 border border-amber-200 rounded-lg">
             <Calendar className="w-4 h-4" />
           </div>
           <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">साचलेले जुने व्याज (₹)</div>
-            <div className="text-sm font-black text-amber-800">₹{totalAccruedInt.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
+            <div className="text-[10px] text-[#7A5243] font-bold uppercase tracking-wider">साचलेले जुने व्याज (₹)</div>
+            <div className="text-sm font-black text-[#7C2418] font-mono">₹{totalAccruedInt.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
           </div>
         </div>
       </div>
 
       {/* Alert Messages */}
       {error && (
-        <div className="mb-3 p-2 bg-rose-50 border border-rose-300 text-rose-800 rounded-sm flex items-center gap-2 text-xs font-bold shadow-2xs">
+        <div className="mb-3 p-2.5 bg-rose-50 border border-rose-300 text-rose-800 rounded-lg flex items-center gap-2 text-xs font-bold shadow-2xs">
           <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
           <span className="flex-1">{error}</span>
-          <button onClick={() => setError('')} className="font-bold text-gray-400 hover:text-gray-600 text-sm cursor-pointer">×</button>
+          <button onClick={() => setError('')} className="font-bold text-rose-400 hover:text-rose-700 text-sm cursor-pointer">×</button>
         </div>
       )}
 
       {success && (
-        <div className="mb-3 p-2 bg-emerald-50 border border-emerald-300 text-emerald-800 rounded-sm flex items-center gap-2 text-xs font-bold shadow-2xs">
+        <div className="mb-3 p-2.5 bg-emerald-50 border border-emerald-300 text-emerald-800 rounded-lg flex items-center gap-2 text-xs font-bold shadow-2xs">
           <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />
           <span className="flex-1">{success}</span>
-          <button onClick={() => setSuccess('')} className="font-bold text-gray-400 hover:text-gray-600 text-sm cursor-pointer">×</button>
+          <button onClick={() => setSuccess('')} className="font-bold text-emerald-500 hover:text-emerald-700 text-sm cursor-pointer">×</button>
         </div>
       )}
 
       {/* MAIN SINGLE UNIFIED FORM */}
       <div 
         ref={formContainerRef}
-        className={`bg-white p-3.5 sm:p-4 rounded-sm shadow-xs border space-y-3 transition-all duration-300 ${
-          editingAccountId ? 'border-primary ring-2 ring-primary/20 bg-amber-50/20' : 'border-gray-200'
+        className={`cbs-card p-3.5 sm:p-4 space-y-3 transition-all duration-300 ${
+          editingAccountId ? '!border-[#B44814] ring-2 ring-[#B44814]/20 !bg-[#FFFBF7]' : ''
         }`}
       >
         <form onSubmit={handleSubmit} className="space-y-3">
@@ -1686,8 +1723,7 @@ const FdOpeningBalanceMigration: React.FC = () => {
                     ठेव तारीख (Opening Date) <span className="text-red-500">*</span>
                   </label>
                 </div>
-                <input
-                  type="date"
+                <CbsDateInput
                   name="openingDate"
                   value={formData.openingDate}
                   onChange={handleChange}
@@ -1759,8 +1795,7 @@ const FdOpeningBalanceMigration: React.FC = () => {
                     </button>
                   </div>
                 </div>
-                <input
-                  type="date"
+                <CbsDateInput
                   name="maturityDate"
                   value={formData.maturityDate}
                   onChange={handleChange}
@@ -1976,8 +2011,7 @@ const FdOpeningBalanceMigration: React.FC = () => {
                       </span>
                     )}
                   </div>
-                  <input
-                    type="date"
+                  <CbsDateInput
                     name="lastInterestPostingDate"
                     max="2026-03-31"
                     value={formData.lastInterestPostingDate}
@@ -2103,27 +2137,32 @@ const FdOpeningBalanceMigration: React.FC = () => {
       </div>
 
       {/* ========================================================================= */}
-      {/* POP-UP MODAL: MIGRATED FD ACCOUNTS LIST                                   */}
+      {/* POP-UP MODAL: MIGRATED FD ACCOUNTS LIST (COMPACT SINGLE-LINE ERP)         */}
       {/* ========================================================================= */}
       {showMigratedModal && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center z-50 p-2 sm:p-4 overflow-y-auto animate-in fade-in duration-150">
-          <div className="bg-white rounded-md shadow-2xl border border-gray-300 max-w-[96vw] xl:max-w-7xl w-full max-h-[92vh] flex flex-col overflow-hidden">
+        <div className="fixed inset-0 bg-[#3B0F0B]/55 backdrop-blur-xs flex items-center justify-center z-50 p-1.5 sm:p-3 overflow-y-auto animate-in fade-in duration-150">
+          <div className="cbs-list-modal-shell w-[98vw] max-w-[1580px] max-h-[94vh] flex flex-col overflow-hidden">
             
             {/* Modal Header */}
-            <div className="bg-primary text-white px-4 py-2.5 flex justify-between items-center shrink-0 border-b border-primary/20">
-              <div className="flex items-center gap-2">
-                <Landmark className="w-5 h-5 text-white" />
-                <h2 className="text-sm font-bold flex items-center gap-2">
-                  <span>स्थलांतरित मुदत ठेव (FD) यादी (Migrated FD Accounts List)</span>
-                  <span className="bg-white/20 text-white text-[10px] px-2 py-0.5 rounded-full font-mono">
-                    {filteredAccounts.length} खाती
-                  </span>
+            <div
+              className="text-white px-4 py-2.5 flex justify-between items-center shrink-0 border-b border-amber-300/40"
+              style={{ background: 'linear-gradient(135deg, #5A1A14 0%, #9A3412 58%, #B44814 100%)' }}
+            >
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <div className="w-7 h-7 rounded-lg bg-white/15 border border-amber-200/40 flex items-center justify-center">
+                  <Landmark className="w-4 h-4 text-amber-100" />
+                </div>
+                <h2 className="text-sm font-extrabold tracking-tight">
+                  स्थलांतरित मुदत ठेव (FD) यादी (Migrated FD Accounts)
                 </h2>
+                <span className="bg-amber-300/20 border border-amber-200/40 text-amber-50 text-[10.5px] px-2.5 py-0.5 rounded-full font-mono font-bold">
+                  एकूण: {filteredAccounts.length} खाती
+                </span>
               </div>
               <button
                 type="button"
                 onClick={() => setShowMigratedModal(false)}
-                className="text-white/80 hover:text-white hover:bg-white/10 p-1 rounded-sm transition-colors cursor-pointer"
+                className="text-amber-100 hover:text-white hover:bg-white/15 p-1 rounded-lg transition-colors cursor-pointer"
                 title="बंद करा (Close)"
               >
                 <X className="w-5 h-5" />
@@ -2131,21 +2170,22 @@ const FdOpeningBalanceMigration: React.FC = () => {
             </div>
 
             {/* Modal Filter Toolbar */}
-            <div className="p-2.5 bg-slate-50 border-b border-gray-200 flex flex-wrap justify-between items-center gap-2 shrink-0">
-              <div className="flex flex-wrap items-center gap-2">
+            <div className="px-3 py-2 bg-[#FDF4EF] border-b border-amber-200/80 flex flex-wrap justify-between items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-1.5 flex-1">
                 <div className="relative">
-                  <Search className="w-3.5 h-3.5 text-gray-400 absolute left-2.5 top-2" />
+                  <Search className="w-3.5 h-3.5 text-[#9A3412]/70 absolute left-2.5 top-2" />
                   <input 
                     type="text" 
-                    placeholder="पावती क्र, नाव, कोड, वारसदार किंवा योजना शोधा..." 
+                    placeholder="खाते क्र., पावती क्र., नाव, CIF, मोबाईल, वारसदार..." 
                     value={searchTerm}
                     onChange={(e) => setSearchTerm(e.target.value)}
-                    className="pl-8 pr-6 py-1 border border-gray-300 rounded-sm text-xs h-[30px] w-56 lg:w-72 focus:outline-none focus:border-primary bg-white shadow-2xs"
+                    className="pl-8 pr-6 py-1 border border-amber-300/90 rounded-md text-[11px] h-[28px] w-56 lg:w-64 focus:outline-none focus:border-[#B44814] focus:ring-2 focus:ring-[#B44814]/15 bg-white text-[#4A1410] font-medium"
                   />
                   {searchTerm && (
                     <button 
+                      type="button"
                       onClick={() => setSearchTerm('')} 
-                      className="absolute right-2.5 top-1.5 text-gray-400 hover:text-gray-600 text-xs cursor-pointer"
+                      className="absolute right-2 top-1.5 text-[#8C5E4F] hover:text-[#4A1410] text-xs cursor-pointer"
                     >
                       ✕
                     </button>
@@ -2153,47 +2193,60 @@ const FdOpeningBalanceMigration: React.FC = () => {
                 </div>
 
                 {/* Scheme Filter Dropdown */}
-                <div className="flex items-center gap-1.5 bg-white px-2 py-0.5 border border-gray-300 rounded-sm shadow-2xs">
-                  <label className="text-[11px] font-bold text-gray-700 whitespace-nowrap">योजना:</label>
-                  <select
-                    value={modalSchemeId}
-                    onChange={(e) => setModalSchemeId(e.target.value === 'ALL' ? 'ALL' : Number(e.target.value))}
-                    className="text-xs h-[26px] bg-transparent font-medium text-slate-800 focus:outline-none cursor-pointer max-w-[200px] sm:max-w-[260px]"
-                    title="योजना निवडून खाती फिल्टर करा"
-                  >
-                    <option value="ALL">सर्व योजना (All Schemes - {(Array.isArray(migratedAccounts) ? migratedAccounts : []).length})</option>
-                    {(Array.isArray(schemes) ? schemes : []).map((s: any) => {
-                      const sid = getSchemeId(s);
-                      const countInScheme = (Array.isArray(migratedAccounts) ? migratedAccounts : []).filter((a: any) => getSchemeId(a) === sid).length;
-                      return (
-                        <option key={sid} value={sid}>
-                          {s.schemeName || `योजना #${sid}`} {countInScheme > 0 ? `(${countInScheme} खाती)` : ''}
-                        </option>
-                      );
-                    })}
-                  </select>
-                </div>
+                <select
+                  value={modalSchemeId}
+                  onChange={(e) => setModalSchemeId(e.target.value === 'ALL' ? 'ALL' : Number(e.target.value))}
+                  className="text-[11px] border border-amber-300/90 rounded-md px-2 py-0.5 h-[28px] bg-white text-[#4A1410] font-medium focus:outline-none focus:border-[#B44814] max-w-[220px]"
+                  title="योजना निवडून खाती फिल्टर करा"
+                >
+                  <option value="ALL">सर्व योजना ({(Array.isArray(migratedAccounts) ? migratedAccounts : []).length})</option>
+                  {(Array.isArray(schemes) ? schemes : []).map((s: any) => {
+                    const sid = getSchemeId(s);
+                    const countInScheme = (Array.isArray(migratedAccounts) ? migratedAccounts : []).filter((a: any) => getSchemeId(a) === sid).length;
+                    return (
+                      <option key={sid} value={sid}>
+                        {s.schemeName || `योजना #${sid}`} {countInScheme > 0 ? `(${countInScheme})` : ''}
+                      </option>
+                    );
+                  })}
+                </select>
+
+                {/* Status Filter */}
+                <select
+                  value={modalStatusFilter}
+                  onChange={(e) => setModalStatusFilter(e.target.value as 'ALL' | 'Active' | 'Closed')}
+                  className="text-[11px] border border-amber-300/90 rounded-md px-2 py-0.5 h-[28px] bg-white text-[#4A1410] font-medium focus:outline-none focus:border-[#B44814]"
+                >
+                  <option value="ALL">सर्व स्थिती</option>
+                  <option value="Active">सक्रिय (Active)</option>
+                  <option value="Closed">बंद (Closed)</option>
+                </select>
               </div>
 
-              <div className="flex items-center gap-2">
-                <span className="text-[11px] text-gray-500 font-medium hidden sm:inline">
-                  एकूण ठेव: <strong className="text-emerald-700 font-mono">₹{filteredAccounts.reduce((s, a) => s + (a.depositAmount || 0), 0).toLocaleString('en-IN')}</strong>
-                </span>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <div className="hidden xl:flex items-center gap-1.5 text-[10.5px]">
+                  <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 px-2 py-1 rounded-md font-bold font-mono">
+                    मुद्दल: ₹{filteredDepositTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                  </div>
+                  <div className="bg-white border border-amber-200 text-[#7C2418] px-2 py-1 rounded-md font-bold font-mono">
+                    मुदतपूर्ती: ₹{filteredMaturityTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                  </div>
+                </div>
                 <button
                   type="button"
                   onClick={handleExportExcel}
                   disabled={filteredAccounts.length === 0}
-                  className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-3 py-1 rounded-sm text-xs font-bold transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer"
+                  className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-2.5 py-1 rounded-md text-[11px] font-bold transition-all shadow-2xs flex items-center gap-1 cursor-pointer h-[28px]"
                   title="सर्व फील्ड्ससह एक्सेल फाइल डाउनलोड करा"
                 >
                   <FileSpreadsheet size={13} />
-                  <span>एक्सेल एक्सपोर्ट</span>
+                  <span>एक्सेल</span>
                 </button>
                 <button
                   type="button"
                   onClick={handlePrintModal}
                   disabled={filteredAccounts.length === 0}
-                  className="bg-slate-800 hover:bg-slate-900 disabled:opacity-50 text-white px-3 py-1 rounded-sm text-xs font-bold transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer"
+                  className="cbs-btn-primary disabled:opacity-50 px-2.5 py-1 rounded-md text-[11px] font-bold transition-all flex items-center gap-1 cursor-pointer h-[28px]"
                   title="स्थलांतरित मुदत ठेव यादी प्रिंट करा"
                 >
                   <Printer size={13} />
@@ -2202,181 +2255,252 @@ const FdOpeningBalanceMigration: React.FC = () => {
               </div>
             </div>
 
-            {/* Modal Alert Messages (Delete / Edit Feedback) */}
+            {/* Modal Alert Messages */}
             {error && (
-              <div className="mx-2.5 mt-2 p-2 bg-rose-50 border border-rose-300 text-rose-800 rounded-sm flex items-center justify-between text-xs font-bold shadow-2xs shrink-0">
+              <div className="mx-3 mt-2 p-2 bg-rose-50 border border-rose-300 text-rose-800 rounded-md flex items-center justify-between text-xs font-bold shrink-0">
                 <div className="flex items-center gap-1.5">
                   <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
                   <span>{error}</span>
                 </div>
-                <button type="button" onClick={() => setError('')} className="font-bold text-gray-400 hover:text-gray-600 text-sm cursor-pointer">✕</button>
+                <button type="button" onClick={() => setError('')} className="font-bold text-rose-400 hover:text-rose-700 text-sm cursor-pointer">✕</button>
               </div>
             )}
             {success && (
-              <div className="mx-2.5 mt-2 p-2 bg-emerald-50 border border-emerald-300 text-emerald-800 rounded-sm flex items-center justify-between text-xs font-bold shadow-2xs shrink-0">
+              <div className="mx-3 mt-2 p-2 bg-emerald-50 border border-emerald-300 text-emerald-800 rounded-md flex items-center justify-between text-xs font-bold shrink-0">
                 <div className="flex items-center gap-1.5">
                   <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />
                   <span>{success}</span>
                 </div>
-                <button type="button" onClick={() => setSuccess('')} className="font-bold text-gray-400 hover:text-gray-600 text-sm cursor-pointer">✕</button>
+                <button type="button" onClick={() => setSuccess('')} className="font-bold text-emerald-500 hover:text-emerald-700 text-sm cursor-pointer">✕</button>
               </div>
             )}
 
-            {/* Modal Table Content */}
-            <div className="flex-1 overflow-auto p-2 bg-slate-100">
-              <div className="bg-white rounded-sm shadow-xs border border-gray-200 overflow-x-auto">
-                <table className="w-full text-left border-collapse text-[11px] whitespace-nowrap leading-tight">
-                  <thead className="bg-[#5A1A14] sticky top-0 shadow-2xs text-amber-50 font-bold border-b border-amber-400/30">
+            {/* Modal Table Content (Ultra-Compact Single-Line 23-Column .cbs-list-table) */}
+            <div className="flex-1 overflow-auto p-2 bg-[#FFFBF7] slim-scrollbar">
+              <div className="bg-white rounded-lg shadow-2xs border border-amber-200/90 overflow-x-auto slim-scrollbar">
+                <table className="cbs-list-table min-w-[2250px]">
+                  <thead>
                     <tr>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-center sticky left-0 bg-[#5A1A14] z-10 w-28 whitespace-nowrap">कृती</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-left whitespace-nowrap">नवीन खाते क्र. (CBS Account No)</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-left whitespace-nowrap">जुना पावती क्र.</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-left min-w-[170px] whitespace-nowrap">खातेदाराचे नाव & CIF</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-left whitespace-nowrap">योजना नाव</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-center whitespace-nowrap">ठेव तारीख</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-center whitespace-nowrap">कालावधी</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-right whitespace-nowrap">ठेव मुद्दल (₹)</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-center whitespace-nowrap">व्याजदर (%)</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-center whitespace-nowrap">मुदतपूर्ती दिनांक</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-right whitespace-nowrap">मुदतपूर्ती रक्कम (₹)</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-right whitespace-nowrap">मागील जमा व्याज (₹)</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-center whitespace-nowrap">शेवटची व्याज तारीख</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-left whitespace-nowrap">वारसदार व नाते</th>
-                      <th className="px-2 py-1.5 border-r border-amber-400/25 text-left max-w-[200px] whitespace-nowrap">शेरा</th>
-                      <th className="px-2 py-1.5 text-center w-20 whitespace-nowrap">स्थिती</th>
+                      <th className="text-center w-10 border-r border-amber-200/20">अ.क्र.</th>
+                      <th className="text-center w-32 border-r border-amber-200/20 sticky left-0 bg-[#5A1A14] z-20">कृती</th>
+                      <th className="text-left border-r border-amber-200/20">CBS खाते क्र.</th>
+                      <th className="text-center border-r border-amber-200/20">जुना पावती क्र.</th>
+                      <th className="text-left border-r border-amber-200/20">शाखा</th>
+                      <th className="text-center border-r border-amber-200/20">CIF क्र.</th>
+                      <th className="text-center border-r border-amber-200/20">सभासद कोड</th>
+                      <th className="text-left border-r border-amber-200/20">खातेदाराचे नाव</th>
+                      <th className="text-center border-r border-amber-200/20">मोबाईल क्र.</th>
+                      <th className="text-left border-r border-amber-200/20">योजना नाव</th>
+                      <th className="text-center border-r border-amber-200/20">ज्येष्ठ</th>
+                      <th className="text-center border-r border-amber-200/20">ठेव दिनांक</th>
+                      <th className="text-center border-r border-amber-200/20">कालावधी</th>
+                      <th className="text-right border-r border-amber-200/20">ठेव मुद्दल (₹)</th>
+                      <th className="text-center border-r border-amber-200/20">व्याजदर (%)</th>
+                      <th className="text-center border-r border-amber-200/20">मुदतपूर्ती दिनांक</th>
+                      <th className="text-right border-r border-amber-200/20">मुदतपूर्ती रक्कम (₹)</th>
+                      <th className="text-right border-r border-amber-200/20">मागील जमा व्याज (₹)</th>
+                      <th className="text-center border-r border-amber-200/20">शेवटची व्याज दिनांक</th>
+                      <th className="text-left border-r border-amber-200/20">वारसदाराचे नाव</th>
+                      <th className="text-left border-r border-amber-200/20">नाते</th>
+                      <th className="text-left border-r border-amber-200/20">शेरा</th>
+                      <th className="text-center">स्थिती</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-amber-100 text-[11px] bg-white">
-                    {filteredAccounts.map((acc) => (
-                      <tr key={acc.fdAccountID} className="hover:bg-primary/5 transition-colors">
-                        <td className="px-2 py-1 border-r border-gray-200 text-center whitespace-nowrap sticky left-0 bg-white z-10 shadow-r align-middle">
-                          <div className="flex items-center justify-center gap-1">
-                            <button 
-                              type="button" 
-                              onClick={() => handleOpenGridSchedule(acc)} 
-                              className="px-1.5 py-0.5 bg-orange-50 hover:bg-orange-100 text-[#7C2418] border border-amber-300 rounded text-[10px] font-bold flex items-center gap-0.5 transition-colors cursor-pointer"
-                              title="व्याज वेळापत्रक तक्ता पहा (View Interest Schedule)"
-                            >
-                              <span>📊</span>
-                              <span>तक्ता</span>
-                            </button>
-                            <button 
-                              type="button" 
-                              onClick={() => handleEdit(acc)} 
-                              className="px-1.5 py-0.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 rounded text-[10px] font-bold flex items-center gap-0.5 transition-colors cursor-pointer"
-                              title="खाते फॉर्ममध्ये लोड करा (Load in Form)"
-                            >
-                              <Edit2 className="w-3 h-3" />
-                              <span>सुधारा</span>
-                            </button>
-                            <button 
-                              type="button" 
-                              onClick={() => handleDelete(acc.fdAccountID, acc.accountNo)} 
-                              className="px-1.5 py-0.5 bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-300 rounded text-[10px] font-bold flex items-center gap-0.5 transition-colors cursor-pointer"
-                              title="खाते डिलीट करा (Delete)"
-                            >
-                              <Trash2 className="w-3 h-3" />
-                              <span>बाद</span>
-                            </button>
-                          </div>
-                        </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-left font-mono font-bold text-primary align-middle">
-                          {formatAccountNo(acc.accountNo)}
-                        </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-left font-mono font-bold text-amber-900 align-middle">
-                          {acc.legacyAccountNumber ? (
-                            <span className="bg-amber-50 text-amber-900 px-1.5 py-0.5 rounded border border-amber-300">
-                              {acc.legacyAccountNumber}
-                            </span>
-                          ) : (
-                            <span className="text-gray-400 font-normal">-</span>
-                          )}
-                        </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-left align-middle">
-                          <div className="font-bold text-gray-900">{acc.customerName || acc.memberName}</div>
-                          <div className="text-[10px] text-gray-500 font-mono">
-                            {acc.cifNo ? `CIF: ${acc.cifNo}` : ''}
-                            {acc.cifNo && acc.memberCode ? ' | ' : ''}
-                            {acc.memberCode ? `कोड: ${acc.memberCode}` : ''}
-                            {!acc.cifNo && !acc.memberCode ? '-' : ''}
-                          </div>
-                        </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-left font-medium text-gray-800 align-middle">
-                          {acc.schemeName || '-'}
-                        </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-center font-mono font-medium text-slate-800 align-middle">
-                          {formatDateDisplay(acc.openingDate)}
-                        </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-center font-mono align-middle">
-                          {formatDurationDisplay(acc)}
-                        </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-right font-mono font-bold text-emerald-700 align-middle">
-                          ₹{(acc.depositAmount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-                        </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-center font-mono align-middle">
-                          {acc.interestRate}%
-                        </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-center font-mono text-gray-700 align-middle">
-                          {formatDateDisplay(acc.maturityDate)}
-                        </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-right font-mono font-bold text-primary align-middle">
-                          ₹{(acc.maturityAmount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-                        </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-right font-mono font-medium text-amber-800 align-middle">
-                          ₹{(acc.legacyAccruedInt || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-                        </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-center font-mono font-bold text-[#9A3412] align-middle">
-                          {formatDateDisplay(acc.lastInterestPostingDate)}
-                        </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-left text-gray-800 align-middle">
-                          {acc.nomineeName ? (
-                            <div>
-                              <span className="font-medium">{acc.nomineeName}</span>
-                              {acc.nomineeRelation && (
-                                <span className="text-[10px] text-gray-500 ml-1">({acc.nomineeRelation})</span>
-                              )}
+                  <tbody>
+                    {filteredAccounts.map((acc, idx) => {
+                      const custObj = acc.customerID ? customerLookupMap.get(Number(acc.customerID)) : null;
+                      const branchName = (acc as any).branchName || (acc.branchID ? branchLookupMap.get(Number(acc.branchID)) : '') || 'मुख्य शाखा';
+                      const mobileNo = (acc as any).mobileNo || custObj?.mobileNo || '-';
+                      const isSenior = Boolean((acc as any).isSeniorCitizen);
+
+                      return (
+                        <tr key={acc.fdAccountID} className="whitespace-nowrap">
+                          {/* 1. Sr No */}
+                          <td className="text-center font-mono text-[#7A5243] font-bold border-r border-amber-100">
+                            {idx + 1}
+                          </td>
+
+                          {/* 2. Actions */}
+                          <td className="text-center border-r border-amber-100 sticky left-0 bg-inherit z-10">
+                            <div className="inline-flex items-center gap-1">
+                              <button 
+                                type="button" 
+                                onClick={() => handleOpenGridSchedule(acc)} 
+                                className="px-1.5 py-0.5 bg-orange-50 hover:bg-orange-100 text-[#7C2418] border border-amber-300 rounded text-[10px] font-bold inline-flex items-center gap-0.5 transition-colors cursor-pointer"
+                                title="व्याज वेळापत्रक तक्ता पहा"
+                              >
+                                <span>📊</span>
+                                <span>तक्ता</span>
+                              </button>
+                              <button 
+                                type="button" 
+                                onClick={() => handleEdit(acc)} 
+                                className="px-1.5 py-0.5 bg-amber-50 hover:bg-amber-100 text-[#7C2418] border border-amber-300 rounded text-[10px] font-bold inline-flex items-center gap-0.5 transition-colors cursor-pointer"
+                                title="खाते फॉर्ममध्ये लोड करा"
+                              >
+                                <Edit2 className="w-2.5 h-2.5" />
+                                <span>सुधारा</span>
+                              </button>
+                              <button 
+                                type="button" 
+                                onClick={() => handleDelete(acc.fdAccountID, acc.accountNo)} 
+                                className="px-1.5 py-0.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 rounded text-[10px] font-bold inline-flex items-center gap-0.5 transition-colors cursor-pointer"
+                                title="खाते डिलीट करा"
+                              >
+                                <Trash2 className="w-2.5 h-2.5" />
+                                <span>बाद</span>
+                              </button>
                             </div>
-                          ) : (
-                            <span className="text-gray-400">-</span>
-                          )}
-                        </td>
-                        <td className="px-2 py-1 border-r border-gray-200 text-left text-gray-600 max-w-[200px] truncate align-middle" title={acc.remarks || ''}>
-                          {acc.remarks || '-'}
-                        </td>
-                        <td className="px-2 py-1 text-center align-middle">
-                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                            acc.status === 'Active' ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-rose-100 text-rose-800 border border-rose-300'
-                          }`}>
-                            {acc.status === 'Active' ? 'Active' : 'Closed'}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
+                          </td>
+
+                          {/* 3. CBS Account No */}
+                          <td className="font-mono font-bold text-[#9A3412] border-r border-amber-100">
+                            {formatAccountNo(acc.accountNo)}
+                          </td>
+
+                          {/* 4. Legacy Receipt No */}
+                          <td className="text-center font-mono border-r border-amber-100">
+                            {acc.legacyAccountNumber ? (
+                              <span className="bg-amber-50 text-[#7C2418] px-1.5 py-0.2 rounded border border-amber-200 font-bold text-[10px]">
+                                {acc.legacyAccountNumber}
+                              </span>
+                            ) : (
+                              <span className="text-slate-400">-</span>
+                            )}
+                          </td>
+
+                          {/* 5. Branch */}
+                          <td className="text-[#5C3A2E] font-medium border-r border-amber-100">
+                            {branchName}
+                          </td>
+
+                          {/* 6. CIF No */}
+                          <td className="text-center font-mono font-bold text-[#7C2418] border-r border-amber-100">
+                            {acc.cifNo || custObj?.cifNo || '-'}
+                          </td>
+
+                          {/* 7. Member Code */}
+                          <td className="text-center font-mono text-[#5C3A2E] border-r border-amber-100">
+                            {acc.memberCode || '-'}
+                          </td>
+
+                          {/* 8. Customer Name */}
+                          <td className="font-bold text-[#4A1410] border-r border-amber-100">
+                            {acc.customerName || acc.memberName || '-'}
+                          </td>
+
+                          {/* 9. Mobile No */}
+                          <td className="text-center font-mono text-[#5C3A2E] border-r border-amber-100">
+                            {mobileNo}
+                          </td>
+
+                          {/* 10. Scheme Name */}
+                          <td className="font-semibold text-[#4A1410] border-r border-amber-100">
+                            {acc.schemeName || '-'}
+                          </td>
+
+                          {/* 11. Senior Citizen */}
+                          <td className="text-center border-r border-amber-100">
+                            {isSenior ? (
+                              <span className="px-1.5 py-0.2 rounded bg-amber-100 text-[#7C2418] border border-amber-300 text-[10px] font-bold">
+                                होय
+                              </span>
+                            ) : (
+                              <span className="text-slate-400">-</span>
+                            )}
+                          </td>
+
+                          {/* 12. Opening Date */}
+                          <td className="text-center font-mono text-[#5C3A2E] border-r border-amber-100">
+                            {formatDateDisplay(acc.openingDate)}
+                          </td>
+
+                          {/* 13. Duration */}
+                          <td className="text-center font-mono text-[#5C3A2E] border-r border-amber-100">
+                            {formatDurationDisplay(acc)}
+                          </td>
+
+                          {/* 14. Deposit Amount */}
+                          <td className="text-right font-mono font-bold text-emerald-700 border-r border-amber-100">
+                            ₹{(acc.depositAmount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                          </td>
+
+                          {/* 15. Interest Rate */}
+                          <td className="text-center font-mono font-bold text-[#9A3412] border-r border-amber-100">
+                            {Number(acc.interestRate || 0).toFixed(2)}%
+                          </td>
+
+                          {/* 16. Maturity Date */}
+                          <td className="text-center font-mono text-[#5C3A2E] border-r border-amber-100">
+                            {formatDateDisplay(acc.maturityDate)}
+                          </td>
+
+                          {/* 17. Maturity Amount */}
+                          <td className="text-right font-mono font-bold text-[#7C2418] border-r border-amber-100">
+                            ₹{(acc.maturityAmount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                          </td>
+
+                          {/* 18. Legacy Accrued Interest */}
+                          <td className="text-right font-mono font-semibold text-amber-800 border-r border-amber-100">
+                            ₹{(acc.legacyAccruedInt || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                          </td>
+
+                          {/* 19. Last Interest Posting Date */}
+                          <td className="text-center font-mono font-semibold text-[#9A3412] border-r border-amber-100">
+                            {formatDateDisplay(acc.lastInterestPostingDate)}
+                          </td>
+
+                          {/* 20. Nominee Name */}
+                          <td className="font-semibold text-[#4A1410] border-r border-amber-100">
+                            {acc.nomineeName || <span className="text-slate-400">-</span>}
+                          </td>
+
+                          {/* 21. Nominee Relation */}
+                          <td className="text-[#5C3A2E] border-r border-amber-100">
+                            {acc.nomineeRelation || <span className="text-slate-400">-</span>}
+                          </td>
+
+                          {/* 22. Remarks */}
+                          <td className="text-[#6E493C] max-w-[180px] truncate border-r border-amber-100" title={acc.remarks || ''}>
+                            {acc.remarks || '-'}
+                          </td>
+
+                          {/* 23. Status */}
+                          <td className="text-center">
+                            <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold border ${
+                              acc.status === 'Active' ? 'bg-emerald-50 text-emerald-800 border-emerald-300' : 'bg-rose-50 text-rose-800 border-rose-300'
+                            }`}>
+                              {acc.status === 'Active' ? 'सक्रिय' : 'बंद'}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
                     {filteredAccounts.length === 0 && (
                       <tr>
-                        <td colSpan={16} className="px-6 py-10 text-center text-gray-400 font-bold">
+                        <td colSpan={23} className="px-6 py-10 text-center text-[#8C5E4F] font-bold bg-[#FFFBF7]">
                           कोणतेही स्थलांतरित मुदत ठेव खाते सापडले नाही.
                         </td>
                       </tr>
                     )}
                   </tbody>
                   {filteredAccounts.length > 0 && (
-                    <tfoot className="bg-slate-50 font-bold border-t-2 border-gray-300 text-xs">
-                      <tr>
-                        <td colSpan={7} className="px-2 py-2 text-right border-r border-gray-300 font-bold text-gray-700 sticky left-0 bg-slate-50 z-10">
+                    <tfoot className="sticky bottom-0 bg-[#FDF4EF] border-t-2 border-amber-300 font-extrabold text-[#4A1410]">
+                      <tr className="whitespace-nowrap">
+                        <td colSpan={13} className="px-3 py-1.5 text-right border-r border-amber-200 text-[11px]">
                           एकूण बेरीज ({filteredAccounts.length} खाती):
                         </td>
-                        <td className="px-2 py-2 text-right border-r border-gray-300 font-mono font-bold text-emerald-800">
-                          ₹{filteredAccounts.reduce((sum, a) => sum + (a.depositAmount || 0), 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                        <td className="px-2 py-1.5 text-right border-r border-amber-200 font-mono text-[11px] text-emerald-800">
+                          ₹{filteredDepositTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                         </td>
-                        <td colSpan={2} className="px-2 py-2 border-r border-gray-300 text-center text-gray-400">-</td>
-                        <td className="px-2 py-2 text-right border-r border-gray-300 font-mono font-bold text-primary">
-                          ₹{filteredAccounts.reduce((sum, a) => sum + (a.maturityAmount || 0), 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                        <td colSpan={2} className="px-2 py-1.5 border-r border-amber-200 text-center text-[#8C5E4F]">-</td>
+                        <td className="px-2 py-1.5 text-right border-r border-amber-200 font-mono text-[11px] text-[#7C2418]">
+                          ₹{filteredMaturityTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                         </td>
-                        <td className="px-2 py-2 text-right border-r border-gray-300 font-mono font-bold text-amber-900">
-                          ₹{filteredAccounts.reduce((sum, a) => sum + (a.legacyAccruedInt || 0), 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                        <td className="px-2 py-1.5 text-right border-r border-amber-200 font-mono text-[11px] text-amber-900">
+                          ₹{filteredAccruedTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                         </td>
-                        <td colSpan={4} className="px-2 py-2"></td>
+                        <td colSpan={5} className="px-2 py-1.5"></td>
                       </tr>
                     </tfoot>
                   )}
@@ -2385,14 +2509,14 @@ const FdOpeningBalanceMigration: React.FC = () => {
             </div>
 
             {/* Modal Footer */}
-            <div className="p-2.5 bg-slate-50 border-t border-gray-200 flex justify-between items-center text-xs shrink-0">
-              <span className="text-gray-500 font-medium">
-                टीप: 'सुधारा' वर क्लिक केल्यास खाते थेट मुख्य फॉर्ममध्ये संपादन करण्यासाठी लोड होईल.
+            <div className="px-3.5 py-2 bg-[#FDF4EF] border-t border-amber-200/80 flex justify-between items-center text-[11px] shrink-0">
+              <span className="text-[#7A5243] font-medium">
+                💡 टीप: 'सुधारा' वर क्लिक केल्यास खाते थेट मुख्य फॉर्ममध्ये संपादन करण्यासाठी लोड होईल.
               </span>
               <button
                 type="button"
                 onClick={() => setShowMigratedModal(false)}
-                className="px-4 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-sm text-xs font-bold transition-all cursor-pointer"
+                className="px-4 py-1 bg-white hover:bg-amber-50 text-[#5A1A14] border border-amber-300 rounded-md text-xs font-bold transition-all cursor-pointer"
               >
                 बंद करा (Close)
               </button>

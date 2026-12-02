@@ -94,21 +94,24 @@ const LicenseMaster: React.FC = () => {
   };
 
   return (
-    <div className="p-6 max-w-5xl mx-auto space-y-6">
+    <div className="cbs-page-canvas p-4 max-w-5xl mx-auto space-y-5 rounded-lg">
       {/* Header Banner */}
-      <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-emerald-950 text-white p-6 rounded-2xl shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-4 border border-slate-700/50">
+      <div
+        className="text-white p-5 rounded-xl shadow-lg flex flex-col md:flex-row md:items-center justify-between gap-4 border border-amber-400/30"
+        style={{ background: 'linear-gradient(135deg, #5A1A14 0%, #9A3412 58%, #B44814 100%)' }}
+      >
         <div className="flex items-center gap-4">
-          <div className="p-3.5 bg-emerald-500/20 rounded-2xl border border-emerald-500/30 backdrop-blur-md">
-            <Shield className="w-8 h-8 text-emerald-400" />
+          <div className="p-3 bg-white/15 rounded-xl border border-amber-200/30 backdrop-blur-md">
+            <Shield className="w-7 h-7 text-amber-200" />
           </div>
           <div>
-            <h1 className="text-2xl font-bold tracking-wide flex items-center gap-2">
+            <h1 className="text-xl font-bold tracking-wide flex items-center gap-2 flex-wrap">
               स्मार्ट बँकिंग लायसन्स व्यवस्थापन
-              <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+              <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-amber-300/20 text-amber-100 border border-amber-200/40">
                 Offline Node-Locked
               </span>
             </h1>
-            <p className="text-slate-300 text-xs mt-1">
+            <p className="text-amber-100/90 text-xs mt-1">
               स्थानिक संगणक सुरक्षा, RSA 2048-bit डिजिटल स्वाक्षरी आणि मशीन नोंदणी
             </p>
           </div>
@@ -117,7 +120,7 @@ const LicenseMaster: React.FC = () => {
         <button
           onClick={fetchLicenseStatus}
           disabled={loading}
-          className="flex items-center gap-2 px-4 py-2 bg-slate-700/60 hover:bg-slate-700 text-white rounded-xl text-xs font-semibold border border-slate-600 transition shadow-sm w-fit"
+          className="flex items-center gap-2 px-4 py-2 bg-white/15 hover:bg-white/25 text-white rounded-lg text-xs font-semibold border border-amber-200/30 transition shadow-sm w-fit cursor-pointer"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           रिफ्रेश करा
@@ -142,10 +145,10 @@ const LicenseMaster: React.FC = () => {
       )}
 
       {/* Grid: Status & Machine Code */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
         {/* Machine Code Card */}
-        <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200 space-y-4">
-          <div className="flex items-center gap-3 text-slate-800 font-bold text-base pb-3 border-b border-slate-100">
+        <div className="cbs-card p-5 space-y-4">
+          <div className="flex items-center gap-3 text-[#4A1410] font-bold text-sm pb-2.5 border-b border-amber-200/80">
             <Server className="w-5 h-5 text-[#B44814]" />
             <span>संगणक मशीन कोड (Hardware Machine Code)</span>
           </div>
@@ -173,8 +176,8 @@ const LicenseMaster: React.FC = () => {
         </div>
 
         {/* License Status Card */}
-        <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200 space-y-4">
-          <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+        <div className="cbs-card p-5 space-y-4">
+          <div className="flex items-center justify-between pb-2.5 border-b border-amber-200/80">
             <div className="flex items-center gap-2 text-slate-800 font-bold text-base">
               <Key className="w-5 h-5 text-emerald-600" />
               <span>सध्याची लायसन्स स्थिती (License Status)</span>
@@ -234,8 +237,8 @@ const LicenseMaster: React.FC = () => {
       </div>
 
       {/* Activation / Renewal Box */}
-      <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200 space-y-4">
-        <div className="flex items-center gap-2.5 text-slate-900 font-bold text-base pb-3 border-b border-slate-100">
+      <div className="cbs-card p-5 space-y-4">
+        <div className="flex items-center gap-2.5 text-[#4A1410] font-bold text-sm pb-2.5 border-b border-amber-200/80">
           <Upload className="w-5 h-5 text-emerald-600" />
           <span>नवीन लायसन्स सक्रिय करा / नूतनीकरण करा (Activate or Renew License)</span>
         </div>

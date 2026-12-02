@@ -32,6 +32,7 @@ import {
 } from 'lucide-react';
 import BankLedgerSelect from './common/BankLedgerSelect';
 import { RawLedgerItem } from '../utils/bankLedgerUtils';
+import CbsDateInput from './common/CbsDateInput';
 
 interface Asset {
   assetID: number;
@@ -848,8 +849,7 @@ const AssetMaster: React.FC = () => {
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2.5">
                   <div>
                     <label className={labelClass}>खरेदी तारीख (Purchase Date) *</label>
-                    <input 
-                      type="date" 
+                    <CbsDateInput 
                       name="purchaseDate" 
                       value={openingData.purchaseDate} 
                       onChange={handleOpeningChange} 
@@ -1328,8 +1328,7 @@ const AssetMaster: React.FC = () => {
                 </div>
                 <div>
                   <label className={labelClass}>वाटप तारीख (Date)</label>
-                  <input 
-                    type="date" 
+                  <CbsDateInput 
                     value={allocateData.allocationDate} 
                     onChange={e => setAllocateData({ ...allocateData, allocationDate: e.target.value })} 
                     required
@@ -1390,8 +1389,7 @@ const AssetMaster: React.FC = () => {
                 </div>
                 <div>
                   <label className={labelClass}>हस्तांतरण तारीख (Transfer Date)</label>
-                  <input 
-                    type="date" 
+                  <CbsDateInput 
                     value={transferData.transferDate} 
                     onChange={e => setTransferData({ ...transferData, transferDate: e.target.value })} 
                     required
@@ -1450,8 +1448,7 @@ const AssetMaster: React.FC = () => {
                 </div>
                 <div>
                   <label className={labelClass}>तपासणी तारीख (Audit Date)</label>
-                  <input 
-                    type="date" 
+                  <CbsDateInput 
                     value={verifyData.verificationDate} 
                     onChange={e => setVerifyData({ ...verifyData, verificationDate: e.target.value })} 
                     required
@@ -1525,8 +1522,7 @@ const AssetMaster: React.FC = () => {
                   </div>
                   <div>
                     <label className={labelClass}>पुढील सर्व्हिस तारीख</label>
-                    <input 
-                      type="date" 
+                    <CbsDateInput 
                       value={maintenanceData.nextServiceDate} 
                       onChange={e => setMaintenanceData({ ...maintenanceData, nextServiceDate: e.target.value })}
                       className={inputClass} 
@@ -1627,8 +1623,7 @@ const AssetMaster: React.FC = () => {
                 <div className="grid grid-cols-2 gap-2">
                   <div>
                     <label className={labelClass}>गणना तारीख *</label>
-                    <input 
-                      type="date" 
+                    <CbsDateInput 
                       value={depData.calculationDate} 
                       onChange={e => setDepData({ ...depData, calculationDate: e.target.value })} 
                       required
@@ -1750,8 +1745,7 @@ const AssetMaster: React.FC = () => {
                   </div>
                   <div>
                     <label className={labelClass}>विल्हेवाट तारीख *</label>
-                    <input 
-                      type="date" 
+                    <CbsDateInput 
                       value={disposeData.disposalDate} 
                       onChange={e => setDisposeData({ ...disposeData, disposalDate: e.target.value })} 
                       required

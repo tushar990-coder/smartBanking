@@ -6,6 +6,7 @@ import BankLedgerSelect from './common/BankLedgerSelect';
 import { useAuth } from '../context/AuthContext';
 import { getBusinessDateStr } from '../utils/businessDateUtils';
 import { isHeadOfficeUser, getEffectiveBranchId } from '../utils/branchAccess';
+import CbsDateInput from './common/CbsDateInput';
 
 interface EligibleLoan {
   loanAccountID: number;
@@ -716,8 +717,7 @@ export default function Sec101CaseFilingMaster({
                 </div>
                 <div>
                   <label className="text-[11px] font-bold text-gray-700">दाखल तारीख (Filing Date):</label>
-                  <input
-                    type="date"
+                  <CbsDateInput
                     value={filingDate}
                     onChange={(e) => {
                       const nextDt = e.target.value;

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import SearchableSelect from './SearchableSelect';
 import { Camera, Image as ImageIcon, ZoomIn, RefreshCw, Sparkles, Trash2, Edit3, X, Plus, Receipt } from 'lucide-react';
 import GoldLoanReceiptPrintModal, { GoldLoanReceiptData, GoldLoanReceiptItem } from './GoldLoanReceiptPrintModal';
+import CbsDateInput from './common/CbsDateInput';
 
 interface GoldLoanDetail {
   goldLoanDetailID: number;
@@ -736,8 +737,7 @@ export default function GoldLoanDetails() {
                   </div>
                   <div>
                     <label className="text-[10px] font-bold text-gray-700 mb-0.5 block">व्हॅल्युएशन तारीख</label>
-                    <input
-                      type="date"
+                    <CbsDateInput
                       name="valuationDate"
                       value={formData.valuationDate}
                       onChange={handleChange}

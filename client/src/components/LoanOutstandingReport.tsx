@@ -13,6 +13,7 @@ import {
   FileSpreadsheet,
   LayoutGrid
 } from 'lucide-react';
+import CbsDateInput from './common/CbsDateInput';
 
 interface SansthaDetails {
   sansthaID?: number;
@@ -352,8 +353,7 @@ export default function LoanOutstandingReport() {
       {/* As-On Date Picker */}
       <div className="flex items-center gap-1">
         <label className="text-[10.5px] font-semibold text-slate-700 whitespace-nowrap">दिनांक:</label>
-        <input
-          type="date"
+        <CbsDateInput
           value={asOnDate}
           onChange={e => setAsOnDate(e.target.value)}
           className="h-6 border border-slate-300 rounded px-1.5 text-[10.5px] font-mono bg-white focus:outline-none focus:border-primary"

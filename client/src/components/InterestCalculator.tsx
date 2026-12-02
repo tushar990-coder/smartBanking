@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Calculator, Calendar, Percent, IndianRupee, Plus, X, Trash2, Printer, RotateCcw } from 'lucide-react';
+import CbsDateInput from './common/CbsDateInput';
 
 export default function InterestCalculator() {
   const [activeTab, setActiveTab] = useState<'reducing' | 'flat' | 'standard'>('reducing');
@@ -373,8 +374,7 @@ export default function InterestCalculator() {
                 <div className="flex flex-wrap items-center justify-between gap-y-2 gap-x-4 text-xs font-bold text-slate-800">
                   <div className="flex items-center gap-2">
                     <label className="whitespace-nowrap text-xs text-slate-700 font-bold">कर्ज घेतल्याची तारीख :</label>
-                    <input 
-                      type="date" 
+                    <CbsDateInput 
                       value={rFromDate} 
                       onChange={(e) => setRFromDate(e.target.value)} 
                       className="border border-slate-300 rounded px-2.5 py-1 text-xs bg-white text-slate-900 focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary font-medium h-[28px]" 
@@ -383,8 +383,7 @@ export default function InterestCalculator() {
 
                   <div className="flex items-center gap-2">
                     <label className="whitespace-nowrap text-xs text-slate-700 font-bold">वसूल तारीख :</label>
-                    <input 
-                      type="date" 
+                    <CbsDateInput 
                       value={rToDate} 
                       onChange={(e) => setRToDate(e.target.value)} 
                       className="border border-slate-300 rounded px-2.5 py-1 text-xs bg-white text-slate-900 focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary font-medium h-[28px]" 

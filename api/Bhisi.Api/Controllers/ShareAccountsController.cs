@@ -1498,8 +1498,19 @@ namespace Bhisi.Api.Controllers
                 account.TotalShareCount = allCerts.Sum(c => c.NumberOfShares);
                 account.TotalShareAmount = allCerts.Sum(c => c.NumberOfShares * c.FaceValue);
                 account.DividendPayableBalance = request.DividendPayable;
+                account.OpeningDividendPayable = request.DividendPayable;
                 account.OpeningDate = request.OpeningDate;
                 _context.ShareAccounts.Update(account);
+
+                // Compute immutable 31/03 Opening Share Amount strictly from OpeningBalance transactions
+                // (never let post-01/04 share purchases/surrenders leak into MemberOpeningBalances)
+                var openingShareTxns = await _context.ShareTransactions
+                    .Where(t => t.ShareAccountId == account.ShareAccountId && t.TransactionType == "OpeningBalance")
+                    .ToListAsync();
+                decimal immutableOpeningShareAmount = openingShareTxns.Any()
+                    ? openingShareTxns.Sum(t => t.Amount)
+                    : account.TotalShareAmount;
+                int memberBranchId = member.BranchID > 0 ? member.BranchID : 1;
 
                 // Reconcile MemberOpeningBalances for Share Capital
                 Ledger? shareCapitalLedger = null;
@@ -1527,7 +1538,8 @@ namespace Bhisi.Api.Controllers
                             MemberID = request.MemberId,
                             CustomerID = targetCustId,
                             LedgerID = shareCapitalLedger.LedgerID,
-                            Amount = account.TotalShareAmount,
+                            BranchID = memberBranchId,
+                            Amount = immutableOpeningShareAmount,
                             BalanceType = "Cr",
                             CreatedOn = DateTime.Now
                         });
@@ -1537,7 +1549,8 @@ namespace Bhisi.Api.Controllers
                         var primaryMob = shareMobs.First();
                         primaryMob.MemberID = request.MemberId;
                         if (targetCustId.HasValue) primaryMob.CustomerID = targetCustId.Value;
-                        primaryMob.Amount = account.TotalShareAmount;
+                        primaryMob.BranchID = memberBranchId;
+                        primaryMob.Amount = immutableOpeningShareAmount;
                         primaryMob.BalanceType = "Cr";
                         _context.MemberOpeningBalances.Update(primaryMob);
 
@@ -1582,6 +1595,7 @@ namespace Bhisi.Api.Controllers
                                 MemberID = request.MemberId,
                                 CustomerID = targetCustId,
                                 LedgerID = dividendLedger.LedgerID,
+                                BranchID = memberBranchId,
                                 Amount = request.DividendPayable,
                                 BalanceType = "Cr",
                                 CreatedOn = DateTime.Now
@@ -1592,6 +1606,7 @@ namespace Bhisi.Api.Controllers
                             var primaryDivMob = divMobs.First();
                             primaryDivMob.MemberID = request.MemberId;
                             if (targetCustId.HasValue) primaryDivMob.CustomerID = targetCustId.Value;
+                            primaryDivMob.BranchID = memberBranchId;
                             primaryDivMob.Amount = request.DividendPayable;
                             primaryDivMob.BalanceType = "Cr";
                             _context.MemberOpeningBalances.Update(primaryDivMob);
@@ -1779,6 +1794,7 @@ namespace Bhisi.Api.Controllers
                             TotalShareCount = request.ShareQuantity,
                             TotalShareAmount = currentCertAmount,
                             DividendPayableBalance = request.DividendPayable,
+                            OpeningDividendPayable = request.DividendPayable,
                             Status = "Active"
                         };
                         _context.ShareAccounts.Add(account);
@@ -1814,10 +1830,24 @@ namespace Bhisi.Api.Controllers
                     }
                     else
                     {
+                        var existingOpTxn = account.Transactions?.FirstOrDefault(t => t.TransactionType == "OpeningBalance");
+                        bool hasPostOpeningTxns = account.Transactions != null && account.Transactions.Any(t => t.TransactionType != "OpeningBalance");
+
                         account.CustomerID = resolvedCustomerId;
-                        account.TotalShareCount = request.ShareQuantity;
-                        account.TotalShareAmount = currentCertAmount;
+                        if (hasPostOpeningTxns && existingOpTxn != null)
+                        {
+                            int deltaShares = request.ShareQuantity - existingOpTxn.NumberOfShares;
+                            decimal deltaAmt = currentCertAmount - existingOpTxn.Amount;
+                            account.TotalShareCount = Math.Max(0, account.TotalShareCount + deltaShares);
+                            account.TotalShareAmount = Math.Max(0m, account.TotalShareAmount + deltaAmt);
+                        }
+                        else
+                        {
+                            account.TotalShareCount = request.ShareQuantity;
+                            account.TotalShareAmount = currentCertAmount;
+                        }
                         account.DividendPayableBalance = request.DividendPayable;
+                        account.OpeningDividendPayable = request.DividendPayable;
                         account.OpeningDate = request.OpeningDate;
                         _context.ShareAccounts.Update(account);
 
@@ -1877,9 +1907,10 @@ namespace Bhisi.Api.Controllers
                         }
                     }
 
-                    // Reconcile MemberOpeningBalances for Share Capital
+                    // Reconcile MemberOpeningBalances for Share Capital (with immutable Member BranchID)
                     if (shareCapitalLedger != null)
                     {
+                        int bulkMemberBranchId = member.BranchID > 0 ? member.BranchID : 1;
                         int? targetCustId = (resolvedCustomerId > 0 ? resolvedCustomerId : (member.CustomerID ?? (account.CustomerID > 0 ? account.CustomerID : (int?)null)));
                         var primaryMob = await _context.MemberOpeningBalances
                             .FirstOrDefaultAsync(m => (m.MemberID == member.MemberID || (targetCustId.HasValue && m.CustomerID == targetCustId.Value)) && m.LedgerID == shareCapitalLedger.LedgerID);
@@ -1891,6 +1922,7 @@ namespace Bhisi.Api.Controllers
                                 MemberID = member.MemberID,
                                 CustomerID = targetCustId,
                                 LedgerID = shareCapitalLedger.LedgerID,
+                                BranchID = bulkMemberBranchId,
                                 Amount = currentCertAmount,
                                 BalanceType = "Cr",
                                 CreatedBy = 1,
@@ -1901,6 +1933,7 @@ namespace Bhisi.Api.Controllers
                         {
                             primaryMob.MemberID = member.MemberID;
                             if (targetCustId.HasValue) primaryMob.CustomerID = targetCustId.Value;
+                            primaryMob.BranchID = bulkMemberBranchId;
                             primaryMob.Amount = currentCertAmount;
                             primaryMob.BalanceType = "Cr";
                             _context.MemberOpeningBalances.Update(primaryMob);
@@ -2070,8 +2103,18 @@ namespace Bhisi.Api.Controllers
                 account.TotalShareCount = allCerts.Any() ? allCerts.Sum(c => c.NumberOfShares) : request.ShareQuantity;
                 account.TotalShareAmount = allCerts.Any() ? allCerts.Sum(c => c.NumberOfShares * c.FaceValue) : newTotalAmount;
                 account.DividendPayableBalance = request.DividendPayable;
+                account.OpeningDividendPayable = request.DividendPayable;
                 account.OpeningDate = request.OpeningDate;
                 _context.ShareAccounts.Update(account);
+
+                // Compute strictly OpeningBalance transactions sum so post-01/04 share allotments never leak into MemberOpeningBalances
+                var updatedOpTxns = await _context.ShareTransactions
+                    .Where(t => t.ShareAccountId == account.ShareAccountId && t.TransactionType == "OpeningBalance")
+                    .ToListAsync();
+                decimal immutableOpeningAmount = updatedOpTxns.Any()
+                    ? updatedOpTxns.Sum(t => t.Amount)
+                    : newTotalAmount;
+                int updMemberBranchId = (member != null && member.BranchID > 0) ? member.BranchID : (cust != null && cust.BranchID > 0 ? cust.BranchID : 1);
 
                 // 1. Reconcile Share Capital Ledger and MemberOpeningBalances
                 Ledger? shareCapitalLedger = null;
@@ -2099,7 +2142,8 @@ namespace Bhisi.Api.Controllers
                             MemberID = account.MemberId,
                             CustomerID = targetCustId,
                             LedgerID = shareCapitalLedger.LedgerID,
-                            Amount = account.TotalShareAmount,
+                            BranchID = updMemberBranchId,
+                            Amount = immutableOpeningAmount,
                             BalanceType = "Cr",
                             CreatedOn = DateTime.Now
                         });
@@ -2109,7 +2153,8 @@ namespace Bhisi.Api.Controllers
                         var primaryMob = mobs.First();
                         primaryMob.MemberID = account.MemberId;
                         if (targetCustId.HasValue) primaryMob.CustomerID = targetCustId.Value;
-                        primaryMob.Amount = account.TotalShareAmount;
+                        primaryMob.BranchID = updMemberBranchId;
+                        primaryMob.Amount = immutableOpeningAmount;
                         primaryMob.BalanceType = "Cr";
                         _context.MemberOpeningBalances.Update(primaryMob);
 
@@ -2153,6 +2198,7 @@ namespace Bhisi.Api.Controllers
                                 MemberID = account.MemberId,
                                 CustomerID = targetCustId,
                                 LedgerID = dividendLedger.LedgerID,
+                                BranchID = updMemberBranchId,
                                 Amount = request.DividendPayable,
                                 BalanceType = "Cr",
                                 CreatedOn = DateTime.Now
@@ -2163,6 +2209,7 @@ namespace Bhisi.Api.Controllers
                             var primaryDivMob = divMobs.First();
                             primaryDivMob.MemberID = account.MemberId;
                             if (targetCustId.HasValue) primaryDivMob.CustomerID = targetCustId.Value;
+                            primaryDivMob.BranchID = updMemberBranchId;
                             primaryDivMob.Amount = request.DividendPayable;
                             primaryDivMob.BalanceType = "Cr";
                             _context.MemberOpeningBalances.Update(primaryDivMob);
@@ -2265,7 +2312,13 @@ namespace Bhisi.Api.Controllers
 
                     await _context.SaveChangesAsync();
 
-                    // Reconcile MemberOpeningBalances to new account amount
+                    // Reconcile MemberOpeningBalances using strictly remaining OpeningBalance transactions (never post-01/04 live total)
+                    var remainingOpTxns = await _context.ShareTransactions
+                        .Where(t => t.ShareAccountId == account.ShareAccountId && t.TransactionType == "OpeningBalance")
+                        .ToListAsync();
+                    decimal remainingOpeningAmount = remainingOpTxns.Sum(t => t.Amount);
+                    int certMemberBranchId = (account.Member != null && account.Member.BranchID > 0) ? account.Member.BranchID : 1;
+
                     int targetCustId = account.CustomerID > 0 ? account.CustomerID : (account.Member?.CustomerID ?? 0);
                     var mobs = await _context.MemberOpeningBalances
                         .Include(m => m.Ledger)
@@ -2279,7 +2332,8 @@ namespace Bhisi.Api.Controllers
                     var certMobLedgerIds = mobs.Select(m => m.LedgerID).Distinct().ToList();
                     foreach (var mob in mobs)
                     {
-                        mob.Amount = account.TotalShareAmount;
+                        mob.Amount = remainingOpeningAmount;
+                        mob.BranchID ??= certMemberBranchId;
                         if (mob.Amount <= 0) _context.MemberOpeningBalances.Remove(mob);
                         else _context.MemberOpeningBalances.Update(mob);
                     }
@@ -2419,42 +2473,70 @@ namespace Bhisi.Api.Controllers
             try
             {
                 var shareAccounts = await _context.ShareAccounts
+                    .Include(s => s.Member)
                     .Include(s => s.Transactions)
                     .Include(s => s.Certificates)
-                    .Where(s => s.TotalShareCount > 0)
+                    .Where(s => s.TotalShareCount > 0
+                             || s.Transactions!.Any(t => t.TransactionType == "OpeningBalance")
+                             || (s.OpeningDividendPayable ?? 0m) > 0m)
                     .ToListAsync();
 
-                // Reconcile each account's certificates & transactions
+                // Reconcile each account's immutable 31/03 Opening Balance (never mixing post-01/04 purchases/surrenders)
                 int reconciledCount = 0;
+                var membersWithOpeningShares = new HashSet<int>();
                 foreach (var acc in shareAccounts)
                 {
-                    var opCerts = acc.Certificates?
-                        .Where(c => c.Status == "OpeningBalance" || c.Status == "Active" || string.IsNullOrEmpty(c.Status))
-                        .ToList() ?? new List<ShareCertificate>();
+                    var allTxns = acc.Transactions?.ToList() ?? new List<ShareTransaction>();
+                    var opTxns = allTxns
+                        .Where(t => string.Equals(t.TransactionType, "OpeningBalance", StringComparison.OrdinalIgnoreCase))
+                        .ToList();
+                    bool hasPostOpeningTxns = allTxns.Any(t => !string.Equals(t.TransactionType, "OpeningBalance", StringComparison.OrdinalIgnoreCase));
 
                     decimal trueOpAmount;
                     int trueOpShares;
 
-                    if (opCerts.Any())
+                    if (opTxns.Any())
                     {
-                        trueOpShares = opCerts.Sum(c => c.NumberOfShares);
-                        trueOpAmount = opCerts.Sum(c => c.NumberOfShares * c.FaceValue);
+                        // Authoritative 31/03 opening share transactions
+                        trueOpShares = opTxns.Sum(t => t.NumberOfShares);
+                        trueOpAmount = opTxns.Sum(t => t.Amount);
+                    }
+                    else if (!hasPostOpeningTxns)
+                    {
+                        var opCerts = acc.Certificates?
+                            .Where(c => c.Status == "OpeningBalance" || c.Status == "Active" || string.IsNullOrEmpty(c.Status))
+                            .ToList() ?? new List<ShareCertificate>();
+
+                        if (opCerts.Any())
+                        {
+                            trueOpShares = opCerts.Sum(c => c.NumberOfShares);
+                            trueOpAmount = opCerts.Sum(c => c.NumberOfShares * c.FaceValue);
+                        }
+                        else
+                        {
+                            trueOpShares = acc.TotalShareCount;
+                            trueOpAmount = acc.TotalShareAmount;
+                        }
                     }
                     else
                     {
-                        var opTxns = acc.Transactions?
-                            .Where(t => t.TransactionType == "OpeningBalance")
-                            .ToList() ?? new List<ShareTransaction>();
-
-                        trueOpShares = opTxns.Any() ? opTxns.Sum(t => t.NumberOfShares) : acc.TotalShareCount;
-                        trueOpAmount = opTxns.Any() ? opTxns.Sum(t => t.Amount) : acc.TotalShareAmount;
+                        // Purely post-01/04 share account (zero 31/03 opening balance)
+                        trueOpShares = 0;
+                        trueOpAmount = 0m;
                     }
 
                     if (trueOpAmount <= 0) continue;
 
-                    acc.TotalShareCount = trueOpShares;
-                    acc.TotalShareAmount = trueOpAmount;
-                    _context.ShareAccounts.Update(acc);
+                    membersWithOpeningShares.Add(acc.MemberId);
+                    int accBranchId = (acc.Member != null && acc.Member.BranchID > 0) ? acc.Member.BranchID : 1;
+
+                    // Only repair acc.TotalShareAmount when no post-opening transactions exist (protect live post-01/04 total)
+                    if (!hasPostOpeningTxns)
+                    {
+                        acc.TotalShareCount = trueOpShares;
+                        acc.TotalShareAmount = trueOpAmount;
+                        _context.ShareAccounts.Update(acc);
+                    }
 
                     // Reconcile MemberOpeningBalances for Share Capital Ledger
                     var existingMobs = await _context.MemberOpeningBalances
@@ -2466,7 +2548,9 @@ namespace Bhisi.Api.Controllers
                         _context.MemberOpeningBalances.Add(new MemberOpeningBalance
                         {
                             MemberID = acc.MemberId,
+                            CustomerID = acc.CustomerID > 0 ? acc.CustomerID : acc.Member?.CustomerID,
                             LedgerID = request.LedgerId,
+                            BranchID = accBranchId,
                             Amount = trueOpAmount,
                             BalanceType = "Cr",
                             CreatedBy = 1,
@@ -2476,6 +2560,7 @@ namespace Bhisi.Api.Controllers
                     else
                     {
                         var primaryMob = existingMobs.First();
+                        primaryMob.BranchID = accBranchId;
                         primaryMob.Amount = trueOpAmount;
                         primaryMob.BalanceType = "Cr";
                         _context.MemberOpeningBalances.Update(primaryMob);
@@ -2489,10 +2574,9 @@ namespace Bhisi.Api.Controllers
                     reconciledCount++;
                 }
 
-                // Remove orphan MemberOpeningBalances for Share Capital ledger where member has no active share account
-                var activeMemberIds = shareAccounts.Select(s => s.MemberId).ToHashSet();
+                // Remove orphan MemberOpeningBalances for Share Capital ledger where member has no 31/03 opening share account
                 var orphanMobs = await _context.MemberOpeningBalances
-                    .Where(m => m.LedgerID == request.LedgerId && !activeMemberIds.Contains(m.MemberID))
+                    .Where(m => m.LedgerID == request.LedgerId && !membersWithOpeningShares.Contains(m.MemberID))
                     .ToListAsync();
                 if (orphanMobs.Any())
                 {
@@ -2507,25 +2591,30 @@ namespace Bhisi.Api.Controllers
                     new[] { request.LedgerId },
                     "शेअर्स रिकन्सायलेशन सिंक");
 
-                // Reconcile Dividend Payable Ledger
+                // Reconcile Dividend Payable Ledger using immutable OpeningDividendPayable snapshot
                 Ledger? dividendLedger = await Helpers.ShareLedgerHelper.GetDividendPayableLedgerAsync(_context);
                 if (dividendLedger != null)
                 {
                     foreach (var acc in shareAccounts)
                     {
+                        decimal immutableOpeningDiv = acc.OpeningDividendPayable ?? acc.DividendPayableBalance;
+                        int accBranchId = (acc.Member != null && acc.Member.BranchID > 0) ? acc.Member.BranchID : 1;
+
                         var divMobs = await _context.MemberOpeningBalances
                             .Where(m => m.MemberID == acc.MemberId && m.LedgerID == dividendLedger.LedgerID)
                             .ToListAsync();
 
-                        if (acc.DividendPayableBalance > 0)
+                        if (immutableOpeningDiv > 0)
                         {
                             if (!divMobs.Any())
                             {
                                 _context.MemberOpeningBalances.Add(new MemberOpeningBalance
                                 {
                                     MemberID = acc.MemberId,
+                                    CustomerID = acc.CustomerID > 0 ? acc.CustomerID : acc.Member?.CustomerID,
                                     LedgerID = dividendLedger.LedgerID,
-                                    Amount = acc.DividendPayableBalance,
+                                    BranchID = accBranchId,
+                                    Amount = immutableOpeningDiv,
                                     BalanceType = "Cr",
                                     CreatedBy = 1,
                                     CreatedOn = DateTime.Now
@@ -2534,7 +2623,8 @@ namespace Bhisi.Api.Controllers
                             else
                             {
                                 var primaryDivMob = divMobs.First();
-                                primaryDivMob.Amount = acc.DividendPayableBalance;
+                                primaryDivMob.BranchID = accBranchId;
+                                primaryDivMob.Amount = immutableOpeningDiv;
                                 primaryDivMob.BalanceType = "Cr";
                                 _context.MemberOpeningBalances.Update(primaryDivMob);
 

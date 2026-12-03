@@ -219,7 +219,8 @@ namespace Bhisi.Api.Controllers
         [HttpGet("TrialBalance")]
         public async Task<ActionResult<IEnumerable<ReportNodeDto>>> GetTrialBalance([FromQuery] DateTime? fromDate, [FromQuery] DateTime? toDate, [FromQuery] int? branchId)
         {
-            try { await Helpers.DeadstockLedgerHelper.SyncDeadstockOpeningBalancesAsync(_context, branchId); } catch { }
+            // Strictly read-only: never mutate BranchLedgerOpeningBalances during GET report reads.
+            branchId = User?.Identity?.IsAuthenticated == true ? User.ResolveOptionalBranchId(branchId) : branchId;
 
             var groups = await _context.AccountGroups.ToListAsync();
             var ledgers = await _context.Ledgers.ToListAsync();
@@ -2305,7 +2306,9 @@ namespace Bhisi.Api.Controllers
             var ledgers = await _context.Ledgers.AsNoTracking().ToListAsync();
             string targetNature = NormalizeNature(nature);
 
-            DateTime? refDate = fromDate ?? toDate;
+            DateTime? refDate = (toDate.HasValue && fromDate.HasValue && fromDate.Value.Date < toDate.Value.Date && fromDate.Value.Month == 3 && fromDate.Value.Day == 31)
+                ? toDate
+                : (fromDate ?? toDate);
             var fyBaseline = await Helpers.FinancialYearBaselineHelper.ResolveBaselineAsync(
                 _context,
                 refDate,
@@ -2316,11 +2319,39 @@ namespace Bhisi.Api.Controllers
                 ? (fyBaseline.TargetFyStartDate ?? fyBaseline.BaselineStartDate)
                 : fyBaseline.BaselineStartDate;
 
+            bool isCaseAMultiYearOpening = openingOnly
+                && !isIncomeOrExpense
+                && fyBaseline.BaselineStartDate.HasValue
+                && fyBaseline.TargetFyStartDate.HasValue
+                && fyBaseline.BaselineStartDate.Value.Date < fyBaseline.TargetFyStartDate.Value.Date;
+
             List<VoucherDetail> vds;
-            if (openingOnly)
+            if (openingOnly && !isCaseAMultiYearOpening)
             {
-                // Pure Opening Balance mode: zero live vouchers accumulated
+                // Pure Initial-FY Opening Balance mode: zero live vouchers accumulated
                 vds = new List<VoucherDetail>();
+            }
+            else if (isCaseAMultiYearOpening)
+            {
+                // Multi-Year Case A (new FY opened before CarryForwardYearEnd ran):
+                // BranchLedgerBalanceHelper already injects prior FY Net P&L into plLedger, so we MUST also
+                // roll forward approved prior-FY Asset/Liability vouchers in [BaselineStartDate, TargetFyStartDate)
+                // so the FY2 Opening Balance Sheet reflects true carried-forward 31/03 balances and tallies 100%.
+                var priorStart = fyBaseline.BaselineStartDate!.Value.Date;
+                var targetStart = fyBaseline.TargetFyStartDate!.Value.Date;
+                var query = _context.VoucherDetails.Include(vd => vd.Voucher)
+                    .Where(vd => vd.Voucher != null
+                              && (vd.Voucher.Status == "Approved" || string.IsNullOrEmpty(vd.Voucher.Status) || vd.Voucher.Status == "Posted")
+                              && vd.Voucher.Status != "Rejected"
+                              && vd.Voucher.Status != "Cancelled"
+                              && vd.Voucher.VoucherDate >= priorStart
+                              && vd.Voucher.VoucherDate < targetStart)
+                    .AsQueryable();
+                if (branchId.HasValue && branchId.Value > 0)
+                {
+                    query = query.Where(vd => vd.Voucher != null && vd.Voucher.BranchID == branchId.Value);
+                }
+                vds = await query.ToListAsync();
             }
             else
             {
@@ -2379,12 +2410,16 @@ namespace Bhisi.Api.Controllers
                                  (!baselineStart.HasValue || (vd.Voucher != null && vd.Voucher.VoucherDate >= baselineStart.Value)))
                     .ToList();
 
-                var pastVds = fromDate.HasValue
-                    ? ledgerVds.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate < fromDate.Value.Date).ToList()
+                DateTime? openingCutoffDate = isCaseAMultiYearOpening
+                    ? fyBaseline.TargetFyStartDate!.Value.Date
+                    : (fromDate.HasValue ? fromDate.Value.Date : (DateTime?)null);
+
+                var pastVds = openingCutoffDate.HasValue
+                    ? ledgerVds.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate < openingCutoffDate.Value).ToList()
                     : new List<VoucherDetail>();
 
-                var periodVds = fromDate.HasValue
-                    ? ledgerVds.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate >= fromDate.Value.Date).ToList()
+                var periodVds = openingCutoffDate.HasValue
+                    ? ledgerVds.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate >= openingCutoffDate.Value).ToList()
                     : ledgerVds;
 
                 decimal pastDr = pastVds.Where(vd => vd.DrCr == "Dr").Sum(vd => vd.Amount);
@@ -2519,7 +2554,10 @@ namespace Bhisi.Api.Controllers
                 rootNode.Children.AddRange(activeAccounts);
                 rootNode.Amount = activeAccounts.Sum(c => c.Amount);
                 rootNode.PreviousYearAmount = activeAccounts.Sum(c => c.PreviousYearAmount);
-                rootNode.OpeningBalance = activeAccounts.Sum(c => c.OpeningBalance);
+                // Signed net opening total so contra accounts subtract rather than add
+                rootNode.OpeningBalance = isIncomeOrExpense
+                    ? activeAccounts.Sum(c => c.OpeningBalance)
+                    : rootNode.PreviousYearAmount;
 
                 // Only include group if it has active accounts or non-zero total
                 if (activeAccounts.Count > 0 || Math.Abs(rootNode.Amount) >= 0.01m || Math.Abs(rootNode.PreviousYearAmount) >= 0.01m)
@@ -2552,7 +2590,9 @@ namespace Bhisi.Api.Controllers
                         Children = activeDirect,
                         Amount = activeDirect.Sum(c => c.Amount),
                         PreviousYearAmount = activeDirect.Sum(c => c.PreviousYearAmount),
-                        OpeningBalance = activeDirect.Sum(c => c.OpeningBalance)
+                        OpeningBalance = isIncomeOrExpense
+                            ? activeDirect.Sum(c => c.OpeningBalance)
+                            : activeDirect.Sum(c => c.PreviousYearAmount)
                     });
                 }
             }
@@ -2589,6 +2629,7 @@ namespace Bhisi.Api.Controllers
         [HttpGet("ProfitAndLoss")]
         public async Task<ActionResult<ProfitAndLossDto>> GetProfitAndLoss([FromQuery] DateTime? fromDate, [FromQuery] DateTime? toDate, [FromQuery] int? branchId)
         {
+            branchId = User?.Identity?.IsAuthenticated == true ? User.ResolveOptionalBranchId(branchId) : branchId;
             var dto = new ProfitAndLossDto();
             
             dto.Expenses = await BuildReportNodes("Expenses", fromDate, toDate, branchId);
@@ -2632,12 +2673,49 @@ namespace Bhisi.Api.Controllers
             [FromQuery] bool openingOnly = false,
             [FromQuery] int? financialYearId = null)
         {
-            try { await Helpers.DeadstockLedgerHelper.SyncDeadstockOpeningBalancesAsync(_context, branchId); } catch { }
+            // Strictly read-only: NEVER trigger Deadstock or any other OB write/sync during GET Balance Sheet.
+            branchId = User?.Identity?.IsAuthenticated == true ? User.ResolveOptionalBranchId(branchId) : branchId;
 
             var dto = new BalanceSheetDto();
 
-            dto.Liabilities = await BuildReportNodes("Liabilities", fromDate, toDate, branchId, openingOnly: openingOnly, financialYearId: financialYearId);
-            dto.Assets = await BuildReportNodes("Assets", fromDate, toDate, branchId, openingOnly: openingOnly, financialYearId: financialYearId);
+            DateTime? bsRefDate = (toDate.HasValue && fromDate.HasValue && fromDate.Value.Date < toDate.Value.Date && fromDate.Value.Month == 3 && fromDate.Value.Day == 31)
+                ? toDate
+                : (fromDate ?? toDate);
+            var bsBaseline = await Helpers.FinancialYearBaselineHelper.ResolveBaselineAsync(
+                _context,
+                bsRefDate,
+                explicitFinancialYearId: financialYearId,
+                branchId: branchId);
+
+            if (bsBaseline.BaselineFinancialYearId > 0)
+            {
+                var baselineFy = await _context.FinancialYears
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(f => f.FinancialYearID == bsBaseline.BaselineFinancialYearId);
+                if (baselineFy != null)
+                {
+                    dto.IsOpeningBalanceLocked = baselineFy.IsOpeningBalanceLocked;
+                    dto.OpeningBalanceLockedOn = baselineFy.OpeningBalanceLockedOn;
+                }
+            }
+
+            // Detect custom mid-year As-Of Opening Snapshot (e.g. 30/06/2026 > 31/03/2026) so header & figures always match
+            DateTime? defaultOpeningCutoff = bsBaseline.TargetFyStartDate.HasValue
+                ? bsBaseline.TargetFyStartDate.Value.Date.AddDays(-1)
+                : (bsBaseline.BaselineStartDate.HasValue ? bsBaseline.BaselineStartDate.Value.Date.AddDays(-1) : (DateTime?)null);
+            bool isCustomAsOfOpening = openingOnly
+                && toDate.HasValue
+                && defaultOpeningCutoff.HasValue
+                && toDate.Value.Date > defaultOpeningCutoff.Value.Date;
+            dto.IsAsOfSnapshotMode = isCustomAsOfOpening;
+
+            DateTime? effectiveFromDate = isCustomAsOfOpening
+                ? (bsBaseline.TargetFyStartDate ?? bsBaseline.BaselineStartDate)
+                : fromDate;
+            bool effectiveOpeningOnly = openingOnly && !isCustomAsOfOpening;
+
+            dto.Liabilities = await BuildReportNodes("Liabilities", effectiveFromDate, toDate, branchId, openingOnly: effectiveOpeningOnly, financialYearId: financialYearId);
+            dto.Assets = await BuildReportNodes("Assets", effectiveFromDate, toDate, branchId, openingOnly: effectiveOpeningOnly, financialYearId: financialYearId);
 
             dto.TotalLiabilities = dto.Liabilities.Sum(l => l.Amount);
             dto.TotalAssets = dto.Assets.Sum(a => a.Amount);
@@ -2649,16 +2727,115 @@ namespace Bhisi.Api.Controllers
 
             if (openingOnly)
             {
-                var fyBaseline = await Helpers.FinancialYearBaselineHelper.ResolveBaselineAsync(
-                    _context,
-                    fromDate ?? toDate,
-                    explicitFinancialYearId: financialYearId,
-                    branchId: branchId);
-                DateTime openingDate = toDate.HasValue
-                    ? toDate.Value.Date
-                    : (fyBaseline.TargetFyStartDate.HasValue
-                        ? fyBaseline.TargetFyStartDate.Value.Date.AddDays(-1)
-                        : (fromDate.HasValue ? fromDate.Value.Date.AddDays(-1) : DateTime.Today));
+                if (isCustomAsOfOpening)
+                {
+                    // Include Net Profit/Loss from TargetFyStartDate through custom as-of toDate so mid-year snapshot tallies 100%
+                    var pnlDto = await GetProfitAndLoss(effectiveFromDate, toDate, branchId);
+                    var pnl = pnlDto.Value;
+                    if (pnl != null)
+                    {
+                        decimal cumulativeIncomeToDate = pnl.TotalPreviousYearIncome + pnl.TotalIncome;
+                        decimal cumulativeExpenseToDate = pnl.TotalPreviousYearExpense + pnl.TotalExpense;
+                        decimal bsCurrentNetProfit = cumulativeIncomeToDate > cumulativeExpenseToDate
+                            ? cumulativeIncomeToDate - cumulativeExpenseToDate
+                            : 0m;
+                        decimal bsCurrentNetLoss = cumulativeExpenseToDate > cumulativeIncomeToDate
+                            ? cumulativeExpenseToDate - cumulativeIncomeToDate
+                            : 0m;
+
+                        if (bsCurrentNetProfit > 0m)
+                        {
+                            dto.Liabilities.Add(new ReportNodeDto
+                            {
+                                Name = "निव्वळ नफा (Net Profit)",
+                                Amount = bsCurrentNetProfit,
+                                PreviousYearAmount = bsCurrentNetProfit,
+                                IsGroup = true
+                            });
+                            dto.TotalLiabilities += bsCurrentNetProfit;
+                            dto.TotalPreviousYearLiabilities += bsCurrentNetProfit;
+                        }
+                        if (bsCurrentNetLoss > 0m)
+                        {
+                            dto.Assets.Add(new ReportNodeDto
+                            {
+                                Name = "निव्वळ तोटा (Net Loss)",
+                                Amount = bsCurrentNetLoss,
+                                PreviousYearAmount = bsCurrentNetLoss,
+                                IsGroup = true
+                            });
+                            dto.TotalAssets += bsCurrentNetLoss;
+                            dto.TotalPreviousYearAssets += bsCurrentNetLoss;
+                        }
+                    }
+                }
+                else
+                {
+                    // Audit Diagnostic: identify any non-zero Opening Balances sitting on Income/Expenses/Unmapped ledgers
+                    // which are counted in TrialBalanceCheck (Summary) but excluded from Asset/Liability Balance Sheet
+                    var obMap = await GetBranchLedgerOpeningBalanceMapAsync(branchId, preResolvedBaseline: bsBaseline);
+                    if (obMap.Count > 0)
+                    {
+                        var diagGroups = await _context.AccountGroups.AsNoTracking().ToListAsync();
+                        var diagLedgers = await _context.Ledgers.AsNoTracking()
+                            .Where(l => obMap.Keys.Contains(l.LedgerID))
+                            .ToDictionaryAsync(l => l.LedgerID, l => l);
+                        var groupNameById = diagGroups.ToDictionary(g => g.GroupID, g => g.GroupName ?? "");
+
+                        decimal excludedDr = 0m;
+                        decimal excludedCr = 0m;
+                        foreach (var kv in obMap)
+                        {
+                            decimal netDr = Math.Round(kv.Value.Dr - kv.Value.Cr, 2);
+                            if (Math.Abs(netDr) < 0.01m) continue;
+
+                            diagLedgers.TryGetValue(kv.Key, out var led);
+                            string resolvedNature = "Unmapped";
+                            if (led != null)
+                            {
+                                var curGrp = diagGroups.FirstOrDefault(g => g.GroupID == led.GroupID);
+                                var visited = new HashSet<int>();
+                                string nat = "";
+                                while (curGrp != null && visited.Add(curGrp.GroupID))
+                                {
+                                    nat = NormalizeNature(curGrp.NatureOfGroup);
+                                    if (!string.IsNullOrEmpty(nat)) break;
+                                    curGrp = curGrp.ParentGroupID.HasValue
+                                        ? diagGroups.FirstOrDefault(g => g.GroupID == curGrp.ParentGroupID.Value)
+                                        : null;
+                                }
+                                resolvedNature = string.IsNullOrEmpty(nat) ? "Unmapped" : nat;
+                            }
+
+                            if (!string.Equals(resolvedNature, "Assets", StringComparison.OrdinalIgnoreCase) &&
+                                !string.Equals(resolvedNature, "Liabilities", StringComparison.OrdinalIgnoreCase))
+                            {
+                                string balType = netDr >= 0m ? "Dr" : "Cr";
+                                decimal absAmt = Math.Abs(netDr);
+                                if (balType == "Dr") excludedDr += absAmt; else excludedCr += absAmt;
+
+                                dto.ExcludedOpeningLedgers.Add(new ExcludedOpeningLedgerDto
+                                {
+                                    LedgerID = kv.Key,
+                                    LedgerCode = led != null && !string.IsNullOrWhiteSpace(led.LedgerCode) ? led.LedgerCode.Trim() : kv.Key.ToString(),
+                                    LedgerName = led?.LedgerName ?? $"Deleted/Missing Ledger #{kv.Key}",
+                                    GroupName = led != null && groupNameById.TryGetValue(led.GroupID, out var gn) ? gn : "गट नाही (Unmapped)",
+                                    RootNature = resolvedNature,
+                                    OpeningBalance = absAmt,
+                                    OpeningBalanceType = balType
+                                });
+                            }
+                        }
+
+                        dto.ExcludedOpeningNetDifference = Math.Round(Math.Abs(excludedDr - excludedCr), 2);
+                    }
+                }
+
+                DateTime openingDate = isCustomAsOfOpening
+                    ? toDate!.Value.Date
+                    : (toDate.HasValue
+                        ? toDate.Value.Date
+                        : (defaultOpeningCutoff ?? (fromDate.HasValue ? fromDate.Value.Date.AddDays(-1) : DateTime.Today)));
 
                 currentAsOfDate = openingDate;
                 previousAsOfDate = openingDate;
@@ -2789,6 +2966,10 @@ namespace Bhisi.Api.Controllers
                 var pendingVQuery = _context.Vouchers
                     .AsNoTracking()
                     .Where(v => v.Status == "Pending" && v.VoucherDate <= currentAsOfDate.AddDays(1).AddTicks(-1));
+                if (bsBaseline.BaselineStartDate.HasValue)
+                {
+                    pendingVQuery = pendingVQuery.Where(v => v.VoucherDate >= bsBaseline.BaselineStartDate.Value);
+                }
                 if (branchId.HasValue && branchId.Value > 0)
                 {
                     pendingVQuery = pendingVQuery.Where(v => v.BranchID == branchId.Value);
@@ -3691,6 +3872,16 @@ namespace Bhisi.Api.Controllers
 
                 if (loanAccount == null) return NotFound("Loan Account not found");
 
+                // Branch isolation guard: non-HO branch users can only inspect their own branch's loan ledger
+                if (User?.Identity?.IsAuthenticated == true && loanAccount.BranchID > 0 && !User.CanAccessBranch(loanAccount.BranchID))
+                {
+                    return Forbid();
+                }
+
+                DateTime fromDateStart = fromDate.Date;
+                DateTime toDateStart = toDate.Date;
+                DateTime toDateEnd = toDateStart.AddDays(1).AddTicks(-1);
+
                 var cust = loanAccount.Customer;
                 var mem = loanAccount.Member;
                 var memCust = mem?.Customer;
@@ -3725,7 +3916,9 @@ namespace Bhisi.Api.Controllers
                     LegacyCustomerNo = cust?.LegacyCustomerNo ?? memCust?.LegacyCustomerNo,
                     InstallmentFrequency = !string.IsNullOrWhiteSpace(loanAccount.InstallmentFrequency)
                         ? loanAccount.InstallmentFrequency
-                        : (loanAccount.LoanRate?.LoanInstallmentType ?? loanAccount.LoanRate?.InstallmentType ?? "मासिक"),
+                        : (loanAccount.LoanRate?.InstallmentType ?? loanAccount.LoanRate?.LoanInstallmentType ?? "मासिक"),
+                    InterestCalculationMethod = loanAccount.LoanRate?.InterestCalculationMethod,
+                    LoanInstallmentType = loanAccount.LoanRate?.LoanInstallmentType,
                     CollateralCategory = loanAccount.LoanRate?.CollateralCategory,
                     SecurityDetails = !string.IsNullOrWhiteSpace(loanAccount.SecurityDetails)
                         ? loanAccount.SecurityDetails
@@ -3737,31 +3930,38 @@ namespace Bhisi.Api.Controllers
                         : (loanAccount.LoanApplication?.SecurityValue ?? 0),
                 };
 
-                // Guarantors
+                // Guarantors (consistent full name with MiddleName across LoanAccount & LoanApplication)
+                static string FormatCustomerFullName(Customer? c, string fallback)
+                {
+                    if (c == null) return fallback;
+                    var full = string.Join(" ", new[] { c.FirstName, c.MiddleName, c.LastName }.Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
+                    return string.IsNullOrWhiteSpace(full) ? fallback : full;
+                }
+
                 if (loanAccount.Guarantor1CustomerID.HasValue && loanAccount.Guarantor1CustomerID.Value > 0)
                 {
                     var gc1 = await _context.Customers.FindAsync(loanAccount.Guarantor1CustomerID.Value);
-                    if (gc1 != null) report.Guarantors.Add(new LoanLedgerGuarantorDto { Name = $"{gc1.FirstName} {gc1.LastName}".Trim() });
+                    if (gc1 != null) report.Guarantors.Add(new LoanLedgerGuarantorDto { Name = FormatCustomerFullName(gc1, "") });
                 }
 
                 if (loanAccount.Guarantor2CustomerID.HasValue && loanAccount.Guarantor2CustomerID.Value > 0)
                 {
                     var gc2 = await _context.Customers.FindAsync(loanAccount.Guarantor2CustomerID.Value);
-                    if (gc2 != null) report.Guarantors.Add(new LoanLedgerGuarantorDto { Name = $"{gc2.FirstName} {gc2.LastName}".Trim() });
+                    if (gc2 != null) report.Guarantors.Add(new LoanLedgerGuarantorDto { Name = FormatCustomerFullName(gc2, "") });
                 }
 
-                // Fetch transactions
+                // Fallback guarantors from LoanApplication
                 if (report.Guarantors.Count == 0 && loanAccount.LoanApplication != null)
                 {
                     if (loanAccount.LoanApplication.Guarantor1CustomerID.HasValue && loanAccount.LoanApplication.Guarantor1CustomerID.Value > 0)
                     {
                         var gc1 = await _context.Customers.FindAsync(loanAccount.LoanApplication.Guarantor1CustomerID.Value);
-                        if (gc1 != null) report.Guarantors.Add(new LoanLedgerGuarantorDto { Name = $"{gc1.FirstName} {gc1.MiddleName} {gc1.LastName}".Replace("  ", " ").Trim() });
+                        if (gc1 != null) report.Guarantors.Add(new LoanLedgerGuarantorDto { Name = FormatCustomerFullName(gc1, "") });
                     }
                     if (loanAccount.LoanApplication.Guarantor2CustomerID.HasValue && loanAccount.LoanApplication.Guarantor2CustomerID.Value > 0)
                     {
                         var gc2 = await _context.Customers.FindAsync(loanAccount.LoanApplication.Guarantor2CustomerID.Value);
-                        if (gc2 != null) report.Guarantors.Add(new LoanLedgerGuarantorDto { Name = $"{gc2.FirstName} {gc2.MiddleName} {gc2.LastName}".Replace("  ", " ").Trim() });
+                        if (gc2 != null) report.Guarantors.Add(new LoanLedgerGuarantorDto { Name = FormatCustomerFullName(gc2, "") });
                     }
                 }
 
@@ -3778,13 +3978,6 @@ namespace Bhisi.Api.Controllers
                     if (t.Equals("SavingDeposit", StringComparison.OrdinalIgnoreCase) || t.Contains("Saving", StringComparison.OrdinalIgnoreCase) || t.Contains("बचत"))
                         return "SavingDeposit";
                     return t;
-                }
-
-                static string FormatCustomerFullName(Customer? c, string fallback)
-                {
-                    if (c == null) return fallback;
-                    var full = string.Join(" ", new[] { c.FirstName, c.MiddleName, c.LastName }.Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
-                    return string.IsNullOrWhiteSpace(full) ? fallback : full;
                 }
 
                 int? linkedAppId = loanAccount.LoanApplicationID;
@@ -4156,15 +4349,8 @@ namespace Bhisi.Api.Controllers
                 var transactions = new List<LoanLedgerTransactionDto>();
 
                 decimal sanctionedDisbursement = loanAccount.SanctionedAmount > 0 ? loanAccount.SanctionedAmount : loanAccount.PrincipalBalance;
-
-                // Calculate opening principal balance at OpeningDate by reversing post-opening activity
-                var postOpeningCollections = await _context.LoanCollections
-                    .Where(c => c.LoanAccountID == loanAccountId && c.CollectionDate > loanAccount.OpeningDate)
-                    .SumAsync(c => (decimal?)c.PrincipalCollected) ?? 0;
-
-                var postOpeningDisbursements = await _context.LoanDisbursements
-                    .Where(d => d.LoanAccountID == loanAccountId && d.DisbursementDate > loanAccount.OpeningDate)
-                    .SumAsync(d => (decimal?)d.DisbursementAmount) ?? 0;
+                DateTime openingDateCutoff = loanAccount.OpeningDate.Date;
+                DateTime openingDateEnd = openingDateCutoff.AddDays(1).AddTicks(-1);
 
                 var allApprovedPrincipalCharges = await _context.Sec101LegalExpenses
                     .Include(e => e.Voucher)
@@ -4177,42 +4363,68 @@ namespace Bhisi.Api.Controllers
                     .ThenBy(e => e.ExpenseId)
                     .ToListAsync();
 
-                decimal postOpeningPrincipalCharges = allApprovedPrincipalCharges
-                    .Where(e => e.ExpenseDate > loanAccount.OpeningDate)
-                    .Sum(e => e.Amount);
-
-                decimal openingPrincipal = loanAccount.IsOpeningBalance 
-                    ? (loanAccount.PrincipalBalance + postOpeningCollections - postOpeningDisbursements - postOpeningPrincipalCharges)
-                    : sanctionedDisbursement;
-
-                DateTime effectiveDisbursementDate = loanAccount.LoanDisbursementDate ?? loanAccount.OpeningDate;
-
-                // Opening Balance Row
-                if (loanAccount.IsOpeningBalance && loanAccount.OpeningDate <= toDate)
+                decimal openingPrincipal;
+                if (loanAccount.IsOpeningBalance && loanAccount.OpeningPrincipalBalance.HasValue)
                 {
-                    if (loanAccount.OpeningDate >= fromDate)
-                    {
-                        transactions.Add(new LoanLedgerTransactionDto
-                        {
-                            Date = effectiveDisbursementDate,
-                            ReceiptNo = "-",
-                            Particulars = $"{loanAccount.OpeningDate:dd/MM/yyyy} ची बाकी",
-                            LoanDisbursement = sanctionedDisbursement,
-                            Balance = openingPrincipal
-                        });
-                    }
+                    // Prefer immutable OpeningPrincipalBalance snapshot saved at migration time
+                    openingPrincipal = LoanOpeningQueryHelper.GetImmutableOpeningPrincipal(loanAccount);
+                }
+                else if (loanAccount.IsOpeningBalance)
+                {
+                    // Legacy fallback when OpeningPrincipalBalance column has not yet been backfilled
+                    var postOpeningCollections = await _context.LoanCollections
+                        .Include(c => c.Voucher)
+                        .Where(c => c.LoanAccountID == loanAccountId &&
+                                    c.CollectionDate > openingDateEnd &&
+                                    (c.Voucher == null || c.Voucher.Status != "Rejected"))
+                        .SumAsync(c => (decimal?)c.PrincipalCollected) ?? 0m;
+
+                    var postOpeningDisbursements = await _context.LoanDisbursements
+                        .Include(d => d.Voucher)
+                        .Where(d => d.LoanAccountID == loanAccountId &&
+                                    d.DisbursementDate > openingDateEnd &&
+                                    (d.Voucher == null || d.Voucher.Status != "Rejected"))
+                        .SumAsync(d => (decimal?)d.DisbursementAmount) ?? 0m;
+
+                    decimal postOpeningPrincipalCharges = allApprovedPrincipalCharges
+                        .Where(e => e.ExpenseDate > openingDateEnd)
+                        .Sum(e => e.Amount);
+
+                    openingPrincipal = Math.Max(0m, loanAccount.PrincipalBalance + postOpeningCollections - postOpeningDisbursements - postOpeningPrincipalCharges);
+                }
+                else
+                {
+                    openingPrincipal = sanctionedDisbursement;
                 }
 
-                // Disbursements (For Opening Balance loans, exclude any disbursement on/before OpeningDate to prevent double-counting)
+                DateTime effectiveDisbursementDate = (loanAccount.LoanDisbursementDate ?? loanAccount.OpeningDate).Date;
+
+                // Opening Balance Row when OpeningDate falls inside [fromDateStart, toDateStart]
+                if (loanAccount.IsOpeningBalance && openingDateCutoff <= toDateStart && openingDateCutoff >= fromDateStart)
+                {
+                    transactions.Add(new LoanLedgerTransactionDto
+                    {
+                        Date = openingDateCutoff,
+                        ReceiptNo = "-",
+                        Particulars = $"{openingDateCutoff.ToString("dd/MM/yyyy", System.Globalization.CultureInfo.InvariantCulture)} ची बाकी",
+                        IsOpeningRow = true,
+                        LoanDisbursement = 0m,
+                        Balance = openingPrincipal
+                    });
+                    report.OpeningPrincipalBalance = openingPrincipal;
+                }
+
+                // Disbursements (exclude Rejected vouchers; for Opening Balance loans exclude disbursements on/before OpeningDate to avoid double-counting)
                 var disbursementsQuery = _context.LoanDisbursements
                     .Include(d => d.Voucher)
-                    .Where(d => d.LoanAccountID == loanAccountId 
-                             && d.DisbursementDate >= fromDate 
-                             && d.DisbursementDate <= toDate);
+                    .Where(d => d.LoanAccountID == loanAccountId
+                             && d.DisbursementDate >= fromDateStart
+                             && d.DisbursementDate <= toDateEnd
+                             && (d.Voucher == null || d.Voucher.Status != "Rejected"));
 
                 if (loanAccount.IsOpeningBalance)
                 {
-                    disbursementsQuery = disbursementsQuery.Where(d => d.DisbursementDate > loanAccount.OpeningDate);
+                    disbursementsQuery = disbursementsQuery.Where(d => d.DisbursementDate > openingDateEnd);
                 }
 
                 var disbursements = await disbursementsQuery.ToListAsync();
@@ -4232,8 +4444,8 @@ namespace Bhisi.Api.Controllers
 
                 // Approved Recovery & Postage Charges added directly into Loan Principal (CapitalizeToLoanPrincipal)
                 var inRangePrincipalCharges = allApprovedPrincipalCharges
-                    .Where(e => e.ExpenseDate >= fromDate && e.ExpenseDate <= toDate &&
-                                (!loanAccount.IsOpeningBalance || e.ExpenseDate > loanAccount.OpeningDate))
+                    .Where(e => e.ExpenseDate >= fromDateStart && e.ExpenseDate <= toDateEnd &&
+                                (!loanAccount.IsOpeningBalance || e.ExpenseDate > openingDateEnd))
                     .ToList();
 
                 foreach (var chg in inRangePrincipalCharges)
@@ -4253,16 +4465,19 @@ namespace Bhisi.Api.Controllers
                         PassingStatus = chg.Voucher != null ? (string.IsNullOrWhiteSpace(chg.Voucher.Status) ? "Approved" : chg.Voucher.Status) : "Approved",
                         Particulars = $"{typeLabel} (मुद्दल नावे){remarkPart}",
                         LoanDisbursement = chg.Amount,
-                        RecoveryCharges = chg.Amount
+                        RecoveryCharges = 0m
                     });
                 }
 
-                // Collections
+                // Collections (include full toDate end-of-day, exclude Rejected vouchers)
                 var collections = await _context.LoanCollections
                     .Include(c => c.Voucher)
                     .Include(c => c.Fees!)
                         .ThenInclude(f => f.Ledger)
-                    .Where(c => c.LoanAccountID == loanAccountId && c.CollectionDate >= fromDate && c.CollectionDate <= toDate)
+                    .Where(c => c.LoanAccountID == loanAccountId
+                             && c.CollectionDate >= fromDateStart
+                             && c.CollectionDate <= toDateEnd
+                             && (c.Voucher == null || c.Voucher.Status != "Rejected"))
                     .ToListAsync();
 
                 foreach (var c in collections)
@@ -4293,87 +4508,110 @@ namespace Bhisi.Api.Controllers
                 // Sort by Date
                 transactions = transactions
                     .OrderBy(t => t.Date)
-                    .ThenBy(t => t.Particulars.Contains("Disbursement") || t.Particulars.Contains("(मुद्दल नावे)") || t.Particulars.Contains("Opening Balance") || t.Particulars.Contains("ची बाकी") ? 0 : 1)
+                    .ThenBy(t => t.IsOpeningRow || t.Particulars.Contains("Disbursement") || t.Particulars.Contains("(मुद्दल नावे)") || t.Particulars.Contains("Opening Balance") || t.Particulars.Contains("ची बाकी") ? 0 : 1)
                     .ToList();
 
-                // Calculate running balance and days
+                // Calculate running balance brought forward strictly before fromDateStart
                 var hasDisbursementsTableRows = await _context.LoanDisbursements
-                    .AnyAsync(d => d.LoanAccountID == loanAccountId);
+                    .Include(d => d.Voucher)
+                    .AnyAsync(d => d.LoanAccountID == loanAccountId && (d.Voucher == null || d.Voucher.Status != "Rejected"));
 
-                decimal runningBalance = 0;
-                
-                if (loanAccount.IsOpeningBalance && loanAccount.OpeningDate < fromDate)
+                decimal runningBalance = 0m;
+
+                if (loanAccount.IsOpeningBalance && openingDateCutoff < fromDateStart)
                 {
                     runningBalance += openingPrincipal;
                 }
-                else if (!loanAccount.IsOpeningBalance && !hasDisbursementsTableRows && loanAccount.LoanDisbursementDate.HasValue && loanAccount.LoanDisbursementDate.Value < fromDate)
+                else if (!loanAccount.IsOpeningBalance && !hasDisbursementsTableRows && loanAccount.LoanDisbursementDate.HasValue && loanAccount.LoanDisbursementDate.Value.Date < fromDateStart)
                 {
                     runningBalance += sanctionedDisbursement;
                 }
 
                 var priorDisbursementsQuery = _context.LoanDisbursements
-                    .Where(d => d.LoanAccountID == loanAccountId && d.DisbursementDate < fromDate);
+                    .Include(d => d.Voucher)
+                    .Where(d => d.LoanAccountID == loanAccountId
+                             && d.DisbursementDate < fromDateStart
+                             && (d.Voucher == null || d.Voucher.Status != "Rejected"));
 
                 if (loanAccount.IsOpeningBalance)
                 {
-                    priorDisbursementsQuery = priorDisbursementsQuery.Where(d => d.DisbursementDate > loanAccount.OpeningDate);
+                    priorDisbursementsQuery = priorDisbursementsQuery.Where(d => d.DisbursementDate > openingDateEnd);
                 }
 
                 var priorDisbursements = await priorDisbursementsQuery
-                    .SumAsync(d => (decimal?)d.DisbursementAmount) ?? 0;
+                    .SumAsync(d => (decimal?)d.DisbursementAmount) ?? 0m;
 
                 decimal priorPrincipalCharges = allApprovedPrincipalCharges
-                    .Where(e => e.ExpenseDate < fromDate && (!loanAccount.IsOpeningBalance || e.ExpenseDate > loanAccount.OpeningDate))
+                    .Where(e => e.ExpenseDate < fromDateStart && (!loanAccount.IsOpeningBalance || e.ExpenseDate > openingDateEnd))
                     .Sum(e => e.Amount);
 
-                var priorCollections = await _context.LoanCollections
-                    .Where(c => c.LoanAccountID == loanAccountId && c.CollectionDate < fromDate)
-                    .SumAsync(c => (decimal?)c.PrincipalCollected) ?? 0;
-                    
-                runningBalance += priorDisbursements + priorPrincipalCharges - priorCollections;
+                var priorCollectionsQuery = _context.LoanCollections
+                    .Include(c => c.Voucher)
+                    .Where(c => c.LoanAccountID == loanAccountId
+                             && c.CollectionDate < fromDateStart
+                             && (c.Voucher == null || c.Voucher.Status != "Rejected"));
 
-                // Add an initial row for previous balance ONLY if there is a positive balance brought forward
-                if (runningBalance > 0 && fromDate > loanAccount.OpeningDate)
+                if (loanAccount.IsOpeningBalance)
                 {
-                    DateTime bakiAsOfDate = (loanAccount.IsOpeningBalance && priorDisbursements == 0 && priorPrincipalCharges == 0 && priorCollections == 0)
-                        ? loanAccount.OpeningDate
-                        : fromDate.AddDays(-1);
+                    priorCollectionsQuery = priorCollectionsQuery.Where(c => c.CollectionDate > openingDateEnd);
+                }
+
+                var priorCollections = await priorCollectionsQuery
+                    .SumAsync(c => (decimal?)c.PrincipalCollected) ?? 0m;
+
+                runningBalance += priorDisbursements + priorPrincipalCharges - priorCollections;
+                if (runningBalance < 0m) runningBalance = 0m;
+
+                // Add brought-forward Opening Balance row when period starts strictly after OpeningDate
+                if (runningBalance > 0m && fromDateStart > openingDateCutoff)
+                {
+                    DateTime bakiAsOfDate = (loanAccount.IsOpeningBalance && priorDisbursements == 0m && priorPrincipalCharges == 0m && priorCollections == 0m)
+                        ? openingDateCutoff
+                        : fromDateStart.AddDays(-1);
 
                     var initialBalanceRow = new LoanLedgerTransactionDto
                     {
-                        Date = effectiveDisbursementDate,
+                        Date = bakiAsOfDate,
                         ReceiptNo = "-",
-                        Particulars = $"{bakiAsOfDate:dd/MM/yyyy} ची बाकी",
-                        LoanDisbursement = sanctionedDisbursement,
+                        Particulars = $"{bakiAsOfDate.ToString("dd/MM/yyyy", System.Globalization.CultureInfo.InvariantCulture)} ची बाकी",
+                        IsOpeningRow = true,
+                        LoanDisbursement = 0m,
                         Balance = runningBalance
                     };
-                    
+
                     transactions.Insert(0, initialBalanceRow);
+                    report.OpeningPrincipalBalance = runningBalance;
                 }
 
                 DateTime? priorPaymentDate = await _context.LoanCollections
-                    .Where(c => c.LoanAccountID == loanAccountId && c.CollectionDate < fromDate)
+                    .Include(c => c.Voucher)
+                    .Where(c => c.LoanAccountID == loanAccountId
+                             && c.CollectionDate < fromDateStart
+                             && (c.Voucher == null || c.Voucher.Status != "Rejected"))
                     .OrderByDescending(c => c.CollectionDate)
                     .Select(c => (DateTime?)c.CollectionDate)
                     .FirstOrDefaultAsync();
 
-                bool hasOpeningBookedInterest = loanAccount.IsOpeningBalance &&
-                    (loanAccount.PrincipalBalance > loanAccount.SanctionedAmount ||
-                     loanAccount.CapitalizedInterestAmount > 0 ||
-                     loanAccount.InterestBalance > 0);
-
-                DateTime defaultInterestAnchor = hasOpeningBookedInterest
-                    ? loanAccount.OpeningDate
+                // CRITICAL CBS RULE: For any Opening/Migrated loan, interest accrual MUST NEVER anchor earlier than OpeningDate (e.g. 31/03/2026).
+                // Pre-migration interest up to OpeningDate is already settled or recorded in Opening InterestBalance / CapitalizedInterestAmount.
+                DateTime defaultInterestAnchor = loanAccount.IsOpeningBalance
+                    ? openingDateCutoff
                     : effectiveDisbursementDate;
 
-                DateTime? lastDate = priorPaymentDate ?? loanAccount.LastInterestPostingDate ?? loanAccount.LastInstallmentPaidDate ?? defaultInterestAnchor;
+                DateTime? lastDate = priorPaymentDate.HasValue && (!loanAccount.IsOpeningBalance || priorPaymentDate.Value.Date >= openingDateCutoff)
+                    ? priorPaymentDate.Value.Date
+                    : (loanAccount.LastInterestPostingDate.HasValue && (!loanAccount.IsOpeningBalance || loanAccount.LastInterestPostingDate.Value.Date >= openingDateCutoff)
+                        ? loanAccount.LastInterestPostingDate.Value.Date
+                        : (loanAccount.LastInstallmentPaidDate.HasValue && (!loanAccount.IsOpeningBalance || loanAccount.LastInstallmentPaidDate.Value.Date >= openingDateCutoff)
+                            ? loanAccount.LastInstallmentPaidDate.Value.Date
+                            : defaultInterestAnchor));
                 decimal currentBalance = runningBalance;
 
                 for (int i = 0; i < transactions.Count; i++)
                 {
                     var t = transactions[i];
 
-                    if (t.Particulars == "मागील शिल्लक (Previous Balance)" || t.Particulars.Contains("ची बाकी"))
+                    if (t.IsOpeningRow || t.Particulars == "मागील शिल्लक (Previous Balance)" || t.Particulars.Contains("ची बाकी"))
                     {
                         t.Days = 0;
                         currentBalance = t.Balance;
@@ -4389,7 +4627,7 @@ namespace Bhisi.Api.Controllers
                         t.Days = 0;
                         currentBalance += t.LoanDisbursement;
                         t.Balance = currentBalance;
-                        lastDate = t.Date;
+                        lastDate = t.Date.Date;
                     }
                     else
                     {
@@ -4403,80 +4641,73 @@ namespace Bhisi.Api.Controllers
                         }
 
                         currentBalance = currentBalance - t.PrincipalDeposit;
-                        if (currentBalance < 0) currentBalance = 0;
+                        if (currentBalance < 0m) currentBalance = 0m;
                         t.Balance = currentBalance;
-                        lastDate = t.Date;
+                        lastDate = t.Date.Date;
                     }
                 }
-                
+
                 report.Transactions = transactions;
 
-                // Populate End-of-Report Loan & Interest Summary up to toDate
+                // Populate End-of-Report Loan, Interest & Overdue Summary as of toDate
                 decimal closingPrincipalForSummary = transactions.Count > 0
                     ? transactions.Last().Balance
-                    : loanAccount.PrincipalBalance;
+                    : (loanAccount.IsOpeningBalance && toDateStart >= openingDateCutoff ? openingPrincipal : loanAccount.PrincipalBalance);
+
+                bool isEffectivelyClosed = closingPrincipalForSummary <= 0m || string.Equals(loanAccount.Status, "Closed", StringComparison.OrdinalIgnoreCase);
 
                 decimal resolvedCapCharges = Math.Max(0m, loanAccount.CapitalizedRecoveryCharges);
                 decimal resolvedCapInt = loanAccount.CapitalizedInterestAmount;
                 decimal resolvedPurePrin = loanAccount.PurePrincipalBalance;
                 decimal maxNonRecovery = Math.Max(0m, closingPrincipalForSummary - resolvedCapCharges);
-                if (resolvedCapInt <= 0 && sanctionedDisbursement > 0 && maxNonRecovery > sanctionedDisbursement)
+                if (resolvedCapInt <= 0m && sanctionedDisbursement > 0m && maxNonRecovery > sanctionedDisbursement)
                 {
-                    resolvedPurePrin = (resolvedPurePrin > 0 && resolvedPurePrin < maxNonRecovery)
+                    resolvedPurePrin = (resolvedPurePrin > 0m && resolvedPurePrin < maxNonRecovery)
                         ? resolvedPurePrin
                         : sanctionedDisbursement;
                     resolvedCapInt = Math.Max(0m, maxNonRecovery - resolvedPurePrin);
                 }
-                else if (resolvedPurePrin <= 0 && closingPrincipalForSummary > 0)
+                else if (resolvedPurePrin <= 0m && closingPrincipalForSummary > 0m)
                 {
                     resolvedPurePrin = Math.Max(0m, closingPrincipalForSummary - resolvedCapInt - resolvedCapCharges);
                 }
 
                 decimal unpaidRecoveryExpenses = await _context.OverdueRecoveryLedgers
-                    .Where(o => o.LoanAccountID == loanAccountId && o.TransactionDate <= toDate)
+                    .Where(o => o.LoanAccountID == loanAccountId && o.TransactionDate <= toDateEnd)
                     .SumAsync(o => (decimal?)(o.DebitAmount - o.CreditAmount)) ?? 0m;
                 if (unpaidRecoveryExpenses < 0m) unpaidRecoveryExpenses = 0m;
 
                 DateTime? latestCollectionUpToToDate = collections
                     .OrderByDescending(c => c.CollectionDate)
-                    .Select(c => (DateTime?)c.CollectionDate)
-                    .FirstOrDefault() ?? priorPaymentDate;
+                    .Select(c => (DateTime?)c.CollectionDate.Date)
+                    .FirstOrDefault() ?? priorPaymentDate?.Date;
 
-                var candidateInterestDates = new List<DateTime>();
-                if (latestCollectionUpToToDate.HasValue && latestCollectionUpToToDate.Value.Date <= toDate.Date)
-                    candidateInterestDates.Add(latestCollectionUpToToDate.Value.Date);
-                if (loanAccount.LastInterestPostingDate.HasValue && loanAccount.LastInterestPostingDate.Value.Date <= toDate.Date)
+                var candidateInterestDates = new List<DateTime> { defaultInterestAnchor.Date };
+                if (latestCollectionUpToToDate.HasValue && latestCollectionUpToToDate.Value <= toDateStart)
+                    candidateInterestDates.Add(latestCollectionUpToToDate.Value);
+                if (loanAccount.LastInterestPostingDate.HasValue && loanAccount.LastInterestPostingDate.Value.Date <= toDateStart)
                     candidateInterestDates.Add(loanAccount.LastInterestPostingDate.Value.Date);
-                if (loanAccount.LastInstallmentPaidDate.HasValue && loanAccount.LastInstallmentPaidDate.Value.Date <= toDate.Date)
+                if (loanAccount.LastInstallmentPaidDate.HasValue && loanAccount.LastInstallmentPaidDate.Value.Date <= toDateStart)
                     candidateInterestDates.Add(loanAccount.LastInstallmentPaidDate.Value.Date);
 
-                DateTime interestFromDate = candidateInterestDates.Count > 0
-                    ? candidateInterestDates.Max()
-                    : defaultInterestAnchor.Date;
+                DateTime interestFromDate = candidateInterestDates.Max();
 
-                int interestDaysToDate = Math.Max(0, (int)(toDate.Date - interestFromDate.Date).TotalDays);
+                int interestDaysToDate = (!isEffectivelyClosed && toDateStart > interestFromDate)
+                    ? Math.Max(0, (int)(toDateStart - interestFromDate).TotalDays)
+                    : 0;
 
-                decimal effectiveInterestBearingPrin = (!loanAccount.ChargeInterestOnCapitalizedAmount && resolvedPurePrin > 0)
+                decimal effectiveInterestBearingPrin = (!loanAccount.ChargeInterestOnCapitalizedAmount && resolvedPurePrin > 0m)
                     ? Math.Min(resolvedPurePrin, closingPrincipalForSummary)
                     : closingPrincipalForSummary;
 
-                decimal calculatedInterestToDate = (interestDaysToDate > 0 && effectiveInterestBearingPrin > 0)
+                decimal calculatedInterestToDate = (!isEffectivelyClosed && interestDaysToDate > 0 && effectiveInterestBearingPrin > 0m)
                     ? Math.Round((effectiveInterestBearingPrin * loanAccount.InterestRate * interestDaysToDate) / 36500m, 0, MidpointRounding.AwayFromZero)
                     : 0m;
 
-                report.OpeningBalanceDate = loanAccount.IsOpeningBalance ? loanAccount.OpeningDate : fromDate.AddDays(-1);
-                report.PurePrincipalBalance = resolvedPurePrin;
-                report.CapitalizedInterestAmount = resolvedCapInt;
-                report.CapitalizedRecoveryCharges = resolvedCapCharges;
-                report.UnpaidRecoveryExpenses = unpaidRecoveryExpenses;
-                report.ReceivableInterestBalance = loanAccount.InterestBalance;
-                report.InterestFromDate = interestFromDate;
-                report.InterestToDate = toDate.Date;
-                report.InterestDaysToDate = interestDaysToDate;
-                report.CalculatedInterestToDate = calculatedInterestToDate;
-                report.TotalPayableAsOfToDate = closingPrincipalForSummary + calculatedInterestToDate + loanAccount.InterestBalance + loanAccount.OverdueInterestBalance + unpaidRecoveryExpenses;
+                decimal receivableInterestAsOf = isEffectivelyClosed ? 0m : Math.Max(0m, loanAccount.InterestBalance);
+                decimal overdueInterestAsOf = isEffectivelyClosed ? 0m : Math.Max(0m, loanAccount.OverdueInterestBalance);
 
-                // Fetch Schedule
+                // Fetch Schedule & calculate true Overdue Installments, Overdue Principal, and Overdue Since Date as of toDate
                 var schedule = await _context.LoanInstallmentSchedules
                     .Where(s => s.LoanAccountID == loanAccountId)
                     .OrderBy(s => s.InstallmentNo)
@@ -4495,9 +4726,56 @@ namespace Bhisi.Api.Controllers
                     Days = s.Days,
                     InterestRate = s.InterestRate
                 }).ToList();
-                
-                // Calculate overdue count
-                report.OverdueInstallmentCount = schedule.Count(s => s.DueDate < DateTime.Today && s.Status != "Paid");
+
+                int overdueCount = 0;
+                decimal overduePrincipal = 0m;
+                DateTime? overdueSinceDate = null;
+
+                if (!isEffectivelyClosed)
+                {
+                    var overdueSchedules = schedule
+                        .Where(s => s.DueDate.Date <= toDateStart && !string.Equals(s.Status, "Paid", StringComparison.OrdinalIgnoreCase))
+                        .OrderBy(s => s.DueDate)
+                        .ToList();
+
+                    overdueCount = overdueSchedules.Count;
+                    overduePrincipal = overdueSchedules.Sum(s => s.PrincipalAmount);
+                    overdueSinceDate = overdueSchedules.FirstOrDefault()?.DueDate;
+
+                    if (loanAccount.MaturityDate.HasValue && loanAccount.MaturityDate.Value.Date <= toDateStart && closingPrincipalForSummary > overduePrincipal)
+                    {
+                        overduePrincipal = closingPrincipalForSummary;
+                        if (!overdueSinceDate.HasValue)
+                        {
+                            overdueSinceDate = loanAccount.MaturityDate.Value.Date;
+                        }
+                        if (overdueCount == 0)
+                        {
+                            overdueCount = loanAccount.NoOfInstallments > 0 ? loanAccount.NoOfInstallments : 1;
+                        }
+                    }
+
+                    if (overduePrincipal > closingPrincipalForSummary)
+                    {
+                        overduePrincipal = closingPrincipalForSummary;
+                    }
+                }
+
+                report.OpeningBalanceDate = loanAccount.IsOpeningBalance ? openingDateCutoff : fromDateStart.AddDays(-1);
+                report.PurePrincipalBalance = resolvedPurePrin;
+                report.CapitalizedInterestAmount = resolvedCapInt;
+                report.CapitalizedRecoveryCharges = resolvedCapCharges;
+                report.UnpaidRecoveryExpenses = unpaidRecoveryExpenses;
+                report.ReceivableInterestBalance = receivableInterestAsOf;
+                report.OverdueAmount = overdueInterestAsOf;
+                report.OverdueInstallmentCount = overdueCount;
+                report.OverduePrincipal = Math.Round(overduePrincipal, 2, MidpointRounding.AwayFromZero);
+                report.OverdueSinceDate = overdueSinceDate;
+                report.InterestFromDate = interestFromDate;
+                report.InterestToDate = toDateStart;
+                report.InterestDaysToDate = interestDaysToDate;
+                report.CalculatedInterestToDate = calculatedInterestToDate;
+                report.TotalPayableAsOfToDate = closingPrincipalForSummary + calculatedInterestToDate + receivableInterestAsOf + overdueInterestAsOf + unpaidRecoveryExpenses;
 
                 return Ok(report);
             }

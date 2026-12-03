@@ -168,6 +168,14 @@ namespace Bhisi.Api.Controllers
                 return Forbid();
             }
 
+            if (await BranchLedgerBalanceHelper.IsOpeningBalanceLockedAsync(_context, request.FinancialYearID))
+            {
+                return Conflict(new
+                {
+                    message = "या आर्थिक वर्षाची आरंभिक शिल्लक लॉक (Freeze) केलेली आहे. बदल करण्यासाठी आधी ॲडमिनकडून अनलॉक करा."
+                });
+            }
+
             var existingRows = await _context.BranchLedgerOpeningBalances
                 .Where(b => b.BranchID == request.BranchID && b.FinancialYearID == request.FinancialYearID)
                 .ToListAsync();
@@ -182,6 +190,7 @@ namespace Bhisi.Api.Controllers
             var itemsToSave = (request.Items != null && request.Items.Count > 0) ? request.Items : (request.Entries ?? new List<BranchLedgerOpeningDto>());
             int actorUserId = User.GetUserId();
             int safeUserId = actorUserId > 0 ? actorUserId : 1;
+            string actorUsername = User?.Identity?.Name ?? $"User#{safeUserId}";
 
             foreach (var item in itemsToSave)
             {
@@ -193,11 +202,27 @@ namespace Bhisi.Api.Controllers
 
                 if (existingMap.TryGetValue(item.LedgerID, out var existing))
                 {
+                    decimal oldBal = existing.OpeningBalance;
+                    string oldType = existing.OpeningBalanceType;
+
                     existing.OpeningBalance = safeBal;
                     existing.OpeningBalanceType = safeType;
                     existing.Remarks = item.Remarks;
                     existing.UpdatedOn = DateTime.UtcNow;
                     existing.UpdatedBy = safeUserId;
+
+                    BranchLedgerBalanceHelper.AddOpeningBalanceAuditLog(
+                        _context,
+                        request.BranchID,
+                        item.LedgerID,
+                        request.FinancialYearID,
+                        oldBal,
+                        oldType,
+                        safeBal,
+                        safeType,
+                        string.IsNullOrWhiteSpace(item.Remarks) ? "Manual Bulk Save" : item.Remarks,
+                        safeUserId,
+                        actorUsername);
                 }
                 else if (safeBal > 0)
                 {
@@ -213,6 +238,19 @@ namespace Bhisi.Api.Controllers
                         CreatedBy = safeUserId
                     };
                     _context.BranchLedgerOpeningBalances.Add(newRecord);
+
+                    BranchLedgerBalanceHelper.AddOpeningBalanceAuditLog(
+                        _context,
+                        request.BranchID,
+                        item.LedgerID,
+                        request.FinancialYearID,
+                        0m,
+                        safeType,
+                        safeBal,
+                        safeType,
+                        string.IsNullOrWhiteSpace(item.Remarks) ? "Manual Bulk Save" : item.Remarks,
+                        safeUserId,
+                        actorUsername);
                 }
             }
 
@@ -497,6 +535,142 @@ namespace Bhisi.Api.Controllers
             }).ToList();
 
             return Ok(summary);
+        }
+
+        public class ToggleOpeningBalanceLockRequest
+        {
+            public int FinancialYearID { get; set; }
+            public bool Lock { get; set; }
+            public bool ForceLock { get; set; } = false;
+            public string? Reason { get; set; }
+        }
+
+        // GET: api/BranchLedgerOpeningBalances/lock-status?financialYearId=1
+        [HttpGet("lock-status")]
+        public async Task<IActionResult> GetLockStatus([FromQuery] int? financialYearId = null)
+        {
+            int targetFyId = financialYearId.HasValue && financialYearId.Value > 0
+                ? financialYearId.Value
+                : await BranchLedgerBalanceHelper.GetInitialFinancialYearIdAsync(_context);
+
+            var fy = await _context.FinancialYears
+                .AsNoTracking()
+                .FirstOrDefaultAsync(f => f.FinancialYearID == targetFyId);
+            if (fy == null)
+            {
+                return NotFound("आर्थिक वर्ष सापडले नाही.");
+            }
+
+            var allRows = await _context.BranchLedgerOpeningBalances
+                .AsNoTracking()
+                .Where(b => b.FinancialYearID == fy.FinancialYearID)
+                .ToListAsync();
+
+            decimal totalDr = Math.Round(allRows.Where(r => string.Equals(r.OpeningBalanceType, "Dr", StringComparison.OrdinalIgnoreCase)).Sum(r => r.OpeningBalance), 2);
+            decimal totalCr = Math.Round(allRows.Where(r => string.Equals(r.OpeningBalanceType, "Cr", StringComparison.OrdinalIgnoreCase)).Sum(r => r.OpeningBalance), 2);
+            decimal difference = Math.Round(Math.Abs(totalDr - totalCr), 2);
+            bool isBalanced = difference < 0.01m;
+
+            string? lockedByName = null;
+            if (fy.OpeningBalanceLockedBy.HasValue && fy.OpeningBalanceLockedBy.Value > 0)
+            {
+                lockedByName = await _context.Users
+                    .AsNoTracking()
+                    .Where(u => u.UserID == fy.OpeningBalanceLockedBy.Value)
+                    .Select(u => u.Username)
+                    .FirstOrDefaultAsync();
+            }
+
+            return Ok(new
+            {
+                financialYearID = fy.FinancialYearID,
+                yearCode = fy.YearCode,
+                isOpeningBalanceLocked = fy.IsOpeningBalanceLocked,
+                openingBalanceLockedOn = fy.OpeningBalanceLockedOn,
+                openingBalanceLockedBy = fy.OpeningBalanceLockedBy,
+                lockedByName,
+                totalDr,
+                totalCr,
+                difference,
+                isBalanced
+            });
+        }
+
+        // POST: api/BranchLedgerOpeningBalances/toggle-lock
+        [HttpPost("toggle-lock")]
+        [Authorize(Roles = "Admin,SuperAdmin,HO_Manager,HeadOffice,GeneralManager,CEO,Chairman,SystemAdmin")]
+        public async Task<IActionResult> ToggleOpeningBalanceLock([FromBody] ToggleOpeningBalanceLockRequest request)
+        {
+            if (request == null || request.FinancialYearID <= 0)
+            {
+                return BadRequest("वैध आर्थिक वर्ष निवडा.");
+            }
+
+            var fy = await _context.FinancialYears.FirstOrDefaultAsync(f => f.FinancialYearID == request.FinancialYearID);
+            if (fy == null)
+            {
+                return NotFound("आर्थिक वर्ष सापडले नाही.");
+            }
+
+            var allRows = await _context.BranchLedgerOpeningBalances
+                .AsNoTracking()
+                .Where(b => b.FinancialYearID == fy.FinancialYearID)
+                .ToListAsync();
+
+            decimal totalDr = Math.Round(allRows.Where(r => string.Equals(r.OpeningBalanceType, "Dr", StringComparison.OrdinalIgnoreCase)).Sum(r => r.OpeningBalance), 2);
+            decimal totalCr = Math.Round(allRows.Where(r => string.Equals(r.OpeningBalanceType, "Cr", StringComparison.OrdinalIgnoreCase)).Sum(r => r.OpeningBalance), 2);
+            decimal difference = Math.Round(Math.Abs(totalDr - totalCr), 2);
+            bool isBalanced = difference < 0.01m;
+
+            if (request.Lock && !isBalanced && !request.ForceLock)
+            {
+                return BadRequest(new
+                {
+                    requiresConfirmation = true,
+                    message = $"आर्थिक वर्ष {fy.YearCode} मधील आरंभिक ताळेबंदामध्ये ₹{difference:N2} ची तफावत आहे (Dr: ₹{totalDr:N2}, Cr: ₹{totalCr:N2}). तरीही लॉक करायचे का?",
+                    totalDr,
+                    totalCr,
+                    difference,
+                    isBalanced
+                });
+            }
+
+            int actorUserId = User?.GetUserId() ?? 1;
+            int safeUserId = actorUserId > 0 ? actorUserId : 1;
+            string actorUsername = User?.Identity?.Name ?? $"User#{safeUserId}";
+
+            fy.IsOpeningBalanceLocked = request.Lock;
+            fy.OpeningBalanceLockedOn = request.Lock ? DateTime.UtcNow : null;
+            fy.OpeningBalanceLockedBy = request.Lock ? safeUserId : null;
+
+            _context.AuditLogs.Add(new AuditLog
+            {
+                UserID = safeUserId,
+                Username = actorUsername,
+                Action = request.Lock ? "LOCK_OPENING_BALANCE" : "UNLOCK_OPENING_BALANCE",
+                EntityName = "FinancialYear",
+                EntityID = fy.FinancialYearID.ToString(),
+                Timestamp = DateTime.Now,
+                Details = $"FY={fy.YearCode} | Locked={request.Lock} | TotalDr={totalDr:N2} | TotalCr={totalCr:N2} | Diff={difference:N2} | Reason={request.Reason ?? "-"}",
+                Status = "Success"
+            });
+
+            await _context.SaveChangesAsync();
+
+            return Ok(new
+            {
+                success = true,
+                financialYearID = fy.FinancialYearID,
+                isOpeningBalanceLocked = fy.IsOpeningBalanceLocked,
+                openingBalanceLockedOn = fy.OpeningBalanceLockedOn,
+                totalDr,
+                totalCr,
+                difference,
+                isBalanced,
+                message = request.Lock
+                    ? $"आर्थिक वर्ष {fy.YearCode} ची आरंभिक शिल्लक सुरक्षितपणे लॉक (Freeze) केली गेली. यापुढे कोणताही ऑटो-सिंक किंवा एडिट ३१/०३ शिल्लक बदलू शकणार नाही."
+                    : $"आर्थिक वर्ष {fy.YearCode} ची आरंभिक शिल्लक अनलॉक केली गेली."
+            });
         }
     }
 }

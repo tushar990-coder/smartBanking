@@ -53,6 +53,13 @@ namespace Bhisi.Api.Models
         [Column(TypeName = "decimal(18,2)")]
         public decimal CurrentBookValue { get; set; }
 
+        /// <summary>
+        /// Immutable 31/03 opening book value snapshot for IsOpeningBalance assets.
+        /// Never mutated by post-opening depreciation or disposal.
+        /// </summary>
+        [Column(TypeName = "decimal(18,2)")]
+        public decimal? OpeningBookValue { get; set; }
+
         [Required]
         [StringLength(20)]
         public string Status { get; set; } = "Active"; // Active, Suspended, Disposed, Damaged

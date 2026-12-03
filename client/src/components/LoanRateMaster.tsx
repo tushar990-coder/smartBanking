@@ -20,7 +20,8 @@ import {
   Coins,
   ShieldCheck,
   Calendar,
-  History
+  History,
+  RefreshCw
 } from 'lucide-react';
 import SearchableSelect from './SearchableSelect';
 // @ts-ignore
@@ -115,7 +116,7 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
     allowManualPenalInRecovery: true,
     interestPostingType: 'कर्जावर',
     interestPostingFrequency: 'मासिक (Monthly)',
-    interestCalculationMethod: 'Flat (फ्लॅट)',
+    interestCalculationMethod: 'Reducing (घटती पद्धत)',
     shortName: '',
     durationMonths: '',
     installmentType: 'वार्षिक',
@@ -283,7 +284,7 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
       allowManualPenalInRecovery: true,
       interestPostingType: 'कर्जावर',
       interestPostingFrequency: 'मासिक (Monthly)',
-      interestCalculationMethod: 'Flat (फ्लॅट)',
+      interestCalculationMethod: 'Reducing (घटती पद्धत)',
       shortName: '',
       durationMonths: '',
       installmentType: 'वार्षिक',
@@ -491,6 +492,56 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
       formContainerRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
     } else {
       window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
+  const [regeneratingRateId, setRegeneratingRateId] = useState<number | null>(null);
+
+  const handleRegenerateSchedules = async (rate: LoanRate) => {
+    setRegeneratingRateId(rate.loanRateID);
+    try {
+      const prevRes = await fetch(`${API_URL}/${rate.loanRateID}/RegenerateSchedulesPreview`);
+      if (prevRes.status === 403) {
+        alert('आपल्याकडे कर्ज वेळापत्रक पुनर्गणना करण्याचे अधिकार नाहीत (केवळ Admin / Manager).');
+        return;
+      }
+      if (!prevRes.ok) {
+        const err = await prevRes.json().catch(() => null);
+        alert(err?.message || 'वेळापत्रक प्रिव्ह्यू लोड करता आला नाही.');
+        return;
+      }
+      const preview = await prevRes.json();
+      if (!preview.activeLoanCount || preview.activeLoanCount <= 0) {
+        alert(`'${rate.loanType}' या योजनेअंतर्गत कोणतेही सक्रिय कर्ज खाते आढळले नाही.`);
+        return;
+      }
+      const curInt = Number(preview.currentTotalScheduledInterest || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 });
+      const newInt = Number(preview.projectedTotalScheduledInterest || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 });
+      const confirmed = window.confirm(
+        `योजना: ${rate.loanType}\n` +
+        `व्याज पद्धत: ${preview.interestCalculationMethod || '-'} | हप्ता प्रकार: ${preview.loanInstallmentType || '-'}\n` +
+        `सक्रिय कर्ज खाती: ${preview.activeLoanCount}\n\n` +
+        `सध्याचे एकूण वेळापत्रक व्याज: ₹ ${curInt}\n` +
+        `नवीन योजनेनुसार वेळापत्रक व्याज: ₹ ${newInt}\n\n` +
+        `टीप: या प्रक्रियेत फक्त सक्रिय खात्यांचे हप्ता वेळापत्रक अपडेट होईल; कोणतेही व्हाउचर, वसुली किंवा मुद्दल शिल्लक बदलणार नाही.\n\n` +
+        `तुम्हाला नक्की पुढे जायचे आहे का?`
+      );
+      if (!confirmed) return;
+
+      const runRes = await fetch(`${API_URL}/${rate.loanRateID}/RegenerateSchedules`, {
+        method: 'POST'
+      });
+      const runData = await runRes.json().catch(() => null);
+      if (runRes.ok) {
+        alert(runData?.message || 'सक्रिय कर्ज खात्यांचे वेळापत्रक यशस्वीरित्या अद्ययावत केले आहे!');
+      } else {
+        alert(runData?.message || 'वेळापत्रक अपडेट करताना त्रुटी आली.');
+      }
+    } catch (error) {
+      console.error('Error regenerating schedules', error);
+      alert('वेळापत्रक अपडेट करताना तांत्रिक त्रुटी आली.');
+    } finally {
+      setRegeneratingRateId(null);
     }
   };
 
@@ -1494,6 +1545,16 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
                             >
                               <History className="w-3 h-3 text-[#9A3412]" />
                               <span>इतिहास</span>
+                            </button>
+                            <button 
+                              type="button" 
+                              onClick={() => handleRegenerateSchedules(rate)}
+                              disabled={regeneratingRateId === rate.loanRateID}
+                              className="px-1.5 py-0.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-300 rounded text-[10px] font-bold flex items-center gap-0.5 transition-colors cursor-pointer disabled:opacity-50"
+                              title="या योजनेतील सर्व सक्रिय कर्ज खात्यांचे वेळापत्रक सध्याच्या व्याज पद्धतीनुसार पुन्हा तयार करा"
+                            >
+                              <RefreshCw className={`w-3 h-3 ${regeneratingRateId === rate.loanRateID ? 'animate-spin' : ''}`} />
+                              <span>वेळापत्रक</span>
                             </button>
                             <button 
                               type="button" 

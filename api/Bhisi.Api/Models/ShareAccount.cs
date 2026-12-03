@@ -36,6 +36,13 @@ namespace Bhisi.Api.Models
         [Column(TypeName = "decimal(18,2)")]
         public decimal DividendPayableBalance { get; set; } = 0;
 
+        /// <summary>
+        /// Immutable 31/03 opening dividend payable snapshot.
+        /// Never mutated by post-opening dividend payouts or declarations.
+        /// </summary>
+        [Column(TypeName = "decimal(18,2)")]
+        public decimal? OpeningDividendPayable { get; set; }
+
         [Required]
         [MaxLength(20)]
         public string Status { get; set; } = "Active";

@@ -550,10 +550,14 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
       stepMonths = 12;
     }
 
-    const calcMethod = rateObj?.interestCalculationMethod || "Flat (फ्लॅट)";
+    const calcMethod = rateObj?.interestCalculationMethod || "Reducing (घटती पद्धत)";
     const instType = rateObj?.loanInstallmentType || "समान हप्ता";
 
-    if (calcMethod.includes("Flat") || calcMethod.includes("फ्लॅट") || instType.includes("फ्लॅट")) {
+    if (instType.includes("व्याजवरती") || instType.toLowerCase().includes("interest only") || instType.toLowerCase().includes("bullet")) {
+      // Interest-Only / Bullet: periodic interest only, full principal at maturity
+      const r = (ratePerYear / 100) / freqDivisor;
+      return Math.round(P * r);
+    } else if (calcMethod.includes("Flat") || calcMethod.includes("फ्लॅट") || instType.includes("फ्लॅट")) {
       // Flat Interest Policy: Total Interest = P * R * T / 100
       const totalMonths = durationMonths > 0 ? durationMonths : (isWeekly ? Math.max(1, Math.ceil(n / 4.33)) : n * stepMonths);
       const totalInterest = (P * ratePerYear * (totalMonths / 12)) / 100;
@@ -1233,9 +1237,11 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
         let instAmount = Math.round(firstRow.total);
         
         if (rateObj) {
-          const calcMethod = rateObj.interestCalculationMethod || "Reducing (घटती शिल्लक)";
+          const calcMethod = rateObj.interestCalculationMethod || "Reducing (घटती पद्धत)";
           const instType = rateObj.loanInstallmentType || "समान हप्ता";
-          if (calcMethod.includes("Reducing") && (instType === "समान मुद्दल" || instType === "कर्जावरती" || instType.includes("मुद्दल") || instType.includes("कर्जावर"))) {
+          if (instType.includes("व्याजवरती") || instType.toLowerCase().includes("interest only") || instType.toLowerCase().includes("bullet")) {
+            instAmount = Math.round(firstRow.interest);
+          } else if (calcMethod.includes("Reducing") && (instType === "समान मुद्दल" || instType === "कर्जावरती" || instType.includes("मुद्दल") || instType.includes("कर्जावर"))) {
             instAmount = Math.round(firstRow.principal);
           }
         }
@@ -2797,18 +2803,19 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
               {/* Row 2: Slim Info Ribbon */}
               {(() => {
                 const currentRate = loanRates.find(r => r.loanRateID === formData.loanRateID);
-                const isFlat = currentRate?.interestCalculationMethod?.includes('Flat') || currentRate?.interestCalculationMethod?.includes('फ्लॅट');
-                const isDeclining = currentRate?.interestCalculationMethod?.includes('Reducing') && 
+                const isInterestOnly = currentRate?.loanInstallmentType?.includes('व्याजवरती') || currentRate?.loanInstallmentType?.toLowerCase().includes('bullet');
+                const isFlat = !isInterestOnly && (currentRate?.interestCalculationMethod?.includes('Flat') || currentRate?.interestCalculationMethod?.includes('फ्लॅट') || currentRate?.loanInstallmentType?.includes('फ्लॅट'));
+                const isDeclining = !isInterestOnly && !isFlat && currentRate?.interestCalculationMethod?.includes('Reducing') && 
                   (currentRate?.loanInstallmentType === 'समान मुद्दल' || currentRate?.loanInstallmentType === 'कर्जावरती' || currentRate?.loanInstallmentType?.includes('मुद्दल') || currentRate?.loanInstallmentType?.includes('कर्जावर'));
                 
                 return (
                   <div className="px-2 py-0.5 rounded bg-emerald-50/60 border border-emerald-200/60 text-[10px] text-slate-600 flex items-center justify-between">
                     <span>
-                      व्याज पद्धत: <strong className="text-emerald-800 font-semibold">{currentRate?.interestCalculationMethod || 'Flat (फ्लॅट)'}</strong>
+                      व्याज पद्धत: <strong className="text-emerald-800 font-semibold">{currentRate?.interestCalculationMethod || 'Reducing (घटती पद्धत)'}</strong>
                     </span>
                     <span>
-                      हप्ता प्रकार: <strong className={isFlat ? 'text-[#9A3412]' : (isDeclining ? 'text-amber-800' : 'text-emerald-700')}>
-                        {isFlat ? 'फ्लॅट हप्ता' : (isDeclining ? 'समान मुद्दल (घटणारा हप्ता)' : 'समान हप्ता (EMI)')}
+                      हप्ता प्रकार: <strong className={isFlat ? 'text-[#9A3412]' : (isDeclining || isInterestOnly ? 'text-amber-800' : 'text-emerald-700')}>
+                        {isInterestOnly ? 'व्याजवरती (Interest Only)' : isFlat ? 'फ्लॅट हप्ता' : (isDeclining ? 'समान मुद्दल (घटणारा हप्ता)' : 'समान हप्ता (EMI)')}
                       </strong>
                     </span>
                     <span>

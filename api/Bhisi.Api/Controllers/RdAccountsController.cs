@@ -2974,38 +2974,59 @@ namespace Bhisi.Api.Controllers
             foreach (var lGrp in liabilityLedgerGroups)
             {
                 int ledgerId = lGrp.Key;
-                var custGroups = lGrp.GroupBy(x => x.Account.CustomerID).ToList();
-                var activeCustIds = custGroups.Select(g => g.Key).ToHashSet();
+                var custBranchGroups = lGrp
+                    .GroupBy(x => (CustomerId: x.Account.CustomerID, BranchId: x.Account.BranchID > 0 ? x.Account.BranchID : 1))
+                    .ToList();
+                var activeCustBranchKeys = custBranchGroups.Select(g => g.Key).ToHashSet();
+                var activeCustIds = custBranchGroups.Select(g => g.Key.CustomerId).ToHashSet();
 
-                // 1. Purge orphan CustomerOpeningBalances for this Liability Ledger
-                var orphanCustObs = allCustObs.Where(c => c.LedgerID == ledgerId && c.SourceModule == "RD" && !activeCustIds.Contains(c.CustomerID)).ToList();
+                // 1. Purge orphan RD CustomerOpeningBalances for this Liability Ledger (preserving FD/Saving/Pigmy rows if shared)
+                var orphanCustObs = allCustObs
+                    .Where(c => c.LedgerID == ledgerId &&
+                                c.SourceModule == "RD" &&
+                                !activeCustBranchKeys.Contains((c.CustomerID, c.BranchID ?? 1)))
+                    .ToList();
                 if (orphanCustObs.Any())
                 {
                     _context.CustomerOpeningBalances.RemoveRange(orphanCustObs);
                     foreach (var o in orphanCustObs) allCustObs.Remove(o);
                 }
 
-                // 2. Purge orphan MemberOpeningBalances for this Liability Ledger
-                var orphanMemObs = allMemObs.Where(m => m.LedgerID == ledgerId && (m.CustomerID == null || !activeCustIds.Contains(m.CustomerID.Value))).ToList();
+                // 2. Purge orphan MemberOpeningBalances for this Liability Ledger (only when no non-RD CustomerOpeningBalance remains)
+                var remainingNonRdCustIds = allCustObs
+                    .Where(c => c.LedgerID == ledgerId && !string.IsNullOrWhiteSpace(c.SourceModule) && c.SourceModule != "RD")
+                    .Select(c => c.CustomerID)
+                    .ToHashSet();
+                var orphanMemObs = allMemObs
+                    .Where(m => m.LedgerID == ledgerId &&
+                                (m.CustomerID == null ||
+                                 (!activeCustIds.Contains(m.CustomerID.Value) && !remainingNonRdCustIds.Contains(m.CustomerID.Value))))
+                    .ToList();
                 if (orphanMemObs.Any())
                 {
                     _context.MemberOpeningBalances.RemoveRange(orphanMemObs);
                     foreach (var o in orphanMemObs) allMemObs.Remove(o);
                 }
 
-                foreach (var cGrp in custGroups)
+                foreach (var cbGrp in custBranchGroups)
                 {
-                    int custId = cGrp.Key;
-                    decimal custDepositTotal = Math.Round(cGrp.Sum(x => x.PreFyDeposit), 2, MidpointRounding.AwayFromZero);
+                    int custId = cbGrp.Key.CustomerId;
+                    int branchId = cbGrp.Key.BranchId;
+                    decimal custDepositTotal = Math.Round(cbGrp.Sum(x => x.PreFyDeposit), 2, MidpointRounding.AwayFromZero);
                     totalDepositsSynced += custDepositTotal;
 
-                    // Sync CustomerOpeningBalances
-                    var custOb = allCustObs.FirstOrDefault(c => c.CustomerID == custId && c.LedgerID == ledgerId);
+                    // Sync CustomerOpeningBalances strictly scoped to SourceModule == "RD" & Account BranchID
+                    var custOb = allCustObs.FirstOrDefault(c =>
+                        c.CustomerID == custId &&
+                        c.LedgerID == ledgerId &&
+                        (string.IsNullOrWhiteSpace(c.SourceModule) || c.SourceModule == "RD") &&
+                        (!c.BranchID.HasValue || c.BranchID.Value == branchId));
                     if (custOb != null)
                     {
                         custOb.Amount = custDepositTotal;
                         custOb.BalanceType = "Cr";
                         custOb.SourceModule = "RD";
+                        custOb.BranchID = branchId;
                         custOb.UpdatedOn = DateTime.Now;
                         _context.Entry(custOb).State = EntityState.Modified;
                     }
@@ -3015,6 +3036,7 @@ namespace Bhisi.Api.Controllers
                         {
                             CustomerID = custId,
                             LedgerID = ledgerId,
+                            BranchID = branchId,
                             Amount = custDepositTotal,
                             BalanceType = "Cr",
                             SourceModule = "RD",
@@ -3024,8 +3046,16 @@ namespace Bhisi.Api.Controllers
                         _context.CustomerOpeningBalances.Add(newOb);
                         allCustObs.Add(newOb);
                     }
+                }
 
-                    // Sync MemberOpeningBalances
+                // Sync MemberOpeningBalances per customer (aggregated across customer's RD accounts on this ledger)
+                foreach (var cGrp in lGrp.GroupBy(x => x.Account.CustomerID))
+                {
+                    int custId = cGrp.Key;
+                    decimal custDepositTotal = Math.Round(cGrp.Sum(x => x.PreFyDeposit), 2, MidpointRounding.AwayFromZero);
+                    int primaryBranchId = cGrp.Select(x => x.Account.BranchID > 0 ? x.Account.BranchID : 1).FirstOrDefault();
+                    if (primaryBranchId <= 0) primaryBranchId = 1;
+
                     if (memberByCustId.TryGetValue(custId, out var mem))
                     {
                         var memOb = allMemObs.FirstOrDefault(m => m.MemberID == mem.MemberID && m.LedgerID == ledgerId);
@@ -3033,6 +3063,7 @@ namespace Bhisi.Api.Controllers
                         {
                             memOb.Amount = custDepositTotal;
                             memOb.BalanceType = "Cr";
+                            memOb.BranchID = primaryBranchId;
                             memOb.UpdatedOn = DateTime.Now;
                             _context.Entry(memOb).State = EntityState.Modified;
                         }
@@ -3043,6 +3074,7 @@ namespace Bhisi.Api.Controllers
                                 MemberID = mem.MemberID,
                                 CustomerID = custId,
                                 LedgerID = ledgerId,
+                                BranchID = primaryBranchId,
                                 Amount = custDepositTotal,
                                 BalanceType = "Cr",
                                 CreatedBy = 1,
@@ -3055,7 +3087,7 @@ namespace Bhisi.Api.Controllers
                 }
             }
 
-            // Group legacy accounts with Accrued Interest by resolved Payable Ledger and Customer
+            // Group legacy accounts with Accrued Interest by resolved Payable Ledger, Customer, and Account Branch
             var accountsWithPayableLedger = legacyEntries
                 .Where(x => x.Account.LegacyAccruedInt > 0 && schemePayableMap.ContainsKey(x.Account.RdSchemeID))
                 .Select(x => new { x.Account, Ledger = schemePayableMap[x.Account.RdSchemeID] })
@@ -3068,28 +3100,42 @@ namespace Bhisi.Api.Controllers
             foreach (var pGrp in payableLedgerGroups)
             {
                 int ledgerId = pGrp.Key;
-                var custGroups = pGrp.GroupBy(x => x.Account.CustomerID).ToList();
-                var activeCustIds = custGroups.Select(g => g.Key).ToHashSet();
+                var custBranchGroups = pGrp
+                    .GroupBy(x => (CustomerId: x.Account.CustomerID, BranchId: x.Account.BranchID > 0 ? x.Account.BranchID : 1))
+                    .ToList();
+                var activeCustBranchKeys = custBranchGroups.Select(g => g.Key).ToHashSet();
 
-                var orphanCustObs = allCustObs.Where(c => c.LedgerID == ledgerId && c.SourceModule == "RD" && !activeCustIds.Contains(c.CustomerID)).ToList();
+                // Only remove orphan RD rows; NEVER touch FD/Saving/Pigmy rows sharing the same Interest Payable ledger!
+                var orphanCustObs = allCustObs
+                    .Where(c => c.LedgerID == ledgerId &&
+                                c.SourceModule == "RD" &&
+                                !activeCustBranchKeys.Contains((c.CustomerID, c.BranchID ?? 1)))
+                    .ToList();
                 if (orphanCustObs.Any())
                 {
                     _context.CustomerOpeningBalances.RemoveRange(orphanCustObs);
                     foreach (var o in orphanCustObs) allCustObs.Remove(o);
                 }
 
-                foreach (var cGrp in custGroups)
+                foreach (var cbGrp in custBranchGroups)
                 {
-                    int custId = cGrp.Key;
-                    decimal custAccruedTotal = cGrp.Sum(x => x.Account.LegacyAccruedInt);
+                    int custId = cbGrp.Key.CustomerId;
+                    int branchId = cbGrp.Key.BranchId;
+                    decimal custAccruedTotal = Math.Round(cbGrp.Sum(x => x.Account.LegacyAccruedInt), 2, MidpointRounding.AwayFromZero);
                     totalAccruedSynced += custAccruedTotal;
 
-                    var custOb = allCustObs.FirstOrDefault(c => c.CustomerID == custId && c.LedgerID == ledgerId);
+                    // Strictly match SourceModule == "RD" & Account BranchID so FD accrued interest on shared ledger is never overwritten!
+                    var custOb = allCustObs.FirstOrDefault(c =>
+                        c.CustomerID == custId &&
+                        c.LedgerID == ledgerId &&
+                        c.SourceModule == "RD" &&
+                        (!c.BranchID.HasValue || c.BranchID.Value == branchId));
                     if (custOb != null)
                     {
                         custOb.Amount = custAccruedTotal;
                         custOb.BalanceType = "Cr";
                         custOb.SourceModule = "RD";
+                        custOb.BranchID = branchId;
                         custOb.UpdatedOn = DateTime.Now;
                         _context.Entry(custOb).State = EntityState.Modified;
                     }
@@ -3099,6 +3145,7 @@ namespace Bhisi.Api.Controllers
                         {
                             CustomerID = custId,
                             LedgerID = ledgerId,
+                            BranchID = branchId,
                             Amount = custAccruedTotal,
                             BalanceType = "Cr",
                             SourceModule = "RD",

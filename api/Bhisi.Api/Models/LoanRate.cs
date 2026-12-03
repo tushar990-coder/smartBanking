@@ -45,7 +45,7 @@ namespace Bhisi.Api.Models
         public string? InterestPostingFrequency { get; set; } = "मासिक"; // व्याज पोस्टींग वारंवारता (Monthly, Quarterly, Half-Yearly, Yearly, Along with Installment, Daily)
 
         [StringLength(100)]
-        public string? InterestCalculationMethod { get; set; } = "Flat (फ्लॅट)"; // व्याज आकारणी पद्धत (e.g., Flat, Reducing)
+        public string? InterestCalculationMethod { get; set; } = "Reducing (घटती पद्धत)"; // व्याज आकारणी पद्धत (Reducing, Daily Reducing, Flat)
 
         [StringLength(100)]
         public string? ShortName { get; set; } = string.Empty; // संक्षिप्त

@@ -453,13 +453,17 @@ const OpeningBalanceReportsMaster: React.FC = () => {
           'जुना सभासद क्र.': r.legacyMemberNo || '-',
           'CIF क्र.': r.cifNo || '-',
           'सभासद नाव': r.customerName,
+          'सदस्यत्व प्रकार': r.membershipType || 'Regular',
           'प्रमाणपत्र क्र.': r.certificateNo || '-',
           'शेअर क्र.': r.shareRange || '-',
-          'शेअर संख्या': Number(r.shareCount || 0),
+          'आरंभिक शेअर संख्या': Number(r.shareCount || 0),
           'दर्शनी मूल्य (₹)': Number(r.faceValue || 0),
-          'एकूण भाग भांडवल (₹)': Number(r.shareAmount || 0),
-          'देय लाभांश (₹)': Number(r.dividendPayable || 0),
-          'दिनांक': fmtDateCell(r.openingDate)
+          'आरंभिक भाग भांडवल (₹)': Number(r.shareAmount || 0),
+          'सध्याचे भाग भांडवल (₹)': Number(r.currentShareAmount ?? r.shareAmount ?? 0),
+          'आरंभिक देय लाभांश (₹)': Number(r.dividendPayable || 0),
+          'दिनांक': fmtDateCell(r.openingDate),
+          'स्थिती (दिनांक अखेर)': r.status || 'Active',
+          'सध्याची स्थिती': r.currentStatus || r.status || 'Active'
         }));
       case 'investment':
         return rows.map((r, i) => ({
@@ -654,36 +658,108 @@ const OpeningBalanceReportsMaster: React.FC = () => {
       );
 
       const populatedModules = activeSummary.modules.filter((m) => m.accountCount > 0);
-      const results = await Promise.all(
-        populatedModules.map((m) =>
-          axios
-            .get<ModuleReportResponse>(`/api/OpeningBalanceReports/module/${m.moduleKey}`, {
-              params: {
-                branchId: branchId > 0 ? branchId : undefined,
-                financialYearId: financialYearId > 0 ? financialYearId : undefined,
-                asOfDate: asOfDate || undefined
-              }
-            })
-            .then((r) => ({ key: m.moduleKey, label: m.titleEn, data: r.data }))
-            .catch(() => null)
+      const bsParams: Record<string, any> = { openingOnly: true };
+      if (branchId > 0) bsParams.branchId = branchId;
+      if (financialYearId > 0) bsParams.financialYearId = financialYearId;
+      if (wbCutoffIso) bsParams.toDate = wbCutoffIso;
+
+      const [bsRes, results] = await Promise.all([
+        axios.get('/api/Reports/BalanceSheet', { params: bsParams }).then((r) => r.data).catch(() => null),
+        Promise.all(
+          populatedModules.map((m) =>
+            axios
+              .get<ModuleReportResponse>(`/api/OpeningBalanceReports/module/${m.moduleKey}`, {
+                params: {
+                  branchId: branchId > 0 ? branchId : undefined,
+                  financialYearId: financialYearId > 0 ? financialYearId : undefined,
+                  asOfDate: asOfDate || undefined
+                }
+              })
+              .then((r) => ({ key: m.moduleKey, label: m.titleEn, data: r.data }))
+              .catch(() => null)
+          )
         )
-      );
+      ]);
+
+      let sheetCount = 1; // 00_Summary
+      if (bsRes) {
+        const flattenBs = (nodes: any[]): { name: string; amount: number }[] => {
+          const out: { name: string; amount: number }[] = [];
+          for (const g of nodes || []) {
+            const gPrefix = g.displayOrder && g.displayOrder > 0 ? `${g.displayOrder} - ` : g.code ? `${g.code} - ` : '';
+            out.push({ name: `${gPrefix}${g.name}`, amount: Number(g.amount || 0) });
+            for (const c of g.children || []) {
+              const cPrefix = c.isGroup ? (c.displayOrder > 0 ? `${c.displayOrder} - ` : '') : `${c.code || c.id} - `;
+              out.push({ name: `   ${cPrefix}${c.name}`, amount: Number(c.amount || 0) });
+            }
+          }
+          return out;
+        };
+        const liabFlat = flattenBs(bsRes.liabilities || []);
+        const assetFlat = flattenBs(bsRes.assets || []);
+        const sansthaTitle = sansthaDetail?.sansthaName || 'सहकारी पतसंस्था मर्यादित';
+        const bsRows: any[] = [
+          [`${sansthaTitle} — आरंभिक शिल्लक ताळेबंद पत्रक (Opening Balance Sheet)`],
+          [`शाखा: ${activeBranchName} | दिनांक ${formatDisplayDate(wbCutoffIso)} अखेर${activeFyCode ? ` | आर्थिक वर्ष: ${activeFyCode}` : ''}`],
+          [],
+          ['देयता बाजू / भांडवल व देणी (Liabilities)', 'आरंभिक शिल्लक (₹)', '', 'जिंदगी बाजू / मालमत्ता व येणी (Assets)', 'आरंभिक शिल्लक (₹)']
+        ];
+        const maxBsRows = Math.max(liabFlat.length, assetFlat.length);
+        for (let i = 0; i < maxBsRows; i++) {
+          bsRows.push([
+            liabFlat[i]?.name || '',
+            liabFlat[i] ? liabFlat[i].amount : '',
+            '',
+            assetFlat[i]?.name || '',
+            assetFlat[i] ? assetFlat[i].amount : ''
+          ]);
+        }
+        const totLiab = Number(bsRes.totalLiabilities || 0);
+        const totAsset = Number(bsRes.totalAssets || 0);
+        const bsDiff = Math.abs(totLiab - totAsset);
+        if (bsDiff >= 0.01) {
+          bsRows.push([
+            totAsset > totLiab ? 'आरंभिक शिल्लक तफावत (Difference in Opening Balances)' : '',
+            totAsset > totLiab ? Number(bsDiff.toFixed(2)) : '',
+            '',
+            totLiab > totAsset ? 'आरंभिक शिल्लक तफावत (Difference in Opening Balances)' : '',
+            totLiab > totAsset ? Number(bsDiff.toFixed(2)) : ''
+          ]);
+        }
+        bsRows.push([]);
+        bsRows.push(['एकूण देयता (Total Liabilities)', totLiab, '', 'एकूण मालमत्ता (Total Assets)', totAsset]);
+        bsRows.push(['ताळेबंद ताळा स्थिती', bsDiff < 0.01 ? 'जुळले (Tallied)' : `तफावत: ₹ ${fmtCurrency(bsDiff)}`, '', '', '']);
+
+        const bsWs = XLSX.utils.aoa_to_sheet(bsRows);
+        bsWs['!cols'] = [{ wch: 46 }, { wch: 18 }, { wch: 3 }, { wch: 46 }, { wch: 18 }];
+        const bsRange = XLSX.utils.decode_range(bsWs['!ref'] || 'A1');
+        for (let r = 4; r <= bsRange.e.r; r++) {
+          for (const c of [1, 4]) {
+            const addr = XLSX.utils.encode_cell({ r, c });
+            if (bsWs[addr] && typeof bsWs[addr].v === 'number') bsWs[addr].z = '#,##,##0.00';
+          }
+        }
+        XLSX.utils.book_append_sheet(wb, bsWs, '01_Opening_Balance_Sheet');
+        sheetCount++;
+      }
 
       results.forEach((item, idx) => {
         if (!item || !item.data?.rows?.length) return;
         const sheetRows = buildModuleExcelRows(item.key, item.data.rows);
-        const safeSheetName = `${String(idx + 1).padStart(2, '0')}_${item.label.replace(/[\\/*?:[\]]/g, '')}`.slice(0, 31);
+        const sheetNum = idx + (bsRes ? 2 : 1);
+        const safeSheetName = `${String(sheetNum).padStart(2, '0')}_${item.label.replace(/[\\/*?:[\]]/g, '')}`.slice(0, 31);
         const sheetCutoffIso = asOfDate || item.data.effectiveCutoffDate || wbCutoffIso;
         XLSX.utils.book_append_sheet(
           wb,
           buildTitledWorksheet(item.data.titleMr || item.label, sheetRows, sheetCutoffIso, activeFyCode),
           safeSheetName
         );
+        sheetCount++;
       });
 
       const fileDateTag = wbCutoffIso ? `AsOn_${wbCutoffIso}` : new Date().toISOString().split('T')[0];
       XLSX.writeFile(wb, `All_Modules_Opening_Balance_Reports_${fileDateTag}.xlsx`);
-      toast.success(`एकत्रित Multi-Sheet Excel तयार झाली (${populatedModules.length + 1} शीट्स).`);
+      toast.success(`एकत्रित Multi-Sheet Excel तयार झाली (${sheetCount} शीट्स — ताळेबंद पत्रकासह).`);
     } catch {
       toast.error('एकत्रित Excel तयार करताना त्रुटी आली.');
     } finally {
@@ -763,7 +839,10 @@ const OpeningBalanceReportsMaster: React.FC = () => {
       const isFd = activeModule === 'fd';
       const isRd = activeModule === 'rd';
       const isPigmy = activeModule === 'pigmy';
+      const isShare = activeModule === 'share';
       const fdPrincipalSum = isFd ? filteredRows.reduce((s, r) => s + Number(r.depositAmount || 0), 0) : 0;
+      const shareCountSum = isShare ? filteredRows.reduce((s, r) => s + Number(r.shareCount || 0), 0) : 0;
+      const shareCurrentSum = isShare ? filteredRows.reduce((s, r) => s + Number(r.currentShareAmount ?? 0), 0) : 0;
       const primaryAmount = isLoan
         ? filteredRows.reduce((s, r) => s + Number(r.principalBalance || 0), 0)
         : isFd
@@ -772,6 +851,8 @@ const OpeningBalanceReportsMaster: React.FC = () => {
         ? filteredRows.reduce((s, r) => s + Number(r.depositAmount || 0), 0)
         : isPigmy
         ? filteredRows.reduce((s, r) => s + Number(r.openingBalance || 0), 0)
+        : isShare
+        ? filteredRows.reduce((s, r) => s + Number(r.shareAmount || 0), 0)
         : (t.openingBalance ?? t.depositAmount ?? t.principalBalance ?? t.shareAmount ?? t.bookValue ?? t.currentBookValue ?? t.totalDebit ?? 0);
       const secondaryAmount = isLoan
         ? filteredRows.reduce((s, r) => s + Number(r.interestBalance || 0), 0)
@@ -781,6 +862,8 @@ const OpeningBalanceReportsMaster: React.FC = () => {
         ? filteredRows.reduce((s, r) => s + Number(r.legacyAccruedInt || 0), 0)
         : isPigmy
         ? filteredRows.reduce((s, r) => s + Number(r.currentBalance ?? 0), 0)
+        : isShare
+        ? filteredRows.reduce((s, r) => s + Number(r.dividendPayable || 0), 0)
         : (t.legacyAccruedInt ?? t.interestBalance ?? t.dividendPayable ?? t.accruedInterest ?? t.accumulatedDepreciation ?? t.totalCredit ?? t.currentBalance ?? 0);
 
       return (
@@ -801,18 +884,24 @@ const OpeningBalanceReportsMaster: React.FC = () => {
             </div>
             <div className="border-r border-slate-300 pr-2">
               <span className="text-slate-500 block text-[9.5px] uppercase font-bold">
-                {isLoan ? 'आरंभिक मुद्दल बाकी (Dr)' : isFd ? 'कॅपिटलाइज्ड ठेव एकूण (Cr)' : isRd ? 'आरंभिक जमा मुद्दल (Cr)' : isPigmy ? 'आरंभिक पिग्मी शिल्लक (Cr)' : 'मुख्य आरंभिक शिल्लक / नावे'}
+                {isLoan ? 'आरंभिक मुद्दल बाकी (Dr)' : isFd ? 'कॅपिटलाइज्ड ठेव एकूण (Cr)' : isRd ? 'आरंभिक जमा मुद्दल (Cr)' : isPigmy ? 'आरंभिक पिग्मी शिल्लक (Cr)' : isShare ? 'आरंभिक भाग भांडवल (Cr)' : 'मुख्य आरंभिक शिल्लक / नावे'}
               </span>
               <strong className="text-emerald-800 font-mono text-xs">₹ {fmtCurrency(primaryAmount)}</strong>
               {isFd && (
                 <span className="block text-[9.5px] font-mono text-slate-600">मुद्दल: ₹ {fmtCurrency(fdPrincipalSum)}</span>
               )}
+              {isShare && (
+                <span className="block text-[9.5px] font-mono text-slate-600">एकूण शेअर्स: {shareCountSum.toLocaleString('en-IN')}</span>
+              )}
             </div>
             <div>
               <span className="text-slate-500 block text-[9.5px] uppercase font-bold">
-                {isLoan ? 'आरंभिक व्याज बाकी' : (isFd || isRd) ? 'साचलेले व्याज (Accrued Int)' : isPigmy ? 'सध्याची पिग्मी शिल्लक' : 'व्याज / जमा / सध्याची शिल्लक'}
+                {isLoan ? 'आरंभिक व्याज बाकी' : (isFd || isRd) ? 'साचलेले व्याज (Accrued Int)' : isPigmy ? 'सध्याची पिग्मी शिल्लक' : isShare ? 'आरंभिक देय लाभांश (Cr)' : 'व्याज / जमा / सध्याची शिल्लक'}
               </span>
               <strong className="text-[#9A3412] font-mono text-xs">₹ {fmtCurrency(secondaryAmount)}</strong>
+              {isShare && (
+                <span className="block text-[9.5px] font-mono text-slate-600">सध्याचे भाग भांडवल: ₹ {fmtCurrency(shareCurrentSum)}</span>
+              )}
             </div>
           </div>
         </div>
@@ -1277,50 +1366,69 @@ const OpeningBalanceReportsMaster: React.FC = () => {
       case 'share': {
         const sumCnt = filteredRows.reduce((s, r) => s + Number(r.shareCount || 0), 0);
         const sumAmt = filteredRows.reduce((s, r) => s + Number(r.shareAmount || 0), 0);
+        const sumCurAmt = filteredRows.reduce((s, r) => s + Number(r.currentShareAmount ?? 0), 0);
         const sumDiv = filteredRows.reduce((s, r) => s + Number(r.dividendPayable || 0), 0);
         return (
           <div className="overflow-x-auto">
-            <table className="cbs-table w-full border-collapse border border-slate-900 text-[11px]">
+            <table className="cbs-table w-full border-collapse border border-slate-900 text-[10.5px]">
               <thead>
                 <tr className="bg-slate-100 text-slate-900 font-bold text-center">
-                  <th className="border border-slate-900 py-1.5 px-1 w-[4%]">#</th>
-                  <th className="border border-slate-900 py-1.5 px-2">सभासद / खाते क्र.</th>
-                  <th className="border border-slate-900 py-1.5 px-2 font-mono">CIF</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-left">सभासद नाव</th>
-                  <th className="border border-slate-900 py-1.5 px-2">प्रमाणपत्र क्र.</th>
-                  <th className="border border-slate-900 py-1.5 px-2">शेअर क्र.</th>
-                  <th className="border border-slate-900 py-1.5 px-1.5 text-right">संख्या</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-right bg-amber-50/70">भाग भांडवल (₹)</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-right">देय लाभांश (₹)</th>
-                  <th className="border border-slate-900 py-1.5 px-2">दिनांक</th>
+                  <th className="border border-slate-900 py-1.5 px-1 w-[3%]">#</th>
+                  <th className="border border-slate-900 py-1.5 px-1.5">सभासद / जुना क्र.</th>
+                  <th className="border border-slate-900 py-1.5 px-1.5 font-mono">CIF</th>
+                  <th className="border border-slate-900 py-1.5 px-1.5 text-left">सभासद नाव</th>
+                  <th className="border border-slate-900 py-1.5 px-1.5">प्रमाणपत्र क्र.</th>
+                  <th className="border border-slate-900 py-1.5 px-1.5">शेअर क्र.</th>
+                  <th className="border border-slate-900 py-1.5 px-1 text-right">संख्या</th>
+                  <th className="border border-slate-900 py-1.5 px-1 text-right">दर्शनी (₹)</th>
+                  <th className="border border-slate-900 py-1.5 px-1.5 text-right bg-amber-50/70">आरंभिक भांडवल (₹)</th>
+                  <th className="border border-slate-900 py-1.5 px-1.5 text-right">सध्याची शिल्लक (₹)</th>
+                  <th className="border border-slate-900 py-1.5 px-1.5 text-right">देय लाभांश (₹)</th>
+                  <th className="border border-slate-900 py-1.5 px-1.5">दिनांक</th>
+                  <th className="border border-slate-900 py-1.5 px-1">स्थिती</th>
                 </tr>
               </thead>
               <tbody>
                 {filteredRows.map((r, i) => (
                   <tr key={r.id || i} className="hover:bg-slate-50">
                     <td className="border border-slate-900 py-1 px-1 text-center font-mono">{i + 1}</td>
-                    <td className="border border-slate-900 py-1 px-2 text-center font-mono">
+                    <td className="border border-slate-900 py-1 px-1.5 text-center font-mono">
                       <span className="font-bold">{r.memberCode || r.accountNo}</span>
-                      {r.legacyMemberNo && <div className="text-[9.5px] text-amber-900">जुना: {r.legacyMemberNo}</div>}
+                      {r.legacyMemberNo && <div className="text-[9px] text-amber-900">जुना: {r.legacyMemberNo}</div>}
                     </td>
-                    <td className="border border-slate-900 py-1 px-2 text-center font-mono font-bold text-[#5A1A14]">{r.cifNo || '-'}</td>
-                    <td className="border border-slate-900 py-1 px-2 font-semibold">{r.customerName}</td>
-                    <td className="border border-slate-900 py-1 px-2 text-center font-mono">{r.certificateNo || '-'}</td>
-                    <td className="border border-slate-900 py-1 px-2 text-center font-mono">{r.shareRange || '-'}</td>
-                    <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-bold">{r.shareCount}</td>
-                    <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-emerald-800 bg-amber-50/30">{fmtCurrency(r.shareAmount)}</td>
-                    <td className="border border-slate-900 py-1 px-2 text-right font-mono text-[#7C2418]">{fmtCurrency(r.dividendPayable)}</td>
-                    <td className="border border-slate-900 py-1 px-2 text-center font-mono">{fmtDateCell(r.openingDate)}</td>
+                    <td className="border border-slate-900 py-1 px-1.5 text-center font-mono font-bold text-[#5A1A14]">{r.cifNo || '-'}</td>
+                    <td className="border border-slate-900 py-1 px-1.5 font-semibold">
+                      <div>{r.customerName}</div>
+                      {r.membershipType && r.membershipType !== 'Regular' && (
+                        <div className="text-[9px] text-slate-600 font-normal">({r.membershipType})</div>
+                      )}
+                    </td>
+                    <td className="border border-slate-900 py-1 px-1.5 text-center font-mono">{r.certificateNo || '-'}</td>
+                    <td className="border border-slate-900 py-1 px-1.5 text-center font-mono">{r.shareRange || '-'}</td>
+                    <td className="border border-slate-900 py-1 px-1 text-right font-mono font-bold">{r.shareCount}</td>
+                    <td className="border border-slate-900 py-1 px-1 text-right font-mono text-slate-700">{fmtCurrency(r.faceValue)}</td>
+                    <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-bold text-emerald-800 bg-amber-50/30">{fmtCurrency(r.shareAmount)}</td>
+                    <td className="border border-slate-900 py-1 px-1.5 text-right font-mono text-slate-800">{fmtCurrency(r.currentShareAmount ?? r.shareAmount)}</td>
+                    <td className="border border-slate-900 py-1 px-1.5 text-right font-mono text-[#7C2418]">{fmtCurrency(r.dividendPayable)}</td>
+                    <td className="border border-slate-900 py-1 px-1.5 text-center font-mono">{fmtDateCell(r.openingDate)}</td>
+                    <td className="border border-slate-900 py-1 px-1 text-center text-[9.5px] font-bold">
+                      <span className={r.status === 'Active' ? 'text-emerald-700' : 'text-rose-700'}>{r.status || 'Active'}</span>
+                      {r.currentStatus && r.currentStatus !== r.status && (
+                        <div className="text-[8.5px] text-slate-500 font-normal">सध्या: {r.currentStatus}</div>
+                      )}
+                    </td>
                   </tr>
                 ))}
               </tbody>
               <tfoot>
                 <tr className="bg-slate-100 font-bold border-t-2 border-slate-900">
                   <td colSpan={6} className="border border-slate-900 py-1.5 px-2 text-right">एकूण भाग भांडवल ({filteredRows.length} सभासद):</td>
-                  <td className="border border-slate-900 py-1.5 px-1.5 text-right font-mono font-bold">{sumCnt.toLocaleString('en-IN')}</td>
-                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-emerald-900 bg-amber-100/60">₹ {fmtCurrency(sumAmt)}</td>
-                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-bold text-[#7C2418]">₹ {fmtCurrency(sumDiv)}</td>
+                  <td className="border border-slate-900 py-1.5 px-1 text-right font-mono font-bold">{sumCnt.toLocaleString('en-IN')}</td>
                   <td className="border border-slate-900 py-1.5 px-1"></td>
+                  <td className="border border-slate-900 py-1.5 px-1.5 text-right font-mono font-black text-emerald-900 bg-amber-100/60">₹ {fmtCurrency(sumAmt)}</td>
+                  <td className="border border-slate-900 py-1.5 px-1.5 text-right font-mono font-bold text-slate-900">₹ {fmtCurrency(sumCurAmt)}</td>
+                  <td className="border border-slate-900 py-1.5 px-1.5 text-right font-mono font-bold text-[#7C2418]">₹ {fmtCurrency(sumDiv)}</td>
+                  <td colSpan={2} className="border border-slate-900 py-1.5 px-1"></td>
                 </tr>
               </tfoot>
             </table>
@@ -1670,7 +1778,7 @@ const OpeningBalanceReportsMaster: React.FC = () => {
               >
                 <option value="ALL">सर्व</option>
                 <option value="Active">Active</option>
-                {activeModule !== 'loan' && <option value="Matured">Matured</option>}
+                {activeModule !== 'loan' && activeModule !== 'share' && <option value="Matured">Matured</option>}
                 <option value="Closed">{activeModule === 'loan' ? 'Closed / OTS' : 'Closed'}</option>
               </select>
             </div>
@@ -1753,6 +1861,8 @@ const OpeningBalanceReportsMaster: React.FC = () => {
           asOfDateOverride={activeCutoffDateStr || undefined}
           signatureTierOverride={signatureTier === '4-tier' ? '4-tier' : '3-tier'}
           refreshToken={bsRefreshToken}
+          sansthaDetailOverride={sansthaDetail}
+          branchesOverride={branches}
         />
       ) : (
         /* Printable CBS Report Layout */

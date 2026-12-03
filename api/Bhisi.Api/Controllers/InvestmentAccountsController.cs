@@ -182,11 +182,18 @@ namespace Bhisi.Api.Controllers
                 return;
             }
 
-            // 3. Query all active legacy investment accounts
+            // Respect Opening Balance Freeze Lock
+            if (await Helpers.BranchLedgerBalanceHelper.IsOpeningBalanceLockedAsync(_context, activeFyId))
+            {
+                return;
+            }
+
+            // 3. Query ALL legacy investment accounts that existed on 31/03 (including Matured/Closed/Renewed after 01/04!)
+            //    Post-01/04 maturity, closure, or renewal must NEVER remove 31/03 Opening Balance.
             var legacyQuery = _context.InvestmentAccounts
                 .AsNoTracking()
                 .Include(a => a.InvestmentScheme)
-                .Where(a => a.IsLegacyAccount && a.Status == "Active");
+                .Where(a => a.IsLegacyAccount && a.Status != "Cancelled" && a.Status != "Deleted");
 
             if (targetBranchId.HasValue && targetBranchId.Value > 0)
             {
@@ -249,47 +256,24 @@ namespace Bhisi.Api.Controllers
                 }
             }
 
-            // 6. Fetch existing BranchLedgerOpeningBalances for these branches & ledgers in active FY
-            var existingRows = await _context.BranchLedgerOpeningBalances
-                .Where(b => b.FinancialYearID == activeFyId && 
-                            branchIdsToSync.Contains(b.BranchID) && 
-                            allSchemeLedgerIds.Contains(b.LedgerID))
-                .ToListAsync();
-
-            var existingMap = existingRows.ToDictionary(r => (r.BranchID, r.LedgerID), r => r);
-
-            // 7. Upsert BranchLedgerOpeningBalances
+            // 6. Upsert via central BranchLedgerBalanceHelper (enforces Freeze Lock, Audit Trail, and Manual OB preservation)
             foreach (var kvp in targetBalances)
             {
                 int bId = kvp.Key.BranchId;
                 int lId = kvp.Key.LedgerId;
-                decimal neededBalance = kvp.Value;
+                decimal neededBalance = Math.Round(kvp.Value, 2);
 
-                if (existingMap.TryGetValue((bId, lId), out var existing))
-                {
-                    if (neededBalance > 0 || (existing.Remarks != null && existing.Remarks.Contains("गुंतवणूक सुरुवातीची शिल्लक")))
-                    {
-                        existing.OpeningBalance = neededBalance;
-                        existing.OpeningBalanceType = "Dr";
-                        existing.Remarks = "गुंतवणूक सुरुवातीची शिल्लक सिंक (Dynamic CBS Engine)";
-                        existing.UpdatedOn = DateTime.UtcNow;
-                    }
-                }
-                else if (neededBalance > 0)
-                {
-                    var newRecord = new BranchLedgerOpeningBalance
-                    {
-                        BranchID = bId,
-                        LedgerID = lId,
-                        FinancialYearID = activeFyId,
-                        OpeningBalance = neededBalance,
-                        OpeningBalanceType = "Dr",
-                        Remarks = "गुंतवणूक सुरुवातीची शिल्लक सिंक (Dynamic CBS Engine)",
-                        CreatedOn = DateTime.UtcNow,
-                        CreatedBy = 1
-                    };
-                    _context.BranchLedgerOpeningBalances.Add(newRecord);
-                }
+                await Helpers.BranchLedgerBalanceHelper.SetBranchLedgerOpeningBalanceAsync(
+                    _context,
+                    bId,
+                    lId,
+                    neededBalance,
+                    "Dr",
+                    "गुंतवणूक सुरुवातीची शिल्लक सिंक (Dynamic CBS Engine)",
+                    activeFyId,
+                    createdBy: 1,
+                    throwIfLocked: false,
+                    preserveManualWhenZero: neededBalance == 0m);
             }
 
             await _context.SaveChangesAsync();

@@ -637,6 +637,150 @@ namespace Bhisi.Api.Controllers
             return Ok(sanitized);
         }
 
+        // GET: api/LoanRates/{id}/RegenerateSchedulesPreview
+        [HttpGet("{id:int}/RegenerateSchedulesPreview")]
+        [Authorize(Roles = "Admin,Manager,SuperAdmin,HeadOffice")]
+        public async Task<IActionResult> PreviewRegenerateSchedules(int id)
+        {
+            var loanRate = await _context.LoanRates.AsNoTracking().FirstOrDefaultAsync(r => r.LoanRateID == id);
+            if (loanRate == null)
+            {
+                return NotFound(new { message = "कर्ज योजना सापडली नाही." });
+            }
+
+            var activeLoans = await _context.LoanAccounts
+                .AsNoTracking()
+                .Where(a => a.LoanRateID == id && a.Status != "Closed")
+                .ToListAsync();
+
+            var activeIds = activeLoans.Select(a => a.LoanAccountID).ToList();
+            decimal currentTotalScheduledInterest = activeIds.Count > 0
+                ? await _context.LoanInstallmentSchedules
+                    .AsNoTracking()
+                    .Where(s => activeIds.Contains(s.LoanAccountID))
+                    .SumAsync(s => (decimal?)s.InterestAmount) ?? 0m
+                : 0m;
+
+            decimal projectedTotalScheduledInterest = 0m;
+            foreach (var loan in activeLoans)
+            {
+                var projected = Services.LoanScheduleGenerator.GenerateSchedules(loan, loanRate, ignoreCustomInstallment: true);
+                projectedTotalScheduledInterest += projected.Sum(s => s.InterestAmount);
+            }
+
+            return Ok(new
+            {
+                loanRateID = loanRate.LoanRateID,
+                loanType = loanRate.LoanType,
+                interestCalculationMethod = loanRate.InterestCalculationMethod,
+                loanInstallmentType = loanRate.LoanInstallmentType,
+                activeLoanCount = activeLoans.Count,
+                currentTotalScheduledInterest = Math.Round(currentTotalScheduledInterest, 2),
+                projectedTotalScheduledInterest = Math.Round(projectedTotalScheduledInterest, 2),
+                interestDifference = Math.Round(projectedTotalScheduledInterest - currentTotalScheduledInterest, 2)
+            });
+        }
+
+        // POST: api/LoanRates/{id}/RegenerateSchedules
+        [HttpPost("{id:int}/RegenerateSchedules")]
+        [Authorize(Roles = "Admin,Manager,SuperAdmin,HeadOffice")]
+        public async Task<IActionResult> RegenerateSchedulesForScheme(int id)
+        {
+            var loanRate = await _context.LoanRates.AsNoTracking().FirstOrDefaultAsync(r => r.LoanRateID == id);
+            if (loanRate == null)
+            {
+                return NotFound(new { message = "कर्ज योजना सापडली नाही." });
+            }
+
+            var activeLoans = await _context.LoanAccounts
+                .Where(a => a.LoanRateID == id && a.Status != "Closed")
+                .ToListAsync();
+
+            if (activeLoans.Count == 0)
+            {
+                return Ok(new
+                {
+                    message = "या योजनेअंतर्गत कोणतेही सक्रिय कर्ज खाते आढळले नाही.",
+                    updatedAccounts = 0,
+                    totalSchedulesCreated = 0
+                });
+            }
+
+            var activeIds = activeLoans.Select(a => a.LoanAccountID).ToList();
+
+            var existingSchedules = await _context.LoanInstallmentSchedules
+                .Where(s => activeIds.Contains(s.LoanAccountID))
+                .ToListAsync();
+
+            var allCollections = await _context.LoanCollections
+                .AsNoTracking()
+                .Include(c => c.Voucher)
+                .Where(c => activeIds.Contains(c.LoanAccountID) &&
+                            (c.Voucher == null || c.Voucher.Status != "Rejected"))
+                .ToListAsync();
+
+            var collectionsByLoan = allCollections
+                .GroupBy(c => c.LoanAccountID)
+                .ToDictionary(g => g.Key, g => g.ToList());
+
+            int updatedAccounts = 0;
+            int totalSchedulesCreated = 0;
+
+            using var tx = await _context.Database.BeginTransactionAsync();
+            try
+            {
+                if (existingSchedules.Count > 0)
+                {
+                    _context.LoanInstallmentSchedules.RemoveRange(existingSchedules);
+                }
+
+                foreach (var loan in activeLoans)
+                {
+                    var newSchedules = Services.LoanScheduleGenerator.GenerateSchedules(loan, loanRate, ignoreCustomInstallment: true);
+                    if (newSchedules.Count == 0) continue;
+
+                    decimal newInstAmt = Services.LoanScheduleGenerator.ResolveDefaultInstallmentAmount(newSchedules, loanRate);
+                    if (newInstAmt > 0m)
+                    {
+                        loan.InstallmentAmount = newInstAmt;
+                    }
+
+                    var loanCols = collectionsByLoan.TryGetValue(loan.LoanAccountID, out var colList)
+                        ? colList
+                        : new List<LoanCollection>();
+
+                    Services.LoanScheduleGenerator.SynchronizeSchedules(loan, newSchedules, loanCols);
+
+                    _context.LoanInstallmentSchedules.AddRange(newSchedules);
+                    updatedAccounts++;
+                    totalSchedulesCreated += newSchedules.Count;
+                }
+
+                await _context.SaveChangesAsync();
+                await tx.CommitAsync();
+            }
+            catch
+            {
+                await tx.RollbackAsync();
+                throw;
+            }
+
+            await LogAuditAsync(
+                "REGENERATE_LOAN_SCHEDULES",
+                id.ToString(),
+                $"योजना '{loanRate.LoanType}' ({loanRate.InterestCalculationMethod} / {loanRate.LoanInstallmentType}) साठी {updatedAccounts} सक्रिय कर्ज खात्यांचे {totalSchedulesCreated} हप्ते वेळापत्रक पुनर्गणना केले."
+            );
+
+            return Ok(new
+            {
+                message = $"{updatedAccounts} सक्रिय कर्ज खात्यांचे वेळापत्रक योजनेनुसार अचूक अपडेट केले आहे!",
+                updatedAccounts,
+                totalSchedulesCreated,
+                interestCalculationMethod = loanRate.InterestCalculationMethod,
+                loanInstallmentType = loanRate.LoanInstallmentType
+            });
+        }
+
         private static string SanitizeMojibake(string? input)
         {
             if (string.IsNullOrEmpty(input)) return string.Empty;

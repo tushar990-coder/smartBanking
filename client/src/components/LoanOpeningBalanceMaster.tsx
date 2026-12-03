@@ -1175,9 +1175,11 @@ export default function LoanOpeningBalanceMaster() {
     const rateObj = safeArray(loanRates).find(r => r.loanRateID.toString() === formData.loanRateID);
     let instAmount = Math.round(parseFloat(firstRow.total) || 0);
     if (rateObj) {
-      const calcMethod = rateObj.interestCalculationMethod || "Reducing (घटती शिल्लक)";
+      const calcMethod = rateObj.interestCalculationMethod || "Reducing (घटती पद्धत)";
       const instType = rateObj.loanInstallmentType || "समान हप्ता";
-      if (calcMethod.includes("Reducing") && (instType === "समान मुद्दल" || instType === "कर्जावरती" || instType.includes("मुद्दल") || instType.includes("कर्जावर"))) {
+      if (instType.includes("व्याजवरती") || instType.toLowerCase().includes("interest only") || instType.toLowerCase().includes("bullet")) {
+        instAmount = Math.round(parseFloat(firstRow.interest) || 0);
+      } else if (calcMethod.includes("Reducing") && (instType === "समान मुद्दल" || instType === "कर्जावरती" || instType.includes("मुद्दल") || instType.includes("कर्जावर"))) {
         instAmount = Math.round(parseFloat(firstRow.principal) || 0);
       }
     }

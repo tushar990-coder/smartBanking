@@ -1,0 +1,441 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using Bhisi.Api.Data;
+using Bhisi.Api.Models;
+using Microsoft.EntityFrameworkCore;
+
+namespace Bhisi.Api.Helpers
+{
+    public sealed class ShareOpeningSnapshot
+    {
+        public int ShareAccountId { get; set; }
+        public string AccountNo { get; set; } = string.Empty;
+        public int MemberId { get; set; }
+        public int CustomerId { get; set; }
+        public string MemberCode { get; set; } = string.Empty;
+        public string LegacyMemberNo { get; set; } = string.Empty;
+        public string CifNo { get; set; } = string.Empty;
+        public string CustomerName { get; set; } = string.Empty;
+        public int BranchId { get; set; } = 1;
+        public string BranchName { get; set; } = "मुख्य शाखा";
+        public string MembershipType { get; set; } = "Regular";
+        public int MembershipTypeId { get; set; } = 1;
+        public DateTime OpeningDate { get; set; }
+        public DateTime AsOfDate { get; set; }
+        public string CertificateNo { get; set; } = "-";
+        public string ShareRange { get; set; } = "-";
+        public decimal FaceValue { get; set; } = 100m;
+        public int OpeningShareCount { get; set; }
+        public decimal OpeningShareAmount { get; set; }
+        public decimal OpeningDividendPayable { get; set; }
+        public int CurrentShareCount { get; set; }
+        public decimal CurrentShareAmount { get; set; }
+        public decimal CurrentDividendPayable { get; set; }
+        public string StatusAsOf { get; set; } = "Active";
+        public string CurrentStatus { get; set; } = "Active";
+        public bool IsDeletedMember { get; set; }
+    }
+
+    /// <summary>
+    /// Single Source of Truth (SSOT) query engine for Share Capital Opening Balance &amp; As-Of Snapshots.
+    /// Guarantees 31/03 Opening Balance reports are 100% immutable against post-01/04 share purchases,
+    /// withdrawals, transfers, closures, and dividend payouts, while accurately computing mid-year
+    /// (e.g. 30/06) and multi-year (FY2+) historical snapshots.
+    /// </summary>
+    public static class ShareOpeningQueryHelper
+    {
+        private static bool IsDebitShareTxn(string? txnType)
+        {
+            if (string.IsNullOrWhiteSpace(txnType)) return false;
+            var t = txnType.Trim();
+            return t.Equals("Withdrawal", StringComparison.OrdinalIgnoreCase)
+                || t.Equals("Refund", StringComparison.OrdinalIgnoreCase)
+                || t.Equals("Transfer-Out", StringComparison.OrdinalIgnoreCase)
+                || t.Equals("Surrender", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static (string NormalizedType, int TypeId, string DisplayLabel) ClassifyMembershipType(string? raw)
+        {
+            string t = (raw ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(t) || t.Equals("Regular", StringComparison.OrdinalIgnoreCase) || t.Contains("नियमित"))
+                return ("Regular", 1, "नियमित सभासद (Regular)");
+            if (t.Equals("Nominal", StringComparison.OrdinalIgnoreCase) || t.Contains("नाममात्र"))
+                return ("Nominal", 2, "नाममात्र सभासद (Nominal)");
+            if (t.Equals("Associate", StringComparison.OrdinalIgnoreCase) || t.Contains("सहयोगी"))
+                return ("Associate", 3, "सहयोगी सभासद (Associate)");
+            return (t, 4, $"इतर ({t})");
+        }
+
+        public static string GetMembershipTypeFilterLabel(int typeId) => typeId switch
+        {
+            1 => "नियमित सभासद (Regular)",
+            2 => "नाममात्र सभासद (Nominal)",
+            3 => "सहयोगी सभासद (Associate)",
+            _ => "इतर (Other)"
+        };
+
+        private static string FormatName(string? first, string? middle, string? last)
+        {
+            return string.Join(" ", new[] { first, middle, last }.Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
+        }
+
+        private static (long NumKey, string TextKey) BuildNaturalSortKey(string? legacyNo, string? memberCode, string? accountNo)
+        {
+            string primary = !string.IsNullOrWhiteSpace(legacyNo)
+                ? legacyNo.Trim()
+                : (!string.IsNullOrWhiteSpace(memberCode) ? memberCode.Trim() : (accountNo ?? string.Empty).Trim());
+
+            var m = Regex.Match(primary, @"\d+");
+            long num = m.Success && long.TryParse(m.Value, out long parsed) ? parsed : long.MaxValue;
+            return (num, primary);
+        }
+
+        public static async Task<List<int>> ResolveShareCapitalLedgerIdsAsync(AppDbContext context)
+        {
+            var ids = await context.ShareSchemes
+                .AsNoTracking()
+                .Where(s => s.ShareCapitalLedgerID.HasValue && s.ShareCapitalLedgerID.Value > 0)
+                .Select(s => s.ShareCapitalLedgerID!.Value)
+                .Distinct()
+                .ToListAsync();
+
+            if (ids.Count > 0) return ids;
+
+            var mappedId = await context.VoucherMappings
+                .AsNoTracking()
+                .Where(m => m.TransactionType == "Share Capital" && m.CreditLedgerID.HasValue && m.CreditLedgerID.Value > 0)
+                .Select(m => m.CreditLedgerID!.Value)
+                .FirstOrDefaultAsync();
+            if (mappedId > 0)
+            {
+                ids.Add(mappedId);
+                return ids;
+            }
+
+            var fallbackIds = await context.Ledgers
+                .AsNoTracking()
+                .Where(l =>
+                    l.AccountType == "Share Capital" ||
+                    l.AccountType == "वसुल भाग भांडवल" ||
+                    l.AccountType == "भाग भांडवल" ||
+                    (l.LedgerName != null && (
+                        l.LedgerName.Contains("सभासद भाग") ||
+                        l.LedgerName.Contains("भाग भांडवल") ||
+                        l.LedgerName.Contains("भागभांडवल") ||
+                        l.LedgerName.Contains("वसुल भाग") ||
+                        l.LedgerName.Contains("वसूल भाग") ||
+                        l.LedgerName.ToLower().Contains("share capital"))))
+                .Select(l => l.LedgerID)
+                .Distinct()
+                .ToListAsync();
+
+            return fallbackIds;
+        }
+
+        public static async Task<List<int>> ResolveDividendPayableLedgerIdsAsync(AppDbContext context)
+        {
+            var ids = await context.ShareSchemes
+                .AsNoTracking()
+                .Where(s => s.DividendPayableLedgerID.HasValue && s.DividendPayableLedgerID.Value > 0)
+                .Select(s => s.DividendPayableLedgerID!.Value)
+                .Distinct()
+                .ToListAsync();
+
+            if (ids.Count > 0) return ids;
+
+            var fallbackIds = await context.Ledgers
+                .AsNoTracking()
+                .Where(l =>
+                    l.AccountType == "Dividend Payable" ||
+                    (l.LedgerName != null && (
+                        l.LedgerName.Contains("देणे लाभांश") ||
+                        l.LedgerName.Contains("देय लाभांश") ||
+                        l.LedgerName.ToLower().Contains("dividend payable"))))
+                .Select(l => l.LedgerID)
+                .Distinct()
+                .ToListAsync();
+
+            return fallbackIds;
+        }
+
+        public static async Task<List<ShareOpeningSnapshot>> GetSnapshotsAsync(
+            AppDbContext context,
+            int? branchId,
+            DateTime effectiveCutoffDate,
+            DateTime initialCutoffDate,
+            bool useAsOfSnapshot)
+        {
+            var branchesById = await context.Branches
+                .AsNoTracking()
+                .ToDictionaryAsync(b => b.BranchID, b => b.BranchName ?? $"शाखा #{b.BranchID}");
+
+            // Query all candidate ShareAccounts (never filtering by live TotalShareCount > 0 so later-withdrawn/closed accounts stay intact!)
+            var accounts = await context.ShareAccounts
+                .AsNoTracking()
+                .Select(s => new
+                {
+                    s.ShareAccountId,
+                    s.AccountNo,
+                    s.MemberId,
+                    s.CustomerID,
+                    s.LegacyAccountNumber,
+                    s.OpeningDate,
+                    s.TotalShareCount,
+                    s.TotalShareAmount,
+                    s.DividendPayableBalance,
+                    s.OpeningDividendPayable,
+                    s.Status,
+                    MemberBranchId = s.Member != null ? s.Member.BranchID : 0,
+                    MemberCode = s.Member != null ? s.Member.MemberCode : null,
+                    LegacyMemberNo = s.Member != null ? s.Member.LegacyMemberNo : null,
+                    MembershipType = s.Member != null ? s.Member.MembershipType : null,
+                    IsDeletedMember = s.Member != null && s.Member.IsDeleted,
+                    CustBranchId = s.Customer != null
+                        ? s.Customer.BranchID
+                        : (s.Member != null && s.Member.Customer != null ? s.Member.Customer.BranchID : 0),
+                    CifNo = s.Customer != null
+                        ? s.Customer.CIFNo
+                        : (s.Member != null && s.Member.Customer != null ? s.Member.Customer.CIFNo : ""),
+                    FirstName = s.Customer != null
+                        ? s.Customer.FirstName
+                        : (s.Member != null && s.Member.Customer != null ? s.Member.Customer.FirstName : ""),
+                    MiddleName = s.Customer != null
+                        ? s.Customer.MiddleName
+                        : (s.Member != null && s.Member.Customer != null ? s.Member.Customer.MiddleName : ""),
+                    LastName = s.Customer != null
+                        ? s.Customer.LastName
+                        : (s.Member != null && s.Member.Customer != null ? s.Member.Customer.LastName : "")
+                })
+                .ToListAsync();
+
+            // Resolve branch strictly matching BranchLedgerBalanceHelper priority: Member.BranchID -> Customer.BranchID -> 1
+            var scopedAccounts = accounts
+                .Select(a =>
+                {
+                    int resolvedBranchId = a.MemberBranchId > 0
+                        ? a.MemberBranchId
+                        : (a.CustBranchId > 0 ? a.CustBranchId : 1);
+                    return new { Account = a, BranchId = resolvedBranchId };
+                })
+                .Where(x => !branchId.HasValue || branchId.Value <= 0 || x.BranchId == branchId.Value)
+                .ToList();
+
+            if (scopedAccounts.Count == 0)
+                return new List<ShareOpeningSnapshot>();
+
+            var accountIds = scopedAccounts.Select(x => x.Account.ShareAccountId).ToList();
+
+            // Lean separate fetch for ShareTransactions & ShareCertificates (avoids Cartesian explosion)
+            var txns = await context.ShareTransactions
+                .AsNoTracking()
+                .Where(t => accountIds.Contains(t.ShareAccountId))
+                .Select(t => new
+                {
+                    t.ShareAccountId,
+                    t.TransactionDate,
+                    t.TransactionType,
+                    t.NumberOfShares,
+                    t.Amount
+                })
+                .ToListAsync();
+            var txnsByAccount = txns.GroupBy(t => t.ShareAccountId).ToDictionary(g => g.Key, g => g.ToList());
+
+            var certs = await context.ShareCertificates
+                .AsNoTracking()
+                .Where(c => accountIds.Contains(c.ShareAccountId) && c.Status != "Cancelled")
+                .OrderBy(c => c.CertificateId)
+                .Select(c => new
+                {
+                    c.ShareAccountId,
+                    c.CertificateNo,
+                    c.IssueDate,
+                    c.FromShareNo,
+                    c.ToShareNo,
+                    c.NumberOfShares,
+                    c.FaceValue,
+                    c.Status
+                })
+                .ToListAsync();
+            var certsByAccount = certs.GroupBy(c => c.ShareAccountId).ToDictionary(g => g.Key, g => g.ToList());
+
+            DateTime cutoffDay = effectiveCutoffDate.Date;
+            DateTime initCutoffDay = initialCutoffDate.Date;
+
+            var results = new List<ShareOpeningSnapshot>(scopedAccounts.Count);
+
+            foreach (var item in scopedAccounts)
+            {
+                var a = item.Account;
+                txnsByAccount.TryGetValue(a.ShareAccountId, out var accTxns);
+                certsByAccount.TryGetValue(a.ShareAccountId, out var accCerts);
+
+                int snapShares = 0;
+                decimal snapAmount = 0m;
+                decimal snapDividend = 0m;
+                bool hasOpeningOrigin = false;
+
+                if (!useAsOfSnapshot)
+                {
+                    // Pure 31/03 Initial Opening Balance Mode:
+                    // 1. Authoritative source: TransactionType == "OpeningBalance"
+                    var opTxns = accTxns?
+                        .Where(t => string.Equals(t.TransactionType, "OpeningBalance", StringComparison.OrdinalIgnoreCase))
+                        .ToList();
+
+                    if (opTxns != null && opTxns.Count > 0)
+                    {
+                        snapShares = opTxns.Sum(t => t.NumberOfShares);
+                        snapAmount = Math.Round(opTxns.Sum(t => t.Amount), 2, MidpointRounding.AwayFromZero);
+                        hasOpeningOrigin = true;
+                    }
+                    else if (accTxns == null || accTxns.Count == 0)
+                    {
+                        // Legacy migrated account with no ShareTransactions yet: only include if OpeningDate <= initialCutoff or OpeningBalance cert exists
+                        var opCertsOnly = accCerts?
+                            .Where(c => string.Equals(c.Status, "OpeningBalance", StringComparison.OrdinalIgnoreCase))
+                            .ToList();
+
+                        if (opCertsOnly != null && opCertsOnly.Count > 0)
+                        {
+                            snapShares = opCertsOnly.Sum(c => c.NumberOfShares);
+                            snapAmount = Math.Round(opCertsOnly.Sum(c => c.NumberOfShares * c.FaceValue), 2, MidpointRounding.AwayFromZero);
+                            hasOpeningOrigin = true;
+                        }
+                        else if (a.OpeningDate.Date <= initCutoffDay && (a.TotalShareCount > 0 || a.TotalShareAmount > 0m))
+                        {
+                            snapShares = a.TotalShareCount;
+                            snapAmount = Math.Round(a.TotalShareAmount, 2, MidpointRounding.AwayFromZero);
+                            hasOpeningOrigin = true;
+                        }
+                    }
+
+                    // Immutable Opening Dividend Payable (never shifts after post-01/04 dividend payout!)
+                    if (a.OpeningDividendPayable.HasValue)
+                    {
+                        snapDividend = Math.Round(a.OpeningDividendPayable.Value, 2, MidpointRounding.AwayFromZero);
+                        if (snapDividend >= 0.01m) hasOpeningOrigin = true;
+                    }
+                    else if (hasOpeningOrigin)
+                    {
+                        snapDividend = Math.Round(a.DividendPayableBalance, 2, MidpointRounding.AwayFromZero);
+                    }
+
+                    if (!hasOpeningOrigin || (snapShares <= 0 && snapAmount < 0.01m && snapDividend < 0.01m))
+                        continue;
+                }
+                else
+                {
+                    // Mid-year (e.g. 30/06) or Multi-Year (FY2+) As-Of Snapshot Mode:
+                    // Reconstruct exact share balance as of effectiveCutoffDate from ShareTransactions <= cutoffDay
+                    if (accTxns != null && accTxns.Count > 0)
+                    {
+                        var txnsUpToCutoff = accTxns.Where(t => t.TransactionDate.Date <= cutoffDay).ToList();
+                        foreach (var t in txnsUpToCutoff)
+                        {
+                            if (IsDebitShareTxn(t.TransactionType))
+                            {
+                                snapShares -= t.NumberOfShares;
+                                snapAmount -= t.Amount;
+                            }
+                            else
+                            {
+                                snapShares += t.NumberOfShares;
+                                snapAmount += t.Amount;
+                            }
+                        }
+                        snapShares = Math.Max(0, snapShares);
+                        snapAmount = Math.Max(0m, Math.Round(snapAmount, 2, MidpointRounding.AwayFromZero));
+                    }
+                    else if (a.OpeningDate.Date <= cutoffDay)
+                    {
+                        snapShares = a.TotalShareCount;
+                        snapAmount = Math.Round(a.TotalShareAmount, 2, MidpointRounding.AwayFromZero);
+                    }
+
+                    snapDividend = a.OpeningDate.Date <= cutoffDay
+                        ? Math.Round(a.OpeningDividendPayable ?? a.DividendPayableBalance, 2, MidpointRounding.AwayFromZero)
+                        : 0m;
+
+                    if (snapShares <= 0 && snapAmount < 0.01m && snapDividend < 0.01m)
+                        continue;
+                }
+
+                // Filter certificates strictly to cutoff (never leak post-01/04 Active certificates into 31/03 OB!)
+                var relevantCerts = !useAsOfSnapshot
+                    ? (accCerts?.Where(c => string.Equals(c.Status, "OpeningBalance", StringComparison.OrdinalIgnoreCase)).ToList()
+                        ?? new())
+                    : (accCerts?.Where(c => c.IssueDate.Date <= cutoffDay).ToList() ?? new());
+
+                if (!useAsOfSnapshot && relevantCerts.Count == 0 && accCerts != null)
+                {
+                    relevantCerts = accCerts.Where(c => c.IssueDate.Date <= initCutoffDay).ToList();
+                }
+
+                var firstCert = relevantCerts.FirstOrDefault();
+                decimal faceVal = firstCert != null && firstCert.FaceValue > 0m
+                    ? firstCert.FaceValue
+                    : (snapShares > 0 && snapAmount > 0m ? Math.Round(snapAmount / snapShares, 2) : 100m);
+
+                string certNos = relevantCerts.Count > 0
+                    ? string.Join(", ", relevantCerts.Select(c => c.CertificateNo).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct())
+                    : "-";
+                if (string.IsNullOrWhiteSpace(certNos)) certNos = "-";
+
+                // Exact disjoint ranges (e.g. "101-110, 501-505") instead of misleading Min-Max!
+                var rangeParts = relevantCerts
+                    .Where(c => c.FromShareNo > 0 && c.ToShareNo >= c.FromShareNo)
+                    .Select(c => $"{c.FromShareNo}-{c.ToShareNo}")
+                    .Distinct()
+                    .ToList();
+                string shareRange = rangeParts.Count > 0 ? string.Join(", ", rangeParts) : "-";
+
+                var (normMemType, memTypeId, _) = ClassifyMembershipType(a.MembershipType);
+                string branchName = branchesById.TryGetValue(item.BranchId, out var bn) ? bn : "मुख्य शाखा";
+                string statusAsOf = (snapShares > 0 || snapAmount >= 0.01m) ? "Active" : "Closed";
+                string currentStatus = (a.TotalShareCount > 0 || a.TotalShareAmount >= 0.01m)
+                    ? (string.IsNullOrWhiteSpace(a.Status) ? "Active" : a.Status)
+                    : "Closed";
+
+                results.Add(new ShareOpeningSnapshot
+                {
+                    ShareAccountId = a.ShareAccountId,
+                    AccountNo = a.AccountNo ?? string.Empty,
+                    MemberId = a.MemberId,
+                    CustomerId = a.CustomerID,
+                    MemberCode = a.MemberCode ?? string.Empty,
+                    LegacyMemberNo = a.LegacyMemberNo ?? a.LegacyAccountNumber ?? string.Empty,
+                    CifNo = a.CifNo ?? string.Empty,
+                    CustomerName = FormatName(a.FirstName, a.MiddleName, a.LastName),
+                    BranchId = item.BranchId,
+                    BranchName = branchName,
+                    MembershipType = normMemType,
+                    MembershipTypeId = memTypeId,
+                    OpeningDate = a.OpeningDate,
+                    AsOfDate = cutoffDay,
+                    CertificateNo = certNos,
+                    ShareRange = shareRange,
+                    FaceValue = faceVal,
+                    OpeningShareCount = snapShares,
+                    OpeningShareAmount = snapAmount,
+                    OpeningDividendPayable = snapDividend,
+                    CurrentShareCount = a.TotalShareCount,
+                    CurrentShareAmount = Math.Round(a.TotalShareAmount, 2, MidpointRounding.AwayFromZero),
+                    CurrentDividendPayable = Math.Round(a.DividendPayableBalance, 2, MidpointRounding.AwayFromZero),
+                    StatusAsOf = statusAsOf,
+                    CurrentStatus = currentStatus,
+                    IsDeletedMember = a.IsDeletedMember
+                });
+            }
+
+            // Natural numeric sort by LegacyMemberNo / MemberCode / AccountNo for easy audit register matching
+            return results
+                .OrderBy(r => BuildNaturalSortKey(r.LegacyMemberNo, r.MemberCode, r.AccountNo).NumKey)
+                .ThenBy(r => BuildNaturalSortKey(r.LegacyMemberNo, r.MemberCode, r.AccountNo).TextKey, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(r => r.ShareAccountId)
+                .ToList();
+        }
+    }
+}

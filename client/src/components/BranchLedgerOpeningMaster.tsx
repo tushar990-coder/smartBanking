@@ -21,7 +21,9 @@ import {
   HelpCircle,
   Eye,
   Check,
-  X
+  X,
+  Lock,
+  Unlock
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { safeArray } from '../utils/apiCache';
@@ -128,6 +130,19 @@ export default function BranchLedgerOpeningMaster({ initialBranchId }: BranchLed
   } | null>(null);
   const [migratingLegacy, setMigratingLegacy] = useState(false);
 
+  // Opening Balance Freeze Lock state
+  const [lockStatus, setLockStatus] = useState<{
+    isOpeningBalanceLocked: boolean;
+    openingBalanceLockedOn?: string | null;
+    lockedByName?: string | null;
+    totalDr?: number;
+    totalCr?: number;
+    difference?: number;
+    isBalanced?: boolean;
+  } | null>(null);
+  const [togglingLock, setTogglingLock] = useState(false);
+  const isOpeningLocked = Boolean(lockStatus?.isOpeningBalanceLocked);
+
   // 1. Initial Load: Fetch Branches & Financial Years
   useEffect(() => {
     fetchInitialData();
@@ -197,6 +212,15 @@ export default function BranchLedgerOpeningMaster({ initialBranchId }: BranchLed
         } catch {
           setLegacyMigrationStatus(null);
         }
+      }
+
+      try {
+        const lockRes = await axios.get('/api/BranchLedgerOpeningBalances/lock-status', {
+          params: { financialYearId: selectedFyId }
+        });
+        setLockStatus(lockRes.data || null);
+      } catch {
+        setLockStatus(null);
       }
 
       const data: LedgerRow[] = (Array.isArray(res.data) ? res.data : []).map((r: any) => ({
@@ -296,7 +320,56 @@ export default function BranchLedgerOpeningMaster({ initialBranchId }: BranchLed
   };
 
   // 4. Save Bulk Modified Rows
+  const handleToggleLock = async () => {
+    if (!selectedFyId || !isHOUser || togglingLock) return;
+    const targetLock = !isOpeningLocked;
+    const confirmMsg = targetLock
+      ? 'या आर्थिक वर्षाची ३१/०३ आरंभिक शिल्लक लॉक (Freeze) करायची का? लॉक केल्यावर कोणताही ऑटो-सिंक किंवा एडिट आरंभिक शिल्लक बदलू शकणार नाही.'
+      : 'या आर्थिक वर्षाची आरंभिक शिल्लक अनलॉक करायची का?';
+    if (!window.confirm(confirmMsg)) return;
+
+    setTogglingLock(true);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const res = await axios.post('/api/BranchLedgerOpeningBalances/toggle-lock', {
+        financialYearID: Number(selectedFyId),
+        lock: targetLock,
+        forceLock: false
+      });
+      setSuccessMsg(res.data?.message || (targetLock ? 'आरंभिक शिल्लक लॉक केली गेली.' : 'आरंभिक शिल्लक अनलॉक केली गेली.'));
+      await fetchLedgerRows();
+      setTimeout(() => setSuccessMsg(''), 6000);
+    } catch (err: any) {
+      const respData = err.response?.data;
+      if (targetLock && respData?.requiresConfirmation) {
+        if (window.confirm(respData.message)) {
+          try {
+            const forceRes = await axios.post('/api/BranchLedgerOpeningBalances/toggle-lock', {
+              financialYearID: Number(selectedFyId),
+              lock: true,
+              forceLock: true
+            });
+            setSuccessMsg(forceRes.data?.message || 'आरंभिक शिल्लक लॉक केली गेली.');
+            await fetchLedgerRows();
+            setTimeout(() => setSuccessMsg(''), 6000);
+          } catch (forceErr: any) {
+            setErrorMsg(forceErr.response?.data?.message || 'लॉक करताना त्रुटी आली.');
+          }
+        }
+      } else {
+        setErrorMsg(respData?.message || (typeof respData === 'string' ? respData : 'लॉक स्थिती बदलताना त्रुटी आली.'));
+      }
+    } finally {
+      setTogglingLock(false);
+    }
+  };
+
   const handleBulkSave = async () => {
+    if (isOpeningLocked) {
+      setErrorMsg('या आर्थिक वर्षाची आरंभिक शिल्लक लॉक (Freeze) केलेली आहे. बदल करण्यासाठी आधी ॲडमिनकडून अनलॉक करा.');
+      return;
+    }
     if (!selectedBranchId || !selectedFyId) {
       setErrorMsg("कृपया शाखा आणि आर्थिक वर्ष निवडा.");
       return;
@@ -562,21 +635,53 @@ export default function BranchLedgerOpeningMaster({ initialBranchId }: BranchLed
             <span>Dr=Cr सक्ती</span>
           </label>
 
+          {isHOUser && (
+            <button
+              type="button"
+              onClick={handleToggleLock}
+              disabled={togglingLock || !selectedFyId}
+              className={`px-2.5 py-1 text-[11px] font-bold rounded-sm border flex items-center gap-1.5 transition-all cursor-pointer shadow-2xs disabled:opacity-50 ${
+                isOpeningLocked
+                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700'
+                  : 'bg-amber-50 hover:bg-amber-100 text-[#7C2418] border-amber-300'
+              }`}
+              title={isOpeningLocked ? 'आरंभिक शिल्लक अनलॉक करा' : 'आरंभिक शिल्लक कायमची लॉक (Freeze) करा'}
+            >
+              {isOpeningLocked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+              <span>{togglingLock ? 'प्रक्रिया सुरू...' : isOpeningLocked ? '🔒 लॉक सुरू (अनलॉक करा)' : '🔒 आरंभिक शिल्लक लॉक करा'}</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={handleBulkSave}
-            disabled={saving || metrics.modifiedCount === 0}
+            disabled={saving || isOpeningLocked || metrics.modifiedCount === 0}
             className={`px-3 py-1 text-[11px] font-bold rounded-sm shadow-xs flex items-center gap-1.5 transition-all cursor-pointer ${
-              metrics.modifiedCount > 0
+              !isOpeningLocked && metrics.modifiedCount > 0
                 ? 'bg-primary hover:bg-primary/95 text-white animate-pulse'
                 : 'bg-gray-200 text-gray-400 cursor-not-allowed'
             }`}
           >
             <Save className="w-3.5 h-3.5" />
-            <span>{saving ? 'जतन करत आहे...' : `बदल सेव्ह करा (${metrics.modifiedCount})`}</span>
+            <span>{saving ? 'जतन करत आहे...' : isOpeningLocked ? 'लॉक (Read-Only)' : `बदल सेव्ह करा (${metrics.modifiedCount})`}</span>
           </button>
         </div>
       </div>
+
+      {isOpeningLocked && (
+        <div className="mb-3 px-3 py-2 rounded-sm bg-emerald-50 border border-emerald-300 text-emerald-900 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="flex items-center gap-2 font-bold">
+            <Lock className="w-4 h-4 text-emerald-700 shrink-0" />
+            <span>
+              या आर्थिक वर्षाची ३१/०३ आरंभिक शिल्लक लॉक (Freeze) केलेली आहे — कोणताही ऑटो-सिंक किंवा एडिट ताळेबंदातील आरंभिक शिल्लक बदलू शकणार नाही.
+              {lockStatus?.lockedByName ? ` (लॉक करणारे: ${lockStatus.lockedByName})` : ''}
+            </span>
+          </div>
+          <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-emerald-100 border border-emerald-300 text-emerald-800">
+            READ-ONLY PROTECTED
+          </span>
+        </div>
+      )}
 
       {/* 📊 2. SELECTOR & KPI SUMMARY BAR */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 mb-3">
@@ -922,10 +1027,11 @@ export default function BranchLedgerOpeningMaster({ initialBranchId }: BranchLed
                             type="number"
                             step="0.01"
                             min="0"
+                            disabled={isOpeningLocked}
                             value={r.openingBalance === 0 ? '' : r.openingBalance}
                             placeholder="0.00"
                             onChange={(e) => handleAmountChange(r.ledgerID, e.target.value)}
-                            className={`w-full text-right font-mono font-bold text-xs px-2 py-1 border rounded-sm focus:outline-none focus:ring-1 focus:ring-primary h-[28px] ${
+                            className={`w-full text-right font-mono font-bold text-xs px-2 py-1 border rounded-sm focus:outline-none focus:ring-1 focus:ring-primary h-[28px] disabled:bg-slate-100 disabled:text-slate-600 disabled:cursor-not-allowed ${
                               isModified 
                                 ? 'bg-amber-50 border-amber-400 text-amber-950 ring-1 ring-amber-300' 
                                 : r.openingBalance > 0
@@ -939,9 +1045,10 @@ export default function BranchLedgerOpeningMaster({ initialBranchId }: BranchLed
                       {/* Branch Dr / Cr Selector */}
                       <td className="p-1 border-r border-gray-200 text-center bg-amber-50/30 align-middle">
                         <select
+                          disabled={isOpeningLocked}
                           value={r.openingBalanceType || 'Dr'}
                           onChange={(e) => handleTypeChange(r.ledgerID, e.target.value)}
-                          className={`text-xs font-bold px-1.5 py-0.5 border rounded-sm h-[28px] ${
+                          className={`text-xs font-bold px-1.5 py-0.5 border rounded-sm h-[28px] disabled:opacity-60 disabled:cursor-not-allowed ${
                             r.openingBalanceType === 'Dr' 
                               ? 'bg-amber-50 text-[#7C2418] border-amber-300' 
                               : 'bg-emerald-50 text-emerald-800 border-emerald-300'
@@ -956,17 +1063,18 @@ export default function BranchLedgerOpeningMaster({ initialBranchId }: BranchLed
                       <td className="p-1 border-r border-gray-200 align-middle">
                         <input
                           type="text"
+                          disabled={isOpeningLocked}
                           value={r.remarks || ''}
                           placeholder="शेरा किंवा संदर्भ..."
                           onChange={(e) => handleRemarksChange(r.ledgerID, e.target.value)}
-                          className="w-full text-[11px] px-2 py-1 border border-gray-200 rounded-sm focus:outline-none focus:border-primary h-[28px] bg-white text-gray-800"
+                          className="w-full text-[11px] px-2 py-1 border border-gray-200 rounded-sm focus:outline-none focus:border-primary h-[28px] bg-white text-gray-800 disabled:bg-slate-100 disabled:cursor-not-allowed"
                         />
                       </td>
 
                       {/* Row Actions */}
                       <td className="p-1 text-center align-middle">
                         <div className="flex items-center justify-center gap-1">
-                          {hasMasterBalance && (
+                          {hasMasterBalance && !isOpeningLocked && (
                             <button
                               type="button"
                               onClick={() => handleCopyMaster(r.ledgerID)}

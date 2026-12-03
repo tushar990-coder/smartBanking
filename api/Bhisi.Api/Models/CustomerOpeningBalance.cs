@@ -21,6 +21,11 @@ namespace Bhisi.Api.Models
         [ForeignKey("LedgerID")]
         public virtual Ledger? Ledger { get; set; }
 
+        /// <summary>
+        /// Account branch that owns this opening balance (prevents branch drift if Customer.BranchID changes).
+        /// </summary>
+        public int? BranchID { get; set; }
+
         [Column(TypeName = "decimal(18,2)")]
         public decimal Amount { get; set; } = 0;
 

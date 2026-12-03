@@ -4675,6 +4675,109 @@ try
 
         try
         {
+            // Balance Sheet Opening Balance Immutability & Freeze Lock columns (Assets, ShareAccounts, Customer/Member OB, FinancialYears)
+            await db.Database.ExecuteSqlRawAsync(@"
+            IF OBJECT_ID(N'[dbo].[Assets]', N'U') IS NOT NULL
+            BEGIN
+                IF COL_LENGTH(N'[dbo].[Assets]', N'OpeningBookValue') IS NULL
+                    ALTER TABLE [dbo].[Assets] ADD [OpeningBookValue] decimal(18,2) NULL;
+
+                EXEC(N'
+                    UPDATE a
+                    SET a.[OpeningBookValue] = CASE
+                        WHEN OBJECT_ID(N''[dbo].[AssetDepreciations]'', N''U'') IS NOT NULL
+                             AND EXISTS (SELECT 1 FROM [dbo].[AssetDepreciations] d WHERE d.[AssetID] = a.[AssetID])
+                        THEN (
+                            SELECT TOP 1 d.[BookValueBefore]
+                            FROM [dbo].[AssetDepreciations] d
+                            WHERE d.[AssetID] = a.[AssetID]
+                            ORDER BY d.[CalculationDate] ASC, d.[DepreciationID] ASC
+                        )
+                        ELSE CASE
+                            WHEN (a.[OriginalCost] - a.[AccumulatedDepreciation]) >= 0
+                            THEN (a.[OriginalCost] - a.[AccumulatedDepreciation])
+                            ELSE a.[CurrentBookValue]
+                        END
+                    END
+                    FROM [dbo].[Assets] a
+                    WHERE a.[IsOpeningBalance] = 1 AND a.[OpeningBookValue] IS NULL;
+                ');
+            END
+
+            IF OBJECT_ID(N'[dbo].[ShareAccounts]', N'U') IS NOT NULL
+            BEGIN
+                IF COL_LENGTH(N'[dbo].[ShareAccounts]', N'OpeningDividendPayable') IS NULL
+                    ALTER TABLE [dbo].[ShareAccounts] ADD [OpeningDividendPayable] decimal(18,2) NULL;
+
+                EXEC(N'
+                    UPDATE sa
+                    SET sa.[OpeningDividendPayable] = COALESCE(
+                        (
+                            SELECT TOP 1 mob.[Amount]
+                            FROM [dbo].[MemberOpeningBalances] mob
+                            INNER JOIN [dbo].[Ledgers] l ON l.[LedgerID] = mob.[LedgerID]
+                            WHERE mob.[MemberID] = sa.[MemberId]
+                              AND (l.[LedgerName] LIKE N''%लाभांश%'' OR LOWER(l.[LedgerName]) LIKE ''%dividend%'')
+                            ORDER BY mob.[MemberOpeningBalanceID] ASC
+                        ),
+                        sa.[DividendPayableBalance]
+                    )
+                    FROM [dbo].[ShareAccounts] sa
+                    WHERE sa.[OpeningDividendPayable] IS NULL;
+                ');
+            END
+
+            IF OBJECT_ID(N'[dbo].[CustomerOpeningBalances]', N'U') IS NOT NULL
+            BEGIN
+                IF COL_LENGTH(N'[dbo].[CustomerOpeningBalances]', N'BranchID') IS NULL
+                    ALTER TABLE [dbo].[CustomerOpeningBalances] ADD [BranchID] int NULL;
+
+                EXEC(N'
+                    UPDATE cob
+                    SET cob.[BranchID] = CASE WHEN c.[BranchID] > 0 THEN c.[BranchID] ELSE 1 END
+                    FROM [dbo].[CustomerOpeningBalances] cob
+                    INNER JOIN [dbo].[Customers] c ON c.[CustomerID] = cob.[CustomerID]
+                    WHERE cob.[BranchID] IS NULL;
+                ');
+            END
+
+            IF OBJECT_ID(N'[dbo].[MemberOpeningBalances]', N'U') IS NOT NULL
+            BEGIN
+                IF COL_LENGTH(N'[dbo].[MemberOpeningBalances]', N'BranchID') IS NULL
+                    ALTER TABLE [dbo].[MemberOpeningBalances] ADD [BranchID] int NULL;
+
+                EXEC(N'
+                    UPDATE mob
+                    SET mob.[BranchID] = CASE
+                        WHEN m.[BranchID] > 0 THEN m.[BranchID]
+                        WHEN c.[BranchID] > 0 THEN c.[BranchID]
+                        ELSE 1
+                    END
+                    FROM [dbo].[MemberOpeningBalances] mob
+                    LEFT JOIN [dbo].[Members] m ON m.[MemberID] = mob.[MemberID]
+                    LEFT JOIN [dbo].[Customers] c ON c.[CustomerID] = mob.[CustomerID]
+                    WHERE mob.[BranchID] IS NULL;
+                ');
+            END
+
+            IF OBJECT_ID(N'[dbo].[FinancialYears]', N'U') IS NOT NULL
+            BEGIN
+                IF COL_LENGTH(N'[dbo].[FinancialYears]', N'IsOpeningBalanceLocked') IS NULL
+                    ALTER TABLE [dbo].[FinancialYears] ADD [IsOpeningBalanceLocked] bit NOT NULL CONSTRAINT [DF_FinancialYears_IsOpeningBalanceLocked] DEFAULT 0;
+                IF COL_LENGTH(N'[dbo].[FinancialYears]', N'OpeningBalanceLockedOn') IS NULL
+                    ALTER TABLE [dbo].[FinancialYears] ADD [OpeningBalanceLockedOn] datetime2 NULL;
+                IF COL_LENGTH(N'[dbo].[FinancialYears]', N'OpeningBalanceLockedBy') IS NULL
+                    ALTER TABLE [dbo].[FinancialYears] ADD [OpeningBalanceLockedBy] int NULL;
+            END
+            ");
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Failed to verify or backfill Balance Sheet Opening Balance immutability/lock columns on startup");
+        }
+
+        try
+        {
             // Core Banking Inter-Branch Transfer (IBT) Startup Auto-Sync & Historical Self-Healing
             Bhisi.Api.Helpers.IbtLedgerHelper.EnsureIbtLedgerProvisionedAsync(db).GetAwaiter().GetResult();
             int repaired = Bhisi.Api.Helpers.IbtLedgerHelper.RepairHistoricalCrossBranchCollectionsAsync(db).GetAwaiter().GetResult();

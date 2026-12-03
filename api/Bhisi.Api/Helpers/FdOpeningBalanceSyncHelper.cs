@@ -351,11 +351,12 @@ namespace Bhisi.Api.Helpers
                 }
             }
 
-            // Compute exact per-(LedgerID, CustomerID) opening credit totals according to scheme.InterestPostingMethod
-            var desiredCreditsByLedgerAndCustomer = new Dictionary<(int LedgerId, int CustomerId), decimal>();
+            // Compute exact per-(LedgerID, CustomerID, BranchID) opening credit totals according to scheme.InterestPostingMethod
+            var desiredCreditsByLedgerCustomerBranch = new Dictionary<(int LedgerId, int CustomerId, int BranchId), decimal>();
 
             foreach (var acc in legacyAccounts)
             {
+                int accBranchId = acc.BranchID > 0 ? acc.BranchID : 1;
                 schemeById.TryGetValue(acc.FdSchemeID, out var schemeObj);
                 schemeObj ??= acc.FdScheme;
                 bool isCompound = IsCompoundCapitalizedScheme(schemeObj);
@@ -383,35 +384,38 @@ namespace Bhisi.Api.Helpers
 
                     if (liabContribution > 0m)
                     {
-                        var key = (liabLedger.LedgerID, acc.CustomerID);
-                        desiredCreditsByLedgerAndCustomer.TryGetValue(key, out decimal prev);
-                        desiredCreditsByLedgerAndCustomer[key] = prev + liabContribution;
+                        var key = (liabLedger.LedgerID, acc.CustomerID, accBranchId);
+                        desiredCreditsByLedgerCustomerBranch.TryGetValue(key, out decimal prev);
+                        desiredCreditsByLedgerCustomerBranch[key] = prev + liabContribution;
                     }
                 }
 
                 if (!isCompound && acc.LegacyAccruedInt > 0m && schemePayableMap.TryGetValue(acc.FdSchemeID, out var payLedger))
                 {
                     totalAccruedProvisionSynced += acc.LegacyAccruedInt;
-                    var key = (payLedger.LedgerID, acc.CustomerID);
-                    desiredCreditsByLedgerAndCustomer.TryGetValue(key, out decimal prev);
-                    desiredCreditsByLedgerAndCustomer[key] = prev + acc.LegacyAccruedInt;
+                    var key = (payLedger.LedgerID, acc.CustomerID, accBranchId);
+                    desiredCreditsByLedgerCustomerBranch.TryGetValue(key, out decimal prev);
+                    desiredCreditsByLedgerCustomerBranch[key] = prev + acc.LegacyAccruedInt;
                 }
             }
 
             // Reconcile CustomerOpeningBalances & MemberOpeningBalances for every affected FD Liability & Payable Ledger
             foreach (int ledgerId in affectedLedgerIds)
             {
-                var desiredForLedger = desiredCreditsByLedgerAndCustomer
+                var desiredForLedger = desiredCreditsByLedgerCustomerBranch
                     .Where(kv => kv.Key.LedgerId == ledgerId && kv.Value > 0m)
-                    .ToDictionary(kv => kv.Key.CustomerId, kv => Math.Round(kv.Value, 2, MidpointRounding.AwayFromZero));
+                    .ToDictionary(
+                        kv => (kv.Key.CustomerId, kv.Key.BranchId),
+                        kv => Math.Round(kv.Value, 2, MidpointRounding.AwayFromZero));
 
-                var activeCustIdsForLedger = desiredForLedger.Keys.ToHashSet();
+                var activeCustBranchKeysForLedger = desiredForLedger.Keys.ToHashSet();
+                var activeCustIdsForLedger = desiredForLedger.Keys.Select(k => k.CustomerId).ToHashSet();
 
                 // 1. Purge stale/orphan FD CustomerOpeningBalances for this Ledger (preserving RD/SAVING/PIGMY rows if shared ledger)
                 var staleCustObs = allCustObs
                     .Where(c => c.LedgerID == ledgerId &&
                                 (string.IsNullOrWhiteSpace(c.SourceModule) || c.SourceModule == "FD") &&
-                                !activeCustIdsForLedger.Contains(c.CustomerID))
+                                !activeCustBranchKeysForLedger.Contains((c.CustomerID, c.BranchID ?? 1)))
                     .ToList();
                 if (staleCustObs.Count > 0)
                 {
@@ -436,18 +440,22 @@ namespace Bhisi.Api.Helpers
                     foreach (var o in staleMemObs) allMemObs.Remove(o);
                 }
 
-                // 3. Upsert exact CustomerOpeningBalances & MemberOpeningBalances
-                foreach (var (custId, targetCrAmount) in desiredForLedger)
+                // 3. Upsert exact CustomerOpeningBalances per (CustomerID, BranchID) scoped to SourceModule == "FD"
+                foreach (var (key, targetCrAmount) in desiredForLedger)
                 {
+                    int custId = key.CustomerId;
+                    int branchId = key.BranchId;
                     var custOb = allCustObs.FirstOrDefault(c =>
                         c.CustomerID == custId &&
                         c.LedgerID == ledgerId &&
-                        (string.IsNullOrWhiteSpace(c.SourceModule) || c.SourceModule == "FD"));
+                        (string.IsNullOrWhiteSpace(c.SourceModule) || c.SourceModule == "FD") &&
+                        (!c.BranchID.HasValue || c.BranchID.Value == branchId));
                     if (custOb != null)
                     {
                         custOb.Amount = targetCrAmount;
                         custOb.BalanceType = "Cr";
                         custOb.SourceModule = "FD";
+                        custOb.BranchID = branchId;
                         custOb.UpdatedOn = DateTime.Now;
                         context.Entry(custOb).State = EntityState.Modified;
                     }
@@ -457,6 +465,7 @@ namespace Bhisi.Api.Helpers
                         {
                             CustomerID = custId,
                             LedgerID = ledgerId,
+                            BranchID = branchId,
                             Amount = targetCrAmount,
                             BalanceType = "Cr",
                             SourceModule = "FD",
@@ -466,14 +475,24 @@ namespace Bhisi.Api.Helpers
                         context.CustomerOpeningBalances.Add(newOb);
                         allCustObs.Add(newOb);
                     }
+                }
+
+                // 4. Upsert MemberOpeningBalances per Customer (aggregated across branches for member display)
+                foreach (var custGrp in desiredForLedger.GroupBy(kv => kv.Key.CustomerId))
+                {
+                    int custId = custGrp.Key;
+                    decimal custTotalCr = Math.Round(custGrp.Sum(x => x.Value), 2, MidpointRounding.AwayFromZero);
+                    int primaryBranchId = custGrp.Select(x => x.Key.BranchId).FirstOrDefault();
+                    if (primaryBranchId <= 0) primaryBranchId = 1;
 
                     if (memberByCustId.TryGetValue(custId, out var mem))
                     {
                         var memOb = allMemObs.FirstOrDefault(m => m.MemberID == mem.MemberID && m.LedgerID == ledgerId);
                         if (memOb != null)
                         {
-                            memOb.Amount = targetCrAmount;
+                            memOb.Amount = custTotalCr;
                             memOb.BalanceType = "Cr";
+                            memOb.BranchID = primaryBranchId;
                             memOb.UpdatedOn = DateTime.Now;
                             context.Entry(memOb).State = EntityState.Modified;
                         }
@@ -484,7 +503,8 @@ namespace Bhisi.Api.Helpers
                                 MemberID = mem.MemberID,
                                 CustomerID = custId,
                                 LedgerID = ledgerId,
-                                Amount = targetCrAmount,
+                                BranchID = primaryBranchId,
+                                Amount = custTotalCr,
                                 BalanceType = "Cr",
                                 CreatedBy = 1,
                                 CreatedOn = DateTime.Now

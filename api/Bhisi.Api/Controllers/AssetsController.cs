@@ -82,8 +82,9 @@ namespace Bhisi.Api.Controllers
             asset.CreatedOn = DateTime.Now;
             if (asset.IsOpeningBalance)
             {
-                // For opening balance, Book value is Cost - Accumulated Depr
+                // For opening balance, Book value is Cost - Accumulated Depr (snapshot as immutable OpeningBookValue)
                 asset.CurrentBookValue = asset.OriginalCost - asset.AccumulatedDepreciation;
+                asset.OpeningBookValue = asset.OpeningBookValue ?? asset.CurrentBookValue;
                 asset.Status = "Active";
             }
             else
@@ -157,6 +158,7 @@ namespace Bhisi.Api.Controllers
                         OriginalCost = costPerUnit,
                         AccumulatedDepreciation = deprPerUnit,
                         CurrentBookValue = bookValuePerUnit,
+                        OpeningBookValue = bookValuePerUnit,
                         Status = "Active",
                         Location = request.Location,
                         Custodian = request.Custodian,
@@ -196,6 +198,7 @@ namespace Bhisi.Api.Controllers
                             OriginalCost = costPerUnit,
                             AccumulatedDepreciation = deprPerUnit,
                             CurrentBookValue = bookValuePerUnit,
+                            OpeningBookValue = bookValuePerUnit,
                             Status = "Active",
                             Location = request.Location,
                             Custodian = request.Custodian,
@@ -249,6 +252,24 @@ namespace Bhisi.Api.Controllers
             existing.Location = asset.Location;
             existing.Custodian = asset.Custodian;
             existing.IsOpeningBalance = asset.IsOpeningBalance;
+            if (asset.IsOpeningBalance)
+            {
+                bool hasPostOpeningDepreciation = await _context.AssetDepreciations.AnyAsync(d => d.AssetID == id);
+                if (!hasPostOpeningDepreciation)
+                {
+                    existing.OpeningBookValue = asset.OpeningBookValue ?? Math.Max(0m, asset.OriginalCost - asset.AccumulatedDepreciation);
+                }
+                else if (!existing.OpeningBookValue.HasValue)
+                {
+                    var firstDep = await _context.AssetDepreciations
+                        .AsNoTracking()
+                        .Where(d => d.AssetID == id)
+                        .OrderBy(d => d.CalculationDate)
+                        .ThenBy(d => d.DepreciationID)
+                        .FirstOrDefaultAsync();
+                    existing.OpeningBookValue = firstDep?.BookValueBefore ?? asset.CurrentBookValue;
+                }
+            }
             existing.UpdatedBy = asset.UpdatedBy ?? 1;
             existing.UpdatedOn = DateTime.Now;
 

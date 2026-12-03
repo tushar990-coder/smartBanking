@@ -128,8 +128,54 @@ namespace Bhisi.Api.Controllers
             return (effectiveBranchId, branchName, targetFy, allFys);
         }
 
-        private async Task<List<BranchLedgerObLight>> LoadBranchLedgerObsLightAsync(int? branchId, int? fyId)
+        private async Task<List<BranchLedgerObLight>> LoadBranchLedgerObsLightAsync(
+            int? branchId,
+            int? fyId,
+            DateTime? effectiveCutoffDate = null,
+            bool useAsOfSnapshot = false)
         {
+            if (useAsOfSnapshot && effectiveCutoffDate.HasValue)
+            {
+                // Multi-Year (Case A before Carry Forward, Case B after Carry Forward) or Custom Mid-Year As-Of Snapshot:
+                // Compute true GL balances as of effectiveCutoffDate via BranchLedgerBalanceHelper so Summary GL totals
+                // match Opening Balance Sheet 100%.
+                var allLedgersMeta = await _context.Ledgers
+                    .AsNoTracking()
+                    .Select(l => new
+                    {
+                        l.LedgerID,
+                        l.AccountType,
+                        GroupName = l.AccountGroup != null ? l.AccountGroup.GroupName : null
+                    })
+                    .ToListAsync();
+
+                var asOfMap = await BranchLedgerBalanceHelper.GetAsOfLedgerBalancesAsync(
+                    _context,
+                    allLedgersMeta.Select(l => l.LedgerID),
+                    effectiveCutoffDate.Value.Date,
+                    branchId,
+                    fyId,
+                    approvedOnly: false);
+
+                var snapshotList = new List<BranchLedgerObLight>();
+                foreach (var l in allLedgersMeta)
+                {
+                    if (!asOfMap.TryGetValue(l.LedgerID, out decimal netDr)) continue;
+                    decimal absAmt = Math.Round(Math.Abs(netDr), 2, MidpointRounding.AwayFromZero);
+                    if (absAmt < 0.01m) continue;
+
+                    snapshotList.Add(new BranchLedgerObLight
+                    {
+                        LedgerID = l.LedgerID,
+                        OpeningBalance = absAmt,
+                        OpeningBalanceType = netDr >= 0m ? "Dr" : "Cr",
+                        AccountType = l.AccountType,
+                        GroupName = l.GroupName
+                    });
+                }
+                return snapshotList;
+            }
+
             var q = _context.BranchLedgerOpeningBalances.AsNoTracking().AsQueryable();
 
             if (branchId.HasValue && branchId.Value > 0)
@@ -217,7 +263,11 @@ namespace Bhisi.Api.Controllers
                 int fyId = targetFy?.FinancialYearID ?? 0;
                 var (useAsOfSnapshot, effectiveCutoffDate, initialCutoffDate) = ResolveEffectiveAsOfMode(targetFy, allFys, asOfDate);
 
-                var branchLedgerObs = await LoadBranchLedgerObsLightAsync(effBranchId, fyId > 0 ? fyId : null);
+                var branchLedgerObs = await LoadBranchLedgerObsLightAsync(
+                    effBranchId,
+                    fyId > 0 ? fyId : null,
+                    effectiveCutoffDate,
+                    useAsOfSnapshot);
 
                 // 1. Saving OB (SQL COUNT + SUM)
                 var savingQuery = _context.SavingAccountMasters.AsNoTracking().Where(s => s.IsLegacyAccount);
@@ -349,32 +399,16 @@ namespace Bhisi.Api.Controllers
                 decimal loanGl = SumGlBySide(branchLedgerObs, loanLedgerIds, "Dr");
                 decimal loanInterestGl = SumGlBySide(branchLedgerObs, loanReceivableIntLedgerIds, "Dr");
 
-                // 6. Share OB (SQL COUNT + SUM)
-                var shareQuery = _context.ShareAccounts.AsNoTracking().Where(s => s.TotalShareCount > 0);
-                if (effBranchId.HasValue)
-                {
-                    shareQuery = shareQuery.Where(s =>
-                        (s.Customer != null && s.Customer.BranchID == effBranchId.Value) ||
-                        (s.Customer == null && s.Member != null && s.Member.BranchID == effBranchId.Value));
-                }
-                var shareAgg = await shareQuery
-                    .GroupBy(_ => 1)
-                    .Select(g => new
-                    {
-                        Count = g.Count(),
-                        Principal = g.Sum(s => s.TotalShareAmount),
-                        Dividend = g.Sum(s => s.DividendPayableBalance)
-                    })
-                    .FirstOrDefaultAsync();
-                var shareLedgerIds = await _context.ShareSchemes.AsNoTracking()
-                    .Where(s => s.ShareCapitalLedgerID.HasValue && s.ShareCapitalLedgerID.Value > 0)
-                    .Select(s => s.ShareCapitalLedgerID!.Value)
-                    .Distinct()
-                    .ToListAsync();
-                int shareCount = shareAgg?.Count ?? 0;
-                decimal sharePrincipal = shareAgg?.Principal ?? 0m;
-                decimal shareDividend = shareAgg?.Dividend ?? 0m;
+                // 6. Share OB (Immutable 31/03 Snapshot / Multi-Year & Mid-Year As-Of Snapshot with GL Fallbacks)
+                var shareSnapshots = await ShareOpeningQueryHelper.GetSnapshotsAsync(
+                    _context, effBranchId, effectiveCutoffDate, initialCutoffDate, useAsOfSnapshot);
+                var shareLedgerIds = await ShareOpeningQueryHelper.ResolveShareCapitalLedgerIdsAsync(_context);
+                var shareDividendLedgerIds = await ShareOpeningQueryHelper.ResolveDividendPayableLedgerIdsAsync(_context);
+                int shareCount = shareSnapshots.Count;
+                decimal sharePrincipal = Math.Round(shareSnapshots.Sum(s => s.OpeningShareAmount), 2, MidpointRounding.AwayFromZero);
+                decimal shareDividend = Math.Round(shareSnapshots.Sum(s => s.OpeningDividendPayable), 2, MidpointRounding.AwayFromZero);
                 decimal shareGl = SumGlBySide(branchLedgerObs, shareLedgerIds, "Cr");
+                decimal shareDividendGl = SumGlBySide(branchLedgerObs, shareDividendLedgerIds, "Cr");
 
                 // 7. Investment OB (SQL COUNT + SUM)
                 var invQuery = _context.InvestmentAccounts.AsNoTracking().Where(i => i.IsLegacyAccount);
@@ -499,7 +533,9 @@ namespace Bhisi.Api.Controllers
                     BuildCard("loan", "कर्ज बाकी शिल्लक", "Loan OB", "Dr", loanCount, loanPrincipal, loanInterest,
                         loanInterestGl > 0m ? $"व्याज + दंड बाकी (येणे व्याज GL: ₹{loanInterestGl:N2})" : "व्याज + दंड बाकी",
                         loanPrincipal, loanGl),
-                    BuildCard("share", "शेअर (भाग भांडवल) शिल्लक", "Share OB", "Cr", shareCount, sharePrincipal, shareDividend, "देय लाभांश", sharePrincipal, shareGl),
+                    BuildCard("share", "शेअर (भाग भांडवल) शिल्लक", "Share OB", "Cr", shareCount, sharePrincipal, shareDividend,
+                        shareDividendGl > 0m ? $"देय लाभांश (देणे लाभांश GL: ₹{shareDividendGl:N2})" : "देय लाभांश",
+                        sharePrincipal, shareGl),
                     BuildCard("investment", "गुंतवणूक शिल्लक", "Investment OB", "Dr", invCount, invPrincipal, invAccrued, "साचलेले व्याज", invPrincipal, invGl),
                     BuildCard("deadstock", "डेडस्टॉक / मालमत्ता शिल्लक", "Deadstock OB", "Dr", assetCount, assetWdv, assetDep, "साचलेला घसारा", assetWdv > 0 ? assetWdv : assetGross, assetGl),
                     BuildCard("cash", "रोख शिल्लक", "Cash OB", "Dr", cashObs.Count, Math.Abs(cashTotal), 0m, "-", Math.Abs(cashTotal), Math.Abs(cashTotal), hasGlComparison: false),
@@ -1215,123 +1251,69 @@ namespace Bhisi.Api.Controllers
 
                     case "share":
                     {
-                        var q = _context.ShareAccounts.AsNoTracking().Where(s => s.TotalShareCount > 0);
-                        if (effBranchId.HasValue)
+                        var allSnapshots = await ShareOpeningQueryHelper.GetSnapshotsAsync(
+                            _context, effBranchId, effectiveCutoffDate, initialCutoffDate, useAsOfSnapshot);
+
+                        // Dynamic Membership Type filter options (Regular / Nominal / Associate / Other)
+                        var filterOptions = allSnapshots
+                            .GroupBy(s => s.MembershipTypeId)
+                            .Select(g => new
+                            {
+                                id = g.Key,
+                                name = ShareOpeningQueryHelper.GetMembershipTypeFilterLabel(g.Key),
+                                count = g.Count()
+                            })
+                            .OrderBy(x => x.id)
+                            .ToList();
+
+                        IEnumerable<ShareOpeningSnapshot> filtered = allSnapshots;
+                        if (schemeId.HasValue && schemeId.Value > 0)
                         {
-                            q = q.Where(s =>
-                                (s.Customer != null && s.Customer.BranchID == effBranchId.Value) ||
-                                (s.Customer == null && s.Member != null && s.Member.BranchID == effBranchId.Value));
+                            filtered = filtered.Where(s => s.MembershipTypeId == schemeId.Value);
                         }
                         if (hasStatusFilter)
                         {
-                            q = statusLower == "active"
-                                ? q.Where(s => s.Status == null || s.Status == "" || s.Status.ToLower() == "active")
-                                : q.Where(s => s.Status != null && s.Status.ToLower() == statusLower);
+                            filtered = statusLower == "active"
+                                ? filtered.Where(s => string.Equals(s.StatusAsOf, "Active", StringComparison.OrdinalIgnoreCase))
+                                : filtered.Where(s => string.Equals(s.StatusAsOf, statusLower, StringComparison.OrdinalIgnoreCase)
+                                                   || string.Equals(s.CurrentStatus, statusLower, StringComparison.OrdinalIgnoreCase));
                         }
-
-                        var raw = await q
-                            .OrderBy(s => s.AccountNo)
-                            .ThenBy(s => s.ShareAccountId)
-                            .Select(s => new
-                            {
-                                s.ShareAccountId,
-                                s.AccountNo,
-                                s.LegacyAccountNumber,
-                                MemberCode = s.Member != null ? s.Member.MemberCode : "",
-                                LegacyMemberNo = s.Member != null ? s.Member.LegacyMemberNo : null,
-                                CifNo = s.Customer != null
-                                    ? s.Customer.CIFNo
-                                    : (s.Member != null && s.Member.Customer != null ? s.Member.Customer.CIFNo : ""),
-                                FirstName = s.Customer != null
-                                    ? s.Customer.FirstName
-                                    : (s.Member != null && s.Member.Customer != null ? s.Member.Customer.FirstName : ""),
-                                MiddleName = s.Customer != null
-                                    ? s.Customer.MiddleName
-                                    : (s.Member != null && s.Member.Customer != null ? s.Member.Customer.MiddleName : ""),
-                                LastName = s.Customer != null
-                                    ? s.Customer.LastName
-                                    : (s.Member != null && s.Member.Customer != null ? s.Member.Customer.LastName : ""),
-                                BranchName = s.Customer != null && s.Customer.Branch != null
-                                    ? s.Customer.Branch.BranchName
-                                    : (s.Member != null && s.Member.Customer != null && s.Member.Customer.Branch != null
-                                        ? s.Member.Customer.Branch.BranchName
-                                        : "मुख्य शाखा"),
-                                s.OpeningDate,
-                                s.TotalShareCount,
-                                s.TotalShareAmount,
-                                s.DividendPayableBalance,
-                                s.Status
-                            })
-                            .ToListAsync();
-
-                        // Lean separate query for share certificates (avoids Cartesian explosion & heavy entity includes)
-                        var certQ = _context.ShareCertificates.AsNoTracking()
-                            .Where(c => c.ShareAccount != null && c.ShareAccount.TotalShareCount > 0 &&
-                                        (c.Status == "OpeningBalance" || c.Status == null || c.Status == "" || c.Status == "Active"));
-                        if (effBranchId.HasValue)
-                        {
-                            certQ = certQ.Where(c =>
-                                (c.ShareAccount!.Customer != null && c.ShareAccount.Customer.BranchID == effBranchId.Value) ||
-                                (c.ShareAccount.Customer == null && c.ShareAccount.Member != null && c.ShareAccount.Member.BranchID == effBranchId.Value));
-                        }
-                        var certs = await certQ
-                            .OrderBy(c => c.CertificateId)
-                            .Select(c => new
-                            {
-                                c.ShareAccountId,
-                                c.CertificateNo,
-                                c.FaceValue,
-                                c.FromShareNo,
-                                c.ToShareNo
-                            })
-                            .ToListAsync();
-                        var certLookup = certs.GroupBy(c => c.ShareAccountId).ToDictionary(g => g.Key, g => g.ToList());
-
-                        var filtered = raw.AsEnumerable();
                         if (!string.IsNullOrEmpty(searchNorm))
                         {
                             filtered = filtered.Where(s =>
                                 (s.AccountNo ?? "").ToLowerInvariant().Contains(searchNorm) ||
-                                (s.LegacyAccountNumber ?? "").ToLowerInvariant().Contains(searchNorm) ||
                                 (s.MemberCode ?? "").ToLowerInvariant().Contains(searchNorm) ||
                                 (s.LegacyMemberNo ?? "").ToLowerInvariant().Contains(searchNorm) ||
                                 (s.CifNo ?? "").ToLowerInvariant().Contains(searchNorm) ||
-                                FormatName(s.FirstName, s.MiddleName, s.LastName).ToLowerInvariant().Contains(searchNorm));
+                                (s.CustomerName ?? "").ToLowerInvariant().Contains(searchNorm) ||
+                                (s.CertificateNo ?? "").ToLowerInvariant().Contains(searchNorm));
                         }
 
-                        var rows = filtered.Select((s, idx) =>
+                        var rows = filtered.Select((s, idx) => new
                         {
-                            certLookup.TryGetValue(s.ShareAccountId, out var activeCerts);
-                            var firstCert = activeCerts?.FirstOrDefault();
-                            decimal faceVal = firstCert != null && firstCert.FaceValue > 0
-                                ? firstCert.FaceValue
-                                : (s.TotalShareCount > 0 ? Math.Round(s.TotalShareAmount / s.TotalShareCount, 2) : 100m);
-                            string certNos = activeCerts != null
-                                ? string.Join(", ", activeCerts.Select(c => c.CertificateNo).Where(x => !string.IsNullOrWhiteSpace(x)))
-                                : "";
-                            string shareRange = activeCerts != null && activeCerts.Count > 0
-                                ? $"{activeCerts.Min(c => c.FromShareNo)} - {activeCerts.Max(c => c.ToShareNo)}"
-                                : "-";
-
-                            return new
-                            {
-                                srNo = idx + 1,
-                                id = s.ShareAccountId,
-                                accountNo = s.AccountNo,
-                                memberCode = s.MemberCode ?? "",
-                                legacyMemberNo = s.LegacyMemberNo ?? s.LegacyAccountNumber ?? "",
-                                cifNo = s.CifNo ?? "",
-                                customerName = FormatName(s.FirstName, s.MiddleName, s.LastName),
-                                branchName = s.BranchName ?? "मुख्य शाखा",
-                                openingDate = s.OpeningDate.ToString("yyyy-MM-dd"),
-                                certificateNo = string.IsNullOrWhiteSpace(certNos) ? "-" : certNos,
-                                shareRange,
-                                shareCount = s.TotalShareCount,
-                                faceValue = faceVal,
-                                shareAmount = s.TotalShareAmount,
-                                dividendPayable = s.DividendPayableBalance,
-                                status = string.IsNullOrWhiteSpace(s.Status) ? "Active" : s.Status
-                            };
+                            srNo = idx + 1,
+                            id = s.ShareAccountId,
+                            accountNo = s.AccountNo,
+                            memberCode = s.MemberCode,
+                            legacyMemberNo = s.LegacyMemberNo,
+                            cifNo = s.CifNo,
+                            customerName = s.CustomerName,
+                            branchName = s.BranchName,
+                            membershipType = s.MembershipType,
+                            openingDate = s.OpeningDate.ToString("yyyy-MM-dd"),
+                            asOfDate = s.AsOfDate.ToString("yyyy-MM-dd"),
+                            certificateNo = s.CertificateNo,
+                            shareRange = s.ShareRange,
+                            shareCount = s.OpeningShareCount,
+                            faceValue = s.FaceValue,
+                            shareAmount = s.OpeningShareAmount,
+                            currentShareCount = s.CurrentShareCount,
+                            currentShareAmount = s.CurrentShareAmount,
+                            dividendPayable = s.OpeningDividendPayable,
+                            currentDividendPayable = s.CurrentDividendPayable,
+                            status = s.StatusAsOf,
+                            currentStatus = s.CurrentStatus,
+                            isDeletedMember = s.IsDeletedMember
                         }).ToList();
 
                         return Ok(new
@@ -1343,13 +1325,14 @@ namespace Bhisi.Api.Controllers
                             effectiveCutoffDate = effectiveCutoffDateStr,
                             isAsOfMode = useAsOfSnapshot,
                             financialYearCode,
-                            filterLabel = "",
-                            filterOptions = Array.Empty<object>(),
+                            filterLabel = "सदस्यत्व प्रकार",
+                            filterOptions,
                             totals = new
                             {
                                 count = rows.Count,
                                 shareCount = rows.Sum(r => r.shareCount),
                                 shareAmount = Math.Round(rows.Sum(r => r.shareAmount), 2),
+                                currentShareAmount = Math.Round(rows.Sum(r => r.currentShareAmount), 2),
                                 dividendPayable = Math.Round(rows.Sum(r => r.dividendPayable), 2)
                             },
                             rows

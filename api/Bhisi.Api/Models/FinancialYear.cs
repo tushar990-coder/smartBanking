@@ -23,5 +23,15 @@ namespace Bhisi.Api.Models
         
         [Required]
         public bool IsClosed { get; set; } = false;
+
+        /// <summary>
+        /// When true, freezes all 31/03 BranchLedgerOpeningBalances for this FY against both manual edits and module auto-syncs.
+        /// </summary>
+        [Required]
+        public bool IsOpeningBalanceLocked { get; set; } = false;
+
+        public DateTime? OpeningBalanceLockedOn { get; set; }
+
+        public int? OpeningBalanceLockedBy { get; set; }
     }
 }

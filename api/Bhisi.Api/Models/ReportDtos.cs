@@ -80,6 +80,17 @@ namespace Bhisi.Api.Models
         public bool IsInstitutionLevel { get; set; } = true;
     }
 
+    public class ExcludedOpeningLedgerDto
+    {
+        public int LedgerID { get; set; }
+        public string LedgerCode { get; set; } = string.Empty;
+        public string LedgerName { get; set; } = string.Empty;
+        public string GroupName { get; set; } = string.Empty;
+        public string RootNature { get; set; } = string.Empty; // Income, Expenses, Unmapped
+        public decimal OpeningBalance { get; set; }
+        public string OpeningBalanceType { get; set; } = "Dr";
+    }
+
     public class BalanceSheetDto
     {
         public AuthorizedCapitalDisclosureDto? AuthorizedCapital { get; set; }
@@ -98,6 +109,11 @@ namespace Bhisi.Api.Models
         public bool IsMidYearFromDate { get; set; }
         public string? PreviousYearLabel { get; set; }
         public string? CurrentYearLabel { get; set; }
+        public bool IsOpeningBalanceLocked { get; set; }
+        public DateTime? OpeningBalanceLockedOn { get; set; }
+        public bool IsAsOfSnapshotMode { get; set; }
+        public List<ExcludedOpeningLedgerDto> ExcludedOpeningLedgers { get; set; } = new();
+        public decimal ExcludedOpeningNetDifference { get; set; }
     }
 
     public class GeneralLedgerDto
@@ -452,7 +468,10 @@ namespace Bhisi.Api.Models
         public DateTime? MaturityDate { get; set; }
         public int DurationMonths { get; set; }
         public int OverdueInstallmentCount { get; set; }
+        public decimal OverduePrincipal { get; set; }
+        public DateTime? OverdueSinceDate { get; set; }
         public decimal OverdueAmount { get; set; }
+        public decimal OpeningPrincipalBalance { get; set; }
         
         public string BranchName { get; set; } = string.Empty;
         public decimal PrincipalBalance { get; set; }
@@ -470,6 +489,8 @@ namespace Bhisi.Api.Models
         public string MobileNo { get; set; } = string.Empty;
         public string? LegacyCustomerNo { get; set; }
         public string InstallmentFrequency { get; set; } = string.Empty;
+        public string? InterestCalculationMethod { get; set; }
+        public string? LoanInstallmentType { get; set; }
         public string? CollateralCategory { get; set; }
         public string? SecurityDetails { get; set; }
         public decimal SecurityValue { get; set; }
@@ -511,6 +532,7 @@ namespace Bhisi.Api.Models
         public DateTime Date { get; set; }
         public string ReceiptNo { get; set; } = string.Empty;
         public string Particulars { get; set; } = string.Empty;
+        public bool IsOpeningRow { get; set; }
         public string? PassingStatus { get; set; }
         public string? VoucherNo { get; set; }
         public decimal LoanDisbursement { get; set; }

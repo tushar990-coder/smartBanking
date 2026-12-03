@@ -298,6 +298,60 @@ namespace Bhisi.Api.Helpers
             return result;
         }
 
+        public static async Task<bool> IsOpeningBalanceLockedAsync(AppDbContext context, int financialYearId)
+        {
+            if (financialYearId <= 0) return false;
+            return await context.FinancialYears
+                .AsNoTracking()
+                .Where(f => f.FinancialYearID == financialYearId)
+                .Select(f => f.IsOpeningBalanceLocked)
+                .FirstOrDefaultAsync();
+        }
+
+        public static bool IsAutoSyncRemark(string? remarks)
+        {
+            if (string.IsNullOrWhiteSpace(remarks)) return false;
+            return remarks.Contains("सिंक", StringComparison.OrdinalIgnoreCase)
+                || remarks.Contains("Sync", StringComparison.OrdinalIgnoreCase)
+                || remarks.Contains("Auto", StringComparison.OrdinalIgnoreCase)
+                || remarks.Contains("Backfill", StringComparison.OrdinalIgnoreCase)
+                || remarks.Contains("डेडस्टॉक सुरुवातीची शिल्लक", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static void AddOpeningBalanceAuditLog(
+            AppDbContext context,
+            int branchId,
+            int ledgerId,
+            int financialYearId,
+            decimal oldAmount,
+            string oldType,
+            decimal newAmount,
+            string newType,
+            string? remarks,
+            int actorUserId = 1,
+            string? username = null,
+            string action = "UPDATE_BRANCH_LEDGER_OB",
+            string status = "Success")
+        {
+            bool changed = Math.Abs(oldAmount - newAmount) >= 0.01m
+                || (oldAmount >= 0.01m && newAmount >= 0.01m && !string.Equals(oldType, newType, StringComparison.OrdinalIgnoreCase));
+            if (!changed && action == "UPDATE_BRANCH_LEDGER_OB") return;
+
+            context.AuditLogs.Add(new AuditLog
+            {
+                UserID = actorUserId > 0 ? actorUserId : 1,
+                Username = !string.IsNullOrWhiteSpace(username)
+                    ? username
+                    : (actorUserId <= 1 ? "System/Sync" : $"User#{actorUserId}"),
+                Action = action,
+                EntityName = "BranchLedgerOpeningBalance",
+                EntityID = $"{branchId}:{ledgerId}:{financialYearId}",
+                Timestamp = DateTime.Now,
+                Details = $"Branch={branchId}, Ledger={ledgerId}, FY={financialYearId} | Old={oldAmount:N2} {oldType} -> New={newAmount:N2} {newType} | Source={remarks ?? "Manual"}",
+                Status = status
+            });
+        }
+
         public static async Task SetBranchLedgerOpeningBalanceAsync(
             AppDbContext context,
             int branchId,
@@ -306,7 +360,9 @@ namespace Bhisi.Api.Helpers
             string balanceType,
             string? remarks = null,
             int? financialYearId = null,
-            int createdBy = 1)
+            int createdBy = 1,
+            bool throwIfLocked = false,
+            bool preserveManualWhenZero = false)
         {
             if (branchId <= 0 || ledgerId <= 0) return;
 
@@ -322,6 +378,33 @@ namespace Bhisi.Api.Helpers
             var existing = await context.BranchLedgerOpeningBalances
                 .FirstOrDefaultAsync(b => b.BranchID == branchId && b.LedgerID == ledgerId && b.FinancialYearID == fyId);
 
+            decimal oldAmt = existing?.OpeningBalance ?? 0m;
+            string oldType = existing?.OpeningBalanceType ?? safeType;
+
+            if (await IsOpeningBalanceLockedAsync(context, fyId))
+            {
+                if (throwIfLocked)
+                {
+                    throw new InvalidOperationException("या आर्थिक वर्षाची आरंभिक शिल्लक लॉक (Freeze) केलेली आहे. बदल करण्यासाठी आधी ॲडमिनकडून अनलॉक करा.");
+                }
+
+                bool wouldChange = Math.Abs(oldAmt - safeAmt) >= 0.01m
+                    || (oldAmt >= 0.01m && safeAmt >= 0.01m && !string.Equals(oldType, safeType, StringComparison.OrdinalIgnoreCase));
+                if (wouldChange)
+                {
+                    AddOpeningBalanceAuditLog(
+                        context, branchId, ledgerId, fyId, oldAmt, oldType, safeAmt, safeType,
+                        remarks, createdBy, action: "BLOCKED_OB_SYNC_LOCKED", status: "Blocked");
+                }
+                return;
+            }
+
+            if (preserveManualWhenZero && safeAmt == 0m && existing != null && existing.OpeningBalance > 0m && !IsAutoSyncRemark(existing.Remarks))
+            {
+                // Do not wipe a manually entered opening balance when a module has zero rows for this branch/ledger
+                return;
+            }
+
             if (existing != null)
             {
                 existing.OpeningBalance = safeAmt;
@@ -332,6 +415,8 @@ namespace Bhisi.Api.Helpers
                 }
                 existing.UpdatedOn = DateTime.UtcNow;
                 existing.UpdatedBy = createdBy;
+
+                AddOpeningBalanceAuditLog(context, branchId, ledgerId, fyId, oldAmt, oldType, safeAmt, safeType, remarks, createdBy);
             }
             else if (safeAmt > 0)
             {
@@ -346,6 +431,8 @@ namespace Bhisi.Api.Helpers
                     CreatedOn = DateTime.UtcNow,
                     CreatedBy = createdBy
                 });
+
+                AddOpeningBalanceAuditLog(context, branchId, ledgerId, fyId, 0m, safeType, safeAmt, safeType, remarks, createdBy);
             }
         }
 
@@ -357,7 +444,8 @@ namespace Bhisi.Api.Helpers
             string deltaSide,
             string? remarks = null,
             int? financialYearId = null,
-            int createdBy = 1)
+            int createdBy = 1,
+            bool throwIfLocked = false)
         {
             if (branchId <= 0 || ledgerId <= 0 || signedDeltaAmount == 0m) return;
 
@@ -390,6 +478,22 @@ namespace Bhisi.Api.Helpers
                 ? "Cr"
                 : (newNetDr > 0m ? "Dr" : (string.Equals(deltaSide, "Cr", StringComparison.OrdinalIgnoreCase) ? "Cr" : "Dr"));
 
+            decimal oldAmt = existing?.OpeningBalance ?? 0m;
+            string oldType = existing?.OpeningBalanceType ?? newType;
+
+            if (await IsOpeningBalanceLockedAsync(context, fyId))
+            {
+                if (throwIfLocked)
+                {
+                    throw new InvalidOperationException("या आर्थिक वर्षाची आरंभिक शिल्लक लॉक (Freeze) केलेली आहे. बदल करण्यासाठी आधी ॲडमिनकडून अनलॉक करा.");
+                }
+
+                AddOpeningBalanceAuditLog(
+                    context, branchId, ledgerId, fyId, oldAmt, oldType, absBal, newType,
+                    remarks, createdBy, action: "BLOCKED_OB_SYNC_LOCKED", status: "Blocked");
+                return;
+            }
+
             if (existing != null)
             {
                 existing.OpeningBalance = absBal;
@@ -400,6 +504,8 @@ namespace Bhisi.Api.Helpers
                 }
                 existing.UpdatedOn = DateTime.UtcNow;
                 existing.UpdatedBy = createdBy;
+
+                AddOpeningBalanceAuditLog(context, branchId, ledgerId, fyId, oldAmt, oldType, absBal, newType, remarks, createdBy);
             }
             else if (absBal > 0m)
             {
@@ -414,6 +520,8 @@ namespace Bhisi.Api.Helpers
                     CreatedOn = DateTime.UtcNow,
                     CreatedBy = createdBy
                 });
+
+                AddOpeningBalanceAuditLog(context, branchId, ledgerId, fyId, 0m, newType, absBal, newType, remarks, createdBy);
             }
         }
 
@@ -445,6 +553,7 @@ namespace Bhisi.Api.Helpers
 
             int fyId = await GetInitialFinancialYearIdAsync(context);
             if (fyId <= 0) return;
+            if (await IsOpeningBalanceLockedAsync(context, fyId)) return;
 
             var rows = await context.CustomerOpeningBalances
                 .AsNoTracking()
@@ -452,7 +561,9 @@ namespace Bhisi.Api.Helpers
                 .Where(c => distinctLedgers.Contains(c.LedgerID))
                 .Select(c => new
                 {
-                    BranchID = c.Customer != null && c.Customer.BranchID > 0 ? c.Customer.BranchID : 1,
+                    BranchID = c.BranchID.HasValue && c.BranchID.Value > 0
+                        ? c.BranchID.Value
+                        : (c.Customer != null && c.Customer.BranchID > 0 ? c.Customer.BranchID : 1),
                     c.LedgerID,
                     c.BalanceType,
                     c.Amount
@@ -478,7 +589,9 @@ namespace Bhisi.Api.Helpers
                         net >= 0m ? "Cr" : "Dr",
                         remarks,
                         fyId,
-                        createdBy);
+                        createdBy,
+                        throwIfLocked: false,
+                        preserveManualWhenZero: subset.Count == 0);
                 }
             }
         }
@@ -494,6 +607,7 @@ namespace Bhisi.Api.Helpers
 
             int fyId = await GetInitialFinancialYearIdAsync(context);
             if (fyId <= 0) return;
+            if (await IsOpeningBalanceLockedAsync(context, fyId)) return;
 
             var rows = await context.MemberOpeningBalances
                 .AsNoTracking()
@@ -502,9 +616,11 @@ namespace Bhisi.Api.Helpers
                 .Where(m => distinctLedgers.Contains(m.LedgerID))
                 .Select(m => new
                 {
-                    BranchID = (m.Member != null && m.Member.BranchID > 0)
-                        ? m.Member.BranchID
-                        : (m.Customer != null && m.Customer.BranchID > 0 ? m.Customer.BranchID : 1),
+                    BranchID = m.BranchID.HasValue && m.BranchID.Value > 0
+                        ? m.BranchID.Value
+                        : ((m.Member != null && m.Member.BranchID > 0)
+                            ? m.Member.BranchID
+                            : (m.Customer != null && m.Customer.BranchID > 0 ? m.Customer.BranchID : 1)),
                     m.LedgerID,
                     m.BalanceType,
                     m.Amount
@@ -530,7 +646,9 @@ namespace Bhisi.Api.Helpers
                         net >= 0m ? "Cr" : "Dr",
                         remarks,
                         fyId,
-                        createdBy);
+                        createdBy,
+                        throwIfLocked: false,
+                        preserveManualWhenZero: subset.Count == 0);
                 }
             }
         }

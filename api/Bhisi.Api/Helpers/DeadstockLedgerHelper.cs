@@ -78,6 +78,12 @@ namespace Bhisi.Api.Helpers
 
             if (activeFyId == 0) return;
 
+            // Respect Opening Balance Freeze Lock before touching any rows
+            if (await BranchLedgerBalanceHelper.IsOpeningBalanceLockedAsync(context, activeFyId))
+            {
+                return;
+            }
+
             // Remove any stray auto-synced Deadstock rows that were accidentally written to subsequent financial years
             var straySubsequentRows = await context.BranchLedgerOpeningBalances
                 .Where(b => b.FinancialYearID != activeFyId &&
@@ -93,11 +99,12 @@ namespace Bhisi.Api.Helpers
             // 2. Resolve default Deadstock ledger
             int defaultDeadstockLedgerId = await ResolveLedgerIdForCategoryAsync(context, null);
 
-            // 3. Query all active opening balance assets
+            // 3. Query ALL opening balance assets (including those depreciated or disposed after 01/04!)
+            //    Using immutable OpeningBookValue so post-01/04 depreciation/disposal never mutates 31/03 Opening Balance.
             var assetQuery = context.Assets
                 .AsNoTracking()
                 .Include(a => a.Category)
-                .Where(a => a.Status == "Active" && a.IsOpeningBalance);
+                .Where(a => a.IsOpeningBalance && a.Status != "Cancelled" && a.Status != "Deleted");
 
             if (targetBranchId.HasValue && targetBranchId.Value > 0)
             {
@@ -118,9 +125,8 @@ namespace Bhisi.Api.Helpers
                 if (!branchIdsToSync.Any()) branchIdsToSync = new List<int> { 1 };
             }
 
-            // 5. Aggregate balances per (BranchID, LedgerID)
+            // 5. Aggregate immutable 31/03 opening balances per (BranchID, LedgerID)
             var targetBalances = new Dictionary<(int BranchId, int LedgerId), decimal>();
-            var touchedLedgerIds = new HashSet<int> { defaultDeadstockLedgerId };
 
             foreach (var bId in branchIdsToSync)
             {
@@ -138,56 +144,37 @@ namespace Bhisi.Api.Helpers
                     resolvedLedgerId = await ResolveLedgerIdForCategoryAsync(context, asset.Category);
                 }
 
-                touchedLedgerIds.Add(resolvedLedgerId);
                 var key = (bId, resolvedLedgerId);
-                decimal bookVal = asset.CurrentBookValue > 0 
-                    ? asset.CurrentBookValue 
-                    : (asset.OriginalCost - asset.AccumulatedDepreciation);
+                decimal immutableOpeningVal = asset.OpeningBookValue.HasValue
+                    ? asset.OpeningBookValue.Value
+                    : Math.Max(0m, asset.OriginalCost - asset.AccumulatedDepreciation);
 
-                targetBalances[key] = targetBalances.GetValueOrDefault(key, 0m) + bookVal;
+                if (immutableOpeningVal <= 0m && asset.CurrentBookValue > 0m && !asset.OpeningBookValue.HasValue)
+                {
+                    immutableOpeningVal = asset.CurrentBookValue;
+                }
+
+                targetBalances[key] = targetBalances.GetValueOrDefault(key, 0m) + immutableOpeningVal;
             }
 
-            // 6. Fetch existing BranchLedgerOpeningBalances for these branches & ledgers in active FY
-            var existingRows = await context.BranchLedgerOpeningBalances
-                .Where(b => b.FinancialYearID == activeFyId &&
-                            branchIdsToSync.Contains(b.BranchID) &&
-                            touchedLedgerIds.Contains(b.LedgerID))
-                .ToListAsync();
-
-            var existingMap = existingRows.ToDictionary(r => (r.BranchID, r.LedgerID), r => r);
-
-            // 7. Upsert BranchLedgerOpeningBalances
+            // 6. Upsert via central BranchLedgerBalanceHelper (enforces Freeze Lock, Audit Trail, and Manual OB preservation)
             foreach (var kvp in targetBalances)
             {
                 int bId = kvp.Key.BranchId;
                 int lId = kvp.Key.LedgerId;
-                decimal neededBalance = kvp.Value;
+                decimal neededBalance = Math.Round(kvp.Value, 2);
 
-                if (existingMap.TryGetValue((bId, lId), out var existing))
-                {
-                    if (neededBalance > 0 || (existing.Remarks != null && existing.Remarks.Contains("डेडस्टॉक सुरुवातीची शिल्लक")))
-                    {
-                        existing.OpeningBalance = neededBalance;
-                        existing.OpeningBalanceType = "Dr";
-                        existing.Remarks = "डेडस्टॉक सुरुवातीची शिल्लक सिंक (Dynamic CBS Engine)";
-                        existing.UpdatedOn = DateTime.UtcNow;
-                    }
-                }
-                else if (neededBalance > 0)
-                {
-                    var newRecord = new BranchLedgerOpeningBalance
-                    {
-                        BranchID = bId,
-                        LedgerID = lId,
-                        FinancialYearID = activeFyId,
-                        OpeningBalance = neededBalance,
-                        OpeningBalanceType = "Dr",
-                        Remarks = "डेडस्टॉक सुरुवातीची शिल्लक सिंक (Dynamic CBS Engine)",
-                        CreatedOn = DateTime.UtcNow,
-                        CreatedBy = 1
-                    };
-                    context.BranchLedgerOpeningBalances.Add(newRecord);
-                }
+                await BranchLedgerBalanceHelper.SetBranchLedgerOpeningBalanceAsync(
+                    context,
+                    bId,
+                    lId,
+                    neededBalance,
+                    "Dr",
+                    "डेडस्टॉक सुरुवातीची शिल्लक सिंक (Dynamic CBS Engine)",
+                    activeFyId,
+                    createdBy: 1,
+                    throwIfLocked: false,
+                    preserveManualWhenZero: neededBalance == 0m);
             }
 
             await context.SaveChangesAsync();

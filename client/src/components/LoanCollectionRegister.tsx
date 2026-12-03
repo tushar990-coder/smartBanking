@@ -20,6 +20,7 @@ interface LoanCollectionRegisterDto {
   collectionDate: string;
   receiptNo: string;
   loanAccountNo: string;
+  legacyAccountNumber?: string;
   cifNo?: string;
   memberCode?: string;
   memberName: string;
@@ -173,6 +174,7 @@ export default function LoanCollectionRegister() {
     const term = searchTerm.toLowerCase().trim();
     return (
       item.loanAccountNo.toLowerCase().includes(term) ||
+      (item.legacyAccountNumber && item.legacyAccountNumber.toLowerCase().includes(term)) ||
       item.memberName.toLowerCase().includes(term) ||
       (item.cifNo && item.cifNo.toLowerCase().includes(term)) ||
       (item.memberCode && item.memberCode.toLowerCase().includes(term)) ||
@@ -217,7 +219,8 @@ export default function LoanCollectionRegister() {
         'अ.क्र.': sr++,
         'दिनांक': formatDisplayDate(r.collectionDate),
         'पावती नं.': r.receiptNo,
-        'कर्ज खाते नं': r.loanAccountNo,
+        'कर्ज खाते नं.': r.loanAccountNo,
+        'जुना खाते क्र.': r.legacyAccountNumber || '-',
         'कर्जदाराचे नाव': r.memberName,
         'वसुल शाखा': r.branchName || '',
         'कर्ज शाखा': r.homeBranchName || '',
@@ -231,7 +234,8 @@ export default function LoanCollectionRegister() {
         'इतर वसूल फी (₹)': r.feesCollected || 0,
         'फी तपशील': r.feesSummary || '',
         'एकूण जमा रक्कम (₹)': getEffectiveTotalReceived(r),
-        'पेमेंट मोड': r.paymentMode === 'Cash' ? 'रोख (Cash)' : 'ट्रान्सफर (Transfer)'
+        'पेमेंट मोड': r.paymentMode === 'Cash' ? 'रोख (Cash)' : 'ट्रान्सफर (Transfer)',
+        'व्हाउचर स्थिती': r.passingStatus === 'Pending' ? 'प्रलंबित' : (r.passingStatus ? 'मंजूर' : '-')
       });
     });
 
@@ -240,7 +244,8 @@ export default function LoanCollectionRegister() {
       'अ.क्र.': '' as any,
       'दिनांक': '',
       'पावती नं.': '',
-      'कर्ज खाते नं': '',
+      'कर्ज खाते नं.': '',
+      'जुना खाते क्र.': '',
       'कर्जदाराचे नाव': 'एकूण बेरीज (Grand Total):',
       'वसुल शाखा': '',
       'कर्ज शाखा': '',
@@ -254,7 +259,8 @@ export default function LoanCollectionRegister() {
       'इतर वसूल फी (₹)': totalFeesSum,
       'फी तपशील': '',
       'एकूण जमा रक्कम (₹)': totalReceivedSum,
-      'पेमेंट मोड': ''
+      'पेमेंट मोड': '',
+      'व्हाउचर स्थिती': ''
     });
 
     const worksheet = XLSX.utils.json_to_sheet(excelRows);
@@ -299,6 +305,13 @@ export default function LoanCollectionRegister() {
             }
             table {
               page-break-inside: auto;
+              font-size: 9px !important;
+            }
+            .print-area table th,
+            .print-area table td {
+              padding: 2px 4px !important;
+              line-height: 1.15 !important;
+              font-size: 9px !important;
             }
             tr {
               page-break-inside: avoid;
@@ -489,7 +502,7 @@ export default function LoanCollectionRegister() {
       {/* Main Printable A4 Document Frame */}
       <div 
         ref={reportRef} 
-        className="print-area bg-white mx-auto max-w-7xl p-5 md:p-8 rounded-sm shadow-md border border-slate-300 min-h-[900px] flex flex-col justify-between"
+        className="print-area bg-white mx-auto w-full p-3 md:p-5 rounded-sm shadow-md border border-slate-300 min-h-[600px] print:min-h-0 flex flex-col justify-between"
       >
         <div>
           
@@ -540,33 +553,35 @@ export default function LoanCollectionRegister() {
 
           {/* Table Data */}
           <div className="overflow-x-auto mt-2">
-            <table className="w-full border-collapse border border-gray-900 text-xs">
+            <table className="w-full border-collapse border border-gray-900 text-[11px] leading-tight">
               <thead>
-                <tr className="bg-gray-100/90 text-gray-900 border-b border-gray-900 text-center font-bold">
-                  <th className="border border-gray-900 py-1.5 px-1 w-[4%] text-center">अ.क्र.</th>
-                  <th className="border border-gray-900 py-1.5 px-1 w-[8%] text-center">दिनांक</th>
-                  <th className="border border-gray-900 py-1.5 px-1 w-[8%] text-center">पावती नं.</th>
-                  <th className="border border-gray-900 py-1.5 px-1 w-[9%] text-center">खाते नं.</th>
-                  <th className="border border-gray-900 py-1.5 px-1.5 w-[17%] text-left">कर्जदाराचे नाव</th>
-                  <th className="border border-gray-900 py-1.5 px-1 w-[9%] text-center">वसुल / कर्ज शाखा</th>
-                  <th className="border border-gray-900 py-1.5 px-1 w-[8%] text-left">कर्ज प्रकार</th>
-                  <th className="border border-gray-900 py-1.5 px-1.5 w-[9%] text-right">मुद्दल जमा</th>
-                  <th className="border border-gray-900 py-1.5 px-1.5 w-[8.5%] text-right">व्याज जमा</th>
-                  <th className="border border-gray-900 py-1.5 px-1.5 w-[7.5%] text-right">इतर फी</th>
-                  <th className="border border-gray-900 py-1.5 px-1.5 w-[10%] text-right font-extrabold">एकूण जमा रक्कम</th>
-                  <th className="border border-gray-900 py-1.5 px-1 w-[6%] text-center">मोड</th>
+                <tr className="bg-gray-100/90 text-gray-900 border-b border-gray-900 text-center font-bold whitespace-nowrap">
+                  <th className="border border-gray-900 py-1 px-1.5 text-center">अ.क्र.</th>
+                  <th className="border border-gray-900 py-1 px-1.5 text-center">दिनांक</th>
+                  <th className="border border-gray-900 py-1 px-1.5 text-center">पावती नं.</th>
+                  <th className="border border-gray-900 py-1 px-1.5 text-center">खाते नं.</th>
+                  <th className="border border-gray-900 py-1 px-1.5 text-center">जुना क्र.</th>
+                  <th className="border border-gray-900 py-1 px-2 text-left">कर्जदाराचे नाव</th>
+                  <th className="border border-gray-900 py-1 px-1.5 text-center">शाखा</th>
+                  <th className="border border-gray-900 py-1 px-1.5 text-left">कर्ज प्रकार</th>
+                  <th className="border border-gray-900 py-1 px-1.5 text-right">मुद्दल जमा</th>
+                  <th className="border border-gray-900 py-1 px-1.5 text-right">व्याज जमा</th>
+                  <th className="border border-gray-900 py-1 px-1.5 text-right">इतर फी</th>
+                  <th className="border border-gray-900 py-1 px-1.5 text-right font-extrabold">एकूण जमा</th>
+                  <th className="border border-gray-900 py-1 px-1.5 text-center">मोड</th>
+                  <th className="border border-gray-900 py-1 px-1.5 text-center">व्हा.स्थिती</th>
                 </tr>
               </thead>
               <tbody>
                 {isLoading ? (
                   <tr>
-                    <td colSpan={12} className="text-center py-8 text-gray-500 font-semibold border border-gray-900">
+                    <td colSpan={14} className="text-center py-6 text-gray-500 font-semibold border border-gray-900">
                       माहिती लोड होत आहे, कृपया प्रतीक्षा करा...
                     </td>
                   </tr>
                 ) : filteredData.length === 0 ? (
                   <tr>
-                    <td colSpan={12} className="text-center py-8 text-gray-500 font-semibold border border-gray-900">
+                    <td colSpan={14} className="text-center py-6 text-gray-500 font-semibold border border-gray-900">
                       निवडलेल्या कालावधीत कोणतीही कर्ज वसुली नोंद आढळली नाही.
                     </td>
                   </tr>
@@ -583,25 +598,71 @@ export default function LoanCollectionRegister() {
                         {/* Section Sub-heading if All mode or multiple types */}
                         {Object.keys(groupedData).length > 1 && (
                           <tr className="bg-gray-50 font-bold text-gray-950 border-t border-b border-gray-900">
-                            <td colSpan={12} className="py-1 px-2 text-left text-primary font-bold">
+                            <td colSpan={14} className="py-0.5 px-2 text-left text-primary font-bold text-[11px]">
                               › कर्ज प्रकार: {typeStr} ({rows.length} पावत्या)
                             </td>
                           </tr>
                         )}
 
                         {rows.map((row, idx) => (
-                          <tr key={row.loanCollectionID || idx} className="hover:bg-slate-50 text-gray-900 text-[11px]">
-                            <td className="border border-gray-900 py-1 px-1 text-center font-mono font-medium">
+                          <tr key={row.loanCollectionID || idx} className="hover:bg-slate-50 text-gray-900 text-[11px] leading-tight">
+                            <td className="border border-gray-900 py-0.5 px-1.5 text-center font-mono font-medium whitespace-nowrap">
                               {idx + 1}
                             </td>
-                            <td className="border border-gray-900 py-1 px-1.5 text-center font-mono">
+                            <td className="border border-gray-900 py-0.5 px-1.5 text-center font-mono whitespace-nowrap">
                               {formatDisplayDate(row.collectionDate)}
                             </td>
-                            <td className="border border-gray-900 py-1 px-1.5 text-center font-mono font-bold text-gray-900">
-                              <div>{row.receiptNo || '-'}</div>
-                              {row.passingStatus && (
+                            <td className="border border-gray-900 py-0.5 px-1.5 text-center font-mono font-bold text-gray-900 whitespace-nowrap">
+                              {row.receiptNo || '-'}
+                            </td>
+                            <td className="border border-gray-900 py-0.5 px-1.5 text-center font-mono font-bold text-gray-900 whitespace-nowrap">
+                              {row.loanAccountNo}
+                            </td>
+                            <td className="border border-gray-900 py-0.5 px-1.5 text-center font-mono font-semibold text-amber-950 whitespace-nowrap">
+                              {row.legacyAccountNumber || '-'}
+                            </td>
+                            <td className="border border-gray-900 py-0.5 px-2 font-medium whitespace-nowrap max-w-[220px] truncate print:whitespace-normal print:max-w-none" title={row.memberName}>
+                              {row.memberName}
+                            </td>
+                            <td
+                              className="border border-gray-900 py-0.5 px-1.5 text-center text-[10.5px] whitespace-nowrap max-w-[150px] truncate print:whitespace-normal print:max-w-none"
+                              title={
+                                row.isCrossBranch
+                                  ? `वसुल शाखा: ${row.branchName || '-'} | मूळ कर्ज शाखा: ${row.homeBranchName || '-'}${row.homeBranchVoucherID ? ` | IBT #${row.homeBranchVoucherID}` : ''}`
+                                  : (row.branchName || '-')
+                              }
+                            >
+                              <span className="font-semibold text-gray-900">{row.branchName || '-'}</span>
+                              {row.isCrossBranch && (
+                                <span className="ml-1 text-[9.5px] text-amber-800 font-bold">
+                                  ⇄ {row.homeBranchName || 'IBT'}
+                                </span>
+                              )}
+                            </td>
+                            <td className="border border-gray-900 py-0.5 px-1.5 text-gray-700 whitespace-nowrap max-w-[130px] truncate print:whitespace-normal print:max-w-none" title={row.loanType}>
+                              {row.loanType}
+                            </td>
+                            <td className="border border-gray-900 py-0.5 px-1.5 text-right font-mono font-bold text-gray-900 whitespace-nowrap">
+                              {fmtCurrency(row.principalCollected)}
+                            </td>
+                            <td className="border border-gray-900 py-0.5 px-1.5 text-right font-mono text-gray-900 whitespace-nowrap" title={`थकीत येणे व्याज: ₹${(row.receivableInterestCollected || 0).toFixed(2)} | चालू व्याज: ₹${(row.interestCollected || 0).toFixed(2)}`}>
+                              {fmtCurrency((row.receivableInterestCollected || 0) + row.interestCollected + (row.penaltyInterestCollected || 0) + (row.surchargeCollected || 0))}
+                            </td>
+                            <td className="border border-gray-900 py-0.5 px-1.5 text-right font-mono text-purple-900 whitespace-nowrap" title={row.feesSummary || undefined}>
+                              {(row.feesCollected || 0) > 0 ? fmtCurrency(row.feesCollected) : '-'}
+                            </td>
+                            <td className="border border-gray-900 py-0.5 px-1.5 text-right font-mono font-bold text-emerald-800 whitespace-nowrap">
+                              {fmtCurrency(getEffectiveTotalReceived(row))}
+                            </td>
+                            <td className="border border-gray-900 py-0.5 px-1.5 text-center font-mono whitespace-nowrap">
+                              <span className={`px-1.5 py-0 rounded text-[9.5px] font-bold leading-tight ${row.paymentMode === 'Cash' ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-[#7C2418]'}`}>
+                                {row.paymentMode === 'Cash' ? 'रोख' : 'वर्ग'}
+                              </span>
+                            </td>
+                            <td className="border border-gray-900 py-0.5 px-1.5 text-center whitespace-nowrap">
+                              {row.passingStatus ? (
                                 <span
-                                  className={`inline-block mt-0.5 px-1 py-0.2 rounded text-[8.5px] font-bold border ${
+                                  className={`inline-block px-1.5 py-0 rounded text-[9.5px] font-bold border leading-tight ${
                                     row.passingStatus === 'Pending'
                                       ? 'bg-amber-100 text-amber-800 border-amber-300'
                                       : 'bg-emerald-50 text-emerald-800 border-emerald-300'
@@ -610,69 +671,32 @@ export default function LoanCollectionRegister() {
                                 >
                                   {row.passingStatus === 'Pending' ? 'प्रलंबित' : 'मंजूर'}
                                 </span>
+                              ) : (
+                                '-'
                               )}
-                            </td>
-                            <td className="border border-gray-900 py-1 px-1.5 text-center font-mono font-bold text-gray-900">
-                              {row.loanAccountNo}
-                            </td>
-                            <td className="border border-gray-900 py-1 px-2 font-medium">
-                              {row.memberName}
-                            </td>
-                            <td className="border border-gray-900 py-1 px-1 text-center font-mono text-[10px]">
-                              <div className="font-semibold text-gray-900">{row.branchName || '-'}</div>
-                              {row.isCrossBranch && (
-                                <div className="text-[9px] text-amber-800 font-bold bg-amber-50 px-1 py-0.5 rounded border border-amber-200 mt-0.5" title={`मूळ कर्ज शाखा: ${row.homeBranchName}${row.homeBranchVoucherID ? ` | गृह शाखा व्हाउचर #${row.homeBranchVoucherID}` : ''}`}>
-                                  <div>[कर्ज: {row.homeBranchName}]</div>
-                                  {row.homeBranchVoucherID && (
-                                    <span className="inline-block text-[8px] text-purple-800 font-semibold bg-purple-50 border border-purple-200 px-1 rounded mt-0.5">
-                                      IBT जोडणी #{row.homeBranchVoucherID}
-                                    </span>
-                                  )}
-                                </div>
-                              )}
-                            </td>
-                            <td className="border border-gray-900 py-1 px-1.5 text-gray-700">
-                              {row.loanType}
-                            </td>
-                            <td className="border border-gray-900 py-1 px-2 text-right font-mono font-bold text-gray-900">
-                              {fmtCurrency(row.principalCollected)}
-                            </td>
-                            <td className="border border-gray-900 py-1 px-1.5 text-right font-mono text-gray-900" title={`थकीत येणे व्याज: ₹${(row.receivableInterestCollected || 0).toFixed(2)} | चालू व्याज: ₹${(row.interestCollected || 0).toFixed(2)}`}>
-                              {fmtCurrency((row.receivableInterestCollected || 0) + row.interestCollected + (row.penaltyInterestCollected || 0) + (row.surchargeCollected || 0))}
-                            </td>
-                            <td className="border border-gray-900 py-1 px-1.5 text-right font-mono text-purple-900" title={row.feesSummary || undefined}>
-                              {(row.feesCollected || 0) > 0 ? fmtCurrency(row.feesCollected) : '-'}
-                            </td>
-                            <td className="border border-gray-900 py-1 px-2 text-right font-mono font-bold text-emerald-800">
-                              {fmtCurrency(getEffectiveTotalReceived(row))}
-                            </td>
-                            <td className="border border-gray-900 py-1 px-1.5 text-center font-mono text-[10.5px]">
-                              <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${row.paymentMode === 'Cash' ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-[#7C2418]'}`}>
-                                {row.paymentMode === 'Cash' ? 'रोख' : 'वर्ग'}
-                              </span>
                             </td>
                           </tr>
                         ))}
 
                         {/* Subtotal row if multiple types */}
                         {Object.keys(groupedData).length > 1 && (
-                          <tr className="bg-gray-50/80 font-bold text-gray-900 border-t border-b border-gray-800 text-[11px]">
-                            <td colSpan={7} className="border border-gray-900 py-1 px-2 text-right italic">
+                          <tr className="bg-gray-50/80 font-bold text-gray-900 border-t border-b border-gray-800 text-[11px] leading-tight">
+                            <td colSpan={8} className="border border-gray-900 py-0.5 px-2 text-right italic whitespace-nowrap">
                               उप-एकूण ({typeStr}):
                             </td>
-                            <td className="border border-gray-900 py-1 px-2 text-right font-mono font-bold">
+                            <td className="border border-gray-900 py-0.5 px-1.5 text-right font-mono font-bold whitespace-nowrap">
                               {fmtCurrency(subPrincipal)}
                             </td>
-                            <td className="border border-gray-900 py-1 px-1.5 text-right font-mono font-bold">
+                            <td className="border border-gray-900 py-0.5 px-1.5 text-right font-mono font-bold whitespace-nowrap">
                               {fmtCurrency(subInterest)}
                             </td>
-                            <td className="border border-gray-900 py-1 px-1.5 text-right font-mono font-bold text-purple-900">
+                            <td className="border border-gray-900 py-0.5 px-1.5 text-right font-mono font-bold text-purple-900 whitespace-nowrap">
                               {subFees > 0 ? fmtCurrency(subFees) : '-'}
                             </td>
-                            <td className="border border-gray-900 py-1 px-2 text-right font-mono font-bold text-emerald-800">
+                            <td className="border border-gray-900 py-0.5 px-1.5 text-right font-mono font-bold text-emerald-800 whitespace-nowrap">
                               {fmtCurrency(subTotal)}
                             </td>
-                            <td className="border border-gray-900"></td>
+                            <td colSpan={2} className="border border-gray-900"></td>
                           </tr>
                         )}
                       </React.Fragment>
@@ -684,23 +708,23 @@ export default function LoanCollectionRegister() {
               {/* Grand Total Footer */}
               {filteredData.length > 0 && (
                 <tfoot>
-                  <tr className="bg-gray-100 font-bold text-gray-950 border-t-2 border-gray-900 text-xs">
-                    <td colSpan={7} className="border border-gray-900 py-1.5 px-3 text-right uppercase tracking-wider">
+                  <tr className="bg-gray-100 font-bold text-gray-950 border-t-2 border-gray-900 text-[11px] leading-tight">
+                    <td colSpan={8} className="border border-gray-900 py-1 px-2 text-right uppercase tracking-wider whitespace-nowrap">
                       एकूण (Grand Total):
                     </td>
-                    <td className="border border-gray-900 py-1.5 px-2 text-right font-mono font-extrabold text-gray-950">
+                    <td className="border border-gray-900 py-1 px-1.5 text-right font-mono font-extrabold text-gray-950 whitespace-nowrap">
                       ₹ {fmtCurrency(totalPrincipalSum)}
                     </td>
-                    <td className="border border-gray-900 py-1.5 px-1.5 text-right font-mono font-extrabold text-gray-950">
+                    <td className="border border-gray-900 py-1 px-1.5 text-right font-mono font-extrabold text-gray-950 whitespace-nowrap">
                       ₹ {fmtCurrency(totalReceivableInterestSum + totalInterestSum + totalPenaltySum + totalSurchargeSum)}
                     </td>
-                    <td className="border border-gray-900 py-1.5 px-1.5 text-right font-mono font-extrabold text-purple-900">
+                    <td className="border border-gray-900 py-1 px-1.5 text-right font-mono font-extrabold text-purple-900 whitespace-nowrap">
                       ₹ {fmtCurrency(totalFeesSum)}
                     </td>
-                    <td className="border border-gray-900 py-1.5 px-2 text-right font-mono font-extrabold text-emerald-900">
+                    <td className="border border-gray-900 py-1 px-1.5 text-right font-mono font-extrabold text-emerald-900 whitespace-nowrap">
                       ₹ {fmtCurrency(totalReceivedSum)}
                     </td>
-                    <td className="border border-gray-900"></td>
+                    <td colSpan={2} className="border border-gray-900"></td>
                   </tr>
                 </tfoot>
               )}

@@ -1,24 +1,35 @@
 /*
 ===============================================================================
-  SMARTBANKING CBS - SHARE OPENING BALANCE & GL AUTO-HEALER (ALL SANSTHAS)
+  SMARTBANKING CBS - SHARE OPENING BALANCE & GL AUTO-HEALER v2 (ALL SANSTHAS)
   -----------------------------------------------------------------------------
-  Safely heals post-cutoff (e.g. post-31.03.2026) Share Capital leaks out of:
-    1. dbo.ShareCertificates       (reverts post-cutoff certs wrongly marked OpeningBalance -> Active)
-    2. dbo.ShareTransactions       (backfills/heals authoritative OpeningBalance txn)
-    3. dbo.MemberOpeningBalances   (restores exact pre-cutoff Opening Balance, eliminates double counting)
-    4. dbo.BranchLedgerOpeningBalances (re-syncs initial FY Share Capital GL Opening Balance)
-  Guarantees:
-    - ZERO mutation to live dbo.ShareAccounts.TotalShareCount / TotalShareAmount
-    - Permanent audit & rollback log in dbo.ShareObRepairAuditLog
-    - 100% Idempotent (safe to re-run multiple times across all 13 VPS databases)
-    - Automatically skips BranchLedgerOpeningBalances overwrite if Opening Balance Freeze Lock is ON
+  Phase 0 (v2.6.65 Rollback Guard):
+    - Automatically detects and rolls back any account where v2.6.65 inflated
+      OpeningBalance/MOB upward due to Withdrawal + stale LiveShareAmount
+      (recorded in dbo.ShareObRepairAuditLog where NewOpTxnAmount > OldOpTxnAmount
+      or NewMobAmount > OldMobAmount).
+  Phase 1 (Strict Ground-Truth Opening Balance Healing):
+    - NEVER inflates an existing authoritative OpeningBalance ShareTransaction
+      or MemberOpeningBalances row upward!
+    - Priority 1: Existing OpeningBalance ShareTransaction (OpTxnAmount > 0),
+      deflating ONLY when OpTxnAmount == LiveShareAmount AND PostCutoffNet > 0.
+    - Priority 2: Legacy DataImport accounts (OpTxnCount = 0) via verified
+      LiveShareAmount - PostCutoffNet (only when <= CurrentMobAmount).
+    - Reverts post-cutoff ShareCertificates wrongly marked OpeningBalance -> Active.
+  Phase 2 (Stale Live ShareAccounts Self-Heal):
+    - When ExpectedObAmount + PostCutoffNet EXACTLY matches Non-Cancelled
+      ShareCertificates sum, safely reconciles stale ShareAccounts.TotalShareAmount
+      left behind by historically cancelled ShareCertificates (e.g. MEM0138: 4150 -> 500).
+  Phase 3 (Branch GL Re-Sync):
+    - Re-syncs BranchLedgerOpeningBalances for initial FY Share Capital Ledgers
+      (skipped automatically if Opening Balance Freeze Lock is ON).
+  100% Idempotent with full audit trail in dbo.ShareObRepairAuditLog.
 ===============================================================================
 */
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 
 PRINT '==============================================================================';
-PRINT '  SmartBanking ERP - Share Opening Balance & GL Auto-Healer (All Sansthas)    ';
+PRINT '  SmartBanking ERP - Share Opening Balance & GL Auto-Healer v2 (All Sansthas) ';
 PRINT '==============================================================================';
 
 IF OBJECT_ID(N'dbo.ShareAccounts', N'U') IS NULL
@@ -53,7 +64,7 @@ BEGIN
         LiveShareAmount        DECIMAL(18,2) NOT NULL,
         PostCutoffShareTxnNet  DECIMAL(18,2) NOT NULL,
         PostCertsFixedCount    INT NOT NULL DEFAULT 0,
-        Status                 NVARCHAR(50) NOT NULL, -- HEALED | NEEDS_MANUAL_REVIEW
+        Status                 NVARCHAR(50) NOT NULL, -- HEALED | ROLLED_BACK_INFLATION | NEEDS_MANUAL_REVIEW
         Notes                  NVARCHAR(500) NULL
     );
     PRINT '  -> Created permanent audit table [dbo].[ShareObRepairAuditLog].';
@@ -146,7 +157,101 @@ END
 BEGIN TRY
     BEGIN TRANSACTION;
 
-    -- 4. Compute Account-Level Ground Truth into #ShareObWork
+    -- =========================================================================
+    -- PHASE 0: AUTOMATIC ROLLBACK OF ANY v2.6.65 UPWARD INFLATION
+    -- =========================================================================
+    IF OBJECT_ID('tempdb..#RollbackCandidates') IS NOT NULL DROP TABLE #RollbackCandidates;
+
+    ;WITH LatestHealed AS (
+        SELECT
+            l.*,
+            ROW_NUMBER() OVER (PARTITION BY l.ShareAccountId ORDER BY l.RepairLogId DESC) AS rn
+        FROM dbo.ShareObRepairAuditLog l
+        WHERE l.Status = N'HEALED'
+    )
+    SELECT
+        lh.RepairLogId,
+        lh.ShareAccountId,
+        lh.MemberId,
+        lh.CustomerId,
+        lh.MemberCode,
+        lh.LegacyMemberNo,
+        lh.OldMobAmount,
+        lh.NewMobAmount,
+        lh.OldOpTxnAmount,
+        lh.NewOpTxnAmount,
+        lh.LiveShareAmount,
+        lh.PostCutoffShareTxnNet,
+        CASE
+            WHEN lh.OldOpTxnAmount > 0 AND lh.NewOpTxnAmount > lh.OldOpTxnAmount THEN lh.OldOpTxnAmount
+            WHEN lh.OldMobAmount > 0 AND lh.NewMobAmount > lh.OldMobAmount THEN lh.OldMobAmount
+            ELSE lh.OldMobAmount
+        END AS RestoredTargetAmount,
+        ISNULL((
+            SELECT TOP 1 CASE WHEN sc.FaceValue > 0 THEN sc.FaceValue ELSE @DefaultFaceVal END
+            FROM dbo.ShareCertificates sc
+            WHERE sc.ShareAccountId = lh.ShareAccountId AND sc.FaceValue > 0
+            ORDER BY CASE WHEN sc.Status = 'OpeningBalance' THEN 0 ELSE 1 END, sc.CertificateId ASC
+        ), @DefaultFaceVal) AS EffFaceValue
+    INTO #RollbackCandidates
+    FROM LatestHealed lh
+    WHERE lh.rn = 1
+      AND (
+          (lh.OldOpTxnAmount > 0 AND lh.NewOpTxnAmount > lh.OldOpTxnAmount + 0.009)
+          OR (lh.OldMobAmount > 0 AND lh.NewMobAmount > lh.OldMobAmount + 0.009)
+      )
+      AND NOT EXISTS (
+          SELECT 1
+          FROM dbo.ShareObRepairAuditLog rb
+          WHERE rb.ShareAccountId = lh.ShareAccountId
+            AND rb.Status = N'ROLLED_BACK_INFLATION'
+            AND rb.RepairLogId > lh.RepairLogId
+      );
+
+    DECLARE @RolledBackCount INT = (SELECT COUNT(*) FROM #RollbackCandidates);
+    IF @RolledBackCount > 0
+    BEGIN
+        -- Restore inflated OpeningBalance ShareTransaction back to original OldOpTxnAmount
+        UPDATE t
+        SET t.Amount = rc.RestoredTargetAmount,
+            t.NumberOfShares = CASE
+                WHEN rc.EffFaceValue > 0 THEN CAST(ROUND(rc.RestoredTargetAmount / rc.EffFaceValue, 0) AS INT)
+                ELSE t.NumberOfShares
+            END
+        FROM dbo.ShareTransactions t
+        INNER JOIN #RollbackCandidates rc ON rc.ShareAccountId = t.ShareAccountId
+        WHERE t.TransactionType = 'OpeningBalance'
+          AND rc.OldOpTxnAmount > 0
+          AND ABS(t.Amount - rc.NewOpTxnAmount) < 0.01;
+
+        -- Restore inflated MemberOpeningBalances back to RestoredTargetAmount
+        UPDATE mo
+        SET mo.Amount = rc.RestoredTargetAmount,
+            mo.BalanceType = 'Cr'
+        FROM dbo.MemberOpeningBalances mo
+        INNER JOIN @ShareLedgers sl ON sl.LedgerID = mo.LedgerID
+        INNER JOIN #RollbackCandidates rc
+            ON (mo.MemberID = rc.MemberId OR (rc.CustomerId IS NOT NULL AND mo.CustomerID = rc.CustomerId))
+        WHERE ABS(mo.Amount - rc.NewMobAmount) < 0.01;
+
+        INSERT INTO dbo.ShareObRepairAuditLog (
+            RunBatchId, CutoffDate, ShareAccountId, MemberId, CustomerId, MemberCode, LegacyMemberNo,
+            ActionTaken, OldMobAmount, NewMobAmount, OldOpTxnAmount, NewOpTxnAmount,
+            LiveShareAmount, PostCutoffShareTxnNet, PostCertsFixedCount, Status, Notes
+        )
+        SELECT
+            @RunBatchId, @CutoffDate, rc.ShareAccountId, rc.MemberId, rc.CustomerId, rc.MemberCode, rc.LegacyMemberNo,
+            N'ROLLBACK_V2665_INFLATION', rc.NewMobAmount, rc.RestoredTargetAmount, rc.NewOpTxnAmount, rc.RestoredTargetAmount,
+            rc.LiveShareAmount, rc.PostCutoffShareTxnNet, 0, N'ROLLED_BACK_INFLATION',
+            N'Rolled back upward OpeningBalance inflation caused by v2.6.65 BackCalc on Withdrawal/stale LiveShareAmount (Source RepairLogId=' + CAST(rc.RepairLogId AS NVARCHAR(20)) + N').'
+        FROM #RollbackCandidates rc;
+
+        PRINT '  -> [Phase 0] Rolled back ' + CAST(@RolledBackCount AS NVARCHAR(20)) + ' account(s) inflated by v2.6.65.';
+    END
+
+    -- =========================================================================
+    -- PHASE 1 & 2: COMPUTE STRICT GROUND TRUTH INTO #ShareObWork
+    -- =========================================================================
     IF OBJECT_ID('tempdb..#ShareObWork') IS NOT NULL DROP TABLE #ShareObWork;
 
     CREATE TABLE #ShareObWork (
@@ -169,10 +274,16 @@ BEGIN TRY
         PreCutoffOpCertShares   INT NOT NULL,
         PreCutoffOpCertAmount   DECIMAL(18,2) NOT NULL,
         PostCertMarkedAsObCount INT NOT NULL,
+        NonCancelledCertShares  INT NOT NULL,
+        NonCancelledCertAmount  DECIMAL(18,2) NOT NULL,
+        EffFaceValue            DECIMAL(18,2) NOT NULL,
         BackCalcShares          INT NOT NULL,
         BackCalcAmount          DECIMAL(18,2) NOT NULL,
         ExpectedObShares        INT NOT NULL,
         ExpectedObAmount        DECIMAL(18,2) NOT NULL,
+        ExpectedLiveShares      INT NOT NULL,
+        ExpectedLiveAmount      DECIMAL(18,2) NOT NULL,
+        ShouldHealLiveTotal     BIT NOT NULL DEFAULT 0,
         NeedsManualReview       BIT NOT NULL DEFAULT 0,
         ActionSummary           NVARCHAR(200) NULL
     );
@@ -185,9 +296,12 @@ BEGIN TRY
         PostCutoffNetShares, PostCutoffNetAmount,
         PreCutoffOpCertShares, PreCutoffOpCertAmount,
         PostCertMarkedAsObCount,
+        NonCancelledCertShares, NonCancelledCertAmount,
+        EffFaceValue,
         BackCalcShares, BackCalcAmount,
         ExpectedObShares, ExpectedObAmount,
-        NeedsManualReview, ActionSummary
+        ExpectedLiveShares, ExpectedLiveAmount,
+        ShouldHealLiveTotal, NeedsManualReview, ActionSummary
     )
     SELECT
         sa.ShareAccountId,
@@ -213,12 +327,12 @@ BEGIN TRY
         ISNULL(ct.PreCutoffOpCertShares, 0) AS PreCutoffOpCertShares,
         CAST(ISNULL(ct.PreCutoffOpCertAmount, 0) AS DECIMAL(18,2)) AS PreCutoffOpCertAmount,
         ISNULL(ct.PostCertMarkedAsObCount, 0) AS PostCertMarkedAsObCount,
+        ISNULL(ct.NonCancelledCertShares, 0) AS NonCancelledCertShares,
+        CAST(ISNULL(ct.NonCancelledCertAmount, 0) AS DECIMAL(18,2)) AS NonCancelledCertAmount,
+        ISNULL(NULLIF(ct.PrimaryFaceValue, 0), @DefaultFaceVal) AS EffFaceValue,
         (ISNULL(sa.TotalShareCount, 0) - ISNULL(tx.PostCutoffNetShares, 0)) AS BackCalcShares,
         CAST(ISNULL(sa.TotalShareAmount, 0) - ISNULL(tx.PostCutoffNetAmount, 0) AS DECIMAL(18,2)) AS BackCalcAmount,
-        0 AS ExpectedObShares,
-        CAST(0 AS DECIMAL(18,2)) AS ExpectedObAmount,
-        0 AS NeedsManualReview,
-        NULL AS ActionSummary
+        0, 0, 0, 0, 0, 0, NULL
     FROM dbo.ShareAccounts sa
     INNER JOIN dbo.Members m ON m.MemberID = sa.MemberId
     LEFT JOIN dbo.Customers c ON c.CustomerID = COALESCE(NULLIF(sa.CustomerID, 0), m.CustomerID)
@@ -253,47 +367,87 @@ BEGIN TRY
             SUM(CASE WHEN sc.Status = 'OpeningBalance' AND (sc.IssueDate IS NULL OR YEAR(sc.IssueDate) <= 1900 OR CAST(sc.IssueDate AS DATE) <= @CutoffDate)
                      THEN sc.NumberOfShares * sc.FaceValue ELSE 0 END) AS PreCutoffOpCertAmount,
             SUM(CASE WHEN sc.Status = 'OpeningBalance' AND CAST(sc.IssueDate AS DATE) > @CutoffDate
-                     THEN 1 ELSE 0 END) AS PostCertMarkedAsObCount
+                     THEN 1 ELSE 0 END) AS PostCertMarkedAsObCount,
+            SUM(CASE WHEN ISNULL(sc.Status, '') NOT IN ('Cancelled', 'Surrendered')
+                     THEN sc.NumberOfShares ELSE 0 END) AS NonCancelledCertShares,
+            SUM(CASE WHEN ISNULL(sc.Status, '') NOT IN ('Cancelled', 'Surrendered')
+                     THEN sc.NumberOfShares * sc.FaceValue ELSE 0 END) AS NonCancelledCertAmount,
+            MAX(CASE WHEN sc.Status = 'OpeningBalance' AND sc.FaceValue > 0 THEN sc.FaceValue ELSE 0 END) AS PrimaryFaceValue
         FROM dbo.ShareCertificates sc
         WHERE sc.ShareAccountId = sa.ShareAccountId
           AND ISNULL(sc.Status, '') <> 'Cancelled'
     ) ct;
 
-    -- Determine authoritative ExpectedObAmount & ExpectedObShares per account
+    -- Determine authoritative ExpectedObAmount & ExpectedObShares (STRICT NO-INFLATION RULES!)
     UPDATE w
     SET
         ExpectedObShares = CASE
-            -- Case 1: Purely post-cutoff new member (opened after cutoff, no pre-cutoff OB txn/cert)
+            -- Rule 1: Purely post-cutoff new member
             WHEN w.OpeningDate > @CutoffDate AND w.OpTxnCount = 0 AND w.PreCutoffOpCertAmount = 0
                 THEN 0
-            -- Case 2: Authoritative OpeningBalance txn agrees with Live - PostCutoffNet
-            WHEN w.OpTxnCount > 0 AND ABS(w.OpTxnAmount - w.BackCalcAmount) < 0.01
-                THEN w.OpTxnShares
-            -- Case 3: Post-cutoff transactions exist and Live - PostCutoffNet >= 0
-            --   Covers BOTH: (a) DataImportController legacy accounts missing OpTxn
-            --                (b) Accounts where OpTxn/MOB got inflated to LiveShareAmount
+            -- Rule 2: Existing OpeningBalance ShareTransaction exists (OpTxnAmount > 0)
+            --   ONLY deflate if OpTxn was literally overwritten with LiveShareAmount while PostCutoffNet > 0!
+            --   NEVER inflate OpTxn upward from a Withdrawal or stale LiveShareAmount!
+            WHEN w.OpTxnCount > 0 AND w.OpTxnAmount > 0
+                THEN CASE
+                    WHEN w.PostCutoffNetAmount > 0.009
+                         AND ABS(w.OpTxnAmount - w.LiveShareAmount) < 0.01
+                         AND w.BackCalcAmount >= 0
+                    THEN CASE WHEN w.BackCalcShares > 0 THEN w.BackCalcShares
+                              WHEN w.BackCalcAmount > 0 AND w.EffFaceValue > 0 THEN CAST(ROUND(w.BackCalcAmount / w.EffFaceValue, 0) AS INT)
+                              ELSE 0 END
+                    ELSE w.OpTxnShares
+                END
+            -- Rule 3: Legacy DataImport account (no OpTxn yet) with safe non-inflating BackCalc
             WHEN w.BackCalcAmount >= 0
+                 AND (w.CurrentMobAmount <= 0 OR w.BackCalcAmount <= w.CurrentMobAmount + 0.009)
                 THEN CASE WHEN w.BackCalcShares > 0 THEN w.BackCalcShares
-                          WHEN w.BackCalcAmount > 0 AND @DefaultFaceVal > 0 THEN CAST(ROUND(w.BackCalcAmount / @DefaultFaceVal, 0) AS INT)
+                          WHEN w.BackCalcAmount > 0 AND w.EffFaceValue > 0 THEN CAST(ROUND(w.BackCalcAmount / w.EffFaceValue, 0) AS INT)
                           ELSE 0 END
-            -- Case 4: BackCalcAmount < 0 (anomalous live total) -> preserve OpTxn / PreCutoffCert and flag manual review
-            WHEN w.OpTxnCount > 0 THEN w.OpTxnShares
+            -- Rule 4: Otherwise preserve existing PreCutoffOpCert or CurrentMob (NEVER inflate blindly!)
             WHEN w.PreCutoffOpCertAmount > 0 THEN w.PreCutoffOpCertShares
+            WHEN w.CurrentMobAmount > 0 AND w.EffFaceValue > 0 THEN CAST(ROUND(w.CurrentMobAmount / w.EffFaceValue, 0) AS INT)
             ELSE 0
         END,
         ExpectedObAmount = CASE
             WHEN w.OpeningDate > @CutoffDate AND w.OpTxnCount = 0 AND w.PreCutoffOpCertAmount = 0
                 THEN CAST(0 AS DECIMAL(18,2))
-            WHEN w.OpTxnCount > 0 AND ABS(w.OpTxnAmount - w.BackCalcAmount) < 0.01
-                THEN w.OpTxnAmount
+            WHEN w.OpTxnCount > 0 AND w.OpTxnAmount > 0
+                THEN CASE
+                    WHEN w.PostCutoffNetAmount > 0.009
+                         AND ABS(w.OpTxnAmount - w.LiveShareAmount) < 0.01
+                         AND w.BackCalcAmount >= 0
+                    THEN w.BackCalcAmount
+                    ELSE w.OpTxnAmount
+                END
             WHEN w.BackCalcAmount >= 0
+                 AND (w.CurrentMobAmount <= 0 OR w.BackCalcAmount <= w.CurrentMobAmount + 0.009)
                 THEN w.BackCalcAmount
-            WHEN w.OpTxnCount > 0 THEN w.OpTxnAmount
             WHEN w.PreCutoffOpCertAmount > 0 THEN w.PreCutoffOpCertAmount
+            WHEN w.CurrentMobAmount > 0 THEN w.CurrentMobAmount
             ELSE CAST(0 AS DECIMAL(18,2))
         END,
         NeedsManualReview = CASE
-            WHEN w.BackCalcAmount < -0.01 THEN 1
+            -- Flag only when no authoritative OpTxn exists AND BackCalc is negative or unexpectedly exceeds CurrentMob
+            WHEN w.OpTxnCount = 0 AND (w.BackCalcAmount < -0.01 OR (w.CurrentMobAmount > 0 AND w.BackCalcAmount > w.CurrentMobAmount + 0.009))
+                THEN 1
+            ELSE 0
+        END
+    FROM #ShareObWork w;
+
+    -- Compute Expected Live Share Total & detect stale ShareAccounts.TotalShareAmount (e.g. cancelled certs left TotalShareAmount at 4150 while true live is 500)
+    UPDATE w
+    SET
+        ExpectedLiveShares = w.ExpectedObShares + w.PostCutoffNetShares,
+        ExpectedLiveAmount = CAST(w.ExpectedObAmount + w.PostCutoffNetAmount AS DECIMAL(18,2)),
+        ShouldHealLiveTotal = CASE
+            -- Heal stale LiveShareAmount ONLY when BOTH (ExpectedOb + PostCutoffNet) AND NonCancelledCerts unanimously agree!
+            WHEN w.NeedsManualReview = 0
+                 AND (w.ExpectedObAmount + w.PostCutoffNetAmount) >= 0
+                 AND ABS((w.ExpectedObAmount + w.PostCutoffNetAmount) - w.NonCancelledCertAmount) < 0.01
+                 AND (w.NonCancelledCertAmount > 0 OR (w.ExpectedObAmount + w.PostCutoffNetAmount) = 0)
+                 AND ABS(w.LiveShareAmount - (w.ExpectedObAmount + w.PostCutoffNetAmount)) >= 0.01
+                THEN 1
             ELSE 0
         END
     FROM #ShareObWork w;
@@ -306,7 +460,8 @@ BEGIN TRY
              WHEN w.OpTxnCount = 1 AND ABS(w.OpTxnAmount - w.ExpectedObAmount) >= 0.01 THEN ';HEAL_OP_TXN'
              ELSE '' END +
         CASE WHEN ABS(w.CurrentMobAmount - w.ExpectedObAmount) >= 0.01 OR w.CurrentMobCount > 1 THEN ';HEAL_MOB'
-             ELSE '' END,
+             ELSE '' END +
+        CASE WHEN w.ShouldHealLiveTotal = 1 THEN ';HEAL_STALE_LIVE_TOTAL' ELSE '' END,
         1, 1, ''
     ))
     FROM #ShareObWork w
@@ -317,9 +472,10 @@ BEGIN TRY
           OR (w.OpTxnCount = 1 AND ABS(w.OpTxnAmount - w.ExpectedObAmount) >= 0.01)
           OR ABS(w.CurrentMobAmount - w.ExpectedObAmount) >= 0.01
           OR w.CurrentMobCount > 1
+          OR w.ShouldHealLiveTotal = 1
       );
 
-    -- Log any anomalous accounts (BackCalc < 0) without mutating them
+    -- Log any anomalous accounts without mutating them (only once per account if not already logged)
     INSERT INTO dbo.ShareObRepairAuditLog (
         RunBatchId, CutoffDate, ShareAccountId, MemberId, CustomerId, MemberCode, LegacyMemberNo,
         ActionTaken, OldMobAmount, NewMobAmount, OldOpTxnAmount, NewOpTxnAmount,
@@ -327,11 +483,17 @@ BEGIN TRY
     )
     SELECT
         @RunBatchId, @CutoffDate, w.ShareAccountId, w.MemberId, w.CustomerId, w.MemberCode, w.LegacyMemberNo,
-        N'SKIPPED_NEGATIVE_BACKCALC', w.CurrentMobAmount, w.CurrentMobAmount, w.OpTxnAmount, w.OpTxnAmount,
+        N'SKIPPED_ANOMALOUS_BACKCALC', w.CurrentMobAmount, w.CurrentMobAmount, w.OpTxnAmount, w.OpTxnAmount,
         w.LiveShareAmount, w.PostCutoffNetAmount, 0, N'NEEDS_MANUAL_REVIEW',
-        N'LiveShareAmount minus PostCutoffShareTxnNet is negative; skipped auto-repair for manual review.'
+        N'No OpeningBalance txn found and LiveShareAmount - PostCutoffNet is negative or exceeds CurrentMob; skipped auto-repair for manual review.'
     FROM #ShareObWork w
-    WHERE w.NeedsManualReview = 1;
+    WHERE w.NeedsManualReview = 1
+      AND NOT EXISTS (
+          SELECT 1 FROM dbo.ShareObRepairAuditLog prev
+          WHERE prev.ShareAccountId = w.ShareAccountId
+            AND prev.Status = N'NEEDS_MANUAL_REVIEW'
+            AND ABS(prev.OldMobAmount - w.CurrentMobAmount) < 0.01
+      );
 
     -- 5A. Repair Step A: Revert post-cutoff certificates wrongly marked Status = 'OpeningBalance' back to 'Active'
     UPDATE sc
@@ -360,7 +522,7 @@ BEGIN TRY
       AND w.ExpectedObAmount > 0
       AND w.OpTxnCount = 0;
 
-    -- 5B.2: Heal single corrupted OpeningBalance ShareTransaction (when inflated by older Bulk/Update bug)
+    -- 5B.2: Heal single corrupted OpeningBalance ShareTransaction (ONLY verified credit-inflation deflation!)
     UPDATE t
     SET t.NumberOfShares = w.ExpectedObShares,
         t.Amount = w.ExpectedObAmount,
@@ -373,7 +535,6 @@ BEGIN TRY
       AND ABS(w.OpTxnAmount - w.ExpectedObAmount) >= 0.01;
 
     -- 5C. Repair Step C: Heal MemberOpeningBalances on Share Capital Ledgers
-    -- 5C.1: Delete duplicate MemberOpeningBalances rows per member on Share Capital Ledgers (keep lowest ID)
     ;WITH MobRanked AS (
         SELECT
             mo.MemberOpeningBalanceID,
@@ -391,7 +552,6 @@ BEGIN TRY
     INNER JOIN MobRanked r ON r.MemberOpeningBalanceID = mo.MemberOpeningBalanceID
     WHERE r.rn > 1;
 
-    -- 5C.2: Delete erroneous MemberOpeningBalances for purely post-cutoff new members (ExpectedObAmount = 0)
     DELETE mo
     FROM dbo.MemberOpeningBalances mo
     INNER JOIN @ShareLedgers sl ON sl.LedgerID = mo.LedgerID
@@ -401,7 +561,6 @@ BEGIN TRY
       AND w.ExpectedObAmount < 0.01
       AND w.CurrentMobAmount >= 0.01;
 
-    -- 5C.3: Update existing primary MemberOpeningBalances row to exact ExpectedObAmount
     UPDATE mo
     SET mo.Amount = w.ExpectedObAmount,
         mo.BalanceType = 'Cr',
@@ -416,7 +575,6 @@ BEGIN TRY
       AND w.ExpectedObAmount >= 0.01
       AND (ABS(mo.Amount - w.ExpectedObAmount) >= 0.01 OR mo.BalanceType <> 'Cr' OR ISNULL(mo.BranchID, 0) <> w.BranchId);
 
-    -- 5C.4: Insert missing MemberOpeningBalances row for legacy members who have ExpectedObAmount > 0 and no MOB row
     INSERT INTO dbo.MemberOpeningBalances (
         MemberID, CustomerID, LedgerID, BranchID, Amount, BalanceType, CreatedBy, CreatedOn
     )
@@ -440,6 +598,14 @@ BEGIN TRY
              OR (w.CustomerId IS NOT NULL AND mo.CustomerID = w.CustomerId)
       );
 
+    -- 5C-Live: Repair stale ShareAccounts.TotalShareAmount ONLY when BOTH (ExpectedOb + PostCutoffNet) AND NonCancelledCerts agree!
+    UPDATE sa
+    SET sa.TotalShareCount = w.ExpectedLiveShares,
+        sa.TotalShareAmount = w.ExpectedLiveAmount
+    FROM dbo.ShareAccounts sa
+    INNER JOIN #ShareObWork w ON w.ShareAccountId = sa.ShareAccountId
+    WHERE w.ShouldHealLiveTotal = 1;
+
     -- 5D. Write permanent audit log for every healed account
     DECLARE @HealedCount INT = 0;
     DECLARE @TotalMobReduction DECIMAL(18,2) = 0;
@@ -462,11 +628,14 @@ BEGIN TRY
         w.ExpectedObAmount,
         w.OpTxnAmount,
         CASE WHEN w.OpTxnCount <= 1 THEN w.ExpectedObAmount ELSE w.OpTxnAmount END,
-        w.LiveShareAmount,
+        CASE WHEN w.ShouldHealLiveTotal = 1 THEN w.ExpectedLiveAmount ELSE w.LiveShareAmount END,
         w.PostCutoffNetAmount,
         w.PostCertMarkedAsObCount,
         N'HEALED',
-        N'Restored exact pre-cutoff Opening Balance without altering live ShareAccounts.TotalShareAmount.'
+        CASE WHEN w.ShouldHealLiveTotal = 1
+             THEN N'Restored pre-cutoff OB and reconciled stale ShareAccounts.TotalShareAmount (' + CAST(w.LiveShareAmount AS NVARCHAR(30)) + N' -> ' + CAST(w.ExpectedLiveAmount AS NVARCHAR(30)) + N') matching non-cancelled certificates.'
+             ELSE N'Restored exact pre-cutoff Opening Balance without altering live ShareAccounts.TotalShareAmount.'
+        END
     FROM #ShareObWork w
     WHERE w.NeedsManualReview = 0
       AND w.ActionSummary IS NOT NULL
@@ -476,10 +645,10 @@ BEGIN TRY
         @HealedCount = COUNT(*),
         @TotalMobReduction = ISNULL(SUM(OldMobAmount - NewMobAmount), 0)
     FROM dbo.ShareObRepairAuditLog
-    WHERE RunBatchId = @RunBatchId AND Status = N'HEALED';
+    WHERE RunBatchId = @RunBatchId AND Status IN (N'HEALED', N'ROLLED_BACK_INFLATION');
 
-    -- 5E. Re-sync BranchLedgerOpeningBalances for Share Capital Ledgers (when healed > 0 and OB is not frozen)
-    IF @HealedCount > 0 AND @IsObLocked = 0 AND OBJECT_ID(N'dbo.BranchLedgerOpeningBalances', N'U') IS NOT NULL
+    -- 5E. Re-sync BranchLedgerOpeningBalances for Share Capital Ledgers (whenever any rollback or heal occurred and OB is not locked)
+    IF (@HealedCount > 0 OR @RolledBackCount > 0) AND @IsObLocked = 0 AND OBJECT_ID(N'dbo.BranchLedgerOpeningBalances', N'U') IS NOT NULL
     BEGIN
         ;WITH BranchMobSums AS (
             SELECT
@@ -535,7 +704,7 @@ BEGIN TRY
 
         PRINT '  -> Re-synced BranchLedgerOpeningBalances for Share Capital Ledger(s) in FY #' + CAST(@InitialFyId AS NVARCHAR(20)) + '.';
     END
-    ELSE IF @HealedCount > 0 AND @IsObLocked = 1
+    ELSE IF (@HealedCount > 0 OR @RolledBackCount > 0) AND @IsObLocked = 1
     BEGIN
         PRINT '  [NOTE] Opening Balance Freeze Lock is ON; BranchLedgerOpeningBalances was preserved untouched.';
     END
@@ -543,7 +712,8 @@ BEGIN TRY
     COMMIT TRANSACTION;
 
     DECLARE @ManualReviewCount INT = (SELECT COUNT(*) FROM dbo.ShareObRepairAuditLog WHERE RunBatchId = @RunBatchId AND Status = N'NEEDS_MANUAL_REVIEW');
-    PRINT '  [SUCCESS] Share OB Auto-Heal Complete | Healed Accounts: ' + CAST(@HealedCount AS NVARCHAR(20))
+    PRINT '  [SUCCESS] Share OB Auto-Heal v2 Complete | Rolled Back: ' + CAST(@RolledBackCount AS NVARCHAR(20))
+        + ' | Healed Entries: ' + CAST(@HealedCount AS NVARCHAR(20))
         + ' | Net Inflation Removed: Rs. ' + CAST(@TotalMobReduction AS NVARCHAR(30))
         + ' | Manual Review Flagged: ' + CAST(@ManualReviewCount AS NVARCHAR(20));
     PRINT '  -> Full audit trail saved in [dbo].[ShareObRepairAuditLog] (Batch: ' + CAST(@RunBatchId AS NVARCHAR(50)) + ').';
@@ -552,7 +722,7 @@ BEGIN CATCH
     IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
     DECLARE @ErrMsg NVARCHAR(4000) = ERROR_MESSAGE();
     DECLARE @ErrLine INT = ERROR_LINE();
-    PRINT '  [ERROR] Share OB Auto-Heal failed at line ' + CAST(@ErrLine AS NVARCHAR(20)) + ': ' + @ErrMsg;
+    PRINT '  [ERROR] Share OB Auto-Heal v2 failed at line ' + CAST(@ErrLine AS NVARCHAR(20)) + ': ' + @ErrMsg;
     THROW;
 END CATCH;
 GO

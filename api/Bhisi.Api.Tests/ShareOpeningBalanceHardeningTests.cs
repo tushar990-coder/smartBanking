@@ -381,5 +381,57 @@ namespace Bhisi.Api.Tests
             Assert.Equal(5000m, row.Balance);
             Assert.Equal(1, await db.MemberOpeningBalances.CountAsync(m => m.MemberID == 1 && m.LedgerID == 601));
         }
+
+        [Fact]
+        public async Task GetOpeningBalances_PreservesOriginalOpeningAmount_WhenPostCutoffWithdrawalReducedCertShares()
+        {
+            using var db = CreateDbContext(nameof(GetOpeningBalances_PreservesOriginalOpeningAmount_WhenPostCutoffWithdrawalReducedCertShares));
+            await SeedBaseAsync(db);
+
+            // Exact Bambavade Urban MEM0138 state after v2.6.66 heal:
+            // CERT-0127 originally had 2325 shares @ ₹1, reduced to 500 by 13/04 Share Withdrawal of 1825,
+            // while OpeningBalance ShareTransaction holds original 2325 shares / ₹2325.
+            db.Customers.Add(new Customer { CustomerID = 127, BranchID = 1, CIFNo = "CIF000127", FirstName = "निर्मला", LastName = "सुतार" });
+            db.Members.Add(new Member { MemberID = 138, CustomerID = 127, BranchID = 1, MemberCode = "MEM0138", LegacyMemberNo = "127", MembershipType = "Regular", Status = "Active" });
+            db.ShareAccounts.Add(new ShareAccount
+            {
+                ShareAccountId = 127,
+                AccountNo = "SA-0127",
+                MemberId = 138,
+                CustomerID = 127,
+                OpeningDate = new DateTime(2026, 3, 31),
+                TotalShareCount = 500,
+                TotalShareAmount = 500m,
+                Status = "Active",
+                Certificates = new List<ShareCertificate>
+                {
+                    new ShareCertificate
+                    {
+                        CertificateId = 127, CertificateNo = "CERT-0127", IssueDate = DateTime.MinValue,
+                        FromShareNo = 893266, ToShareNo = 895590, NumberOfShares = 500, FaceValue = 1m, Status = "OpeningBalance", CustomerID = 127
+                    },
+                    new ShareCertificate
+                    {
+                        CertificateId = 678, CertificateNo = "CERT-2026-00678", IssueDate = new DateTime(2026, 4, 13),
+                        FromShareNo = 2016539, ToShareNo = 2018363, NumberOfShares = 1825, FaceValue = 1m, Status = "Cancelled", CustomerID = 127
+                    }
+                },
+                Transactions = new List<ShareTransaction>
+                {
+                    new ShareTransaction { CustomerID = 127, TransactionDate = new DateTime(2026, 3, 31), TransactionType = "OpeningBalance", NumberOfShares = 2325, Amount = 2325m },
+                    new ShareTransaction { CustomerID = 127, TransactionDate = new DateTime(2026, 4, 13), TransactionType = "Withdrawal", NumberOfShares = 1825, Amount = 1825m }
+                }
+            });
+            await db.SaveChangesAsync();
+
+            var ctrl = new ShareAccountsController(db, null!) { ControllerContext = CreateAuthContext() };
+            var res = await ctrl.GetOpeningBalances();
+            var ok = Assert.IsType<OkObjectResult>(res);
+            using var doc = JsonDocument.Parse(JsonSerializer.Serialize(ok.Value));
+
+            Assert.Equal(1, doc.RootElement.GetArrayLength());
+            Assert.Equal(2325, doc.RootElement[0].GetProperty("ShareQuantity").GetInt32());
+            Assert.Equal(2325m, doc.RootElement[0].GetProperty("ShareAmount").GetDecimal());
+        }
     }
 }

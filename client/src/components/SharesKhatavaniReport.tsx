@@ -173,14 +173,18 @@ export default function SharesKhatavaniReport() {
 
     let sr = 1;
     transactions.forEach((tx: any) => {
+      const txDate = tx.date || tx.voucherDate;
+      const drVal = Number(tx.debit ?? tx.debitAmount ?? 0);
+      const crVal = Number(tx.credit ?? tx.creditAmount ?? 0);
+      const balVal = Number(tx.balance ?? tx.runningBalance ?? 0);
       excelData.push({
         'अ.क्र.': sr++,
-        'दिनांक': formatDisplayDate(tx.voucherDate),
+        'दिनांक': formatDisplayDate(txDate),
         'व्हाउचर क्र.': tx.voucherNo || '-',
-        'तपशील': tx.narration || tx.particulars || '-',
-        'नावे रक्कम (Debit ₹)': tx.debitAmount || 0,
-        'जमा रक्कम (Credit ₹)': tx.creditAmount || 0,
-        'शिल्लक (Balance ₹)': tx.runningBalance || 0
+        'तपशील': tx.particulars || tx.narration || '-',
+        'नावे रक्कम (Debit ₹)': drVal,
+        'जमा रक्कम (Credit ₹)': crVal,
+        'शिल्लक (Balance ₹)': balVal
       });
     });
 
@@ -371,31 +375,37 @@ export default function SharesKhatavaniReport() {
               </td>
             </tr>
           ) : (
-            transactions.map((tx: any, idx: number) => (
+            transactions.map((tx: any, idx: number) => {
+              const txDate = tx.date || tx.voucherDate;
+              const drVal = Number(tx.debit ?? tx.debitAmount ?? 0);
+              const crVal = Number(tx.credit ?? tx.creditAmount ?? 0);
+              const balVal = Number(tx.balance ?? tx.runningBalance ?? 0);
+              return (
               <tr key={tx.voucherDetailID || idx} className="hover:bg-slate-50 text-slate-900 text-[11px]">
                 <td className="border border-slate-900 py-1 px-1 text-center font-mono font-medium">
                   {idx + 1}
                 </td>
                 <td className="border border-slate-900 py-1 px-2 text-center font-mono">
-                  {formatDisplayDate(tx.voucherDate)}
+                  {formatDisplayDate(txDate)}
                 </td>
                 <td className="border border-slate-900 py-1 px-2 text-center font-mono font-bold text-slate-900">
                   {tx.voucherNo || '-'}
                 </td>
                 <td className="border border-slate-900 py-1 px-3">
-                  {tx.narration || tx.particulars || '-'}
+                  {tx.particulars || tx.narration || '-'}
                 </td>
                 <td className="border border-slate-900 py-1 px-2 cbs-num-cell cbs-amt-dr">
-                  {tx.debitAmount > 0 ? fmtCurrency(tx.debitAmount) : '-'}
+                  {drVal > 0 ? fmtCurrency(drVal) : '-'}
                 </td>
                 <td className="border border-slate-900 py-1 px-2 cbs-num-cell cbs-amt-cr">
-                  {tx.creditAmount > 0 ? fmtCurrency(tx.creditAmount) : '-'}
+                  {crVal > 0 ? fmtCurrency(crVal) : '-'}
                 </td>
                 <td className="border border-slate-900 py-1 px-2 cbs-num-cell cbs-amt-bal">
-                  {fmtCurrency(tx.runningBalance)}
+                  {fmtCurrency(balVal)}
                 </td>
               </tr>
-            ))
+              );
+            })
           )}
         </tbody>
         <tfoot>

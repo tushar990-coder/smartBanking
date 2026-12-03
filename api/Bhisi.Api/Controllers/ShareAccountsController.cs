@@ -1069,18 +1069,29 @@ namespace Bhisi.Api.Controllers
                             .ToList();
                     }
 
-                    // If account has opening certificates, list EACH opening certificate so user can see, edit, and delete individual OB entries
+                    // If account has opening certificates, list EACH opening certificate so user can see, edit, and delete individual OB entries.
+                    // Guard: If a post-cutoff partial Share Withdrawal mutated the OpeningBalance cert's NumberOfShares downward
+                    // (e.g. 2325 -> 500), restore the authoritative 31/03 OpeningBalance ShareTransaction count/amount for display!
+                    var opTxnsForDisplay = s.Transactions?
+                        .Where(t => string.Equals(t.TransactionType, "OpeningBalance", StringComparison.OrdinalIgnoreCase))
+                        .OrderBy(t => t.TransactionId)
+                        .ToList() ?? new List<ShareTransaction>();
+                    decimal opCertsSumAmt = opCerts.Sum(c => c.NumberOfShares * (c.FaceValue > 0 ? c.FaceValue : defaultSchemeFaceVal));
+                    decimal opTxnsSumAmt = opTxnsForDisplay.Sum(t => t.Amount);
+                    int opTxnsSumShares = opTxnsForDisplay.Sum(t => t.NumberOfShares);
+                    bool certReducedByPostWithdrawal = opCerts.Count == 1 && opTxnsForDisplay.Count > 0 && opTxnsSumAmt > opCertsSumAmt + 0.01m;
+
                     if (opCerts.Any())
                     {
                         for (int i = 0; i < opCerts.Count; i++)
                         {
                             var cert = opCerts[i];
-                            int shareQuantity = cert.NumberOfShares;
                             decimal faceValue = cert.FaceValue > 0 ? cert.FaceValue : defaultSchemeFaceVal;
-                            decimal shareAmount = shareQuantity * faceValue;
+                            int shareQuantity = certReducedByPostWithdrawal ? opTxnsSumShares : cert.NumberOfShares;
+                            decimal shareAmount = certReducedByPostWithdrawal ? opTxnsSumAmt : (shareQuantity * faceValue);
                             DateTime openingDate = cert.IssueDate != DateTime.MinValue && cert.IssueDate.Year > 1900
                                 ? cert.IssueDate
-                                : s.OpeningDate;
+                                : (opTxnsForDisplay.FirstOrDefault()?.TransactionDate ?? s.OpeningDate);
 
                             // Attach opening dividend payable to the primary entry of the account
                             decimal divPayable = (i == 0) ? openingDivVal : 0;

@@ -156,6 +156,33 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
   const [selectedCustomerId, setSelectedCustomerId] = useState<number | ''>('');
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
 
+  // Share Schemes Master (Dynamic Face Value, Entrance Fee, Building Fund, Min/Max Shares)
+  const [shareSchemes, setShareSchemes] = useState<any[]>([]);
+  const [selectedShareSchemeId, setSelectedShareSchemeId] = useState<number | ''>('');
+
+  const activeShareScheme = React.useMemo(() => {
+    if (!shareSchemes.length) return null;
+    if (selectedShareSchemeId) {
+      const found = shareSchemes.find(s => Number(s.shareSchemeId) === Number(selectedShareSchemeId));
+      if (found) return found;
+    }
+    const activeOnly = shareSchemes.filter(s => s?.isActive);
+    const pool = activeOnly.length > 0 ? activeOnly : shareSchemes;
+    return [...pool].sort((a, b) => Number(b.shareSchemeId || 0) - Number(a.shareSchemeId || 0))[0] || null;
+  }, [shareSchemes, selectedShareSchemeId]);
+
+  const resolveShareSchemeForType = (schemesList: any[], mType?: string) => {
+    if (!Array.isArray(schemesList) || schemesList.length === 0) return null;
+    const activeOnly = schemesList.filter(s => s?.isActive);
+    const pool = activeOnly.length > 0 ? activeOnly : schemesList;
+    const sorted = [...pool].sort((a, b) => Number(b.shareSchemeId || 0) - Number(a.shareSchemeId || 0));
+    if (mType) {
+      const exact = sorted.find(s => (s.memberType || '').toLowerCase() === mType.toLowerCase());
+      if (exact) return exact;
+    }
+    return sorted[0] || null;
+  };
+
   // Share Allotment & Admission Fees Configuration
   const [shareConfig, setShareConfig] = useState<{
     allotmentDate: string;
@@ -269,6 +296,7 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
   useEffect(() => {
     isMountedRef.current = true;
     fetchNextMemberCode();
+    fetchShareSchemes();
     fetchNextShareConfig();
     fetchBranches();
     const timer = setTimeout(() => {
@@ -299,9 +327,41 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
     }
   }, [cbsDate]);
 
-  const fetchNextShareConfig = async () => {
+  const applyShareScheme = (scheme: any) => {
+    if (!scheme) return;
+    setSelectedShareSchemeId(Number(scheme.shareSchemeId));
+    setShareConfig(prev => ({
+      ...prev,
+      faceValue: Number(scheme.shareFaceValue) > 0 ? Number(scheme.shareFaceValue) : 100,
+      admissionFee: scheme.entranceFee != null ? Number(scheme.entranceFee) : prev.admissionFee,
+      buildingFund: scheme.buildingFund != null ? Number(scheme.buildingFund) : prev.buildingFund
+    }));
+  };
+
+  const fetchShareSchemes = async () => {
     try {
-      const response = await fetch('/api/ShareAccounts/NextShareConfig', { headers: getAuthHeaders() });
+      const response = await fetch('/api/ShareSchemes', { headers: getAuthHeaders() });
+      if (response.ok && isMountedRef.current) {
+        const raw = await response.json();
+        const list = Array.isArray(raw) ? raw : (raw?.value || []);
+        setShareSchemes(list);
+        const defaultScheme = resolveShareSchemeForType(list, formData.membershipType);
+        if (defaultScheme) {
+          applyShareScheme(defaultScheme);
+        }
+      }
+    } catch (e) {
+      console.error("Error fetching share schemes:", e);
+    }
+  };
+
+  const fetchNextShareConfig = async (schemeId?: number, memberType?: string) => {
+    try {
+      const params = new URLSearchParams();
+      if (schemeId) params.set('shareSchemeId', String(schemeId));
+      if (memberType) params.set('memberType', memberType);
+      const qs = params.toString();
+      const response = await fetch(`/api/ShareAccounts/NextShareConfig${qs ? `?${qs}` : ''}`, { headers: getAuthHeaders() });
       if (response.ok && isMountedRef.current) {
         const data = await response.json();
         if (data && isMountedRef.current) {
@@ -312,6 +372,17 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
             nextFromShareNo: data.nextFromShareNo || prev.nextFromShareNo || 1,
             nextLegacyMemberNo: nextLegacy || prev.nextLegacyMemberNo || '1'
           }));
+          if (!editingId) {
+            if (data.shareSchemeId && !selectedShareSchemeId) {
+              setSelectedShareSchemeId(Number(data.shareSchemeId));
+            }
+            setShareConfig(prev => ({
+              ...prev,
+              faceValue: Number(data.faceValue) > 0 ? Number(data.faceValue) : prev.faceValue,
+              admissionFee: data.entranceFee != null ? Number(data.entranceFee) : prev.admissionFee,
+              buildingFund: data.buildingFund != null ? Number(data.buildingFund) : prev.buildingFund
+            }));
+          }
           setFormData(prev => ({
             ...prev,
             legacyMemberNo: (!editingId && !prev.legacyMemberNo) ? (nextLegacy || prev.legacyMemberNo || '1') : prev.legacyMemberNo
@@ -752,8 +823,9 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
         birthDate: formData.birthDate ? new Date(formData.birthDate).toISOString() : null,
         membershipType: formData.membershipType || 'Regular',
         status: formData.status || 'Active',
+        shareSchemeId: selectedShareSchemeId ? Number(selectedShareSchemeId) : (activeShareScheme?.shareSchemeId ? Number(activeShareScheme.shareSchemeId) : null),
         numberOfShares: Number(shareConfig.numberOfShares) || 0,
-        shareFaceValue: Number(shareConfig.faceValue) || 100,
+        shareFaceValue: Number(shareConfig.faceValue) || Number(activeShareScheme?.shareFaceValue) || 100,
         allotmentDate: shareConfig.allotmentDate ? new Date(shareConfig.allotmentDate).toISOString() : null,
         admissionFee: Number(shareConfig.admissionFee) || 0,
         buildingFund: Number(shareConfig.buildingFund) || 0,
@@ -934,12 +1006,14 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
     setEditingId(null);
     setSelectedCustomerId('');
     setSelectedCustomer(null);
+    const defaultScheme = resolveShareSchemeForType(shareSchemes, 'Regular');
+    setSelectedShareSchemeId(defaultScheme?.shareSchemeId ? Number(defaultScheme.shareSchemeId) : '');
     setShareConfig({
       allotmentDate: cbsDate,
       numberOfShares: '',
-      faceValue: 100,
-      admissionFee: 10,
-      buildingFund: 0,
+      faceValue: Number(defaultScheme?.shareFaceValue) > 0 ? Number(defaultScheme.shareFaceValue) : 100,
+      admissionFee: defaultScheme?.entranceFee != null ? Number(defaultScheme.entranceFee) : 10,
+      buildingFund: defaultScheme?.buildingFund != null ? Number(defaultScheme.buildingFund) : 0,
       paymentMode: 'Cash',
       savingAccountId: '',
       bankLedgerId: 0
@@ -1324,10 +1398,14 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
                   onChange={e => {
                     const mType = e.target.value;
                     setFormData(prev => ({ ...prev, membershipType: mType }));
+                    const matchedScheme = resolveShareSchemeForType(shareSchemes, mType);
+                    if (matchedScheme) {
+                      applyShareScheme(matchedScheme);
+                    }
                     if (mType === 'Nominal') {
                       setShareConfig(prev => ({ ...prev, numberOfShares: 0 }));
                     } else if (shareConfig.numberOfShares === 0) {
-                      setShareConfig(prev => ({ ...prev, numberOfShares: 10 }));
+                      setShareConfig(prev => ({ ...prev, numberOfShares: matchedScheme?.minSharesCount || 1 }));
                     }
                   }}
                   required
@@ -1438,11 +1516,39 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
 
           {/* Section 4: Share Allotment, Fees & Payment Method */}
           <div className="bg-white p-3.5 rounded-sm border border-gray-200 border-t-2 border-primary space-y-2.5">
-            <div className="flex items-center justify-between border-b border-gray-200 pb-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 pb-1.5">
               <div className="flex items-center gap-1.5">
                 <IndianRupee className="w-4 h-4 text-primary" />
                 <h2 className="text-xs font-bold text-primary">४. भाग भांडवल वाटप, प्रवेश शुल्क व भरणा तपशील (Share Allotment, Admission Fees & Payment Method)</h2>
               </div>
+              {shareSchemes.length > 0 && (
+                <div className="flex items-center gap-1.5">
+                  <label className="text-[10.5px] font-bold text-slate-600 whitespace-nowrap">शेअर योजना (Scheme):</label>
+                  <select
+                    value={selectedShareSchemeId}
+                    disabled={!!editingId}
+                    onChange={e => {
+                      const sId = Number(e.target.value);
+                      const matched = shareSchemes.find(s => Number(s.shareSchemeId) === sId);
+                      if (matched) {
+                        applyShareScheme(matched);
+                        if (matched.memberType && ['Regular', 'Associate', 'Nominal', 'Sympathizer'].includes(matched.memberType)) {
+                          setFormData(prev => ({ ...prev, membershipType: matched.memberType }));
+                        }
+                      } else {
+                        setSelectedShareSchemeId('');
+                      }
+                    }}
+                    className="text-[11px] border border-primary/40 rounded-sm px-2 py-0.5 bg-amber-50/40 text-primary font-bold focus:outline-none focus:ring-1 focus:ring-primary h-[26px]"
+                  >
+                    {(shareSchemes.some(s => s?.isActive) ? shareSchemes.filter(s => s?.isActive) : shareSchemes).map(s => (
+                      <option key={s.shareSchemeId} value={s.shareSchemeId}>
+                        {s.schemeCode} - {s.schemeName} (₹{Number(s.shareFaceValue || 0).toLocaleString('en-IN')}/शेअर)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2.5">
@@ -1462,9 +1568,10 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
                 <label className={labelClass}>शेअर्स संख्या (Qty) <span className="text-red-500">*</span></label>
                 <input
                   type="number"
-                  min="1"
+                  min={formData.membershipType === 'Nominal' ? 0 : (activeShareScheme?.minSharesCount || 1)}
+                  max={activeShareScheme?.maxSharesCount || undefined}
                   required
-                  placeholder="उदा. 10"
+                  placeholder={activeShareScheme ? `उदा. ${activeShareScheme.minSharesCount || 1}` : 'उदा. 10'}
                   value={shareConfig.numberOfShares}
                   onChange={e => {
                     const val = e.target.value === '' ? '' : Math.max(0, parseInt(e.target.value) || 0);
@@ -1472,7 +1579,9 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
                   }}
                   className={`${inputClass} font-mono font-bold text-right text-primary`}
                 />
-                <span className="text-[10px] text-slate-500 font-semibold">(@ ₹{shareConfig.faceValue}/शेअर)</span>
+                <span className="text-[10px] text-slate-500 font-semibold">
+                  (@ ₹{shareConfig.faceValue}/शेअर{activeShareScheme ? ` | किमान ${activeShareScheme.minSharesCount ?? 1} - कमाल ${activeShareScheme.maxSharesCount ?? 1000}` : ''})
+                </span>
               </div>
 
               <div>
@@ -2064,8 +2173,10 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
                   fromShareNo: 1,
                   toShareNo: previewCertModal.shares || 10,
                   numberOfShares: previewCertModal.shares || 10,
-                  faceValue: 100,
-                  totalAmount: previewCertModal.amount || 1000,
+                  faceValue: (previewCertModal.shares && previewCertModal.amount)
+                    ? Math.round(previewCertModal.amount / previewCertModal.shares)
+                    : (Number(shareConfig.faceValue) || 100),
+                  totalAmount: previewCertModal.amount || ((previewCertModal.shares || 10) * (Number(shareConfig.faceValue) || 100)),
                   status: 'Active',
                   printCount: 1
                 }}

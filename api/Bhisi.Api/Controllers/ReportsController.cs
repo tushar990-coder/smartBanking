@@ -3580,17 +3580,9 @@ namespace Bhisi.Api.Controllers
 
             var voucherDetails = await query.ToListAsync();
 
-            var activeShareMemberIds = isShareLedger
-                ? await _context.ShareAccounts.Where(s => s.TotalShareCount > 0).Select(s => s.MemberId).ToHashSetAsync()
-                : null;
-            var activeShareCustomerIds = isShareLedger
-                ? await _context.ShareAccounts.Where(s => s.TotalShareCount > 0 && s.CustomerID > 0).Select(s => s.CustomerID).ToHashSetAsync()
-                : null;
-
             var memberCustomerIds = members.Where(m => m.CustomerID.HasValue).Select(m => m.CustomerID!.Value).ToHashSet();
 
             var result = new List<MemberBalanceReportDto>();
-            var orphanMobsToRemove = new List<MemberOpeningBalance>();
 
             foreach (var member in members)
             {
@@ -3606,17 +3598,6 @@ namespace Bhisi.Api.Controllers
                     custId.HasValue
                         ? (vd.CustomerID.HasValue ? vd.CustomerID.Value == custId.Value : vd.MemberID == memId)
                         : (!vd.CustomerID.HasValue && vd.MemberID == memId)).ToList();
-
-                if (matchingObs.Count > 0 && isShareLedger)
-                {
-                    bool hasActiveShares = (activeShareMemberIds != null && activeShareMemberIds.Contains(memId)) ||
-                                           (custId.HasValue && activeShareCustomerIds != null && activeShareCustomerIds.Contains(custId.Value));
-                    if (!hasActiveShares && matchingVds.Count == 0)
-                    {
-                        orphanMobsToRemove.AddRange(matchingObs);
-                        continue;
-                    }
-                }
 
                 decimal obNet = matchingObs.Sum(ob => ob.BalanceType == "Dr" ? ob.Amount : -ob.Amount);
                 decimal drSum = matchingVds.Where(vd => vd.DrCr == "Dr").Sum(vd => vd.Amount);
@@ -3679,16 +3660,6 @@ namespace Bhisi.Api.Controllers
                         });
                     }
                 }
-            }
-
-            if (orphanMobsToRemove.Any())
-            {
-                try
-                {
-                    _context.MemberOpeningBalances.RemoveRange(orphanMobsToRemove);
-                    await _context.SaveChangesAsync();
-                }
-                catch { }
             }
 
             return Ok(result.OrderBy(r => r.MemberCode).ToList());
@@ -6509,9 +6480,29 @@ namespace Bhisi.Api.Controllers
             obDr += prevVouchersRaw.Where(vd => vd.DrCr == "Dr").Sum(vd => vd.Amount);
             obCr += prevVouchersRaw.Where(vd => vd.DrCr == "Cr").Sum(vd => vd.Amount);
 
+            // Resolve effective Share Face Value for this member/scheme (never hardcode ₹100)
+            int? memberShareAccId = null;
+            if (resolvedMemberId.HasValue && resolvedMemberId.Value > 0)
+            {
+                memberShareAccId = await _context.ShareAccounts.AsNoTracking()
+                    .Where(s => s.MemberId == resolvedMemberId.Value)
+                    .Select(s => (int?)s.ShareAccountId)
+                    .FirstOrDefaultAsync();
+            }
+            else if (resolvedCustomerId.HasValue && resolvedCustomerId.Value > 0)
+            {
+                memberShareAccId = await _context.ShareAccounts.AsNoTracking()
+                    .Where(s => s.CustomerID == resolvedCustomerId.Value)
+                    .Select(s => (int?)s.ShareAccountId)
+                    .FirstOrDefaultAsync();
+            }
+            decimal effectiveShareFaceVal = await Helpers.ShareLedgerHelper.GetEffectiveShareFaceValueAsync(
+                _context, memberType: member?.MembershipType, shareAccountId: memberShareAccId);
+            if (effectiveShareFaceVal <= 0m) effectiveShareFaceVal = 100m;
+
             decimal runningBalance = obCr - obDr; // Positive means Cr balance, negative means Dr balance
             decimal openingNetBalance = obCr - obDr;
-            int openingShares = (int)(Math.Abs(openingNetBalance) / 100M);
+            int openingShares = (int)Math.Round(Math.Abs(openingNetBalance) / effectiveShareFaceVal, 0, MidpointRounding.AwayFromZero);
 
             // 2. Current period APPROVED transactions (CustomerID-First)
             var currVouchers = await _context.VoucherDetails.AsNoTracking()
@@ -6536,7 +6527,7 @@ namespace Bhisi.Api.Controllers
 
             foreach (var vd in currVouchers)
             {
-                int sharesQty = (int)(vd.Amount / 100M);
+                int sharesQty = (int)Math.Round(vd.Amount / effectiveShareFaceVal, 0, MidpointRounding.AwayFromZero);
                 if (vd.DrCr == "Cr") 
                 {
                     runningBalance += vd.Amount;
@@ -6550,7 +6541,7 @@ namespace Bhisi.Api.Controllers
                     totalDrShares += sharesQty;
                 }
 
-                int runningSharesCount = (int)(Math.Abs(runningBalance) / 100M);
+                int runningSharesCount = (int)Math.Round(Math.Abs(runningBalance) / effectiveShareFaceVal, 0, MidpointRounding.AwayFromZero);
 
                 transactions.Add(new MemberLedgerTransactionDto
                 {
@@ -6592,7 +6583,7 @@ namespace Bhisi.Api.Controllers
                 TotalCreditShares = totalCrShares,
                 ClosingBalance = Math.Abs(runningBalance),
                 ClosingBalanceType = runningBalance >= 0 ? "Cr" : "Dr",
-                ClosingShares = (int)(Math.Abs(runningBalance) / 100M)
+                ClosingShares = (int)Math.Round(Math.Abs(runningBalance) / effectiveShareFaceVal, 0, MidpointRounding.AwayFromZero)
             };
 
             return Ok(report);

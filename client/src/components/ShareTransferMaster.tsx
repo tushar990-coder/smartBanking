@@ -70,6 +70,10 @@ export default function ShareTransferMaster({ onNavigate, voucherId, isPassingMo
   const { user } = useAuth();
   const activeBusinessDate = user?.businessDate ? user.businessDate.split('T')[0] : new Date().toISOString().split('T')[0];
 
+  // Scheme-driven defaults (Face Value & Transfer Fee from NextShareConfig)
+  const [schemeFaceValue, setSchemeFaceValue] = useState<number>(100);
+  const [schemeTransferFee, setSchemeTransferFee] = useState<number>(0);
+
   // Transfer Form State
   const [transferDate, setTransferDate] = useState<string>(activeBusinessDate);
   const [fromMemberId, setFromMemberId] = useState<string>('');
@@ -205,13 +209,23 @@ export default function ShareTransferMaster({ onNavigate, voucherId, isPassingMo
     setLoading(true);
     try {
       const authHeaders = getAuthHeaders();
-      const [resMembers, resHistory] = await Promise.all([
+      const [resMembers, resHistory, resShareCfg] = await Promise.all([
         fetch('/api/Members', { headers: authHeaders }),
-        fetch('/api/ShareAccounts/TransferHistory', { headers: authHeaders })
+        fetch('/api/ShareAccounts/TransferHistory', { headers: authHeaders }),
+        fetch('/api/ShareAccounts/NextShareConfig', { headers: authHeaders })
       ]);
 
       if (resMembers.ok) setMembers(await resMembers.json());
       if (resHistory.ok) setHistory(await resHistory.json());
+      if (resShareCfg.ok) {
+        const cfg = await resShareCfg.json();
+        if (Number(cfg?.faceValue) > 0) setSchemeFaceValue(Number(cfg.faceValue));
+        if (cfg?.shareTransferFee != null && Number(cfg.shareTransferFee) >= 0) {
+          const feeNum = Number(cfg.shareTransferFee);
+          setSchemeTransferFee(feeNum);
+          setTransferFee(prev => (prev === '0' || prev === '') ? String(feeNum) : prev);
+        }
+      }
     } catch (err) {
       console.error('Failed to fetch data:', err);
     } finally {
@@ -318,7 +332,7 @@ export default function ShareTransferMaster({ onNavigate, voucherId, isPassingMo
     setNumberOfShares('');
     setResolutionNo('');
     setResolutionDate(activeBusinessDate);
-    setTransferFee('0');
+    setTransferFee(String(schemeTransferFee));
     setFeePaymentMode('None');
     setSavingAccountId('');
     setBankLedgerId(0);
@@ -330,8 +344,22 @@ export default function ShareTransferMaster({ onNavigate, voucherId, isPassingMo
     setMessage(null);
   };
 
+  // Resolve effective Face Value from transferor's ShareAccount (certificate / average rate) -> fallback active ShareScheme
+  const activeFaceValue = React.useMemo(() => {
+    const fromAny = fromShareAccount as any;
+    const activeCert = Array.isArray(fromAny?.certificates)
+      ? fromAny.certificates.find((c: any) => c?.status === 'Active' && Number(c?.faceValue) > 0)
+      : null;
+    if (activeCert && Number(activeCert.faceValue) > 0) return Number(activeCert.faceValue);
+    if (fromShareAccount && fromShareAccount.totalShareCount > 0 && fromShareAccount.totalShareAmount > 0) {
+      const avg = Math.round((fromShareAccount.totalShareAmount / fromShareAccount.totalShareCount) * 100) / 100;
+      if (avg > 0) return avg;
+    }
+    return schemeFaceValue > 0 ? schemeFaceValue : 100;
+  }, [fromShareAccount, schemeFaceValue]);
+
   const sharesCount = parseInt(numberOfShares) || 0;
-  const transferAmount = sharesCount * 100;
+  const transferAmount = sharesCount * activeFaceValue;
   const feeAmt = parseFloat(transferFee) || 0;
 
   const handleTransferSubmit = async (e: React.FormEvent) => {
@@ -380,6 +408,7 @@ export default function ShareTransferMaster({ onNavigate, voucherId, isPassingMo
         fromMemberId: fromMemberObj?.memberID || parseInt(fromMemberId),
         toMemberId: toMemberObj?.memberID || parseInt(toMemberId),
         numberOfShares: sharesCount,
+        faceValue: activeFaceValue,
         branchId: resolveWriteBranchId(user),
         transferDate: transferDate ? new Date(transferDate) : null,
         resolutionNo: resolutionNo.trim() || null,
@@ -407,7 +436,7 @@ export default function ShareTransferMaster({ onNavigate, voucherId, isPassingMo
         // Reset form fields
         setNumberOfShares('');
         setResolutionNo('');
-        setTransferFee('0');
+        setTransferFee(String(schemeTransferFee));
         setFeePaymentMode('None');
         setBankLedgerId(0);
         
@@ -736,7 +765,7 @@ export default function ShareTransferMaster({ onNavigate, voucherId, isPassingMo
                     <div className="text-[10px] text-gray-600 flex justify-between pt-1 border-t border-gray-100 font-medium">
                       <span>हस्तांतरणानंतर उर्वरित:</span>
                       <span className="font-bold text-rose-700 font-mono">
-                        {fromShareAccount.totalShareCount - sharesCount} शेअर्स (₹{((fromShareAccount.totalShareCount - sharesCount) * 100).toFixed(2)})
+                        {fromShareAccount.totalShareCount - sharesCount} शेअर्स (₹{Math.max(0, fromShareAccount.totalShareAmount - transferAmount).toFixed(2)})
                       </span>
                     </div>
                   )}
@@ -803,7 +832,7 @@ export default function ShareTransferMaster({ onNavigate, voucherId, isPassingMo
                     <div className="text-[10px] text-emerald-800 flex justify-between pt-1 border-t border-gray-100 font-semibold">
                       <span>हस्तांतरणानंतर नवीन एकूण:</span>
                       <span className="font-bold text-emerald-950 font-mono">
-                        {(toShareAccount?.totalShareCount || 0) + sharesCount} शेअर्स (₹{(((toShareAccount?.totalShareCount || 0) + sharesCount) * 100).toFixed(2)})
+                        {(toShareAccount?.totalShareCount || 0) + sharesCount} शेअर्स (₹{((toShareAccount?.totalShareAmount || 0) + transferAmount).toFixed(2)})
                       </span>
                     </div>
                   )}
@@ -863,7 +892,7 @@ export default function ShareTransferMaster({ onNavigate, voucherId, isPassingMo
                   required
                 />
                 <span className="bg-slate-100 px-2 py-1 rounded-sm border border-slate-300 font-bold text-[10px] text-gray-600 whitespace-nowrap h-[28px] flex items-center">
-                  x ₹100
+                  x ₹{activeFaceValue}
                 </span>
               </div>
             </div>

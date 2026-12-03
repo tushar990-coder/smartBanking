@@ -818,7 +818,9 @@ namespace Bhisi.Api.Controllers
                     }
 
                     decimal shareDeductionAmt = disbursement.ShareDeduction;
-                    int numShares = (int)Math.Floor(shareDeductionAmt / 100m);
+                    decimal effectiveShareFaceVal = await Helpers.ShareLedgerHelper.GetEffectiveShareFaceValueAsync(_context, memberType: "Regular");
+                    int numShares = effectiveShareFaceVal > 0m ? (int)Math.Floor(shareDeductionAmt / effectiveShareFaceVal) : 0;
+                    decimal allottedShareAmt = Math.Round(numShares * effectiveShareFaceVal, 2, MidpointRounding.AwayFromZero);
                     if (numShares > 0 && targetMember != null && memberId.HasValue && memberId.Value > 0)
                     {
                         // 1. Auto-upgrade to Regular (Class A) if existing member was Nominal
@@ -893,7 +895,7 @@ namespace Bhisi.Api.Controllers
                             }
 
                             shAcc.TotalShareCount += numShares;
-                            shAcc.TotalShareAmount += numShares * 100m;
+                            shAcc.TotalShareAmount += allottedShareAmt;
                             _context.Entry(shAcc).State = EntityState.Modified;
 
                             int nextCertCount = await _context.ShareCertificates.CountAsync() + 1;
@@ -911,7 +913,7 @@ namespace Bhisi.Api.Controllers
                                 FromShareNo = nextFromShareNo,
                                 ToShareNo = nextToShareNo,
                                 NumberOfShares = numShares,
-                                FaceValue = 100m,
+                                FaceValue = effectiveShareFaceVal,
                                 IssueDate = cleanDate,
                                 Status = vStatus == "Approved" ? "Active" : "PendingApproval"
                             };
@@ -924,7 +926,7 @@ namespace Bhisi.Api.Controllers
                                 TransactionDate = cleanDate,
                                 TransactionType = "Allotment",
                                 NumberOfShares = numShares,
-                                Amount = numShares * 100m,
+                                Amount = allottedShareAmt,
                                 Narration = $"Loan Disbursement Share Deduction (Cert: {certNo})",
                                 VoucherId = voucher.VoucherID
                             };

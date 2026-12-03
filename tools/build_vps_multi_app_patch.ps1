@@ -211,6 +211,20 @@ if (Test-Path $fdBsHealSource) {
     Write-Host "  -> heal_fd_opening_balance_discrepancy.sql included in database package (UTF-8 BOM)." -ForegroundColor White
 }
 
+# 3.1.5b Auto-Heal Share Opening Balance & GL Discrepancy (All Sansthas) + Read-Only Diagnostic SQL
+$shareObHealSource = Join-Path $workspaceRoot "tools\heal_share_opening_balance_discrepancy.sql"
+if (Test-Path $shareObHealSource) {
+    $shareObHealContent = [System.IO.File]::ReadAllText($shareObHealSource, [System.Text.Encoding]::UTF8)
+    [System.IO.File]::WriteAllText((Join-Path $patchFolder "database\heal_share_opening_balance_discrepancy.sql"), $shareObHealContent, $utf8WithBom)
+    Write-Host "  -> heal_share_opening_balance_discrepancy.sql included in database package (UTF-8 BOM)." -ForegroundColor White
+}
+$shareObDiagSource = Join-Path $workspaceRoot "tools\diagnose_share_opening_balance_mismatch.sql"
+if (Test-Path $shareObDiagSource) {
+    $shareObDiagContent = [System.IO.File]::ReadAllText($shareObDiagSource, [System.Text.Encoding]::UTF8)
+    [System.IO.File]::WriteAllText((Join-Path $patchFolder "database\diagnose_share_opening_balance_mismatch.sql"), $shareObDiagContent, $utf8WithBom)
+    Write-Host "  -> diagnose_share_opening_balance_mismatch.sql included in database package (UTF-8 BOM)." -ForegroundColor White
+}
+
 # 3.1.6 Auto-Heal Universal Database Schema (SourceModule & Joint Holders)
 $univHealSource = Join-Path $workspaceRoot "tools\heal_all_databases_schema.sql"
 if (Test-Path $univHealSource) {
@@ -396,6 +410,7 @@ $branchLedgerOpeningSql = Join-Path $scriptDir "database\create_branch_ledger_op
 $fdOrphanHealSql = Join-Path $scriptDir "database\heal_orphaned_closed_fd_accounts.sql"
 $daybookOrphanHealSql = Join-Path $scriptDir "database\heal_orphan_loan_disbursements_and_collections.sql"
 $fdSbDebitHealSql = Join-Path $scriptDir "database\heal_orphan_fd_sb_debit_transactions.sql"
+$shareObHealSql = Join-Path $scriptDir "database\heal_share_opening_balance_discrepancy.sql"
 $backendSource = Join-Path $scriptDir "backend"
 $frontendSource = Join-Path $scriptDir "frontend"
 
@@ -951,6 +966,7 @@ for ($i = 0; $i -lt $totalTargets; $i++) {
         Invoke-SqlPatchStep -StepLabel "[Step 2.6] Restoring Orphaned Closed FD Accounts" -SqlPath $fdOrphanHealSql -DatabaseName $target.TargetDatabase -Config $config | Out-Null
         Invoke-SqlPatchStep -StepLabel "[Step 2.7] Auto-Healing Daybook Orphan Loan Disbursements & Collections" -SqlPath $daybookOrphanHealSql -DatabaseName $target.TargetDatabase -Config $config | Out-Null
         Invoke-SqlPatchStep -StepLabel "[Step 2.8] Auto-Healing Verified Orphan FD SB Debit Transactions" -SqlPath $fdSbDebitHealSql -DatabaseName $target.TargetDatabase -Config $config | Out-Null
+        Invoke-SqlPatchStep -StepLabel "[Step 2.9] Auto-Healing Share Opening Balances & GL Reconciliation" -SqlPath $shareObHealSql -DatabaseName $target.TargetDatabase -Config $config | Out-Null
 
         # 3. Stop IIS AppPools, Place app_offline.htm & Release Process Locks
         Write-Host " [Step 3] Placing app_offline.htm, stopping IIS AppPools ($($allAppPools -join ', ')) & releasing file locks..." -ForegroundColor Yellow

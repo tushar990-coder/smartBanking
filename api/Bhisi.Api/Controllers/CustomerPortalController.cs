@@ -536,13 +536,16 @@ namespace Bhisi.Api.Controllers
 
             var latestCert = shareAcc?.Certificates?.OrderByDescending(c => c.IssueDate).FirstOrDefault();
             var latestDiv = shareAcc?.Dividends?.OrderByDescending(d => d.PayoutDate).FirstOrDefault();
+            decimal portalFaceVal = (latestCert != null && latestCert.FaceValue > 0m)
+                ? latestCert.FaceValue
+                : await Helpers.ShareLedgerHelper.GetEffectiveShareFaceValueAsync(_context, shareAccountId: shareAcc?.ShareAccountId);
 
             var shareAccountPayload = new
             {
                 memberNo = customer.MemberProfile?.MemberCode ?? shareAcc?.AccountNo ?? customer.CIFNo ?? "-",
                 certificateNo = latestCert?.CertificateNo ?? "-",
                 totalShares = shareAcc?.TotalShareCount ?? 0,
-                faceValue = latestCert?.FaceValue ?? 100m,
+                faceValue = portalFaceVal,
                 totalShareAmount = shareAcc?.TotalShareAmount ?? 0m,
                 lastDividendPercent = latestDiv?.DividendPercentage ?? 0m,
                 lastDividendAmount = latestDiv?.DividendAmount ?? 0m,

@@ -111,23 +111,29 @@ const ShareOpeningBalanceBulk: React.FC<ShareOpeningBalanceBulkProps> = ({ onSwi
   };
 
   // Generate blank rows helper
-  const createBlankRow = (): GridRow => ({
-    id: Math.random().toString(36).substring(2, 9),
-    memberId: '',
-    memberName: '',
-    memberCode: '',
-    cifNo: '',
-    legacyMemberNo: '',
-    shareSchemeId: defaultSchemeId ? parseInt(defaultSchemeId) : (schemes.length > 0 ? schemes[0].shareSchemeId : ''),
-    shareQuantity: '',
-    faceValue: schemes.length > 0 ? (schemes[0].shareFaceValue || 100) : 100,
-    totalAmount: 0,
-    fromShareNo: '',
-    toShareNo: '',
-    certificateNo: '',
-    dividendPayable: '',
-    isExistingRecord: false
-  });
+  const createBlankRow = (): GridRow => {
+    const selectedScheme = defaultSchemeId
+      ? schemes.find(s => String(s.shareSchemeId) === String(defaultSchemeId))
+      : (schemes.find(s => s?.isActive) || schemes[0]);
+    const activeFaceVal = selectedScheme?.shareFaceValue ? Number(selectedScheme.shareFaceValue) : 100;
+    return {
+      id: Math.random().toString(36).substring(2, 9),
+      memberId: '',
+      memberName: '',
+      memberCode: '',
+      cifNo: '',
+      legacyMemberNo: '',
+      shareSchemeId: defaultSchemeId ? parseInt(defaultSchemeId) : (selectedScheme ? selectedScheme.shareSchemeId : ''),
+      shareQuantity: '',
+      faceValue: activeFaceVal,
+      totalAmount: 0,
+      fromShareNo: '',
+      toShareNo: '',
+      certificateNo: '',
+      dividendPayable: '',
+      isExistingRecord: false
+    };
+  };
 
   // Helper to extract Share Capital Credit Ledger ID from Scheme
   const getSchemeCapitalLedgerId = (scheme?: any): string => {
@@ -797,11 +803,15 @@ const ShareOpeningBalanceBulk: React.FC<ShareOpeningBalanceBulkProps> = ({ onSwi
 
   // Download Excel Template
   const handleDownloadTemplate = () => {
+    const activeScheme = defaultSchemeId
+      ? schemes.find(s => String(s.shareSchemeId) === String(defaultSchemeId))
+      : (schemes.find(s => s?.isActive) || schemes[0]);
+    const templateFaceVal = activeScheme?.shareFaceValue ? Number(activeScheme.shareFaceValue) : 100;
     const templateData = [
       {
         "सभासद कोड / CIF / नाव (MemberCode/CIF)": "MEM0001",
         "शेअर संख्या (ShareQuantity)": 10,
-        "दर्शनी मूल्य (FaceValue)": 100,
+        "दर्शनी मूल्य (FaceValue)": templateFaceVal,
         "शेअर क्र. पासून (FromShareNo)": 1,
         "शेअर क्र. पर्यंत (ToShareNo)": 10,
         "प्रमाणपत्र क्र. (CertificateNo)": "SC0001",
@@ -810,7 +820,7 @@ const ShareOpeningBalanceBulk: React.FC<ShareOpeningBalanceBulkProps> = ({ onSwi
       {
         "सभासद कोड / CIF / नाव (MemberCode/CIF)": "MEM0002",
         "शेअर संख्या (ShareQuantity)": 20,
-        "दर्शनी मूल्य (FaceValue)": 100,
+        "दर्शनी मूल्य (FaceValue)": templateFaceVal,
         "शेअर क्र. पासून (FromShareNo)": 11,
         "शेअर क्र. पर्यंत (ToShareNo)": 30,
         "प्रमाणपत्र क्र. (CertificateNo)": "SC0002",

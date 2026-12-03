@@ -331,7 +331,7 @@ namespace Bhisi.Api.Controllers
             public int MemberId { get; set; }
             public string? LegacyMemberNo { get; set; }
             public int NumberOfShares { get; set; }
-            public decimal? FaceValue { get; set; } = 100M;
+            public decimal? FaceValue { get; set; }
             public decimal? AdmissionFee { get; set; } = 0;
             public decimal? BuildingFund { get; set; } = 0;
             public int BranchId { get; set; } = 1;
@@ -357,7 +357,9 @@ namespace Bhisi.Api.Controllers
         {
             if (request.NumberOfShares <= 0) return BadRequest("Number of shares must be greater than zero.");
 
-            decimal faceValue = request.FaceValue.HasValue && request.FaceValue.Value > 0 ? request.FaceValue.Value : 100M;
+            decimal faceValue = request.FaceValue.HasValue && request.FaceValue.Value > 0
+                ? request.FaceValue.Value
+                : await Helpers.ShareLedgerHelper.GetEffectiveShareFaceValueAsync(_context, request.ShareSchemeId);
             decimal shareCapitalAmount = request.NumberOfShares * faceValue;
             decimal admissionFee = request.AdmissionFee.HasValue && request.AdmissionFee.Value > 0 ? request.AdmissionFee.Value : 0;
             decimal buildingFund = request.BuildingFund.HasValue && request.BuildingFund.Value > 0 ? request.BuildingFund.Value : 0;
@@ -705,7 +707,7 @@ namespace Bhisi.Api.Controllers
             public int? CustomerId { get; set; }
             public int MemberId { get; set; }
             public int NumberOfShares { get; set; }
-            public decimal? FaceValue { get; set; } = 100M;
+            public decimal? FaceValue { get; set; }
             public int BranchId { get; set; } = 1;
             public DateTime? WithdrawalDate { get; set; }
             public string Narration { get; set; } = "Share Withdrawal";
@@ -722,9 +724,6 @@ namespace Bhisi.Api.Controllers
         public async Task<IActionResult> WithdrawShares([FromBody] WithdrawalRequest request)
         {
             if (request.NumberOfShares <= 0) return BadRequest("Number of shares must be greater than zero.");
-
-            decimal faceValue = request.FaceValue.HasValue && request.FaceValue.Value > 0 ? request.FaceValue.Value : 100M;
-            decimal totalAmount = request.NumberOfShares * faceValue;
 
             using var transaction = await _context.Database.BeginTransactionAsync();
             try
@@ -750,6 +749,13 @@ namespace Bhisi.Api.Controllers
 
                 if (account == null) return NotFound("Share account not found for this member.");
 
+                decimal defaultSchemeFaceVal = await Helpers.ShareLedgerHelper.GetEffectiveShareFaceValueAsync(
+                    _context, memberType: member.MembershipType, shareAccountId: account.ShareAccountId);
+                decimal faceValue = request.FaceValue.HasValue && request.FaceValue.Value > 0
+                    ? request.FaceValue.Value
+                    : defaultSchemeFaceVal;
+                decimal totalAmount = Math.Round(request.NumberOfShares * faceValue, 2, MidpointRounding.AwayFromZero);
+
                 // 🌟 Permanent Auto-Sync & Self-Healing before withdrawal validation:
                 if (account.Certificates != null && account.Certificates.Any())
                 {
@@ -758,7 +764,7 @@ namespace Bhisi.Api.Controllers
                         .ToList();
 
                     int verifiedShareCount = validCerts.Sum(c => c.NumberOfShares);
-                    decimal verifiedShareAmount = validCerts.Sum(c => c.NumberOfShares * (c.FaceValue > 0 ? c.FaceValue : 100m));
+                    decimal verifiedShareAmount = validCerts.Sum(c => c.NumberOfShares * (c.FaceValue > 0 ? c.FaceValue : defaultSchemeFaceVal));
 
                     if (account.TotalShareCount != verifiedShareCount || account.TotalShareAmount != verifiedShareAmount)
                     {
@@ -1018,9 +1024,13 @@ namespace Bhisi.Api.Controllers
                     .Include(s => s.Customer)
                     .Include(s => s.Certificates)
                     .Include(s => s.Transactions)
-                    .Where(s => s.TotalShareCount > 0)
+                    .Where(s => s.TotalShareCount > 0
+                             || s.Transactions!.Any(t => t.TransactionType == "OpeningBalance")
+                             || s.Certificates!.Any(c => c.Status == "OpeningBalance"))
                     .ToListAsync();
 
+                DateTime initialCutoffDay = await Helpers.ShareOpeningQueryHelper.GetInitialCutoffDateAsync(_context);
+                var defaultSchemeFaceVal = await Helpers.ShareLedgerHelper.GetEffectiveShareFaceValueAsync(_context);
                 var balances = new List<ShareOpeningBalanceDto>();
 
                 foreach (var s in accounts)
@@ -1033,27 +1043,47 @@ namespace Bhisi.Api.Controllers
                     var cust = s.Member?.Customer ?? s.Customer;
                     string memberName = $"{cust?.FirstName} {cust?.MiddleName} {cust?.LastName}".Replace("  ", " ").Trim();
                     string cifNo = cust?.CIFNo ?? "";
+                    decimal openingDivVal = s.OpeningDividendPayable ?? s.DividendPayableBalance;
 
+                    // Strictly select ONLY OpeningBalance certificates (NEVER leak post-cutoff Active allotments/loan deductions!)
                     var opCerts = s.Certificates?
-                        .Where(c => c.Status == "OpeningBalance" || string.IsNullOrEmpty(c.Status) || c.Status == "Active")
+                        .Where(c => string.Equals(c.Status, "OpeningBalance", StringComparison.OrdinalIgnoreCase))
                         .OrderBy(c => c.CertificateId)
                         .ToList() ?? new List<ShareCertificate>();
 
-                    // If account has certificates, list EACH certificate so user can see, edit, and delete any duplicate/individual entry
+                    // Legacy fallback: certificates with empty/Active status ONLY if issued on or before initial cutoff AND not tied to post-opening transactions
+                    if (!opCerts.Any() && s.Certificates != null)
+                    {
+                        var postTxnDates = s.Transactions?
+                            .Where(t => !string.Equals(t.TransactionType, "OpeningBalance", StringComparison.OrdinalIgnoreCase) && t.TransactionDate.Date > initialCutoffDay)
+                            .Select(t => t.TransactionDate.Date)
+                            .ToHashSet() ?? new HashSet<DateTime>();
+
+                        opCerts = s.Certificates
+                            .Where(c => (string.IsNullOrEmpty(c.Status) || string.Equals(c.Status, "Active", StringComparison.OrdinalIgnoreCase))
+                                     && c.IssueDate != DateTime.MinValue
+                                     && c.IssueDate.Year > 1900
+                                     && c.IssueDate.Date <= initialCutoffDay
+                                     && !postTxnDates.Contains(c.IssueDate.Date))
+                            .OrderBy(c => c.CertificateId)
+                            .ToList();
+                    }
+
+                    // If account has opening certificates, list EACH opening certificate so user can see, edit, and delete individual OB entries
                     if (opCerts.Any())
                     {
                         for (int i = 0; i < opCerts.Count; i++)
                         {
                             var cert = opCerts[i];
                             int shareQuantity = cert.NumberOfShares;
-                            decimal faceValue = cert.FaceValue > 0 ? cert.FaceValue : 100M;
+                            decimal faceValue = cert.FaceValue > 0 ? cert.FaceValue : defaultSchemeFaceVal;
                             decimal shareAmount = shareQuantity * faceValue;
                             DateTime openingDate = cert.IssueDate != DateTime.MinValue && cert.IssueDate.Year > 1900
                                 ? cert.IssueDate
                                 : s.OpeningDate;
 
-                            // Attach dividend payable to the primary entry of the account
-                            decimal divPayable = (i == 0) ? s.DividendPayableBalance : 0;
+                            // Attach opening dividend payable to the primary entry of the account
+                            decimal divPayable = (i == 0) ? openingDivVal : 0;
 
                             balances.Add(new ShareOpeningBalanceDto
                             {
@@ -1079,9 +1109,9 @@ namespace Bhisi.Api.Controllers
                     }
                     else
                     {
-                        // Fallback for direct / legacy accounts without certificates
+                        // Fallback for direct / legacy accounts without opening certificates
                         var opTxns = s.Transactions?
-                            .Where(t => t.TransactionType == "OpeningBalance")
+                            .Where(t => string.Equals(t.TransactionType, "OpeningBalance", StringComparison.OrdinalIgnoreCase))
                             .OrderBy(t => t.TransactionId)
                             .ToList() ?? new List<ShareTransaction>();
 
@@ -1092,9 +1122,9 @@ namespace Bhisi.Api.Controllers
                                 var txn = opTxns[i];
                                 int shareQuantity = txn.NumberOfShares;
                                 decimal shareAmount = txn.Amount;
-                                decimal faceValue = shareQuantity > 0 ? shareAmount / shareQuantity : 100M;
+                                decimal faceValue = shareQuantity > 0 ? shareAmount / shareQuantity : defaultSchemeFaceVal;
                                 DateTime openingDate = txn.TransactionDate;
-                                decimal divPayable = (i == 0) ? s.DividendPayableBalance : 0;
+                                decimal divPayable = (i == 0) ? openingDivVal : 0;
 
                                 balances.Add(new ShareOpeningBalanceDto
                                 {
@@ -1118,28 +1148,53 @@ namespace Bhisi.Api.Controllers
                                 });
                             }
                         }
-                        else
+                        else if (s.OpeningDate.Date <= initialCutoffDay)
                         {
-                            balances.Add(new ShareOpeningBalanceDto
+                            // Legacy DataImportController account without OB cert/txn: subtract post-opening txns from live totals
+                            int postNetShares = 0;
+                            decimal postNetAmt = 0m;
+                            if (s.Transactions != null && s.Transactions.Any())
                             {
-                                ShareAccountId = s.ShareAccountId,
-                                CertificateId = 0,
-                                MemberId = s.MemberId,
-                                CustomerId = resolvedCustId,
-                                AccountNo = s.AccountNo,
-                                MemberNo = memberNo,
-                                LegacyMemberNo = s.Member?.LegacyMemberNo,
-                                MemberName = memberName,
-                                CIFNo = cifNo,
-                                OpeningDate = s.OpeningDate,
-                                ShareQuantity = s.TotalShareCount,
-                                FaceValue = s.TotalShareCount > 0 ? s.TotalShareAmount / s.TotalShareCount : 100M,
-                                ShareAmount = s.TotalShareAmount,
-                                DividendPayable = s.DividendPayableBalance,
-                                CertificateNo = s.AccountNo,
-                                FromShareNo = 0,
-                                ToShareNo = 0
-                            });
+                                foreach (var t in s.Transactions)
+                                {
+                                    if (Helpers.ShareOpeningQueryHelper.IsDebitShareTxn(t.TransactionType))
+                                    {
+                                        postNetShares -= t.NumberOfShares;
+                                        postNetAmt -= t.Amount;
+                                    }
+                                    else
+                                    {
+                                        postNetShares += t.NumberOfShares;
+                                        postNetAmt += t.Amount;
+                                    }
+                                }
+                            }
+                            int reconstructedShares = Math.Max(0, s.TotalShareCount - postNetShares);
+                            decimal reconstructedAmt = Math.Max(0m, Math.Round(s.TotalShareAmount - postNetAmt, 2, MidpointRounding.AwayFromZero));
+
+                            if (reconstructedShares > 0 || reconstructedAmt >= 0.01m)
+                            {
+                                balances.Add(new ShareOpeningBalanceDto
+                                {
+                                    ShareAccountId = s.ShareAccountId,
+                                    CertificateId = 0,
+                                    MemberId = s.MemberId,
+                                    CustomerId = resolvedCustId,
+                                    AccountNo = s.AccountNo,
+                                    MemberNo = memberNo,
+                                    LegacyMemberNo = s.Member?.LegacyMemberNo,
+                                    MemberName = memberName,
+                                    CIFNo = cifNo,
+                                    OpeningDate = s.OpeningDate,
+                                    ShareQuantity = reconstructedShares,
+                                    FaceValue = reconstructedShares > 0 ? Math.Round(reconstructedAmt / reconstructedShares, 2) : defaultSchemeFaceVal,
+                                    ShareAmount = reconstructedAmt,
+                                    DividendPayable = openingDivVal,
+                                    CertificateNo = s.AccountNo,
+                                    FromShareNo = 0,
+                                    ToShareNo = 0
+                                });
+                            }
                         }
                     }
                 }
@@ -1236,7 +1291,9 @@ namespace Bhisi.Api.Controllers
 
         [HttpGet("NextShareConfig")]
         [HttpGet("NextRange")]
-        public async Task<IActionResult> GetNextShareConfig()
+        public async Task<IActionResult> GetNextShareConfig(
+            [FromQuery] int? shareSchemeId = null,
+            [FromQuery] string? memberType = null)
         {
             try
             {
@@ -1263,8 +1320,8 @@ namespace Bhisi.Api.Controllers
                     }
                 }
 
-                var defaultScheme = await _context.ShareSchemes.FirstOrDefaultAsync(s => s.IsActive);
-                decimal defaultFaceVal = defaultScheme?.ShareFaceValue ?? 100.00m;
+                var defaultScheme = await Helpers.ShareLedgerHelper.GetActiveShareSchemeAsync(_context, shareSchemeId, memberType);
+                decimal defaultFaceVal = (defaultScheme != null && defaultScheme.ShareFaceValue > 0m) ? defaultScheme.ShareFaceValue : 100.00m;
 
                 return Ok(new
                 {
@@ -1274,7 +1331,16 @@ namespace Bhisi.Api.Controllers
                     nextShareNo = nextFromShareNo,
                     lastToShareNo = maxToShareNo,
                     nextMemberCode = nextMemberCode,
-                    faceValue = defaultFaceVal
+                    faceValue = defaultFaceVal,
+                    shareSchemeId = defaultScheme?.ShareSchemeId,
+                    schemeCode = defaultScheme?.SchemeCode,
+                    schemeName = defaultScheme?.SchemeName,
+                    memberType = defaultScheme?.MemberType ?? "Regular",
+                    entranceFee = defaultScheme?.EntranceFee ?? 10.00m,
+                    buildingFund = defaultScheme?.BuildingFund ?? 0.00m,
+                    shareTransferFee = defaultScheme?.ShareTransferFee ?? 25.00m,
+                    minSharesCount = defaultScheme?.MinSharesCount ?? 1,
+                    maxSharesCount = defaultScheme?.MaxSharesCount ?? 1000
                 });
             }
             catch (Exception)
@@ -1287,7 +1353,12 @@ namespace Bhisi.Api.Controllers
                     nextShareNo = 1,
                     lastToShareNo = 0,
                     nextMemberCode = "MEM0001",
-                    faceValue = 100.00m
+                    faceValue = 100.00m,
+                    entranceFee = 10.00m,
+                    buildingFund = 0.00m,
+                    shareTransferFee = 25.00m,
+                    minSharesCount = 1,
+                    maxSharesCount = 1000
                 });
             }
         }
@@ -1430,6 +1501,7 @@ namespace Bhisi.Api.Controllers
                 }
 
                 // Check if an opening certificate with this certificate number or ID already exists on this account
+                DateTime initialCutoffDay = await Helpers.ShareOpeningQueryHelper.GetInitialCutoffDateAsync(_context);
                 ShareCertificate? cert = null;
                 if (request.CertificateId.HasValue && request.CertificateId.Value > 0)
                 {
@@ -1440,6 +1512,16 @@ namespace Bhisi.Api.Controllers
                     cert = account.Certificates?.FirstOrDefault(c => c.CertificateNo == certNo);
                 }
 
+                // Never allow OpeningBalance screen to hijack a post-cutoff Active allotment/loan-deduction certificate!
+                if (cert != null
+                    && !string.Equals(cert.Status, "OpeningBalance", StringComparison.OrdinalIgnoreCase)
+                    && cert.IssueDate != DateTime.MinValue
+                    && cert.IssueDate.Date > initialCutoffDay)
+                {
+                    await transaction.RollbackAsync();
+                    return BadRequest(new { message = $"प्रमाणपत्र क्र. {cert.CertificateNo} हे कटऑफ दिनांक ({initialCutoffDay:dd/MM/yyyy}) नंतरच्या व्यवहाराचे ({cert.Status}) आहे. आरंभिक शिल्लक स्क्रीनवरून ते बदलता येत नाही." });
+                }
+
                 if (cert == null)
                 {
                     cert = new ShareCertificate
@@ -1447,6 +1529,7 @@ namespace Bhisi.Api.Controllers
                         ShareAccountId = account.ShareAccountId,
                         CustomerID = resolvedCustId > 0 ? resolvedCustId : account.CustomerID,
                         CertificateNo = certNo,
+                        IssueDate = request.OpeningDate,
                         NumberOfShares = request.ShareQuantity,
                         FaceValue = request.FaceValue,
                         FromShareNo = fromShareNo,
@@ -1475,16 +1558,30 @@ namespace Bhisi.Api.Controllers
                     cert.FromShareNo = fromShareNo;
                     cert.ToShareNo = toShareNo;
                     cert.CertificateNo = certNo;
+                    cert.IssueDate = request.OpeningDate;
                     cert.Status = "OpeningBalance";
                     _context.ShareCertificates.Update(cert);
 
-                    var matchingTxn = account.Transactions?.FirstOrDefault(t => t.TransactionType == "OpeningBalance");
+                    var matchingTxn = account.Transactions?.FirstOrDefault(t => string.Equals(t.TransactionType, "OpeningBalance", StringComparison.OrdinalIgnoreCase));
                     if (matchingTxn != null)
                     {
                         matchingTxn.NumberOfShares = request.ShareQuantity;
                         matchingTxn.Amount = totalAmount;
                         matchingTxn.TransactionDate = request.OpeningDate;
                         _context.ShareTransactions.Update(matchingTxn);
+                    }
+                    else
+                    {
+                        _context.ShareTransactions.Add(new ShareTransaction
+                        {
+                            ShareAccountId = account.ShareAccountId,
+                            CustomerID = resolvedCustId > 0 ? resolvedCustId : account.CustomerID,
+                            TransactionType = "OpeningBalance",
+                            TransactionDate = request.OpeningDate,
+                            NumberOfShares = request.ShareQuantity,
+                            Amount = totalAmount,
+                            Narration = $"Opening Balance - Cert: {certNo}"
+                        });
                     }
                 }
 
@@ -1674,7 +1771,7 @@ namespace Bhisi.Api.Controllers
                 }
             }
 
-            _context.Database.SetCommandTimeout(300);
+            if (_context.Database.IsRelational()) _context.Database.SetCommandTimeout(300);
             using var transaction = await _context.Database.BeginTransactionAsync();
             try
             {
@@ -1830,8 +1927,10 @@ namespace Bhisi.Api.Controllers
                     }
                     else
                     {
-                        var existingOpTxn = account.Transactions?.FirstOrDefault(t => t.TransactionType == "OpeningBalance");
-                        bool hasPostOpeningTxns = account.Transactions != null && account.Transactions.Any(t => t.TransactionType != "OpeningBalance");
+                        var allAccTxns = account.Transactions?.ToList() ?? new List<ShareTransaction>();
+                        var existingOpTxn = allAccTxns.FirstOrDefault(t => string.Equals(t.TransactionType, "OpeningBalance", StringComparison.OrdinalIgnoreCase));
+                        var postOpeningTxns = allAccTxns.Where(t => !string.Equals(t.TransactionType, "OpeningBalance", StringComparison.OrdinalIgnoreCase)).ToList();
+                        bool hasPostOpeningTxns = postOpeningTxns.Count > 0;
 
                         account.CustomerID = resolvedCustomerId;
                         if (hasPostOpeningTxns && existingOpTxn != null)
@@ -1840,6 +1939,27 @@ namespace Bhisi.Api.Controllers
                             decimal deltaAmt = currentCertAmount - existingOpTxn.Amount;
                             account.TotalShareCount = Math.Max(0, account.TotalShareCount + deltaShares);
                             account.TotalShareAmount = Math.Max(0m, account.TotalShareAmount + deltaAmt);
+                        }
+                        else if (hasPostOpeningTxns)
+                        {
+                            // Legacy account (no OpeningBalance txn yet) with post-01/04 allotments: preserve post-01/04 net!
+                            int postNetShares = 0;
+                            decimal postNetAmt = 0m;
+                            foreach (var pt in postOpeningTxns)
+                            {
+                                if (Helpers.ShareOpeningQueryHelper.IsDebitShareTxn(pt.TransactionType))
+                                {
+                                    postNetShares -= pt.NumberOfShares;
+                                    postNetAmt -= pt.Amount;
+                                }
+                                else
+                                {
+                                    postNetShares += pt.NumberOfShares;
+                                    postNetAmt += pt.Amount;
+                                }
+                            }
+                            account.TotalShareCount = Math.Max(0, request.ShareQuantity + postNetShares);
+                            account.TotalShareAmount = Math.Max(0m, currentCertAmount + postNetAmt);
                         }
                         else
                         {
@@ -1851,8 +1971,8 @@ namespace Bhisi.Api.Controllers
                         account.OpeningDate = request.OpeningDate;
                         _context.ShareAccounts.Update(account);
 
-                        var cert = account.Certificates?.FirstOrDefault(c => c.Status == "OpeningBalance")
-                            ?? account.Certificates?.FirstOrDefault();
+                        // Strictly target ONLY an existing OpeningBalance certificate — NEVER hijack a post-01/04 Active certificate!
+                        var cert = account.Certificates?.FirstOrDefault(c => string.Equals(c.Status, "OpeningBalance", StringComparison.OrdinalIgnoreCase));
 
                         if (cert != null)
                         {
@@ -1861,6 +1981,7 @@ namespace Bhisi.Api.Controllers
                             cert.FromShareNo = request.FromShareNo > 0 ? request.FromShareNo : cert.FromShareNo;
                             cert.ToShareNo = request.ToShareNo > 0 ? request.ToShareNo : (cert.FromShareNo > 0 ? cert.FromShareNo + request.ShareQuantity - 1 : request.ShareQuantity);
                             cert.CertificateNo = certNo;
+                            cert.IssueDate = request.OpeningDate;
                             cert.Status = "OpeningBalance";
                             _context.ShareCertificates.Update(cert);
                         }
@@ -1883,7 +2004,7 @@ namespace Bhisi.Api.Controllers
                             _context.ShareCertificates.Add(cert);
                         }
 
-                        var txn = account.Transactions?.FirstOrDefault(t => t.TransactionType == "OpeningBalance");
+                        var txn = existingOpTxn;
                         if (txn != null)
                         {
                             txn.NumberOfShares = request.ShareQuantity;
@@ -2060,16 +2181,24 @@ namespace Bhisi.Api.Controllers
                     }
                 }
 
-                // Find certificate to update
+                // Find opening certificate to update (NEVER convert a post-cutoff Active certificate into OpeningBalance!)
+                DateTime updInitialCutoff = await Helpers.ShareOpeningQueryHelper.GetInitialCutoffDateAsync(_context);
                 ShareCertificate? cert = null;
                 if (request.CertificateId.HasValue && request.CertificateId.Value > 0)
                 {
                     cert = account.Certificates?.FirstOrDefault(c => c.CertificateId == request.CertificateId.Value);
+                    if (cert != null
+                        && !string.Equals(cert.Status, "OpeningBalance", StringComparison.OrdinalIgnoreCase)
+                        && cert.IssueDate != DateTime.MinValue
+                        && cert.IssueDate.Date > updInitialCutoff)
+                    {
+                        await transaction.RollbackAsync();
+                        return BadRequest(new { message = $"प्रमाणपत्र क्र. {cert.CertificateNo} हे कटऑफ दिनांक ({updInitialCutoff:dd/MM/yyyy}) नंतरच्या व्यवहाराचे ({cert.Status}) आहे. आरंभिक शिल्लक स्क्रीनवरून ते संपादित करता येत नाही." });
+                    }
                 }
                 if (cert == null)
                 {
-                    cert = account.Certificates?.FirstOrDefault(c => c.Status == "OpeningBalance")
-                        ?? account.Certificates?.FirstOrDefault();
+                    cert = account.Certificates?.FirstOrDefault(c => string.Equals(c.Status, "OpeningBalance", StringComparison.OrdinalIgnoreCase));
                 }
 
                 if (cert != null)
@@ -2080,17 +2209,52 @@ namespace Bhisi.Api.Controllers
                     if (request.ToShareNo > 0) cert.ToShareNo = request.ToShareNo;
                     else cert.ToShareNo = cert.FromShareNo + request.ShareQuantity - 1;
                     if (!string.IsNullOrWhiteSpace(request.CertificateNo)) cert.CertificateNo = request.CertificateNo.Trim();
+                    cert.IssueDate = request.OpeningDate;
                     cert.Status = "OpeningBalance";
                     _context.ShareCertificates.Update(cert);
                 }
+                else
+                {
+                    long maxToShareNo = await _context.ShareCertificates.MaxAsync(c => (long?)c.ToShareNo) ?? 0L;
+                    long fromNo = request.FromShareNo > 0 ? request.FromShareNo : (maxToShareNo + 1);
+                    long toNo = request.ToShareNo > 0 ? request.ToShareNo : (fromNo + request.ShareQuantity - 1);
+                    cert = new ShareCertificate
+                    {
+                        ShareAccountId = account.ShareAccountId,
+                        CustomerID = cust?.CustomerID ?? member?.CustomerID ?? account.CustomerID,
+                        CertificateNo = !string.IsNullOrWhiteSpace(request.CertificateNo) ? request.CertificateNo.Trim() : $"OB-{account.ShareAccountId:D4}",
+                        IssueDate = request.OpeningDate,
+                        FromShareNo = fromNo,
+                        ToShareNo = toNo,
+                        NumberOfShares = request.ShareQuantity,
+                        FaceValue = request.FaceValue,
+                        Status = "OpeningBalance",
+                        CreatedBy = 1,
+                        CreatedDate = DateTime.UtcNow
+                    };
+                    _context.ShareCertificates.Add(cert);
+                }
 
-                var txn = account.Transactions?.FirstOrDefault(t => t.TransactionType == "OpeningBalance");
+                var txn = account.Transactions?.FirstOrDefault(t => string.Equals(t.TransactionType, "OpeningBalance", StringComparison.OrdinalIgnoreCase));
                 if (txn != null)
                 {
                     txn.NumberOfShares = request.ShareQuantity;
                     txn.Amount = newTotalAmount;
                     txn.TransactionDate = request.OpeningDate;
                     _context.ShareTransactions.Update(txn);
+                }
+                else
+                {
+                    _context.ShareTransactions.Add(new ShareTransaction
+                    {
+                        ShareAccountId = account.ShareAccountId,
+                        CustomerID = cust?.CustomerID ?? member?.CustomerID ?? account.CustomerID,
+                        TransactionDate = request.OpeningDate,
+                        TransactionType = "OpeningBalance",
+                        NumberOfShares = request.ShareQuantity,
+                        Amount = newTotalAmount,
+                        Narration = $"Opening Balance - Cert: {cert.CertificateNo}"
+                    });
                 }
 
                 await _context.SaveChangesAsync();
@@ -2481,7 +2645,9 @@ namespace Bhisi.Api.Controllers
                              || (s.OpeningDividendPayable ?? 0m) > 0m)
                     .ToListAsync();
 
-                // Reconcile each account's immutable 31/03 Opening Balance (never mixing post-01/04 purchases/surrenders)
+                // Reconcile each account's immutable 31/03 Opening Balance (never mixing post-01/04 purchases/surrenders
+                // and NEVER dropping DataImportController legacy accounts that lack OpeningBalance txns - RC-7 fix!)
+                DateTime syncInitialCutoff = await Helpers.ShareOpeningQueryHelper.GetInitialCutoffDateAsync(_context);
                 int reconciledCount = 0;
                 var membersWithOpeningShares = new HashSet<int>();
                 foreach (var acc in shareAccounts)
@@ -2490,39 +2656,59 @@ namespace Bhisi.Api.Controllers
                     var opTxns = allTxns
                         .Where(t => string.Equals(t.TransactionType, "OpeningBalance", StringComparison.OrdinalIgnoreCase))
                         .ToList();
-                    bool hasPostOpeningTxns = allTxns.Any(t => !string.Equals(t.TransactionType, "OpeningBalance", StringComparison.OrdinalIgnoreCase));
+                    var postTxns = allTxns
+                        .Where(t => !string.Equals(t.TransactionType, "OpeningBalance", StringComparison.OrdinalIgnoreCase))
+                        .ToList();
+                    bool hasPostOpeningTxns = postTxns.Count > 0;
 
-                    decimal trueOpAmount;
-                    int trueOpShares;
+                    decimal trueOpAmount = 0m;
+                    int trueOpShares = 0;
 
                     if (opTxns.Any())
                     {
-                        // Authoritative 31/03 opening share transactions
+                        // 1. Authoritative 31/03 opening share transactions
                         trueOpShares = opTxns.Sum(t => t.NumberOfShares);
                         trueOpAmount = opTxns.Sum(t => t.Amount);
                     }
-                    else if (!hasPostOpeningTxns)
+                    else
                     {
-                        var opCerts = acc.Certificates?
-                            .Where(c => c.Status == "OpeningBalance" || c.Status == "Active" || string.IsNullOrEmpty(c.Status))
+                        // 2. Explicit OpeningBalance certificates (works even if post-01/04 allotments exist!)
+                        var explicitOpCerts = acc.Certificates?
+                            .Where(c => string.Equals(c.Status, "OpeningBalance", StringComparison.OrdinalIgnoreCase))
                             .ToList() ?? new List<ShareCertificate>();
 
-                        if (opCerts.Any())
+                        if (explicitOpCerts.Any())
                         {
-                            trueOpShares = opCerts.Sum(c => c.NumberOfShares);
-                            trueOpAmount = opCerts.Sum(c => c.NumberOfShares * c.FaceValue);
+                            trueOpShares = explicitOpCerts.Sum(c => c.NumberOfShares);
+                            trueOpAmount = explicitOpCerts.Sum(c => c.NumberOfShares * c.FaceValue);
+                        }
+                        else if (acc.OpeningDate.Date <= syncInitialCutoff)
+                        {
+                            // 3. Legacy DataImportController account without OB txn/cert: subtract post-opening net txns from live totals
+                            int postNetShares = 0;
+                            decimal postNetAmt = 0m;
+                            foreach (var pt in postTxns)
+                            {
+                                if (Helpers.ShareOpeningQueryHelper.IsDebitShareTxn(pt.TransactionType))
+                                {
+                                    postNetShares -= pt.NumberOfShares;
+                                    postNetAmt -= pt.Amount;
+                                }
+                                else
+                                {
+                                    postNetShares += pt.NumberOfShares;
+                                    postNetAmt += pt.Amount;
+                                }
+                            }
+                            trueOpShares = Math.Max(0, acc.TotalShareCount - postNetShares);
+                            trueOpAmount = Math.Max(0m, Math.Round(acc.TotalShareAmount - postNetAmt, 2, MidpointRounding.AwayFromZero));
                         }
                         else
                         {
-                            trueOpShares = acc.TotalShareCount;
-                            trueOpAmount = acc.TotalShareAmount;
+                            // 4. Purely post-01/04 share account (zero 31/03 opening balance)
+                            trueOpShares = 0;
+                            trueOpAmount = 0m;
                         }
-                    }
-                    else
-                    {
-                        // Purely post-01/04 share account (zero 31/03 opening balance)
-                        trueOpShares = 0;
-                        trueOpAmount = 0m;
                     }
 
                     if (trueOpAmount <= 0) continue;
@@ -2682,6 +2868,8 @@ namespace Bhisi.Api.Controllers
             public int FromMemberId { get; set; }
             public int ToMemberId { get; set; }
             public int NumberOfShares { get; set; }
+            public decimal? FaceValue { get; set; }
+            public int? ShareSchemeId { get; set; }
             public int BranchId { get; set; } = 1;
             public DateTime? TransferDate { get; set; }
             public string? ResolutionNo { get; set; }
@@ -2708,9 +2896,6 @@ namespace Bhisi.Api.Controllers
 
             if (request.NumberOfShares <= 0)
                 return BadRequest("हस्तांतरित करावयाच्या शेअर्सची संख्या किमान १ असणे आवश्यक आहे.");
-
-            decimal faceValue = 100M;
-            decimal totalAmount = request.NumberOfShares * faceValue;
 
             using var transaction = await _context.Database.BeginTransactionAsync();
             try
@@ -2772,6 +2957,13 @@ namespace Bhisi.Api.Controllers
                     string fromName = fromMember.Customer != null ? $"{fromMember.Customer.FirstName} {fromMember.Customer.LastName}".Trim() : "";
                     return BadRequest($"देणाऱ्या सभासदाकडे ({fromName}) पुरेसे शेअर्स उपलब्ध नाहीत. चालू शेअर्स: {fromAccount?.TotalShareCount ?? 0}");
                 }
+
+                // Resolve authoritative share face value from request / transferor account / active ShareScheme (never hardcoded ₹100)
+                decimal faceValue = request.FaceValue.HasValue && request.FaceValue.Value > 0m
+                    ? request.FaceValue.Value
+                    : await Helpers.ShareLedgerHelper.GetEffectiveShareFaceValueAsync(
+                        _context, request.ShareSchemeId, fromMember.MembershipType, fromAccount.ShareAccountId);
+                decimal totalAmount = Math.Round(request.NumberOfShares * faceValue, 2, MidpointRounding.AwayFromZero);
 
                 // Get or create ToShareAccount
                 var toAccount = await _context.ShareAccounts
@@ -3741,6 +3933,11 @@ namespace Bhisi.Api.Controllers
                 ? "Bank"
                 : (voucher.VoucherType == "Journal" ? "Transfer" : (voucher.VoucherType == "Receipt" ? "Cash" : "Payment"));
 
+            decimal byVoucherFaceVal = await Helpers.ShareLedgerHelper.GetEffectiveShareFaceValueAsync(
+                _context,
+                memberType: member?.MembershipType,
+                shareAccountId: shareAccount?.ShareAccountId);
+
             var result = new
             {
                 voucher = new
@@ -3801,7 +3998,7 @@ namespace Bhisi.Api.Controllers
                     inTxn.ShareAccount.Member.MemberCode,
                     FullName = inTxn.ShareAccount.Member.Customer != null ? $"{inTxn.ShareAccount.Member.Customer.FirstName} {inTxn.ShareAccount.Member.Customer.LastName}".Trim() : inTxn.ShareAccount.Member.MemberCode
                 } : null,
-                numberOfShares = mainTxn?.NumberOfShares ?? (int)(voucher.TotalAmount / 100),
+                numberOfShares = mainTxn?.NumberOfShares ?? (byVoucherFaceVal > 0m ? (int)Math.Round(voucher.TotalAmount / byVoucherFaceVal, 0, MidpointRounding.AwayFromZero) : 0),
                 amount = voucher.TotalAmount,
                 paymentMode = resolvedPaymentMode,
                 bankLedgerId = bankVd?.LedgerID

@@ -246,7 +246,7 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
     // Limits and member specific data
     const maxShareLimit = 10000;
     const [memberShareBalance, setMemberShareBalance] = useState(0);
-    const [nextShareConfig, setNextShareConfig] = useState<{ nextCertificateNo: string; nextFromShareNo: number; nextMemberCode?: string }>({ nextCertificateNo: 'CERT-2026-00001', nextFromShareNo: 1, nextMemberCode: '' });
+    const [nextShareConfig, setNextShareConfig] = useState<{ nextCertificateNo: string; nextFromShareNo: number; nextMemberCode?: string; faceValue?: number }>({ nextCertificateNo: 'CERT-2026-00001', nextFromShareNo: 1, nextMemberCode: '', faceValue: 100 });
 
     // Automatic System-Generated Loan Account Number and Legacy Number state
     const [autoLoanAccountNo, setAutoLoanAccountNo] = useState<string>('');
@@ -2274,7 +2274,8 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                                     });
                                     
                                     const shareAmt = shareDeductionItem ? (parseFloat(shareDeductionItem.amount as any) || 0) : 0;
-                                    const qty = Math.floor(shareAmt / 100);
+                                    const activeShareFaceValue = Number(nextShareConfig.faceValue) > 0 ? Number(nextShareConfig.faceValue) : 100;
+                                    const qty = Math.floor(shareAmt / activeShareFaceValue);
                                     const appObj = applications.find(a => a.loanApplicationID === selectedSourceId);
                                     const accObj = accounts.find(a => a.loanAccountID === selectedSourceId);
                                     const applicantMember = appObj?.member || accObj?.member || draftApplication?.member;
@@ -2343,7 +2344,7 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                                                 </div>
                                                 <div className="bg-white p-1 rounded border border-amber-100">
                                                     <div className="text-gray-400">शेअर्स संख्या</div>
-                                                    <div className="font-bold text-emerald-700">{qty} (₹100 दर)</div>
+                                                    <div className="font-bold text-emerald-700">{qty} (₹{activeShareFaceValue} दर)</div>
                                                 </div>
                                                 <div className="bg-white p-1 rounded border border-amber-100">
                                                     <div className="text-gray-400">सर्टिफिकेट क्र.</div>

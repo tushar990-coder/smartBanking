@@ -159,10 +159,23 @@ export default function ShareMaster({ initialMemberId, onNavigate, voucherId, is
   const activeBusinessDate = user?.businessDate ? user.businessDate.split('T')[0] : new Date().toISOString().split('T')[0];
 
   // Form Inputs
+  const [shareSchemes, setShareSchemes] = useState<any[]>([]);
+  const [selectedShareSchemeId, setSelectedShareSchemeId] = useState<number | ''>('');
   const [numberOfShares, setNumberOfShares] = useState<number | ''>('');
   const [faceValue, setFaceValue] = useState<number>(100);
   const [transactionDate, setTransactionDate] = useState<string>(activeBusinessDate);
   const [narration, setNarration] = useState('');
+
+  const activeShareScheme = React.useMemo(() => {
+    if (!shareSchemes.length) return null;
+    if (selectedShareSchemeId) {
+      const found = shareSchemes.find(s => Number(s.shareSchemeId) === Number(selectedShareSchemeId));
+      if (found) return found;
+    }
+    const activeOnly = shareSchemes.filter(s => s?.isActive);
+    const pool = activeOnly.length > 0 ? activeOnly : shareSchemes;
+    return [...pool].sort((a, b) => Number(b.shareSchemeId || 0) - Number(a.shareSchemeId || 0))[0] || null;
+  }, [shareSchemes, selectedShareSchemeId]);
 
   useEffect(() => {
     if (user?.businessDate) {
@@ -378,6 +391,7 @@ export default function ShareMaster({ initialMemberId, onNavigate, voucherId, is
   };
 
   const fetchInitialData = () => {
+    fetchShareSchemes();
     fetchNextShareConfig();
     fetchLedgers();
     fetchPendingMembers();
@@ -386,6 +400,31 @@ export default function ShareMaster({ initialMemberId, onNavigate, voucherId, is
       fetchMembers();
       fetchAllTransactions();
     }, 40);
+  };
+
+  const fetchShareSchemes = async () => {
+    try {
+      const token = localStorage.getItem('token');
+      const res = await fetch('/api/ShareSchemes', {
+        headers: token ? { 'Authorization': `Bearer ${token}` } : {}
+      });
+      if (res.ok && isMountedRef.current) {
+        const raw = await res.json();
+        const list = Array.isArray(raw) ? raw : (raw?.value || []);
+        setShareSchemes(list);
+        const activeOnly = list.filter((s: any) => s?.isActive);
+        const pool = activeOnly.length > 0 ? activeOnly : list;
+        const latest = [...pool].sort((a: any, b: any) => Number(b.shareSchemeId || 0) - Number(a.shareSchemeId || 0))[0];
+        if (latest) {
+          setSelectedShareSchemeId(Number(latest.shareSchemeId));
+          if (Number(latest.shareFaceValue) > 0) {
+            setFaceValue(Number(latest.shareFaceValue));
+          }
+        }
+      }
+    } catch (e) {
+      if (isMountedRef.current) console.error('Error fetching share schemes', e);
+    }
   };
 
   const fetchLedgers = async () => {
@@ -416,15 +455,20 @@ export default function ShareMaster({ initialMemberId, onNavigate, voucherId, is
     }
   };
 
-  const fetchNextShareConfig = async () => {
+  const fetchNextShareConfig = async (schemeId?: number, memberType?: string) => {
     try {
-      const res = await fetch('/api/ShareAccounts/NextShareConfig');
+      const params = new URLSearchParams();
+      if (schemeId) params.set('shareSchemeId', String(schemeId));
+      if (memberType) params.set('memberType', memberType);
+      const qs = params.toString();
+      const res = await fetch(`/api/ShareAccounts/NextShareConfig${qs ? `?${qs}` : ''}`);
       if (res.ok) {
         const data = await res.json();
         if (!isMountedRef.current) return;
         if (data.nextCertificateNo) setNextCertNo(data.nextCertificateNo);
         if (data.nextFromShareNo) setNextFromShareNo(data.nextFromShareNo);
-        if (data.faceValue) setFaceValue(data.faceValue);
+        if (Number(data.faceValue) > 0) setFaceValue(Number(data.faceValue));
+        if (data.shareSchemeId && !selectedShareSchemeId) setSelectedShareSchemeId(Number(data.shareSchemeId));
         const nextLegAcc = data.nextLegacyAccountNo ? String(data.nextLegacyAccountNo) : '1';
         setNextLegacyAccountNo(nextLegAcc);
         if (!selectedMemberId) {
@@ -442,6 +486,18 @@ export default function ShareMaster({ initialMemberId, onNavigate, voucherId, is
       setSelectedMemberId(sel.memberID);
       setLegacyMemberNo(sel.legacyMemberNo || '');
       loadShareData(sel.memberID);
+      if (shareSchemes.length > 0 && (sel as any).membershipType) {
+        const mType = String((sel as any).membershipType).toLowerCase();
+        const activeOnly = shareSchemes.filter((s: any) => s?.isActive);
+        const pool = activeOnly.length > 0 ? activeOnly : shareSchemes;
+        const matched = [...pool]
+          .sort((a: any, b: any) => Number(b.shareSchemeId || 0) - Number(a.shareSchemeId || 0))
+          .find((s: any) => (s.memberType || '').toLowerCase() === mType);
+        if (matched) {
+          setSelectedShareSchemeId(Number(matched.shareSchemeId));
+          if (Number(matched.shareFaceValue) > 0) setFaceValue(Number(matched.shareFaceValue));
+        }
+      }
     }
   };
 
@@ -638,6 +694,7 @@ export default function ShareMaster({ initialMemberId, onNavigate, voucherId, is
     const payload = {
       customerId: selectedMember?.customerID || undefined,
       memberId: selectedMember?.memberID || selectedMemberId,
+      shareSchemeId: selectedShareSchemeId ? Number(selectedShareSchemeId) : (activeShareScheme?.shareSchemeId ? Number(activeShareScheme.shareSchemeId) : undefined),
       numberOfShares: Number(numberOfShares),
       transactionDate: transactionDate,
       faceValue: faceValue,
@@ -1128,6 +1185,38 @@ export default function ShareMaster({ initialMemberId, onNavigate, voucherId, is
               </div>
             )}
 
+            {/* Scheme Selector Banner (Dynamic Face Value per ShareScheme) */}
+            {shareSchemes.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-amber-50/50 border border-amber-200/80 rounded-sm px-2.5 py-1.5">
+                <div className="flex items-center gap-2">
+                  <label className="text-[11px] font-bold text-primary whitespace-nowrap">शेअर योजना (Share Scheme):</label>
+                  <select
+                    value={selectedShareSchemeId}
+                    onChange={e => {
+                      const sId = Number(e.target.value);
+                      setSelectedShareSchemeId(sId || '');
+                      const matched = shareSchemes.find(s => Number(s.shareSchemeId) === sId);
+                      if (matched && Number(matched.shareFaceValue) > 0) {
+                        setFaceValue(Number(matched.shareFaceValue));
+                      }
+                    }}
+                    className="text-[11px] border border-primary/40 rounded-sm px-2 py-0.5 bg-white text-primary font-bold focus:outline-none focus:ring-1 focus:ring-primary h-[26px]"
+                  >
+                    {(shareSchemes.some(s => s?.isActive) ? shareSchemes.filter(s => s?.isActive) : shareSchemes).map(s => (
+                      <option key={s.shareSchemeId} value={s.shareSchemeId}>
+                        {s.schemeCode} - {s.schemeName} (₹{Number(s.shareFaceValue || 0).toLocaleString('en-IN')}/शेअर | {s.memberType})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                {activeShareScheme && (
+                  <div className="text-[10px] text-slate-600 font-semibold">
+                    किमान: <span className="font-mono font-bold text-slate-800">{activeShareScheme.minSharesCount ?? 1}</span> | कमाल: <span className="font-mono font-bold text-slate-800">{activeShareScheme.maxSharesCount ?? 1000}</span> शेअर्स
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Row 1: Share Basic Allotment */}
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2.5 pt-1.5 border-t border-gray-200">
               <div>
@@ -1146,8 +1235,9 @@ export default function ShareMaster({ initialMemberId, onNavigate, voucherId, is
                 <input 
                   ref={numberOfSharesInputRef}
                   type="number" 
-                  min="1"
-                  placeholder="उदा. 10"
+                  min={activeShareScheme?.minSharesCount || 1}
+                  max={activeShareScheme?.maxSharesCount || undefined}
+                  placeholder={activeShareScheme ? `उदा. ${activeShareScheme.minSharesCount || 1}` : 'उदा. 10'}
                   className={`${inputClass} font-bold font-mono text-right text-primary`}
                   value={numberOfShares}
                   onChange={(e) => {

@@ -192,6 +192,7 @@ namespace Bhisi.Api.Models
         public int? EmployerId { get; set; }
 
         // Share & Payment transient fields
+        public int? ShareSchemeId { get; set; }
         public int? NumberOfShares { get; set; }
         public decimal? ShareFaceValue { get; set; }
         public decimal? AdmissionFee { get; set; }

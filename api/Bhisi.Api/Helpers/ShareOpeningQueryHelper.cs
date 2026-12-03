@@ -47,7 +47,7 @@ namespace Bhisi.Api.Helpers
     /// </summary>
     public static class ShareOpeningQueryHelper
     {
-        private static bool IsDebitShareTxn(string? txnType)
+        public static bool IsDebitShareTxn(string? txnType)
         {
             if (string.IsNullOrWhiteSpace(txnType)) return false;
             var t = txnType.Trim();
@@ -55,6 +55,16 @@ namespace Bhisi.Api.Helpers
                 || t.Equals("Refund", StringComparison.OrdinalIgnoreCase)
                 || t.Equals("Transfer-Out", StringComparison.OrdinalIgnoreCase)
                 || t.Equals("Surrender", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static async Task<DateTime> GetInitialCutoffDateAsync(AppDbContext context)
+        {
+            var firstFy = await context.FinancialYears
+                .AsNoTracking()
+                .OrderBy(fy => fy.StartDate)
+                .ThenBy(fy => fy.FinancialYearID)
+                .FirstOrDefaultAsync();
+            return firstFy != null ? firstFy.StartDate.Date.AddDays(-1) : new DateTime(2026, 3, 31);
         }
 
         private static (string NormalizedType, int TypeId, string DisplayLabel) ClassifyMembershipType(string? raw)
@@ -263,6 +273,7 @@ namespace Bhisi.Api.Helpers
 
             DateTime cutoffDay = effectiveCutoffDate.Date;
             DateTime initCutoffDay = initialCutoffDate.Date;
+            decimal defaultSchemeFaceValue = await ShareLedgerHelper.GetEffectiveShareFaceValueAsync(context);
 
             var results = new List<ShareOpeningSnapshot>(scopedAccounts.Count);
 
@@ -291,9 +302,10 @@ namespace Bhisi.Api.Helpers
                         snapAmount = Math.Round(opTxns.Sum(t => t.Amount), 2, MidpointRounding.AwayFromZero);
                         hasOpeningOrigin = true;
                     }
-                    else if (accTxns == null || accTxns.Count == 0)
+                    else
                     {
-                        // Legacy migrated account with no ShareTransactions yet: only include if OpeningDate <= initialCutoff or OpeningBalance cert exists
+                        // 2. Legacy account without OpeningBalance ShareTransactions:
+                        // First check explicit OpeningBalance certificates (works even if post-01/04 allotments exist!)
                         var opCertsOnly = accCerts?
                             .Where(c => string.Equals(c.Status, "OpeningBalance", StringComparison.OrdinalIgnoreCase))
                             .ToList();
@@ -304,11 +316,37 @@ namespace Bhisi.Api.Helpers
                             snapAmount = Math.Round(opCertsOnly.Sum(c => c.NumberOfShares * c.FaceValue), 2, MidpointRounding.AwayFromZero);
                             hasOpeningOrigin = true;
                         }
-                        else if (a.OpeningDate.Date <= initCutoffDay && (a.TotalShareCount > 0 || a.TotalShareAmount > 0m))
+                        else if (a.OpeningDate.Date <= initCutoffDay)
                         {
-                            snapShares = a.TotalShareCount;
-                            snapAmount = Math.Round(a.TotalShareAmount, 2, MidpointRounding.AwayFromZero);
-                            hasOpeningOrigin = true;
+                            // 3. DataImportController-imported legacy account with OpeningDate <= 31/03 and no OB txn/cert:
+                            // Subtract any post-opening transactions from live TotalShareCount/Amount so legacy OB is NEVER dropped to 0!
+                            int postNetShares = 0;
+                            decimal postNetAmt = 0m;
+                            if (accTxns != null && accTxns.Count > 0)
+                            {
+                                foreach (var t in accTxns)
+                                {
+                                    if (IsDebitShareTxn(t.TransactionType))
+                                    {
+                                        postNetShares -= t.NumberOfShares;
+                                        postNetAmt -= t.Amount;
+                                    }
+                                    else
+                                    {
+                                        postNetShares += t.NumberOfShares;
+                                        postNetAmt += t.Amount;
+                                    }
+                                }
+                            }
+
+                            int reconstructedShares = Math.Max(0, a.TotalShareCount - postNetShares);
+                            decimal reconstructedAmt = Math.Max(0m, Math.Round(a.TotalShareAmount - postNetAmt, 2, MidpointRounding.AwayFromZero));
+                            if (reconstructedShares > 0 || reconstructedAmt >= 0.01m)
+                            {
+                                snapShares = reconstructedShares;
+                                snapAmount = reconstructedAmt;
+                                hasOpeningOrigin = true;
+                            }
                         }
                     }
 
@@ -377,7 +415,7 @@ namespace Bhisi.Api.Helpers
                 var firstCert = relevantCerts.FirstOrDefault();
                 decimal faceVal = firstCert != null && firstCert.FaceValue > 0m
                     ? firstCert.FaceValue
-                    : (snapShares > 0 && snapAmount > 0m ? Math.Round(snapAmount / snapShares, 2) : 100m);
+                    : (snapShares > 0 && snapAmount > 0m ? Math.Round(snapAmount / snapShares, 2) : defaultSchemeFaceValue);
 
                 string certNos = relevantCerts.Count > 0
                     ? string.Join(", ", relevantCerts.Select(c => c.CertificateNo).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct())

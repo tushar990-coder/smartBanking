@@ -510,6 +510,7 @@ namespace Bhisi.Api.Controllers
                     TotalShareCount = row.TotalShareCount,
                     TotalShareAmount = row.TotalShareAmount,
                     DividendPayableBalance = row.DividendPayableBalance,
+                    OpeningDividendPayable = row.DividendPayableBalance,
                     OpeningDate = row.OpeningDate == default ? DateTime.Today : row.OpeningDate,
                     Status = "Active"
                 };
@@ -531,6 +532,48 @@ namespace Bhisi.Api.Controllers
             }
 
             _context.ShareAccounts.AddRange(newAccounts);
+            await _context.SaveChangesAsync();
+
+            // Create authoritative OpeningBalance ShareCertificate & ShareTransaction for every imported ShareAccount
+            // so post-01/04 allotments can never overwrite or erase the 31/03 opening snapshot (RC-7 fix).
+            long runningShareNo = (await _context.ShareCertificates.MaxAsync(c => (long?)c.ToShareNo)) ?? 0L;
+            int runningCertSeq = await _context.ShareCertificates.CountAsync();
+            foreach (var acc in newAccounts)
+            {
+                runningCertSeq++;
+                long fromNo = runningShareNo + 1;
+                long toNo = fromNo + Math.Max(1, acc.TotalShareCount) - 1;
+                runningShareNo = toNo;
+                decimal calcFaceVal = acc.TotalShareCount > 0
+                    ? Math.Round(acc.TotalShareAmount / acc.TotalShareCount, 2, MidpointRounding.AwayFromZero)
+                    : 100m;
+
+                _context.ShareCertificates.Add(new ShareCertificate
+                {
+                    ShareAccountId = acc.ShareAccountId,
+                    CustomerID = acc.CustomerID,
+                    CertificateNo = $"OB-{runningCertSeq:D5}",
+                    IssueDate = acc.OpeningDate,
+                    FromShareNo = fromNo,
+                    ToShareNo = toNo,
+                    NumberOfShares = acc.TotalShareCount,
+                    FaceValue = calcFaceVal > 0m ? calcFaceVal : 100m,
+                    Status = "OpeningBalance",
+                    CreatedBy = 1,
+                    CreatedDate = DateTime.UtcNow
+                });
+
+                _context.ShareTransactions.Add(new ShareTransaction
+                {
+                    ShareAccountId = acc.ShareAccountId,
+                    CustomerID = acc.CustomerID,
+                    TransactionDate = acc.OpeningDate,
+                    TransactionType = "OpeningBalance",
+                    NumberOfShares = acc.TotalShareCount,
+                    Amount = acc.TotalShareAmount,
+                    Narration = "शेअर आरंभी शिल्लक (Data Import Opening Balance)"
+                });
+            }
 
             if (ledgerId.HasValue && ledgerId.Value > 0)
             {
@@ -543,6 +586,8 @@ namespace Bhisi.Api.Controllers
                     memberObs.Add(new MemberOpeningBalance
                     {
                         MemberID = acc.MemberId,
+                        CustomerID = acc.CustomerID > 0 ? acc.CustomerID : (int?)null,
+                        BranchID = branchId > 0 ? branchId : 1,
                         LedgerID = ledgerId.Value,
                         Amount = acc.TotalShareAmount,
                         BalanceType = "Cr",

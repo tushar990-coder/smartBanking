@@ -962,6 +962,11 @@ namespace Bhisi.Api.Controllers
                 return BadRequest(new { message = "सभासद नोंदणीसाठी प्रथम खातेदार निवडणे बंधनकारक आहे. नवीन खातेदार फक्त 'ग्राहक / खातेदार नोंदणी मास्टर' फॉर्ममधूनच नोंदवता येतो." });
             }
 
+            var resolvedShareScheme = await Helpers.ShareLedgerHelper.GetActiveShareSchemeAsync(_context, req.ShareSchemeId, req.MembershipType);
+            string resolvedMembershipType = !string.IsNullOrWhiteSpace(req.MembershipType)
+                ? req.MembershipType.Trim()
+                : (!string.IsNullOrWhiteSpace(resolvedShareScheme?.MemberType) ? resolvedShareScheme!.MemberType.Trim() : "Regular");
+
             var member = new Member
             {
                 CustomerID = customer.CustomerID,
@@ -969,7 +974,7 @@ namespace Bhisi.Api.Controllers
                 MemberCode = string.IsNullOrWhiteSpace(req.MemberCode) ? null : req.MemberCode.Trim(),
                 JoiningDate = req.JoiningDate == default ? DateTime.Today : req.JoiningDate,
                 Status = string.IsNullOrWhiteSpace(req.Status) ? "Active" : req.Status.Trim(),
-                MembershipType = "Regular",
+                MembershipType = resolvedMembershipType,
                 LegacyMemberNo = req.LegacyMemberNo,
                 CreatedBy = userId,
                 CreatedOn = DateTime.Now,
@@ -988,9 +993,14 @@ namespace Bhisi.Api.Controllers
                 _context.Members.Add(member);
                 await _context.SaveChangesAsync();
 
-                // --- Integrated Share Allotment + Fee Posting ---
+                // --- Integrated Share Allotment + Fee Posting (Dynamic ShareScheme SSOT) ---
                 int numShares = req.NumberOfShares.HasValue && req.NumberOfShares.Value > 0 ? req.NumberOfShares.Value : 0;
-                decimal faceVal = req.ShareFaceValue.HasValue && req.ShareFaceValue.Value > 0 ? req.ShareFaceValue.Value : 100M;
+                decimal defaultSchemeFaceVal = (resolvedShareScheme != null && resolvedShareScheme.ShareFaceValue > 0m)
+                    ? resolvedShareScheme.ShareFaceValue
+                    : 100M;
+                decimal faceVal = req.ShareFaceValue.HasValue && req.ShareFaceValue.Value > 0
+                    ? req.ShareFaceValue.Value
+                    : defaultSchemeFaceVal;
                 decimal shareCapitalAmount = numShares * faceVal;
                 decimal admissionFee = req.AdmissionFee.HasValue && req.AdmissionFee.Value > 0 ? req.AdmissionFee.Value : 0;
                 decimal buildingFund = req.BuildingFund.HasValue && req.BuildingFund.Value > 0 ? req.BuildingFund.Value : 0;
@@ -1152,7 +1162,7 @@ namespace Bhisi.Api.Controllers
 
                     if (shareCapitalAmount > 0)
                     {
-                        var shareCapitalLedger = await Helpers.ShareLedgerHelper.GetShareCapitalLedgerAsync(_context);
+                        var shareCapitalLedger = await Helpers.ShareLedgerHelper.GetShareCapitalLedgerAsync(_context, resolvedShareScheme?.ShareSchemeId);
                         voucherDetailsList.Add(new VoucherDetail
                         {
                             LedgerID = shareCapitalLedger.LedgerID,
@@ -1165,7 +1175,7 @@ namespace Bhisi.Api.Controllers
 
                     if (admissionFee > 0)
                     {
-                        var entranceFeeLedger = await Helpers.ShareLedgerHelper.GetEntranceFeeLedgerAsync(_context);
+                        var entranceFeeLedger = await Helpers.ShareLedgerHelper.GetEntranceFeeLedgerAsync(_context, resolvedShareScheme?.ShareSchemeId);
                         voucherDetailsList.Add(new VoucherDetail
                         {
                             LedgerID = entranceFeeLedger.LedgerID,
@@ -1178,7 +1188,7 @@ namespace Bhisi.Api.Controllers
 
                     if (buildingFund > 0)
                     {
-                        var buildingFundLedger = await Helpers.ShareLedgerHelper.GetBuildingFundLedgerAsync(_context);
+                        var buildingFundLedger = await Helpers.ShareLedgerHelper.GetBuildingFundLedgerAsync(_context, resolvedShareScheme?.ShareSchemeId);
                         voucherDetailsList.Add(new VoucherDetail
                         {
                             LedgerID = buildingFundLedger.LedgerID,

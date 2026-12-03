@@ -89,7 +89,7 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
     legacyMemberNo: '',
     openingDate: new Date().getFullYear() + '-03-31',
     shareQuantity: '',
-    faceValue: '100',
+    faceValue: '',
     dividendPayable: '',
     dividendPayableLedgerId: '',
     fromShareNo: '',
@@ -136,7 +136,7 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
             setFormData(prev => ({
               ...prev,
               shareSchemeId: prev.shareSchemeId || String(activeScheme.shareSchemeId ?? ''),
-              faceValue: prev.faceValue || String(activeScheme.shareFaceValue || 100),
+              faceValue: (!prev.shareSchemeId || !prev.faceValue) ? String(activeScheme.shareFaceValue || 100) : prev.faceValue,
               ledgerId: prev.ledgerId || (activeScheme.shareCapitalLedgerID ? String(activeScheme.shareCapitalLedgerID) : ''),
               dividendPayableLedgerId: prev.dividendPayableLedgerId || (activeScheme.dividendPayableLedgerID ? String(activeScheme.dividendPayableLedgerID) : '')
             }));
@@ -363,13 +363,17 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
     setIsEditMode(false);
     setEditAccountId(null);
     setEditCertificateId(null);
+    const selectedScheme = Array.isArray(schemes)
+      ? schemes.find(s => s && String(s.shareSchemeId ?? '') === String(formData.shareSchemeId)) || schemes.find(s => s?.isActive) || schemes[0]
+      : undefined;
+    const defaultFaceVal = selectedScheme?.shareFaceValue ? String(selectedScheme.shareFaceValue) : '100';
     setFormData(prev => ({
       shareSchemeId: prev.shareSchemeId,
       memberId: '',
       legacyMemberNo: '',
       openingDate: prev.openingDate,
       shareQuantity: '',
-      faceValue: prev.faceValue || '100',
+      faceValue: prev.faceValue || defaultFaceVal,
       dividendPayable: '',
       dividendPayableLedgerId: prev.dividendPayableLedgerId,
       fromShareNo: nextShareConfig.nextFromShareNo ? nextShareConfig.nextFromShareNo.toString() : '1',

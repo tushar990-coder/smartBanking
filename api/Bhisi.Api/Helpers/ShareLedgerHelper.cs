@@ -17,6 +17,92 @@ namespace Bhisi.Api.Helpers
     public static class ShareLedgerHelper
     {
         /// <summary>
+        /// Single Source of Truth resolver for active ShareScheme.
+        /// Priority: explicit shareSchemeId -> latest active scheme matching memberType -> latest active scheme -> any scheme.
+        /// </summary>
+        public static async Task<ShareScheme?> GetActiveShareSchemeAsync(
+            AppDbContext context,
+            int? shareSchemeId = null,
+            string? memberType = null)
+        {
+            if (shareSchemeId.HasValue && shareSchemeId.Value > 0)
+            {
+                var explicitScheme = await context.ShareSchemes
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(s => s.ShareSchemeId == shareSchemeId.Value);
+                if (explicitScheme != null) return explicitScheme;
+            }
+
+            if (!string.IsNullOrWhiteSpace(memberType))
+            {
+                string mt = memberType.Trim();
+                var typedScheme = await context.ShareSchemes
+                    .AsNoTracking()
+                    .Where(s => s.IsActive && s.MemberType != null && s.MemberType.ToLower() == mt.ToLower())
+                    .OrderByDescending(s => s.EffectiveDate)
+                    .ThenByDescending(s => s.ShareSchemeId)
+                    .FirstOrDefaultAsync();
+                if (typedScheme != null) return typedScheme;
+            }
+
+            return await context.ShareSchemes
+                .AsNoTracking()
+                .OrderByDescending(s => s.IsActive)
+                .ThenByDescending(s => s.EffectiveDate)
+                .ThenByDescending(s => s.ShareSchemeId)
+                .FirstOrDefaultAsync();
+        }
+
+        /// <summary>
+        /// Resolves the authoritative Share Face Value (₹ per share) without hardcoding ₹100.
+        /// Priority: explicit shareSchemeId -> existing account's latest valid certificate / avg share rate -> active ShareScheme -> ₹100 fallback.
+        /// </summary>
+        public static async Task<decimal> GetEffectiveShareFaceValueAsync(
+            AppDbContext context,
+            int? shareSchemeId = null,
+            string? memberType = null,
+            int? shareAccountId = null)
+        {
+            if (shareSchemeId.HasValue && shareSchemeId.Value > 0)
+            {
+                var explicitScheme = await context.ShareSchemes
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(s => s.ShareSchemeId == shareSchemeId.Value);
+                if (explicitScheme != null && explicitScheme.ShareFaceValue > 0m)
+                    return explicitScheme.ShareFaceValue;
+            }
+
+            if (shareAccountId.HasValue && shareAccountId.Value > 0)
+            {
+                var certFaceVal = await context.ShareCertificates
+                    .AsNoTracking()
+                    .Where(c => c.ShareAccountId == shareAccountId.Value && c.FaceValue > 0m && c.Status != "Cancelled")
+                    .OrderByDescending(c => c.CertificateId)
+                    .Select(c => c.FaceValue)
+                    .FirstOrDefaultAsync();
+                if (certFaceVal > 0m) return certFaceVal;
+
+                var acc = await context.ShareAccounts
+                    .AsNoTracking()
+                    .Where(a => a.ShareAccountId == shareAccountId.Value)
+                    .Select(a => new { a.TotalShareCount, a.TotalShareAmount })
+                    .FirstOrDefaultAsync();
+                if (acc != null && acc.TotalShareCount > 0 && acc.TotalShareAmount > 0m)
+                {
+                    return Math.Round(acc.TotalShareAmount / acc.TotalShareCount, 2, MidpointRounding.AwayFromZero);
+                }
+            }
+
+            var activeScheme = await GetActiveShareSchemeAsync(context, shareSchemeId, memberType);
+            if (activeScheme != null && activeScheme.ShareFaceValue > 0m)
+            {
+                return activeScheme.ShareFaceValue;
+            }
+
+            return 100.00m;
+        }
+
+        /// <summary>
         /// Resolves the Share Capital (Credit/Liability) Ledger.
         /// Priority:
         /// 1. Specified or Active ShareScheme.ShareCapitalLedgerID (Primary SSOT)

@@ -965,16 +965,6 @@ namespace Bhisi.Api.Controllers
                     ?? (initialFyMeta != null
                         ? initialFyMeta.StartDate.Date.AddDays(-1)
                         : new DateTime(2026, 3, 31));
-                if (!request.OpeningCutoffDate.HasValue)
-                {
-                    var maxObAsOf = await _context.PigmyOpeningBalances.AsNoTracking()
-                        .Select(o => (DateTime?)o.AsOfDate)
-                        .MaxAsync();
-                    if (maxObAsOf.HasValue && maxObAsOf.Value.Date > openingCutoffDate)
-                    {
-                        openingCutoffDate = maxObAsOf.Value.Date;
-                    }
-                }
                 string openingFyCode = initialFyMeta?.YearCode ?? "Legacy";
                 var openingImportAccountIds = new HashSet<int>();
 
@@ -1248,6 +1238,21 @@ namespace Bhisi.Api.Controllers
                 }
 
                 await transaction.CommitAsync();
+
+                // Auto-sync Pigmy Scheme GL Opening Balance after OPENING_IMPORT modifies PigmyOpeningBalances
+                if (openingImportAccountIds.Any())
+                {
+                    var impAccList = openingImportAccountIds.ToList();
+                    var affectedObSchemeIds = await _context.PigmyAccounts.AsNoTracking()
+                        .Where(a => impAccList.Contains(a.PigmyAccountID))
+                        .Select(a => a.PigmySchemeID)
+                        .Distinct()
+                        .ToListAsync();
+                    foreach (int sId in affectedObSchemeIds)
+                    {
+                        await Helpers.PigmyOpeningQueryHelper.SyncPigmySchemeGlOpeningBalanceAsync(_context, sId);
+                    }
+                }
 
                 string messageText = isSupplementMode
                     ? $"राहिलेले दिवस यशस्वीरीत्या जोडले! एजंट '{agent.AgentName}' अंतर्गत {affectedAccounts.Count} खात्यांच्या {processedEntriesCount} नवीन नोंदी (₹{grandTotalAmount:N2}) जमा झाल्या ({skippedExistingEntriesCount} आधीच्या नोंदी सुरक्षितपणे वगळल्या)."

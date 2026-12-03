@@ -5569,6 +5569,39 @@ namespace Bhisi.Api.Controllers
                 }
             }
 
+            string oldAccountNo = existing.AccountNo ?? string.Empty;
+
+            if (existing.IsLegacyAccount)
+            {
+                bool financialOpeningChanged =
+                    Math.Abs(existing.DepositAmount - account.DepositAmount) > 0.01m ||
+                    Math.Abs(existing.LegacyAccruedInt - account.LegacyAccruedInt) > 0.01m ||
+                    existing.FdSchemeID != account.FdSchemeID ||
+                    existing.OpeningDate.Date != account.OpeningDate.Date;
+
+                if (financialOpeningChanged)
+                {
+                    string oldOpVoucherNo = $"JV-FD-OP-{oldAccountNo}";
+                    bool hasPostMigrationActivity =
+                        await _context.FdInterestAccruals.AsNoTracking()
+                            .AnyAsync(ia => ia.FdAccountID == id && ia.IsPosted && ia.VoucherID > 0 &&
+                                            (ia.Voucher == null || (ia.Voucher.Status != "Rejected" && ia.Voucher.Status != "Cancelled"))) ||
+                        await _context.FdMisPayouts.AsNoTracking()
+                            .AnyAsync(m => m.FdAccountID == id) ||
+                        await _context.FdTransactions.AsNoTracking()
+                            .AnyAsync(t => t.FdAccountID == id &&
+                                           t.Voucher != null &&
+                                           t.Voucher.VoucherNo != oldOpVoucherNo &&
+                                           t.Voucher.Status != "Rejected" &&
+                                           t.Voucher.Status != "Cancelled");
+
+                    if (hasPostMigrationActivity)
+                    {
+                        return BadRequest("या मुदत ठेव खात्यावर मायग्रेशननंतरची व्याज तरतूद / MIS पेआउट / व्यवहार नोंदवले गेले आहेत. त्यामुळे ठेव रक्कम, जुने साचलेले व्याज, योजना किंवा ठेव तारीख बदलता येणार नाही.");
+                    }
+                }
+            }
+
             existing.BranchID = account.BranchID;
             existing.CustomerID = account.CustomerID;
             existing.FdSchemeID = account.FdSchemeID;
@@ -5609,9 +5642,13 @@ namespace Bhisi.Api.Controllers
 
                         var opVoucher = await _context.Vouchers
                             .Include(v => v.VoucherDetails)
-                            .FirstOrDefaultAsync(v => v.VoucherNo == $"JV-FD-OP-{existing.AccountNo}");
+                            .FirstOrDefaultAsync(v => v.VoucherNo == $"JV-FD-OP-{oldAccountNo}" || v.VoucherNo == $"JV-FD-OP-{existing.AccountNo}");
                         if (opVoucher != null)
                         {
+                            if (!string.IsNullOrWhiteSpace(existing.AccountNo))
+                            {
+                                opVoucher.VoucherNo = $"JV-FD-OP-{existing.AccountNo}";
+                            }
                             opVoucher.TotalAmount = expectedOpVoucherTotal;
                             opVoucher.VoucherDate = existing.OpeningDate;
                             if (opVoucher.VoucherDetails != null)

@@ -357,5 +357,243 @@ namespace Bhisi.Api.Tests
             Assert.Equal(2, saved.BranchID);
             Assert.Equal(2, saved.HomeBranchID);
         }
+
+        [Fact]
+        public async Task CustomerBulk_OpeningEntries_DefaultTo31MarchCutoff_AndAppearIn31MarchCustomerListReport()
+        {
+            using var db = CreateDbContext(nameof(CustomerBulk_OpeningEntries_DefaultTo31MarchCutoff_AndAppearIn31MarchCustomerListReport));
+            await SeedBranchesAsync(db);
+
+            db.FinancialYears.Add(new FinancialYear
+            {
+                FinancialYearID = 1,
+                YearCode = "2026-27",
+                StartDate = new DateTime(2026, 4, 1),
+                EndDate = new DateTime(2027, 3, 31),
+                IsActive = true
+            });
+            // Pre-existing customer mistakenly registered with today's date (to verify bulk edit to 31/03 + onlyNonOpeningDate filter)
+            db.Customers.Add(new Customer
+            {
+                CustomerID = 10,
+                BranchID = 1,
+                HomeBranchID = 1,
+                CIFNo = "CIF000010",
+                LegacyCustomerNo = "OLD-10",
+                FirstName = "जुना",
+                LastName = "खातेदार",
+                RegistrationDate = new DateTime(2026, 5, 15),
+                Status = "Active",
+                IsDeleted = false
+            });
+            await db.SaveChangesAsync();
+
+            var cache = new MemoryCache(new MemoryCacheOptions());
+            var bulkCtrl = new CustomerBulkController(db, cache) { ControllerContext = CreateAuthContext(branchId: 1, isHo: true) };
+
+            // 1. Metadata MUST advertise 2026-03-31 as defaultOpeningRegistrationDate
+            var metaJson = ParseOkJson(await bulkCtrl.GetMetadata());
+            Assert.Equal("2026-03-31", metaJson.GetProperty("defaultOpeningRegistrationDate").GetString());
+
+            // 2. Bulk inserting new opening customer WITHOUT explicit RegistrationDate MUST default to 2026-03-31 (NOT DateTime.Today!)
+            var saveJson = ParseOkJson(await bulkCtrl.BulkSaveCustomers(new CustomerBulkController.BulkSaveRequest
+            {
+                BranchID = 1,
+                BatchName = "OpeningBatch",
+                Customers = new List<CustomerBulkController.BulkCustomerRowDto>
+                {
+                    new()
+                    {
+                        RowIndex = 1,
+                        ClientRowId = "open-1",
+                        FirstName = "ओपनिंग",
+                        LastName = "सदस्य",
+                        LegacyCustomerNo = "OLD-11",
+                        Gender = "Male",
+                        CustomerType = "Individual",
+                        KYCStatus = "Verified",
+                        RiskCategory = "Low"
+                    }
+                }
+            }));
+            Assert.Equal(1, saveJson.GetProperty("insertedCount").GetInt32());
+
+            var inserted = await db.Customers.AsNoTracking().FirstAsync(c => c.LegacyCustomerNo == "OLD-11");
+            Assert.Equal(new DateTime(2026, 3, 31), inserted.RegistrationDate.Date);
+
+            // 3. GetExistingCustomers(onlyNonOpeningDate: true) MUST return Customer #10 (registered 15/05/2026) and NOT the 31/03 customer
+            var nonOpJson = ParseOkJson(await bulkCtrl.GetExistingCustomers(onlyNonOpeningDate: true));
+            var nonOpList = nonOpJson.GetProperty("customers").EnumerateArray().ToList();
+            Assert.Single(nonOpList);
+            Assert.Equal(10, nonOpList[0].GetProperty("customerID").GetInt32());
+
+            // 4. Bulk updating Customer #10 RegistrationDate to 2026-03-31 MUST persist cleanly
+            var updJson = ParseOkJson(await bulkCtrl.BulkSaveCustomers(new CustomerBulkController.BulkSaveRequest
+            {
+                BranchID = 1,
+                BatchName = "FixOpeningDate",
+                Customers = new List<CustomerBulkController.BulkCustomerRowDto>
+                {
+                    new()
+                    {
+                        RowIndex = 1,
+                        ClientRowId = "fix-10",
+                        CustomerID = 10,
+                        FirstName = "जुना",
+                        LastName = "खातेदार",
+                        LegacyCustomerNo = "OLD-10",
+                        RegistrationDate = new DateTime(2026, 3, 31),
+                        Gender = "Male",
+                        CustomerType = "Individual",
+                        KYCStatus = "Verified",
+                        RiskCategory = "Low"
+                    }
+                }
+            }));
+            Assert.Equal(1, updJson.GetProperty("updatedCount").GetInt32());
+
+            // 5. CustomerListReport as of 31/03/2026 MUST include BOTH opening customers!
+            var reportsCtrl = new ReportsController(db, cache) { ControllerContext = CreateAuthContext(branchId: 1, isHo: true) };
+            var repRes = await reportsCtrl.GetCustomerListReport(branchId: 1, toDate: new DateTime(2026, 3, 31));
+            var repDto = Assert.IsType<CustomerReportResponseDto>(Assert.IsType<OkObjectResult>(repRes.Result).Value);
+            Assert.Equal(2, repDto.TotalCustomers);
+        }
+
+        [Fact]
+        public async Task CustomerBulk_HoMultiBranchExistingEdit_AllowsSameLegacyNoAcrossBranches_AndAcceptsJointFirmTypes()
+        {
+            using var db = CreateDbContext(nameof(CustomerBulk_HoMultiBranchExistingEdit_AllowsSameLegacyNoAcrossBranches_AndAcceptsJointFirmTypes));
+            await SeedBranchesAsync(db);
+
+            db.Customers.AddRange(
+                new Customer
+                {
+                    CustomerID = 21, BranchID = 1, HomeBranchID = 1, CIFNo = "CIF000021",
+                    LegacyCustomerNo = "1", FirstName = "शाखाएक", LastName = "संयुक्त",
+                    CustomerType = "Joint", RegistrationDate = new DateTime(2026, 3, 31), Status = "Active", IsDeleted = false
+                },
+                new Customer
+                {
+                    CustomerID = 22, BranchID = 2, HomeBranchID = 2, CIFNo = "CIF000022",
+                    LegacyCustomerNo = "1", FirstName = "शाखादोन", LastName = "फर्म",
+                    CustomerType = "Firm", RegistrationDate = new DateTime(2026, 3, 31), Status = "Active", IsDeleted = false
+                }
+            );
+            await db.SaveChangesAsync();
+
+            var bulkCtrl = new CustomerBulkController(db, new MemoryCache(new MemoryCacheOptions()))
+            {
+                ControllerContext = CreateAuthContext(branchId: 1, isHo: true)
+            };
+
+            var editRows = new List<CustomerBulkController.BulkCustomerRowDto>
+            {
+                new()
+                {
+                    RowIndex = 1, ClientRowId = "e1", CustomerID = 21, BranchID = 1,
+                    FirstName = "शाखाएक", LastName = "संयुक्त", Village = "पुणे",
+                    LegacyCustomerNo = "1", CustomerType = "Joint", KYCStatus = "Verified", RiskCategory = "Low", Gender = "Male"
+                },
+                new()
+                {
+                    RowIndex = 2, ClientRowId = "e2", CustomerID = 22, BranchID = 2,
+                    FirstName = "शाखादोन", LastName = "फर्म", Village = "कोल्हापूर",
+                    LegacyCustomerNo = "1", CustomerType = "Firm", KYCStatus = "Verified", RiskCategory = "Low", Gender = "Male"
+                }
+            };
+
+            var valJson = ParseOkJson(await bulkCtrl.ValidateLive(editRows, branchId: 1));
+            Assert.Equal(2, valJson.GetProperty("validCount").GetInt32());
+            Assert.Equal(0, valJson.GetProperty("invalidCount").GetInt32());
+
+            var saveJson = ParseOkJson(await bulkCtrl.BulkSaveCustomers(new CustomerBulkController.BulkSaveRequest
+            {
+                BranchID = 1,
+                Customers = editRows
+            }));
+            Assert.Equal(2, saveJson.GetProperty("updatedCount").GetInt32());
+        }
+
+        [Fact]
+        public async Task CustomerBulk_SaveValidOnly_ReturnsSavedClientRowIds_AndPreservesSkippedRow()
+        {
+            using var db = CreateDbContext(nameof(CustomerBulk_SaveValidOnly_ReturnsSavedClientRowIds_AndPreservesSkippedRow));
+            await SeedBranchesAsync(db);
+
+            var bulkCtrl = new CustomerBulkController(db, new MemoryCache(new MemoryCacheOptions()))
+            {
+                ControllerContext = CreateAuthContext(branchId: 1, isHo: true)
+            };
+
+            var saveJson = ParseOkJson(await bulkCtrl.BulkSaveCustomers(new CustomerBulkController.BulkSaveRequest
+            {
+                BranchID = 1,
+                SaveValidOnly = true,
+                Customers = new List<CustomerBulkController.BulkCustomerRowDto>
+                {
+                    new() { RowIndex = 1, ClientRowId = "ok-1", FirstName = "राम", LastName = "पाटील", MobileNo = "9822000001", Gender = "Male", CustomerType = "Individual", KYCStatus = "Verified", RiskCategory = "Low" },
+                    new() { RowIndex = 2, ClientRowId = "bad-2", FirstName = "शाम", LastName = "जाधव", MobileNo = "12345", Gender = "Male", CustomerType = "Individual", KYCStatus = "Verified", RiskCategory = "Low" },
+                    new() { RowIndex = 3, ClientRowId = "ok-3", FirstName = "गीता", LastName = "माने", MobileNo = "9822000003", Gender = "Female", CustomerType = "Individual", KYCStatus = "Verified", RiskCategory = "Low" }
+                }
+            }));
+
+            Assert.Equal(2, saveJson.GetProperty("insertedCount").GetInt32());
+            Assert.Equal(1, saveJson.GetProperty("skippedCount").GetInt32());
+
+            var savedIds = saveJson.GetProperty("savedClientRowIds").EnumerateArray().Select(x => x.GetString()).ToList();
+            var skippedIds = saveJson.GetProperty("skippedClientRowIds").EnumerateArray().Select(x => x.GetString()).ToList();
+
+            Assert.Contains("ok-1", savedIds);
+            Assert.Contains("ok-3", savedIds);
+            Assert.DoesNotContain("bad-2", savedIds);
+            Assert.Single(skippedIds);
+            Assert.Equal("bad-2", skippedIds[0]);
+        }
+
+        [Fact]
+        public async Task CustomerBulk_ValidatesVerhoeffAadhaar_AndRejectsFutureRegistrationDate()
+        {
+            using var db = CreateDbContext(nameof(CustomerBulk_ValidatesVerhoeffAadhaar_AndRejectsFutureRegistrationDate));
+            await SeedBranchesAsync(db);
+
+            var bulkCtrl = new CustomerBulkController(db, new MemoryCache(new MemoryCacheOptions()))
+            {
+                ControllerContext = CreateAuthContext(branchId: 1, isHo: true)
+            };
+
+            var rows = new List<CustomerBulkController.BulkCustomerRowDto>
+            {
+                // Valid Verhoeff sample Aadhaar (matches Excel template) + valid 31/03 opening date
+                new()
+                {
+                    RowIndex = 1, ClientRowId = "v1", FirstName = "वैध", LastName = "आधार",
+                    AadhaarNo = "234567890124", RegistrationDate = new DateTime(2026, 3, 31),
+                    Gender = "Male", CustomerType = "Individual", KYCStatus = "Verified", RiskCategory = "Low"
+                },
+                // Invalid Verhoeff Aadhaar
+                new()
+                {
+                    RowIndex = 2, ClientRowId = "v2", FirstName = "अवैध", LastName = "आधार",
+                    AadhaarNo = "234567890123", RegistrationDate = new DateTime(2026, 3, 31),
+                    Gender = "Male", CustomerType = "Individual", KYCStatus = "Verified", RiskCategory = "Low"
+                },
+                // Future RegistrationDate
+                new()
+                {
+                    RowIndex = 3, ClientRowId = "v3", FirstName = "भविष्य", LastName = "तारीख",
+                    RegistrationDate = DateTime.Today.AddDays(5),
+                    Gender = "Male", CustomerType = "Individual", KYCStatus = "Verified", RiskCategory = "Low"
+                }
+            };
+
+            var valJson = ParseOkJson(await bulkCtrl.ValidateLive(rows, branchId: 1));
+            Assert.Equal(1, valJson.GetProperty("validCount").GetInt32());
+            Assert.Equal(2, valJson.GetProperty("invalidCount").GetInt32());
+
+            var results = valJson.GetProperty("results").EnumerateArray().ToList();
+            Assert.True(results[0].GetProperty("isValid").GetBoolean());
+            Assert.False(results[1].GetProperty("isValid").GetBoolean());
+            Assert.False(results[2].GetProperty("isValid").GetBoolean());
+        }
     }
 }

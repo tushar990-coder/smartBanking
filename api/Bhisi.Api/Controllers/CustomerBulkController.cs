@@ -52,7 +52,7 @@ namespace Bhisi.Api.Controllers
 
         private static readonly HashSet<string> AllowedCustomerTypes = new(StringComparer.OrdinalIgnoreCase)
         {
-            "Individual", "Proprietorship", "Partnership", "PvtLtd", "PublicLtd", "Trust", "Society", "SHG", "HUF"
+            "Individual", "Joint", "Proprietorship", "Firm", "Partnership", "PvtLtd", "PublicLtd", "Trust", "Society", "SHG", "HUF"
         };
 
         private static readonly HashSet<string> AllowedKycStatuses = new(StringComparer.OrdinalIgnoreCase)
@@ -151,6 +151,7 @@ namespace Bhisi.Api.Controllers
             public string? NomineeRelation { get; set; }
             public string? LegacyCustomerNo { get; set; }
             public int? BranchID { get; set; }
+            public DateTime? RegistrationDate { get; set; }
         }
 
         public class RowValidationItem
@@ -174,8 +175,23 @@ namespace Bhisi.Api.Controllers
         {
             public string BatchName { get; set; } = "DirectGridEntry";
             public int? BranchID { get; set; }
+            public DateTime? DefaultRegistrationDate { get; set; }
             public bool SaveValidOnly { get; set; } = true;
             public List<BulkCustomerRowDto> Customers { get; set; } = new List<BulkCustomerRowDto>();
+        }
+
+        private async Task<DateTime> ResolveDefaultOpeningRegistrationDateAsync()
+        {
+            var initialFy = await _context.FinancialYears.AsNoTracking()
+                .OrderBy(fy => fy.StartDate)
+                .ThenBy(fy => fy.FinancialYearID)
+                .FirstOrDefaultAsync();
+            if (initialFy != null && initialFy.StartDate != default)
+            {
+                return initialFy.StartDate.Date.AddDays(-1);
+            }
+            int fyStartYear = DateTime.Today.Month >= 4 ? DateTime.Today.Year : DateTime.Today.Year - 1;
+            return new DateTime(fyStartYear, 3, 31);
         }
 
         // GET: api/CustomerBulk/meta
@@ -196,6 +212,7 @@ namespace Bhisi.Api.Controllers
                 .ToListAsync();
 
             var nextCifSeq = await GetNextCifPreviewAsync();
+            var defaultOpeningRegDate = await ResolveDefaultOpeningRegistrationDateAsync();
 
             var sanstha = await _context.SansthaDetails.AsNoTracking().FirstOrDefaultAsync();
             var sansthaDefaults = new
@@ -216,7 +233,8 @@ namespace Bhisi.Api.Controllers
                 nextCif = nextCifSeq,
                 sansthaDefaults,
                 defaultBirthDate = "1990-01-01",
-                customerTypes = new[] { "Individual", "Proprietorship", "Partnership", "PvtLtd", "PublicLtd", "Trust", "Society", "SHG", "HUF" },
+                defaultOpeningRegistrationDate = defaultOpeningRegDate.ToString("yyyy-MM-dd"),
+                customerTypes = new[] { "Individual", "Joint", "Proprietorship", "Firm", "Partnership", "PvtLtd", "PublicLtd", "Trust", "Society", "SHG", "HUF" },
                 kycStatuses = new[] { "Verified", "Pending", "ReKYCDue", "Simplified", "Exempted" },
                 riskCategories = new[] { "Low", "Medium", "High" },
                 genders = new[] { "Male", "Female", "Other" }
@@ -234,6 +252,8 @@ namespace Bhisi.Api.Controllers
             [FromQuery] string? search = null,
             [FromQuery] int? branchId = null,
             [FromQuery] bool onlyIncomplete = false,
+            [FromQuery] bool onlyNonOpeningDate = false,
+            [FromQuery] int page = 1,
             [FromQuery] int limit = 100)
         {
             int? effectiveBranchId = User.ResolveOptionalBranchId(branchId);
@@ -275,14 +295,28 @@ namespace Bhisi.Api.Controllers
                 );
             }
 
+            if (onlyNonOpeningDate)
+            {
+                var defaultOpDate = await ResolveDefaultOpeningRegistrationDateAsync();
+                DateTime opStart = defaultOpDate.Date;
+                DateTime opEnd = opStart.AddDays(1);
+                query = query.Where(c => c.RegistrationDate < opStart || c.RegistrationDate >= opEnd);
+            }
+
+            int safeLimit = limit > 0 && limit <= 500 ? limit : 100;
+            int safePage = page > 0 ? page : 1;
+            int totalMatching = await query.CountAsync();
+
             var list = await query
                 .OrderBy(c => c.CustomerID)
-                .Take(limit > 0 && limit <= 500 ? limit : 100)
+                .Skip((safePage - 1) * safeLimit)
+                .Take(safeLimit)
                 .Select(c => new BulkCustomerRowDto
                 {
                     CustomerID = c.CustomerID,
                     CIFNo = c.CIFNo ?? string.Empty,
                     BranchID = c.BranchID,
+                    RegistrationDate = c.RegistrationDate,
                     FirstName = c.FirstName,
                     MiddleName = c.MiddleName,
                     LastName = c.LastName,
@@ -313,6 +347,9 @@ namespace Bhisi.Api.Controllers
             return Ok(new
             {
                 totalLoaded = list.Count,
+                totalMatching,
+                page = safePage,
+                limit = safeLimit,
                 customers = list
             });
         }
@@ -346,10 +383,24 @@ namespace Bhisi.Api.Controllers
 
             bool isHoAdmin = User.IsHeadOfficeAdmin();
             int operatingBranchId = User.ResolveBranchId(fallbackBranchId);
-            int ResolveRowBranchId(BulkCustomerRowDto row) =>
-                isHoAdmin && row.BranchID.HasValue && row.BranchID.Value > 0
+
+            // Resolve true DB BranchID for existing customers so HO multi-branch edits never trigger false LegacyCustomerNo duplicates!
+            var existingRowIds = rows.Where(r => r.CustomerID > 0).Select(r => r.CustomerID).Distinct().ToList();
+            var existingBranchMap = existingRowIds.Count == 0
+                ? new Dictionary<int, int>()
+                : await _context.Customers.AsNoTracking()
+                    .Where(c => existingRowIds.Contains(c.CustomerID))
+                    .Select(c => new { c.CustomerID, c.BranchID })
+                    .ToDictionaryAsync(x => x.CustomerID, x => x.BranchID);
+
+            int ResolveRowBranchId(BulkCustomerRowDto row)
+            {
+                if (row.CustomerID > 0 && existingBranchMap.TryGetValue(row.CustomerID, out int dbBranchId) && dbBranchId > 0)
+                    return dbBranchId;
+                return isHoAdmin && row.BranchID.HasValue && row.BranchID.Value > 0
                     ? row.BranchID.Value
                     : operatingBranchId;
+            }
 
             var results = new List<RowValidationItem>(rows.Count);
 
@@ -616,6 +667,12 @@ namespace Bhisi.Api.Controllers
                     }
                 }
 
+                // Registration Date check (cannot be in future)
+                if (r.RegistrationDate.HasValue && r.RegistrationDate.Value.Date > DateTime.Today)
+                {
+                    item.Errors.Add("नोंदणी दिनांक भविष्यातील असू शकत नाही.");
+                }
+
                 // Birth Date check & Minor warning
                 if (r.BirthDate.HasValue)
                 {
@@ -663,12 +720,20 @@ namespace Bhisi.Api.Controllers
             var (userId, username, _, _) = GetCurrentUserContext();
             bool isHoAdmin = User.IsHeadOfficeAdmin();
             int targetBranchId = User.ResolveBranchId(request.BranchID);
+            DateTime defaultOpeningDate = await ResolveDefaultOpeningRegistrationDateAsync();
+
+            if (request.DefaultRegistrationDate.HasValue && request.DefaultRegistrationDate.Value.Date > DateTime.Today)
+            {
+                return BadRequest(new { message = "डीफॉल्ट नोंदणी दिनांक भविष्यातील असू शकत नाही." });
+            }
 
             var valResult = await RunInternalValidationAsync(request.Customers, targetBranchId);
 
             var validCandidates = new List<BulkCustomerRowDto>();
             var skippedCandidates = new List<BulkCustomerRowDto>();
             var validationErrors = new List<RowValidationItem>();
+            var savedClientRowIds = new List<string>();
+            var skippedClientRowIds = new List<string>();
 
             for (int i = 0; i < request.Customers.Count; i++)
             {
@@ -682,6 +747,10 @@ namespace Bhisi.Api.Controllers
                 else
                 {
                     validationErrors.Add(vItem);
+                    if (!string.IsNullOrWhiteSpace(row.ClientRowId))
+                    {
+                        skippedClientRowIds.Add(row.ClientRowId);
+                    }
                     if (!request.SaveValidOnly)
                     {
                         return BadRequest(new
@@ -797,6 +866,8 @@ namespace Bhisi.Api.Controllers
                         ? dto.BranchID.Value
                         : targetBranchId;
 
+                    DateTime effectiveRegDate = (dto.RegistrationDate ?? request.DefaultRegistrationDate ?? defaultOpeningDate).Date;
+
                     var cust = new Customer
                     {
                         BranchID = rowBranchId,
@@ -832,10 +903,14 @@ namespace Bhisi.Api.Controllers
                         IsMinor = dto.BirthDate.HasValue && dto.BirthDate.Value.Date > DateTime.Today.AddYears(-18),
                         CreatedBy = userId,
                         CreatedOn = DateTime.UtcNow,
-                        RegistrationDate = DateTime.Today
+                        RegistrationDate = effectiveRegDate
                     };
 
                     _context.Customers.Add(cust);
+                    if (!string.IsNullOrWhiteSpace(dto.ClientRowId))
+                    {
+                        savedClientRowIds.Add(dto.ClientRowId);
+                    }
                 }
 
                 // 4. UPDATE Existing Customers ONLY if any value actually changed
@@ -855,11 +930,12 @@ namespace Bhisi.Api.Controllers
                     string? nextPan = string.IsNullOrWhiteSpace(dto.PANNo) ? null : dto.PANNo.Trim().ToUpperInvariant();
                     string nextGender = NormalizeGender(dto.Gender);
                     DateTime? nextBirthDate = dto.BirthDate;
+                    DateTime nextRegDate = dto.RegistrationDate.HasValue ? dto.RegistrationDate.Value.Date : existing.RegistrationDate.Date;
                     string? nextAddress = string.IsNullOrWhiteSpace(dto.Address) ? null : dto.Address.Trim();
                     string? nextVillage = string.IsNullOrWhiteSpace(dto.Village) ? null : dto.Village.Trim();
                     string? nextTaluka = string.IsNullOrWhiteSpace(dto.Taluka) ? null : dto.Taluka.Trim();
                     string? nextDistrict = string.IsNullOrWhiteSpace(dto.District) ? null : dto.District.Trim();
-                    string? nextOccupation = string.IsNullOrWhiteSpace(dto.Occupation) ? null : dto.Occupation.Trim();
+                    string? nextOccupation = string.IsNullOrWhiteSpace(dto.Occupation) ? existing.Occupation : dto.Occupation.Trim();
                     string nextCustType = string.IsNullOrWhiteSpace(dto.CustomerType) ? "Individual" : dto.CustomerType.Trim();
                     string nextKyc = string.IsNullOrWhiteSpace(dto.KYCStatus) ? "Verified" : dto.KYCStatus.Trim();
                     string? nextCkyc = string.IsNullOrWhiteSpace(dto.CKYCNo) ? null : dto.CKYCNo.Trim();
@@ -881,6 +957,7 @@ namespace Bhisi.Api.Controllers
                         !string.Equals(existing.PANNo, nextPan, StringComparison.Ordinal) ||
                         !string.Equals(existing.Gender ?? "Male", nextGender, StringComparison.Ordinal) ||
                         existing.BirthDate?.Date != nextBirthDate?.Date ||
+                        existing.RegistrationDate.Date != nextRegDate ||
                         !string.Equals(existing.Address, nextAddress, StringComparison.Ordinal) ||
                         !string.Equals(existing.Village, nextVillage, StringComparison.Ordinal) ||
                         !string.Equals(existing.Taluka, nextTaluka, StringComparison.Ordinal) ||
@@ -894,6 +971,11 @@ namespace Bhisi.Api.Controllers
                         !string.Equals(existing.NomineeName, nextNomName, StringComparison.Ordinal) ||
                         !string.Equals(existing.NomineeRelation, nextNomRel, StringComparison.Ordinal) ||
                         !string.Equals(existing.LegacyCustomerNo, nextLegacy, StringComparison.Ordinal);
+
+                    if (!string.IsNullOrWhiteSpace(dto.ClientRowId))
+                    {
+                        savedClientRowIds.Add(dto.ClientRowId);
+                    }
 
                     if (!changed)
                     {
@@ -911,6 +993,7 @@ namespace Bhisi.Api.Controllers
                     existing.PANNo = nextPan;
                     existing.Gender = nextGender;
                     existing.BirthDate = nextBirthDate;
+                    existing.RegistrationDate = nextRegDate;
                     existing.IsMinor = nextBirthDate.HasValue && nextBirthDate.Value.Date > DateTime.Today.AddYears(-18);
                     existing.Address = nextAddress;
                     existing.Village = nextVillage;
@@ -982,6 +1065,9 @@ namespace Bhisi.Api.Controllers
                     updatedCount = actualUpdatedCount,
                     importedCount = toInsert.Count + actualUpdatedCount,
                     skippedCount = skippedCandidates.Count,
+                    savedClientRowIds,
+                    skippedClientRowIds,
+                    validationErrors,
                     startCif,
                     endCif,
                     executionTimeMs = sw.ElapsedMilliseconds,

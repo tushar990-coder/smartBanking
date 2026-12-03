@@ -22,6 +22,7 @@ import {
   ChevronDown,
   Building2,
   FolderDown,
+  Calendar,
 } from 'lucide-react';
 import axios from 'axios';
 import toast from 'react-hot-toast';
@@ -33,9 +34,11 @@ import CbsDateInput from './common/CbsDateInput';
 export interface BulkCustomerRow {
   id: string; // unique client id
   customerID?: number; // 0 or undefined for new customer, > 0 for existing customer
+  branchID?: number; // preserves true branch for HO multi-branch bulk edits
   cifNo?: string; // CIF number if existing
   isExisting?: boolean; // visual flag
   isDirty?: boolean; // true once edited (or newly added with data)
+  registrationDate: string; // YYYY-MM-DD (defaults to 31/03 Opening Cutoff for opening customers)
   firstName: string;
   middleName: string;
   lastName: string;
@@ -95,19 +98,48 @@ const PAN_REGEX = /^[A-Z]{5}\d{4}[A-Z]$/;
 const CKYC_REGEX = /^\d{14}$/;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-const CUSTOMER_TYPES = ['Individual', 'Proprietorship', 'Partnership', 'PvtLtd', 'PublicLtd', 'Trust', 'Society', 'SHG', 'HUF'] as const;
+const CUSTOMER_TYPES = ['Individual', 'Joint', 'Proprietorship', 'Firm', 'Partnership', 'PvtLtd', 'PublicLtd', 'Trust', 'Society', 'SHG', 'HUF'] as const;
 const KYC_STATUSES = ['Verified', 'Pending', 'ReKYCDue', 'Simplified', 'Exempted'] as const;
 const RISK_CATEGORIES = ['Low', 'Medium', 'High'] as const;
 
+function getLocalIsoDate(d: Date = new Date()): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function getFallbackOpeningDate(): string {
+  const now = new Date();
+  const fyStartYear = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+  return `${fyStartYear}-03-31`;
+}
+
+function isValidCalendarIsoDate(iso: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return false;
+  const [y, m, d] = iso.split('-').map(Number);
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(y, m - 1, d);
+  return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
+}
+
+function formatDisplayDateShort(iso?: string): string {
+  if (!iso || !/^\d{4}-\d{2}-\d{2}/.test(iso)) return '-';
+  const [y, m, d] = iso.substring(0, 10).split('-');
+  return `${d}/${m}/${y}`;
+}
+
 const createEmptyRow = (
   customDefaults?: Partial<BulkCustomerRow>,
-  sanstha?: SansthaDefaults | null
+  sanstha?: SansthaDefaults | null,
+  defaultRegDate?: string
 ): BulkCustomerRow => ({
   id: 'row_' + Math.random().toString(36).substring(2, 9) + '_' + Date.now(),
   customerID: 0,
   cifNo: '',
   isExisting: false,
   isDirty: false,
+  registrationDate: customDefaults?.registrationDate ?? defaultRegDate ?? getFallbackOpeningDate(),
   firstName: '',
   middleName: '',
   lastName: '',
@@ -135,14 +167,12 @@ const createEmptyRow = (
   ...customDefaults,
 });
 
-function parseExcelDate(val: any, fallback: string): string {
+function parseExcelDate(val: any, fallback: string, keepInvalidRaw = false): string {
   if (val === undefined || val === null || val === '') return fallback;
 
   if (val instanceof Date && !isNaN(val.getTime())) {
-    const y = val.getFullYear();
-    const m = String(val.getMonth() + 1).padStart(2, '0');
-    const d = String(val.getDate()).padStart(2, '0');
-    return `${y}-${m}-${d}`;
+    const iso = getLocalIsoDate(val);
+    return isValidCalendarIsoDate(iso) ? iso : fallback;
   }
 
   if (typeof val === 'number' && val > 1 && val < 100000) {
@@ -153,25 +183,33 @@ function parseExcelDate(val: any, fallback: string): string {
       const y = dObj.getUTCFullYear();
       const m = String(dObj.getUTCMonth() + 1).padStart(2, '0');
       const d = String(dObj.getUTCDate()).padStart(2, '0');
-      return `${y}-${m}-${d}`;
+      const iso = `${y}-${m}-${d}`;
+      return isValidCalendarIsoDate(iso) ? iso : (keepInvalidRaw ? String(val) : fallback);
     }
   }
 
   const s = String(val).trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  if (!s) return fallback;
+
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    return isValidCalendarIsoDate(s) ? s : (keepInvalidRaw ? s : fallback);
+  }
 
   const dmy = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
   if (dmy) {
-    return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+    const iso = `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+    return isValidCalendarIsoDate(iso) ? iso : (keepInvalidRaw ? s : fallback);
   }
 
-  return fallback;
+  return keepInvalidRaw ? s : fallback;
 }
 
 function normalizeCustomerType(raw: string): string {
   const v = raw.trim();
   if (!v) return 'Individual';
   const low = v.toLowerCase();
+  if (low.includes('संयुक्त') || low === 'joint') return 'Joint';
+  if (low.includes('फर्म') || low === 'firm') return 'Firm';
   if (low.includes('बचत') || low === 'shg') return 'SHG';
   if (low.includes('भागीदारी') || low === 'partnership') return 'Partnership';
   if (low.includes('एकल') || low === 'proprietorship') return 'Proprietorship';
@@ -254,20 +292,27 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
   const [branches, setBranches] = useState<BranchOption[]>([]);
   const [isHoAdmin, setIsHoAdmin] = useState(false);
   const [selectedBranchId, setSelectedBranchId] = useState<string>('');
+  const [defaultOpeningRegDate, setDefaultOpeningRegDate] = useState<string>(() => getFallbackOpeningDate());
+  const [batchRegistrationDate, setBatchRegistrationDate] = useState<string>(() => getFallbackOpeningDate());
+  const [draftLimitWarning, setDraftLimitWarning] = useState<boolean>(false);
 
   const [rows, setRows] = useState<BulkCustomerRow[]>(() => {
+    const fallbackReg = getFallbackOpeningDate();
     try {
       const saved = localStorage.getItem(STORAGE_DRAFT_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed;
+          return parsed.map((r: any) => ({
+            ...r,
+            registrationDate: r.registrationDate || fallbackReg,
+          }));
         }
       }
     } catch {
       // ignore corrupted draft
     }
-    return Array.from({ length: 10 }, () => createEmptyRow());
+    return Array.from({ length: 10 }, () => createEmptyRow(undefined, null, fallbackReg));
   });
 
   const [selectedRowIds, setSelectedRowIds] = useState<Set<string>>(new Set());
@@ -310,6 +355,9 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
   const [showExistingModal, setShowExistingModal] = useState(false);
   const [existingSearch, setExistingSearch] = useState('');
   const [existingOnlyIncomplete, setExistingOnlyIncomplete] = useState(false);
+  const [existingOnlyNonOpeningDate, setExistingOnlyNonOpeningDate] = useState(false);
+  const [existingPage, setExistingPage] = useState(1);
+  const [existingTotalMatching, setExistingTotalMatching] = useState(0);
   const [existingLimit, setExistingLimit] = useState(50);
   const [existingBranchFilter, setExistingBranchFilter] = useState<string>('all');
   const [existingCustomersList, setExistingCustomersList] = useState<any[]>([]);
@@ -329,30 +377,45 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
       const opBranch = res.data?.operatingBranchId ? String(res.data.operatingBranchId) : '';
       setSelectedBranchId((prev) => prev || opBranch);
 
-      if (res.data?.sansthaDefaults) {
-        const s = res.data.sansthaDefaults;
+      const resolvedOpeningDate: string =
+        res.data?.defaultOpeningRegistrationDate && isValidCalendarIsoDate(res.data.defaultOpeningRegistrationDate)
+          ? res.data.defaultOpeningRegistrationDate
+          : getFallbackOpeningDate();
+      setDefaultOpeningRegDate(resolvedOpeningDate);
+      if (applyFreshDefaults) {
+        setBatchRegistrationDate(resolvedOpeningDate);
+      }
+
+      const s = res.data?.sansthaDefaults;
+      if (s) {
         setSansthaDefaults(s);
         setQuickFillVillage((prev) => prev || s.village || '');
         setQuickFillTaluka((prev) => prev || s.taluka || '');
         setQuickFillDistrict((prev) => prev || s.district || '');
+      }
 
-        if (applyFreshDefaults) {
-          setRows((prevRows) => {
-            const isFresh = prevRows.every(
-              (r) => !r.isExisting && !r.firstName && !r.lastName && !r.mobileNo && !r.aadhaarNo
-            );
-            if (!isFresh) return prevRows;
+      if (applyFreshDefaults) {
+        setRows((prevRows) => {
+          const isFresh = prevRows.every(
+            (r) => !r.isExisting && !r.firstName && !r.lastName && !r.mobileNo && !r.aadhaarNo
+          );
+          if (!isFresh) {
             return prevRows.map((r) => ({
               ...r,
-              occupation: r.occupation || 'शेती',
-              birthDate: r.birthDate || DEFAULT_BIRTH_DATE,
-              address: r.address || s.address || '',
-              village: r.village || s.village || '',
-              taluka: r.taluka || s.taluka || '',
-              district: r.district || s.district || '',
+              registrationDate: r.registrationDate || resolvedOpeningDate,
             }));
-          });
-        }
+          }
+          return prevRows.map((r) => ({
+            ...r,
+            registrationDate: resolvedOpeningDate,
+            occupation: r.occupation || 'शेती',
+            birthDate: r.birthDate || DEFAULT_BIRTH_DATE,
+            address: r.address || s?.address || '',
+            village: r.village || s?.village || '',
+            taluka: r.taluka || s?.taluka || '',
+            district: r.district || s?.district || '',
+          }));
+        });
       }
     } catch {
       // silent metadata error handled elsewhere
@@ -380,20 +443,27 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, [hasUnsavedChanges]);
 
-  // AUTO-SAVE DRAFT ONLY FOR NEW (NON-EXISTING) ROWS (Debounced)
+  // AUTO-SAVE DRAFT ONLY FOR NEW (NON-EXISTING) ROWS (Debounced + Ghost Draft Cleanup)
   useEffect(() => {
     const timer = setTimeout(() => {
       const draftNewRows = rows.filter((r) => !r.isExisting && isRowContentPresent(r));
-      if (draftNewRows.length > 0 && draftNewRows.length <= 250) {
+      if (draftNewRows.length === 0) {
+        localStorage.removeItem(STORAGE_DRAFT_KEY);
+        setLastDraftSavedTime(null);
+        setDraftLimitWarning(false);
+      } else if (draftNewRows.length <= 250) {
         try {
           localStorage.setItem(STORAGE_DRAFT_KEY, JSON.stringify(draftNewRows));
           const now = new Date();
           setLastDraftSavedTime(
             now.toLocaleTimeString('mr-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
           );
+          setDraftLimitWarning(false);
         } catch (e) {
           console.error('Draft save failed', e);
         }
+      } else {
+        setDraftLimitWarning(true);
       }
     }, 1000);
     return () => clearTimeout(timer);
@@ -411,8 +481,8 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
     return map;
   }, [rows]);
 
-  // REAL-TIME CLIENT-SIDE VALIDATION
-  const validations = useMemo(() => {
+  // REAL-TIME CLIENT-SIDE VALIDATION (Decoupled from serverErrorsMap to prevent stale save closures!)
+  const clientValidations = useMemo(() => {
     const valMap = new Map<string, RowValidation>();
 
     const mobileFreq: Record<string, number> = {};
@@ -421,6 +491,9 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
     const ckycFreq: Record<string, number> = {};
     const legacyFreq: Record<string, number> = {};
     const existingIdFreq: Record<number, number> = {};
+
+    const resolveClientBranchKey = (r: BulkCustomerRow) =>
+      r.branchID && r.branchID > 0 ? String(r.branchID) : (selectedBranchId || '0');
 
     rows.forEach((r) => {
       const mob = r.mobileNo.trim();
@@ -436,10 +509,13 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
       if (aadh) aadhaarFreq[aadh] = (aadhaarFreq[aadh] || 0) + 1;
       if (pan) panFreq[pan] = (panFreq[pan] || 0) + 1;
       if (ckyc) ckycFreq[ckyc] = (ckycFreq[ckyc] || 0) + 1;
-      if (leg) legacyFreq[leg] = (legacyFreq[leg] || 0) + 1;
+      if (leg) {
+        const legKey = `${resolveClientBranchKey(r)}::${leg}`;
+        legacyFreq[legKey] = (legacyFreq[legKey] || 0) + 1;
+      }
     });
 
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = getLocalIsoDate();
     const eighteenYearsAgo = new Date();
     eighteenYearsAgo.setFullYear(eighteenYearsAgo.getFullYear() - 18);
 
@@ -513,8 +589,11 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
         }
 
         const leg = r.legacyCustomerNo.trim().toUpperCase();
-        if (leg && legacyFreq[leg] > 1) {
-          errors.push(`जुना खातेदार क्र. '${r.legacyCustomerNo.trim()}' ग्रिडमध्ये पुनरावृत्ती झाला आहे.`);
+        if (leg) {
+          const legKey = `${resolveClientBranchKey(r)}::${leg}`;
+          if (legacyFreq[legKey] > 1) {
+            errors.push(`जुना खातेदार क्र. '${r.legacyCustomerNo.trim()}' या शाखेतील ग्रिडमध्ये पुनरावृत्ती झाला आहे.`);
+          }
         }
 
         const email = r.email.trim();
@@ -532,9 +611,17 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
           errors.push(`जोखीम वर्ग '${r.riskCategory}' अवैध आहे.`);
         }
 
+        if (r.registrationDate) {
+          if (!isValidCalendarIsoDate(r.registrationDate)) {
+            errors.push('नोंदणी दिनांक अवैध स्वरूपात आहे (वैध तारीख असावी).');
+          } else if (r.registrationDate > todayStr) {
+            errors.push('नोंदणी दिनांक भविष्यातील असू शकत नाही.');
+          }
+        }
+
         if (r.birthDate) {
-          if (!/^\d{4}-\d{2}-\d{2}$/.test(r.birthDate) || isNaN(new Date(r.birthDate).getTime())) {
-            errors.push('जन्मतारीख अवैध स्वरूपात आहे (YYYY-MM-DD असावी).');
+          if (!isValidCalendarIsoDate(r.birthDate)) {
+            errors.push('जन्मतारीख अवैध स्वरूपात आहे (वैध तारीख असावी).');
           } else if (r.birthDate > todayStr) {
             errors.push('जन्मतारीख भविष्यातील असू शकत नाही.');
           } else if (new Date(r.birthDate) > eighteenYearsAgo) {
@@ -544,13 +631,6 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
 
         if (r.nomineeName?.trim() && !r.nomineeRelation?.trim()) {
           warnings.push('वारसदाराचे नाव भरले आहे, नाते (Relation) भरणे उचित ठरेल.');
-        }
-
-        const serverErrs = serverErrorsMap[r.id];
-        if (serverErrs && serverErrs.length > 0) {
-          serverErrs.forEach((serr) => {
-            if (!errors.includes(serr)) errors.push(serr);
-          });
         }
       }
 
@@ -562,7 +642,24 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
     });
 
     return valMap;
-  }, [rows, serverErrorsMap]);
+  }, [rows, selectedBranchId]);
+
+  const validations = useMemo(() => {
+    const merged = new Map<string, RowValidation>();
+    clientValidations.forEach((cv, id) => {
+      const serverErrs = serverErrorsMap[id];
+      if (serverErrs && serverErrs.length > 0) {
+        const combined = [...cv.errors];
+        serverErrs.forEach((serr) => {
+          if (!combined.includes(serr)) combined.push(serr);
+        });
+        merged.set(id, { isValid: false, errors: combined, warnings: cv.warnings });
+      } else {
+        merged.set(id, cv);
+      }
+    });
+    return merged;
+  }, [clientValidations, serverErrorsMap]);
 
   // KPI Counts & Actionable Saveable Count
   const { totalRows, validRows, invalidRows, saveableValidCount } = useMemo(() => {
@@ -624,7 +721,7 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
     return map;
   }, [rows, nextCifPreview]);
 
-  // DEBOUNCED SERVER DUPLICATE VALIDATION (strictly branch-scoped)
+  // DEBOUNCED SERVER DUPLICATE & FIELD VALIDATION (Full field parity + branch-scoped)
   const validateWithServer = useCallback(async (sourceRows: BulkCustomerRow[]) => {
     const parsedBranchId = selectedBranchId && Number(selectedBranchId) > 0 ? Number(selectedBranchId) : undefined;
     const candidateRows = sourceRows
@@ -632,9 +729,14 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
         rowIndex: i + 1,
         clientRowId: r.id,
         customerID: r.customerID || 0,
-        branchID: r.customerID ? undefined : parsedBranchId,
+        branchID: r.branchID && r.branchID > 0 ? r.branchID : (r.customerID ? undefined : parsedBranchId),
+        registrationDate: r.registrationDate && isValidCalendarIsoDate(r.registrationDate) ? r.registrationDate : null,
         firstName: r.firstName,
+        middleName: r.middleName,
         lastName: r.lastName,
+        firstNameEng: r.firstNameEng,
+        middleNameEng: r.middleNameEng,
+        lastNameEng: r.lastNameEng,
         mobileNo: r.mobileNo,
         aadhaarNo: r.aadhaarNo,
         panNo: r.panNo,
@@ -642,7 +744,14 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
         legacyCustomerNo: r.legacyCustomerNo,
         email: r.email,
         gender: r.gender,
-        birthDate: r.birthDate || null,
+        birthDate: r.birthDate && isValidCalendarIsoDate(r.birthDate) ? r.birthDate : null,
+        address: r.address,
+        village: r.village,
+        taluka: r.taluka,
+        district: r.district,
+        occupation: r.occupation,
+        nomineeName: r.nomineeName,
+        nomineeRelation: r.nomineeRelation,
         customerType: r.customerType,
         kycStatus: r.kycStatus,
         riskCategory: r.riskCategory,
@@ -686,13 +795,55 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
 
   // ROW MANIPULATION ACTIONS
   const handleAddRows = (count: number) => {
-    const newRows = Array.from({ length: count }, () => createEmptyRow(undefined, sansthaDefaults));
+    const targetRegDate = batchRegistrationDate || defaultOpeningRegDate;
+    const newRows = Array.from({ length: count }, () => createEmptyRow(undefined, sansthaDefaults, targetRegDate));
     setRows((prev) => [...prev, ...newRows]);
   };
 
+  const handleBatchRegDateChange = (nextDate: string) => {
+    const prevBatchDate = batchRegistrationDate;
+    setBatchRegistrationDate(nextDate);
+    if (!nextDate || !isValidCalendarIsoDate(nextDate)) return;
+    setRows((prev) =>
+      prev.map((r) => {
+        if (r.isExisting) return r;
+        if (!r.registrationDate || r.registrationDate === prevBatchDate || !isRowContentPresent(r)) {
+          return { ...r, registrationDate: nextDate };
+        }
+        return r;
+      })
+    );
+  };
+
+  const applyRegistrationDateToAll = (targetDate: string, label?: string) => {
+    if (!targetDate || !isValidCalendarIsoDate(targetDate)) {
+      toast.error('कृपया वैध नोंदणी दिनांक निवडा.');
+      return;
+    }
+    setBatchRegistrationDate(targetDate);
+    setRows((prev) =>
+      prev.map((r) => {
+        if (selectedRowIds.size > 0 && !selectedRowIds.has(r.id)) return r;
+        const changed = r.registrationDate !== targetDate;
+        return {
+          ...r,
+          registrationDate: targetDate,
+          isDirty: r.isDirty || changed,
+        };
+      })
+    );
+    if (showQuickFill) setShowQuickFill(false);
+    toast.success(
+      `${label || formatDisplayDateShort(targetDate)} हा नोंदणी दिनांक ${
+        selectedRowIds.size > 0 ? `${selectedRowIds.size} निवडलेल्या` : 'सर्व'
+      } ओळींना लागू केला!`
+    );
+  };
+
   const handleDeleteRow = (id: string) => {
+    const targetRegDate = batchRegistrationDate || defaultOpeningRegDate;
     if (rows.length <= 1) {
-      setRows([createEmptyRow(undefined, sansthaDefaults)]);
+      setRows([createEmptyRow(undefined, sansthaDefaults, targetRegDate)]);
       setServerErrorsMap({});
       return;
     }
@@ -711,23 +862,33 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
   };
 
   const handleDeleteSelected = () => {
-    if (selectedRowIds.size === 0) return;
-    if (!window.confirm(`तुम्हाला निवडलेल्या ${selectedRowIds.size} ओळी हटवायच्या आहेत का?`)) return;
+    const visibleSelectedIds = new Set(
+      filteredRows.filter((r) => selectedRowIds.has(r.id)).map((r) => r.id)
+    );
+    if (visibleSelectedIds.size === 0) return;
+    if (!window.confirm(`तुम्हाला निवडलेल्या ${visibleSelectedIds.size} ओळी हटवायच्या आहेत का?`)) return;
 
+    const targetRegDate = batchRegistrationDate || defaultOpeningRegDate;
     setRows((prev) => {
-      const remaining = prev.filter((r) => !selectedRowIds.has(r.id));
-      return remaining.length > 0 ? remaining : [createEmptyRow(undefined, sansthaDefaults)];
+      const remaining = prev.filter((r) => !visibleSelectedIds.has(r.id));
+      return remaining.length > 0 ? remaining : [createEmptyRow(undefined, sansthaDefaults, targetRegDate)];
     });
-    setSelectedRowIds(new Set());
+    setSelectedRowIds((prev) => {
+      const next = new Set(prev);
+      visibleSelectedIds.forEach((id) => next.delete(id));
+      return next;
+    });
   };
 
   const handleClearAll = () => {
     if (!window.confirm('तुम्हाला सर्व डेटा साफ करायचा आहे का? जतन न केलेला डेटा नष्ट होईल.')) return;
+    const targetRegDate = batchRegistrationDate || defaultOpeningRegDate;
     localStorage.removeItem(STORAGE_DRAFT_KEY);
-    setRows(Array.from({ length: 10 }, () => createEmptyRow(undefined, sansthaDefaults)));
+    setRows(Array.from({ length: 10 }, () => createEmptyRow(undefined, sansthaDefaults, targetRegDate)));
     setSelectedRowIds(new Set());
     setServerErrorsMap({});
     setLastDraftSavedTime(null);
+    setDraftLimitWarning(false);
   };
 
   const handleCellChange = (id: string, field: keyof BulkCustomerRow, value: any) => {
@@ -828,7 +989,7 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
   };
 
   // EXISTING CUSTOMERS LOAD / BULK EDIT HANDLERS
-  const fetchExistingCustomers = async () => {
+  const fetchExistingCustomers = async (targetPage = 1) => {
     setIsLoadingExisting(true);
     try {
       const targetBranch = isHoAdmin && existingBranchFilter !== 'all' ? existingBranchFilter : undefined;
@@ -836,12 +997,16 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
         params: {
           search: existingSearch,
           onlyIncomplete: existingOnlyIncomplete,
+          onlyNonOpeningDate: existingOnlyNonOpeningDate,
+          page: targetPage,
           limit: existingLimit,
           branchId: targetBranch,
         },
       });
       const list = res.data?.customers || [];
       setExistingCustomersList(list);
+      setExistingPage(res.data?.page || targetPage);
+      setExistingTotalMatching(res.data?.totalMatching ?? list.length);
       setSelectedExistingIds(new Set(list.map((c: any) => c.customerID)));
     } catch (err) {
       console.error('Fetch existing customers failed', err);
@@ -874,13 +1039,15 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
       return;
     }
 
-    // Preserve DB blank birthDate / address faithfully so untouched fields are NEVER overwritten!
+    // Preserve DB branchID, registrationDate, blank birthDate / address faithfully!
     const mappedRows: BulkCustomerRow[] = filteredChosen.map((c) => ({
       id: 'row_' + Math.random().toString(36).substring(2, 9) + '_' + Date.now(),
       customerID: c.customerID,
+      branchID: c.branchID || undefined,
       cifNo: c.cifNo || '',
       isExisting: true,
       isDirty: false,
+      registrationDate: c.registrationDate ? String(c.registrationDate).substring(0, 10) : defaultOpeningRegDate,
       firstName: c.firstName || '',
       middleName: c.middleName || '',
       lastName: c.lastName || '',
@@ -921,7 +1088,7 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
     toast.success(`${mappedRows.length} विद्यमान खातेदार ग्रिडमध्ये लोड झाले. फक्त बदल केलेल्या नोंदीच अपडेट होतील.`);
   };
 
-  // EXCEL COPY-PASTE SUPPORT (Preserves leading empty tabs & maps to original row index)
+  // EXCEL COPY-PASTE SUPPORT (Preserves leading empty tabs, clears stale server errors & maps to original row index)
   const handlePaste = (
     e: React.ClipboardEvent<HTMLInputElement>,
     origStartRowIdx: number,
@@ -939,6 +1106,7 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
 
     const fieldOrder: (keyof BulkCustomerRow)[] = [
       'legacyCustomerNo',
+      'registrationDate',
       'firstName',
       'middleName',
       'lastName',
@@ -967,10 +1135,13 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
     const startFieldIdx = fieldOrder.indexOf(startField);
     if (startFieldIdx === -1) return;
 
+    const targetRegDate = batchRegistrationDate || defaultOpeningRegDate;
+    const touchedIds: string[] = [];
+
     setRows((prev) => {
       const next = [...prev];
       while (origStartRowIdx + lines.length > next.length) {
-        next.push(createEmptyRow(undefined, sansthaDefaults));
+        next.push(createEmptyRow(undefined, sansthaDefaults, targetRegDate));
       }
 
       lines.forEach((line, rOffset) => {
@@ -979,6 +1150,7 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
 
         const cells = line.split('\t');
         const currentRow = { ...next[targetRowIdx], isDirty: true };
+        touchedIds.push(currentRow.id);
 
         cells.forEach((cellVal, cOffset) => {
           const targetFieldIdx = startFieldIdx + cOffset;
@@ -993,7 +1165,9 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
             } else if (fName === 'aadhaarNo' || fName === 'ckycNo') {
               cleanVal = cleanVal.replace(/\D/g, '');
             } else if (fName === 'birthDate') {
-              cleanVal = parseExcelDate(cleanVal, currentRow.birthDate);
+              cleanVal = parseExcelDate(cleanVal, currentRow.birthDate, true);
+            } else if (fName === 'registrationDate') {
+              cleanVal = parseExcelDate(cleanVal, currentRow.registrationDate || targetRegDate, true);
             } else if (fName === 'customerType') {
               cleanVal = normalizeCustomerType(cleanVal);
             } else if (fName === 'kycStatus') {
@@ -1020,13 +1194,28 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
 
       return next;
     });
+
+    if (touchedIds.length > 0) {
+      setServerErrorsMap((prev) => {
+        const next = { ...prev };
+        let changed = false;
+        touchedIds.forEach((id) => {
+          if (next[id]) {
+            delete next[id];
+            changed = true;
+          }
+        });
+        return changed ? next : prev;
+      });
+    }
   };
 
-  // Download Sample Excel Template
+  // Download Sample Excel Template (with 31/03 Opening RegistrationDate & Verhoeff-valid sample Aadhaar!)
   const handleDownloadSampleTemplate = () => {
     const sampleData = [
       {
         'जुना खातेदार क्र (LegacyCustomerNo)': 'OLD-101',
+        'नोंदणी दिनांक (RegistrationDate YYYY-MM-DD)': batchRegistrationDate || defaultOpeningRegDate,
         'पहिले नाव (FirstName) *': 'रमेश',
         'मधले नाव (MiddleName)': 'आनंदराव',
         'आडनाव (LastName) *': 'पाटील',
@@ -1034,7 +1223,7 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
         'Middle Name (Eng)': 'Anandrao',
         'Last Name (Eng)': 'Patil',
         'मोबाईल क्र (MobileNo)': '9822012345',
-        'आधार क्र (AadhaarNo)': '234567890123',
+        'आधार क्र (AadhaarNo)': '234567890124',
         'पॅन क्र (PANNo)': 'ABCDE1234F',
         'लिंग (Gender)': 'Male',
         'वारसदार (NomineeName)': 'सुनिता पाटील',
@@ -1059,16 +1248,21 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
     XLSX.writeFile(wb, 'Customer_Bulk_Sample_Template.xlsx');
   };
 
-  // Direct Excel File Upload Parser (with accurate Date serial & collision-free headers)
+  // Direct Excel/CSV File Upload Parser (UTF-8 Marathi CSV safe via ArrayBuffer, filters blank rows, defaults RegDate to 31/03)
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
+    const targetRegDate = batchRegistrationDate || defaultOpeningRegDate;
     const reader = new FileReader();
     reader.onload = (evt) => {
       try {
-        const bstr = evt.target?.result;
-        const wb = XLSX.read(bstr, { type: 'binary', cellDates: true });
+        const buf = evt.target?.result;
+        if (!(buf instanceof ArrayBuffer)) {
+          toast.error('फाइल वाचता आली नाही.');
+          return;
+        }
+        const wb = XLSX.read(new Uint8Array(buf), { type: 'array', cellDates: true, codepage: 65001 });
         const wsname = wb.SheetNames[0];
         const ws = wb.Sheets[wsname];
         const rawJson: any[] = XLSX.utils.sheet_to_json(ws, { defval: '' });
@@ -1078,89 +1272,105 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
           return;
         }
 
-        const importedRows: BulkCustomerRow[] = rawJson.map((row: any) => {
-          const strVal = (exact: string[], tokens: string[]) => {
-            const v = getExactExcelCell(row, exact, tokens);
-            return v !== undefined && v !== null ? String(v).trim() : '';
-          };
+        const importedRows: BulkCustomerRow[] = rawJson
+          .map((row: any) => {
+            const strVal = (exact: string[], tokens: string[]) => {
+              const v = getExactExcelCell(row, exact, tokens);
+              return v !== undefined && v !== null ? String(v).trim() : '';
+            };
 
-          const fName = strVal(['पहिले नाव (FirstName) *', 'पहिले नाव (FirstName)', 'पहिले नाव', 'FirstName', 'First_Name'], ['पहिले नाव', 'firstname']);
-          const mName = strVal(['मधले नाव (MiddleName)', 'मधले नाव', 'MiddleName', 'Middle_Name'], ['मधले नाव', 'middlename']);
-          const lName = strVal(['आडनाव (LastName) *', 'आडनाव (LastName)', 'आडनाव', 'LastName', 'Last_Name'], ['आडनाव', 'lastname']);
-          const fNameEng = strVal(['First Name (Eng)', 'FirstNameEng', 'नाव इंग्रजीत (FirstNameEng)'], ['firstnameeng', 'first name (eng)']);
-          const mNameEng = strVal(
-            ['Middle Name (Eng)', 'MiddleNameEng', 'Father / Middle (Eng)', 'वडिलांचे नाव इंग्रजीत (MiddleNameEng)'],
-            ['middlenameeng', 'middle name (eng)', 'fathernameeng']
-          );
-          const lNameEng = strVal(['Last Name (Eng)', 'LastNameEng', 'आडनाव इंग्रजीत (LastNameEng)'], ['lastnameeng', 'last name (eng)']);
+            const fName = strVal(['पहिले नाव (FirstName) *', 'पहिले नाव (FirstName)', 'पहिले नाव', 'FirstName', 'First_Name'], ['पहिले नाव', 'firstname']);
+            const mName = strVal(['मधले नाव (MiddleName)', 'मधले नाव', 'MiddleName', 'Middle_Name'], ['मधले नाव', 'middlename']);
+            const lName = strVal(['आडनाव (LastName) *', 'आडनाव (LastName)', 'आडनाव', 'LastName', 'Last_Name'], ['आडनाव', 'lastname']);
+            const fNameEng = strVal(['First Name (Eng)', 'FirstNameEng', 'नाव इंग्रजीत (FirstNameEng)'], ['firstnameeng', 'first name (eng)']);
+            const mNameEng = strVal(
+              ['Middle Name (Eng)', 'MiddleNameEng', 'Father / Middle (Eng)', 'वडिलांचे नाव इंग्रजीत (MiddleNameEng)'],
+              ['middlenameeng', 'middle name (eng)', 'fathernameeng']
+            );
+            const lNameEng = strVal(['Last Name (Eng)', 'LastNameEng', 'आडनाव इंग्रजीत (LastNameEng)'], ['lastnameeng', 'last name (eng)']);
 
-          let mob = strVal(['मोबाईल क्र (MobileNo)', 'मोबाईल (MobileNo)', 'MobileNo', 'मोबाईल'], ['मोबाईल', 'mobileno']);
-          mob = mob.replace(/\D/g, '');
-          if (mob.length === 12 && mob.startsWith('91')) mob = mob.substring(2);
+            let mob = strVal(['मोबाईल क्र (MobileNo)', 'मोबाईल (MobileNo)', 'MobileNo', 'मोबाईल'], ['मोबाईल', 'mobileno']);
+            mob = mob.replace(/\D/g, '');
+            if (mob.length === 12 && mob.startsWith('91')) mob = mob.substring(2);
 
-          let aadh = strVal(['आधार क्र (AadhaarNo)', 'AadhaarNo', 'आधार क्रमांक'], ['आधार', 'aadhaar']);
-          aadh = aadh.replace(/\D/g, '');
+            let aadh = strVal(['आधार क्र (AadhaarNo)', 'AadhaarNo', 'आधार क्रमांक'], ['आधार', 'aadhaar']);
+            aadh = aadh.replace(/\D/g, '');
 
-          let pan = strVal(['पॅन क्र (PANNo)', 'PANNo', 'पॅन नंबर', 'PAN'], ['पॅन', 'panno']);
-          pan = pan.toUpperCase().replace(/[^A-Z0-9]/g, '');
+            let pan = strVal(['पॅन क्र (PANNo)', 'PANNo', 'पॅन नंबर', 'PAN'], ['पॅन', 'panno']);
+            pan = pan.toUpperCase().replace(/[^A-Z0-9]/g, '');
 
-          const rawGender = strVal(['लिंग (Gender)', 'Gender', 'लिंग'], ['लिंग', 'gender']);
-          let gender = 'Male';
-          if (rawGender.toLowerCase().startsWith('f') || rawGender.includes('स्त्री')) gender = 'Female';
-          else if (rawGender.toLowerCase().startsWith('o') || rawGender.includes('इतर')) gender = 'Other';
+            const rawGender = strVal(['लिंग (Gender)', 'Gender', 'लिंग'], ['लिंग', 'gender']);
+            let gender = 'Male';
+            if (rawGender.toLowerCase().startsWith('f') || rawGender.includes('स्त्री')) gender = 'Female';
+            else if (rawGender.toLowerCase().startsWith('o') || rawGender.includes('इतर')) gender = 'Other';
 
-          const rawBirthVal = getExactExcelCell(
-            row,
-            ['जन्मतारीख (BirthDate YYYY-MM-DD)', 'जन्मतारीख (BirthDate)', 'BirthDate', 'DOB', 'जन्मतारीख'],
-            ['जन्मतारीख', 'birthdate', 'dob']
-          );
-          const bDate = parseExcelDate(rawBirthVal, DEFAULT_BIRTH_DATE);
+            const rawRegVal = getExactExcelCell(
+              row,
+              ['नोंदणी दिनांक (RegistrationDate YYYY-MM-DD)', 'नोंदणी दिनांक (RegistrationDate)', 'RegistrationDate', 'नोंदणी दिनांक', 'खाते सुरू दिनांक'],
+              ['नोंदणी दिनांक', 'registrationdate', 'खाते सुरू दिनांक']
+            );
+            const regDate = parseExcelDate(rawRegVal, targetRegDate, true);
 
-          const vill = strVal(['गाव / शहर (Village)', 'गाव (Village)', 'Village'], ['गाव', 'village']) || sansthaDefaults?.village || '';
-          const tal = strVal(['तालुका (Taluka)', 'Taluka', 'तालुका'], ['तालुका', 'taluka']) || sansthaDefaults?.taluka || '';
-          const dist = strVal(['जिल्हा (District)', 'District', 'जिल्हा'], ['जिल्हा', 'district']) || sansthaDefaults?.district || '';
-          const addr = strVal(['पत्ता (Address)', 'Address', 'पत्ता'], ['पत्ता', 'address']) || sansthaDefaults?.address || '';
-          const occ = strVal(['व्यवसाय (Occupation)', 'Occupation', 'व्यवसाय'], ['व्यवसाय', 'occupation']) || 'शेती';
-          const cType = normalizeCustomerType(strVal(['खातेदार प्रकार (CustomerType)', 'CustomerType'], ['खातेदार प्रकार', 'customertype']));
-          const kyc = normalizeKycStatus(strVal(['केवायसी (KYCStatus)', 'केवायसी स्थिती (KYCStatus)', 'KYCStatus'], ['केवायसी', 'kycstatus']));
-          const ckyc = strVal(['CKYC क्र (CKYCNo)', 'CKYCNo', 'CKYC'], ['ckyc']).replace(/\D/g, '');
-          const risk = normalizeRiskCategory(strVal(['जोखीम (RiskCategory)', 'जोखीम वर्ग (RiskCategory)', 'RiskCategory'], ['जोखीम', 'riskcategory']));
-          const email = strVal(['ईमेल (Email)', 'Email', 'ईमेल'], ['ईमेल', 'email']);
-          const nomName = strVal(['वारसदार (NomineeName)', 'वारसदार नाव (NomineeName)', 'NomineeName', 'वारसदार नाव'], ['वारसदार', 'nomineename']);
-          const nomRel = strVal(['नाते (NomineeRelation)', 'वारसदार नाते (NomineeRelation)', 'NomineeRelation'], ['nomineerelation', 'नाते']);
-          const legNo = strVal(['जुना खातेदार क्र (LegacyCustomerNo)', 'LegacyCustomerNo', 'जुना खातेदार क्र'], ['जुना खातेदार', 'legacy']);
+            const rawBirthVal = getExactExcelCell(
+              row,
+              ['जन्मतारीख (BirthDate YYYY-MM-DD)', 'जन्मतारीख (BirthDate)', 'BirthDate', 'DOB', 'जन्मतारीख'],
+              ['जन्मतारीख', 'birthdate', 'dob']
+            );
+            const bDate = parseExcelDate(rawBirthVal, DEFAULT_BIRTH_DATE, true);
 
-          return createEmptyRow(
-            {
-              isDirty: true,
-              firstName: fName,
-              middleName: mName,
-              lastName: lName,
-              firstNameEng: fNameEng || (fName ? transliterateMarathi(fName) : ''),
-              middleNameEng: mNameEng || (mName ? transliterateMarathi(mName) : ''),
-              lastNameEng: lNameEng || (lName ? transliterateMarathi(lName) : ''),
-              mobileNo: mob,
-              aadhaarNo: aadh,
-              panNo: pan,
-              gender,
-              birthDate: bDate,
-              village: vill,
-              taluka: tal,
-              district: dist,
-              address: addr,
-              occupation: occ,
-              customerType: cType,
-              kycStatus: kyc,
-              ckycNo: ckyc,
-              riskCategory: risk,
-              email,
-              nomineeName: nomName,
-              nomineeRelation: nomRel,
-              legacyCustomerNo: legNo,
-            },
-            sansthaDefaults
-          );
-        });
+            const vill = strVal(['गाव / शहर (Village)', 'गाव (Village)', 'Village'], ['गाव', 'village']) || sansthaDefaults?.village || '';
+            const tal = strVal(['तालुका (Taluka)', 'Taluka', 'तालुका'], ['तालुका', 'taluka']) || sansthaDefaults?.taluka || '';
+            const dist = strVal(['जिल्हा (District)', 'District', 'जिल्हा'], ['जिल्हा', 'district']) || sansthaDefaults?.district || '';
+            const addr = strVal(['पत्ता (Address)', 'Address', 'पत्ता'], ['पत्ता', 'address']) || sansthaDefaults?.address || '';
+            const occ = strVal(['व्यवसाय (Occupation)', 'Occupation', 'व्यवसाय'], ['व्यवसाय', 'occupation']) || 'शेती';
+            const cType = normalizeCustomerType(strVal(['खातेदार प्रकार (CustomerType)', 'CustomerType'], ['खातेदार प्रकार', 'customertype']));
+            const kyc = normalizeKycStatus(strVal(['केवायसी (KYCStatus)', 'केवायसी स्थिती (KYCStatus)', 'KYCStatus'], ['केवायसी', 'kycstatus']));
+            const ckyc = strVal(['CKYC क्र (CKYCNo)', 'CKYCNo', 'CKYC'], ['ckyc']).replace(/\D/g, '');
+            const risk = normalizeRiskCategory(strVal(['जोखीम (RiskCategory)', 'जोखीम वर्ग (RiskCategory)', 'RiskCategory'], ['जोखीम', 'riskcategory']));
+            const email = strVal(['ईमेल (Email)', 'Email', 'ईमेल'], ['ईमेल', 'email']);
+            const nomName = strVal(['वारसदार (NomineeName)', 'वारसदार नाव (NomineeName)', 'NomineeName', 'वारसदार नाव'], ['वारसदार', 'nomineename']);
+            const nomRel = strVal(['नाते (NomineeRelation)', 'वारसदार नाते (NomineeRelation)', 'NomineeRelation'], ['nomineerelation', 'नाते']);
+            const legNo = strVal(['जुना खातेदार क्र (LegacyCustomerNo)', 'LegacyCustomerNo', 'जुना खातेदार क्र'], ['जुना खातेदार', 'legacy']);
+
+            return createEmptyRow(
+              {
+                isDirty: true,
+                registrationDate: regDate,
+                firstName: fName,
+                middleName: mName,
+                lastName: lName,
+                firstNameEng: fNameEng || (fName ? transliterateMarathi(fName) : ''),
+                middleNameEng: mNameEng || (mName ? transliterateMarathi(mName) : ''),
+                lastNameEng: lNameEng || (lName ? transliterateMarathi(lName) : ''),
+                mobileNo: mob,
+                aadhaarNo: aadh,
+                panNo: pan,
+                gender,
+                birthDate: bDate,
+                village: vill,
+                taluka: tal,
+                district: dist,
+                address: addr,
+                occupation: occ,
+                customerType: cType,
+                kycStatus: kyc,
+                ckycNo: ckyc,
+                riskCategory: risk,
+                email,
+                nomineeName: nomName,
+                nomineeRelation: nomRel,
+                legacyCustomerNo: legNo,
+              },
+              sansthaDefaults,
+              targetRegDate
+            );
+          })
+          .filter((r) => isRowContentPresent(r));
+
+        if (importedRows.length === 0) {
+          toast.error('फाइलमध्ये वैध खातेदार डेटा असलेली एकही ओळ आढळली नाही (रिकाम्या ओळी वगळल्या).');
+          return;
+        }
 
         const hasData = rows.some((r) => isRowContentPresent(r) || r.isExisting);
         if (hasData) {
@@ -1186,7 +1396,7 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
         if (fileInputRef.current) fileInputRef.current.value = '';
       }
     };
-    reader.readAsBinaryString(file);
+    reader.readAsArrayBuffer(file);
   };
 
   // Filtered rows view + Pagination
@@ -1198,8 +1408,8 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
 
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase().trim();
-        const fullName = `${r.firstName} ${r.middleName} ${r.lastName}`.toLowerCase();
-        const contact = `${r.mobileNo} ${r.aadhaarNo} ${r.panNo} ${r.legacyCustomerNo} ${r.cifNo || ''} ${r.email}`.toLowerCase();
+        const fullName = `${r.firstName} ${r.middleName} ${r.lastName} ${r.firstNameEng} ${r.middleNameEng} ${r.lastNameEng}`.toLowerCase();
+        const contact = `${r.mobileNo} ${r.aadhaarNo} ${r.panNo} ${r.ckycNo} ${r.legacyCustomerNo} ${r.cifNo || ''} ${r.email} ${r.village}`.toLowerCase();
         if (!fullName.includes(q) && !contact.includes(q)) return false;
       }
       return true;
@@ -1237,6 +1447,7 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
           'नोंदणी प्रकार': r.customerID && r.customerID > 0 ? `संपादित (CIF: ${r.cifNo || ''})` : `नवीन (CIF: ${newRowCifMap.get(r.id) || ''})`,
           'त्रुटीचे कारण (Error Reason)': v.errors.join(' | '),
           'जुना खातेदार क्र (LegacyCustomerNo)': r.legacyCustomerNo,
+          'नोंदणी दिनांक (RegistrationDate)': r.registrationDate,
           'पहिले नाव (FirstName)': r.firstName,
           'मधले नाव (MiddleName)': r.middleName,
           'आडनाव (LastName)': r.lastName,
@@ -1272,10 +1483,10 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
     const ws = XLSX.utils.json_to_sheet(errorRowsData);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Invalid_Customers');
-    XLSX.writeFile(wb, `Customer_Bulk_Errors_${new Date().toISOString().substring(0, 10)}.xlsx`);
+    XLSX.writeFile(wb, `Customer_Bulk_Errors_${getLocalIsoDate()}.xlsx`);
   };
 
-  // ATOMIC BULK SAVE (Inserts valid new customers & Updates ONLY changed existing customers)
+  // ATOMIC BULK SAVE (Decoupled from stale serverErrorsMap closure + uses backend savedClientRowIds to prevent skipped-row data loss!)
   const handleBulkSave = async (saveValidOnly = true) => {
     if (saveableValidCount === 0) {
       if (validRows > 0) {
@@ -1291,15 +1502,15 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
       return;
     }
 
-    // Force immediate live validation before save so stale errors aren't missed during debounce
+    // Force immediate live validation before save & combine directly with clientValidations (zero stale closure!)
     const latestServerErrs = await validateWithServer(rows);
 
     const candidateList = rows
       .map((r, i) => ({ row: r, origIdx: i + 1 }))
       .filter(({ row }) => {
-        const v = validations.get(row.id);
+        const cv = clientValidations.get(row.id);
         const hasFreshErr = Boolean(latestServerErrs[row.id]?.length);
-        if (!v?.isValid || hasFreshErr) return false;
+        if (!cv?.isValid || hasFreshErr) return false;
         const isExisting = Boolean(row.customerID && row.customerID > 0);
         return !isExisting || Boolean(row.isDirty);
       });
@@ -1311,8 +1522,9 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
 
     const newCount = candidateList.filter(({ row }) => !row.customerID || row.customerID === 0).length;
     const editCount = candidateList.filter(({ row }) => row.customerID && row.customerID > 0).length;
+    const effectiveDefaultReg = batchRegistrationDate || defaultOpeningRegDate;
 
-    const confirmMsg = `एकूण ${candidateList.length} वैध नोंदी सेव्ह करायच्या आहेत का?\n(नवीन खातेदार: ${newCount}, बदललेले विद्यमान खातेदार: ${editCount})`;
+    const confirmMsg = `एकूण ${candidateList.length} वैध नोंदी सेव्ह करायच्या आहेत का?\n(नवीन खातेदार: ${newCount}, बदललेले विद्यमान खातेदार: ${editCount}, डीफॉल्ट नोंदणी दिनांक: ${formatDisplayDateShort(effectiveDefaultReg)})`;
     if (!window.confirm(confirmMsg)) return;
 
     setIsSaving(true);
@@ -1323,7 +1535,9 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
         rowIndex: origIdx,
         clientRowId: row.id,
         customerID: row.customerID || 0,
+        branchID: row.branchID && row.branchID > 0 ? row.branchID : undefined,
         cifNo: row.cifNo || '',
+        registrationDate: row.registrationDate && isValidCalendarIsoDate(row.registrationDate) ? row.registrationDate : effectiveDefaultReg,
         firstName: row.firstName,
         middleName: row.middleName,
         lastName: row.lastName,
@@ -1334,7 +1548,7 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
         aadhaarNo: row.aadhaarNo,
         panNo: row.panNo,
         gender: row.gender,
-        birthDate: row.birthDate ? row.birthDate : null,
+        birthDate: row.birthDate && isValidCalendarIsoDate(row.birthDate) ? row.birthDate : null,
         address: row.address,
         village: row.village,
         taluka: row.taluka,
@@ -1350,25 +1564,40 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
         legacyCustomerNo: row.legacyCustomerNo,
       }));
 
-      const savedIds = new Set(payloadRows.map((p) => p.clientRowId));
-
       const res = await axios.post('/api/CustomerBulk/save', {
-        batchName: `DirectGrid_${new Date().toISOString().substring(0, 10)}`,
+        batchName: `DirectGrid_${getLocalIsoDate()}`,
         branchID: selectedBranchId ? Number(selectedBranchId) : undefined,
+        defaultRegistrationDate: effectiveDefaultReg,
         saveValidOnly: true,
         customers: payloadRows,
       });
 
       if (res.data?.success) {
+        const confirmedSavedIds = new Set<string>(
+          Array.isArray(res.data.savedClientRowIds)
+            ? res.data.savedClientRowIds
+            : payloadRows.map((p) => p.clientRowId)
+        );
+
+        if (Array.isArray(res.data.validationErrors) && res.data.validationErrors.length > 0) {
+          const skipErrMap: Record<string, string[]> = {};
+          res.data.validationErrors.forEach((v: any) => {
+            if (v.clientRowId && v.errors?.length) {
+              skipErrMap[v.clientRowId] = v.errors;
+            }
+          });
+          setServerErrorsMap((prev) => ({ ...prev, ...skipErrMap }));
+        }
+
         localStorage.removeItem(STORAGE_DRAFT_KEY);
         toast.success(res.data.message || 'सर्व बदल यशस्वीरित्या जतन झाले!');
 
         setRows((prev) => {
-          const remaining = prev.filter((r) => !savedIds.has(r.id) && (isRowContentPresent(r) || r.isExisting));
+          const remaining = prev.filter((r) => !confirmedSavedIds.has(r.id) && (isRowContentPresent(r) || r.isExisting));
           if (remaining.length > 0) {
-            return remaining.map((r) => (savedIds.has(r.id) ? { ...r, isDirty: false } : r));
+            return remaining;
           }
-          return Array.from({ length: 10 }, () => createEmptyRow(undefined, sansthaDefaults));
+          return Array.from({ length: 10 }, () => createEmptyRow(undefined, sansthaDefaults, effectiveDefaultReg));
         });
 
         // Refresh metadata so nextCifPreview reflects newly allocated CIFs!
@@ -1406,11 +1635,29 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
     }
   };
 
+  const allFilteredSelected = useMemo(
+    () => filteredRows.length > 0 && filteredRows.every((r) => selectedRowIds.has(r.id)),
+    [filteredRows, selectedRowIds]
+  );
+
+  const visibleSelectedCount = useMemo(
+    () => filteredRows.filter((r) => selectedRowIds.has(r.id)).length,
+    [filteredRows, selectedRowIds]
+  );
+
   const toggleSelectAll = (checked: boolean) => {
     if (checked) {
-      setSelectedRowIds(new Set(filteredRows.map((r) => r.id)));
+      setSelectedRowIds((prev) => {
+        const next = new Set(prev);
+        filteredRows.forEach((r) => next.add(r.id));
+        return next;
+      });
     } else {
-      setSelectedRowIds(new Set());
+      setSelectedRowIds((prev) => {
+        const next = new Set(prev);
+        filteredRows.forEach((r) => next.delete(r.id));
+        return next;
+      });
     }
   };
 
@@ -1458,6 +1705,33 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
 
         {/* Action Controls in Header */}
         <div className="flex items-center flex-wrap gap-1.5">
+          {/* Opening / Batch Registration Date Control (Defaults to 31/03 Opening Cutoff!) */}
+          <div
+            className="flex items-center gap-1 bg-amber-50 border border-amber-300 rounded-sm px-1.5 h-6 text-[11px]"
+            title="ओपनिंग खातेदारांसाठी डीफॉल्ट नोंदणी दिनांक (आर्थिक वर्ष कटऑफ: 31/03)"
+          >
+            <Calendar className="w-3 h-3 text-[#7C2418] shrink-0" />
+            <span className="font-bold text-[#7C2418] whitespace-nowrap">नोंदणी दि.:</span>
+            <div className="w-[96px]">
+              <CbsDateInput
+                max={getLocalIsoDate()}
+                value={batchRegistrationDate}
+                onChange={(e) => handleBatchRegDateChange(e.target.value)}
+                className="w-full h-5 px-1 py-0 text-[11px] font-mono font-bold text-[#7C2418] bg-white border border-amber-300 rounded-xs focus:outline-none focus:border-primary"
+              />
+            </div>
+            {batchRegistrationDate !== defaultOpeningRegDate && (
+              <button
+                type="button"
+                onClick={() => handleBatchRegDateChange(defaultOpeningRegDate)}
+                className="px-1 h-4 bg-[#7C2418] text-white text-[9px] font-bold rounded-xs cursor-pointer hover:opacity-90"
+                title={`डीफॉल्ट ओपनिंग तारीख (${formatDisplayDateShort(defaultOpeningRegDate)}) परत सेट करा`}
+              >
+                31/03
+              </button>
+            )}
+          </div>
+
           {isHoAdmin && branches.length > 0 && (
             <div className="flex items-center gap-1 bg-slate-50 border border-slate-300 rounded-sm px-1.5 h-6 text-[11px]">
               <Building2 className="w-3 h-3 text-primary shrink-0" />
@@ -1476,7 +1750,15 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
             </div>
           )}
 
-          {lastDraftSavedTime && (
+          {draftLimitWarning ? (
+            <div
+              className="hidden md:flex items-center gap-1 text-[10px] text-amber-800 bg-amber-50 px-2 h-6 rounded-sm border border-amber-300 font-bold"
+              title="२५० पेक्षा जास्त नवीन ओळी असल्याने ब्राउझर ऑटो-ड्राफ्ट तात्पुरते थांबवले आहे. कृपया लवकर सेव्ह करा."
+            >
+              <AlertTriangle className="w-3 h-3 text-amber-600 shrink-0" />
+              <span>&gt;250 ओळी (लवकर सेव्ह करा)</span>
+            </div>
+          ) : lastDraftSavedTime && (
             <div className="hidden md:flex items-center gap-1 text-[10px] text-slate-600 bg-primary/5 px-2 h-6 rounded-sm border border-primary/20">
               <Clock className="w-3 h-3 text-primary shrink-0" />
               <span>
@@ -1515,7 +1797,7 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
             onClick={() => {
               setShowExistingModal(true);
               if (existingCustomersList.length === 0) {
-                fetchExistingCustomers();
+                fetchExistingCustomers(1);
               }
             }}
             className="h-6 px-2 bg-primary/10 hover:bg-primary/20 text-primary text-[11px] font-bold rounded-sm border border-primary/30 flex items-center gap-1 cursor-pointer transition"
@@ -1607,7 +1889,15 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
                   </button>
                 </div>
 
-                <div className="pt-2 border-t border-slate-200 mt-2">
+                <div className="pt-2 border-t border-slate-200 mt-2 space-y-1.5">
+                  <button
+                    type="button"
+                    onClick={() => applyRegistrationDateToAll(defaultOpeningRegDate, `ओपनिंग दिनांक ${formatDisplayDateShort(defaultOpeningRegDate)}`)}
+                    className="w-full py-1.5 bg-amber-50 hover:bg-amber-100 text-[#7C2418] border border-amber-300 text-[11px] font-bold rounded-sm flex items-center justify-center gap-1.5 cursor-pointer transition"
+                  >
+                    <Calendar className="w-3.5 h-3.5 text-[#7C2418]" />
+                    <span>सर्व ओळींना {formatDisplayDateShort(defaultOpeningRegDate)} (31/03) लावा</span>
+                  </button>
                   <button
                     type="button"
                     onClick={handleAutoFillEnglishNames}
@@ -1761,13 +2051,13 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
             <span>इंग्रजी स्पेलिंग</span>
           </button>
 
-          {selectedRowIds.size > 0 && (
+          {visibleSelectedCount > 0 && (
             <button
               onClick={handleDeleteSelected}
               className="h-6 px-2 bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold rounded-sm flex items-center gap-1 cursor-pointer transition shadow-2xs"
             >
               <Trash2 className="w-3 h-3" />
-              <span>हटवा ({selectedRowIds.size})</span>
+              <span>हटवा ({visibleSelectedCount})</span>
             </button>
           )}
         </div>
@@ -1807,7 +2097,7 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
                 <th className="px-1 py-0.5 w-8 text-center border-r border-amber-400/25 whitespace-nowrap">
                   <input
                     type="checkbox"
-                    checked={filteredRows.length > 0 && selectedRowIds.size === filteredRows.length}
+                    checked={allFilteredSelected}
                     onChange={(e) => toggleSelectAll(e.target.checked)}
                     className="w-3.5 h-3.5 rounded-sm border-slate-300 accent-primary cursor-pointer align-middle"
                   />
@@ -1817,6 +2107,9 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
                 <th className="px-1.5 py-0.5 min-w-[54px] text-center border-r border-amber-400/25 whitespace-nowrap">स्थिती</th>
                 <th className="px-1.5 py-0.5 min-w-[95px] border-r border-amber-400/25 text-amber-200 font-bold bg-primary/10 whitespace-nowrap">
                   जुना क्र.
+                </th>
+                <th className="px-1.5 py-0.5 min-w-[112px] border-r border-amber-400/25 text-amber-200 font-bold bg-primary/10 whitespace-nowrap">
+                  नोंदणी दिनांक
                 </th>
                 <th className="px-1.5 py-0.5 min-w-[115px] border-r border-amber-400/25 text-amber-50 whitespace-nowrap">
                   पहिले नाव <span className="text-rose-600 font-black">*</span>
@@ -1969,6 +2262,19 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
                         onKeyDown={(e) => handleKeyDownNavigate(e, visibleIdx, 'legacyCustomerNo')}
                         placeholder="जुना क्र."
                         className={`${cellInputBase} bg-transparent border border-transparent focus:bg-white focus:border-primary font-semibold text-primary`}
+                      />
+                    </td>
+
+                    <td className="p-0 border-r border-slate-200 bg-amber-50/40 align-middle">
+                      <CbsDateInput
+                        max={getLocalIsoDate()}
+                        value={row.registrationDate}
+                        onChange={(e) => handleCellChange(row.id, 'registrationDate', e.target.value)}
+                        className={`w-full h-[22px] px-1 py-0 text-[11px] font-mono font-semibold text-[#7C2418] rounded-none focus:outline-none border ${
+                          validation.errors.some((x) => x.includes('नोंदणी दिनांक'))
+                            ? 'border-rose-500 bg-rose-50'
+                            : 'border-transparent bg-transparent focus:bg-white focus:border-primary'
+                        }`}
                       />
                     </td>
 
@@ -2186,7 +2492,7 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
 
                     <td className="p-0 border-r border-slate-200 align-middle">
                       <CbsDateInput
-                        max={new Date().toISOString().slice(0, 10)}
+                        max={getLocalIsoDate()}
                         value={row.birthDate}
                         onChange={(e) => handleCellChange(row.id, 'birthDate', e.target.value)}
                         className={`w-full h-[22px] px-1 py-0 text-[11px] font-mono rounded-none focus:outline-none border ${
@@ -2283,7 +2589,9 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
                         className={cellSelectBase}
                       >
                         <option value="Individual">व्यक्ती (Individual)</option>
+                        <option value="Joint">संयुक्त (Joint)</option>
                         <option value="Proprietorship">एकल व्यापारी</option>
+                        <option value="Firm">फर्म / भागीदारी (Firm)</option>
                         <option value="Partnership">भागीदारी संस्था</option>
                         <option value="PvtLtd">Pvt Ltd कंपनी</option>
                         <option value="PublicLtd">Public Ltd कंपनी</option>
@@ -2474,13 +2782,13 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
                     type="text"
                     value={existingSearch}
                     onChange={(e) => setExistingSearch(e.target.value)}
-                    onKeyDown={(e) => e.key === 'Enter' && fetchExistingCustomers()}
+                    onKeyDown={(e) => e.key === 'Enter' && fetchExistingCustomers(1)}
                     placeholder="नाव, मधले नाव, जुना क्र., मोबाईल, आधार, पॅन किंवा CIF..."
                     className="w-full pl-8 pr-3 py-1.5 border border-slate-300 rounded-sm text-xs bg-white focus:outline-none focus:border-primary"
                   />
                 </div>
                 <button
-                  onClick={fetchExistingCustomers}
+                  onClick={() => fetchExistingCustomers(1)}
                   disabled={isLoadingExisting}
                   className="px-3 py-1.5 bg-primary text-white font-bold rounded-sm cursor-pointer hover:opacity-90 flex items-center gap-1"
                 >
@@ -2513,6 +2821,16 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
                     className="rounded-sm accent-primary cursor-pointer"
                   />
                   <span>केवळ अपूर्ण माहिती</span>
+                </label>
+
+                <label className="flex items-center gap-1.5 cursor-pointer text-[#7C2418] font-bold select-none">
+                  <input
+                    type="checkbox"
+                    checked={existingOnlyNonOpeningDate}
+                    onChange={(e) => setExistingOnlyNonOpeningDate(e.target.checked)}
+                    className="rounded-sm accent-primary cursor-pointer"
+                  />
+                  <span>केवळ {formatDisplayDateShort(defaultOpeningRegDate)} नसलेले</span>
                 </label>
 
                 <div className="flex items-center gap-1 text-slate-600">
@@ -2551,6 +2869,8 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
                       />
                     </th>
                     <th className="py-1 px-2 w-24 border-r border-amber-400/25 whitespace-nowrap">CIF क्रमांक</th>
+                    <th className="py-1 px-2 w-24 border-r border-amber-400/25 whitespace-nowrap">जुना क्र.</th>
+                    <th className="py-1 px-2 w-24 border-r border-amber-400/25 whitespace-nowrap">नोंदणी दि.</th>
                     <th className="py-1 px-2 border-r border-amber-400/25 whitespace-nowrap">खातेदाराचे पूर्ण नाव</th>
                     <th className="py-1 px-2 w-28 border-r border-amber-400/25 whitespace-nowrap">मोबाईल नंबर</th>
                     <th className="py-1 px-2 w-32 border-r border-amber-400/25 whitespace-nowrap">आधार क्रमांक</th>
@@ -2561,14 +2881,14 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
                 <tbody className="divide-y divide-amber-100/80">
                   {isLoadingExisting ? (
                     <tr>
-                      <td colSpan={7} className="p-6 text-center text-slate-500">
+                      <td colSpan={9} className="p-6 text-center text-slate-500">
                         <RefreshCw className="w-5 h-5 animate-spin mx-auto mb-2 text-primary" />
                         <span>खातेदार यादी लोड होत आहे...</span>
                       </td>
                     </tr>
                   ) : existingCustomersList.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="p-6 text-center text-slate-500">
+                      <td colSpan={9} className="p-6 text-center text-slate-500">
                         कोणतेही खातेदार सापडले नाहीत. कृपया शोध निकष तपासा.
                       </td>
                     </tr>
@@ -2604,6 +2924,8 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
                             />
                           </td>
                           <td className="py-0.5 px-2 font-mono font-bold text-primary border-r border-slate-200/70 align-middle">{c.cifNo || '-'}</td>
+                          <td className="py-0.5 px-2 font-mono font-bold text-[#7C2418] border-r border-slate-200/70 align-middle">{c.legacyCustomerNo || '-'}</td>
+                          <td className="py-0.5 px-2 font-mono border-r border-slate-200/70 align-middle">{formatDisplayDateShort(c.registrationDate)}</td>
                           <td className="py-0.5 px-2 font-semibold text-slate-900 border-r border-slate-200/70 align-middle">
                             {c.firstName} {c.middleName || ''} {c.lastName}
                           </td>
@@ -2620,9 +2942,33 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 text-xs">
-              <div className="text-slate-600 font-medium">
-                निवडलेले खातेदार: <strong className="text-primary font-black">{selectedExistingIds.size}</strong> /{' '}
-                {existingCustomersList.length}
+              <div className="flex items-center gap-3 text-slate-600 font-medium">
+                <span>
+                  निवडलेले: <strong className="text-primary font-black">{selectedExistingIds.size}</strong> / {existingCustomersList.length} (एकूण जुळणारे: <strong>{existingTotalMatching}</strong>)
+                </span>
+                {existingTotalMatching > existingLimit && (
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={existingPage <= 1 || isLoadingExisting}
+                      onClick={() => fetchExistingCustomers(Math.max(1, existingPage - 1))}
+                      className="px-2 py-0.5 border border-slate-300 rounded-sm bg-white hover:bg-primary/10 disabled:opacity-40 cursor-pointer"
+                    >
+                      मागील
+                    </button>
+                    <span className="px-1.5 font-bold text-primary">
+                      पान {existingPage} / {Math.max(1, Math.ceil(existingTotalMatching / existingLimit))}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={existingPage >= Math.ceil(existingTotalMatching / existingLimit) || isLoadingExisting}
+                      onClick={() => fetchExistingCustomers(existingPage + 1)}
+                      className="px-2 py-0.5 border border-slate-300 rounded-sm bg-white hover:bg-primary/10 disabled:opacity-40 cursor-pointer"
+                    >
+                      पुढील
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div className="flex items-center gap-2">

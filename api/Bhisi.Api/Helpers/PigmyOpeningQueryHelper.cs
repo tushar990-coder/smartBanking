@@ -1,0 +1,791 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using Bhisi.Api.Data;
+using Bhisi.Api.Models;
+using Microsoft.EntityFrameworkCore;
+
+namespace Bhisi.Api.Helpers
+{
+    public sealed class PigmyOpeningSnapshotRow
+    {
+        public int PigmyAccountID { get; set; }
+        public string RawAccountNo { get; set; } = string.Empty;
+        public string AccountNo { get; set; } = string.Empty;
+        public string LegacyAccountNo { get; set; } = string.Empty;
+        public string CifNo { get; set; } = string.Empty;
+        public string CustomerName { get; set; } = string.Empty;
+        public string BranchName { get; set; } = "मुख्य शाखा";
+        public int AgentId { get; set; }
+        public string AgentName { get; set; } = "-";
+        public int PigmySchemeID { get; set; }
+        public string SchemeCode { get; set; } = string.Empty;
+        public string SchemeName { get; set; } = "पिग्मी योजना";
+        public DateTime OpeningDate { get; set; }
+        public DateTime MaturityDate { get; set; }
+        public DateTime AsOfDate { get; set; }
+        public decimal DailyDepositAmount { get; set; }
+        public decimal InterestRate { get; set; }
+        public decimal OpeningBalance { get; set; }
+        public decimal CurrentBalance { get; set; }
+        public bool IsPostedToLedger { get; set; }
+        public string StatusAsOf { get; set; } = "Active";
+        public string CurrentStatus { get; set; } = "Active";
+    }
+
+    /// <summary>
+    /// Single-source-of-truth query and GL reconciliation helper for Pigmy Deposit Opening Balances
+    /// across Initial OB mode, Multi-Year / Custom As-Of mode, and GL opening syncs.
+    /// </summary>
+    public static class PigmyOpeningQueryHelper
+    {
+        private static readonly HashSet<string> NonApprovedVoucherStatuses = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "Pending",
+            "Unapproved",
+            "Draft",
+            "Rejected",
+            "Cancelled"
+        };
+
+        public static bool IsNonApprovedVoucherStatus(string? status)
+        {
+            return !string.IsNullOrWhiteSpace(status) && NonApprovedVoucherStatuses.Contains(status.Trim());
+        }
+
+        public static string FormatCustomerName(string? first, string? middle, string? last)
+        {
+            return string.Join(" ", new[] { first, middle, last }
+                .Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
+        }
+
+        public static string ResolveLegacyAccountNo(
+            string? legacyAccountNumber,
+            string? oldAccountNo,
+            string? previousAccountNo,
+            int? legacyAccountId)
+        {
+            if (!string.IsNullOrWhiteSpace(legacyAccountNumber)) return legacyAccountNumber.Trim();
+            if (!string.IsNullOrWhiteSpace(oldAccountNo)) return oldAccountNo.Trim();
+            if (!string.IsNullOrWhiteSpace(previousAccountNo)) return previousAccountNo.Trim();
+            if (legacyAccountId.HasValue && legacyAccountId.Value > 0) return legacyAccountId.Value.ToString();
+            return string.Empty;
+        }
+
+        public static long ExtractSortKey(string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return long.MaxValue;
+            string digits = new string(value.Where(char.IsDigit).ToArray());
+            if (digits.Length > 0 && long.TryParse(digits, out long parsed))
+                return parsed;
+            return long.MaxValue;
+        }
+
+        /// <summary>
+        /// Returns the latest approved (or voucher-less legacy) closure date per PigmyAccountID.
+        /// Ignores closures whose linked Voucher is Pending, Unapproved, Draft, Rejected, or Cancelled.
+        /// </summary>
+        public static async Task<Dictionary<int, DateTime>> GetApprovedClosureDateMapAsync(AppDbContext db)
+        {
+            var rows = await db.PigmyAccountClosures.AsNoTracking()
+                .Select(c => new
+                {
+                    c.PigmyAccountID,
+                    ClosureDate = c.ClosureDate.Date,
+                    c.VoucherID,
+                    c.VoucherNo,
+                    VoucherStatus = c.Voucher != null ? c.Voucher.Status : null
+                })
+                .ToListAsync();
+
+            if (rows.Count == 0) return new Dictionary<int, DateTime>();
+
+            var unresolvedVoucherNos = rows
+                .Where(r => string.IsNullOrWhiteSpace(r.VoucherStatus) && !string.IsNullOrWhiteSpace(r.VoucherNo))
+                .Select(r => r.VoucherNo!.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            var voucherStatusByNo = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (unresolvedVoucherNos.Count > 0)
+            {
+                for (int i = 0; i < unresolvedVoucherNos.Count; i += 1000)
+                {
+                    var chunk = unresolvedVoucherNos.Skip(i).Take(1000).ToList();
+                    var vRows = await db.Vouchers.AsNoTracking()
+                        .Where(v => v.VoucherNo != null && chunk.Contains(v.VoucherNo))
+                        .Select(v => new { v.VoucherNo, v.Status })
+                        .ToListAsync();
+                    foreach (var v in vRows)
+                    {
+                        if (!string.IsNullOrWhiteSpace(v.VoucherNo) && !string.IsNullOrWhiteSpace(v.Status))
+                            voucherStatusByNo[v.VoucherNo.Trim()] = v.Status.Trim();
+                    }
+                }
+            }
+
+            var result = new Dictionary<int, DateTime>();
+            foreach (var r in rows)
+            {
+                string? effectiveStatus = r.VoucherStatus;
+                if (string.IsNullOrWhiteSpace(effectiveStatus) && !string.IsNullOrWhiteSpace(r.VoucherNo))
+                {
+                    voucherStatusByNo.TryGetValue(r.VoucherNo.Trim(), out effectiveStatus);
+                }
+
+                if (IsNonApprovedVoucherStatus(effectiveStatus))
+                    continue;
+
+                if (!result.TryGetValue(r.PigmyAccountID, out var existingDt) || r.ClosureDate > existingDt)
+                {
+                    result[r.PigmyAccountID] = r.ClosureDate;
+                }
+            }
+
+            return result;
+        }
+
+        private static async Task<HashSet<string>> GetNonApprovedVoucherNosAsync(
+            AppDbContext db,
+            IEnumerable<string?> referenceIds)
+        {
+            var distinctRefs = referenceIds
+                .Where(r => !string.IsNullOrWhiteSpace(r) && !string.Equals(r.Trim(), "SYS-OP-BAL", StringComparison.OrdinalIgnoreCase))
+                .Select(r => r!.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            var nonApproved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (distinctRefs.Count == 0) return nonApproved;
+
+            for (int i = 0; i < distinctRefs.Count; i += 1000)
+            {
+                var chunk = distinctRefs.Skip(i).Take(1000).ToList();
+                var vRows = await db.Vouchers.AsNoTracking()
+                    .Where(v => v.VoucherNo != null && chunk.Contains(v.VoucherNo))
+                    .Select(v => new { v.VoucherNo, v.Status })
+                    .ToListAsync();
+                foreach (var v in vRows)
+                {
+                    if (!string.IsNullOrWhiteSpace(v.VoucherNo) && IsNonApprovedVoucherStatus(v.Status))
+                    {
+                        nonApproved.Add(v.VoucherNo.Trim());
+                    }
+                }
+            }
+
+            return nonApproved;
+        }
+
+        private static string ComputeStatusAsOf(string? liveStatus, DateTime maturityDate, DateTime cutoffDate)
+        {
+            string normalized = string.IsNullOrWhiteSpace(liveStatus) ? "Active" : liveStatus.Trim();
+            if (string.Equals(normalized, "Closed", StringComparison.OrdinalIgnoreCase))
+            {
+                return (maturityDate != default && maturityDate.Date <= cutoffDate.Date) ? "Matured" : "Active";
+            }
+            return normalized;
+        }
+
+        /// <summary>
+        /// Resolves all Pigmy liability GL Ledger IDs from PigmySchemes, with automatic fallback to
+        /// default Pigmy ledgers when any scheme has PigmyLiabilityLedgerID == null.
+        /// </summary>
+        public static async Task<List<int>> ResolvePigmyLiabilityLedgerIdsAsync(AppDbContext db)
+        {
+            var schemesMeta = await db.PigmySchemes.AsNoTracking()
+                .Select(s => new { s.PigmySchemeID, s.PigmyLiabilityLedgerID })
+                .ToListAsync();
+
+            var ledgerIds = schemesMeta
+                .Where(s => s.PigmyLiabilityLedgerID.HasValue && s.PigmyLiabilityLedgerID.Value > 0)
+                .Select(s => s.PigmyLiabilityLedgerID!.Value)
+                .Distinct()
+                .ToList();
+
+            bool hasUnmappedScheme = schemesMeta.Count == 0 ||
+                schemesMeta.Any(s => !s.PigmyLiabilityLedgerID.HasValue || s.PigmyLiabilityLedgerID.Value <= 0);
+
+            if (hasUnmappedScheme || ledgerIds.Count == 0)
+            {
+                var fallbackIds = await db.Ledgers.AsNoTracking()
+                    .Where(l =>
+                        l.AccountType == "Pigmy" ||
+                        l.AccountType == "PigmyDeposit" ||
+                        (l.LedgerName != null && (
+                            l.LedgerName.Contains("पिग्मी") ||
+                            l.LedgerName.Contains("Pigmy"))))
+                    .Select(l => l.LedgerID)
+                    .ToListAsync();
+
+                foreach (int fid in fallbackIds)
+                {
+                    if (!ledgerIds.Contains(fid)) ledgerIds.Add(fid);
+                }
+            }
+
+            return ledgerIds;
+        }
+
+        /// <summary>
+        /// Initial Opening Balance mode (e.g., 31/03/2026 baseline FY).
+        /// Reads latest PigmyOpeningBalances per account, includes pre-cutoff regular accounts with
+        /// approved pre-cutoff PigmyTransactions when missing from PigmyOpeningBalances, excludes
+        /// pre-cutoff closures & zero balances, and computes historical StatusAsOf vs CurrentStatus.
+        /// </summary>
+        public static async Task<List<PigmyOpeningSnapshotRow>> GetInitialOpeningSnapshotsAsync(
+            AppDbContext db,
+            int? effBranchId,
+            DateTime initialCutoffDate)
+        {
+            var approvedClosureMap = await GetApprovedClosureDateMapAsync(db);
+
+            var baseQ = db.PigmyOpeningBalances.AsNoTracking().AsQueryable();
+            if (effBranchId.HasValue && effBranchId.Value > 0)
+                baseQ = baseQ.Where(p => p.PigmyAccount != null && p.PigmyAccount.BranchID == effBranchId.Value);
+
+            var allRawObs = await baseQ
+                .Select(p => new
+                {
+                    p.PigmyAccountID,
+                    p.PigmyOpeningBalanceID,
+                    AccountNo = p.PigmyAccount != null ? p.PigmyAccount.AccountNo : "",
+                    LegacyAccountNumber = p.PigmyAccount != null ? p.PigmyAccount.LegacyAccountNumber : null,
+                    OldAccountNo = p.PigmyAccount != null ? p.PigmyAccount.OldAccountNo : null,
+                    PreviousAccountNo = p.PigmyAccount != null ? p.PigmyAccount.PreviousAccountNo : null,
+                    LegacyAccountId = p.PigmyAccount != null ? p.PigmyAccount.LegacyAccountId : null,
+                    CifNo = p.PigmyAccount != null && p.PigmyAccount.Customer != null ? p.PigmyAccount.Customer.CIFNo : "",
+                    FirstName = p.PigmyAccount != null && p.PigmyAccount.Customer != null ? p.PigmyAccount.Customer.FirstName : "",
+                    MiddleName = p.PigmyAccount != null && p.PigmyAccount.Customer != null ? p.PigmyAccount.Customer.MiddleName : "",
+                    LastName = p.PigmyAccount != null && p.PigmyAccount.Customer != null ? p.PigmyAccount.Customer.LastName : "",
+                    BranchName = p.PigmyAccount != null && p.PigmyAccount.Branch != null ? p.PigmyAccount.Branch.BranchName : "मुख्य शाखा",
+                    AgentId = p.PigmyAccount != null ? p.PigmyAccount.PigmyAgentID : 0,
+                    AgentName = p.PigmyAccount != null && p.PigmyAccount.PigmyAgent != null ? p.PigmyAccount.PigmyAgent.AgentName : "-",
+                    PigmySchemeID = p.PigmyAccount != null ? p.PigmyAccount.PigmySchemeID : 0,
+                    SchemeCode = p.PigmyAccount != null && p.PigmyAccount.PigmyScheme != null ? p.PigmyAccount.PigmyScheme.SchemeCode : "",
+                    SchemeName = p.PigmyAccount != null && p.PigmyAccount.PigmyScheme != null ? p.PigmyAccount.PigmyScheme.SchemeName : "पिग्मी योजना",
+                    OpeningDate = p.PigmyAccount != null ? p.PigmyAccount.OpeningDate : p.AsOfDate,
+                    MaturityDate = p.PigmyAccount != null ? p.PigmyAccount.MaturityDate : default,
+                    DailyDepositAmount = p.PigmyAccount != null ? p.PigmyAccount.DailyDepositAmount : 0m,
+                    InterestRate = p.PigmyAccount != null ? p.PigmyAccount.InterestRate : 0m,
+                    p.AsOfDate,
+                    p.MigratedBalanceAmount,
+                    CurrentBalance = p.PigmyAccount != null ? p.PigmyAccount.TotalDepositedAmount : 0m,
+                    p.IsPostedToLedger,
+                    Status = p.PigmyAccount != null ? p.PigmyAccount.Status : "Active"
+                })
+                .ToListAsync();
+
+            var latestObs = allRawObs
+                .GroupBy(p => p.PigmyAccountID)
+                .Select(g => g.OrderByDescending(x => x.PigmyOpeningBalanceID).First())
+                .ToList();
+
+            var obAccIds = new HashSet<int>(latestObs.Select(x => x.PigmyAccountID));
+
+            // Detect closed accounts WITHOUT a PigmyAccountClosures record whose pre-cutoff transactions settled to ₹0
+            var closedWithoutClosureRecIds = latestObs
+                .Where(p => string.Equals(p.Status, "Closed", StringComparison.OrdinalIgnoreCase) &&
+                            !approvedClosureMap.ContainsKey(p.PigmyAccountID))
+                .Select(p => p.PigmyAccountID)
+                .ToList();
+
+            var preCutoffDrSettledIds = new HashSet<int>();
+            if (closedWithoutClosureRecIds.Count > 0)
+            {
+                DateTime maxCheckEnd = latestObs
+                    .Where(p => closedWithoutClosureRecIds.Contains(p.PigmyAccountID))
+                    .Select(p => (p.AsOfDate.Date > initialCutoffDate.Date ? p.AsOfDate.Date : initialCutoffDate.Date).AddDays(1))
+                    .DefaultIfEmpty(initialCutoffDate.Date.AddDays(1))
+                    .Max();
+
+                var closedTxs = await db.PigmyTransactions.AsNoTracking()
+                    .Where(t => closedWithoutClosureRecIds.Contains(t.PigmyAccountID) && t.TransactionDate < maxCheckEnd)
+                    .Select(t => new { t.PigmyAccountID, t.TransactionDate, t.TransactionType, t.CrAmount, t.DrAmount, t.ReferenceId })
+                    .ToListAsync();
+                var nonApprovedClosedRefs = await GetNonApprovedVoucherNosAsync(db, closedTxs.Select(t => t.ReferenceId));
+
+                var obByAcc = latestObs.ToDictionary(x => x.PigmyAccountID);
+                foreach (var grp in closedTxs.GroupBy(t => t.PigmyAccountID))
+                {
+                    var ob = obByAcc[grp.Key];
+                    DateTime accCutoff = ob.AsOfDate.Date > initialCutoffDate.Date ? ob.AsOfDate.Date : initialCutoffDate.Date;
+                    var validUpTo = grp
+                        .Where(t => t.TransactionDate.Date <= accCutoff &&
+                                    (string.IsNullOrWhiteSpace(t.ReferenceId) || !nonApprovedClosedRefs.Contains(t.ReferenceId.Trim())))
+                        .ToList();
+
+                    bool hadPreCutoffWithdrawal = validUpTo.Any(t => t.DrAmount > 0m);
+                    if (hadPreCutoffWithdrawal)
+                    {
+                        decimal net = validUpTo.Sum(t => t.CrAmount - t.DrAmount);
+                        if (net <= 0.01m) preCutoffDrSettledIds.Add(grp.Key);
+                    }
+                }
+            }
+
+            var results = new List<PigmyOpeningSnapshotRow>();
+            foreach (var p in latestObs)
+            {
+                decimal obAmt = Math.Round(p.MigratedBalanceAmount, 2, MidpointRounding.AwayFromZero);
+                if (obAmt <= 0.01m) continue;
+
+                DateTime accCutoff = p.AsOfDate.Date > initialCutoffDate.Date ? p.AsOfDate.Date : initialCutoffDate.Date;
+                if (approvedClosureMap.TryGetValue(p.PigmyAccountID, out var closeDt) && closeDt <= accCutoff)
+                    continue;
+
+                if (preCutoffDrSettledIds.Contains(p.PigmyAccountID))
+                    continue;
+
+                string currentStatus = string.IsNullOrWhiteSpace(p.Status) ? "Active" : p.Status.Trim();
+                string statusAsOf = ComputeStatusAsOf(currentStatus, p.MaturityDate, accCutoff);
+                decimal currentBal = string.Equals(currentStatus, "Closed", StringComparison.OrdinalIgnoreCase)
+                    ? 0m
+                    : Math.Round(p.CurrentBalance, 2, MidpointRounding.AwayFromZero);
+
+                results.Add(new PigmyOpeningSnapshotRow
+                {
+                    PigmyAccountID = p.PigmyAccountID,
+                    RawAccountNo = p.AccountNo ?? string.Empty,
+                    AccountNo = AccountNumberHelper.Format14Digit(p.AccountNo),
+                    LegacyAccountNo = ResolveLegacyAccountNo(p.LegacyAccountNumber, p.OldAccountNo, p.PreviousAccountNo, p.LegacyAccountId),
+                    CifNo = p.CifNo ?? string.Empty,
+                    CustomerName = FormatCustomerName(p.FirstName, p.MiddleName, p.LastName),
+                    BranchName = p.BranchName ?? "मुख्य शाखा",
+                    AgentId = p.AgentId,
+                    AgentName = p.AgentName ?? "-",
+                    PigmySchemeID = p.PigmySchemeID,
+                    SchemeCode = (p.SchemeCode ?? string.Empty).Trim(),
+                    SchemeName = p.SchemeName ?? "पिग्मी योजना",
+                    OpeningDate = p.OpeningDate.Date,
+                    MaturityDate = p.MaturityDate.Date,
+                    AsOfDate = p.AsOfDate.Date,
+                    DailyDepositAmount = Math.Round(p.DailyDepositAmount, 2, MidpointRounding.AwayFromZero),
+                    InterestRate = p.InterestRate,
+                    OpeningBalance = obAmt,
+                    CurrentBalance = currentBal,
+                    IsPostedToLedger = p.IsPostedToLedger,
+                    StatusAsOf = statusAsOf,
+                    CurrentStatus = currentStatus
+                });
+            }
+
+            // Fallback: Regular Pigmy accounts opened <= initialCutoffDate without a PigmyOpeningBalances row
+            // that have positive approved PigmyTransactions on/before initialCutoffDate (keeps Master & OB Report aligned)
+            DateTime cutoffEnd = initialCutoffDate.Date.AddDays(1);
+            var fallbackAccQ = db.PigmyAccounts.AsNoTracking()
+                .Where(a => a.OpeningDate < cutoffEnd);
+            if (effBranchId.HasValue && effBranchId.Value > 0)
+                fallbackAccQ = fallbackAccQ.Where(a => a.BranchID == effBranchId.Value);
+
+            var fallbackCandidates = await fallbackAccQ
+                .Where(a => !obAccIds.Contains(a.PigmyAccountID))
+                .Select(a => new
+                {
+                    a.PigmyAccountID,
+                    a.AccountNo,
+                    a.LegacyAccountNumber,
+                    a.OldAccountNo,
+                    a.PreviousAccountNo,
+                    a.LegacyAccountId,
+                    CifNo = a.Customer != null ? a.Customer.CIFNo : "",
+                    FirstName = a.Customer != null ? a.Customer.FirstName : "",
+                    MiddleName = a.Customer != null ? a.Customer.MiddleName : "",
+                    LastName = a.Customer != null ? a.Customer.LastName : "",
+                    BranchName = a.Branch != null ? a.Branch.BranchName : "मुख्य शाखा",
+                    AgentId = a.PigmyAgentID,
+                    AgentName = a.PigmyAgent != null ? a.PigmyAgent.AgentName : "-",
+                    a.PigmySchemeID,
+                    SchemeCode = a.PigmyScheme != null ? a.PigmyScheme.SchemeCode : "",
+                    SchemeName = a.PigmyScheme != null ? a.PigmyScheme.SchemeName : "पिग्मी योजना",
+                    a.OpeningDate,
+                    a.MaturityDate,
+                    a.DailyDepositAmount,
+                    a.InterestRate,
+                    a.TotalDepositedAmount,
+                    a.Status
+                })
+                .ToListAsync();
+
+            if (fallbackCandidates.Count > 0)
+            {
+                var fbIds = fallbackCandidates.Select(a => a.PigmyAccountID).ToList();
+                var fbTxs = new List<(int AccId, decimal Cr, decimal Dr, string? RefId)>();
+                for (int i = 0; i < fbIds.Count; i += 1000)
+                {
+                    var chunk = fbIds.Skip(i).Take(1000).ToList();
+                    var rows = await db.PigmyTransactions.AsNoTracking()
+                        .Where(t => chunk.Contains(t.PigmyAccountID) && t.TransactionDate < cutoffEnd)
+                        .Select(t => new { t.PigmyAccountID, t.CrAmount, t.DrAmount, t.ReferenceId })
+                        .ToListAsync();
+                    foreach (var r in rows)
+                        fbTxs.Add((r.PigmyAccountID, r.CrAmount, r.DrAmount, r.ReferenceId));
+                }
+
+                var nonApprovedFbRefs = await GetNonApprovedVoucherNosAsync(db, fbTxs.Select(t => t.RefId));
+                var fbNetMap = fbTxs
+                    .Where(t => string.IsNullOrWhiteSpace(t.RefId) || !nonApprovedFbRefs.Contains(t.RefId.Trim()))
+                    .GroupBy(t => t.AccId)
+                    .ToDictionary(g => g.Key, g => Math.Round(g.Sum(x => x.Cr - x.Dr), 2, MidpointRounding.AwayFromZero));
+
+                foreach (var acc in fallbackCandidates)
+                {
+                    if (!fbNetMap.TryGetValue(acc.PigmyAccountID, out var netBal) || netBal <= 0.01m)
+                        continue;
+
+                    if (approvedClosureMap.TryGetValue(acc.PigmyAccountID, out var closeDt) && closeDt <= initialCutoffDate.Date)
+                        continue;
+
+                    string currentStatus = string.IsNullOrWhiteSpace(acc.Status) ? "Active" : acc.Status.Trim();
+                    string statusAsOf = ComputeStatusAsOf(currentStatus, acc.MaturityDate, initialCutoffDate.Date);
+                    decimal currentBal = string.Equals(currentStatus, "Closed", StringComparison.OrdinalIgnoreCase)
+                        ? 0m
+                        : Math.Round(acc.TotalDepositedAmount, 2, MidpointRounding.AwayFromZero);
+
+                    results.Add(new PigmyOpeningSnapshotRow
+                    {
+                        PigmyAccountID = acc.PigmyAccountID,
+                        RawAccountNo = acc.AccountNo ?? string.Empty,
+                        AccountNo = AccountNumberHelper.Format14Digit(acc.AccountNo),
+                        LegacyAccountNo = ResolveLegacyAccountNo(acc.LegacyAccountNumber, acc.OldAccountNo, acc.PreviousAccountNo, acc.LegacyAccountId),
+                        CifNo = acc.CifNo ?? string.Empty,
+                        CustomerName = FormatCustomerName(acc.FirstName, acc.MiddleName, acc.LastName),
+                        BranchName = acc.BranchName ?? "मुख्य शाखा",
+                        AgentId = acc.AgentId,
+                        AgentName = acc.AgentName ?? "-",
+                        PigmySchemeID = acc.PigmySchemeID,
+                        SchemeCode = (acc.SchemeCode ?? string.Empty).Trim(),
+                        SchemeName = acc.SchemeName ?? "पिग्मी योजना",
+                        OpeningDate = acc.OpeningDate.Date,
+                        MaturityDate = acc.MaturityDate.Date,
+                        AsOfDate = initialCutoffDate.Date,
+                        DailyDepositAmount = Math.Round(acc.DailyDepositAmount, 2, MidpointRounding.AwayFromZero),
+                        InterestRate = acc.InterestRate,
+                        OpeningBalance = netBal,
+                        CurrentBalance = currentBal,
+                        IsPostedToLedger = true,
+                        StatusAsOf = statusAsOf,
+                        CurrentStatus = currentStatus
+                    });
+                }
+            }
+
+            return results
+                .OrderBy(r => ExtractSortKey(r.RawAccountNo))
+                .ThenBy(r => r.RawAccountNo, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(r => r.PigmyAccountID)
+                .ToList();
+        }
+
+        /// <summary>
+        /// Multi-Year (e.g. FY 2027-28 -> 31/03/2027) or Custom As-Of-Date snapshot mode.
+        /// Preserves PigmyOpeningBalances when no OPENING_BALANCE passbook row exists, filters out
+        /// Pending/Rejected/Cancelled closure & withdrawal vouchers, and computes accurate StatusAsOf.
+        /// </summary>
+        public static async Task<List<PigmyOpeningSnapshotRow>> GetAsOfSnapshotsAsync(
+            AppDbContext db,
+            int? effBranchId,
+            DateTime targetAsOfDate)
+        {
+            DateTime cutoffEnd = targetAsOfDate.Date.AddDays(1);
+            var q = db.PigmyAccounts.AsNoTracking()
+                .Where(p => p.OpeningDate < cutoffEnd);
+            if (effBranchId.HasValue && effBranchId.Value > 0)
+                q = q.Where(p => p.BranchID == effBranchId.Value);
+
+            var accounts = await q
+                .Select(p => new
+                {
+                    p.PigmyAccountID,
+                    p.AccountNo,
+                    p.LegacyAccountNumber,
+                    p.OldAccountNo,
+                    p.PreviousAccountNo,
+                    p.LegacyAccountId,
+                    CifNo = p.Customer != null ? p.Customer.CIFNo : "",
+                    FirstName = p.Customer != null ? p.Customer.FirstName : "",
+                    MiddleName = p.Customer != null ? p.Customer.MiddleName : "",
+                    LastName = p.Customer != null ? p.Customer.LastName : "",
+                    BranchName = p.Branch != null ? p.Branch.BranchName : "मुख्य शाखा",
+                    AgentId = p.PigmyAgentID,
+                    AgentName = p.PigmyAgent != null ? p.PigmyAgent.AgentName : "-",
+                    p.PigmySchemeID,
+                    SchemeCode = p.PigmyScheme != null ? p.PigmyScheme.SchemeCode : "",
+                    SchemeName = p.PigmyScheme != null ? p.PigmyScheme.SchemeName : "पिग्मी योजना",
+                    p.OpeningDate,
+                    p.MaturityDate,
+                    p.DailyDepositAmount,
+                    p.InterestRate,
+                    p.TotalDepositedAmount,
+                    p.Status
+                })
+                .ToListAsync();
+
+            if (accounts.Count == 0) return new List<PigmyOpeningSnapshotRow>();
+
+            var accIds = accounts.Select(a => a.PigmyAccountID).ToList();
+            var allTxs = new List<(int AccId, DateTime TxDate, string TxType, decimal Cr, decimal Dr, string? RefId)>();
+            var obFallback = new Dictionary<int, (decimal Amount, DateTime AsOfDate, bool Posted)>();
+
+            for (int i = 0; i < accIds.Count; i += 1000)
+            {
+                var chunk = accIds.Skip(i).Take(1000).ToList();
+
+                var txChunk = await db.PigmyTransactions.AsNoTracking()
+                    .Where(t => chunk.Contains(t.PigmyAccountID) && t.TransactionDate < cutoffEnd)
+                    .Select(t => new { t.PigmyAccountID, t.TransactionDate, t.TransactionType, t.CrAmount, t.DrAmount, t.ReferenceId })
+                    .ToListAsync();
+                foreach (var t in txChunk)
+                {
+                    allTxs.Add((t.PigmyAccountID, t.TransactionDate.Date, t.TransactionType ?? string.Empty, t.CrAmount, t.DrAmount, t.ReferenceId));
+                }
+
+                var obChunk = await db.PigmyOpeningBalances.AsNoTracking()
+                    .Where(o => chunk.Contains(o.PigmyAccountID) && o.AsOfDate < cutoffEnd)
+                    .Select(o => new { o.PigmyAccountID, o.PigmyOpeningBalanceID, o.MigratedBalanceAmount, o.AsOfDate, o.IsPostedToLedger })
+                    .ToListAsync();
+                foreach (var grp in obChunk.GroupBy(o => o.PigmyAccountID))
+                {
+                    var latest = grp.OrderByDescending(x => x.PigmyOpeningBalanceID).First();
+                    obFallback[grp.Key] = (Math.Round(latest.MigratedBalanceAmount, 2, MidpointRounding.AwayFromZero), latest.AsOfDate.Date, latest.IsPostedToLedger);
+                }
+            }
+
+            var nonApprovedVoucherNos = await GetNonApprovedVoucherNosAsync(db, allTxs.Select(t => t.RefId));
+            var approvedTxsByAcc = allTxs
+                .Where(t => string.IsNullOrWhiteSpace(t.RefId) || !nonApprovedVoucherNos.Contains(t.RefId.Trim()))
+                .GroupBy(t => t.AccId)
+                .ToDictionary(g => g.Key, g => g.ToList());
+
+            var approvedClosureMap = await GetApprovedClosureDateMapAsync(db);
+            var results = new List<PigmyOpeningSnapshotRow>();
+
+            foreach (var acc in accounts)
+            {
+                bool hasOb = obFallback.TryGetValue(acc.PigmyAccountID, out var ob);
+                bool hasApprovedTxs = approvedTxsByAcc.TryGetValue(acc.PigmyAccountID, out var accTxs) && accTxs.Count > 0;
+
+                decimal asOfBal;
+                DateTime effectiveDate = targetAsOfDate.Date;
+                bool isPosted = true;
+
+                if (hasOb)
+                {
+                    isPosted = ob.Posted;
+                    if (!hasApprovedTxs)
+                    {
+                        asOfBal = Math.Max(0m, ob.Amount);
+                        effectiveDate = ob.AsOfDate;
+                    }
+                    else
+                    {
+                        bool hasOpeningTxInLedger = accTxs!.Any(t =>
+                            string.Equals(t.TxType, "OPENING_BALANCE", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(t.RefId?.Trim(), "SYS-OP-BAL", StringComparison.OrdinalIgnoreCase) ||
+                            t.TxDate <= ob.AsOfDate);
+
+                        if (hasOpeningTxInLedger)
+                        {
+                            asOfBal = Math.Max(0m, Math.Round(accTxs!.Sum(t => t.Cr - t.Dr), 2, MidpointRounding.AwayFromZero));
+                        }
+                        else
+                        {
+                            // Preserve migrated OB baseline when PigmyTransactions has only post-OB collections/withdrawals
+                            decimal postObNet = accTxs!.Where(t => t.TxDate > ob.AsOfDate).Sum(t => t.Cr - t.Dr);
+                            asOfBal = Math.Max(0m, Math.Round(ob.Amount + postObNet, 2, MidpointRounding.AwayFromZero));
+                        }
+                    }
+                }
+                else if (hasApprovedTxs)
+                {
+                    asOfBal = Math.Max(0m, Math.Round(accTxs!.Sum(t => t.Cr - t.Dr), 2, MidpointRounding.AwayFromZero));
+                }
+                else
+                {
+                    asOfBal = 0m;
+                }
+
+                bool hasApprovedClosure = approvedClosureMap.TryGetValue(acc.PigmyAccountID, out var closeDt);
+                if (hasApprovedClosure && closeDt <= targetAsOfDate.Date)
+                    continue;
+
+                string currentStatus = string.IsNullOrWhiteSpace(acc.Status) ? "Active" : acc.Status.Trim();
+                string statusAsOf;
+                if (string.Equals(currentStatus, "Closed", StringComparison.OrdinalIgnoreCase))
+                {
+                    if ((hasApprovedClosure && closeDt > targetAsOfDate.Date) || (!hasApprovedClosure && asOfBal > 0.01m))
+                    {
+                        statusAsOf = ComputeStatusAsOf(currentStatus, acc.MaturityDate, targetAsOfDate.Date);
+                    }
+                    else
+                    {
+                        continue;
+                    }
+                }
+                else
+                {
+                    statusAsOf = currentStatus;
+                }
+
+                if (asOfBal <= 0.01m) continue;
+
+                decimal currentBal = string.Equals(currentStatus, "Closed", StringComparison.OrdinalIgnoreCase)
+                    ? 0m
+                    : Math.Round(acc.TotalDepositedAmount, 2, MidpointRounding.AwayFromZero);
+
+                results.Add(new PigmyOpeningSnapshotRow
+                {
+                    PigmyAccountID = acc.PigmyAccountID,
+                    RawAccountNo = acc.AccountNo ?? string.Empty,
+                    AccountNo = AccountNumberHelper.Format14Digit(acc.AccountNo),
+                    LegacyAccountNo = ResolveLegacyAccountNo(acc.LegacyAccountNumber, acc.OldAccountNo, acc.PreviousAccountNo, acc.LegacyAccountId),
+                    CifNo = acc.CifNo ?? string.Empty,
+                    CustomerName = FormatCustomerName(acc.FirstName, acc.MiddleName, acc.LastName),
+                    BranchName = acc.BranchName ?? "मुख्य शाखा",
+                    AgentId = acc.AgentId,
+                    AgentName = acc.AgentName ?? "-",
+                    PigmySchemeID = acc.PigmySchemeID,
+                    SchemeCode = (acc.SchemeCode ?? string.Empty).Trim(),
+                    SchemeName = acc.SchemeName ?? "पिग्मी योजना",
+                    OpeningDate = acc.OpeningDate.Date,
+                    MaturityDate = acc.MaturityDate.Date,
+                    AsOfDate = effectiveDate,
+                    DailyDepositAmount = Math.Round(acc.DailyDepositAmount, 2, MidpointRounding.AwayFromZero),
+                    InterestRate = acc.InterestRate,
+                    OpeningBalance = asOfBal,
+                    CurrentBalance = currentBal,
+                    IsPostedToLedger = isPosted,
+                    StatusAsOf = statusAsOf,
+                    CurrentStatus = currentStatus
+                });
+            }
+
+            return results
+                .OrderBy(r => ExtractSortKey(r.RawAccountNo))
+                .ThenBy(r => r.RawAccountNo, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(r => r.PigmyAccountID)
+                .ToList();
+        }
+
+        public static async Task<DateTime> ResolveOpeningCutoffDateAsync(AppDbContext db)
+        {
+            int initialFyId = await BranchLedgerBalanceHelper.GetInitialFinancialYearIdAsync(db);
+            DateTime initialFyStart = initialFyId > 0
+                ? await db.FinancialYears.AsNoTracking()
+                    .Where(fy => fy.FinancialYearID == initialFyId)
+                    .Select(fy => fy.StartDate.Date)
+                    .FirstOrDefaultAsync()
+                : default;
+            return initialFyStart != default ? initialFyStart.AddDays(-1) : new DateTime(2026, 3, 31);
+        }
+
+        public static async Task<decimal> SumLatestPigmyOpeningBalancesAsync(
+            AppDbContext db,
+            List<int> accountIds,
+            DateTime initialCutoffDate,
+            Dictionary<int, DateTime> approvedClosureMap)
+        {
+            if (accountIds.Count == 0) return 0m;
+            var latestByAcc = new Dictionary<int, (int Id, decimal Amount, DateTime AsOfDate)>();
+            for (int i = 0; i < accountIds.Count; i += 1000)
+            {
+                var chunk = accountIds.Skip(i).Take(1000).ToList();
+                var rows = await db.PigmyOpeningBalances
+                    .AsNoTracking()
+                    .Where(o => chunk.Contains(o.PigmyAccountID))
+                    .Select(o => new { o.PigmyAccountID, o.PigmyOpeningBalanceID, o.MigratedBalanceAmount, AsOfDate = o.AsOfDate.Date })
+                    .ToListAsync();
+                foreach (var r in rows)
+                {
+                    if (!latestByAcc.TryGetValue(r.PigmyAccountID, out var cur) || r.PigmyOpeningBalanceID > cur.Id)
+                    {
+                        latestByAcc[r.PigmyAccountID] = (r.PigmyOpeningBalanceID, r.MigratedBalanceAmount, r.AsOfDate);
+                    }
+                }
+            }
+
+            decimal sum = 0m;
+            foreach (var kv in latestByAcc)
+            {
+                if (kv.Value.Amount <= 0.01m) continue;
+                DateTime accCutoff = kv.Value.AsOfDate > initialCutoffDate ? kv.Value.AsOfDate : initialCutoffDate;
+                if (approvedClosureMap.TryGetValue(kv.Key, out var closeDt) && closeDt <= accCutoff)
+                    continue;
+                sum += kv.Value.Amount;
+            }
+            return Math.Round(sum, 2, MidpointRounding.AwayFromZero);
+        }
+
+        /// <summary>
+        /// Re-syncs the Pigmy Liability GL Opening Balance in BranchLedgerOpeningBalances for a scheme
+        /// (and all sibling schemes sharing the same liability ledger) across every branch.
+        /// </summary>
+        public static async Task SyncPigmySchemeGlOpeningBalanceAsync(AppDbContext db, int schemeId)
+        {
+            try
+            {
+                var scheme = await db.PigmySchemes.FindAsync(schemeId);
+                if (scheme == null) return;
+
+                int liabilityLedgerId = 0;
+                if (scheme.PigmyLiabilityLedgerID.HasValue && scheme.PigmyLiabilityLedgerID.Value > 0)
+                {
+                    liabilityLedgerId = scheme.PigmyLiabilityLedgerID.Value;
+                }
+                else
+                {
+                    var fallback = await db.Ledgers.FirstOrDefaultAsync(l =>
+                        l.AccountType == "Pigmy" ||
+                        l.AccountType == "PigmyDeposit" ||
+                        (l.LedgerName != null && (l.LedgerName.Contains("पिग्मी") || l.LedgerName.Contains("Pigmy"))));
+                    if (fallback != null)
+                    {
+                        liabilityLedgerId = fallback.LedgerID;
+                        scheme.PigmyLiabilityLedgerID = liabilityLedgerId;
+                        await db.SaveChangesAsync();
+                    }
+                }
+
+                if (liabilityLedgerId <= 0) return;
+
+                int initialFyId = await BranchLedgerBalanceHelper.GetInitialFinancialYearIdAsync(db);
+                if (initialFyId <= 0) return;
+
+                var mappedSchemeIds = await db.PigmySchemes
+                    .Where(s => s.PigmyLiabilityLedgerID == liabilityLedgerId)
+                    .Select(s => s.PigmySchemeID)
+                    .ToListAsync();
+
+                if (!mappedSchemeIds.Contains(schemeId))
+                    mappedSchemeIds.Add(schemeId);
+
+                var allBranchIds = await db.Branches.AsNoTracking().Select(b => b.BranchID).ToListAsync();
+                if (allBranchIds.Count == 0) allBranchIds.Add(1);
+
+                DateTime syncCutoffDate = await ResolveOpeningCutoffDateAsync(db);
+                var approvedClosureMap = await GetApprovedClosureDateMapAsync(db);
+
+                foreach (int bId in allBranchIds)
+                {
+                    var accounts = await db.PigmyAccounts
+                        .AsNoTracking()
+                        .Where(a => a.BranchID == bId && mappedSchemeIds.Contains(a.PigmySchemeID))
+                        .Select(a => a.PigmyAccountID)
+                        .ToListAsync();
+
+                    decimal totalOpeningCr = await SumLatestPigmyOpeningBalancesAsync(db, accounts, syncCutoffDate, approvedClosureMap);
+
+                    await BranchLedgerBalanceHelper.SetBranchLedgerOpeningBalanceAsync(
+                        db, bId, liabilityLedgerId, totalOpeningCr, "Cr", "पिग्मी सुरुवातीची शिल्लक सिंक", initialFyId);
+                }
+
+                await db.SaveChangesAsync();
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[WARNING] SyncPigmySchemeGlOpeningBalanceAsync error for Scheme {schemeId}: {ex.Message}");
+            }
+        }
+    }
+}

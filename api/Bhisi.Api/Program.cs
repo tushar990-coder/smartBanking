@@ -4644,6 +4644,37 @@ try
 
         try
         {
+            // Immutable Opening Balance Snapshot columns on LoanAccounts (protects Loan OB Report & GL Sync from post-opening mutations)
+            await db.Database.ExecuteSqlRawAsync(@"
+            IF OBJECT_ID(N'[dbo].[LoanAccounts]', N'U') IS NOT NULL
+            BEGIN
+                IF COL_LENGTH(N'[dbo].[LoanAccounts]', N'OpeningPrincipalBalance') IS NULL
+                    ALTER TABLE [dbo].[LoanAccounts] ADD [OpeningPrincipalBalance] decimal(18,2) NULL;
+                IF COL_LENGTH(N'[dbo].[LoanAccounts]', N'OpeningPurePrincipalBalance') IS NULL
+                    ALTER TABLE [dbo].[LoanAccounts] ADD [OpeningPurePrincipalBalance] decimal(18,2) NULL;
+                IF COL_LENGTH(N'[dbo].[LoanAccounts]', N'OpeningCapitalizedInterestAmount') IS NULL
+                    ALTER TABLE [dbo].[LoanAccounts] ADD [OpeningCapitalizedInterestAmount] decimal(18,2) NULL;
+                IF COL_LENGTH(N'[dbo].[LoanAccounts]', N'OpeningInterestBalance') IS NULL
+                    ALTER TABLE [dbo].[LoanAccounts] ADD [OpeningInterestBalance] decimal(18,2) NULL;
+                IF COL_LENGTH(N'[dbo].[LoanAccounts]', N'OpeningOverdueInterestBalance') IS NULL
+                    ALTER TABLE [dbo].[LoanAccounts] ADD [OpeningOverdueInterestBalance] decimal(18,2) NULL;
+                IF COL_LENGTH(N'[dbo].[LoanAccounts]', N'OpeningInterestProvisionBalance') IS NULL
+                    ALTER TABLE [dbo].[LoanAccounts] ADD [OpeningInterestProvisionBalance] decimal(18,2) NULL;
+            END
+            ");
+            int backfilledLoans = await Bhisi.Api.Helpers.LoanOpeningQueryHelper.BackfillMissingOpeningSnapshotsAsync(db);
+            if (backfilledLoans > 0)
+            {
+                Log.Information("Backfilled immutable Opening* snapshots for {Count} legacy LoanAccounts.", backfilledLoans);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Failed to verify or backfill LoanAccounts immutable Opening* columns on startup");
+        }
+
+        try
+        {
             // Core Banking Inter-Branch Transfer (IBT) Startup Auto-Sync & Historical Self-Healing
             Bhisi.Api.Helpers.IbtLedgerHelper.EnsureIbtLedgerProvisionedAsync(db).GetAwaiter().GetResult();
             int repaired = Bhisi.Api.Helpers.IbtLedgerHelper.RepairHistoricalCrossBranchCollectionsAsync(db).GetAwaiter().GetResult();
@@ -4681,7 +4712,7 @@ try
 
                         decimal totalPrincipal = db.LoanAccounts
                             .Where(a => a.BranchID == bId && item.RateIds.Contains(a.LoanRateID) && a.IsOpeningBalance)
-                            .Sum(a => a.PrincipalBalance);
+                            .Sum(a => a.OpeningPrincipalBalance ?? a.PrincipalBalance);
 
                         if (totalPrincipal > 0)
                         {

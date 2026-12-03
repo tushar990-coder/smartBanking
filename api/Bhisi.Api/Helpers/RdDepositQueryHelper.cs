@@ -38,7 +38,8 @@ namespace Bhisi.Api.Helpers
         decimal OpeningBalance,
         int OpeningPaidInstallments,
         DateTime OpeningAsOfDate,
-        decimal LegacyAccruedInt
+        decimal LegacyAccruedInt,
+        string StatusAsOf = "Active"
     );
 
     /// <summary>
@@ -184,10 +185,13 @@ namespace Bhisi.Api.Helpers
                 return new List<RdSnapshotItem>();
             }
 
-            // 2. Aggregate post-cutoff installment credits & all recorded credits in chunks to stay SQL-parameter safe
+            // 2. Aggregate post-cutoff installment credits, approved up-to-cutoff credits & accruals in chunks
             var txAfterMap = new Dictionary<int, decimal>();
             var txUpToMap = new Dictionary<int, decimal>();
             var txAllMap = new Dictionary<int, decimal>();
+            var accrualNonMigCrMap = new Dictionary<int, decimal>();
+            var accrualAllCrMap = new Dictionary<int, decimal>();
+            var accrualAllDrMap = new Dictionary<int, decimal>();
 
             const int chunkSize = 1000;
             for (int i = 0; i < liveCandidateIds.Count; i += chunkSize)
@@ -204,20 +208,58 @@ namespace Bhisi.Api.Helpers
                     {
                         t.RdAccountID,
                         TxDate = t.TransactionDate.Date,
-                        t.PrincipalAmount
+                        t.PrincipalAmount,
+                        VoucherStatus = t.Voucher != null ? t.Voucher.Status : null
                     })
                     .ToListAsync();
 
                 foreach (var tx in txRows)
                 {
-                    txAllMap[tx.RdAccountID] = txAllMap.GetValueOrDefault(tx.RdAccountID) + tx.PrincipalAmount;
+                    bool isApprovedOrNoVoucher = tx.VoucherStatus == null ||
+                                                 string.Equals(tx.VoucherStatus, "Approved", StringComparison.OrdinalIgnoreCase);
+                    if (isApprovedOrNoVoucher)
+                    {
+                        txAllMap[tx.RdAccountID] = txAllMap.GetValueOrDefault(tx.RdAccountID) + tx.PrincipalAmount;
+                    }
+
                     if (tx.TxDate > targetDate)
                     {
                         txAfterMap[tx.RdAccountID] = txAfterMap.GetValueOrDefault(tx.RdAccountID) + tx.PrincipalAmount;
                     }
-                    else
+                    else if (isApprovedOrNoVoucher)
                     {
                         txUpToMap[tx.RdAccountID] = txUpToMap.GetValueOrDefault(tx.RdAccountID) + tx.PrincipalAmount;
+                    }
+                }
+
+                var accrualRows = await context.RdTransactions
+                    .AsNoTracking()
+                    .Where(t => chunk.Contains(t.RdAccountID) &&
+                                t.TransactionType == "Accrual" &&
+                                t.TransactionDate <= targetDate &&
+                                (t.Voucher == null || t.Voucher.Status == "Approved"))
+                    .Select(t => new
+                    {
+                        t.RdAccountID,
+                        t.DebitCredit,
+                        t.InterestAmount,
+                        t.Narration
+                    })
+                    .ToListAsync();
+
+                foreach (var ac in accrualRows)
+                {
+                    if (string.Equals(ac.DebitCredit, "Cr", StringComparison.OrdinalIgnoreCase))
+                    {
+                        accrualAllCrMap[ac.RdAccountID] = accrualAllCrMap.GetValueOrDefault(ac.RdAccountID) + ac.InterestAmount;
+                        if (string.IsNullOrEmpty(ac.Narration) || !ac.Narration.Contains("मायग्रेटेड आरडी संचित व्याज"))
+                        {
+                            accrualNonMigCrMap[ac.RdAccountID] = accrualNonMigCrMap.GetValueOrDefault(ac.RdAccountID) + ac.InterestAmount;
+                        }
+                    }
+                    else if (string.Equals(ac.DebitCredit, "Dr", StringComparison.OrdinalIgnoreCase))
+                    {
+                        accrualAllDrMap[ac.RdAccountID] = accrualAllDrMap.GetValueOrDefault(ac.RdAccountID) + ac.InterestAmount;
                     }
                 }
             }
@@ -274,6 +316,11 @@ namespace Bhisi.Api.Helpers
                     statusAsOf = "Active";
                 }
 
+                decimal accDr = accrualAllDrMap.GetValueOrDefault(c.RdAccountID);
+                decimal accruedAsOf = c.IsLegacyAccount
+                    ? Math.Max(0m, Math.Round(c.LegacyAccruedInt + accrualNonMigCrMap.GetValueOrDefault(c.RdAccountID) - accDr, 2, MidpointRounding.AwayFromZero))
+                    : Math.Max(0m, Math.Round(accrualAllCrMap.GetValueOrDefault(c.RdAccountID) - accDr, 2, MidpointRounding.AwayFromZero));
+
                 results.Add(new RdSnapshotItem(
                     RdAccountID: c.RdAccountID,
                     BranchID: c.BranchID,
@@ -289,7 +336,7 @@ namespace Bhisi.Api.Helpers
                     MaturityAmount: c.MaturityAmount,
                     DepositedAmountAsOf: depositedAsOf,
                     PaidInstallmentsAsOf: paidInstAsOf,
-                    LegacyAccruedInt: c.LegacyAccruedInt,
+                    LegacyAccruedInt: accruedAsOf,
                     StatusAsOf: statusAsOf,
                     IsLegacyAccount: c.IsLegacyAccount,
                     IsClosedLater: closureMeta.IsClosedLater,
@@ -337,10 +384,14 @@ namespace Bhisi.Api.Helpers
                     r.CustomerID,
                     r.RdSchemeID,
                     OpeningDate = r.OpeningDate.Date,
+                    MaturityDate = r.MaturityDate.Date,
                     r.InstallmentAmount,
                     r.TotalPaidInstallments,
                     r.TotalDepositedAmount,
-                    r.LegacyAccruedInt
+                    r.LegacyAccruedInt,
+                    r.Status,
+                    ClosureDate = r.ClosureDate.HasValue ? (DateTime?)r.ClosureDate.Value.Date : null,
+                    ModifiedDate = r.ModifiedDate.HasValue ? (DateTime?)r.ModifiedDate.Value.Date : null
                 })
                 .ToListAsync();
 
@@ -358,6 +409,29 @@ namespace Bhisi.Api.Helpers
 
             var accIds = accounts.Select(a => a.RdAccountID).ToList();
             var txByAcc = new Dictionary<int, List<(DateTime TxDate, int? InstNo, decimal Principal, string? Narration, string? VoucherNo)>>();
+            var nonLiveExitDateMap = new Dictionary<int, DateTime>();
+
+            var nonLiveLegacyIds = accounts
+                .Where(a => !FdDepositQueryHelper.IsLiveDepositStatus(a.Status))
+                .Select(a => a.RdAccountID)
+                .ToList();
+            if (nonLiveLegacyIds.Count > 0)
+            {
+                for (int i = 0; i < nonLiveLegacyIds.Count; i += 1000)
+                {
+                    var chunk = nonLiveLegacyIds.Skip(i).Take(1000).ToList();
+                    var closeTxs = await context.RdTransactions
+                        .AsNoTracking()
+                        .Where(t => chunk.Contains(t.RdAccountID) &&
+                                    t.TransactionType != null &&
+                                    ClosureOrRenewalTxTypes.Contains(t.TransactionType) &&
+                                    (t.Voucher == null || (t.Voucher.Status != "Rejected" && t.Voucher.Status != "Cancelled")))
+                        .Select(t => new { t.RdAccountID, TxDate = t.TransactionDate.Date })
+                        .ToListAsync();
+                    foreach (var grp in closeTxs.GroupBy(x => x.RdAccountID))
+                        nonLiveExitDateMap[grp.Key] = grp.Max(x => x.TxDate);
+                }
+            }
 
             const int chunkSize = 1000;
             for (int i = 0; i < accIds.Count; i += chunkSize)
@@ -431,6 +505,24 @@ namespace Bhisi.Api.Helpers
                             : 0);
                 }
 
+                string statusAsOf;
+                if (!FdDepositQueryHelper.IsLiveDepositStatus(acc.Status))
+                {
+                    DateTime? exitDate = acc.ClosureDate
+                        ?? (nonLiveExitDateMap.TryGetValue(acc.RdAccountID, out var txExitDt) ? txExitDt : acc.ModifiedDate);
+                    DateTime effectiveCheckCutoff = openingAsOfDate > initialFyCutoff ? openingAsOfDate : initialFyCutoff;
+                    if (exitDate.HasValue && exitDate.Value <= effectiveCheckCutoff)
+                    {
+                        // Account was already closed on or before its opening cutoff — exclude from opening balances
+                        continue;
+                    }
+                    statusAsOf = acc.MaturityDate <= effectiveCheckCutoff ? "Matured" : "Active";
+                }
+                else
+                {
+                    statusAsOf = string.IsNullOrWhiteSpace(acc.Status) ? "Active" : acc.Status.Trim();
+                }
+
                 result[acc.RdAccountID] = new RdLegacyOpeningItem(
                     RdAccountID: acc.RdAccountID,
                     BranchID: acc.BranchID,
@@ -439,7 +531,8 @@ namespace Bhisi.Api.Helpers
                     OpeningBalance: openingBal,
                     OpeningPaidInstallments: openingPaidInst,
                     OpeningAsOfDate: openingAsOfDate,
-                    LegacyAccruedInt: acc.LegacyAccruedInt
+                    LegacyAccruedInt: acc.LegacyAccruedInt,
+                    StatusAsOf: statusAsOf
                 );
             }
 

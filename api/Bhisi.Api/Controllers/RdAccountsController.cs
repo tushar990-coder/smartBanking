@@ -996,7 +996,8 @@ namespace Bhisi.Api.Controllers
             }
 
             bool principalOrCountChanged = Math.Abs(account.TotalDepositedAmount - updated.TotalDepositedAmount) > 0.01m ||
-                                           account.TotalPaidInstallments != updated.TotalPaidInstallments;
+                                           account.TotalPaidInstallments != updated.TotalPaidInstallments ||
+                                           Math.Abs(account.LegacyAccruedInt - updated.LegacyAccruedInt) > 0.01m;
 
             bool hasPostMigrationTxns = await _context.RdTransactions
                 .AsNoTracking()
@@ -1012,7 +1013,7 @@ namespace Bhisi.Api.Controllers
             {
                 return BadRequest(new
                 {
-                    message = "या आरडी खात्यावर मायग्रेशननंतरचे हप्ते किंवा बंद व्यवहार नोंदवलेले असल्यामुळे एकूण जमा रक्कम किंवा हप्ते संख्या थेट बदलता येत नाही. कृपया संबंधित हप्ता व्हाउचर तपासा."
+                    message = "या आरडी खात्यावर मायग्रेशननंतरचे हप्ते किंवा बंद व्यवहार नोंदवलेले असल्यामुळे एकूण जमा रक्कम, हप्ते संख्या किंवा साचलेले जुने व्याज थेट बदलता येत नाही. कृपया संबंधित हप्ता व्हाउचर तपासा."
                 });
             }
 

@@ -76,11 +76,12 @@ namespace Bhisi.Api.Helpers
             AppDbContext context,
             DateTime asOnDate,
             int? branchId = null,
-            bool forceAsOfEvaluation = false)
+            bool forceAsOfEvaluation = false,
+            bool excludePendingVouchers = false)
         {
             DateTime targetDate = asOnDate.Date;
 
-            if (!forceAsOfEvaluation && targetDate >= DateTime.Today)
+            if (!forceAsOfEvaluation && !excludePendingVouchers && targetDate >= DateTime.Today)
             {
                 var liveQuery = context.FdAccounts.AsNoTracking().Where(LiveFdPredicate);
                 if (branchId.HasValue && branchId.Value > 0)
@@ -117,6 +118,7 @@ namespace Bhisi.Api.Helpers
                     f.CustomerID,
                     f.DepositAmount,
                     f.Status,
+                    f.IsLegacyAccount,
                     f.ModifiedDate,
                     f.ParentFdAccountID,
                     OpeningDate = f.OpeningDate.Date
@@ -126,23 +128,50 @@ namespace Bhisi.Api.Helpers
             if (candidateAccounts.Count == 0)
                 return new List<FdSnapshotItem>();
 
-            // Map Opening transaction dates for renewal child accounts so retroactive renewals
-            // (where Child.OpeningDate = Old.MaturityDate < VoucherDate) are not counted on targetDate
-            // while their Parent cycle is still live on targetDate.
+            // Map Opening transaction dates for renewal child accounts (and optionally filter out
+            // non-legacy FDs whose Opening voucher is still Pending/Unapproved/Draft/Rejected/Cancelled)
             var childCandidateIds = candidateAccounts
                 .Where(a => a.ParentFdAccountID.HasValue && a.ParentFdAccountID.Value > 0)
                 .Select(a => a.FdAccountID)
                 .ToList();
 
+            var nonLegacyCandidateIds = excludePendingVouchers
+                ? candidateAccounts.Where(a => !a.IsLegacyAccount).Select(a => a.FdAccountID).ToList()
+                : new List<int>();
+
+            var openingLookupIds = childCandidateIds.Union(nonLegacyCandidateIds).Distinct().ToList();
             var childOpeningTxDateMap = new Dictionary<int, DateTime>();
-            if (childCandidateIds.Count > 0)
+            var pendingOpeningAccIds = new HashSet<int>();
+
+            if (openingLookupIds.Count > 0)
             {
                 var openingTxs = await context.FdTransactions.AsNoTracking()
-                    .Where(t => childCandidateIds.Contains(t.FdAccountID) && t.TransactionType == "Opening")
-                    .Select(t => new { t.FdAccountID, TxDate = t.TransactionDate.Date })
+                    .Where(t => openingLookupIds.Contains(t.FdAccountID) && t.TransactionType == "Opening")
+                    .Select(t => new { t.FdAccountID, t.VoucherID, TxDate = t.TransactionDate.Date })
                     .ToListAsync();
 
-                foreach (var grp in openingTxs.GroupBy(t => t.FdAccountID))
+                if (excludePendingVouchers && nonLegacyCandidateIds.Count > 0)
+                {
+                    var openVchIds = openingTxs.Where(x => x.VoucherID > 0).Select(x => x.VoucherID).Distinct().ToList();
+                    if (openVchIds.Count > 0)
+                    {
+                        var nonApprovedOpenVchIds = new HashSet<int>(await context.Vouchers.AsNoTracking()
+                            .Where(v => openVchIds.Contains(v.VoucherID) &&
+                                        (v.Status == "Pending" || v.Status == "Unapproved" || v.Status == "Draft" ||
+                                         v.Status == "Rejected" || v.Status == "Cancelled"))
+                            .Select(v => v.VoucherID)
+                            .ToListAsync());
+
+                        foreach (var grp in openingTxs.Where(x => nonLegacyCandidateIds.Contains(x.FdAccountID)).GroupBy(x => x.FdAccountID))
+                        {
+                            bool hasApprovedOrNoVch = grp.Any(x => x.VoucherID <= 0 || !nonApprovedOpenVchIds.Contains(x.VoucherID));
+                            if (!hasApprovedOrNoVch)
+                                pendingOpeningAccIds.Add(grp.Key);
+                        }
+                    }
+                }
+
+                foreach (var grp in openingTxs.Where(x => childCandidateIds.Contains(x.FdAccountID)).GroupBy(t => t.FdAccountID))
                 {
                     childOpeningTxDateMap[grp.Key] = grp.Min(x => x.TxDate);
                 }
@@ -154,6 +183,7 @@ namespace Bhisi.Api.Helpers
                 .ToList();
 
             var exitDateMap = new Dictionary<int, DateTime>();
+            var pendingOnlyClosureAccIds = new HashSet<int>();
             var revertedAutoRenewalIds = new HashSet<int>();
 
             if (nonLiveIds.Count > 0)
@@ -180,16 +210,27 @@ namespace Bhisi.Api.Helpers
                         .ToListAsync();
 
                     var closeVchIds = closeTxRows.Where(x => x.VoucherID > 0).Select(x => x.VoucherID).Distinct().ToList();
-                    var rejectedCloseVchIds = closeVchIds.Count > 0
+                    var ignoredCloseVchIds = closeVchIds.Count > 0
                         ? new HashSet<int>(await context.Vouchers.AsNoTracking()
-                            .Where(v => closeVchIds.Contains(v.VoucherID) && (v.Status == "Rejected" || v.Status == "Cancelled"))
+                            .Where(v => closeVchIds.Contains(v.VoucherID) &&
+                                        (v.Status == "Rejected" || v.Status == "Cancelled" ||
+                                         (excludePendingVouchers && (v.Status == "Pending" || v.Status == "Unapproved" || v.Status == "Draft"))))
                             .Select(v => v.VoucherID)
                             .ToListAsync())
                         : new HashSet<int>();
 
-                    foreach (var grp in closeTxRows.Where(x => x.VoucherID <= 0 || !rejectedCloseVchIds.Contains(x.VoucherID)).GroupBy(t => t.FdAccountID))
+                    foreach (var grp in closeTxRows.GroupBy(t => t.FdAccountID))
                     {
-                        exitDateMap[grp.Key] = grp.Max(x => x.TxDate);
+                        var validCloses = grp.Where(x => x.VoucherID <= 0 || !ignoredCloseVchIds.Contains(x.VoucherID)).ToList();
+                        if (validCloses.Count > 0)
+                        {
+                            exitDateMap[grp.Key] = validCloses.Max(x => x.TxDate);
+                        }
+                        else if (excludePendingVouchers)
+                        {
+                            // Closure voucher is strictly Pending/Unapproved — account was NOT closed in GL as of targetDate
+                            pendingOnlyClosureAccIds.Add(grp.Key);
+                        }
                     }
                 }
             }
@@ -199,6 +240,9 @@ namespace Bhisi.Api.Helpers
             foreach (var acc in candidateAccounts)
             {
                 if (revertedAutoRenewalIds.Contains(acc.FdAccountID))
+                    continue;
+
+                if (pendingOpeningAccIds.Contains(acc.FdAccountID))
                     continue;
 
                 if (acc.ParentFdAccountID.HasValue && acc.ParentFdAccountID.Value > 0)
@@ -213,6 +257,18 @@ namespace Bhisi.Api.Helpers
                 }
 
                 if (IsLiveDepositStatus(acc.Status))
+                {
+                    results.Add(new FdSnapshotItem(
+                        acc.FdAccountID,
+                        acc.BranchID,
+                        acc.CustomerID,
+                        acc.DepositAmount,
+                        acc.Status));
+                    includedAccountIds.Add(acc.FdAccountID);
+                    continue;
+                }
+
+                if (pendingOnlyClosureAccIds.Contains(acc.FdAccountID))
                 {
                     results.Add(new FdSnapshotItem(
                         acc.FdAccountID,

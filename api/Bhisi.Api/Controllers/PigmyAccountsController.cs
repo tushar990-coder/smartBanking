@@ -219,51 +219,18 @@ namespace Bhisi.Api.Controllers
             return initialFyStart != default ? initialFyStart.AddDays(-1) : new DateTime(2026, 3, 31);
         }
 
-        private async Task<Dictionary<int, DateTime>> GetLatestPigmyClosureDateMapAsync()
+        private Task<Dictionary<int, DateTime>> GetLatestPigmyClosureDateMapAsync()
         {
-            var rows = await _context.PigmyAccountClosures.AsNoTracking()
-                .Select(c => new { c.PigmyAccountID, ClosureDate = c.ClosureDate.Date })
-                .ToListAsync();
-            return rows
-                .GroupBy(c => c.PigmyAccountID)
-                .ToDictionary(g => g.Key, g => g.Max(x => x.ClosureDate));
+            return Helpers.PigmyOpeningQueryHelper.GetApprovedClosureDateMapAsync(_context);
         }
 
-        private async Task<decimal> SumLatestPigmyOpeningBalancesAsync(
+        private Task<decimal> SumLatestPigmyOpeningBalancesAsync(
             List<int> accountIds,
             DateTime initialCutoffDate,
             Dictionary<int, DateTime> closureMap)
         {
-            if (accountIds.Count == 0) return 0m;
-            var latestByAcc = new Dictionary<int, (int Id, decimal Amount, DateTime AsOfDate)>();
-            for (int i = 0; i < accountIds.Count; i += 1000)
-            {
-                var chunk = accountIds.Skip(i).Take(1000).ToList();
-                var rows = await _context.PigmyOpeningBalances
-                    .AsNoTracking()
-                    .Where(o => chunk.Contains(o.PigmyAccountID))
-                    .Select(o => new { o.PigmyAccountID, o.PigmyOpeningBalanceID, o.MigratedBalanceAmount, AsOfDate = o.AsOfDate.Date })
-                    .ToListAsync();
-                foreach (var r in rows)
-                {
-                    if (!latestByAcc.TryGetValue(r.PigmyAccountID, out var cur) || r.PigmyOpeningBalanceID > cur.Id)
-                    {
-                        latestByAcc[r.PigmyAccountID] = (r.PigmyOpeningBalanceID, r.MigratedBalanceAmount, r.AsOfDate);
-                    }
-                }
-            }
-
-            decimal sum = 0m;
-            foreach (var kv in latestByAcc)
-            {
-                DateTime accCutoff = kv.Value.AsOfDate > initialCutoffDate ? kv.Value.AsOfDate : initialCutoffDate;
-                if (closureMap.TryGetValue(kv.Key, out var closeDt) && closeDt <= accCutoff)
-                {
-                    continue;
-                }
-                sum += kv.Value.Amount;
-            }
-            return Math.Round(sum, 2, MidpointRounding.AwayFromZero);
+            return Helpers.PigmyOpeningQueryHelper.SumLatestPigmyOpeningBalancesAsync(
+                _context, accountIds, initialCutoffDate, closureMap);
         }
 
         private async Task<HashSet<int>> PopulatePigmyOpeningBalancesAsync(List<PigmyAccount> accounts)
@@ -1417,6 +1384,7 @@ namespace Bhisi.Api.Controllers
             using var transaction = await _context.Database.BeginTransactionAsync();
             try
             {
+                int oldSchemeId = existing.PigmySchemeID;
                 int targetSchemeId = dto.PigmySchemeID > 0 ? dto.PigmySchemeID : existing.PigmySchemeID;
                 if (dto.LegacyAccountNumber != null)
                 {
@@ -1450,26 +1418,54 @@ namespace Bhisi.Api.Controllers
                     existing.MaturityDate = dto.MaturityDate.Value;
                 }
 
-                // Determine target opening balance
+                // Load latest PigmyOpeningBalance record (matches report & GL sync ordering)
+                var opBalRecord = await _context.PigmyOpeningBalances
+                    .Where(o => o.PigmyAccountID == id)
+                    .OrderByDescending(o => o.PigmyOpeningBalanceID)
+                    .FirstOrDefaultAsync();
+
+                // Only modify Opening Balance when explicitly passed in dto.OpeningBalance —
+                // NEVER copy live dto.TotalDepositedAmount into PigmyOpeningBalances (prevents double-counting post-opening collections!).
                 decimal? targetOpeningBal = dto.OpeningBalance;
-                if (!targetOpeningBal.HasValue && dto.TotalDepositedAmount != 0)
+                bool openingAmtChanged = targetOpeningBal.HasValue && (
+                    opBalRecord == null
+                        ? targetOpeningBal.Value > 0m
+                        : Math.Abs(opBalRecord.MigratedBalanceAmount - targetOpeningBal.Value) > 0.01m);
+                bool asOfDateChanged = dto.AsOfDate.HasValue && dto.AsOfDate.Value != default &&
+                    opBalRecord != null && opBalRecord.AsOfDate.Date != dto.AsOfDate.Value.Date;
+
+                if (openingAmtChanged || asOfDateChanged)
                 {
-                    bool hasOpBalRec = await _context.PigmyOpeningBalances.AnyAsync(o => o.PigmyAccountID == id);
-                    if (hasOpBalRec)
+                    bool hasPostMigrationTxns = await _context.PigmyTransactions.AsNoTracking()
+                        .AnyAsync(t => t.PigmyAccountID == id &&
+                            t.TransactionType != "OPENING_BALANCE" &&
+                            t.ReferenceId != "SYS-OP-BAL" &&
+                            !(t.TransactionType == "DEPOSIT" &&
+                              (t.Narration.Contains("Initial Opening Deposit") ||
+                               t.Narration.Contains("Pigmy Opening/Historical Balance"))))
+                        || await _context.PigmyCollections.AsNoTracking()
+                            .AnyAsync(c => c.PigmyAccountId == id && c.CollectionSource != "OPENING_IMPORT")
+                        || await _context.PigmyWithdrawals.AsNoTracking()
+                            .AnyAsync(w => w.PigmyAccountID == id)
+                        || await _context.PigmyAccountClosures.AsNoTracking()
+                            .AnyAsync(c => c.PigmyAccountID == id);
+
+                    if (hasPostMigrationTxns)
                     {
-                        targetOpeningBal = dto.TotalDepositedAmount;
+                        await transaction.RollbackAsync();
+                        return BadRequest(new
+                        {
+                            message = "या पिग्मी खात्यावर मायग्रेशननंतरचे कलेक्शन / विड्रॉल / क्लोजर व्यवहार नोंदवले गेले आहेत. त्यामुळे आरंभिक शिल्लक (Opening Balance) किंवा अखेर तारीख बदलता येणार नाही."
+                        });
                     }
                 }
 
-                if (targetOpeningBal.HasValue)
+                if (targetOpeningBal.HasValue && (openingAmtChanged || asOfDateChanged || (opBalRecord == null && targetOpeningBal.Value > 0m)))
                 {
                     DateTime effectiveAsOfDate = dto.AsOfDate ?? dto.OpeningDate ?? existing.OpeningDate;
                     string effectiveFinYear = !string.IsNullOrWhiteSpace(dto.FinancialYear) ? dto.FinancialYear : "Legacy";
 
-                    // 1. Sync PigmyOpeningBalances (Audit table)
-                    var opBalRecord = await _context.PigmyOpeningBalances
-                        .FirstOrDefaultAsync(o => o.PigmyAccountID == id);
-
+                    // 1. Sync latest PigmyOpeningBalances record
                     if (opBalRecord != null)
                     {
                         opBalRecord.MigratedBalanceAmount = targetOpeningBal.Value;
@@ -1585,7 +1581,7 @@ namespace Bhisi.Api.Controllers
 
                     existing.TotalDepositedAmount = runningBal;
                 }
-                else
+                else if (opBalRecord == null && !await _context.PigmyTransactions.AsNoTracking().AnyAsync(t => t.PigmyAccountID == id))
                 {
                     existing.TotalDepositedAmount = dto.TotalDepositedAmount;
                 }
@@ -1593,16 +1589,16 @@ namespace Bhisi.Api.Controllers
                 await _context.SaveChangesAsync();
                 await transaction.CommitAsync();
 
-                // Auto-sync Pigmy Scheme GL Liability Opening Balance with sub-ledger
+                // Auto-sync Pigmy Scheme GL Liability Opening Balance with sub-ledger (both new & old schemes if changed)
                 await SyncPigmyGlOpeningBalanceAsync(existing.PigmySchemeID);
-                if (dto.PigmySchemeID > 0 && dto.PigmySchemeID != existing.PigmySchemeID)
+                if (oldSchemeId > 0 && oldSchemeId != existing.PigmySchemeID)
                 {
-                    await SyncPigmyGlOpeningBalanceAsync(dto.PigmySchemeID);
+                    await SyncPigmyGlOpeningBalanceAsync(oldSchemeId);
                 }
 
                 return Ok(new { 
                     message = "पिग्मी खाते माहिती, सुरुवातीची शिल्लक आणि व्यवहार यशस्वीरीत्या अद्ययावत (Updated) झाले!",
-                    openingBalance = targetOpeningBal ?? existing.TotalDepositedAmount,
+                    openingBalance = opBalRecord?.MigratedBalanceAmount ?? targetOpeningBal ?? existing.TotalDepositedAmount,
                     totalDepositedAmount = existing.TotalDepositedAmount
                 });
             }
@@ -1976,71 +1972,9 @@ namespace Bhisi.Api.Controllers
             return Ok(response);
         }
 
-        private async Task SyncPigmyGlOpeningBalanceAsync(int schemeId)
+        private Task SyncPigmyGlOpeningBalanceAsync(int schemeId)
         {
-            try
-            {
-                var scheme = await _context.PigmySchemes.FindAsync(schemeId);
-                if (scheme == null) return;
-
-                int liabilityLedgerId = 0;
-                if (scheme.PigmyLiabilityLedgerID.HasValue && scheme.PigmyLiabilityLedgerID.Value > 0)
-                {
-                    liabilityLedgerId = scheme.PigmyLiabilityLedgerID.Value;
-                }
-                else
-                {
-                    var fallback = await _context.Ledgers.FirstOrDefaultAsync(l => l.LedgerName.Contains("पिग्मी") || l.LedgerName.Contains("Pigmy"));
-                    if (fallback != null)
-                    {
-                        liabilityLedgerId = fallback.LedgerID;
-                        scheme.PigmyLiabilityLedgerID = liabilityLedgerId;
-                        await _context.SaveChangesAsync();
-                    }
-                }
-
-                if (liabilityLedgerId <= 0) return;
-
-                int initialFyId = await Helpers.BranchLedgerBalanceHelper.GetInitialFinancialYearIdAsync(_context);
-                if (initialFyId <= 0) return;
-
-                var mappedSchemeIds = await _context.PigmySchemes
-                    .Where(s => s.PigmyLiabilityLedgerID == liabilityLedgerId)
-                    .Select(s => s.PigmySchemeID)
-                    .ToListAsync();
-
-                if (!mappedSchemeIds.Contains(schemeId))
-                {
-                    mappedSchemeIds.Add(schemeId);
-                }
-
-                var allBranchIds = await _context.Branches.AsNoTracking().Select(b => b.BranchID).ToListAsync();
-                if (allBranchIds.Count == 0) allBranchIds.Add(1);
-
-                DateTime syncCutoffDate = await ResolveOpeningCutoffDateAsync();
-                var closureMapSync = await GetLatestPigmyClosureDateMapAsync();
-
-                foreach (int bId in allBranchIds)
-                {
-                    // Honors per-account AsOfDate (e.g. 30/06/2025 or 31/03/2026) — never excludes accounts closed AFTER opening cutoff
-                    var accounts = await _context.PigmyAccounts
-                        .AsNoTracking()
-                        .Where(a => a.BranchID == bId && mappedSchemeIds.Contains(a.PigmySchemeID))
-                        .Select(a => a.PigmyAccountID)
-                        .ToListAsync();
-
-                    decimal totalOpeningCr = await SumLatestPigmyOpeningBalancesAsync(accounts, syncCutoffDate, closureMapSync);
-
-                    await Helpers.BranchLedgerBalanceHelper.SetBranchLedgerOpeningBalanceAsync(
-                        _context, bId, liabilityLedgerId, totalOpeningCr, "Cr", "पिग्मी सुरुवातीची शिल्लक सिंक", initialFyId);
-                }
-
-                await _context.SaveChangesAsync();
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"[WARNING] SyncPigmyGlOpeningBalanceAsync error for Scheme {schemeId}: {ex.Message}");
-            }
+            return Helpers.PigmyOpeningQueryHelper.SyncPigmySchemeGlOpeningBalanceAsync(_context, schemeId);
         }
     }
 

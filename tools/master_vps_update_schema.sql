@@ -8406,6 +8406,25 @@ BEGIN
 END
 GO
 
+-- Immutable Opening Balance Snapshot columns on LoanAccounts (protects Loan OB Reports & GL Sync)
+IF OBJECT_ID(N'[dbo].[LoanAccounts]', N'U') IS NOT NULL
+BEGIN
+    IF COL_LENGTH(N'[dbo].[LoanAccounts]', N'OpeningPrincipalBalance') IS NULL
+        ALTER TABLE [dbo].[LoanAccounts] ADD [OpeningPrincipalBalance] DECIMAL(18,2) NULL;
+    IF COL_LENGTH(N'[dbo].[LoanAccounts]', N'OpeningPurePrincipalBalance') IS NULL
+        ALTER TABLE [dbo].[LoanAccounts] ADD [OpeningPurePrincipalBalance] DECIMAL(18,2) NULL;
+    IF COL_LENGTH(N'[dbo].[LoanAccounts]', N'OpeningCapitalizedInterestAmount') IS NULL
+        ALTER TABLE [dbo].[LoanAccounts] ADD [OpeningCapitalizedInterestAmount] DECIMAL(18,2) NULL;
+    IF COL_LENGTH(N'[dbo].[LoanAccounts]', N'OpeningInterestBalance') IS NULL
+        ALTER TABLE [dbo].[LoanAccounts] ADD [OpeningInterestBalance] DECIMAL(18,2) NULL;
+    IF COL_LENGTH(N'[dbo].[LoanAccounts]', N'OpeningOverdueInterestBalance') IS NULL
+        ALTER TABLE [dbo].[LoanAccounts] ADD [OpeningOverdueInterestBalance] DECIMAL(18,2) NULL;
+    IF COL_LENGTH(N'[dbo].[LoanAccounts]', N'OpeningInterestProvisionBalance') IS NULL
+        ALTER TABLE [dbo].[LoanAccounts] ADD [OpeningInterestProvisionBalance] DECIMAL(18,2) NULL;
+    PRINT '-> Verified immutable Opening* columns on [dbo].[LoanAccounts].';
+END
+GO
+
 PRINT '  [SUCCESS] SMARTBANKING VPS DATABASE UPDATE COMPLETED WITH ZERO LOSS!  ';
 PRINT '========================================================================';
 GO

@@ -792,5 +792,1195 @@ namespace Bhisi.Api.Tests
                 Assert.True(fy2Json.GetProperty("isAsOfMode").GetBoolean());
             }
         }
+
+        [Fact]
+        public async Task LoanOpeningBalance_RemainsImmutable_AfterPostOpeningCollectionClosureAndGlSync()
+        {
+            using var db = CreateDbContext(nameof(LoanOpeningBalance_RemainsImmutable_AfterPostOpeningCollectionClosureAndGlSync));
+
+            db.FinancialYears.Add(new FinancialYear
+            {
+                FinancialYearID = 1,
+                YearCode = "2026-27",
+                StartDate = new DateTime(2026, 4, 1),
+                EndDate = new DateTime(2027, 3, 31),
+                IsActive = true
+            });
+            db.Branches.Add(new Branch { BranchID = 1, BranchCode = "HO", BranchName = "मुख्य शाखा", BranchType = "HeadOffice", IsActive = true });
+            db.AccountGroups.Add(new AccountGroup { GroupID = 1, GroupName = "कर्जे व येणी", NatureOfGroup = "Assets", DisplayOrder = 1 });
+            db.Ledgers.AddRange(
+                new Ledger { LedgerID = 501, LedgerCode = "501", LedgerName = "हमी कर्ज खाते", GroupID = 1, AccountType = "Loan", IsActive = true },
+                new Ledger { LedgerID = 502, LedgerCode = "502", LedgerName = "येणे कर्ज व्याज खाते", GroupID = 1, AccountType = "Receivable", IsActive = true }
+            );
+            db.LoanRates.Add(new LoanRate
+            {
+                LoanRateID = 10,
+                LoanCode = "LN01",
+                LoanType = "हमी कर्ज",
+                LoanLedgerID = 501,
+                ReceivableInterestLedgerID = 502,
+                InterestRate = 12m,
+                IsActive = true
+            });
+            db.Customers.AddRange(
+                new Customer { CustomerID = 1, BranchID = 1, CIFNo = "CIF000001", FirstName = "राम", LastName = "पाटील" },
+                new Customer { CustomerID = 2, BranchID = 1, CIFNo = "CIF000002", FirstName = "शाम", LastName = "जाधव" }
+            );
+
+            // Two legacy opening loans as of 31/03/2026:
+            // Loan 1: Opening Principal ₹1,00,000 (Pure ₹90k + CapInt ₹10k), Interest ₹5,000, Overdue ₹1,000 -> AFTER 10/04 recovery, live balance drops to ₹80,000 / ₹0 / ₹0
+            // Loan 2: Opening Principal ₹50,000, Interest ₹2,000 -> AFTER 15/04 OTS closure, live balance drops to ₹0 and Status = "Closed_OTS"
+            db.LoanAccounts.AddRange(
+                new LoanAccount
+                {
+                    LoanAccountID = 101,
+                    BranchID = 1,
+                    CustomerID = 1,
+                    LoanRateID = 10,
+                    LoanAccountNo = "00120100000011",
+                    LegacyAccountNumber = "1",
+                    OpeningDate = new DateTime(2026, 3, 31),
+                    LoanDisbursementDate = new DateTime(2024, 5, 10),
+                    MaturityDate = new DateTime(2027, 5, 10),
+                    SanctionedAmount = 120000m,
+                    InterestRate = 12m,
+                    OpeningPrincipalBalance = 100000m,
+                    OpeningPurePrincipalBalance = 90000m,
+                    OpeningCapitalizedInterestAmount = 10000m,
+                    OpeningInterestBalance = 5000m,
+                    OpeningOverdueInterestBalance = 1000m,
+                    OpeningInterestProvisionBalance = 3000m,
+                    PrincipalBalance = 80000m, // mutated by 10/04 collection
+                    PurePrincipalBalance = 80000m,
+                    CapitalizedInterestAmount = 0m,
+                    InterestBalance = 0m,
+                    OverdueInterestBalance = 0m,
+                    InterestProvisionBalance = 0m,
+                    InitialNpaClassification = "SubStandard",
+                    IsOpeningBalance = true,
+                    Status = "Active"
+                },
+                new LoanAccount
+                {
+                    LoanAccountID = 102,
+                    BranchID = 1,
+                    CustomerID = 2,
+                    LoanRateID = 10,
+                    LoanAccountNo = "00120100000022",
+                    LegacyAccountNumber = "2",
+                    OpeningDate = new DateTime(2026, 3, 31),
+                    LoanDisbursementDate = new DateTime(2023, 8, 1),
+                    MaturityDate = new DateTime(2026, 8, 1),
+                    SanctionedAmount = 60000m,
+                    InterestRate = 12m,
+                    OpeningPrincipalBalance = 50000m,
+                    OpeningPurePrincipalBalance = 50000m,
+                    OpeningCapitalizedInterestAmount = 0m,
+                    OpeningInterestBalance = 2000m,
+                    OpeningOverdueInterestBalance = 0m,
+                    OpeningInterestProvisionBalance = 0m,
+                    PrincipalBalance = 0m, // mutated by 15/04 OTS closure
+                    PurePrincipalBalance = 0m,
+                    InterestBalance = 0m,
+                    OverdueInterestBalance = 0m,
+                    IsOpeningBalance = true,
+                    Status = "Closed_OTS"
+                }
+            );
+            db.LoanCollections.AddRange(
+                new LoanCollection { LoanCollectionID = 1, LoanAccountID = 101, BranchID = 1, CollectionDate = new DateTime(2026, 4, 10), PrincipalCollected = 20000m, ReceivableInterestCollected = 5000m, TotalAmountReceived = 26000m },
+                new LoanCollection { LoanCollectionID = 2, LoanAccountID = 102, BranchID = 1, CollectionDate = new DateTime(2026, 4, 15), PrincipalCollected = 45000m, TotalAmountReceived = 45000m, IsOTS = true }
+            );
+            db.BranchLedgerOpeningBalances.AddRange(
+                new BranchLedgerOpeningBalance { BranchLedgerOpeningBalanceID = 1, BranchID = 1, FinancialYearID = 1, LedgerID = 501, OpeningBalance = 150000m, OpeningBalanceType = "Dr" },
+                new BranchLedgerOpeningBalance { BranchLedgerOpeningBalanceID = 2, BranchID = 1, FinancialYearID = 1, LedgerID = 502, OpeningBalance = 8000m, OpeningBalanceType = "Dr" }
+            );
+            await db.SaveChangesAsync();
+
+            var obCtrl = CreateController(db, branchId: 1, isHo: true);
+
+            // 1. Summary MUST report ₹1,50,000 Principal (matching GL ₹1,50,000 with ₹0 diff) & ₹8,000 Interest+Overdue — NOT ₹80,000!
+            var summaryJson = ParseJson(await obCtrl.GetSummary(branchId: 1, financialYearId: 1));
+            var loanCard = summaryJson.GetProperty("modules").EnumerateArray().First(m => m.GetProperty("moduleKey").GetString() == "loan");
+            Assert.Equal(2, loanCard.GetProperty("accountCount").GetInt32());
+            Assert.Equal(150000m, loanCard.GetProperty("principalTotal").GetDecimal());
+            Assert.Equal(8000m, loanCard.GetProperty("secondaryTotal").GetDecimal());
+            Assert.Equal(150000m, loanCard.GetProperty("glOpeningTotal").GetDecimal());
+            Assert.Equal(0m, loanCard.GetProperty("difference").GetDecimal());
+            Assert.True(loanCard.GetProperty("isMatched").GetBoolean());
+
+            // 2. Module report MUST show immutable opening figures alongside live currentPrincipalBalance and StatusAsOf="Active"
+            var modJson = ParseJson(await obCtrl.GetModuleReport("loan", branchId: 1, financialYearId: 1));
+            var totals = modJson.GetProperty("totals");
+            Assert.Equal(150000m, totals.GetProperty("principalBalance").GetDecimal());
+            Assert.Equal(80000m, totals.GetProperty("currentPrincipalBalance").GetDecimal());
+            Assert.Equal(7000m, totals.GetProperty("interestBalance").GetDecimal());
+            Assert.Equal(1000m, totals.GetProperty("overdueBalance").GetDecimal());
+            Assert.Equal(158000m, totals.GetProperty("totalOutstanding").GetDecimal());
+            Assert.Equal(3000m, totals.GetProperty("interestProvision").GetDecimal());
+
+            var rows = modJson.GetProperty("rows").EnumerateArray().ToList();
+            Assert.Equal(2, rows.Count);
+            Assert.Equal("Active", rows[1].GetProperty("status").GetString());
+            Assert.Equal("Closed_OTS", rows[1].GetProperty("currentStatus").GetString());
+
+            // 3. Re-running SyncAllGlOpeningBalances MUST keep 31/03 GL at ₹1,50,000 & ₹8,000 (ZERO double-deduction corruption!)
+            var loanCtrl = new LoanAccountsController(db) { ControllerContext = obCtrl.ControllerContext };
+            await loanCtrl.SyncAllGlOpeningBalances();
+            var glPrin = await db.BranchLedgerOpeningBalances.FirstAsync(b => b.LedgerID == 501);
+            var glInt = await db.BranchLedgerOpeningBalances.FirstAsync(b => b.LedgerID == 502);
+            Assert.Equal(150000m, glPrin.OpeningBalance);
+            Assert.Equal(8000m, glInt.OpeningBalance);
+        }
+
+        [Fact]
+        public async Task LoanOpeningBalance_AsOfAndNextFyMode_IncludesNewLoansAndComputesExactPointInTimeBalance()
+        {
+            using var db = CreateDbContext(nameof(LoanOpeningBalance_AsOfAndNextFyMode_IncludesNewLoansAndComputesExactPointInTimeBalance));
+
+            db.FinancialYears.AddRange(
+                new FinancialYear { FinancialYearID = 1, YearCode = "2026-27", StartDate = new DateTime(2026, 4, 1), EndDate = new DateTime(2027, 3, 31), IsActive = true },
+                new FinancialYear { FinancialYearID = 2, YearCode = "2027-28", StartDate = new DateTime(2027, 4, 1), EndDate = new DateTime(2028, 3, 31), IsActive = false }
+            );
+            db.Branches.Add(new Branch { BranchID = 1, BranchCode = "HO", BranchName = "मुख्य शाखा", BranchType = "HeadOffice", IsActive = true });
+            db.LoanRates.Add(new LoanRate { LoanRateID = 10, LoanCode = "LN01", LoanType = "हमी कर्ज", InterestRate = 12m, IsActive = true });
+            db.Customers.Add(new Customer { CustomerID = 1, BranchID = 1, CIFNo = "CIF000001", FirstName = "अमित", LastName = "कुलकर्णी" });
+
+            // Legacy OB loan (opened 31/03/2026, ₹1,00,000): ₹30,000 collected on 10/11/2026 -> ₹70,000 as of 31/03/2027
+            // New live loan (disbursed 15/06/2026, ₹50,000): ₹10,000 collected on 10/10/2026, ₹20,000 collected on 05/04/2027 -> ₹40,000 as of 31/03/2027
+            // Legacy OB loan closed BEFORE 31/03/2027 (₹25,000 collected on 20/12/2026) -> excluded as of 31/03/2027
+            db.LoanAccounts.AddRange(
+                new LoanAccount
+                {
+                    LoanAccountID = 201, BranchID = 1, CustomerID = 1, LoanRateID = 10, LoanAccountNo = "1",
+                    OpeningDate = new DateTime(2026, 3, 31), SanctionedAmount = 100000m,
+                    OpeningPrincipalBalance = 100000m, OpeningPurePrincipalBalance = 100000m,
+                    PrincipalBalance = 70000m, IsOpeningBalance = true, Status = "Active"
+                },
+                new LoanAccount
+                {
+                    LoanAccountID = 202, BranchID = 1, CustomerID = 1, LoanRateID = 10, LoanAccountNo = "2",
+                    OpeningDate = new DateTime(2026, 6, 15), LoanDisbursementDate = new DateTime(2026, 6, 15),
+                    SanctionedAmount = 50000m, PrincipalBalance = 20000m, IsOpeningBalance = false, Status = "Active"
+                },
+                new LoanAccount
+                {
+                    LoanAccountID = 203, BranchID = 1, CustomerID = 1, LoanRateID = 10, LoanAccountNo = "3",
+                    OpeningDate = new DateTime(2026, 3, 31), SanctionedAmount = 25000m,
+                    OpeningPrincipalBalance = 25000m, OpeningPurePrincipalBalance = 25000m,
+                    PrincipalBalance = 0m, IsOpeningBalance = true, Status = "Closed"
+                }
+            );
+            db.LoanDisbursements.Add(new LoanDisbursement
+            {
+                LoanDisbursementID = 1, LoanAccountID = 202, DisbursementDate = new DateTime(2026, 6, 15),
+                SanctionedAmount = 50000m, DisbursementAmount = 50000m, NetAmountPaid = 50000m, PaymentMode = "Cash"
+            });
+            db.LoanCollections.AddRange(
+                new LoanCollection { LoanCollectionID = 1, LoanAccountID = 201, BranchID = 1, CollectionDate = new DateTime(2026, 11, 10), PrincipalCollected = 30000m, TotalAmountReceived = 30000m },
+                new LoanCollection { LoanCollectionID = 2, LoanAccountID = 202, BranchID = 1, CollectionDate = new DateTime(2026, 10, 10), PrincipalCollected = 10000m, TotalAmountReceived = 10000m },
+                new LoanCollection { LoanCollectionID = 3, LoanAccountID = 202, BranchID = 1, CollectionDate = new DateTime(2027, 4, 5), PrincipalCollected = 20000m, TotalAmountReceived = 20000m },
+                new LoanCollection { LoanCollectionID = 4, LoanAccountID = 203, BranchID = 1, CollectionDate = new DateTime(2026, 12, 20), PrincipalCollected = 25000m, TotalAmountReceived = 25000m }
+            );
+            await db.SaveChangesAsync();
+
+            var ctrl = CreateController(db, branchId: 1, isHo: true);
+
+            // FY 2027-28 (as of 31/03/2027): Loan 201 = ₹70,000 + Loan 202 (new!) = ₹40,000 -> Total ₹1,10,000 (Loan 203 closed before cutoff excluded)
+            var fy2Json = ParseJson(await ctrl.GetModuleReport("loan", branchId: 1, financialYearId: 2));
+            Assert.Equal("2027-03-31", fy2Json.GetProperty("effectiveCutoffDate").GetString());
+            Assert.True(fy2Json.GetProperty("isAsOfMode").GetBoolean());
+            Assert.Equal(2, fy2Json.GetProperty("totals").GetProperty("count").GetInt32());
+            Assert.Equal(110000m, fy2Json.GetProperty("totals").GetProperty("principalBalance").GetDecimal());
+        }
+
+        [Fact]
+        public async Task LoanOpeningBalance_AutoBackfill_RestoresOriginalOpeningFromAuditLogSnapshot()
+        {
+            using var db = CreateDbContext(nameof(LoanOpeningBalance_AutoBackfill_RestoresOriginalOpeningFromAuditLogSnapshot));
+
+            db.Branches.Add(new Branch { BranchID = 1, BranchCode = "HO", BranchName = "मुख्य शाखा", BranchType = "HeadOffice", IsActive = true });
+            db.LoanRates.Add(new LoanRate { LoanRateID = 10, LoanCode = "LN01", LoanType = "हमी कर्ज", InterestRate = 12m, IsActive = true });
+            db.LoanAccounts.Add(new LoanAccount
+            {
+                LoanAccountID = 301,
+                BranchID = 1,
+                LoanRateID = 10,
+                LoanAccountNo = "301",
+                OpeningDate = new DateTime(2026, 3, 31),
+                SanctionedAmount = 120000m,
+                PrincipalBalance = 60000m, // reduced by post-opening collections before upgrade
+                PurePrincipalBalance = 60000m,
+                InterestBalance = 0m,
+                OverdueInterestBalance = 0m,
+                OpeningPrincipalBalance = null, // pre-upgrade legacy row
+                IsOpeningBalance = true,
+                Status = "Active"
+            });
+            db.AuditLogs.Add(new AuditLog
+            {
+                UserID = 1,
+                Username = "Admin",
+                Action = "LOAN_OPENING_BALANCE_CREATED",
+                EntityName = "LoanAccount",
+                EntityID = "301",
+                Timestamp = new DateTime(2026, 3, 31, 10, 0, 0),
+                Details = "Loan Opening Balance Created | Payload: {\"PrincipalBalance\":100000.00,\"PurePrincipalBalance\":92000.00,\"CapitalizedInterestAmount\":8000.00,\"InterestBalance\":4500.00,\"OverdueInterestBalance\":750.00,\"InterestProvisionBalance\":2000.00}"
+            });
+            await db.SaveChangesAsync();
+
+            int backfilled = await Bhisi.Api.Helpers.LoanOpeningQueryHelper.BackfillMissingOpeningSnapshotsAsync(db);
+            Assert.Equal(1, backfilled);
+
+            var reloaded = await db.LoanAccounts.AsNoTracking().FirstAsync(l => l.LoanAccountID == 301);
+            Assert.Equal(100000m, reloaded.OpeningPrincipalBalance);
+            Assert.Equal(92000m, reloaded.OpeningPurePrincipalBalance);
+            Assert.Equal(8000m, reloaded.OpeningCapitalizedInterestAmount);
+            Assert.Equal(4500m, reloaded.OpeningInterestBalance);
+            Assert.Equal(750m, reloaded.OpeningOverdueInterestBalance);
+            Assert.Equal(2000m, reloaded.OpeningInterestProvisionBalance);
+            Assert.Equal(60000m, reloaded.PrincipalBalance); // live balance untouched!
+        }
+
+        [Fact]
+        public async Task LoanOpeningBalance_StatusFilterClosed_IncludesBothClosedAndClosedOts()
+        {
+            using var db = CreateDbContext(nameof(LoanOpeningBalance_StatusFilterClosed_IncludesBothClosedAndClosedOts));
+
+            db.FinancialYears.Add(new FinancialYear { FinancialYearID = 1, YearCode = "2026-27", StartDate = new DateTime(2026, 4, 1), EndDate = new DateTime(2027, 3, 31), IsActive = true });
+            db.Branches.Add(new Branch { BranchID = 1, BranchCode = "HO", BranchName = "मुख्य शाखा", BranchType = "HeadOffice", IsActive = true });
+            db.LoanRates.Add(new LoanRate { LoanRateID = 10, LoanCode = "LN01", LoanType = "हमी कर्ज", InterestRate = 12m, IsActive = true });
+            db.LoanAccounts.AddRange(
+                new LoanAccount { LoanAccountID = 401, BranchID = 1, LoanRateID = 10, LoanAccountNo = "10", OpeningDate = new DateTime(2026, 3, 31), OpeningPrincipalBalance = 50000m, PrincipalBalance = 50000m, IsOpeningBalance = true, Status = "Active" },
+                new LoanAccount { LoanAccountID = 402, BranchID = 1, LoanRateID = 10, LoanAccountNo = "2", OpeningDate = new DateTime(2026, 3, 31), OpeningPrincipalBalance = 30000m, PrincipalBalance = 0m, IsOpeningBalance = true, Status = "Closed" },
+                new LoanAccount { LoanAccountID = 403, BranchID = 1, LoanRateID = 10, LoanAccountNo = "3", OpeningDate = new DateTime(2026, 3, 31), OpeningPrincipalBalance = 40000m, PrincipalBalance = 0m, IsOpeningBalance = true, Status = "Closed_OTS" }
+            );
+            await db.SaveChangesAsync();
+
+            var ctrl = CreateController(db, branchId: 1, isHo: true);
+            var closedJson = ParseJson(await ctrl.GetModuleReport("loan", branchId: 1, financialYearId: 1, status: "Closed"));
+            var closedRows = closedJson.GetProperty("rows").EnumerateArray().ToList();
+            Assert.Equal(2, closedRows.Count);
+            Assert.Contains(closedRows, r => r.GetProperty("currentStatus").GetString() == "Closed");
+            Assert.Contains(closedRows, r => r.GetProperty("currentStatus").GetString() == "Closed_OTS");
+        }
+
+        [Fact]
+        public async Task LoanOpeningBalance_UsesShortNameAndCode_InFilterDropdownAndReportRows()
+        {
+            using var db = CreateDbContext(nameof(LoanOpeningBalance_UsesShortNameAndCode_InFilterDropdownAndReportRows));
+
+            db.FinancialYears.Add(new FinancialYear { FinancialYearID = 1, YearCode = "2026-27", StartDate = new DateTime(2026, 4, 1), EndDate = new DateTime(2027, 3, 31), IsActive = true });
+            db.Branches.Add(new Branch { BranchID = 1, BranchCode = "HO", BranchName = "मुख्य शाखा", BranchType = "HeadOffice", IsActive = true });
+            db.LoanRates.AddRange(
+                new LoanRate { LoanRateID = 11, LoanCode = "LN01", LoanType = "तारणी", ShortName = "सोने तारण कर्ज", InterestRate = 11m, IsActive = true },
+                new LoanRate { LoanRateID = 12, LoanCode = "LN02", LoanType = "बिनतारणी", ShortName = "", InterestRate = 13m, IsActive = true }
+            );
+            db.LoanAccounts.AddRange(
+                new LoanAccount { LoanAccountID = 501, BranchID = 1, LoanRateID = 11, LoanAccountNo = "1", LegacyAccountNumber = "105", OpeningDate = new DateTime(2026, 3, 31), OpeningPrincipalBalance = 75000m, PrincipalBalance = 75000m, IsOpeningBalance = true, Status = "Active" },
+                new LoanAccount { LoanAccountID = 502, BranchID = 1, LoanRateID = 12, LoanAccountNo = "2", LegacyAccountNumber = null, LegacyAccountId = 208, OpeningDate = new DateTime(2026, 3, 31), OpeningPrincipalBalance = 25000m, PrincipalBalance = 25000m, IsOpeningBalance = true, Status = "Active" }
+            );
+            await db.SaveChangesAsync();
+
+            var ctrl = CreateController(db, branchId: 1, isHo: true);
+            var json = ParseJson(await ctrl.GetModuleReport("loan", branchId: 1, financialYearId: 1));
+
+            var options = json.GetProperty("filterOptions").EnumerateArray().ToList();
+            Assert.Equal(2, options.Count);
+            Assert.Equal("LN01 - सोने तारण कर्ज", options[0].GetProperty("name").GetString());
+            Assert.Equal("LN02 - बिनतारणी", options[1].GetProperty("name").GetString());
+
+            var rows = json.GetProperty("rows").EnumerateArray().ToList();
+            var goldRow = rows.First(r => r.GetProperty("id").GetInt32() == 501);
+            Assert.Equal("सोने तारण कर्ज", goldRow.GetProperty("schemeName").GetString());
+            Assert.Equal("LN01", goldRow.GetProperty("loanCode").GetString());
+            Assert.Equal("तारणी", goldRow.GetProperty("loanType").GetString());
+            Assert.Equal("105", goldRow.GetProperty("legacyAccountNo").GetString());
+
+            var unsecuredRow = rows.First(r => r.GetProperty("id").GetInt32() == 502);
+            Assert.Equal("बिनतारणी", unsecuredRow.GetProperty("schemeName").GetString());
+            Assert.Equal("LN02", unsecuredRow.GetProperty("loanCode").GetString());
+            Assert.Equal("208", unsecuredRow.GetProperty("legacyAccountNo").GetString());
+        }
+
+        [Fact]
+        public async Task RdOpeningBalance_ClosedAfterCutoff_ShowsActiveAsOf_ZeroCurrentBalance_AndPreservesOpeningTotal()
+        {
+            using var db = CreateDbContext(nameof(RdOpeningBalance_ClosedAfterCutoff_ShowsActiveAsOf_ZeroCurrentBalance_AndPreservesOpeningTotal));
+
+            db.FinancialYears.Add(new FinancialYear
+            {
+                FinancialYearID = 1,
+                YearCode = "2026-27",
+                StartDate = new DateTime(2026, 4, 1),
+                EndDate = new DateTime(2027, 3, 31),
+                IsActive = true
+            });
+            db.Branches.Add(new Branch { BranchID = 1, BranchCode = "HO", BranchName = "मुख्य शाखा", BranchType = "HeadOffice", IsActive = true });
+            db.AccountGroups.Add(new AccountGroup { GroupID = 2, GroupName = "ठेवी", NatureOfGroup = "Liabilities", DisplayOrder = 1 });
+            db.Ledgers.Add(new Ledger { LedgerID = 203, LedgerCode = "RD01", LedgerName = "आवर्ती ठेव देयता", GroupID = 2, AccountType = "RD", IsActive = true });
+            db.RdSchemes.Add(new RdScheme
+            {
+                RdSchemeID = 10,
+                SchemeCode = "RD01",
+                SchemeName = "मासिक आवर्ती ठेव",
+                DurationMonths = 24,
+                InterestRate = 8m,
+                RdLiabilityLedgerID = 203,
+                IsActive = true
+            });
+            db.Customers.AddRange(
+                new Customer { CustomerID = 1, BranchID = 1, CIFNo = "CIF000001", FirstName = "अशोक", LastName = "शिंदे" },
+                new Customer { CustomerID = 2, BranchID = 1, CIFNo = "CIF000002", FirstName = "प्रवीण", LastName = "काळे" }
+            );
+
+            // Account 601: Legacy RD with ₹12,000 OB on 31/03/2026; closed AFTER cutoff on 10/05/2026
+            // (RdClosureSettlementHelper preserves TotalDepositedAmount = 14000 for audit history)
+            // Account 602: Legacy RD closed BEFORE cutoff on 20/03/2026 -> MUST be excluded from 31/03/2026 OB report!
+            db.RdAccounts.AddRange(
+                new RdAccount
+                {
+                    RdAccountID = 601,
+                    BranchID = 1,
+                    FinancialYearID = 1,
+                    CustomerID = 1,
+                    RdSchemeID = 10,
+                    AccountNo = "00100300000011",
+                    LegacyAccountNumber = "101",
+                    OpeningDate = new DateTime(2025, 4, 1),
+                    InstallmentAmount = 1000m,
+                    DurationMonths = 24,
+                    InterestRate = 8m,
+                    MaturityDate = new DateTime(2027, 4, 1),
+                    MaturityAmount = 26000m,
+                    TotalPaidInstallments = 14,
+                    TotalDepositedAmount = 14000m,
+                    LegacyAccruedInt = 550m,
+                    IsLegacyAccount = true,
+                    Status = "Closed",
+                    ClosureDate = new DateTime(2026, 5, 10)
+                },
+                new RdAccount
+                {
+                    RdAccountID = 602,
+                    BranchID = 1,
+                    FinancialYearID = 1,
+                    CustomerID = 2,
+                    RdSchemeID = 10,
+                    AccountNo = "00100300000022",
+                    LegacyAccountNumber = "102",
+                    OpeningDate = new DateTime(2024, 4, 1),
+                    InstallmentAmount = 1000m,
+                    DurationMonths = 24,
+                    InterestRate = 8m,
+                    MaturityDate = new DateTime(2026, 4, 1),
+                    MaturityAmount = 26000m,
+                    TotalPaidInstallments = 12,
+                    TotalDepositedAmount = 12000m,
+                    LegacyAccruedInt = 400m,
+                    IsLegacyAccount = true,
+                    Status = "Closed",
+                    ClosureDate = new DateTime(2026, 3, 20)
+                }
+            );
+            db.Vouchers.AddRange(
+                new Voucher { VoucherID = 6001, BranchID = 1, VoucherNo = "JV-RD-OP-601", VoucherType = "Journal", VoucherDate = new DateTime(2026, 3, 31), TotalAmount = 12000m, Status = "Approved" },
+                new Voucher { VoucherID = 6002, BranchID = 1, VoucherNo = "JV-RD-OP-602", VoucherType = "Journal", VoucherDate = new DateTime(2026, 3, 31), TotalAmount = 12000m, Status = "Approved" }
+            );
+            db.RdTransactions.AddRange(
+                new RdTransaction { RdTransactionID = 6001, BranchID = 1, FinancialYearID = 1, RdAccountID = 601, VoucherID = 6001, TransactionDate = new DateTime(2026, 3, 31), TransactionType = "Installment", DebitCredit = "Cr", PrincipalAmount = 12000m, Narration = "Opening Migration" },
+                new RdTransaction { RdTransactionID = 6002, BranchID = 1, FinancialYearID = 1, RdAccountID = 602, VoucherID = 6002, TransactionDate = new DateTime(2026, 3, 31), TransactionType = "Installment", DebitCredit = "Cr", PrincipalAmount = 12000m, Narration = "Opening Migration" }
+            );
+            db.BranchLedgerOpeningBalances.Add(new BranchLedgerOpeningBalance
+            {
+                BranchLedgerOpeningBalanceID = 1,
+                BranchID = 1,
+                FinancialYearID = 1,
+                LedgerID = 203,
+                OpeningBalance = 12000m,
+                OpeningBalanceType = "Cr"
+            });
+            await db.SaveChangesAsync();
+
+            var ctrl = CreateController(db, branchId: 1, isHo: true);
+
+            // 1. Summary MUST count only Account 601 (₹12,000) and exclude pre-cutoff closed Account 602
+            var summaryJson = ParseJson(await ctrl.GetSummary(branchId: 1, financialYearId: 1));
+            var rdCard = summaryJson.GetProperty("modules").EnumerateArray().First(m => m.GetProperty("moduleKey").GetString() == "rd");
+            Assert.Equal(1, rdCard.GetProperty("accountCount").GetInt32());
+            Assert.Equal(12000m, rdCard.GetProperty("principalTotal").GetDecimal());
+            Assert.Equal(550m, rdCard.GetProperty("secondaryTotal").GetDecimal());
+            Assert.Equal(12000m, rdCard.GetProperty("glOpeningTotal").GetDecimal());
+            Assert.Equal(0m, rdCard.GetProperty("difference").GetDecimal());
+            Assert.True(rdCard.GetProperty("isMatched").GetBoolean());
+
+            // 2. Module report with status="Active" MUST still include Account 601 (was Active as of 31/03/2026),
+            //    with status="Active", currentStatus="Closed", depositAmount=12000, currentBalance=0 (NOT stale 14000!)
+            var activeJson = ParseJson(await ctrl.GetModuleReport("rd", branchId: 1, financialYearId: 1, status: "Active"));
+            var activeRows = activeJson.GetProperty("rows").EnumerateArray().ToList();
+            Assert.Single(activeRows);
+            Assert.Equal(601, activeRows[0].GetProperty("id").GetInt32());
+            Assert.Equal("Active", activeRows[0].GetProperty("status").GetString());
+            Assert.Equal("Closed", activeRows[0].GetProperty("currentStatus").GetString());
+            Assert.Equal(12000m, activeRows[0].GetProperty("depositAmount").GetDecimal());
+            Assert.Equal(0m, activeRows[0].GetProperty("currentBalance").GetDecimal());
+            Assert.Equal(550m, activeRows[0].GetProperty("legacyAccruedInt").GetDecimal());
+
+            // 3. status="Closed" filter also matches Account 601 via currentStatus="Closed"
+            var closedJson = ParseJson(await ctrl.GetModuleReport("rd", branchId: 1, financialYearId: 1, status: "Closed"));
+            var closedRows = closedJson.GetProperty("rows").EnumerateArray().ToList();
+            Assert.Single(closedRows);
+            Assert.Equal(601, closedRows[0].GetProperty("id").GetInt32());
+        }
+
+        [Fact]
+        public async Task RdOpeningBalance_NextFyAsOfMode_IncludesAccruedInterest_AndExcludesPendingInstallments()
+        {
+            using var db = CreateDbContext(nameof(RdOpeningBalance_NextFyAsOfMode_IncludesAccruedInterest_AndExcludesPendingInstallments));
+
+            db.FinancialYears.AddRange(
+                new FinancialYear { FinancialYearID = 1, YearCode = "2026-27", StartDate = new DateTime(2026, 4, 1), EndDate = new DateTime(2027, 3, 31), IsActive = true },
+                new FinancialYear { FinancialYearID = 2, YearCode = "2027-28", StartDate = new DateTime(2027, 4, 1), EndDate = new DateTime(2028, 3, 31), IsActive = false }
+            );
+            db.Branches.Add(new Branch { BranchID = 1, BranchCode = "HO", BranchName = "मुख्य शाखा", BranchType = "HeadOffice", IsActive = true });
+            db.RdSchemes.Add(new RdScheme
+            {
+                RdSchemeID = 10,
+                SchemeCode = "RD01",
+                SchemeName = "मासिक आवर्ती ठेव",
+                DurationMonths = 24,
+                InterestRate = 8m,
+                IsActive = true
+            });
+            db.Customers.Add(new Customer { CustomerID = 1, BranchID = 1, CIFNo = "CIF000001", FirstName = "समीर", LastName = "कुलकर्णी" });
+
+            // New live RD opened 01/06/2026 (non-legacy):
+            // - Approved Installment: ₹5,000 on 01/06/2026
+            // - Pending (Unapproved) Installment: ₹1,000 on 15/03/2027 -> MUST be excluded from 31/03/2027 As-Of balance!
+            // - Approved Accrual: ₹350 on 31/12/2026 -> MUST be included in 31/03/2027 Accrued Interest!
+            db.RdAccounts.Add(new RdAccount
+            {
+                RdAccountID = 701,
+                BranchID = 1,
+                FinancialYearID = 1,
+                CustomerID = 1,
+                RdSchemeID = 10,
+                AccountNo = "00100300000071",
+                OpeningDate = new DateTime(2026, 6, 1),
+                InstallmentAmount = 1000m,
+                DurationMonths = 24,
+                InterestRate = 8m,
+                MaturityDate = new DateTime(2028, 6, 1),
+                MaturityAmount = 26000m,
+                TotalPaidInstallments = 6,
+                TotalDepositedAmount = 6000m, // includes ₹1,000 pending voucher
+                LegacyAccruedInt = 0m,
+                CumulativeInterestAccrued = 350m,
+                IsLegacyAccount = false,
+                Status = "Active"
+            });
+            db.Vouchers.AddRange(
+                new Voucher { VoucherID = 7001, BranchID = 1, VoucherNo = "RV-RD-701", VoucherType = "Receipt", VoucherDate = new DateTime(2026, 6, 1), TotalAmount = 5000m, Status = "Approved" },
+                new Voucher { VoucherID = 7002, BranchID = 1, VoucherNo = "RV-RD-702", VoucherType = "Receipt", VoucherDate = new DateTime(2027, 3, 15), TotalAmount = 1000m, Status = "Pending" },
+                new Voucher { VoucherID = 7003, BranchID = 1, VoucherNo = "JV-RD-ACC-701", VoucherType = "Journal", VoucherDate = new DateTime(2026, 12, 31), TotalAmount = 350m, Status = "Approved" }
+            );
+            db.RdTransactions.AddRange(
+                new RdTransaction { RdTransactionID = 7001, BranchID = 1, FinancialYearID = 1, RdAccountID = 701, VoucherID = 7001, TransactionDate = new DateTime(2026, 6, 1), TransactionType = "Installment", DebitCredit = "Cr", PrincipalAmount = 5000m },
+                new RdTransaction { RdTransactionID = 7002, BranchID = 1, FinancialYearID = 1, RdAccountID = 701, VoucherID = 7002, TransactionDate = new DateTime(2027, 3, 15), TransactionType = "Installment", DebitCredit = "Cr", PrincipalAmount = 1000m },
+                new RdTransaction { RdTransactionID = 7003, BranchID = 1, FinancialYearID = 1, RdAccountID = 701, VoucherID = 7003, TransactionDate = new DateTime(2026, 12, 31), TransactionType = "Accrual", DebitCredit = "Cr", PrincipalAmount = 0m, InterestAmount = 350m }
+            );
+            await db.SaveChangesAsync();
+
+            var ctrl = CreateController(db, branchId: 1, isHo: true);
+            var fy2Json = ParseJson(await ctrl.GetModuleReport("rd", branchId: 1, financialYearId: 2));
+
+            Assert.Equal("2027-03-31", fy2Json.GetProperty("effectiveCutoffDate").GetString());
+            Assert.True(fy2Json.GetProperty("isAsOfMode").GetBoolean());
+            var rows = fy2Json.GetProperty("rows").EnumerateArray().ToList();
+            Assert.Single(rows);
+            Assert.Equal(5000m, rows[0].GetProperty("depositAmount").GetDecimal());
+            Assert.Equal(350m, rows[0].GetProperty("legacyAccruedInt").GetDecimal());
+            Assert.Equal(5000m, fy2Json.GetProperty("totals").GetProperty("depositAmount").GetDecimal());
+            Assert.Equal(350m, fy2Json.GetProperty("totals").GetProperty("legacyAccruedInt").GetDecimal());
+        }
+
+        [Fact]
+        public async Task RdOpeningBalance_LegacyAccountIdFallback_SchemeCodeDropdown_AndDefaultGlFallback()
+        {
+            using var db = CreateDbContext(nameof(RdOpeningBalance_LegacyAccountIdFallback_SchemeCodeDropdown_AndDefaultGlFallback));
+
+            db.FinancialYears.Add(new FinancialYear
+            {
+                FinancialYearID = 1,
+                YearCode = "2026-27",
+                StartDate = new DateTime(2026, 4, 1),
+                EndDate = new DateTime(2027, 3, 31),
+                IsActive = true
+            });
+            db.Branches.Add(new Branch { BranchID = 1, BranchCode = "HO", BranchName = "मुख्य शाखा", BranchType = "HeadOffice", IsActive = true });
+            db.AccountGroups.Add(new AccountGroup { GroupID = 2, GroupName = "ठेवी", NatureOfGroup = "Liabilities", DisplayOrder = 1 });
+
+            // Default RD ledger present in Chart of Accounts, while RdScheme.RdLiabilityLedgerID is NULL
+            db.Ledgers.Add(new Ledger { LedgerID = 305, LedgerCode = "13", LedgerName = "१३ मेंबर आरडी ठेव", GroupID = 2, AccountType = "Deposits", IsActive = true });
+            db.RdSchemes.Add(new RdScheme
+            {
+                RdSchemeID = 11,
+                SchemeCode = "RD01",
+                SchemeName = "मासिक आवर्ती ठेव",
+                DurationMonths = 24,
+                InterestRate = 8.5m,
+                RdLiabilityLedgerID = null,
+                IsActive = true
+            });
+            db.Customers.Add(new Customer { CustomerID = 1, BranchID = 1, CIFNo = "CIF000001", FirstName = "सुनीता", LastName = "पवार" });
+            db.RdAccounts.Add(new RdAccount
+            {
+                RdAccountID = 801,
+                BranchID = 1,
+                FinancialYearID = 1,
+                CustomerID = 1,
+                RdSchemeID = 11,
+                AccountNo = "801",
+                LegacyAccountNumber = null,
+                LegacyAccountId = 412,
+                OpeningDate = new DateTime(2025, 4, 1),
+                InstallmentAmount = 1000m,
+                DurationMonths = 24,
+                InterestRate = 8.5m,
+                MaturityDate = new DateTime(2027, 4, 1),
+                MaturityAmount = 26200m,
+                TotalPaidInstallments = 12,
+                TotalDepositedAmount = 12000m,
+                LegacyAccruedInt = 450m,
+                IsLegacyAccount = true,
+                Status = "Active"
+            });
+            db.BranchLedgerOpeningBalances.Add(new BranchLedgerOpeningBalance
+            {
+                BranchLedgerOpeningBalanceID = 1,
+                BranchID = 1,
+                FinancialYearID = 1,
+                LedgerID = 305,
+                OpeningBalance = 12000m,
+                OpeningBalanceType = "Cr"
+            });
+            await db.SaveChangesAsync();
+
+            var ctrl = CreateController(db, branchId: 1, isHo: true);
+
+            // 1. Summary MUST resolve fallback RD ledger "१३ मेंबर आरडी ठेव" and reconcile with ₹0 diff
+            var summaryJson = ParseJson(await ctrl.GetSummary(branchId: 1, financialYearId: 1));
+            var rdCard = summaryJson.GetProperty("modules").EnumerateArray().First(m => m.GetProperty("moduleKey").GetString() == "rd");
+            Assert.Equal(12000m, rdCard.GetProperty("principalTotal").GetDecimal());
+            Assert.Equal(12000m, rdCard.GetProperty("glOpeningTotal").GetDecimal());
+            Assert.Equal(0m, rdCard.GetProperty("difference").GetDecimal());
+            Assert.True(rdCard.GetProperty("isMatched").GetBoolean());
+
+            // 2. Module report MUST format dropdown with SchemeCode - SchemeName, fallback LegacyAccountId="412", and expose schemeCode
+            var modJson = ParseJson(await ctrl.GetModuleReport("rd", branchId: 1, financialYearId: 1));
+            var options = modJson.GetProperty("filterOptions").EnumerateArray().ToList();
+            Assert.Single(options);
+            Assert.Equal("RD01 - मासिक आवर्ती ठेव", options[0].GetProperty("name").GetString());
+
+            var rows = modJson.GetProperty("rows").EnumerateArray().ToList();
+            Assert.Single(rows);
+            Assert.Equal("412", rows[0].GetProperty("legacyAccountNo").GetString());
+            Assert.Equal("RD01", rows[0].GetProperty("schemeCode").GetString());
+            Assert.Equal("मासिक आवर्ती ठेव", rows[0].GetProperty("schemeName").GetString());
+        }
+
+        [Fact]
+        public async Task PigmyOpeningBalance_ClosedAfterCutoff_ShowsActiveAsOf_ZeroCurrentBalance_AndExcludesPreCutoffClosure()
+        {
+            using var db = CreateDbContext(nameof(PigmyOpeningBalance_ClosedAfterCutoff_ShowsActiveAsOf_ZeroCurrentBalance_AndExcludesPreCutoffClosure));
+
+            db.FinancialYears.Add(new FinancialYear
+            {
+                FinancialYearID = 1,
+                YearCode = "2026-27",
+                StartDate = new DateTime(2026, 4, 1),
+                EndDate = new DateTime(2027, 3, 31),
+                IsActive = true
+            });
+            db.Branches.Add(new Branch { BranchID = 1, BranchCode = "HO", BranchName = "मुख्य शाखा", BranchType = "HeadOffice", IsActive = true });
+            db.AccountGroups.Add(new AccountGroup { GroupID = 2, GroupName = "ठेवी", NatureOfGroup = "Liabilities", DisplayOrder = 1 });
+            db.Ledgers.Add(new Ledger { LedgerID = 204, LedgerCode = "PG01", LedgerName = "पिग्मी ठेव देयता", GroupID = 2, AccountType = "Pigmy", IsActive = true });
+            db.PigmySchemes.Add(new PigmyScheme
+            {
+                PigmySchemeID = 20,
+                SchemeCode = "PG01",
+                SchemeName = "दैनंदिन पिग्मी",
+                DurationMonths = 12,
+                InterestRate = 5m,
+                PigmyLiabilityLedgerID = 204,
+                Status = "Active"
+            });
+            db.PigmyAgents.Add(new PigmyAgent { PigmyAgentID = 20, BranchID = 1, AgentName = "राजेश मोरे", Status = "Active" });
+            db.Customers.AddRange(
+                new Customer { CustomerID = 1, BranchID = 1, CIFNo = "CIF000001", FirstName = "संदिप", LastName = "जाधव" },
+                new Customer { CustomerID = 2, BranchID = 1, CIFNo = "CIF000002", FirstName = "दिनेश", LastName = "पवार" }
+            );
+
+            // Account 901: ₹8,000 OB as of 31/03/2026, closed AFTER cutoff on 10/05/2026 (Approved voucher)
+            // Account 902: ₹5,000 OB, closed BEFORE cutoff on 20/03/2026 (Approved voucher) -> MUST be excluded!
+            db.PigmyAccounts.AddRange(
+                new PigmyAccount
+                {
+                    PigmyAccountID = 901, BranchID = 1, CustomerID = 1, PigmySchemeID = 20, PigmyAgentID = 20,
+                    AccountNo = "00130100000011", LegacyAccountNumber = "51",
+                    OpeningDate = new DateTime(2025, 10, 1), MaturityDate = new DateTime(2026, 10, 1),
+                    InterestRate = 5m, TotalDepositedAmount = 9500m, Status = "Closed"
+                },
+                new PigmyAccount
+                {
+                    PigmyAccountID = 902, BranchID = 1, CustomerID = 2, PigmySchemeID = 20, PigmyAgentID = 20,
+                    AccountNo = "00130100000022", LegacyAccountNumber = "52",
+                    OpeningDate = new DateTime(2025, 3, 1), MaturityDate = new DateTime(2026, 3, 1),
+                    InterestRate = 5m, TotalDepositedAmount = 0m, Status = "Closed"
+                }
+            );
+            db.PigmyOpeningBalances.AddRange(
+                new PigmyOpeningBalance { PigmyOpeningBalanceID = 901, PigmyAccountID = 901, FinancialYear = "2026-27", AsOfDate = new DateTime(2026, 3, 31), MigratedBalanceAmount = 8000m, IsPostedToLedger = true },
+                new PigmyOpeningBalance { PigmyOpeningBalanceID = 902, PigmyAccountID = 902, FinancialYear = "2026-27", AsOfDate = new DateTime(2026, 3, 31), MigratedBalanceAmount = 5000m, IsPostedToLedger = true }
+            );
+            db.Vouchers.AddRange(
+                new Voucher { VoucherID = 9001, BranchID = 1, VoucherNo = "PV-CLO-901", VoucherType = "Payment", VoucherDate = new DateTime(2026, 5, 10), TotalAmount = 9500m, Status = "Approved" },
+                new Voucher { VoucherID = 9002, BranchID = 1, VoucherNo = "PV-CLO-902", VoucherType = "Payment", VoucherDate = new DateTime(2026, 3, 20), TotalAmount = 5000m, Status = "Approved" }
+            );
+            db.PigmyAccountClosures.AddRange(
+                new PigmyAccountClosure { PigmyClosureID = 901, PigmyAccountID = 901, BranchID = 1, ClosureDate = new DateTime(2026, 5, 10), GrossDepositBalance = 9500m, NetPayableAmount = 9500m, VoucherID = 9001, VoucherNo = "PV-CLO-901" },
+                new PigmyAccountClosure { PigmyClosureID = 902, PigmyAccountID = 902, BranchID = 1, ClosureDate = new DateTime(2026, 3, 20), GrossDepositBalance = 5000m, NetPayableAmount = 5000m, VoucherID = 9002, VoucherNo = "PV-CLO-902" }
+            );
+            db.BranchLedgerOpeningBalances.Add(new BranchLedgerOpeningBalance
+            {
+                BranchLedgerOpeningBalanceID = 1, BranchID = 1, FinancialYearID = 1, LedgerID = 204, OpeningBalance = 8000m, OpeningBalanceType = "Cr"
+            });
+            await db.SaveChangesAsync();
+
+            var ctrl = CreateController(db, branchId: 1, isHo: true);
+
+            // 1. Summary MUST count only Account 901 (₹8,000) and exclude pre-cutoff closed Account 902
+            var summaryJson = ParseJson(await ctrl.GetSummary(branchId: 1, financialYearId: 1));
+            var pgCard = summaryJson.GetProperty("modules").EnumerateArray().First(m => m.GetProperty("moduleKey").GetString() == "pigmy");
+            Assert.Equal(1, pgCard.GetProperty("accountCount").GetInt32());
+            Assert.Equal(8000m, pgCard.GetProperty("principalTotal").GetDecimal());
+            Assert.Equal(8000m, pgCard.GetProperty("glOpeningTotal").GetDecimal());
+            Assert.Equal(0m, pgCard.GetProperty("difference").GetDecimal());
+            Assert.True(pgCard.GetProperty("isMatched").GetBoolean());
+
+            // 2. status="Active" MUST include Account 901 (was Active on 31/03/2026) with status="Active", currentStatus="Closed", currentBalance=0
+            var activeJson = ParseJson(await ctrl.GetModuleReport("pigmy", branchId: 1, financialYearId: 1, status: "Active"));
+            var activeRows = activeJson.GetProperty("rows").EnumerateArray().ToList();
+            Assert.Single(activeRows);
+            Assert.Equal(901, activeRows[0].GetProperty("id").GetInt32());
+            Assert.Equal("Active", activeRows[0].GetProperty("status").GetString());
+            Assert.Equal("Closed", activeRows[0].GetProperty("currentStatus").GetString());
+            Assert.Equal(8000m, activeRows[0].GetProperty("openingBalance").GetDecimal());
+            Assert.Equal(0m, activeRows[0].GetProperty("currentBalance").GetDecimal());
+
+            // 3. status="Closed" also matches Account 901 via currentStatus="Closed"
+            var closedJson = ParseJson(await ctrl.GetModuleReport("pigmy", branchId: 1, financialYearId: 1, status: "Closed"));
+            var closedRows = closedJson.GetProperty("rows").EnumerateArray().ToList();
+            Assert.Single(closedRows);
+            Assert.Equal(901, closedRows[0].GetProperty("id").GetInt32());
+        }
+
+        [Fact]
+        public async Task PigmyOpeningBalance_NextFyAsOfMode_PreservesOpeningWithoutOpTx_AndIgnoresPendingClosureOrWithdrawal()
+        {
+            using var db = CreateDbContext(nameof(PigmyOpeningBalance_NextFyAsOfMode_PreservesOpeningWithoutOpTx_AndIgnoresPendingClosureOrWithdrawal));
+
+            db.FinancialYears.AddRange(
+                new FinancialYear { FinancialYearID = 1, YearCode = "2026-27", StartDate = new DateTime(2026, 4, 1), EndDate = new DateTime(2027, 3, 31), IsActive = true },
+                new FinancialYear { FinancialYearID = 2, YearCode = "2027-28", StartDate = new DateTime(2027, 4, 1), EndDate = new DateTime(2028, 3, 31), IsActive = false }
+            );
+            db.Branches.Add(new Branch { BranchID = 1, BranchCode = "HO", BranchName = "मुख्य शाखा", BranchType = "HeadOffice", IsActive = true });
+            db.PigmySchemes.Add(new PigmyScheme { PigmySchemeID = 20, SchemeCode = "PG01", SchemeName = "दैनंदिन पिग्मी", DurationMonths = 24, InterestRate = 5m, Status = "Active" });
+            db.PigmyAgents.Add(new PigmyAgent { PigmyAgentID = 20, BranchID = 1, AgentName = "प्रदीप शिंदे", Status = "Active" });
+            db.Customers.Add(new Customer { CustomerID = 1, BranchID = 1, CIFNo = "CIF000001", FirstName = "अजय", LastName = "सावंत" });
+
+            // Migrated account with PigmyOpeningBalances = ₹10,000 on 31/03/2026 (NO OPENING_BALANCE passbook row!)
+            // + ₹1,500 collection on 10/06/2026
+            // + PENDING closure on 15/03/2027 (Voucher.Status = "Pending") -> MUST be ignored in 31/03/2027 As-Of report!
+            db.PigmyAccounts.Add(new PigmyAccount
+            {
+                PigmyAccountID = 951, BranchID = 1, CustomerID = 1, PigmySchemeID = 20, PigmyAgentID = 20,
+                AccountNo = "00130100000951", OpeningDate = new DateTime(2025, 10, 1), MaturityDate = new DateTime(2027, 10, 1),
+                InterestRate = 5m, TotalDepositedAmount = 0m, Status = "Closed"
+            });
+            db.PigmyOpeningBalances.Add(new PigmyOpeningBalance
+            {
+                PigmyOpeningBalanceID = 951, PigmyAccountID = 951, FinancialYear = "2026-27",
+                AsOfDate = new DateTime(2026, 3, 31), MigratedBalanceAmount = 10000m, IsPostedToLedger = true
+            });
+            db.Vouchers.Add(new Voucher
+            {
+                VoucherID = 9501, BranchID = 1, VoucherNo = "PV-CLO-PEND-951", VoucherType = "Payment",
+                VoucherDate = new DateTime(2027, 3, 15), TotalAmount = 11500m, Status = "Pending"
+            });
+            db.PigmyTransactions.AddRange(
+                new PigmyTransaction
+                {
+                    PigmyTransactionID = 9501, PigmyAccountID = 951, TransactionDate = new DateTime(2026, 6, 10),
+                    ValueDate = new DateTime(2026, 6, 10), TransactionType = "DEPOSIT", CrAmount = 1500m, DrAmount = 0m,
+                    BalanceAmount = 11500m, Narration = "Agent Collection"
+                },
+                new PigmyTransaction
+                {
+                    PigmyTransactionID = 9502, PigmyAccountID = 951, TransactionDate = new DateTime(2027, 3, 15),
+                    ValueDate = new DateTime(2027, 3, 15), TransactionType = "WITHDRAWAL", CrAmount = 0m, DrAmount = 11500m,
+                    BalanceAmount = 0m, Narration = "Pending Closure Payout", ReferenceId = "PV-CLO-PEND-951"
+                }
+            );
+            db.PigmyAccountClosures.Add(new PigmyAccountClosure
+            {
+                PigmyClosureID = 951, PigmyAccountID = 951, BranchID = 1, ClosureDate = new DateTime(2027, 3, 15),
+                GrossDepositBalance = 11500m, NetPayableAmount = 11500m, VoucherID = 9501, VoucherNo = "PV-CLO-PEND-951"
+            });
+            await db.SaveChangesAsync();
+
+            var ctrl = CreateController(db, branchId: 1, isHo: true);
+            var fy2Json = ParseJson(await ctrl.GetModuleReport("pigmy", branchId: 1, financialYearId: 2));
+
+            Assert.Equal("2027-03-31", fy2Json.GetProperty("effectiveCutoffDate").GetString());
+            Assert.True(fy2Json.GetProperty("isAsOfMode").GetBoolean());
+            var rows = fy2Json.GetProperty("rows").EnumerateArray().ToList();
+            Assert.Single(rows);
+            // Preserves ₹10,000 OB + ₹1,500 collection = ₹11,500, and ignores the Pending closure!
+            Assert.Equal(11500m, rows[0].GetProperty("openingBalance").GetDecimal());
+            Assert.Equal("Active", rows[0].GetProperty("status").GetString());
+        }
+
+        [Fact]
+        public async Task PigmyOpeningBalance_LegacyFallbacks_14DigitFormat_AndDefaultGlFallback()
+        {
+            using var db = CreateDbContext(nameof(PigmyOpeningBalance_LegacyFallbacks_14DigitFormat_AndDefaultGlFallback));
+
+            db.FinancialYears.Add(new FinancialYear
+            {
+                FinancialYearID = 1, YearCode = "2026-27", StartDate = new DateTime(2026, 4, 1), EndDate = new DateTime(2027, 3, 31), IsActive = true
+            });
+            db.Branches.Add(new Branch { BranchID = 1, BranchCode = "HO", BranchName = "मुख्य शाखा", BranchType = "HeadOffice", IsActive = true });
+            db.AccountGroups.Add(new AccountGroup { GroupID = 2, GroupName = "ठेवी", NatureOfGroup = "Liabilities", DisplayOrder = 1 });
+            db.Ledgers.Add(new Ledger { LedgerID = 310, LedgerCode = "PG", LedgerName = "पिग्मी ठेव खाते", GroupID = 2, AccountType = "Deposits", IsActive = true });
+            db.PigmySchemes.Add(new PigmyScheme
+            {
+                PigmySchemeID = 21, SchemeCode = "PG02", SchemeName = "दैनिक ठेव योजना", DurationMonths = 12, InterestRate = 5m,
+                PigmyLiabilityLedgerID = null, Status = "Active"
+            });
+            db.PigmyAgents.Add(new PigmyAgent { PigmyAgentID = 21, BranchID = 1, AgentName = "विजय कदम", Status = "Active" });
+            db.Customers.Add(new Customer { CustomerID = 1, BranchID = 1, CIFNo = "CIF000001", FirstName = "मीना", LastName = "देशमुख" });
+            db.PigmyAccounts.Add(new PigmyAccount
+            {
+                PigmyAccountID = 961, BranchID = 1, CustomerID = 1, PigmySchemeID = 21, PigmyAgentID = 21,
+                AccountNo = "00130100000961", LegacyAccountNumber = null, OldAccountNo = null, PreviousAccountNo = null, LegacyAccountId = 325,
+                OpeningDate = new DateTime(2025, 10, 1), MaturityDate = new DateTime(2026, 10, 1),
+                InterestRate = 5m, TotalDepositedAmount = 9000m, Status = "Active"
+            });
+            db.PigmyOpeningBalances.Add(new PigmyOpeningBalance
+            {
+                PigmyOpeningBalanceID = 961, PigmyAccountID = 961, FinancialYear = "2026-27",
+                AsOfDate = new DateTime(2026, 3, 31), MigratedBalanceAmount = 9000m, IsPostedToLedger = true
+            });
+            db.BranchLedgerOpeningBalances.Add(new BranchLedgerOpeningBalance
+            {
+                BranchLedgerOpeningBalanceID = 1, BranchID = 1, FinancialYearID = 1, LedgerID = 310, OpeningBalance = 9000m, OpeningBalanceType = "Cr"
+            });
+            await db.SaveChangesAsync();
+
+            var ctrl = CreateController(db, branchId: 1, isHo: true);
+
+            // 1. Summary MUST resolve default Pigmy GL ledger when PigmyLiabilityLedgerID is null
+            var summaryJson = ParseJson(await ctrl.GetSummary(branchId: 1, financialYearId: 1));
+            var pgCard = summaryJson.GetProperty("modules").EnumerateArray().First(m => m.GetProperty("moduleKey").GetString() == "pigmy");
+            Assert.Equal(9000m, pgCard.GetProperty("principalTotal").GetDecimal());
+            Assert.Equal(9000m, pgCard.GetProperty("glOpeningTotal").GetDecimal());
+            Assert.Equal(0m, pgCard.GetProperty("difference").GetDecimal());
+            Assert.True(pgCard.GetProperty("isMatched").GetBoolean());
+
+            // 2. Module report MUST format 14-digit CBS accountNo and fallback LegacyAccountId="325"
+            var modJson = ParseJson(await ctrl.GetModuleReport("pigmy", branchId: 1, financialYearId: 1));
+            var rows = modJson.GetProperty("rows").EnumerateArray().ToList();
+            Assert.Single(rows);
+            Assert.Equal("325", rows[0].GetProperty("legacyAccountNo").GetString());
+            Assert.Equal("001-301-0000096-1", rows[0].GetProperty("accountNo").GetString());
+            Assert.Equal("PG02", rows[0].GetProperty("schemeCode").GetString());
+        }
+
+        [Fact]
+        public async Task PutPigmyAccount_BlocksOpeningEditAfterPostMigrationTxn_AndResyncsOldSchemeGl()
+        {
+            using var db = CreateDbContext(nameof(PutPigmyAccount_BlocksOpeningEditAfterPostMigrationTxn_AndResyncsOldSchemeGl));
+
+            db.FinancialYears.Add(new FinancialYear
+            {
+                FinancialYearID = 1, YearCode = "2026-27", StartDate = new DateTime(2026, 4, 1), EndDate = new DateTime(2027, 3, 31), IsActive = true
+            });
+            db.Branches.Add(new Branch { BranchID = 1, BranchCode = "HO", BranchName = "मुख्य शाखा", BranchType = "HeadOffice", IsActive = true });
+            db.AccountGroups.Add(new AccountGroup { GroupID = 2, GroupName = "ठेवी", NatureOfGroup = "Liabilities", DisplayOrder = 1 });
+            db.Ledgers.AddRange(
+                new Ledger { LedgerID = 401, LedgerCode = "PG1", LedgerName = "पिग्मी योजना १", GroupID = 2, AccountType = "Pigmy", IsActive = true },
+                new Ledger { LedgerID = 402, LedgerCode = "PG2", LedgerName = "पिग्मी योजना २", GroupID = 2, AccountType = "Pigmy", IsActive = true }
+            );
+            db.PigmySchemes.AddRange(
+                new PigmyScheme { PigmySchemeID = 31, SchemeCode = "PG1", SchemeName = "पिग्मी १", DurationMonths = 12, InterestRate = 5m, PigmyLiabilityLedgerID = 401, Status = "Active" },
+                new PigmyScheme { PigmySchemeID = 32, SchemeCode = "PG2", SchemeName = "पिग्मी २", DurationMonths = 24, InterestRate = 6m, PigmyLiabilityLedgerID = 402, Status = "Active" }
+            );
+            db.PigmyAgents.AddRange(
+                new PigmyAgent { PigmyAgentID = 31, BranchID = 1, AgentName = "एजंट १", Status = "Active" },
+                new PigmyAgent { PigmyAgentID = 32, BranchID = 1, AgentName = "एजंट २", Status = "Active" }
+            );
+            db.Customers.Add(new Customer { CustomerID = 1, BranchID = 1, CIFNo = "CIF000001", FirstName = "नितीन", LastName = "भोसले" });
+            db.PigmyAccounts.Add(new PigmyAccount
+            {
+                PigmyAccountID = 971, BranchID = 1, CustomerID = 1, PigmySchemeID = 31, PigmyAgentID = 31,
+                AccountNo = "00130100000971", OpeningDate = new DateTime(2025, 10, 1), MaturityDate = new DateTime(2026, 10, 1),
+                InterestRate = 5m, TotalDepositedAmount = 15000m, Status = "Active"
+            });
+            db.PigmyOpeningBalances.Add(new PigmyOpeningBalance
+            {
+                PigmyOpeningBalanceID = 971, PigmyAccountID = 971, FinancialYear = "2026-27",
+                AsOfDate = new DateTime(2026, 3, 31), MigratedBalanceAmount = 8000m, IsPostedToLedger = true
+            });
+            db.PigmyTransactions.AddRange(
+                new PigmyTransaction { PigmyTransactionID = 9701, PigmyAccountID = 971, TransactionDate = new DateTime(2026, 3, 31), ValueDate = new DateTime(2026, 3, 31), TransactionType = "OPENING_BALANCE", CrAmount = 8000m, DrAmount = 0m, BalanceAmount = 8000m, ReferenceId = "SYS-OP-BAL", Narration = "Opening" },
+                new PigmyTransaction { PigmyTransactionID = 9702, PigmyAccountID = 971, TransactionDate = new DateTime(2026, 4, 10), ValueDate = new DateTime(2026, 4, 10), TransactionType = "DEPOSIT", CrAmount = 7000m, DrAmount = 0m, BalanceAmount = 15000m, Narration = "Post-migration collection" }
+            );
+            db.BranchLedgerOpeningBalances.Add(new BranchLedgerOpeningBalance
+            {
+                BranchLedgerOpeningBalanceID = 1, BranchID = 1, FinancialYearID = 1, LedgerID = 401, OpeningBalance = 8000m, OpeningBalanceType = "Cr"
+            });
+            await db.SaveChangesAsync();
+
+            var pgCtrl = new PigmyAccountsController(db) { ControllerContext = CreateController(db, branchId: 1, isHo: true).ControllerContext };
+
+            // 1. Attempting to edit OpeningBalance after post-migration collection MUST be rejected!
+            var blockedRes = await pgCtrl.PutPigmyAccount(971, new PigmyAccountsController.PigmyAccountUpdateDto
+            {
+                PigmyAccountID = 971,
+                PigmyAgentID = 31,
+                PigmySchemeID = 31,
+                OpeningBalance = 9500m,
+                TotalDepositedAmount = 15000m,
+                Status = "Active"
+            });
+            Assert.IsType<BadRequestObjectResult>(blockedRes);
+
+            // 2. Metadata-only edit (changing Agent + Scheme, passing live TotalDepositedAmount without OpeningBalance)
+            //    MUST NOT overwrite PigmyOpeningBalances (₹8,000 stays ₹8,000, live stays ₹15,000) AND MUST resync BOTH old & new Scheme GLs!
+            var okRes = await pgCtrl.PutPigmyAccount(971, new PigmyAccountsController.PigmyAccountUpdateDto
+            {
+                PigmyAccountID = 971,
+                PigmyAgentID = 32,
+                PigmySchemeID = 32,
+                OpeningBalance = null,
+                TotalDepositedAmount = 15000m,
+                Status = "Active"
+            });
+            Assert.IsType<OkObjectResult>(okRes);
+
+            var updatedAcc = await db.PigmyAccounts.AsNoTracking().FirstAsync(a => a.PigmyAccountID == 971);
+            var updatedOb = await db.PigmyOpeningBalances.AsNoTracking().FirstAsync(o => o.PigmyAccountID == 971);
+            Assert.Equal(8000m, updatedOb.MigratedBalanceAmount); // NOT overwritten by 15000!
+            Assert.Equal(15000m, updatedAcc.TotalDepositedAmount); // NOT double-counted to 22000!
+            Assert.Equal(32, updatedAcc.PigmyAgentID);
+            Assert.Equal(32, updatedAcc.PigmySchemeID);
+
+            var oldSchemeGl = await db.BranchLedgerOpeningBalances.AsNoTracking().FirstAsync(b => b.LedgerID == 401);
+            var newSchemeGl = await db.BranchLedgerOpeningBalances.AsNoTracking().FirstAsync(b => b.LedgerID == 402);
+            Assert.Equal(0m, oldSchemeGl.OpeningBalance);    // Old scheme GL re-synced to ₹0!
+            Assert.Equal(8000m, newSchemeGl.OpeningBalance); // New scheme GL synced to ₹8,000!
+        }
+
+        [Fact]
+        public async Task FdOpeningBalance_ClosedAndRenewedAfterCutoff_ShowsActiveAsOf_ExcludesPreCutoffClosure_AndMatchesGl()
+        {
+            using var db = CreateDbContext(nameof(FdOpeningBalance_ClosedAndRenewedAfterCutoff_ShowsActiveAsOf_ExcludesPreCutoffClosure_AndMatchesGl));
+
+            db.FinancialYears.Add(new FinancialYear
+            {
+                FinancialYearID = 1, YearCode = "2026-27", StartDate = new DateTime(2026, 4, 1), EndDate = new DateTime(2027, 3, 31), IsActive = true
+            });
+            db.Branches.Add(new Branch { BranchID = 1, BranchCode = "HO", BranchName = "मुख्य शाखा", BranchType = "HeadOffice", IsActive = true });
+            db.AccountGroups.Add(new AccountGroup { GroupID = 2, GroupName = "ठेवी", NatureOfGroup = "Liabilities", DisplayOrder = 1 });
+            db.Ledgers.AddRange(
+                new Ledger { LedgerID = 501, LedgerCode = "FD1", LedgerName = "मुदत ठेव देयता", GroupID = 2, AccountType = "FD", IsActive = true },
+                new Ledger { LedgerID = 502, LedgerCode = "FDINT", LedgerName = "देणे मुदत ठेव व्याज", GroupID = 2, AccountType = "Liabilities", IsActive = true }
+            );
+            db.FdSchemes.AddRange(
+                new FdScheme { FdSchemeID = 41, SchemeCode = "FD01", SchemeName = "दामदुप्पट ठेव", InterestPostingMethod = "On Interest", DurationMonths = 60, InterestRate = 9m, FdLiabilityLedgerID = 501, InterestPayableLedgerID = 502, IsActive = true },
+                new FdScheme { FdSchemeID = 42, SchemeCode = "FD02", SchemeName = "साधारण मुदत ठेव", InterestPostingMethod = "On Principal", DurationMonths = 24, InterestRate = 8m, FdLiabilityLedgerID = 501, InterestPayableLedgerID = 502, IsActive = true }
+            );
+            db.Customers.AddRange(
+                new Customer { CustomerID = 1, BranchID = 1, CIFNo = "CIF000001", FirstName = "प्रशांत", LastName = "कुलकर्णी" },
+                new Customer { CustomerID = 2, BranchID = 1, CIFNo = "CIF000002", FirstName = "अनिता", LastName = "जोशी" },
+                new Customer { CustomerID = 3, BranchID = 1, CIFNo = "CIF000003", FirstName = "विकास", LastName = "राणे" }
+            );
+
+            // FD 1001: Compound ₹50,000 + ₹4,000 = ₹54,000, closed AFTER cutoff on 15/05/2026
+            // FD 1002: Simple ₹30,000 + ₹1,500 accrued, renewed AFTER cutoff on 20/05/2026
+            // FD 1003: Closed BEFORE cutoff on 20/03/2026 -> MUST be excluded!
+            db.FdAccounts.AddRange(
+                new FdAccount
+                {
+                    FdAccountID = 1001, BranchID = 1, FinancialYearID = 1, CustomerID = 1, FdSchemeID = 41,
+                    AccountNo = "00100200000011", LegacyAccountNumber = "F-101",
+                    OpeningDate = new DateTime(2024, 4, 1), MaturityDate = new DateTime(2029, 4, 1),
+                    InterestRate = 9m, DepositAmount = 50000m, LegacyAccruedInt = 4000m, MaturityAmount = 100000m,
+                    IsLegacyAccount = true, Status = "Closed"
+                },
+                new FdAccount
+                {
+                    FdAccountID = 1002, BranchID = 1, FinancialYearID = 1, CustomerID = 2, FdSchemeID = 42,
+                    AccountNo = "00100200000022", LegacyAccountNumber = "F-102",
+                    OpeningDate = new DateTime(2024, 5, 1), MaturityDate = new DateTime(2026, 5, 1),
+                    InterestRate = 8m, DepositAmount = 30000m, LegacyAccruedInt = 1500m, MaturityAmount = 34800m,
+                    IsLegacyAccount = true, Status = "Renewed"
+                },
+                new FdAccount
+                {
+                    FdAccountID = 1003, BranchID = 1, FinancialYearID = 1, CustomerID = 3, FdSchemeID = 42,
+                    AccountNo = "00100200000033", LegacyAccountNumber = "F-103",
+                    OpeningDate = new DateTime(2024, 3, 1), MaturityDate = new DateTime(2026, 3, 1),
+                    InterestRate = 8m, DepositAmount = 25000m, LegacyAccruedInt = 0m, MaturityAmount = 29000m,
+                    IsLegacyAccount = true, Status = "Closed"
+                }
+            );
+            db.Vouchers.AddRange(
+                new Voucher { VoucherID = 10001, BranchID = 1, VoucherNo = "PAY-FD-CLOSE-1001", VoucherType = "Payment", VoucherDate = new DateTime(2026, 5, 15), TotalAmount = 54000m, Status = "Approved" },
+                new Voucher { VoucherID = 10002, BranchID = 1, VoucherNo = "JV-FD-REN-1002", VoucherType = "Journal", VoucherDate = new DateTime(2026, 5, 20), TotalAmount = 30000m, Status = "Approved" },
+                new Voucher { VoucherID = 10003, BranchID = 1, VoucherNo = "PAY-FD-CLOSE-1003", VoucherType = "Payment", VoucherDate = new DateTime(2026, 3, 20), TotalAmount = 25000m, Status = "Approved" }
+            );
+            db.VoucherDetails.Add(new VoucherDetail { VoucherDetailID = 10001, VoucherID = 10001, LedgerID = 501, DrCr = "Dr", Amount = 54000m });
+            db.FdTransactions.AddRange(
+                new FdTransaction { FdTransactionID = 10001, BranchID = 1, FinancialYearID = 1, FdAccountID = 1001, VoucherID = 10001, TransactionDate = new DateTime(2026, 5, 15), TransactionType = "Premature_Close", DebitCredit = "Dr", Amount = 54000m },
+                new FdTransaction { FdTransactionID = 10002, BranchID = 1, FinancialYearID = 1, FdAccountID = 1002, VoucherID = 10002, TransactionDate = new DateTime(2026, 5, 20), TransactionType = "Renewal", DebitCredit = "Dr", Amount = 30000m },
+                new FdTransaction { FdTransactionID = 10003, BranchID = 1, FinancialYearID = 1, FdAccountID = 1003, VoucherID = 10003, TransactionDate = new DateTime(2026, 3, 20), TransactionType = "Matured_Close", DebitCredit = "Dr", Amount = 25000m }
+            );
+            // GL = 54,000 (FD 1001 compound) + 30,000 (FD 1002 principal) = 84,000 Cr; Interest Payable GL = 1,500 Cr
+            db.BranchLedgerOpeningBalances.AddRange(
+                new BranchLedgerOpeningBalance { BranchLedgerOpeningBalanceID = 1, BranchID = 1, FinancialYearID = 1, LedgerID = 501, OpeningBalance = 84000m, OpeningBalanceType = "Cr" },
+                new BranchLedgerOpeningBalance { BranchLedgerOpeningBalanceID = 2, BranchID = 1, FinancialYearID = 1, LedgerID = 502, OpeningBalance = 1500m, OpeningBalanceType = "Cr" }
+            );
+            await db.SaveChangesAsync();
+
+            var ctrl = CreateController(db, branchId: 1, isHo: true);
+
+            // 1. Summary MUST count only FD 1001 + FD 1002 (exclude pre-cutoff closed FD 1003) and reconcile GL ₹84,000 with ₹0 diff
+            var summaryJson = ParseJson(await ctrl.GetSummary(branchId: 1, financialYearId: 1));
+            var fdCard = summaryJson.GetProperty("modules").EnumerateArray().First(m => m.GetProperty("moduleKey").GetString() == "fd");
+            Assert.Equal(2, fdCard.GetProperty("accountCount").GetInt32());
+            Assert.Equal(80000m, fdCard.GetProperty("principalTotal").GetDecimal());
+            Assert.Equal(5500m, fdCard.GetProperty("secondaryTotal").GetDecimal());
+            Assert.Equal(84000m, fdCard.GetProperty("glOpeningTotal").GetDecimal());
+            Assert.Equal(0m, fdCard.GetProperty("difference").GetDecimal());
+            Assert.True(fdCard.GetProperty("isMatched").GetBoolean());
+
+            // 2. status="Active" MUST include both FD 1001 & FD 1002 (both Active on 31/03/2026), with currentBalance=0 and currentStatus="Closed"/"Renewed"
+            var activeJson = ParseJson(await ctrl.GetModuleReport("fd", branchId: 1, financialYearId: 1, status: "Active"));
+            var activeRows = activeJson.GetProperty("rows").EnumerateArray().ToList();
+            Assert.Equal(2, activeRows.Count);
+            Assert.All(activeRows, r =>
+            {
+                Assert.Equal("Active", r.GetProperty("status").GetString());
+                Assert.Equal(0m, r.GetProperty("currentBalance").GetDecimal());
+            });
+            Assert.Contains(activeRows, r => r.GetProperty("id").GetInt32() == 1001 && r.GetProperty("currentStatus").GetString() == "Closed");
+            Assert.Contains(activeRows, r => r.GetProperty("id").GetInt32() == 1002 && r.GetProperty("currentStatus").GetString() == "Renewed");
+
+            // 3. status="Closed" matches both post-cutoff Closed and Renewed rows
+            var closedJson = ParseJson(await ctrl.GetModuleReport("fd", branchId: 1, financialYearId: 1, status: "Closed"));
+            Assert.Equal(2, closedJson.GetProperty("rows").GetArrayLength());
+        }
+
+        [Fact]
+        public async Task FdOpeningBalance_NextFyAsOfMode_IncludesNewFdsAndAccruals_AndIgnoresPendingOpenOrCloseVouchers()
+        {
+            using var db = CreateDbContext(nameof(FdOpeningBalance_NextFyAsOfMode_IncludesNewFdsAndAccruals_AndIgnoresPendingOpenOrCloseVouchers));
+
+            db.FinancialYears.AddRange(
+                new FinancialYear { FinancialYearID = 1, YearCode = "2026-27", StartDate = new DateTime(2026, 4, 1), EndDate = new DateTime(2027, 3, 31), IsActive = true },
+                new FinancialYear { FinancialYearID = 2, YearCode = "2027-28", StartDate = new DateTime(2027, 4, 1), EndDate = new DateTime(2028, 3, 31), IsActive = false }
+            );
+            db.Branches.Add(new Branch { BranchID = 1, BranchCode = "HO", BranchName = "मुख्य शाखा", BranchType = "HeadOffice", IsActive = true });
+            db.FdSchemes.Add(new FdScheme { FdSchemeID = 43, SchemeCode = "FD01", SchemeName = "मुदत ठेव", InterestPostingMethod = "On Principal", DurationMonths = 24, InterestRate = 8m, IsActive = true });
+            db.Customers.Add(new Customer { CustomerID = 1, BranchID = 1, CIFNo = "CIF000001", FirstName = "संतोष", LastName = "नाईक" });
+
+            // FD 1101: New FY 2026-27 FD (₹40,000 Approved) + Approved Provision Accrual ₹2,400 on 31/12/2026 -> MUST appear in FY 2027-28!
+            // FD 1102: New FY 2026-27 FD (₹15,000 Pending opening voucher) -> MUST be excluded!
+            // FD 1103: Legacy FD (₹20,000) with PENDING closure on 25/03/2027 -> MUST stay included as Active on 31/03/2027!
+            db.FdAccounts.AddRange(
+                new FdAccount
+                {
+                    FdAccountID = 1101, BranchID = 1, FinancialYearID = 1, CustomerID = 1, FdSchemeID = 43,
+                    AccountNo = "00100200001101", OpeningDate = new DateTime(2026, 6, 1), MaturityDate = new DateTime(2028, 6, 1),
+                    InterestRate = 8m, DepositAmount = 40000m, MaturityAmount = 46400m, IsLegacyAccount = false, Status = "Active"
+                },
+                new FdAccount
+                {
+                    FdAccountID = 1102, BranchID = 1, FinancialYearID = 1, CustomerID = 1, FdSchemeID = 43,
+                    AccountNo = "00100200001102", OpeningDate = new DateTime(2027, 3, 28), MaturityDate = new DateTime(2029, 3, 28),
+                    InterestRate = 8m, DepositAmount = 15000m, MaturityAmount = 17400m, IsLegacyAccount = false, Status = "Active"
+                },
+                new FdAccount
+                {
+                    FdAccountID = 1103, BranchID = 1, FinancialYearID = 1, CustomerID = 1, FdSchemeID = 43,
+                    AccountNo = "00100200001103", OpeningDate = new DateTime(2025, 4, 1), MaturityDate = new DateTime(2027, 4, 1),
+                    InterestRate = 8m, DepositAmount = 20000m, LegacyAccruedInt = 1000m, MaturityAmount = 23200m, IsLegacyAccount = true, Status = "Closed"
+                }
+            );
+            db.Vouchers.AddRange(
+                new Voucher { VoucherID = 11001, BranchID = 1, VoucherNo = "REC-FD-1101", VoucherType = "Receipt", VoucherDate = new DateTime(2026, 6, 1), TotalAmount = 40000m, Status = "Approved" },
+                new Voucher { VoucherID = 11002, BranchID = 1, VoucherNo = "JV-FD-ACC-1101", VoucherType = "Journal", VoucherDate = new DateTime(2026, 12, 31), TotalAmount = 2400m, Status = "Approved" },
+                new Voucher { VoucherID = 11003, BranchID = 1, VoucherNo = "REC-FD-1102", VoucherType = "Receipt", VoucherDate = new DateTime(2027, 3, 28), TotalAmount = 15000m, Status = "Pending" },
+                new Voucher { VoucherID = 11004, BranchID = 1, VoucherNo = "PAY-FD-CLOSE-1103", VoucherType = "Payment", VoucherDate = new DateTime(2027, 3, 25), TotalAmount = 21000m, Status = "Pending" }
+            );
+            db.FdTransactions.AddRange(
+                new FdTransaction { FdTransactionID = 11001, BranchID = 1, FinancialYearID = 1, FdAccountID = 1101, VoucherID = 11001, TransactionDate = new DateTime(2026, 6, 1), TransactionType = "Opening", DebitCredit = "Cr", Amount = 40000m },
+                new FdTransaction { FdTransactionID = 11002, BranchID = 1, FinancialYearID = 1, FdAccountID = 1102, VoucherID = 11003, TransactionDate = new DateTime(2027, 3, 28), TransactionType = "Opening", DebitCredit = "Cr", Amount = 15000m },
+                new FdTransaction { FdTransactionID = 11003, BranchID = 1, FinancialYearID = 1, FdAccountID = 1103, VoucherID = 11004, TransactionDate = new DateTime(2027, 3, 25), TransactionType = "Premature_Close", DebitCredit = "Dr", Amount = 20000m }
+            );
+            db.FdInterestAccruals.Add(new FdInterestAccrual
+            {
+                AccrualID = 11001, BranchID = 1, FinancialYearID = 1, FdAccountID = 1101, VoucherID = 11002,
+                AccrualDate = new DateTime(2026, 12, 31), CalculatedDays = 214, InterestAmount = 2400m,
+                IsPosted = true, PostingTarget = "Provision"
+            });
+            await db.SaveChangesAsync();
+
+            var ctrl = CreateController(db, branchId: 1, isHo: true);
+            var fy2Json = ParseJson(await ctrl.GetModuleReport("fd", branchId: 1, financialYearId: 2));
+
+            Assert.Equal("2027-03-31", fy2Json.GetProperty("effectiveCutoffDate").GetString());
+            Assert.True(fy2Json.GetProperty("isAsOfMode").GetBoolean());
+
+            var rows = fy2Json.GetProperty("rows").EnumerateArray().ToList();
+            Assert.Equal(2, rows.Count); // FD 1101 + FD 1103 (FD 1102 Pending opening excluded!)
+
+            var row1101 = rows.First(r => r.GetProperty("id").GetInt32() == 1101);
+            Assert.Equal(40000m, row1101.GetProperty("depositAmount").GetDecimal());
+            Assert.Equal(2400m, row1101.GetProperty("legacyAccruedInt").GetDecimal());
+
+            var row1103 = rows.First(r => r.GetProperty("id").GetInt32() == 1103);
+            Assert.Equal(20000m, row1103.GetProperty("depositAmount").GetDecimal());
+            Assert.Equal("Active", row1103.GetProperty("status").GetString());
+        }
+
+        [Fact]
+        public async Task FdOpeningBalance_LegacyAccountIdFallback_SchemeCodeDropdown_AndDefaultGlFallback()
+        {
+            using var db = CreateDbContext(nameof(FdOpeningBalance_LegacyAccountIdFallback_SchemeCodeDropdown_AndDefaultGlFallback));
+
+            db.FinancialYears.Add(new FinancialYear
+            {
+                FinancialYearID = 1, YearCode = "2026-27", StartDate = new DateTime(2026, 4, 1), EndDate = new DateTime(2027, 3, 31), IsActive = true
+            });
+            db.Branches.Add(new Branch { BranchID = 1, BranchCode = "HO", BranchName = "मुख्य शाखा", BranchType = "HeadOffice", IsActive = true });
+            db.AccountGroups.Add(new AccountGroup { GroupID = 2, GroupName = "ठेवी", NatureOfGroup = "Liabilities", DisplayOrder = 1 });
+            db.Ledgers.AddRange(
+                new Ledger { LedgerID = 520, LedgerCode = "FD", LedgerName = "मुदत बंद ठेव खाते", GroupID = 2, AccountType = "Deposits", IsActive = true },
+                new Ledger { LedgerID = 521, LedgerCode = "FDINT", LedgerName = "देणे मुदत ठेव व्याज", GroupID = 2, AccountType = "Liabilities", IsActive = true }
+            );
+            db.FdSchemes.Add(new FdScheme
+            {
+                FdSchemeID = 44, SchemeCode = "FD01", SchemeName = "मुदतबंद ठेव", InterestPostingMethod = "On Principal",
+                DurationMonths = 24, InterestRate = 8.5m, FdLiabilityLedgerID = null, InterestPayableLedgerID = null, IsActive = true
+            });
+            db.Customers.Add(new Customer { CustomerID = 1, BranchID = 1, CIFNo = "CIF000001", FirstName = "कविता", LastName = "माने" });
+            db.FdAccounts.Add(new FdAccount
+            {
+                FdAccountID = 1201, BranchID = 1, FinancialYearID = 1, CustomerID = 1, FdSchemeID = 44,
+                AccountNo = "00100200001201", LegacyAccountNumber = null, ReceiptNo = null, LegacyAccountId = 715,
+                OpeningDate = new DateTime(2025, 4, 1), MaturityDate = new DateTime(2027, 4, 1),
+                InterestRate = 8.5m, DepositAmount = 50000m, LegacyAccruedInt = 2500m, MaturityAmount = 58500m,
+                IsLegacyAccount = true, Status = "Active"
+            });
+            db.BranchLedgerOpeningBalances.AddRange(
+                new BranchLedgerOpeningBalance { BranchLedgerOpeningBalanceID = 1, BranchID = 1, FinancialYearID = 1, LedgerID = 520, OpeningBalance = 50000m, OpeningBalanceType = "Cr" },
+                new BranchLedgerOpeningBalance { BranchLedgerOpeningBalanceID = 2, BranchID = 1, FinancialYearID = 1, LedgerID = 521, OpeningBalance = 2500m, OpeningBalanceType = "Cr" }
+            );
+            await db.SaveChangesAsync();
+
+            var ctrl = CreateController(db, branchId: 1, isHo: true);
+
+            // 1. Summary MUST resolve default FD GL ledger ("मुदत बंद ठेव खाते") and payable interest GL ("देणे मुदत ठेव व्याज")
+            var summaryJson = ParseJson(await ctrl.GetSummary(branchId: 1, financialYearId: 1));
+            var fdCard = summaryJson.GetProperty("modules").EnumerateArray().First(m => m.GetProperty("moduleKey").GetString() == "fd");
+            Assert.Equal(50000m, fdCard.GetProperty("principalTotal").GetDecimal());
+            Assert.Equal(50000m, fdCard.GetProperty("glOpeningTotal").GetDecimal());
+            Assert.Equal(0m, fdCard.GetProperty("difference").GetDecimal());
+            Assert.True(fdCard.GetProperty("isMatched").GetBoolean());
+            Assert.Contains("2,500.00", fdCard.GetProperty("secondaryLabel").GetString());
+
+            // 2. Module report MUST format SchemeCode - SchemeName dropdown and fallback LegacyAccountId="715"
+            var modJson = ParseJson(await ctrl.GetModuleReport("fd", branchId: 1, financialYearId: 1));
+            var options = modJson.GetProperty("filterOptions").EnumerateArray().ToList();
+            Assert.Single(options);
+            Assert.Equal("FD01 - मुदतबंद ठेव", options[0].GetProperty("name").GetString());
+
+            var rows = modJson.GetProperty("rows").EnumerateArray().ToList();
+            Assert.Single(rows);
+            Assert.Equal("715", rows[0].GetProperty("legacyAccountNo").GetString());
+            Assert.Equal("FD01", rows[0].GetProperty("schemeCode").GetString());
+        }
+
+        [Fact]
+        public async Task PutFdAccount_BlocksLegacyAmountEdit_WhenPostedAccrualOrMisExists()
+        {
+            using var db = CreateDbContext(nameof(PutFdAccount_BlocksLegacyAmountEdit_WhenPostedAccrualOrMisExists));
+
+            db.FinancialYears.Add(new FinancialYear
+            {
+                FinancialYearID = 1, YearCode = "2026-27", StartDate = new DateTime(2026, 4, 1), EndDate = new DateTime(2027, 3, 31), IsActive = true
+            });
+            db.Branches.Add(new Branch { BranchID = 1, BranchCode = "HO", BranchName = "मुख्य शाखा", BranchType = "HeadOffice", IsActive = true });
+            db.FdSchemes.Add(new FdScheme { FdSchemeID = 45, SchemeCode = "FD01", SchemeName = "मुदत ठेव", InterestPostingMethod = "On Principal", DurationMonths = 24, InterestRate = 8m, IsActive = true });
+            db.Customers.Add(new Customer { CustomerID = 1, BranchID = 1, CIFNo = "CIF000001", FirstName = "अशोक", LastName = "गडकरी" });
+            db.FdAccounts.Add(new FdAccount
+            {
+                FdAccountID = 1301, BranchID = 1, FinancialYearID = 1, CustomerID = 1, FdSchemeID = 45,
+                AccountNo = "00100200001301", OpeningDate = new DateTime(2025, 4, 1), MaturityDate = new DateTime(2027, 4, 1),
+                InterestRate = 8m, DepositAmount = 50000m, LegacyAccruedInt = 2000m, MaturityAmount = 58000m,
+                NomineeName = "जुना वारस", IsLegacyAccount = true, Status = "Active"
+            });
+            db.Vouchers.Add(new Voucher
+            {
+                VoucherID = 13001, BranchID = 1, VoucherNo = "JV-FD-ACC-1301", VoucherType = "Journal",
+                VoucherDate = new DateTime(2026, 6, 30), TotalAmount = 1000m, Status = "Approved"
+            });
+            db.FdInterestAccruals.Add(new FdInterestAccrual
+            {
+                AccrualID = 13001, BranchID = 1, FinancialYearID = 1, FdAccountID = 1301, VoucherID = 13001,
+                AccrualDate = new DateTime(2026, 6, 30), CalculatedDays = 91, InterestAmount = 1000m, IsPosted = true, PostingTarget = "Provision"
+            });
+            await db.SaveChangesAsync();
+
+            var fdCtrl = new FdAccountsController(db) { ControllerContext = CreateController(db, branchId: 1, isHo: true).ControllerContext };
+
+            // 1. Changing DepositAmount / LegacyAccruedInt after posted accrual MUST be rejected
+            var blocked = await fdCtrl.PutFdAccount(1301, new FdAccount
+            {
+                FdAccountID = 1301, BranchID = 1, CustomerID = 1, FdSchemeID = 45,
+                AccountNo = "00100200001301", OpeningDate = new DateTime(2025, 4, 1), MaturityDate = new DateTime(2027, 4, 1),
+                InterestRate = 8m, DepositAmount = 60000m, LegacyAccruedInt = 2000m, MaturityAmount = 68000m,
+                NomineeName = "जुना वारस", IsLegacyAccount = true, Status = "Active"
+            });
+            Assert.IsType<BadRequestObjectResult>(blocked);
+
+            // 2. Non-financial edit (NomineeName / Remarks only) MUST succeed while preserving DepositAmount & LegacyAccruedInt
+            var allowed = await fdCtrl.PutFdAccount(1301, new FdAccount
+            {
+                FdAccountID = 1301, BranchID = 1, CustomerID = 1, FdSchemeID = 45,
+                AccountNo = "00100200001301", OpeningDate = new DateTime(2025, 4, 1), MaturityDate = new DateTime(2027, 4, 1),
+                InterestRate = 8m, DepositAmount = 50000m, LegacyAccruedInt = 2000m, MaturityAmount = 58000m,
+                NomineeName = "नवीन वारस", Remarks = "अद्ययावत शेरा", IsLegacyAccount = true, Status = "Active"
+            });
+            Assert.IsType<OkObjectResult>(allowed);
+
+            var reloaded = await db.FdAccounts.AsNoTracking().FirstAsync(a => a.FdAccountID == 1301);
+            Assert.Equal("नवीन वारस", reloaded.NomineeName);
+            Assert.Equal(50000m, reloaded.DepositAmount);
+            Assert.Equal(2000m, reloaded.LegacyAccruedInt);
+        }
     }
 }

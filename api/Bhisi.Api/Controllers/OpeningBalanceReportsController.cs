@@ -84,28 +84,6 @@ namespace Bhisi.Api.Controllers
             return (effectiveBranchId, branchName);
         }
 
-        private sealed class PigmyAsOfRow
-        {
-            public int PigmyAccountID { get; set; }
-            public int RowId { get; set; }
-            public string AccountNo { get; set; } = string.Empty;
-            public string? LegacyAccountNumber { get; set; }
-            public string? OldAccountNo { get; set; }
-            public string CifNo { get; set; } = string.Empty;
-            public string FirstName { get; set; } = string.Empty;
-            public string MiddleName { get; set; } = string.Empty;
-            public string LastName { get; set; } = string.Empty;
-            public string BranchName { get; set; } = "मुख्य शाखा";
-            public int AgentId { get; set; }
-            public string AgentName { get; set; } = "-";
-            public string SchemeName { get; set; } = "पिग्मी योजना";
-            public DateTime AsOfDate { get; set; }
-            public decimal OpeningBalance { get; set; }
-            public decimal CurrentBalance { get; set; }
-            public bool IsPostedToLedger { get; set; }
-            public string Status { get; set; } = "Active";
-        }
-
         private static (bool UseAsOfSnapshot, DateTime EffectiveCutoffDate, DateTime InitialCutoffDate) ResolveEffectiveAsOfMode(
             FinancialYear? targetFy,
             List<FinancialYear> allFys,
@@ -127,145 +105,6 @@ namespace Bhisi.Api.Controllers
             }
 
             return (false, initialCutoff, initialCutoff);
-        }
-
-        private async Task<Dictionary<int, DateTime>> GetLatestPigmyClosureDateMapAsync()
-        {
-            var rows = await _context.PigmyAccountClosures.AsNoTracking()
-                .Select(c => new { c.PigmyAccountID, ClosureDate = c.ClosureDate.Date })
-                .ToListAsync();
-            return rows
-                .GroupBy(c => c.PigmyAccountID)
-                .ToDictionary(g => g.Key, g => g.Max(x => x.ClosureDate));
-        }
-
-        private async Task<List<PigmyAsOfRow>> GetPigmyAsOfSnapshotRowsAsync(int? effBranchId, DateTime targetAsOfDate)
-        {
-            DateTime cutoffEnd = targetAsOfDate.Date.AddDays(1);
-            var q = _context.PigmyAccounts.AsNoTracking()
-                .Where(p => p.OpeningDate < cutoffEnd);
-            if (effBranchId.HasValue)
-                q = q.Where(p => p.BranchID == effBranchId.Value);
-
-            var accounts = await q
-                .OrderBy(p => p.AccountNo)
-                .ThenBy(p => p.PigmyAccountID)
-                .Select(p => new
-                {
-                    p.PigmyAccountID,
-                    p.AccountNo,
-                    p.LegacyAccountNumber,
-                    p.OldAccountNo,
-                    CifNo = p.Customer != null ? p.Customer.CIFNo : "",
-                    FirstName = p.Customer != null ? p.Customer.FirstName : "",
-                    MiddleName = p.Customer != null ? p.Customer.MiddleName : "",
-                    LastName = p.Customer != null ? p.Customer.LastName : "",
-                    BranchName = p.Branch != null ? p.Branch.BranchName : "मुख्य शाखा",
-                    AgentId = p.PigmyAgentID,
-                    AgentName = p.PigmyAgent != null ? p.PigmyAgent.AgentName : "-",
-                    SchemeName = p.PigmyScheme != null ? p.PigmyScheme.SchemeName : "पिग्मी योजना",
-                    p.TotalDepositedAmount,
-                    p.Status
-                })
-                .ToListAsync();
-
-            if (accounts.Count == 0) return new List<PigmyAsOfRow>();
-
-            var accIds = accounts.Select(a => a.PigmyAccountID).ToList();
-            var txStats = new Dictionary<int, (int TxCount, decimal NetBalance)>();
-            var obFallback = new Dictionary<int, (int Id, decimal Amount, DateTime AsOfDate, bool Posted)>();
-
-            for (int i = 0; i < accIds.Count; i += 1000)
-            {
-                var chunk = accIds.Skip(i).Take(1000).ToList();
-                var txChunk = await _context.PigmyTransactions.AsNoTracking()
-                    .Where(t => chunk.Contains(t.PigmyAccountID) && t.TransactionDate < cutoffEnd)
-                    .GroupBy(t => t.PigmyAccountID)
-                    .Select(g => new { PigmyAccountID = g.Key, TxCount = g.Count(), Net = g.Sum(t => t.CrAmount - t.DrAmount) })
-                    .ToListAsync();
-                foreach (var x in txChunk)
-                {
-                    txStats[x.PigmyAccountID] = (x.TxCount, Math.Round(x.Net, 2, MidpointRounding.AwayFromZero));
-                }
-
-                var obChunk = await _context.PigmyOpeningBalances.AsNoTracking()
-                    .Where(o => chunk.Contains(o.PigmyAccountID) && o.AsOfDate < cutoffEnd)
-                    .Select(o => new { o.PigmyAccountID, o.PigmyOpeningBalanceID, o.MigratedBalanceAmount, o.AsOfDate, o.IsPostedToLedger })
-                    .ToListAsync();
-                foreach (var grp in obChunk.GroupBy(o => o.PigmyAccountID))
-                {
-                    var latest = grp.OrderByDescending(x => x.PigmyOpeningBalanceID).First();
-                    obFallback[grp.Key] = (latest.PigmyOpeningBalanceID, latest.MigratedBalanceAmount, latest.AsOfDate.Date, latest.IsPostedToLedger);
-                }
-            }
-
-            var closureMap = await GetLatestPigmyClosureDateMapAsync();
-            var results = new List<PigmyAsOfRow>();
-
-            foreach (var acc in accounts)
-            {
-                decimal asOfBal;
-                DateTime effectiveDate = targetAsOfDate.Date;
-                bool isPosted = true;
-
-                if (txStats.TryGetValue(acc.PigmyAccountID, out var stat) && stat.TxCount > 0)
-                {
-                    asOfBal = Math.Max(0m, stat.NetBalance);
-                }
-                else if (obFallback.TryGetValue(acc.PigmyAccountID, out var ob))
-                {
-                    asOfBal = ob.Amount;
-                    effectiveDate = ob.AsOfDate;
-                    isPosted = ob.Posted;
-                }
-                else
-                {
-                    asOfBal = 0m;
-                }
-
-                bool hasClosure = closureMap.TryGetValue(acc.PigmyAccountID, out var closeDt);
-                bool wasClosedOnOrBefore = hasClosure && closeDt <= targetAsOfDate.Date;
-                if (wasClosedOnOrBefore) continue;
-
-                string statusAsOf = string.IsNullOrWhiteSpace(acc.Status) ? "Active" : acc.Status;
-                if (string.Equals(statusAsOf, "Closed", StringComparison.OrdinalIgnoreCase))
-                {
-                    if ((hasClosure && closeDt > targetAsOfDate.Date) || (!hasClosure && asOfBal > 0.01m))
-                    {
-                        statusAsOf = "Active";
-                    }
-                    else
-                    {
-                        continue;
-                    }
-                }
-
-                if (asOfBal <= 0.01m && !obFallback.ContainsKey(acc.PigmyAccountID)) continue;
-
-                results.Add(new PigmyAsOfRow
-                {
-                    PigmyAccountID = acc.PigmyAccountID,
-                    RowId = obFallback.TryGetValue(acc.PigmyAccountID, out var obIdRow) ? obIdRow.Id : acc.PigmyAccountID,
-                    AccountNo = acc.AccountNo ?? "",
-                    LegacyAccountNumber = acc.LegacyAccountNumber,
-                    OldAccountNo = acc.OldAccountNo,
-                    CifNo = acc.CifNo ?? "",
-                    FirstName = acc.FirstName ?? "",
-                    MiddleName = acc.MiddleName ?? "",
-                    LastName = acc.LastName ?? "",
-                    BranchName = acc.BranchName ?? "मुख्य शाखा",
-                    AgentId = acc.AgentId,
-                    AgentName = acc.AgentName ?? "-",
-                    SchemeName = acc.SchemeName ?? "पिग्मी योजना",
-                    AsOfDate = effectiveDate,
-                    OpeningBalance = asOfBal,
-                    CurrentBalance = acc.TotalDepositedAmount,
-                    IsPostedToLedger = isPosted,
-                    Status = statusAsOf
-                });
-            }
-
-            return results;
         }
 
         private async Task<(int? EffectiveBranchId, string BranchName, FinancialYear? TargetFy, List<FinancialYear> AllFys)> ResolveScopeAsync(
@@ -406,38 +245,52 @@ namespace Bhisi.Api.Controllers
                 decimal savingPrincipal = savingAgg?.Principal ?? 0m;
                 decimal savingGl = SumGlBySide(branchLedgerObs, savingLedgerIds, "Cr");
 
-                // 2. FD OB (SQL GROUP BY PostingMethod — 2-4 rows max)
-                var fdQuery = _context.FdAccounts.AsNoTracking().Where(f => f.IsLegacyAccount);
-                if (effBranchId.HasValue) fdQuery = fdQuery.Where(f => f.BranchID == effBranchId.Value);
-                var fdGrouped = await fdQuery
-                    .GroupBy(f => f.FdScheme != null ? f.FdScheme.InterestPostingMethod : null)
-                    .Select(g => new
-                    {
-                        PostingMethod = g.Key,
-                        Count = g.Count(),
-                        Principal = g.Sum(f => f.DepositAmount),
-                        Accrued = g.Sum(f => f.LegacyAccruedInt)
-                    })
-                    .ToListAsync();
-                int fdCount = fdGrouped.Sum(x => x.Count);
-                decimal fdPrincipal = fdGrouped.Sum(x => x.Principal);
-                decimal fdAccrued = fdGrouped.Sum(x => x.Accrued);
-                decimal fdCompoundCap = fdGrouped
-                    .Where(x => FdOpeningBalanceSyncHelper.IsCompoundCapitalizedMethod(x.PostingMethod))
-                    .Sum(x => x.Accrued);
-                var fdSchemeLiabIds = await _context.FdSchemes.AsNoTracking()
-                    .Where(s => s.FdLiabilityLedgerID.HasValue && s.FdLiabilityLedgerID.Value > 0)
-                    .Select(s => s.FdLiabilityLedgerID!.Value)
-                    .Distinct()
-                    .ToListAsync();
+                // 2. FD OB (Initial OB + Multi-Year / Custom As-Of Snapshot with GL Fallback & Payable Interest GL)
+                var fdSnapshots = useAsOfSnapshot
+                    ? await FdOpeningQueryHelper.GetAsOfSnapshotsAsync(_context, effBranchId, effectiveCutoffDate)
+                    : await FdOpeningQueryHelper.GetInitialOpeningSnapshotsAsync(_context, effBranchId, initialCutoffDate);
+                int fdCount = fdSnapshots.Count;
+                decimal fdPrincipal = Math.Round(fdSnapshots.Sum(x => x.DepositAmount), 2, MidpointRounding.AwayFromZero);
+                decimal fdAccrued = Math.Round(fdSnapshots.Sum(x => x.AccruedInterest), 2, MidpointRounding.AwayFromZero);
+                decimal fdCompareTarget = Math.Round(fdSnapshots.Sum(x => x.CapitalizedTotal), 2, MidpointRounding.AwayFromZero);
+                var fdSchemeLiabIds = await FdOpeningQueryHelper.ResolveFdLiabilityLedgerIdsAsync(_context);
+                var fdPayableLedgerIds = await FdOpeningQueryHelper.ResolveFdPayableLedgerIdsAsync(_context);
                 decimal fdGl = SumGlBySide(branchLedgerObs, fdSchemeLiabIds, "Cr");
+                decimal fdInterestGl = SumGlBySide(branchLedgerObs, fdPayableLedgerIds, "Cr");
 
                 // 3. RD OB (Supports mid-year e.g. 30/06/2025, initial FY, later FY e.g. 2027-28, and custom asOfDate)
-                var rdLedgerIds = await _context.RdSchemes.AsNoTracking()
+                var rdSchemesMeta = await _context.RdSchemes.AsNoTracking()
+                    .Select(s => new { s.RdSchemeID, s.SchemeName, s.RdLiabilityLedgerID, s.InterestPayableLedgerID })
+                    .ToListAsync();
+                var rdLedgerIds = rdSchemesMeta
                     .Where(s => s.RdLiabilityLedgerID.HasValue && s.RdLiabilityLedgerID.Value > 0)
                     .Select(s => s.RdLiabilityLedgerID!.Value)
                     .Distinct()
-                    .ToListAsync();
+                    .ToList();
+                if (rdSchemesMeta.Any(s => !s.RdLiabilityLedgerID.HasValue || s.RdLiabilityLedgerID.Value <= 0))
+                {
+                    var fallbackRdLedgerIds = await _context.Ledgers.AsNoTracking()
+                        .Where(l =>
+                            l.AccountType == "RD" ||
+                            l.AccountType == "RecurringDeposit" ||
+                            (l.LedgerName != null && (
+                                l.LedgerName.Contains("आवर्ती ठेव") ||
+                                l.LedgerName.Contains("रिकरींग ठेव") ||
+                                l.LedgerName.Contains("रिकारींग ठेव") ||
+                                l.LedgerName.Contains("आरडी ठेव") ||
+                                l.LedgerName.Contains("Recurring"))))
+                        .Select(l => l.LedgerID)
+                        .ToListAsync();
+                    foreach (var fid in fallbackRdLedgerIds)
+                    {
+                        if (!rdLedgerIds.Contains(fid)) rdLedgerIds.Add(fid);
+                    }
+                }
+                var rdPayableLedgerIds = rdSchemesMeta
+                    .Where(s => s.InterestPayableLedgerID.HasValue && s.InterestPayableLedgerID.Value > 0)
+                    .Select(s => s.InterestPayableLedgerID!.Value)
+                    .Distinct()
+                    .ToList();
                 int rdCount;
                 decimal rdPrincipal;
                 decimal rdAccrued;
@@ -457,65 +310,44 @@ namespace Bhisi.Api.Controllers
                     rdAccrued = Math.Round(rdLegacyMap.Values.Sum(s => s.LegacyAccruedInt), 2, MidpointRounding.AwayFromZero);
                 }
                 decimal rdGl = SumGlBySide(branchLedgerObs, rdLedgerIds, "Cr");
+                decimal rdInterestGl = SumGlBySide(branchLedgerObs, rdPayableLedgerIds, "Cr");
 
                 // 4. Pigmy OB (Supports mid-year AsOfDate e.g. 30/06/2025, later FY e.g. 2027-28, and custom asOfDate)
-                var pigmyLedgerIds = await _context.PigmySchemes.AsNoTracking()
-                    .Where(s => s.PigmyLiabilityLedgerID.HasValue && s.PigmyLiabilityLedgerID.Value > 0)
-                    .Select(s => s.PigmyLiabilityLedgerID!.Value)
+                var pigmyLedgerIds = await PigmyOpeningQueryHelper.ResolvePigmyLiabilityLedgerIdsAsync(_context);
+                var pigmyPayableLedgerIds = await _context.PigmySchemes.AsNoTracking()
+                    .Where(s => s.InterestPayableLedgerID.HasValue && s.InterestPayableLedgerID.Value > 0)
+                    .Select(s => s.InterestPayableLedgerID!.Value)
                     .Distinct()
                     .ToListAsync();
-                int pigmyCount;
-                decimal pigmyPrincipal;
-                if (useAsOfSnapshot)
-                {
-                    var pigmyAsOfRows = await GetPigmyAsOfSnapshotRowsAsync(effBranchId, effectiveCutoffDate);
-                    pigmyCount = pigmyAsOfRows.Count;
-                    pigmyPrincipal = Math.Round(pigmyAsOfRows.Sum(p => p.OpeningBalance), 2, MidpointRounding.AwayFromZero);
-                }
-                else
-                {
-                    var closureDateMap = await GetLatestPigmyClosureDateMapAsync();
-                    var pigmyQuery = _context.PigmyOpeningBalances.AsNoTracking().AsQueryable();
-                    if (effBranchId.HasValue)
-                        pigmyQuery = pigmyQuery.Where(p => p.PigmyAccount != null && p.PigmyAccount.BranchID == effBranchId.Value);
-                    var pigmyRawObs = await pigmyQuery
-                        .Select(p => new { p.PigmyAccountID, p.PigmyOpeningBalanceID, p.MigratedBalanceAmount, AsOfDate = p.AsOfDate.Date })
-                        .ToListAsync();
-                    var pigmyLatestObs = pigmyRawObs
-                        .GroupBy(p => p.PigmyAccountID)
-                        .Select(g => g.OrderByDescending(x => x.PigmyOpeningBalanceID).First())
-                        .Where(p =>
-                        {
-                            DateTime accCutoff = p.AsOfDate > initialCutoffDate ? p.AsOfDate : initialCutoffDate;
-                            return !closureDateMap.TryGetValue(p.PigmyAccountID, out var cDt) || cDt > accCutoff;
-                        })
-                        .ToList();
-                    pigmyCount = pigmyLatestObs.Count;
-                    pigmyPrincipal = Math.Round(pigmyLatestObs.Sum(p => p.MigratedBalanceAmount), 2, MidpointRounding.AwayFromZero);
-                }
+                var pigmySnapshots = useAsOfSnapshot
+                    ? await PigmyOpeningQueryHelper.GetAsOfSnapshotsAsync(_context, effBranchId, effectiveCutoffDate)
+                    : await PigmyOpeningQueryHelper.GetInitialOpeningSnapshotsAsync(_context, effBranchId, initialCutoffDate);
+                int pigmyCount = pigmySnapshots.Count;
+                decimal pigmyPrincipal = Math.Round(pigmySnapshots.Sum(p => p.OpeningBalance), 2, MidpointRounding.AwayFromZero);
                 decimal pigmyGl = SumGlBySide(branchLedgerObs, pigmyLedgerIds, "Cr");
+                decimal pigmyInterestGl = SumGlBySide(branchLedgerObs, pigmyPayableLedgerIds, "Cr");
 
-                // 5. Loan OB (SQL COUNT + SUM)
-                var loanQuery = _context.LoanAccounts.AsNoTracking().Where(l => l.IsOpeningBalance);
-                if (effBranchId.HasValue) loanQuery = loanQuery.Where(l => l.BranchID == effBranchId.Value);
-                var loanAgg = await loanQuery
-                    .GroupBy(_ => 1)
-                    .Select(g => new
-                    {
-                        Count = g.Count(),
-                        Principal = g.Sum(l => l.PrincipalBalance),
-                        Interest = g.Sum(l => l.InterestBalance + l.OverdueInterestBalance)
-                    })
-                    .FirstOrDefaultAsync();
-                var loanLedgerIds = await _context.LoanRates.AsNoTracking()
+                // 5. Loan OB (Immutable Opening Snapshot / Multi-Year As-Of Snapshot)
+                var loanSnapshots = await LoanOpeningQueryHelper.GetLoanSnapshotsAsync(
+                    _context, effBranchId, effectiveCutoffDate, useAsOfSnapshot);
+                var loanRateLedgers = await _context.LoanRates.AsNoTracking()
+                    .Select(r => new { r.LoanLedgerID, r.ReceivableInterestLedgerID })
+                    .ToListAsync();
+                var loanLedgerIds = loanRateLedgers
                     .Where(r => r.LoanLedgerID.HasValue && r.LoanLedgerID.Value > 0)
                     .Select(r => r.LoanLedgerID!.Value)
                     .Distinct()
-                    .ToListAsync();
-                int loanCount = loanAgg?.Count ?? 0;
-                decimal loanPrincipal = loanAgg?.Principal ?? 0m;
-                decimal loanInterest = loanAgg?.Interest ?? 0m;
+                    .ToList();
+                var loanReceivableIntLedgerIds = loanRateLedgers
+                    .Where(r => r.ReceivableInterestLedgerID.HasValue && r.ReceivableInterestLedgerID.Value > 0)
+                    .Select(r => r.ReceivableInterestLedgerID!.Value)
+                    .Distinct()
+                    .ToList();
+                int loanCount = loanSnapshots.Count;
+                decimal loanPrincipal = Math.Round(loanSnapshots.Sum(l => l.OpeningPrincipalBalance), 2, MidpointRounding.AwayFromZero);
+                decimal loanInterest = Math.Round(loanSnapshots.Sum(l => l.OpeningInterestBalance + l.OpeningOverdueInterestBalance), 2, MidpointRounding.AwayFromZero);
                 decimal loanGl = SumGlBySide(branchLedgerObs, loanLedgerIds, "Dr");
+                decimal loanInterestGl = SumGlBySide(branchLedgerObs, loanReceivableIntLedgerIds, "Dr");
 
                 // 6. Share OB (SQL COUNT + SUM)
                 var shareQuery = _context.ShareAccounts.AsNoTracking().Where(s => s.TotalShareCount > 0);
@@ -655,10 +487,18 @@ namespace Bhisi.Api.Controllers
                 var modules = new List<object>
                 {
                     BuildCard("saving", "बचत खाते शिल्लक", "Saving OB", "Cr", savingCount, savingPrincipal, 0m, "-", savingPrincipal, savingGl),
-                    BuildCard("fd", "मुदत ठेव शिल्लक (FD)", "FD OB", "Cr", fdCount, fdPrincipal, fdAccrued, "साचलेले व्याज", fdPrincipal + fdCompoundCap, fdGl),
-                    BuildCard("rd", "आवर्ती ठेव शिल्लक (RD)", "RD OB", "Cr", rdCount, rdPrincipal, rdAccrued, "साचलेले व्याज", rdPrincipal, rdGl),
-                    BuildCard("pigmy", "पिग्मी ठेव शिल्लक", "Pigmy OB", "Cr", pigmyCount, pigmyPrincipal, 0m, "-", pigmyPrincipal, pigmyGl),
-                    BuildCard("loan", "कर्ज बाकी शिल्लक", "Loan OB", "Dr", loanCount, loanPrincipal, loanInterest, "व्याज + दंड बाकी", loanPrincipal, loanGl),
+                    BuildCard("fd", "मुदत ठेव शिल्लक (FD)", "FD OB", "Cr", fdCount, fdPrincipal, fdAccrued,
+                        fdInterestGl > 0m ? $"साचलेले व्याज (देणे व्याज GL: ₹{fdInterestGl:N2})" : "साचलेले व्याज",
+                        fdCompareTarget, fdGl),
+                    BuildCard("rd", "आवर्ती ठेव शिल्लक (RD)", "RD OB", "Cr", rdCount, rdPrincipal, rdAccrued,
+                        rdInterestGl > 0m ? $"साचलेले व्याज (देणे व्याज GL: ₹{rdInterestGl:N2})" : "साचलेले व्याज",
+                        rdPrincipal, rdGl),
+                    BuildCard("pigmy", "पिग्मी ठेव शिल्लक", "Pigmy OB", "Cr", pigmyCount, pigmyPrincipal, pigmyInterestGl,
+                        pigmyInterestGl > 0m ? $"देणे पिग्मी व्याज GL: ₹{pigmyInterestGl:N2}" : "-",
+                        pigmyPrincipal, pigmyGl),
+                    BuildCard("loan", "कर्ज बाकी शिल्लक", "Loan OB", "Dr", loanCount, loanPrincipal, loanInterest,
+                        loanInterestGl > 0m ? $"व्याज + दंड बाकी (येणे व्याज GL: ₹{loanInterestGl:N2})" : "व्याज + दंड बाकी",
+                        loanPrincipal, loanGl),
                     BuildCard("share", "शेअर (भाग भांडवल) शिल्लक", "Share OB", "Cr", shareCount, sharePrincipal, shareDividend, "देय लाभांश", sharePrincipal, shareGl),
                     BuildCard("investment", "गुंतवणूक शिल्लक", "Investment OB", "Dr", invCount, invPrincipal, invAccrued, "साचलेले व्याज", invPrincipal, invGl),
                     BuildCard("deadstock", "डेडस्टॉक / मालमत्ता शिल्लक", "Deadstock OB", "Dr", assetCount, assetWdv, assetDep, "साचलेला घसारा", assetWdv > 0 ? assetWdv : assetGross, assetGl),
@@ -833,91 +673,86 @@ namespace Bhisi.Api.Controllers
 
                     case "fd":
                     {
-                        var baseQ = _context.FdAccounts.AsNoTracking().Where(f => f.IsLegacyAccount);
-                        if (effBranchId.HasValue) baseQ = baseQ.Where(f => f.BranchID == effBranchId.Value);
+                        var snapshots = useAsOfSnapshot
+                            ? await FdOpeningQueryHelper.GetAsOfSnapshotsAsync(_context, effBranchId, effectiveCutoffDate)
+                            : await FdOpeningQueryHelper.GetInitialOpeningSnapshotsAsync(_context, effBranchId, initialCutoffDate);
 
-                        var filterOptions = await baseQ
+                        var filterOptions = snapshots
                             .GroupBy(f => new
                             {
                                 Id = f.FdSchemeID,
-                                Name = f.FdScheme != null ? f.FdScheme.SchemeName : "मुदत ठेव योजना"
+                                Code = f.SchemeCode,
+                                Name = FdOpeningQueryHelper.FormatSchemeDropdownLabel(f.SchemeCode, f.SchemeName)
                             })
-                            .Select(g => new { id = g.Key.Id, name = g.Key.Name ?? "मुदत ठेव योजना", count = g.Count() })
-                            .OrderBy(x => x.name)
-                            .ToListAsync();
+                            .Select(g => new { id = g.Key.Id, code = g.Key.Code, name = g.Key.Name, count = g.Count() })
+                            .OrderBy(x => x.code)
+                            .ThenBy(x => x.name)
+                            .Select(x => new { x.id, x.name, x.count })
+                            .ToList();
 
-                        var q = baseQ;
+                        IEnumerable<FdOpeningSnapshotRow> filtered = snapshots;
                         if (schemeId.HasValue && schemeId.Value > 0)
-                            q = q.Where(f => f.FdSchemeID == schemeId.Value);
+                            filtered = filtered.Where(f => f.FdSchemeID == schemeId.Value);
+
                         if (hasStatusFilter)
                         {
-                            q = statusLower == "active"
-                                ? q.Where(f => f.Status == null || f.Status == "" || f.Status.ToLower() == "active")
-                                : q.Where(f => f.Status != null && f.Status.ToLower() == statusLower);
+                            if (statusLower == "closed")
+                            {
+                                filtered = filtered.Where(f =>
+                                    string.Equals(f.StatusAsOf, "Closed", StringComparison.OrdinalIgnoreCase) ||
+                                    string.Equals(f.CurrentStatus, "Closed", StringComparison.OrdinalIgnoreCase) ||
+                                    string.Equals(f.CurrentStatus, "Renewed", StringComparison.OrdinalIgnoreCase));
+                            }
+                            else if (statusLower == "active")
+                            {
+                                filtered = filtered.Where(f =>
+                                    string.IsNullOrWhiteSpace(f.StatusAsOf) ||
+                                    string.Equals(f.StatusAsOf, "Active", StringComparison.OrdinalIgnoreCase));
+                            }
+                            else
+                            {
+                                filtered = filtered.Where(f =>
+                                    string.Equals(f.StatusAsOf, statusNorm, StringComparison.OrdinalIgnoreCase) ||
+                                    string.Equals(f.CurrentStatus, statusNorm, StringComparison.OrdinalIgnoreCase));
+                            }
                         }
 
-                        var raw = await q
-                            .OrderBy(f => f.AccountNo)
-                            .ThenBy(f => f.FdAccountID)
-                            .Select(f => new
-                            {
-                                f.FdAccountID,
-                                f.AccountNo,
-                                f.LegacyAccountNumber,
-                                f.ReceiptNo,
-                                CifNo = f.Customer != null ? f.Customer.CIFNo : "",
-                                FirstName = f.Customer != null ? f.Customer.FirstName : "",
-                                MiddleName = f.Customer != null ? f.Customer.MiddleName : "",
-                                LastName = f.Customer != null ? f.Customer.LastName : "",
-                                BranchName = f.Branch != null ? f.Branch.BranchName : "मुख्य शाखा",
-                                SchemeName = f.FdScheme != null ? f.FdScheme.SchemeName : "मुदत ठेव योजना",
-                                PostingMethod = f.FdScheme != null ? f.FdScheme.InterestPostingMethod : null,
-                                f.OpeningDate,
-                                f.MaturityDate,
-                                f.InterestRate,
-                                f.DepositAmount,
-                                f.LegacyAccruedInt,
-                                f.MaturityAmount,
-                                f.LastInterestPostingDate,
-                                f.Status
-                            })
-                            .ToListAsync();
-
-                        var filtered = raw.AsEnumerable();
                         if (!string.IsNullOrEmpty(searchNorm))
                         {
                             filtered = filtered.Where(f =>
                                 (f.AccountNo ?? "").ToLowerInvariant().Contains(searchNorm) ||
-                                (f.LegacyAccountNumber ?? "").ToLowerInvariant().Contains(searchNorm) ||
-                                (f.ReceiptNo ?? "").ToLowerInvariant().Contains(searchNorm) ||
+                                (f.RawAccountNo ?? "").ToLowerInvariant().Contains(searchNorm) ||
+                                (f.LegacyAccountNo ?? "").ToLowerInvariant().Contains(searchNorm) ||
                                 (f.CifNo ?? "").ToLowerInvariant().Contains(searchNorm) ||
-                                FormatName(f.FirstName, f.MiddleName, f.LastName).ToLowerInvariant().Contains(searchNorm));
+                                (f.SchemeCode ?? "").ToLowerInvariant().Contains(searchNorm) ||
+                                (f.SchemeName ?? "").ToLowerInvariant().Contains(searchNorm) ||
+                                (f.CustomerName ?? "").ToLowerInvariant().Contains(searchNorm));
                         }
 
-                        var rows = filtered.Select((f, idx) =>
+                        var rows = filtered.Select((f, idx) => new
                         {
-                            bool isComp = FdOpeningBalanceSyncHelper.IsCompoundCapitalizedMethod(f.PostingMethod);
-                            decimal capTotal = isComp ? (f.DepositAmount + f.LegacyAccruedInt) : f.DepositAmount;
-                            return new
-                            {
-                                srNo = idx + 1,
-                                id = f.FdAccountID,
-                                accountNo = AccountNumberHelper.Format14Digit(f.AccountNo),
-                                legacyAccountNo = f.LegacyAccountNumber ?? f.ReceiptNo ?? "",
-                                cifNo = f.CifNo ?? "",
-                                customerName = FormatName(f.FirstName, f.MiddleName, f.LastName),
-                                branchName = f.BranchName ?? "मुख्य शाखा",
-                                schemeName = f.SchemeName ?? "मुदत ठेव योजना",
-                                openingDate = f.OpeningDate.ToString("yyyy-MM-dd"),
-                                maturityDate = f.MaturityDate.ToString("yyyy-MM-dd"),
-                                interestRate = f.InterestRate,
-                                depositAmount = f.DepositAmount,
-                                legacyAccruedInt = f.LegacyAccruedInt,
-                                capitalizedTotal = capTotal,
-                                maturityAmount = f.MaturityAmount > 0 ? f.MaturityAmount : (f.DepositAmount + f.LegacyAccruedInt),
-                                lastInterestDate = f.LastInterestPostingDate.HasValue ? f.LastInterestPostingDate.Value.ToString("yyyy-MM-dd") : "",
-                                status = string.IsNullOrWhiteSpace(f.Status) ? "Active" : f.Status
-                            };
+                            srNo = idx + 1,
+                            id = f.FdAccountID,
+                            accountNo = f.AccountNo,
+                            legacyAccountNo = f.LegacyAccountNo,
+                            cifNo = f.CifNo,
+                            customerName = f.CustomerName,
+                            branchName = f.BranchName,
+                            schemeCode = f.SchemeCode,
+                            schemeName = f.SchemeName,
+                            postingMethod = f.PostingMethod,
+                            isCompound = f.IsCompound,
+                            openingDate = f.OpeningDate.ToString("yyyy-MM-dd"),
+                            maturityDate = f.MaturityDate.ToString("yyyy-MM-dd"),
+                            interestRate = f.InterestRate,
+                            depositAmount = f.DepositAmount,
+                            legacyAccruedInt = f.AccruedInterest,
+                            capitalizedTotal = f.CapitalizedTotal,
+                            currentBalance = f.CurrentBalance,
+                            maturityAmount = f.MaturityAmount,
+                            lastInterestDate = f.LastInterestPostingDate.HasValue ? f.LastInterestPostingDate.Value.ToString("yyyy-MM-dd") : "",
+                            status = f.StatusAsOf,
+                            currentStatus = f.CurrentStatus
                         }).ToList();
 
                         return Ok(new
@@ -937,6 +772,7 @@ namespace Bhisi.Api.Controllers
                                 depositAmount = Math.Round(rows.Sum(r => r.depositAmount), 2),
                                 legacyAccruedInt = Math.Round(rows.Sum(r => r.legacyAccruedInt), 2),
                                 capitalizedTotal = Math.Round(rows.Sum(r => r.capitalizedTotal), 2),
+                                currentBalance = Math.Round(rows.Sum(r => r.currentBalance), 2),
                                 maturityAmount = Math.Round(rows.Sum(r => r.maturityAmount), 2)
                             },
                             rows
@@ -945,8 +781,8 @@ namespace Bhisi.Api.Controllers
 
                     case "rd":
                     {
-                        Dictionary<int, (decimal ObPrincipal, int ObPaidInst, DateTime ObAsOfDate, string StatusAsOf)> rdComputed;
-                        IQueryable<RdAccount> baseQ;
+                        Dictionary<int, (decimal ObPrincipal, int ObPaidInst, DateTime ObAsOfDate, decimal ObAccruedInt, string StatusAsOf)> rdComputed;
+                        List<int> targetRdIds;
 
                         if (useAsOfSnapshot)
                         {
@@ -954,47 +790,70 @@ namespace Bhisi.Api.Controllers
                                 _context, effectiveCutoffDate, effBranchId);
                             rdComputed = snaps.ToDictionary(
                                 s => s.RdAccountID,
-                                s => (s.DepositedAmountAsOf, s.PaidInstallmentsAsOf, effectiveCutoffDate, s.StatusAsOf));
-                            var liveIds = rdComputed.Keys.ToList();
-                            baseQ = _context.RdAccounts.AsNoTracking().Where(r => liveIds.Contains(r.RdAccountID));
+                                s => (s.DepositedAmountAsOf, s.PaidInstallmentsAsOf, effectiveCutoffDate, s.LegacyAccruedInt, s.StatusAsOf));
+                            targetRdIds = rdComputed.Keys.ToList();
                         }
                         else
                         {
                             var legacyMap = await RdDepositQueryHelper.GetLegacyMigrationOpeningMapAsync(_context, effBranchId);
                             rdComputed = legacyMap.ToDictionary(
                                 kv => kv.Key,
-                                kv => (kv.Value.OpeningBalance, kv.Value.OpeningPaidInstallments, kv.Value.OpeningAsOfDate, string.Empty));
-                            baseQ = _context.RdAccounts.AsNoTracking().Where(r => r.IsLegacyAccount);
-                            if (effBranchId.HasValue) baseQ = baseQ.Where(r => r.BranchID == effBranchId.Value);
+                                kv => (kv.Value.OpeningBalance, kv.Value.OpeningPaidInstallments, kv.Value.OpeningAsOfDate, kv.Value.LegacyAccruedInt, kv.Value.StatusAsOf));
+                            targetRdIds = rdComputed.Keys.ToList();
                         }
 
-                        var filterOptions = await baseQ
+                        var baseQ = targetRdIds.Count > 0
+                            ? _context.RdAccounts.AsNoTracking().Where(r => targetRdIds.Contains(r.RdAccountID))
+                            : _context.RdAccounts.AsNoTracking().Where(r => false);
+
+                        static string FormatRdSchemeDropdownLabel(string? code, string? schemeName)
+                        {
+                            string cleanCode = (code ?? string.Empty).Trim();
+                            string cleanName = string.IsNullOrWhiteSpace(schemeName) ? "आवर्ती ठेव योजना" : schemeName.Trim();
+                            return string.IsNullOrEmpty(cleanCode) ? cleanName : $"{cleanCode} - {cleanName}";
+                        }
+
+                        static long ExtractRdSortKey(string? accNo)
+                        {
+                            if (string.IsNullOrWhiteSpace(accNo)) return long.MaxValue;
+                            string digits = new string(accNo.Where(char.IsDigit).ToArray());
+                            return digits.Length > 0 && long.TryParse(digits, out long parsed) ? parsed : long.MaxValue;
+                        }
+
+                        var filterRaw = await baseQ
                             .GroupBy(r => new
                             {
                                 Id = r.RdSchemeID,
-                                Name = r.RdScheme != null ? r.RdScheme.SchemeName : "आवर्ती ठेव योजना"
+                                Code = r.RdScheme != null ? (r.RdScheme.SchemeCode ?? "") : "",
+                                Name = r.RdScheme != null ? (r.RdScheme.SchemeName ?? "आवर्ती ठेव योजना") : "आवर्ती ठेव योजना"
                             })
-                            .Select(g => new { id = g.Key.Id, name = g.Key.Name ?? "आवर्ती ठेव योजना", count = g.Count() })
-                            .OrderBy(x => x.name)
+                            .Select(g => new { id = g.Key.Id, code = g.Key.Code, name = g.Key.Name, count = g.Count() })
                             .ToListAsync();
+
+                        var filterOptions = filterRaw
+                            .Select(x => new { x.id, code = (x.code ?? "").Trim(), name = FormatRdSchemeDropdownLabel(x.code, x.name), x.count })
+                            .OrderBy(x => x.code)
+                            .ThenBy(x => x.name)
+                            .Select(x => new { x.id, x.name, x.count })
+                            .ToList();
 
                         var q = baseQ;
                         if (schemeId.HasValue && schemeId.Value > 0)
                             q = q.Where(r => r.RdSchemeID == schemeId.Value);
 
                         var raw = await q
-                            .OrderBy(r => r.AccountNo)
-                            .ThenBy(r => r.RdAccountID)
                             .Select(r => new
                             {
                                 r.RdAccountID,
                                 r.AccountNo,
                                 r.LegacyAccountNumber,
+                                r.LegacyAccountId,
                                 CifNo = r.Customer != null ? r.Customer.CIFNo : "",
                                 FirstName = r.Customer != null ? r.Customer.FirstName : "",
                                 MiddleName = r.Customer != null ? r.Customer.MiddleName : "",
                                 LastName = r.Customer != null ? r.Customer.LastName : "",
                                 BranchName = r.Branch != null ? r.Branch.BranchName : "मुख्य शाखा",
+                                SchemeCode = r.RdScheme != null ? (r.RdScheme.SchemeCode ?? "") : "",
                                 SchemeName = r.RdScheme != null ? r.RdScheme.SchemeName : "आवर्ती ठेव योजना",
                                 r.OpeningDate,
                                 r.MaturityDate,
@@ -1014,34 +873,61 @@ namespace Bhisi.Api.Controllers
                             decimal obPrincipal = hasComp ? comp.ObPrincipal : r.TotalDepositedAmount;
                             int obPaidInst = hasComp ? comp.ObPaidInst : r.TotalPaidInstallments;
                             DateTime obDate = hasComp ? comp.ObAsOfDate : r.OpeningDate.Date;
+                            decimal obAccrued = hasComp ? comp.ObAccruedInt : r.LegacyAccruedInt;
+                            string liveStatus = string.IsNullOrWhiteSpace(r.Status) ? "Active" : r.Status.Trim();
                             string rowStatus = hasComp && !string.IsNullOrWhiteSpace(comp.StatusAsOf)
                                 ? comp.StatusAsOf
-                                : (string.IsNullOrWhiteSpace(r.Status) ? "Active" : r.Status);
+                                : liveStatus;
+                            decimal liveCurrentBal = FdDepositQueryHelper.IsLiveDepositStatus(liveStatus)
+                                ? Math.Round(r.TotalDepositedAmount, 2, MidpointRounding.AwayFromZero)
+                                : 0m;
+                            string resolvedLegacyNo = !string.IsNullOrWhiteSpace(r.LegacyAccountNumber)
+                                ? r.LegacyAccountNumber.Trim()
+                                : (r.LegacyAccountId.HasValue && r.LegacyAccountId.Value > 0 ? r.LegacyAccountId.Value.ToString() : "");
+
                             return new
                             {
                                 r.RdAccountID,
                                 r.AccountNo,
-                                r.LegacyAccountNumber,
+                                LegacyAccountNumber = resolvedLegacyNo,
                                 r.CifNo,
                                 CustomerName = FormatName(r.FirstName, r.MiddleName, r.LastName),
                                 r.BranchName,
-                                r.SchemeName,
+                                SchemeCode = (r.SchemeCode ?? "").Trim(),
+                                SchemeName = string.IsNullOrWhiteSpace(r.SchemeName) ? "आवर्ती ठेव योजना" : r.SchemeName.Trim(),
                                 r.OpeningDate,
                                 r.MaturityDate,
                                 r.InstallmentAmount,
                                 ObPaidInst = obPaidInst,
                                 r.InterestRate,
                                 ObPrincipal = obPrincipal,
-                                CurrentBalance = r.TotalDepositedAmount,
+                                CurrentBalance = liveCurrentBal,
                                 ObAsOfDate = obDate,
-                                r.LegacyAccruedInt,
+                                LegacyAccruedInt = obAccrued,
                                 r.MaturityAmount,
-                                Status = rowStatus
+                                Status = rowStatus,
+                                CurrentStatus = liveStatus
                             };
-                        });
+                        })
+                        .OrderBy(r => r.SchemeName)
+                        .ThenBy(r => ExtractRdSortKey(r.AccountNo))
+                        .ThenBy(r => r.AccountNo)
+                        .ThenBy(r => r.RdAccountID)
+                        .AsEnumerable();
 
                         if (hasStatusFilter)
-                            mapped = mapped.Where(r => string.Equals(r.Status, statusNorm, StringComparison.OrdinalIgnoreCase));
+                        {
+                            if (statusLower == "closed")
+                            {
+                                mapped = mapped.Where(r =>
+                                    r.Status.StartsWith("closed", StringComparison.OrdinalIgnoreCase) ||
+                                    r.CurrentStatus.StartsWith("closed", StringComparison.OrdinalIgnoreCase));
+                            }
+                            else
+                            {
+                                mapped = mapped.Where(r => string.Equals(r.Status, statusNorm, StringComparison.OrdinalIgnoreCase));
+                            }
+                        }
 
                         if (!string.IsNullOrEmpty(searchNorm))
                         {
@@ -1049,6 +935,8 @@ namespace Bhisi.Api.Controllers
                                 (r.AccountNo ?? "").ToLowerInvariant().Contains(searchNorm) ||
                                 (r.LegacyAccountNumber ?? "").ToLowerInvariant().Contains(searchNorm) ||
                                 (r.CifNo ?? "").ToLowerInvariant().Contains(searchNorm) ||
+                                (r.SchemeCode ?? "").ToLowerInvariant().Contains(searchNorm) ||
+                                (r.SchemeName ?? "").ToLowerInvariant().Contains(searchNorm) ||
                                 r.CustomerName.ToLowerInvariant().Contains(searchNorm));
                         }
 
@@ -1056,12 +944,13 @@ namespace Bhisi.Api.Controllers
                         {
                             srNo = idx + 1,
                             id = r.RdAccountID,
-                            accountNo = r.AccountNo,
-                            legacyAccountNo = r.LegacyAccountNumber ?? "",
+                            accountNo = AccountNumberHelper.Format14Digit(r.AccountNo),
+                            legacyAccountNo = r.LegacyAccountNumber,
                             cifNo = r.CifNo ?? "",
                             customerName = r.CustomerName,
                             branchName = r.BranchName ?? "मुख्य शाखा",
-                            schemeName = r.SchemeName ?? "आवर्ती ठेव योजना",
+                            schemeCode = r.SchemeCode,
+                            schemeName = r.SchemeName,
                             openingDate = r.OpeningDate.ToString("yyyy-MM-dd"),
                             asOfDate = r.ObAsOfDate.ToString("yyyy-MM-dd"),
                             maturityDate = r.MaturityDate.ToString("yyyy-MM-dd"),
@@ -1072,7 +961,8 @@ namespace Bhisi.Api.Controllers
                             currentBalance = r.CurrentBalance,
                             legacyAccruedInt = r.LegacyAccruedInt,
                             maturityAmount = r.MaturityAmount,
-                            status = r.Status
+                            status = r.Status,
+                            currentStatus = r.CurrentStatus
                         }).ToList();
 
                         return Ok(new
@@ -1101,77 +991,9 @@ namespace Bhisi.Api.Controllers
 
                     case "pigmy":
                     {
-                        List<PigmyAsOfRow> deduped;
-                        if (useAsOfSnapshot)
-                        {
-                            deduped = await GetPigmyAsOfSnapshotRowsAsync(effBranchId, effectiveCutoffDate);
-                        }
-                        else
-                        {
-                            var closureDateMap = await GetLatestPigmyClosureDateMapAsync();
-                            var baseQ = _context.PigmyOpeningBalances.AsNoTracking().AsQueryable();
-                            if (effBranchId.HasValue)
-                                baseQ = baseQ.Where(p => p.PigmyAccount != null && p.PigmyAccount.BranchID == effBranchId.Value);
-
-                            var allRaw = await baseQ
-                                .OrderBy(p => p.PigmyAccount != null ? p.PigmyAccount.AccountNo : "")
-                                .ThenBy(p => p.PigmyOpeningBalanceID)
-                                .Select(p => new
-                                {
-                                    p.PigmyAccountID,
-                                    p.PigmyOpeningBalanceID,
-                                    AccountNo = p.PigmyAccount != null ? p.PigmyAccount.AccountNo : "",
-                                    LegacyAccountNumber = p.PigmyAccount != null ? p.PigmyAccount.LegacyAccountNumber : null,
-                                    OldAccountNo = p.PigmyAccount != null ? p.PigmyAccount.OldAccountNo : null,
-                                    CifNo = p.PigmyAccount != null && p.PigmyAccount.Customer != null ? p.PigmyAccount.Customer.CIFNo : "",
-                                    FirstName = p.PigmyAccount != null && p.PigmyAccount.Customer != null ? p.PigmyAccount.Customer.FirstName : "",
-                                    MiddleName = p.PigmyAccount != null && p.PigmyAccount.Customer != null ? p.PigmyAccount.Customer.MiddleName : "",
-                                    LastName = p.PigmyAccount != null && p.PigmyAccount.Customer != null ? p.PigmyAccount.Customer.LastName : "",
-                                    BranchName = p.PigmyAccount != null && p.PigmyAccount.Branch != null ? p.PigmyAccount.Branch.BranchName : "मुख्य शाखा",
-                                    AgentId = p.PigmyAccount != null ? p.PigmyAccount.PigmyAgentID : 0,
-                                    AgentName = p.PigmyAccount != null && p.PigmyAccount.PigmyAgent != null ? p.PigmyAccount.PigmyAgent.AgentName : "-",
-                                    SchemeName = p.PigmyAccount != null && p.PigmyAccount.PigmyScheme != null ? p.PigmyAccount.PigmyScheme.SchemeName : "पिग्मी योजना",
-                                    p.AsOfDate,
-                                    p.MigratedBalanceAmount,
-                                    CurrentBalance = p.PigmyAccount != null ? p.PigmyAccount.TotalDepositedAmount : 0m,
-                                    p.IsPostedToLedger,
-                                    Status = p.PigmyAccount != null ? p.PigmyAccount.Status : "Active"
-                                })
-                                .ToListAsync();
-
-                            deduped = allRaw
-                                .GroupBy(p => p.PigmyAccountID)
-                                .Select(g => g.OrderByDescending(x => x.PigmyOpeningBalanceID).First())
-                                .Where(p =>
-                                {
-                                    DateTime accCutoff = p.AsOfDate.Date > initialCutoffDate ? p.AsOfDate.Date : initialCutoffDate;
-                                    return !closureDateMap.TryGetValue(p.PigmyAccountID, out var cDt) || cDt > accCutoff;
-                                })
-                                .OrderBy(p => p.AccountNo)
-                                .ThenBy(p => p.PigmyOpeningBalanceID)
-                                .Select(p => new PigmyAsOfRow
-                                {
-                                    PigmyAccountID = p.PigmyAccountID,
-                                    RowId = p.PigmyOpeningBalanceID,
-                                    AccountNo = p.AccountNo ?? "",
-                                    LegacyAccountNumber = p.LegacyAccountNumber,
-                                    OldAccountNo = p.OldAccountNo,
-                                    CifNo = p.CifNo ?? "",
-                                    FirstName = p.FirstName ?? "",
-                                    MiddleName = p.MiddleName ?? "",
-                                    LastName = p.LastName ?? "",
-                                    BranchName = p.BranchName ?? "मुख्य शाखा",
-                                    AgentId = p.AgentId,
-                                    AgentName = p.AgentName ?? "-",
-                                    SchemeName = p.SchemeName ?? "पिग्मी योजना",
-                                    AsOfDate = p.AsOfDate.Date,
-                                    OpeningBalance = p.MigratedBalanceAmount,
-                                    CurrentBalance = p.CurrentBalance,
-                                    IsPostedToLedger = p.IsPostedToLedger,
-                                    Status = string.IsNullOrWhiteSpace(p.Status) ? "Active" : p.Status
-                                })
-                                .ToList();
-                        }
+                        var deduped = useAsOfSnapshot
+                            ? await PigmyOpeningQueryHelper.GetAsOfSnapshotsAsync(_context, effBranchId, effectiveCutoffDate)
+                            : await PigmyOpeningQueryHelper.GetInitialOpeningSnapshotsAsync(_context, effBranchId, initialCutoffDate);
 
                         var filterOptions = deduped
                             .GroupBy(p => new { Id = p.AgentId, Name = string.IsNullOrWhiteSpace(p.AgentName) || p.AgentName == "-" ? "एजंट नाही" : p.AgentName })
@@ -1179,38 +1001,67 @@ namespace Bhisi.Api.Controllers
                             .OrderBy(x => x.name)
                             .ToList();
 
-                        var filtered = deduped.AsEnumerable();
+                        IEnumerable<PigmyOpeningSnapshotRow> filtered = deduped;
                         if (schemeId.HasValue && schemeId.Value > 0)
                             filtered = filtered.Where(p => p.AgentId == schemeId.Value);
+
                         if (hasStatusFilter)
-                            filtered = filtered.Where(p => string.Equals(string.IsNullOrWhiteSpace(p.Status) ? "Active" : p.Status, statusNorm, StringComparison.OrdinalIgnoreCase));
+                        {
+                            if (statusLower == "closed")
+                            {
+                                filtered = filtered.Where(p =>
+                                    string.Equals(p.StatusAsOf, "Closed", StringComparison.OrdinalIgnoreCase) ||
+                                    string.Equals(p.CurrentStatus, "Closed", StringComparison.OrdinalIgnoreCase));
+                            }
+                            else if (statusLower == "active")
+                            {
+                                filtered = filtered.Where(p =>
+                                    string.IsNullOrWhiteSpace(p.StatusAsOf) ||
+                                    string.Equals(p.StatusAsOf, "Active", StringComparison.OrdinalIgnoreCase));
+                            }
+                            else
+                            {
+                                filtered = filtered.Where(p =>
+                                    string.Equals(p.StatusAsOf, statusNorm, StringComparison.OrdinalIgnoreCase) ||
+                                    string.Equals(p.CurrentStatus, statusNorm, StringComparison.OrdinalIgnoreCase));
+                            }
+                        }
+
                         if (!string.IsNullOrEmpty(searchNorm))
                         {
                             filtered = filtered.Where(p =>
                                 (p.AccountNo ?? "").ToLowerInvariant().Contains(searchNorm) ||
-                                (p.LegacyAccountNumber ?? "").ToLowerInvariant().Contains(searchNorm) ||
-                                (p.OldAccountNo ?? "").ToLowerInvariant().Contains(searchNorm) ||
+                                (p.RawAccountNo ?? "").ToLowerInvariant().Contains(searchNorm) ||
+                                (p.LegacyAccountNo ?? "").ToLowerInvariant().Contains(searchNorm) ||
                                 (p.CifNo ?? "").ToLowerInvariant().Contains(searchNorm) ||
                                 (p.AgentName ?? "").ToLowerInvariant().Contains(searchNorm) ||
-                                FormatName(p.FirstName, p.MiddleName, p.LastName).ToLowerInvariant().Contains(searchNorm));
+                                (p.SchemeCode ?? "").ToLowerInvariant().Contains(searchNorm) ||
+                                (p.SchemeName ?? "").ToLowerInvariant().Contains(searchNorm) ||
+                                (p.CustomerName ?? "").ToLowerInvariant().Contains(searchNorm));
                         }
 
                         var rows = filtered.Select((p, idx) => new
                         {
                             srNo = idx + 1,
-                            id = p.RowId,
-                            accountNo = p.AccountNo ?? "",
-                            legacyAccountNo = p.LegacyAccountNumber ?? p.OldAccountNo ?? "",
-                            cifNo = p.CifNo ?? "",
-                            customerName = FormatName(p.FirstName, p.MiddleName, p.LastName),
-                            branchName = p.BranchName ?? "मुख्य शाखा",
-                            agentName = p.AgentName ?? "-",
-                            schemeName = p.SchemeName ?? "पिग्मी योजना",
+                            id = p.PigmyAccountID,
+                            accountNo = p.AccountNo,
+                            legacyAccountNo = p.LegacyAccountNo,
+                            cifNo = p.CifNo,
+                            customerName = p.CustomerName,
+                            branchName = p.BranchName,
+                            agentName = p.AgentName,
+                            schemeCode = p.SchemeCode,
+                            schemeName = p.SchemeName,
+                            openingDate = p.OpeningDate != default ? p.OpeningDate.ToString("yyyy-MM-dd") : "",
+                            maturityDate = p.MaturityDate != default ? p.MaturityDate.ToString("yyyy-MM-dd") : "",
                             asOfDate = p.AsOfDate.ToString("yyyy-MM-dd"),
+                            dailyDepositAmount = p.DailyDepositAmount,
+                            interestRate = p.InterestRate,
                             openingBalance = p.OpeningBalance,
                             currentBalance = p.CurrentBalance,
                             isPostedToLedger = p.IsPostedToLedger,
-                            status = string.IsNullOrWhiteSpace(p.Status) ? "Active" : p.Status
+                            status = p.StatusAsOf,
+                            currentStatus = p.CurrentStatus
                         }).ToList();
 
                         return Ok(new
@@ -1228,7 +1079,8 @@ namespace Bhisi.Api.Controllers
                             {
                                 count = rows.Count,
                                 openingBalance = Math.Round(rows.Sum(r => r.openingBalance), 2),
-                                currentBalance = Math.Round(rows.Sum(r => r.currentBalance), 2)
+                                currentBalance = Math.Round(rows.Sum(r => r.currentBalance), 2),
+                                dailyDepositAmount = Math.Round(rows.Sum(r => r.dailyDepositAmount), 2)
                             },
                             rows
                         });
@@ -1236,95 +1088,100 @@ namespace Bhisi.Api.Controllers
 
                     case "loan":
                     {
-                        var baseQ = _context.LoanAccounts.AsNoTracking().Where(l => l.IsOpeningBalance);
-                        if (effBranchId.HasValue) baseQ = baseQ.Where(l => l.BranchID == effBranchId.Value);
+                        var snapshots = await LoanOpeningQueryHelper.GetLoanSnapshotsAsync(
+                            _context, effBranchId, effectiveCutoffDate, useAsOfSnapshot);
 
-                        var filterOptions = await baseQ
+                        static string FormatLoanSchemeDropdownLabel(string? code, string? schemeName)
+                        {
+                            string cleanCode = (code ?? string.Empty).Trim();
+                            string cleanName = string.IsNullOrWhiteSpace(schemeName) ? "कर्ज योजना" : schemeName.Trim();
+                            return string.IsNullOrEmpty(cleanCode) ? cleanName : $"{cleanCode} - {cleanName}";
+                        }
+
+                        var filterOptions = snapshots
                             .GroupBy(l => new
                             {
                                 Id = l.LoanRateID,
-                                Name = l.LoanRate != null ? l.LoanRate.LoanType : "कर्ज प्रकार"
+                                Code = (l.LoanCode ?? string.Empty).Trim(),
+                                Name = FormatLoanSchemeDropdownLabel(l.LoanCode, l.SchemeName)
                             })
-                            .Select(g => new { id = g.Key.Id, name = g.Key.Name ?? "कर्ज प्रकार", count = g.Count() })
-                            .OrderBy(x => x.name)
-                            .ToListAsync();
+                            .Select(g => new { id = g.Key.Id, name = g.Key.Name, count = g.Count(), code = g.Key.Code })
+                            .OrderBy(x => x.code)
+                            .ThenBy(x => x.name)
+                            .Select(x => new { x.id, x.name, x.count })
+                            .ToList();
 
-                        var q = baseQ;
+                        IEnumerable<LoanOpeningSnapshotRow> filtered = snapshots;
                         if (schemeId.HasValue && schemeId.Value > 0)
-                            q = q.Where(l => l.LoanRateID == schemeId.Value);
+                            filtered = filtered.Where(l => l.LoanRateID == schemeId.Value);
+
                         if (hasStatusFilter)
                         {
-                            q = statusLower == "active"
-                                ? q.Where(l => l.Status == null || l.Status == "" || l.Status.ToLower() == "active")
-                                : q.Where(l => l.Status != null && l.Status.ToLower() == statusLower);
+                            if (statusLower == "closed")
+                            {
+                                filtered = filtered.Where(l =>
+                                    l.StatusAsOf.StartsWith("closed", StringComparison.OrdinalIgnoreCase) ||
+                                    l.CurrentStatus.StartsWith("closed", StringComparison.OrdinalIgnoreCase));
+                            }
+                            else if (statusLower == "active")
+                            {
+                                filtered = filtered.Where(l =>
+                                    string.IsNullOrWhiteSpace(l.StatusAsOf) ||
+                                    string.Equals(l.StatusAsOf, "Active", StringComparison.OrdinalIgnoreCase));
+                            }
+                            else
+                            {
+                                filtered = filtered.Where(l =>
+                                    string.Equals(l.StatusAsOf, statusNorm, StringComparison.OrdinalIgnoreCase) ||
+                                    string.Equals(l.CurrentStatus, statusNorm, StringComparison.OrdinalIgnoreCase));
+                            }
                         }
 
-                        var raw = await q
-                            .OrderBy(l => l.LoanAccountNo)
-                            .ThenBy(l => l.LoanAccountID)
-                            .Select(l => new
-                            {
-                                l.LoanAccountID,
-                                l.LoanAccountNo,
-                                l.LegacyAccountNumber,
-                                CifNo = l.Customer != null
-                                    ? l.Customer.CIFNo
-                                    : (l.Member != null && l.Member.Customer != null ? l.Member.Customer.CIFNo : ""),
-                                FirstName = l.Customer != null
-                                    ? l.Customer.FirstName
-                                    : (l.Member != null && l.Member.Customer != null ? l.Member.Customer.FirstName : ""),
-                                MiddleName = l.Customer != null
-                                    ? l.Customer.MiddleName
-                                    : (l.Member != null && l.Member.Customer != null ? l.Member.Customer.MiddleName : ""),
-                                LastName = l.Customer != null
-                                    ? l.Customer.LastName
-                                    : (l.Member != null && l.Member.Customer != null ? l.Member.Customer.LastName : ""),
-                                BranchName = l.Branch != null ? l.Branch.BranchName : "मुख्य शाखा",
-                                SchemeName = l.LoanRate != null ? l.LoanRate.LoanType : "कर्ज खाते",
-                                l.LoanDisbursementDate,
-                                l.OpeningDate,
-                                l.MaturityDate,
-                                l.SanctionedAmount,
-                                l.InterestRate,
-                                l.PrincipalBalance,
-                                l.InterestBalance,
-                                l.OverdueInterestBalance,
-                                l.Status
-                            })
-                            .ToListAsync();
-
-                        var filtered = raw.AsEnumerable();
                         if (!string.IsNullOrEmpty(searchNorm))
                         {
                             filtered = filtered.Where(l =>
                                 (l.LoanAccountNo ?? "").ToLowerInvariant().Contains(searchNorm) ||
                                 (l.LegacyAccountNumber ?? "").ToLowerInvariant().Contains(searchNorm) ||
                                 (l.CifNo ?? "").ToLowerInvariant().Contains(searchNorm) ||
-                                FormatName(l.FirstName, l.MiddleName, l.LastName).ToLowerInvariant().Contains(searchNorm));
+                                (l.CustomerName ?? "").ToLowerInvariant().Contains(searchNorm) ||
+                                (l.LoanCode ?? "").ToLowerInvariant().Contains(searchNorm) ||
+                                (l.SchemeName ?? "").ToLowerInvariant().Contains(searchNorm) ||
+                                (l.LoanType ?? "").ToLowerInvariant().Contains(searchNorm));
                         }
 
                         var rows = filtered.Select((l, idx) =>
                         {
-                            decimal totalDue = l.PrincipalBalance + l.InterestBalance + l.OverdueInterestBalance;
+                            decimal totalDue = Math.Round(
+                                l.OpeningPrincipalBalance + l.OpeningInterestBalance + l.OpeningOverdueInterestBalance,
+                                2, MidpointRounding.AwayFromZero);
                             return new
                             {
                                 srNo = idx + 1,
                                 id = l.LoanAccountID,
-                                accountNo = l.LoanAccountNo ?? "",
+                                accountNo = AccountNumberHelper.Format14Digit(l.LoanAccountNo),
                                 legacyAccountNo = l.LegacyAccountNumber ?? "",
                                 cifNo = l.CifNo ?? "",
-                                customerName = FormatName(l.FirstName, l.MiddleName, l.LastName),
+                                customerName = l.CustomerName ?? "",
                                 branchName = l.BranchName ?? "मुख्य शाखा",
+                                loanCode = l.LoanCode ?? "",
+                                loanType = l.LoanType ?? "",
                                 schemeName = l.SchemeName ?? "कर्ज खाते",
-                                openingDate = (l.LoanDisbursementDate ?? l.OpeningDate).ToString("yyyy-MM-dd"),
+                                disbursementDate = l.DisbursementDate.ToString("yyyy-MM-dd"),
+                                openingDate = l.OpeningDate.ToString("yyyy-MM-dd"),
                                 maturityDate = l.MaturityDate.HasValue ? l.MaturityDate.Value.ToString("yyyy-MM-dd") : "",
                                 sanctionedAmount = l.SanctionedAmount,
                                 interestRate = l.InterestRate,
-                                principalBalance = l.PrincipalBalance,
-                                interestBalance = l.InterestBalance,
-                                overdueBalance = l.OverdueInterestBalance,
+                                purePrincipalBalance = l.OpeningPurePrincipalBalance,
+                                capitalizedInterest = l.OpeningCapitalizedInterestAmount,
+                                principalBalance = l.OpeningPrincipalBalance,
+                                currentPrincipalBalance = l.CurrentPrincipalBalance,
+                                interestBalance = l.OpeningInterestBalance,
+                                overdueBalance = l.OpeningOverdueInterestBalance,
+                                interestProvision = l.OpeningInterestProvisionBalance,
                                 totalOutstanding = totalDue,
-                                status = string.IsNullOrWhiteSpace(l.Status) ? "Active" : l.Status
+                                npaClassification = l.InitialNpaClassification,
+                                status = l.StatusAsOf,
+                                currentStatus = l.CurrentStatus
                             };
                         }).ToList();
 
@@ -1337,15 +1194,19 @@ namespace Bhisi.Api.Controllers
                             effectiveCutoffDate = effectiveCutoffDateStr,
                             isAsOfMode = useAsOfSnapshot,
                             financialYearCode,
-                            filterLabel = "कर्ज प्रकार",
+                            filterLabel = "कर्ज योजना",
                             filterOptions,
                             totals = new
                             {
                                 count = rows.Count,
                                 sanctionedAmount = Math.Round(rows.Sum(r => r.sanctionedAmount), 2),
+                                purePrincipalBalance = Math.Round(rows.Sum(r => r.purePrincipalBalance), 2),
+                                capitalizedInterest = Math.Round(rows.Sum(r => r.capitalizedInterest), 2),
                                 principalBalance = Math.Round(rows.Sum(r => r.principalBalance), 2),
+                                currentPrincipalBalance = Math.Round(rows.Sum(r => r.currentPrincipalBalance), 2),
                                 interestBalance = Math.Round(rows.Sum(r => r.interestBalance), 2),
                                 overdueBalance = Math.Round(rows.Sum(r => r.overdueBalance), 2),
+                                interestProvision = Math.Round(rows.Sum(r => r.interestProvision), 2),
                                 totalOutstanding = Math.Round(rows.Sum(r => r.totalOutstanding), 2)
                             },
                             rows

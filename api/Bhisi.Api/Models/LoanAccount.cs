@@ -68,6 +68,25 @@ namespace Bhisi.Api.Models
         [Column(TypeName = "decimal(18,2)")]
         public decimal InterestProvisionBalance { get; set; } = 0; // थकीत व्याज तरतूद / अनामत
 
+        // Immutable Opening Balance Snapshot Columns (never mutated by post-opening collections, interest runs, charges, or closures)
+        [Column(TypeName = "decimal(18,2)")]
+        public decimal? OpeningPrincipalBalance { get; set; }
+
+        [Column(TypeName = "decimal(18,2)")]
+        public decimal? OpeningPurePrincipalBalance { get; set; }
+
+        [Column(TypeName = "decimal(18,2)")]
+        public decimal? OpeningCapitalizedInterestAmount { get; set; }
+
+        [Column(TypeName = "decimal(18,2)")]
+        public decimal? OpeningInterestBalance { get; set; }
+
+        [Column(TypeName = "decimal(18,2)")]
+        public decimal? OpeningOverdueInterestBalance { get; set; }
+
+        [Column(TypeName = "decimal(18,2)")]
+        public decimal? OpeningInterestProvisionBalance { get; set; }
+
         [StringLength(20)]
         public string InitialNpaClassification { get; set; } = "Standard"; // Standard, SubStandard, Doubtful, Loss
 

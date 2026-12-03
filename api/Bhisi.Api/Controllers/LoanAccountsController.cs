@@ -739,6 +739,11 @@ namespace Bhisi.Api.Controllers
 
                 resolvedAccountNo = await ResolveValidLoanAccountNo(dto.BranchID, dto.LoanRateID, dto.LoanAccountNo);
 
+                decimal resolvedObPrincipal = (dto.PurePrincipalBalance > 0 || dto.CapitalizedInterestAmount > 0)
+                    ? (dto.PurePrincipalBalance + dto.CapitalizedInterestAmount)
+                    : dto.PrincipalBalance;
+                decimal resolvedObPure = dto.PurePrincipalBalance > 0 ? dto.PurePrincipalBalance : dto.PrincipalBalance;
+
                 var loanAccount = new LoanAccount
                 {
                     BranchID = dto.BranchID,
@@ -747,14 +752,18 @@ namespace Bhisi.Api.Controllers
                     LoanRateID = dto.LoanRateID,
                     LoanAccountNo = resolvedAccountNo,
                     LegacyAccountNumber = dto.LegacyAccountNumber,
-                    PrincipalBalance = (dto.PurePrincipalBalance > 0 || dto.CapitalizedInterestAmount > 0)
-                        ? (dto.PurePrincipalBalance + dto.CapitalizedInterestAmount)
-                        : dto.PrincipalBalance,
-                    PurePrincipalBalance = dto.PurePrincipalBalance > 0 ? dto.PurePrincipalBalance : dto.PrincipalBalance,
+                    PrincipalBalance = resolvedObPrincipal,
+                    PurePrincipalBalance = resolvedObPure,
                     CapitalizedInterestAmount = dto.CapitalizedInterestAmount,
                     InterestBalance = dto.InterestBalance,
                     OverdueInterestBalance = dto.OverdueInterestBalance,
                     InterestProvisionBalance = dto.InterestProvisionBalance,
+                    OpeningPrincipalBalance = resolvedObPrincipal,
+                    OpeningPurePrincipalBalance = resolvedObPure,
+                    OpeningCapitalizedInterestAmount = dto.CapitalizedInterestAmount,
+                    OpeningInterestBalance = dto.InterestBalance,
+                    OpeningOverdueInterestBalance = dto.OverdueInterestBalance,
+                    OpeningInterestProvisionBalance = dto.InterestProvisionBalance,
                     InitialNpaClassification = string.IsNullOrWhiteSpace(dto.InitialNpaClassification) ? "Standard" : dto.InitialNpaClassification,
                     ChargeInterestOnCapitalizedAmount = dto.ChargeInterestOnCapitalizedAmount,
                     OpeningDate = dto.OpeningDate,
@@ -1092,6 +1101,41 @@ namespace Bhisi.Api.Controllers
                     return NotFound();
                 }
 
+                // Safety Guard: Do not allow changing Opening Balance financial figures after post-opening collections/disbursements/charges exist
+                decimal nextObPrincipal = (dto.PurePrincipalBalance > 0 || dto.CapitalizedInterestAmount > 0)
+                    ? (dto.PurePrincipalBalance + dto.CapitalizedInterestAmount)
+                    : dto.PrincipalBalance;
+                decimal nextObPure = dto.PurePrincipalBalance > 0 ? dto.PurePrincipalBalance : dto.PrincipalBalance;
+                bool financialOpeningChanged =
+                    Math.Abs((loanAccount.OpeningPrincipalBalance ?? loanAccount.PrincipalBalance) - nextObPrincipal) >= 0.01m ||
+                    Math.Abs((loanAccount.OpeningInterestBalance ?? loanAccount.InterestBalance) - dto.InterestBalance) >= 0.01m ||
+                    Math.Abs((loanAccount.OpeningOverdueInterestBalance ?? loanAccount.OverdueInterestBalance) - dto.OverdueInterestBalance) >= 0.01m;
+
+                DateTime refObDate = loanAccount.OpeningDate.Date;
+                bool hasPostOpeningActivity =
+                    await _context.LoanCollections.AsNoTracking().AnyAsync(c =>
+                        c.LoanAccountID == id &&
+                        c.CollectionDate.Date > refObDate &&
+                        (c.Voucher == null || (c.Voucher.Status != "Rejected" && c.Voucher.Status != "Cancelled"))) ||
+                    await _context.LoanDisbursements.AsNoTracking().AnyAsync(d =>
+                        d.LoanAccountID == id &&
+                        d.DisbursementDate.Date > refObDate &&
+                        d.PaymentMode != "Opening Balance" &&
+                        (d.Remarks == null || !d.Remarks.Contains("Opening Balance")) &&
+                        (d.Voucher == null || (d.Voucher.Status != "Rejected" && d.Voucher.Status != "Cancelled"))) ||
+                    await _context.Sec101LegalExpenses.AsNoTracking().AnyAsync(e =>
+                        e.LoanAccountId == id &&
+                        e.ExpenseDate.Date > refObDate &&
+                        e.IsDebitedToLoan &&
+                        e.CapitalizeToLoanPrincipal &&
+                        e.IsPrincipalApplied);
+
+                if (hasPostOpeningActivity && financialOpeningChanged)
+                {
+                    await transaction.RollbackAsync();
+                    return BadRequest(new { message = "या कर्ज खात्यावर आरंभिक तारखेनंतर वसुली / अतिरिक्त वाटप / खर्च व्यवहार झालेले आहेत. त्यामुळे आरंभिक शिल्लक रक्कम थेट बदलता येत नाही; कृपया प्रथम नंतरचे व्यवहार रिव्हर्स करा." });
+                }
+
                 // Capture Forensic Old Snapshot before mutating loanAccount
                 var oldSnapshot = new
                 {
@@ -1137,14 +1181,21 @@ namespace Bhisi.Api.Controllers
                 resolvedAccountNo = await ResolveValidLoanAccountNo(dto.BranchID, dto.LoanRateID, dto.LoanAccountNo);
                 loanAccount.LoanAccountNo = resolvedAccountNo;
                 loanAccount.LegacyAccountNumber = dto.LegacyAccountNumber;
-                loanAccount.PrincipalBalance = (dto.PurePrincipalBalance > 0 || dto.CapitalizedInterestAmount > 0)
-                    ? (dto.PurePrincipalBalance + dto.CapitalizedInterestAmount)
-                    : dto.PrincipalBalance;
-                loanAccount.PurePrincipalBalance = dto.PurePrincipalBalance > 0 ? dto.PurePrincipalBalance : dto.PrincipalBalance;
-                loanAccount.CapitalizedInterestAmount = dto.CapitalizedInterestAmount;
-                loanAccount.InterestBalance = dto.InterestBalance;
-                loanAccount.OverdueInterestBalance = dto.OverdueInterestBalance;
-                loanAccount.InterestProvisionBalance = dto.InterestProvisionBalance;
+                if (!hasPostOpeningActivity)
+                {
+                    loanAccount.PrincipalBalance = nextObPrincipal;
+                    loanAccount.PurePrincipalBalance = nextObPure;
+                    loanAccount.CapitalizedInterestAmount = dto.CapitalizedInterestAmount;
+                    loanAccount.InterestBalance = dto.InterestBalance;
+                    loanAccount.OverdueInterestBalance = dto.OverdueInterestBalance;
+                    loanAccount.InterestProvisionBalance = dto.InterestProvisionBalance;
+                    loanAccount.OpeningPrincipalBalance = nextObPrincipal;
+                    loanAccount.OpeningPurePrincipalBalance = nextObPure;
+                    loanAccount.OpeningCapitalizedInterestAmount = dto.CapitalizedInterestAmount;
+                    loanAccount.OpeningInterestBalance = dto.InterestBalance;
+                    loanAccount.OpeningOverdueInterestBalance = dto.OverdueInterestBalance;
+                    loanAccount.OpeningInterestProvisionBalance = dto.InterestProvisionBalance;
+                }
                 loanAccount.InitialNpaClassification = string.IsNullOrWhiteSpace(dto.InitialNpaClassification) ? "Standard" : dto.InitialNpaClassification;
                 loanAccount.ChargeInterestOnCapitalizedAmount = dto.ChargeInterestOnCapitalizedAmount;
                 loanAccount.OpeningDate = dto.OpeningDate;
@@ -1968,9 +2019,9 @@ namespace Bhisi.Api.Controllers
                         : 0m;
                     decimal glOpening = Math.Abs(loanNetDr);
                     string glBalanceType = loanNetDr >= 0m ? "Dr" : "Cr";
-                    decimal slPrincipal = rateAccounts.Sum(a => a.PrincipalBalance);
-                    decimal slPure = rateAccounts.Sum(a => a.PurePrincipalBalance > 0 ? a.PurePrincipalBalance : a.PrincipalBalance);
-                    decimal slCap = rateAccounts.Sum(a => a.CapitalizedInterestAmount);
+                    decimal slPrincipal = rateAccounts.Sum(a => Helpers.LoanOpeningQueryHelper.GetImmutableOpeningPrincipal(a));
+                    decimal slPure = rateAccounts.Sum(a => Helpers.LoanOpeningQueryHelper.GetImmutableOpeningPurePrincipal(a));
+                    decimal slCap = rateAccounts.Sum(a => Helpers.LoanOpeningQueryHelper.GetImmutableOpeningCapitalizedInterest(a));
                     int count = rateAccounts.Count;
 
                     decimal diff = loanNetDr - slPrincipal;
@@ -2003,7 +2054,9 @@ namespace Bhisi.Api.Controllers
                         ? (iOb.Dr - iOb.Cr)
                         : 0m;
                     decimal glIntOpening = Math.Abs(intNetDr);
-                    decimal slIntTotal = rateAccounts.Sum(a => a.InterestBalance + a.OverdueInterestBalance);
+                    decimal slIntTotal = rateAccounts.Sum(a =>
+                        Helpers.LoanOpeningQueryHelper.GetImmutableOpeningInterest(a) +
+                        Helpers.LoanOpeningQueryHelper.GetImmutableOpeningOverdueInterest(a));
                     decimal intDiff = intNetDr - slIntTotal;
                     string intStatus = intLedger == null ? "NoLedger" : (Math.Abs(intDiff) < 0.01m ? "Reconciled" : (intDiff > 0 ? "Pending" : "Excess"));
 
@@ -2153,7 +2206,7 @@ namespace Bhisi.Api.Controllers
                     {
                         decimal totalPrincipal = await _context.LoanAccounts
                             .Where(a => a.BranchID == bId && mappedRateIds.Contains(a.LoanRateID) && a.IsOpeningBalance)
-                            .SumAsync(a => a.PrincipalBalance);
+                            .SumAsync(a => a.OpeningPrincipalBalance ?? a.PrincipalBalance);
 
                         await Helpers.BranchLedgerBalanceHelper.SetBranchLedgerOpeningBalanceAsync(
                             _context, bId, loanLedgerId, totalPrincipal, "Dr", "कर्ज सुरुवातीची शिल्लक सिंक", initialFyId);
@@ -2173,7 +2226,7 @@ namespace Bhisi.Api.Controllers
                     {
                         decimal totalInterest = await _context.LoanAccounts
                             .Where(a => a.BranchID == bId && intMappedRateIds.Contains(a.LoanRateID) && a.IsOpeningBalance)
-                            .SumAsync(a => a.InterestBalance + a.OverdueInterestBalance);
+                            .SumAsync(a => (a.OpeningInterestBalance ?? a.InterestBalance) + (a.OpeningOverdueInterestBalance ?? a.OverdueInterestBalance));
 
                         await Helpers.BranchLedgerBalanceHelper.SetBranchLedgerOpeningBalanceAsync(
                             _context, bId, intLedgerId, totalInterest, "Dr", "कर्ज येणे व्याज सुरुवातीची शिल्लक सिंक", initialFyId);

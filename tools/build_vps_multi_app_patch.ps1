@@ -1,4 +1,4 @@
-# =========================================================================================
+﻿# =========================================================================================
 # SmartBanking ERP - 1-Click Multi-App Master VPS Patch Package Builder
 # Automates: Build Frontend + Publish Backend + Database SQL Patch + Multi-Target Packaging + Reverse Patch Engine
 # =========================================================================================
@@ -1546,6 +1546,22 @@ New-BatchScript -FilePath (Join-Path $patchFolder "1_Click_REVERSE_PATCH_Sahyadr
 New-BatchScript -FilePath (Join-Path $patchFolder "1_Click_Update_VidyasagarKavathesar.bat") -Title "SmartBanking ERP - 1-Click Update Vidyasagar Kavathesar" -ScriptFile "apply_patch.ps1" -TargetName "kavathesarvidyasagar" -Color "0B"
 New-BatchScript -FilePath (Join-Path $patchFolder "1_Click_REVERSE_PATCH_VidyasagarKavathesar.bat") -Title "SmartBanking ERP - 1-Click REVERSE PATCH Vidyasagar Kavathesar" -ScriptFile "reverse_patch.ps1" -TargetName "kavathesarvidyasagar" -Color "0D"
 
+# 11. Swarajya Vategaon
+New-BatchScript -FilePath (Join-Path $patchFolder "1_Click_Update_SwarajyaVategaon.bat") -Title "SmartBanking ERP - 1-Click Update Swarajya Vategaon" -ScriptFile "apply_patch.ps1" -TargetName "swarajyavategaon" -Color "0B"
+New-BatchScript -FilePath (Join-Path $patchFolder "1_Click_REVERSE_PATCH_SwarajyaVategaon.bat") -Title "SmartBanking ERP - 1-Click REVERSE PATCH Swarajya Vategaon" -ScriptFile "reverse_patch.ps1" -TargetName "swarajyavategaon" -Color "0D"
+
+# 12. Dattaji Ramji Patil, Sadoli Khalsa
+New-BatchScript -FilePath (Join-Path $patchFolder "1_Click_Update_SadoliKhalsa.bat") -Title "SmartBanking ERP - 1-Click Update Sadoli Khalsa" -ScriptFile "apply_patch.ps1" -TargetName "drpsadolikhalsa" -Color "0B"
+New-BatchScript -FilePath (Join-Path $patchFolder "1_Click_REVERSE_PATCH_SadoliKhalsa.bat") -Title "SmartBanking ERP - 1-Click REVERSE PATCH Sadoli Khalsa" -ScriptFile "reverse_patch.ps1" -TargetName "drpsadolikhalsa" -Color "0D"
+
+# 13. Jankalyan Nagari Pathsanstha, Kolhapur
+New-BatchScript -FilePath (Join-Path $patchFolder "1_Click_Update_Jankalyan.bat") -Title "SmartBanking ERP - 1-Click Update Jankalyan Kolhapur" -ScriptFile "apply_patch.ps1" -TargetName "jankalyankop" -Color "0B"
+New-BatchScript -FilePath (Join-Path $patchFolder "1_Click_REVERSE_PATCH_Jankalyan.bat") -Title "SmartBanking ERP - 1-Click REVERSE PATCH Jankalyan Kolhapur" -ScriptFile "reverse_patch.ps1" -TargetName "jankalyankop" -Color "0D"
+
+# 14. Mahalaxmi Gramin Bigarsheti Pathsanstha, Gogave
+New-BatchScript -FilePath (Join-Path $patchFolder "1_Click_Update_MahalaxmiGogave.bat") -Title "SmartBanking ERP - 1-Click Update Mahalaxmi Gogave" -ScriptFile "apply_patch.ps1" -TargetName "mahalaxmigogave" -Color "0B"
+New-BatchScript -FilePath (Join-Path $patchFolder "1_Click_REVERSE_PATCH_MahalaxmiGogave.bat") -Title "SmartBanking ERP - 1-Click REVERSE PATCH Mahalaxmi Gogave" -ScriptFile "reverse_patch.ps1" -TargetName "mahalaxmigogave" -Color "0D"
+
 # Generate Comprehensive README & Patch Guide
 $readmeContent = @"
 # ==============================================================================
@@ -1698,6 +1714,11 @@ $readmeContent = @"
    - `1_Click_Update_RITEMP.bat`
    - `1_Click_Update_SahyadriGruhataran.bat`
    - `1_Click_Update_SahyadriKarmachari.bat`
+   - `1_Click_Update_VidyasagarKavathesar.bat`
+   - `1_Click_Update_SwarajyaVategaon.bat`
+   - `1_Click_Update_SadoliKhalsa.bat`
+   - `1_Click_Update_Jankalyan.bat`
+   - `1_Click_Update_MahalaxmiGogave.bat`
    - `1_Click_Update_Testing.bat`
    - `1_Click_Update_Testing1.bat`
    - `1_Click_Update_Template.bat`
@@ -1720,6 +1741,11 @@ $readmeContent = @"
    - `1_Click_REVERSE_PATCH_RITEMP.bat`
    - `1_Click_REVERSE_PATCH_SahyadriGruhataran.bat`
    - `1_Click_REVERSE_PATCH_SahyadriKarmachari.bat`
+   - `1_Click_REVERSE_PATCH_VidyasagarKavathesar.bat`
+   - `1_Click_REVERSE_PATCH_SwarajyaVategaon.bat`
+   - `1_Click_REVERSE_PATCH_SadoliKhalsa.bat`
+   - `1_Click_REVERSE_PATCH_Jankalyan.bat`
+   - `1_Click_REVERSE_PATCH_MahalaxmiGogave.bat`
    - `1_Click_REVERSE_PATCH_Testing.bat`
    - `1_Click_REVERSE_PATCH_Testing1.bat`
    - `1_Click_REVERSE_PATCH_Template.bat`

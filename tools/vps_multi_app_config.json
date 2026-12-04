@@ -95,6 +95,13 @@
       "IISAppPoolName": "jankalyankop-backend",
       "BackendFolderPath": "D:\\WebApps\\jankalyankop\\backend",
       "FrontendFolderPath": "D:\\WebApps\\jankalyankop\\frontend"
+    },
+    {
+      "SansthaName": "Mahalxmi Gramin Bigarsheti Pathsanstha, Gogave",
+      "TargetDatabase": "SmartBanking_mahalaxmigogave",
+      "IISAppPoolName": "mahalaxmigogave-backend",
+      "BackendFolderPath": "D:\\WebApps\\mahalaxmigogave\\backend",
+      "FrontendFolderPath": "D:\\WebApps\\mahalaxmigogave\\frontend"
     }
   ],
   "_CommentedOtherTargets": []

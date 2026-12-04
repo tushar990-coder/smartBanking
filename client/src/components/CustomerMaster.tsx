@@ -8,9 +8,9 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
+import { invalidateApiCache } from '../utils/apiCache';
 import { transliterateMarathi } from '../utils/transliterateMarathi';
 import { isValidAadhaar, isValidPAN, maskAadhaar } from '../utils/kycValidation';
-import DeceasedClaimSettlementModal from './DeceasedClaimSettlementModal';
 import CustomerBulkEntry from './CustomerBulkEntry';
 import DoorstepPermissionsModal from './DoorstepPermissionsModal';
 import CbsDateInput from './common/CbsDateInput';
@@ -240,9 +240,6 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
     district: ''
   });
 
-  const [isDeceasedModalOpen, setIsDeceasedModalOpen] = useState(false);
-  const [selectedDeceasedCustomerId, setSelectedDeceasedCustomerId] = useState<number>(0);
-
   const API_URL = '/api/Customers';
   const BRANCH_API_URL = '/api/Branches';
 
@@ -373,8 +370,7 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
         if (updateFormCif && isMountedRef.current) {
           setFormData(prev => ({
             ...prev,
-            cifNo: (generatedCif && typeof generatedCif === 'string') ? generatedCif : prev.cifNo,
-            legacyCustomerNo: suggestedLegacyNo || prev.legacyCustomerNo
+            cifNo: (generatedCif && typeof generatedCif === 'string') ? generatedCif : prev.cifNo
           }));
         }
       }
@@ -405,7 +401,10 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
       if (search) {
         params.set('search', search);
       }
-      const response = await fetch(`${API_URL}?${params.toString()}`, { headers: getAuthHeaders() });
+      const response = await fetch(`${API_URL}?${params.toString()}`, {
+        headers: getAuthHeaders(),
+        cache: 'no-store'
+      });
       if (response.ok && isMountedRef.current) {
         const totalHeader = response.headers.get('X-Total-Count');
         const data = await response.json();
@@ -967,7 +966,7 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
     setFormData({
       branchID: customer.branchID || 1,
       cifNo: customer.cifNo || '',
-      legacyCustomerNo: customer.legacyCustomerNo || (customer as any).LegacyCustomerNo || (customer as any).oldMemberCode || (customer as any).memberProfile?.oldMemberCode || '',
+      legacyCustomerNo: customer.legacyCustomerNo || (customer as any).LegacyCustomerNo || '',
       firstName: customer.firstName || '',
       middleName: customer.middleName || '',
       lastName: customer.lastName || '',
@@ -1055,6 +1054,9 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
           const data = await response.json();
           msg = data.message || msg;
         } catch {}
+        invalidateApiCache('/api/customers');
+        invalidateApiCache('/api/members');
+        invalidateApiCache('/api/shareaccounts');
         alert(msg);
         if (isListModalOpen) {
           await fetchCustomers(directoryPage, directoryPageSize, debouncedSearchQuery);
@@ -3109,7 +3111,6 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
                     <th className="py-1.5 px-2 border-r border-white/10">CIF कोड</th>
                     <th className="py-1.5 px-2 border-r border-white/10 text-center">ID</th>
                     <th className="py-1.5 px-2 border-r border-white/10">जुना / लेगसी क्र.</th>
-                    <th className="py-1.5 px-2 border-r border-white/10">सभासद क्र.</th>
                     <th className="py-1.5 px-2 border-r border-white/10">शाखा</th>
                     <th className="py-1.5 px-2 border-r border-white/10">खातेदाराचे पूर्ण नाव (मराठी)</th>
                     <th className="py-1.5 px-2 border-r border-white/10">इंग्रजी नाव (English)</th>
@@ -3149,8 +3150,7 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
                       : (directoryPage - 1) * directoryPageSize + index + 1;
                     const marathiName = [c.firstName, c.middleName, c.lastName].filter(Boolean).join(' ') || '-';
                     const englishName = [c.firstNameEng, c.middleNameEng, c.lastNameEng].filter(Boolean).join(' ') || '-';
-                    const legacyNo = c.legacyCustomerNo || (c as any).LegacyCustomerNo || (c as any).oldMemberCode || (c as any).memberProfile?.oldMemberCode || '-';
-                    const memberCode = (c as any).memberProfile?.memberCode || (c as any).memberProfile?.legacyMemberNo || '-';
+                    const legacyNo = c.legacyCustomerNo || (c as any).LegacyCustomerNo || '-';
                     const branchName = c.branch?.branchName || branches.find(b => b.branchID === c.branchID)?.branchName || (c.branchID ? `Branch #${c.branchID}` : '-');
                     const employerName = c.employerId
                       ? (employers.find(e => Number(e.employerId ?? e.employerID ?? e.id) === Number(c.employerId))?.employerName || `#${c.employerId}`)
@@ -3194,7 +3194,6 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
                         <td className="py-1 px-2 font-black text-[#9A3412] border-r border-amber-100/80 font-mono">{c.cifNo || '-'}</td>
                         <td className="py-1 px-2 text-center font-semibold text-slate-600 border-r border-amber-100/80">#{c.customerID}</td>
                         <td className="py-1 px-2 font-semibold text-slate-700 border-r border-amber-100/80">{legacyNo}</td>
-                        <td className="py-1 px-2 font-semibold text-[#7C2418] border-r border-amber-100/80">{memberCode}</td>
                         <td className="py-1 px-2 text-slate-700 border-r border-amber-100/80 max-w-[130px] truncate" title={branchName}>
                           {branchName}
                         </td>
@@ -3363,7 +3362,7 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
                   })}
                   {filteredCustomers.length === 0 && (
                     <tr>
-                      <td colSpan={36} className="p-10 text-center text-[#8C5E4F]">
+                      <td colSpan={35} className="p-10 text-center text-[#8C5E4F]">
                         {directoryLoading ? (
                           <div className="flex flex-col items-center gap-2">
                             <RefreshCw className="w-7 h-7 animate-spin text-[#B44814]" />
@@ -3544,22 +3543,6 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
             </div>
           </div>
         </div>
-      )}
-
-      {/* DECEASED CLAIM SETTLEMENT MODAL */}
-      {isDeceasedModalOpen && (
-        <DeceasedClaimSettlementModal
-          isOpen={isDeceasedModalOpen}
-          memberId={selectedDeceasedCustomerId}
-          onClose={() => setIsDeceasedModalOpen(false)}
-          onSettled={() => {
-            setIsDeceasedModalOpen(false);
-            fetchNextCif(editingId === null);
-            if (isListModalOpen) {
-              fetchCustomers(directoryPage, directoryPageSize, debouncedSearchQuery);
-            }
-          }}
-        />
       )}
 
       {/* DOORSTEP PRIVACY & MULTI-PRODUCT PERMISSIONS MODAL */}

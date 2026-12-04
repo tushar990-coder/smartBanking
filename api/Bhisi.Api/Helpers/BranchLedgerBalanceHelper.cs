@@ -71,6 +71,28 @@ namespace Bhisi.Api.Helpers
             return first > 0 ? first : 1;
         }
 
+        public static Ledger? FindProfitLossAppropriationLedger(
+            IReadOnlyList<Ledger> allLedgers,
+            IReadOnlyList<AccountGroup> allGroups)
+        {
+            return allLedgers.FirstOrDefault(l =>
+            {
+                bool matchesName =
+                    l.LedgerCode == "PL-RESERVE" ||
+                    l.LedgerName.Contains("संचित नफा") ||
+                    l.LedgerName.Contains("चालू नफा") ||
+                    l.LedgerName.Contains("नफा-तोटा") ||
+                    l.LedgerName.Contains("नफा तोटा") ||
+                    l.LedgerName.Contains("Profit & Loss", StringComparison.OrdinalIgnoreCase) ||
+                    l.LedgerName.Contains("Profit and Loss", StringComparison.OrdinalIgnoreCase);
+
+                if (!matchesName) return false;
+
+                string nat = ResolveGroupRootNature(l.GroupID, allGroups);
+                return nat == "Liabilities" || nat == "Assets";
+            });
+        }
+
         public static async Task<Dictionary<int, (decimal Dr, decimal Cr)>> GetOpeningBalanceMapAsync(
             AppDbContext context,
             int? branchId,
@@ -119,14 +141,7 @@ namespace Bhisi.Api.Helpers
                 var allGroupsForPnl = await context.AccountGroups.AsNoTracking().ToListAsync();
                 var allLedgersForPnl = await context.Ledgers.AsNoTracking().ToListAsync();
 
-                var plLedger = allLedgersForPnl.FirstOrDefault(l =>
-                    l.LedgerCode == "PL-RESERVE" ||
-                    l.LedgerName.Contains("संचित नफा") ||
-                    l.LedgerName.Contains("चालू नफा") ||
-                    l.LedgerName.Contains("नफा-तोटा") ||
-                    l.LedgerName.Contains("नफा तोटा") ||
-                    l.LedgerName.Contains("Profit & Loss", StringComparison.OrdinalIgnoreCase) ||
-                    l.LedgerName.Contains("Profit and Loss", StringComparison.OrdinalIgnoreCase));
+                var plLedger = FindProfitLossAppropriationLedger(allLedgersForPnl, allGroupsForPnl);
 
                 if (plLedger != null)
                 {

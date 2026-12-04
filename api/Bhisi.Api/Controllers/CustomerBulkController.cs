@@ -180,6 +180,94 @@ namespace Bhisi.Api.Controllers
             public List<BulkCustomerRowDto> Customers { get; set; } = new List<BulkCustomerRowDto>();
         }
 
+        public class BulkAddressUpdateRequest
+        {
+            public int? BranchID { get; set; }
+            public string? Search { get; set; }
+            public bool OnlyIncomplete { get; set; } = false;
+            public bool OnlyNonOpeningDate { get; set; } = false;
+            public string? Address { get; set; }
+            public string? Village { get; set; }
+            public string? Taluka { get; set; }
+            public string? District { get; set; }
+            /// <summary>
+            /// "OnlyBlank" (default, safe — fills only empty fields) or "OverwriteAll" (overwrites all matching customers).
+            /// </summary>
+            public string? UpdateMode { get; set; } = "OnlyBlank";
+        }
+
+        private static async Task<List<TResult>> FetchInChunksAsync<TKey, TResult>(
+            List<TKey> keys,
+            Func<List<TKey>, Task<List<TResult>>> fetcher,
+            int chunkSize = 500)
+        {
+            var combined = new List<TResult>();
+            if (keys == null || keys.Count == 0) return combined;
+            for (int offset = 0; offset < keys.Count; offset += chunkSize)
+            {
+                var chunk = keys.GetRange(offset, Math.Min(chunkSize, keys.Count - offset));
+                var part = await fetcher(chunk);
+                if (part != null && part.Count > 0) combined.AddRange(part);
+            }
+            return combined;
+        }
+
+        private async Task<IQueryable<Customer>> BuildFilteredExistingCustomersQueryAsync(
+            string? search,
+            int? branchId,
+            bool onlyIncomplete,
+            bool onlyNonOpeningDate,
+            bool asNoTracking = true)
+        {
+            int? effectiveBranchId = User.ResolveOptionalBranchId(branchId);
+
+            var query = asNoTracking
+                ? _context.Customers.AsNoTracking().Where(c => !c.IsDeleted).AsQueryable()
+                : _context.Customers.Where(c => !c.IsDeleted).AsQueryable();
+
+            if (effectiveBranchId.HasValue && effectiveBranchId.Value > 0)
+            {
+                query = query.Where(c => c.BranchID == effectiveBranchId.Value);
+            }
+
+            if (!string.IsNullOrWhiteSpace(search))
+            {
+                string s = search.Trim().ToLower();
+                query = query.Where(c =>
+                    c.FirstName.ToLower().Contains(s) ||
+                    (c.MiddleName != null && c.MiddleName.ToLower().Contains(s)) ||
+                    c.LastName.ToLower().Contains(s) ||
+                    (c.CIFNo != null && c.CIFNo.ToLower().Contains(s)) ||
+                    (c.LegacyCustomerNo != null && c.LegacyCustomerNo.ToLower().Contains(s)) ||
+                    (c.MobileNo != null && c.MobileNo.Contains(s)) ||
+                    (c.AadhaarNo != null && c.AadhaarNo.Contains(s)) ||
+                    (c.PANNo != null && c.PANNo.ToLower().Contains(s))
+                );
+            }
+
+            if (onlyIncomplete)
+            {
+                query = query.Where(c =>
+                    string.IsNullOrEmpty(c.MobileNo) ||
+                    string.IsNullOrEmpty(c.AadhaarNo) ||
+                    string.IsNullOrEmpty(c.PANNo) ||
+                    string.IsNullOrEmpty(c.Address) ||
+                    string.IsNullOrEmpty(c.Village) ||
+                    c.BirthDate == null
+                );
+            }
+
+            if (onlyNonOpeningDate)
+            {
+                var defaultOpDate = await ResolveDefaultOpeningRegistrationDateAsync();
+                DateTime opStart = defaultOpDate.Date;
+                DateTime opEnd = opStart.AddDays(1);
+                query = query.Where(c => c.RegistrationDate < opStart || c.RegistrationDate >= opEnd);
+            }
+
+            return query;
+        }
+
         private async Task<DateTime> ResolveDefaultOpeningRegistrationDateAsync()
         {
             var initialFy = await _context.FinancialYears.AsNoTracking()
@@ -254,63 +342,34 @@ namespace Bhisi.Api.Controllers
             [FromQuery] bool onlyIncomplete = false,
             [FromQuery] bool onlyNonOpeningDate = false,
             [FromQuery] int page = 1,
-            [FromQuery] int limit = 100)
+            [FromQuery] int limit = 100,
+            [FromQuery] bool loadAll = false)
         {
-            int? effectiveBranchId = User.ResolveOptionalBranchId(branchId);
+            var query = await BuildFilteredExistingCustomersQueryAsync(
+                search,
+                branchId,
+                onlyIncomplete,
+                onlyNonOpeningDate,
+                asNoTracking: true);
 
-            var query = _context.Customers
-                .AsNoTracking()
-                .Where(c => !c.IsDeleted)
-                .AsQueryable();
+            bool effectiveLoadAll = loadAll || limit == 0;
+            const int maxLoadAllRows = 25000;
+            int safeLimit = effectiveLoadAll ? maxLoadAllRows : (limit > 0 && limit <= 500 ? limit : 100);
+            int safePage = effectiveLoadAll ? 1 : (page > 0 ? page : 1);
 
-            if (effectiveBranchId.HasValue && effectiveBranchId.Value > 0)
+            if (effectiveLoadAll && _context.Database.IsRelational())
             {
-                query = query.Where(c => c.BranchID == effectiveBranchId.Value);
+                _context.Database.SetCommandTimeout(120);
             }
 
-            if (!string.IsNullOrWhiteSpace(search))
-            {
-                string s = search.Trim().ToLower();
-                query = query.Where(c =>
-                    c.FirstName.ToLower().Contains(s) ||
-                    (c.MiddleName != null && c.MiddleName.ToLower().Contains(s)) ||
-                    c.LastName.ToLower().Contains(s) ||
-                    (c.CIFNo != null && c.CIFNo.ToLower().Contains(s)) ||
-                    (c.LegacyCustomerNo != null && c.LegacyCustomerNo.ToLower().Contains(s)) ||
-                    (c.MobileNo != null && c.MobileNo.Contains(s)) ||
-                    (c.AadhaarNo != null && c.AadhaarNo.Contains(s)) ||
-                    (c.PANNo != null && c.PANNo.ToLower().Contains(s))
-                );
-            }
-
-            if (onlyIncomplete)
-            {
-                query = query.Where(c =>
-                    string.IsNullOrEmpty(c.MobileNo) ||
-                    string.IsNullOrEmpty(c.AadhaarNo) ||
-                    string.IsNullOrEmpty(c.PANNo) ||
-                    string.IsNullOrEmpty(c.Address) ||
-                    string.IsNullOrEmpty(c.Village) ||
-                    c.BirthDate == null
-                );
-            }
-
-            if (onlyNonOpeningDate)
-            {
-                var defaultOpDate = await ResolveDefaultOpeningRegistrationDateAsync();
-                DateTime opStart = defaultOpDate.Date;
-                DateTime opEnd = opStart.AddDays(1);
-                query = query.Where(c => c.RegistrationDate < opStart || c.RegistrationDate >= opEnd);
-            }
-
-            int safeLimit = limit > 0 && limit <= 500 ? limit : 100;
-            int safePage = page > 0 ? page : 1;
             int totalMatching = await query.CountAsync();
 
-            var list = await query
-                .OrderBy(c => c.CustomerID)
-                .Skip((safePage - 1) * safeLimit)
-                .Take(safeLimit)
+            var orderedQuery = query.OrderBy(c => c.CustomerID);
+            var pagedQuery = effectiveLoadAll
+                ? orderedQuery.Take(maxLoadAllRows)
+                : orderedQuery.Skip((safePage - 1) * safeLimit).Take(safeLimit);
+
+            var list = await pagedQuery
                 .Select(c => new BulkCustomerRowDto
                 {
                     CustomerID = c.CustomerID,
@@ -349,7 +408,8 @@ namespace Bhisi.Api.Controllers
                 totalLoaded = list.Count,
                 totalMatching,
                 page = safePage,
-                limit = safeLimit,
+                limit = effectiveLoadAll ? list.Count : safeLimit,
+                loadedAll = effectiveLoadAll,
                 customers = list
             });
         }
@@ -384,14 +444,14 @@ namespace Bhisi.Api.Controllers
             bool isHoAdmin = User.IsHeadOfficeAdmin();
             int operatingBranchId = User.ResolveBranchId(fallbackBranchId);
 
-            // Resolve true DB BranchID for existing customers so HO multi-branch edits never trigger false LegacyCustomerNo duplicates!
+            // Resolve true DB BranchID for existing customers (chunked so 2000+ rows never hit SQL parameter limit!)
             var existingRowIds = rows.Where(r => r.CustomerID > 0).Select(r => r.CustomerID).Distinct().ToList();
-            var existingBranchMap = existingRowIds.Count == 0
-                ? new Dictionary<int, int>()
-                : await _context.Customers.AsNoTracking()
-                    .Where(c => existingRowIds.Contains(c.CustomerID))
+            var existingBranchPairs = await FetchInChunksAsync(existingRowIds, chunk =>
+                _context.Customers.AsNoTracking()
+                    .Where(c => chunk.Contains(c.CustomerID))
                     .Select(c => new { c.CustomerID, c.BranchID })
-                    .ToDictionaryAsync(x => x.CustomerID, x => x.BranchID);
+                    .ToListAsync());
+            var existingBranchMap = existingBranchPairs.ToDictionary(x => x.CustomerID, x => x.BranchID);
 
             int ResolveRowBranchId(BulkCustomerRowDto row)
             {
@@ -453,36 +513,36 @@ namespace Bhisi.Api.Controllers
                 .GroupBy(r => $"{ResolveRowBranchId(r)}::{r.LegacyCustomerNo!.Trim().ToUpperInvariant()}")
                 .ToDictionary(g => g.Key, g => g.Count());
 
-            // 2. Fetch existing DB records. Unique SQL indexes (Aadhaar/PAN/CKYC) apply even to soft-deleted rows!
-            var dbMobileRecords = inputMobiles.Count == 0 ? new() : await _context.Customers
-                .AsNoTracking()
-                .Where(c => !c.IsDeleted && c.MobileNo != null && inputMobiles.Contains(c.MobileNo))
-                .Select(c => new { c.CustomerID, c.MobileNo })
-                .ToListAsync();
+            // 2. Fetch existing DB records in 500-item chunks so SQL Server 2100 parameter limit is never exceeded
+            var dbMobileRecords = await FetchInChunksAsync(inputMobiles, chunk =>
+                _context.Customers.AsNoTracking()
+                    .Where(c => !c.IsDeleted && c.MobileNo != null && chunk.Contains(c.MobileNo))
+                    .Select(c => new { c.CustomerID, c.MobileNo })
+                    .ToListAsync());
 
-            var dbAadhaarRecords = inputAadhaars.Count == 0 ? new() : await _context.Customers
-                .AsNoTracking()
-                .Where(c => c.AadhaarNo != null && inputAadhaars.Contains(c.AadhaarNo))
-                .Select(c => new { c.CustomerID, c.AadhaarNo, c.IsDeleted })
-                .ToListAsync();
+            var dbAadhaarRecords = await FetchInChunksAsync(inputAadhaars, chunk =>
+                _context.Customers.AsNoTracking()
+                    .Where(c => c.AadhaarNo != null && chunk.Contains(c.AadhaarNo))
+                    .Select(c => new { c.CustomerID, c.AadhaarNo, c.IsDeleted })
+                    .ToListAsync());
 
-            var dbPanRecords = inputPans.Count == 0 ? new() : await _context.Customers
-                .AsNoTracking()
-                .Where(c => c.PANNo != null && inputPans.Contains(c.PANNo))
-                .Select(c => new { c.CustomerID, c.PANNo, c.IsDeleted })
-                .ToListAsync();
+            var dbPanRecords = await FetchInChunksAsync(inputPans, chunk =>
+                _context.Customers.AsNoTracking()
+                    .Where(c => c.PANNo != null && chunk.Contains(c.PANNo))
+                    .Select(c => new { c.CustomerID, c.PANNo, c.IsDeleted })
+                    .ToListAsync());
 
-            var dbCkycRecords = inputCkycs.Count == 0 ? new() : await _context.Customers
-                .AsNoTracking()
-                .Where(c => c.CKYCNo != null && inputCkycs.Contains(c.CKYCNo))
-                .Select(c => new { c.CustomerID, c.CKYCNo, c.IsDeleted })
-                .ToListAsync();
+            var dbCkycRecords = await FetchInChunksAsync(inputCkycs, chunk =>
+                _context.Customers.AsNoTracking()
+                    .Where(c => c.CKYCNo != null && chunk.Contains(c.CKYCNo))
+                    .Select(c => new { c.CustomerID, c.CKYCNo, c.IsDeleted })
+                    .ToListAsync());
 
-            var dbLegacyRecords = inputLegacys.Count == 0 ? new() : await _context.Customers
-                .AsNoTracking()
-                .Where(c => !c.IsDeleted && c.LegacyCustomerNo != null && inputLegacys.Contains(c.LegacyCustomerNo))
-                .Select(c => new { c.CustomerID, c.BranchID, c.LegacyCustomerNo })
-                .ToListAsync();
+            var dbLegacyRecords = await FetchInChunksAsync(inputLegacys, chunk =>
+                _context.Customers.AsNoTracking()
+                    .Where(c => !c.IsDeleted && c.LegacyCustomerNo != null && chunk.Contains(c.LegacyCustomerNo))
+                    .Select(c => new { c.CustomerID, c.BranchID, c.LegacyCustomerNo })
+                    .ToListAsync());
 
             var mobileRegex = new Regex(@"^[6-9]\d{9}$", RegexOptions.Compiled);
             var aadhaarRegex = new Regex(@"^[2-9]\d{11}$", RegexOptions.Compiled);
@@ -786,14 +846,20 @@ namespace Bhisi.Api.Controllers
             {
                 int actualUpdatedCount = 0;
 
-                // Validate existing customers & branch isolation before making writes
+                // Validate existing customers & branch isolation before making writes (chunked for 2000+ rows)
                 Dictionary<int, Customer> existingMap = new();
                 if (toUpdate.Count > 0)
                 {
+                    if (_context.Database.IsRelational() && toUpdate.Count > 400)
+                    {
+                        _context.Database.SetCommandTimeout(120);
+                    }
+
                     var updateIds = toUpdate.Select(u => u.CustomerID).Distinct().ToList();
-                    var existingCustomers = await _context.Customers
-                        .Where(c => updateIds.Contains(c.CustomerID) && !c.IsDeleted)
-                        .ToListAsync();
+                    var existingCustomers = await FetchInChunksAsync(updateIds, chunk =>
+                        _context.Customers
+                            .Where(c => chunk.Contains(c.CustomerID) && !c.IsDeleted)
+                            .ToListAsync());
 
                     existingMap = existingCustomers.ToDictionary(c => c.CustomerID);
 
@@ -1093,6 +1159,257 @@ namespace Bhisi.Api.Controllers
         private Task<(string startCif, string endCif, List<string> cifList)> ReserveCifBlockAsync(int count)
         {
             return Bhisi.Api.Helpers.AccountNumberHelper.ReserveNextCifBlockAsync(_context, count);
+        }
+
+        private static (bool IsValid, string? ErrorMessage, string? Address, string? Village, string? Taluka, string? District, bool OverwriteAll)
+            ValidateAddressUpdateRequest(BulkAddressUpdateRequest? request)
+        {
+            if (request == null)
+            {
+                return (false, "कृपया पत्ता अद्ययावत करण्यासाठी माहिती पाठवा.", null, null, null, null, false);
+            }
+
+            string? addr = string.IsNullOrWhiteSpace(request.Address) ? null : request.Address.Trim();
+            string? vill = string.IsNullOrWhiteSpace(request.Village) ? null : request.Village.Trim();
+            string? tal = string.IsNullOrWhiteSpace(request.Taluka) ? null : request.Taluka.Trim();
+            string? dist = string.IsNullOrWhiteSpace(request.District) ? null : request.District.Trim();
+
+            if (addr == null && vill == null && tal == null && dist == null)
+            {
+                return (false, "कृपया पत्ता, गाव, तालुका किंवा जिल्हा यापैकी किमान एक फील्ड भरा.", null, null, null, null, false);
+            }
+
+            var errors = new List<string>();
+            CheckMaxLength(addr, 500, "पत्ता", errors);
+            CheckMaxLength(vill, 100, "गाव / शहर", errors);
+            CheckMaxLength(tal, 100, "तालुका", errors);
+            CheckMaxLength(dist, 100, "जिल्हा", errors);
+
+            if (errors.Count > 0)
+            {
+                return (false, string.Join(" ", errors), null, null, null, null, false);
+            }
+
+            bool overwriteAll = string.Equals(request.UpdateMode?.Trim(), "OverwriteAll", StringComparison.OrdinalIgnoreCase);
+            return (true, null, addr, vill, tal, dist, overwriteAll);
+        }
+
+        private static bool EvaluateAddressChange(
+            string? curAddr, string? curVill, string? curTal, string? curDist,
+            string? reqAddr, string? reqVill, string? reqTal, string? reqDist,
+            bool overwriteAll,
+            out string? nextAddr, out string? nextVill, out string? nextTal, out string? nextDist)
+        {
+            nextAddr = curAddr;
+            nextVill = curVill;
+            nextTal = curTal;
+            nextDist = curDist;
+
+            bool changed = false;
+
+            if (reqAddr != null && (overwriteAll || string.IsNullOrWhiteSpace(curAddr)) && !string.Equals(curAddr?.Trim(), reqAddr, StringComparison.Ordinal))
+            {
+                nextAddr = reqAddr;
+                changed = true;
+            }
+            if (reqVill != null && (overwriteAll || string.IsNullOrWhiteSpace(curVill)) && !string.Equals(curVill?.Trim(), reqVill, StringComparison.Ordinal))
+            {
+                nextVill = reqVill;
+                changed = true;
+            }
+            if (reqTal != null && (overwriteAll || string.IsNullOrWhiteSpace(curTal)) && !string.Equals(curTal?.Trim(), reqTal, StringComparison.Ordinal))
+            {
+                nextTal = reqTal;
+                changed = true;
+            }
+            if (reqDist != null && (overwriteAll || string.IsNullOrWhiteSpace(curDist)) && !string.Equals(curDist?.Trim(), reqDist, StringComparison.Ordinal))
+            {
+                nextDist = reqDist;
+                changed = true;
+            }
+
+            return changed;
+        }
+
+        // POST: api/CustomerBulk/bulk-update-address/preview
+        [HttpPost("bulk-update-address/preview")]
+        public async Task<IActionResult> PreviewBulkUpdateAddress([FromBody] BulkAddressUpdateRequest request)
+        {
+            var validation = ValidateAddressUpdateRequest(request);
+            if (!validation.IsValid)
+            {
+                return BadRequest(new { message = validation.ErrorMessage });
+            }
+
+            var query = await BuildFilteredExistingCustomersQueryAsync(
+                request.Search,
+                request.BranchID,
+                request.OnlyIncomplete,
+                request.OnlyNonOpeningDate,
+                asNoTracking: true);
+
+            var candidates = await query
+                .OrderBy(c => c.CustomerID)
+                .Select(c => new
+                {
+                    c.CustomerID,
+                    c.CIFNo,
+                    c.FirstName,
+                    c.MiddleName,
+                    c.LastName,
+                    c.Address,
+                    c.Village,
+                    c.Taluka,
+                    c.District
+                })
+                .ToListAsync();
+
+            int willUpdateCount = 0;
+            var sampleCustomers = new List<object>(5);
+
+            foreach (var c in candidates)
+            {
+                if (EvaluateAddressChange(
+                        c.Address, c.Village, c.Taluka, c.District,
+                        validation.Address, validation.Village, validation.Taluka, validation.District,
+                        validation.OverwriteAll,
+                        out var nextAddr, out var nextVill, out var nextTal, out var nextDist))
+                {
+                    willUpdateCount++;
+                    if (sampleCustomers.Count < 5)
+                    {
+                        sampleCustomers.Add(new
+                        {
+                            customerID = c.CustomerID,
+                            cifNo = c.CIFNo ?? string.Empty,
+                            fullName = string.Join(" ", new[] { c.FirstName, c.MiddleName, c.LastName }.Where(s => !string.IsNullOrWhiteSpace(s))),
+                            currentAddress = c.Address ?? string.Empty,
+                            currentVillage = c.Village ?? string.Empty,
+                            currentTaluka = c.Taluka ?? string.Empty,
+                            currentDistrict = c.District ?? string.Empty,
+                            newAddress = nextAddr ?? string.Empty,
+                            newVillage = nextVill ?? string.Empty,
+                            newTaluka = nextTal ?? string.Empty,
+                            newDistrict = nextDist ?? string.Empty
+                        });
+                    }
+                }
+            }
+
+            return Ok(new
+            {
+                totalMatchingCustomers = candidates.Count,
+                willUpdateCount,
+                unchangedCount = candidates.Count - willUpdateCount,
+                updateMode = validation.OverwriteAll ? "OverwriteAll" : "OnlyBlank",
+                sampleCustomers
+            });
+        }
+
+        // POST: api/CustomerBulk/bulk-update-address
+        [HttpPost("bulk-update-address")]
+        public async Task<IActionResult> BulkUpdateAddress([FromBody] BulkAddressUpdateRequest request)
+        {
+            var validation = ValidateAddressUpdateRequest(request);
+            if (!validation.IsValid)
+            {
+                return BadRequest(new { message = validation.ErrorMessage });
+            }
+
+            var (userId, username, _, _) = GetCurrentUserContext();
+            int? effectiveBranchId = User.ResolveOptionalBranchId(request.BranchID);
+
+            if (_context.Database.IsRelational())
+            {
+                _context.Database.SetCommandTimeout(120);
+            }
+
+            Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction? transaction = null;
+            if (_context.Database.IsRelational())
+            {
+                transaction = await _context.Database.BeginTransactionAsync();
+            }
+
+            try
+            {
+                var query = await BuildFilteredExistingCustomersQueryAsync(
+                    request.Search,
+                    request.BranchID,
+                    request.OnlyIncomplete,
+                    request.OnlyNonOpeningDate,
+                    asNoTracking: false);
+
+                var customers = await query.OrderBy(c => c.CustomerID).ToListAsync();
+                int updatedCount = 0;
+                DateTime utcNow = DateTime.UtcNow;
+
+                foreach (var cust in customers)
+                {
+                    if (EvaluateAddressChange(
+                            cust.Address, cust.Village, cust.Taluka, cust.District,
+                            validation.Address, validation.Village, validation.Taluka, validation.District,
+                            validation.OverwriteAll,
+                            out var nextAddr, out var nextVill, out var nextTal, out var nextDist))
+                    {
+                        cust.Address = nextAddr;
+                        cust.Village = nextVill;
+                        cust.Taluka = nextTal;
+                        cust.District = nextDist;
+                        cust.UpdatedBy = userId;
+                        cust.UpdatedOn = utcNow;
+                        updatedCount++;
+                    }
+                }
+
+                if (updatedCount > 0)
+                {
+                    string modeLabel = validation.OverwriteAll ? "OverwriteAll (सर्व ओव्हरराईट)" : "OnlyBlank (फक्त रिकामे भरा)";
+                    string branchLabel = effectiveBranchId.HasValue ? $"Branch #{effectiveBranchId.Value}" : "सर्व शाखा";
+                    _context.AuditLogs.Add(new AuditLog
+                    {
+                        UserID = userId,
+                        Username = username,
+                        Action = "BULK_CUSTOMER_ADDRESS_UPDATE",
+                        EntityName = "Customer",
+                        EntityID = effectiveBranchId.HasValue ? $"BRANCH-{effectiveBranchId.Value}" : "ALL-BRANCHES",
+                        Timestamp = DateTime.Now,
+                        IPAddress = HttpContext.Connection.RemoteIpAddress?.ToString() ?? "127.0.0.1",
+                        Details = $"बल्क पत्ता अद्ययावत ({branchLabel}, {modeLabel}): {updatedCount}/{customers.Count} खातेदार अपडेट. पत्ता: '{validation.Address ?? "-"}', गाव: '{validation.Village ?? "-"}', तालुका: '{validation.Taluka ?? "-"}', जिल्हा: '{validation.District ?? "-"}'",
+                        Status = "SUCCESS"
+                    });
+                    await _context.SaveChangesAsync();
+                }
+
+                if (transaction != null) await transaction.CommitAsync();
+                ShareCleanupHelper.InvalidateCustomerListCache(_cache, HttpContext);
+
+                string message = updatedCount > 0
+                    ? $"एकूण {updatedCount} खातेदारांचा पत्ता यशस्वीरित्या अद्ययावत झाला (एकूण तपासलेले: {customers.Count})."
+                    : $"कोणत्याही खातेदारात बदल आवश्यक नव्हता (एकूण तपासलेले: {customers.Count}).";
+
+                return Ok(new
+                {
+                    success = true,
+                    totalMatching = customers.Count,
+                    updatedCount,
+                    skippedCount = customers.Count - updatedCount,
+                    updateMode = validation.OverwriteAll ? "OverwriteAll" : "OnlyBlank",
+                    message
+                });
+            }
+            catch (Exception ex)
+            {
+                if (transaction != null) await transaction.RollbackAsync();
+                return StatusCode(500, new
+                {
+                    success = false,
+                    message = "सर्व खातेदारांचा पत्ता अपडेट करताना त्रुटी आली: " + (ex.InnerException?.Message ?? ex.Message)
+                });
+            }
+            finally
+            {
+                if (transaction != null) await transaction.DisposeAsync();
+            }
         }
 
         // GET: api/CustomerBulk/batches

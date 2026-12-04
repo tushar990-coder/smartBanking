@@ -217,33 +217,146 @@ namespace Bhisi.Api.Controllers
 
         // GET: api/Reports/TrialBalance
         [HttpGet("TrialBalance")]
-        public async Task<ActionResult<IEnumerable<ReportNodeDto>>> GetTrialBalance([FromQuery] DateTime? fromDate, [FromQuery] DateTime? toDate, [FromQuery] int? branchId)
+        public async Task<ActionResult<IEnumerable<ReportNodeDto>>> GetTrialBalance(
+            [FromQuery] DateTime? fromDate,
+            [FromQuery] DateTime? toDate,
+            [FromQuery] int? branchId,
+            [FromQuery] int? financialYearId = null,
+            [FromQuery] bool includeZeroBalances = false)
         {
             // Strictly read-only: never mutate BranchLedgerOpeningBalances during GET report reads.
             branchId = User?.Identity?.IsAuthenticated == true ? User.ResolveOptionalBranchId(branchId) : branchId;
+            var (nodes, _, _) = await BuildTrialBalanceNodesAsync(fromDate, toDate, branchId, financialYearId, includeZeroBalances);
+            return nodes;
+        }
 
-            var groups = await _context.AccountGroups.ToListAsync();
-            var ledgers = await _context.Ledgers.ToListAsync();
-            
-            // Resolve Financial Year baseline according to the report's date range (not blindly IsActive)
-            DateTime? refDate = fromDate ?? toDate;
-            var fyBaseline = await Helpers.FinancialYearBaselineHelper.ResolveBaselineAsync(_context, refDate, branchId: branchId);
+        // GET: api/Reports/TrialBalanceFull
+        [HttpGet("TrialBalanceFull")]
+        public async Task<ActionResult<TrialBalanceResponseDto>> GetTrialBalanceFull(
+            [FromQuery] DateTime? fromDate,
+            [FromQuery] DateTime? toDate,
+            [FromQuery] int? branchId,
+            [FromQuery] int? financialYearId = null,
+            [FromQuery] bool includeZeroBalances = false)
+        {
+            // Strictly read-only: returns full Trial Balance tree plus audit metadata in one round-trip.
+            branchId = User?.Identity?.IsAuthenticated == true ? User.ResolveOptionalBranchId(branchId) : branchId;
+            var (nodes, fyBaseline, effectiveToDate) = await BuildTrialBalanceNodesAsync(fromDate, toDate, branchId, financialYearId, includeZeroBalances);
+
+            var response = new TrialBalanceResponseDto
+            {
+                Nodes = nodes
+            };
+
+            if (fyBaseline.BaselineFinancialYearId > 0)
+            {
+                var baselineFy = await _context.FinancialYears
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(f => f.FinancialYearID == fyBaseline.BaselineFinancialYearId);
+                if (baselineFy != null)
+                {
+                    response.IsOpeningBalanceLocked = baselineFy.IsOpeningBalanceLocked;
+                    response.OpeningBalanceLockedOn = baselineFy.OpeningBalanceLockedOn;
+                }
+            }
+
+            if (financialYearId.HasValue && financialYearId.Value > 0)
+            {
+                response.FinancialYearCode = await _context.FinancialYears
+                    .AsNoTracking()
+                    .Where(f => f.FinancialYearID == financialYearId.Value)
+                    .Select(f => f.YearCode)
+                    .FirstOrDefaultAsync();
+            }
+            if (string.IsNullOrWhiteSpace(response.FinancialYearCode) && fyBaseline.TargetFinancialYearId > 0)
+            {
+                response.FinancialYearCode = await _context.FinancialYears
+                    .AsNoTracking()
+                    .Where(f => f.FinancialYearID == fyBaseline.TargetFinancialYearId)
+                    .Select(f => f.YearCode)
+                    .FirstOrDefaultAsync();
+            }
+
+            // Count pending vouchers up to effectiveToDate
+            var pendingQuery = _context.Vouchers
+                .AsNoTracking()
+                .Where(v => v.Status == "Pending" && v.VoucherDate <= effectiveToDate.AddDays(1).AddTicks(-1));
+            if (fyBaseline.BaselineStartDate.HasValue)
+            {
+                var minDate = fyBaseline.BaselineStartDate.Value;
+                pendingQuery = pendingQuery.Where(v => v.VoucherDate >= minDate);
+            }
+            if (branchId.HasValue && branchId.Value > 0)
+            {
+                int bId = branchId.Value;
+                pendingQuery = pendingQuery.Where(v => v.BranchID == bId);
+            }
+            var pendingStats = await pendingQuery
+                .GroupBy(_ => 1)
+                .Select(g => new { Count = g.Count(), Total = g.Sum(x => x.TotalAmount) })
+                .FirstOrDefaultAsync();
+            if (pendingStats != null)
+            {
+                response.PendingVouchersCount = pendingStats.Count;
+                response.PendingVouchersAmount = pendingStats.Total;
+            }
+
+            // Diagnostic: identify any non-zero Opening Balances on Income/Expenses/Unmapped ledgers
+            // (included in Trial Balance but excluded from Asset/Liability Balance Sheet)
+            var diagHolder = new BalanceSheetDto();
+            await PopulateExcludedOpeningLedgersAsync(diagHolder, branchId, fyBaseline);
+            response.IncomeExpenseOpeningLedgers = diagHolder.ExcludedOpeningLedgers;
+            response.IncomeExpenseOpeningNetDifference = diagHolder.ExcludedOpeningNetDifference;
+
+            return response;
+        }
+
+        private async Task<(List<ReportNodeDto> Nodes, Helpers.FinancialYearBaselineResult FyBaseline, DateTime EffectiveToDate)> BuildTrialBalanceNodesAsync(
+            DateTime? fromDate,
+            DateTime? toDate,
+            int? branchId,
+            int? financialYearId,
+            bool includeZeroBalances)
+        {
+            var groups = await _context.AccountGroups.AsNoTracking().ToListAsync();
+            var ledgers = await _context.Ledgers.AsNoTracking().ToListAsync();
+            var groupById = groups.ToDictionary(g => g.GroupID, g => g);
+
+            string ResolveNatureFast(int groupId)
+            {
+                groupById.TryGetValue(groupId, out var cur);
+                var visited = new HashSet<int>();
+                while (cur != null && visited.Add(cur.GroupID))
+                {
+                    string n = NormalizeNature(cur.NatureOfGroup);
+                    if (!string.IsNullOrEmpty(n)) return n;
+                    cur = cur.ParentGroupID.HasValue && groupById.TryGetValue(cur.ParentGroupID.Value, out var parent)
+                        ? parent
+                        : null;
+                }
+                return "";
+            }
+
+            // Resolve Financial Year baseline according to the report's date range (handling 31/03 cutoff safely)
+            DateTime? refDate = (toDate.HasValue && fromDate.HasValue && fromDate.Value.Date < toDate.Value.Date && fromDate.Value.Month == 3 && fromDate.Value.Day == 31)
+                ? toDate
+                : (fromDate ?? toDate);
+            var fyBaseline = await Helpers.FinancialYearBaselineHelper.ResolveBaselineAsync(
+                _context,
+                refDate,
+                explicitFinancialYearId: financialYearId,
+                branchId: branchId);
             DateTime? fyStartDate = fyBaseline.BaselineStartDate;
             DateTime? targetFyStartDate = fyBaseline.TargetFyStartDate ?? fyStartDate;
 
             var incomeExpenseLedgerIds = ledgers
                 .Where(l =>
                 {
-                    string nat = ResolveGroupRootNature(l.GroupID, groups);
+                    string nat = ResolveNatureFast(l.GroupID);
                     return nat == "Income" || nat == "Expenses";
                 })
                 .Select(l => l.LedgerID)
                 .ToHashSet();
-
-            // 1. Current period vouchers query
-            var query = _context.VoucherDetails.Include(vd => vd.Voucher)
-                .Where(vd => vd.Voucher != null && (vd.Voucher.Status == "Approved" || string.IsNullOrEmpty(vd.Voucher.Status) || vd.Voucher.Status == "Posted") && vd.Voucher.Status != "Rejected" && vd.Voucher.Status != "Cancelled")
-                .AsQueryable();
 
             DateTime? effectiveFromDate = fromDate?.Date;
             if (!effectiveFromDate.HasValue && targetFyStartDate.HasValue)
@@ -255,57 +368,91 @@ namespace Bhisi.Api.Controllers
                 effectiveFromDate = fyStartDate.Value;
             }
 
+            DateTime effectiveToDate = (toDate ?? DateTime.Today).Date;
+
+            // 1. Current period vouchers — SQL-side GroupBy aggregation (eliminates O(L x V) full-table RAM scan)
+            var periodQuery = _context.VoucherDetails
+                .AsNoTracking()
+                .Where(vd => vd.Voucher != null
+                          && (vd.Voucher.Status == "Approved" || string.IsNullOrEmpty(vd.Voucher.Status) || vd.Voucher.Status == "Posted")
+                          && vd.Voucher.Status != "Rejected"
+                          && vd.Voucher.Status != "Cancelled");
+
             if (effectiveFromDate.HasValue)
-                query = query.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate >= effectiveFromDate.Value);
+            {
+                var effFrom = effectiveFromDate.Value;
+                periodQuery = periodQuery.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate >= effFrom);
+            }
             if (toDate.HasValue)
             {
                 var toDateEnd = toDate.Value.Date.AddDays(1).AddTicks(-1);
-                query = query.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate <= toDateEnd);
+                periodQuery = periodQuery.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate <= toDateEnd);
             }
             if (branchId.HasValue && branchId.Value > 0)
             {
-                query = query.Where(vd => vd.Voucher != null && vd.Voucher.BranchID == branchId.Value);
+                int bId = branchId.Value;
+                periodQuery = periodQuery.Where(vd => vd.Voucher != null && vd.Voucher.BranchID == bId);
             }
 
-            var voucherDetails = await query.ToListAsync();
+            var periodAgg = await periodQuery
+                .GroupBy(vd => new { vd.LedgerID, vd.DrCr })
+                .Select(g => new { g.Key.LedgerID, g.Key.DrCr, Total = g.Sum(x => x.Amount) })
+                .ToListAsync();
 
-            // 2. Prior period vouchers (between Financial Year baseline start and effectiveFromDate) to compute exact opening balance as of fromDate
-            Dictionary<int, (decimal Dr, decimal Cr)> priorDict = new();
+            var periodDict = new Dictionary<int, (decimal Dr, decimal Cr)>();
+            foreach (var row in periodAgg)
+            {
+                periodDict.TryGetValue(row.LedgerID, out var cur);
+                if (row.DrCr == "Dr") cur.Dr += row.Total;
+                else if (row.DrCr == "Cr") cur.Cr += row.Total;
+                periodDict[row.LedgerID] = cur;
+            }
+
+            // 2. Prior period vouchers (between FY baseline start and effectiveFromDate) — SQL-side GroupBy aggregation
+            var priorDict = new Dictionary<int, (decimal Dr, decimal Cr)>();
             if (effectiveFromDate.HasValue && (!fyStartDate.HasValue || effectiveFromDate.Value > fyStartDate.Value))
             {
+                var effFrom = effectiveFromDate.Value;
                 var priorVouchersQuery = _context.VoucherDetails
-                    .Include(vd => vd.Voucher)
-                    .Where(vd => vd.Voucher != null && (vd.Voucher.Status == "Approved" || string.IsNullOrEmpty(vd.Voucher.Status) || vd.Voucher.Status == "Posted") && vd.Voucher.Status != "Rejected" && vd.Voucher.Status != "Cancelled")
-                    .Where(vd => vd.Voucher!.VoucherDate < effectiveFromDate.Value);
+                    .AsNoTracking()
+                    .Where(vd => vd.Voucher != null
+                              && (vd.Voucher.Status == "Approved" || string.IsNullOrEmpty(vd.Voucher.Status) || vd.Voucher.Status == "Posted")
+                              && vd.Voucher.Status != "Rejected"
+                              && vd.Voucher.Status != "Cancelled"
+                              && vd.Voucher.VoucherDate < effFrom);
 
                 if (fyStartDate.HasValue)
                 {
-                    priorVouchersQuery = priorVouchersQuery.Where(vd => vd.Voucher!.VoucherDate >= fyStartDate.Value);
+                    var fyStart = fyStartDate.Value;
+                    priorVouchersQuery = priorVouchersQuery.Where(vd => vd.Voucher!.VoucherDate >= fyStart);
                 }
 
                 if (targetFyStartDate.HasValue && fyStartDate.HasValue && fyStartDate.Value < targetFyStartDate.Value && effectiveFromDate.Value >= targetFyStartDate.Value)
                 {
+                    var targetStart = targetFyStartDate.Value;
                     priorVouchersQuery = priorVouchersQuery.Where(vd =>
                         !incomeExpenseLedgerIds.Contains(vd.LedgerID) ||
-                        vd.Voucher!.VoucherDate >= targetFyStartDate.Value);
+                        vd.Voucher!.VoucherDate >= targetStart);
                 }
 
                 if (branchId.HasValue && branchId.Value > 0)
                 {
-                    priorVouchersQuery = priorVouchersQuery.Where(vd => vd.Voucher!.BranchID == branchId.Value);
+                    int bId = branchId.Value;
+                    priorVouchersQuery = priorVouchersQuery.Where(vd => vd.Voucher!.BranchID == bId);
                 }
 
-                var priorSummary = await priorVouchersQuery
-                    .GroupBy(vd => vd.LedgerID)
-                    .Select(g => new
-                    {
-                        LedgerID = g.Key,
-                        PriorDr = g.Where(x => x.DrCr == "Dr").Sum(x => x.Amount),
-                        PriorCr = g.Where(x => x.DrCr == "Cr").Sum(x => x.Amount)
-                    })
+                var priorAgg = await priorVouchersQuery
+                    .GroupBy(vd => new { vd.LedgerID, vd.DrCr })
+                    .Select(g => new { g.Key.LedgerID, g.Key.DrCr, Total = g.Sum(x => x.Amount) })
                     .ToListAsync();
 
-                priorDict = priorSummary.ToDictionary(x => x.LedgerID, x => (Dr: x.PriorDr, Cr: x.PriorCr));
+                foreach (var row in priorAgg)
+                {
+                    priorDict.TryGetValue(row.LedgerID, out var cur);
+                    if (row.DrCr == "Dr") cur.Dr += row.Total;
+                    else if (row.DrCr == "Cr") cur.Cr += row.Total;
+                    priorDict[row.LedgerID] = cur;
+                }
             }
 
             // 2.1 Branch Ledger Opening Balances Map
@@ -315,9 +462,9 @@ namespace Bhisi.Api.Controllers
 
             foreach (var ledger in ledgers)
             {
-                var ledgerVds = voucherDetails.Where(vd => vd.LedgerID == ledger.LedgerID).ToList();
-                decimal totalDr = ledgerVds.Where(vd => vd.DrCr == "Dr").Sum(vd => vd.Amount);
-                decimal totalCr = ledgerVds.Where(vd => vd.DrCr == "Cr").Sum(vd => vd.Amount);
+                periodDict.TryGetValue(ledger.LedgerID, out var per);
+                decimal totalDr = per.Dr;
+                decimal totalCr = per.Cr;
 
                 decimal initialDr = 0;
                 decimal initialCr = 0;
@@ -363,8 +510,8 @@ namespace Bhisi.Api.Controllers
                     closingType = "Cr";
                 }
 
-                var directGroup = groups.FirstOrDefault(g => g.GroupID == ledger.GroupID);
-                string rootNature = ResolveGroupRootNature(ledger.GroupID, groups);
+                groupById.TryGetValue(ledger.GroupID, out var directGroup);
+                string rootNature = ResolveNatureFast(ledger.GroupID);
 
                 var node = new ReportNodeDto
                 {
@@ -384,7 +531,7 @@ namespace Bhisi.Api.Controllers
                 };
 
                 bool hasActivity = Math.Abs(openingBal) >= 0.01m || Math.Abs(totalDr) >= 0.01m || Math.Abs(totalCr) >= 0.01m || Math.Abs(closingBal) >= 0.01m;
-                if (hasActivity)
+                if (hasActivity || (includeZeroBalances && ledger.IsActive))
                 {
                     if (!ledgersByGroupId.ContainsKey(ledger.GroupID))
                         ledgersByGroupId[ledger.GroupID] = new List<ReportNodeDto>();
@@ -395,7 +542,7 @@ namespace Bhisi.Api.Controllers
             var result = new List<ReportNodeDto>();
             int GetNatureOrder(AccountGroup g)
             {
-                string nat = ResolveGroupRootNature(g.GroupID, groups);
+                string nat = ResolveNatureFast(g.GroupID);
                 return nat switch
                 {
                     "Liabilities" => 1,
@@ -405,7 +552,7 @@ namespace Bhisi.Api.Controllers
                     _ => 5
                 };
             }
-            var rootGroups = groups.Where(g => g.ParentGroupID == null || !groups.Any(p => p.GroupID == g.ParentGroupID))
+            var rootGroups = groups.Where(g => g.ParentGroupID == null || !groupById.ContainsKey(g.ParentGroupID.Value))
                 .OrderBy(GetNatureOrder)
                 .ThenBy(g => g.DisplayOrder)
                 .ThenBy(g => g.GroupCode, new AlphanumericComparer())
@@ -420,7 +567,90 @@ namespace Bhisi.Api.Controllers
                 }
             }
 
-            return result;
+            // Multi-Year Case A Safeguard (TB-04): If FY2 starts before Carry Forward ran
+            // (fyStartDate < targetFyStartDate) and NO Liabilities/Assets P&L Appropriation ledger exists,
+            // synthesize prior unclosed FY Net Profit/Loss so Trial Balance Opening & Closing tally 100%.
+            if (fyStartDate.HasValue &&
+                targetFyStartDate.HasValue &&
+                fyStartDate.Value.Date < targetFyStartDate.Value.Date &&
+                effectiveFromDate.HasValue &&
+                effectiveFromDate.Value.Date >= targetFyStartDate.Value.Date)
+            {
+                var existingPlLedger = Helpers.BranchLedgerBalanceHelper.FindProfitLossAppropriationLedger(ledgers, groups);
+                if (existingPlLedger == null && incomeExpenseLedgerIds.Count > 0)
+                {
+                    var priorStart = fyStartDate.Value.Date;
+                    var targetStart = targetFyStartDate.Value.Date;
+                    var priorPnlQuery = _context.VoucherDetails
+                        .AsNoTracking()
+                        .Where(vd => incomeExpenseLedgerIds.Contains(vd.LedgerID)
+                                  && vd.Voucher != null
+                                  && (vd.Voucher.Status == "Approved" || string.IsNullOrEmpty(vd.Voucher.Status) || vd.Voucher.Status == "Posted")
+                                  && vd.Voucher.Status != "Rejected"
+                                  && vd.Voucher.Status != "Cancelled"
+                                  && vd.Voucher.VoucherDate >= priorStart
+                                  && vd.Voucher.VoucherDate < targetStart);
+                    if (branchId.HasValue && branchId.Value > 0)
+                    {
+                        int bId = branchId.Value;
+                        priorPnlQuery = priorPnlQuery.Where(vd => vd.Voucher != null && vd.Voucher.BranchID == bId);
+                    }
+
+                    var priorTotals = await priorPnlQuery
+                        .GroupBy(vd => vd.DrCr)
+                        .Select(g => new { DrCr = g.Key, Total = g.Sum(x => x.Amount) })
+                        .ToListAsync();
+
+                    decimal priorDr = priorTotals.Where(t => t.DrCr == "Dr").Sum(t => t.Total);
+                    decimal priorCr = priorTotals.Where(t => t.DrCr == "Cr").Sum(t => t.Total);
+                    decimal priorUnclosedNet = Math.Round(priorCr - priorDr, 2);
+
+                    if (Math.Abs(priorUnclosedNet) >= 0.01m)
+                    {
+                        bool isProfit = priorUnclosedNet > 0m;
+                        decimal absNet = Math.Abs(priorUnclosedNet);
+                        string synthNature = isProfit ? "Liabilities" : "Assets";
+                        string synthType = isProfit ? "Cr" : "Dr";
+                        string synthName = isProfit
+                            ? "मागील वर्षाचा नफा (असमायोजित / Prior Year Net Profit)"
+                            : "मागील वर्षाचा तोटा (असमायोजित / Prior Year Net Loss)";
+
+                        result.Add(new ReportNodeDto
+                        {
+                            Id = -9001,
+                            Name = synthName,
+                            Code = "PL-PRIOR",
+                            DisplayOrder = 9999,
+                            GroupDisplayOrder = 9999,
+                            Nature = synthNature,
+                            IsGroup = true,
+                            OpeningBalance = absNet,
+                            OpeningType = synthType,
+                            ClosingBalance = absNet,
+                            ClosingType = synthType,
+                            Children = new List<ReportNodeDto>
+                            {
+                                new ReportNodeDto
+                                {
+                                    Id = -9002,
+                                    Name = synthName,
+                                    Code = "PL-PRIOR",
+                                    DisplayOrder = 9999,
+                                    GroupDisplayOrder = 9999,
+                                    Nature = synthNature,
+                                    IsGroup = false,
+                                    OpeningBalance = absNet,
+                                    OpeningType = synthType,
+                                    ClosingBalance = absNet,
+                                    ClosingType = synthType
+                                }
+                            }
+                        });
+                    }
+                }
+            }
+
+            return (result, fyBaseline, effectiveToDate);
         }
 
         private static string FormatVoucherPartyNarration(VoucherDetail vd, string? fallbackNarration)
@@ -2325,75 +2555,155 @@ namespace Bhisi.Api.Controllers
                 && fyBaseline.TargetFyStartDate.HasValue
                 && fyBaseline.BaselineStartDate.Value.Date < fyBaseline.TargetFyStartDate.Value.Date;
 
-            List<VoucherDetail> vds;
+            DateTime? openingCutoffDate = isCaseAMultiYearOpening
+                ? fyBaseline.TargetFyStartDate!.Value.Date
+                : (fromDate.HasValue ? fromDate.Value.Date : (DateTime?)null);
+
+            var ledgerTotals = new Dictionary<int, (decimal PastDr, decimal PastCr, decimal PeriodDr, decimal PeriodCr)>();
+
+            static void AccumulateLedgerAgg(
+                Dictionary<int, (decimal PastDr, decimal PastCr, decimal PeriodDr, decimal PeriodCr)> target,
+                int ledgerId,
+                string? drCr,
+                decimal total,
+                bool isPast)
+            {
+                if (total == 0m) return;
+                target.TryGetValue(ledgerId, out var cur);
+                if (isPast)
+                {
+                    if (drCr == "Dr") cur.PastDr += total;
+                    else if (drCr == "Cr") cur.PastCr += total;
+                }
+                else
+                {
+                    if (drCr == "Dr") cur.PeriodDr += total;
+                    else if (drCr == "Cr") cur.PeriodCr += total;
+                }
+                target[ledgerId] = cur;
+            }
+
             if (openingOnly && !isCaseAMultiYearOpening)
             {
                 // Pure Initial-FY Opening Balance mode: zero live vouchers accumulated
-                vds = new List<VoucherDetail>();
             }
             else if (isCaseAMultiYearOpening)
             {
                 // Multi-Year Case A (new FY opened before CarryForwardYearEnd ran):
-                // BranchLedgerBalanceHelper already injects prior FY Net P&L into plLedger, so we MUST also
-                // roll forward approved prior-FY Asset/Liability vouchers in [BaselineStartDate, TargetFyStartDate)
-                // so the FY2 Opening Balance Sheet reflects true carried-forward 31/03 balances and tallies 100%.
+                // Roll forward approved prior-FY Asset/Liability vouchers in [BaselineStartDate, TargetFyStartDate)
+                // using SQL-side GroupBy aggregation so FY2 Opening Balance Sheet stays fast and tallies 100%.
                 var priorStart = fyBaseline.BaselineStartDate!.Value.Date;
                 var targetStart = fyBaseline.TargetFyStartDate!.Value.Date;
-                var query = _context.VoucherDetails.Include(vd => vd.Voucher)
+                var query = _context.VoucherDetails
+                    .AsNoTracking()
                     .Where(vd => vd.Voucher != null
                               && (vd.Voucher.Status == "Approved" || string.IsNullOrEmpty(vd.Voucher.Status) || vd.Voucher.Status == "Posted")
                               && vd.Voucher.Status != "Rejected"
                               && vd.Voucher.Status != "Cancelled"
                               && vd.Voucher.VoucherDate >= priorStart
-                              && vd.Voucher.VoucherDate < targetStart)
-                    .AsQueryable();
+                              && vd.Voucher.VoucherDate < targetStart);
                 if (branchId.HasValue && branchId.Value > 0)
                 {
-                    query = query.Where(vd => vd.Voucher != null && vd.Voucher.BranchID == branchId.Value);
+                    int bId = branchId.Value;
+                    query = query.Where(vd => vd.Voucher != null && vd.Voucher.BranchID == bId);
                 }
-                vds = await query.ToListAsync();
+
+                var priorAgg = await query
+                    .GroupBy(vd => new { vd.LedgerID, vd.DrCr })
+                    .Select(g => new { g.Key.LedgerID, g.Key.DrCr, Total = g.Sum(x => x.Amount) })
+                    .ToListAsync();
+
+                foreach (var row in priorAgg)
+                {
+                    AccumulateLedgerAgg(ledgerTotals, row.LedgerID, row.DrCr, row.Total, isPast: true);
+                }
             }
             else
             {
-                var query = _context.VoucherDetails.Include(vd => vd.Voucher)
-                    .Where(vd => vd.Voucher != null && (vd.Voucher.Status == "Approved" || string.IsNullOrEmpty(vd.Voucher.Status) || vd.Voucher.Status == "Posted") && vd.Voucher.Status != "Rejected" && vd.Voucher.Status != "Cancelled")
-                    .AsQueryable();
+                var baseQuery = _context.VoucherDetails
+                    .AsNoTracking()
+                    .Where(vd => vd.Voucher != null
+                              && (vd.Voucher.Status == "Approved" || string.IsNullOrEmpty(vd.Voucher.Status) || vd.Voucher.Status == "Posted")
+                              && vd.Voucher.Status != "Rejected"
+                              && vd.Voucher.Status != "Cancelled");
                 if (baselineStart.HasValue)
                 {
-                    DateTime minVoucherDate = fromDate.HasValue && fromDate.Value.Date < baselineStart.Value
-                        ? fromDate.Value.Date
-                        : baselineStart.Value;
-                    query = query.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate >= minVoucherDate);
+                    var minStart = baselineStart.Value;
+                    baseQuery = baseQuery.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate >= minStart);
                 }
                 if (toDate.HasValue)
                 {
                     var toDateEnd = toDate.Value.Date.AddDays(1).AddTicks(-1);
-                    query = query.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate <= toDateEnd);
+                    baseQuery = baseQuery.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate <= toDateEnd);
                 }
                 if (branchId.HasValue && branchId.Value > 0)
                 {
-                    query = query.Where(vd => vd.Voucher != null && vd.Voucher.BranchID == branchId.Value);
+                    int bId = branchId.Value;
+                    baseQuery = baseQuery.Where(vd => vd.Voucher != null && vd.Voucher.BranchID == bId);
                 }
-                vds = await query.ToListAsync();
+
+                if (openingCutoffDate.HasValue)
+                {
+                    var cutoff = openingCutoffDate.Value;
+                    // Skip past-period SQL aggregate completely when cutoff <= baselineStart (0 matching rows possible)
+                    if (!baselineStart.HasValue || cutoff > baselineStart.Value)
+                    {
+                        var pastAgg = await baseQuery
+                            .Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate < cutoff)
+                            .GroupBy(vd => new { vd.LedgerID, vd.DrCr })
+                            .Select(g => new { g.Key.LedgerID, g.Key.DrCr, Total = g.Sum(x => x.Amount) })
+                            .ToListAsync();
+
+                        foreach (var row in pastAgg)
+                        {
+                            AccumulateLedgerAgg(ledgerTotals, row.LedgerID, row.DrCr, row.Total, isPast: true);
+                        }
+                    }
+
+                    var periodAgg = await baseQuery
+                        .Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate >= cutoff)
+                        .GroupBy(vd => new { vd.LedgerID, vd.DrCr })
+                        .Select(g => new { g.Key.LedgerID, g.Key.DrCr, Total = g.Sum(x => x.Amount) })
+                        .ToListAsync();
+
+                    foreach (var row in periodAgg)
+                    {
+                        AccumulateLedgerAgg(ledgerTotals, row.LedgerID, row.DrCr, row.Total, isPast: false);
+                    }
+                }
+                else
+                {
+                    var periodAgg = await baseQuery
+                        .GroupBy(vd => new { vd.LedgerID, vd.DrCr })
+                        .Select(g => new { g.Key.LedgerID, g.Key.DrCr, Total = g.Sum(x => x.Amount) })
+                        .ToListAsync();
+
+                    foreach (var row in periodAgg)
+                    {
+                        AccumulateLedgerAgg(ledgerTotals, row.LedgerID, row.DrCr, row.Total, isPast: false);
+                    }
+                }
             }
 
             var branchOBMap = isIncomeOrExpense
                 ? new Dictionary<int, (decimal Dr, decimal Cr)>()
                 : await GetBranchLedgerOpeningBalanceMapAsync(branchId, preResolvedBaseline: fyBaseline);
 
+            var groupById = groups.ToDictionary(g => g.GroupID, g => g);
             var ledgersByGroupId = new Dictionary<int, List<ReportNodeDto>>();
 
             foreach (var ledger in ledgers)
             {
-                // To determine if ledger falls under this nature, trace back to its root group
-                var currentGroup = groups.FirstOrDefault(g => g.GroupID == ledger.GroupID);
+                // To determine if ledger falls under this nature, trace back to its root group in O(1) per hop
+                groupById.TryGetValue(ledger.GroupID, out var currentGroup);
                 string rootNature = "";
-                while(currentGroup != null)
+                var visitedGroupIds = new HashSet<int>();
+                while (currentGroup != null && visitedGroupIds.Add(currentGroup.GroupID))
                 {
                     rootNature = NormalizeNature(currentGroup.NatureOfGroup);
                     if (!string.IsNullOrEmpty(rootNature)) break;
-                    if (currentGroup.ParentGroupID.HasValue)
-                        currentGroup = groups.FirstOrDefault(g => g.GroupID == currentGroup.ParentGroupID.Value);
+                    if (currentGroup.ParentGroupID.HasValue && groupById.TryGetValue(currentGroup.ParentGroupID.Value, out var parentGroup))
+                        currentGroup = parentGroup;
                     else
                         break;
                 }
@@ -2405,27 +2715,11 @@ namespace Bhisi.Api.Controllers
 
                 if (rootNature?.Trim().ToLower() != targetNature.ToLower()) continue;
 
-                var ledgerVds = vds
-                    .Where(vd => vd.LedgerID == ledger.LedgerID &&
-                                 (!baselineStart.HasValue || (vd.Voucher != null && vd.Voucher.VoucherDate >= baselineStart.Value)))
-                    .ToList();
-
-                DateTime? openingCutoffDate = isCaseAMultiYearOpening
-                    ? fyBaseline.TargetFyStartDate!.Value.Date
-                    : (fromDate.HasValue ? fromDate.Value.Date : (DateTime?)null);
-
-                var pastVds = openingCutoffDate.HasValue
-                    ? ledgerVds.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate < openingCutoffDate.Value).ToList()
-                    : new List<VoucherDetail>();
-
-                var periodVds = openingCutoffDate.HasValue
-                    ? ledgerVds.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate >= openingCutoffDate.Value).ToList()
-                    : ledgerVds;
-
-                decimal pastDr = pastVds.Where(vd => vd.DrCr == "Dr").Sum(vd => vd.Amount);
-                decimal pastCr = pastVds.Where(vd => vd.DrCr == "Cr").Sum(vd => vd.Amount);
-                decimal periodDr = periodVds.Where(vd => vd.DrCr == "Dr").Sum(vd => vd.Amount);
-                decimal periodCr = periodVds.Where(vd => vd.DrCr == "Cr").Sum(vd => vd.Amount);
+                ledgerTotals.TryGetValue(ledger.LedgerID, out var lTot);
+                decimal pastDr = lTot.PastDr;
+                decimal pastCr = lTot.PastCr;
+                decimal periodDr = lTot.PeriodDr;
+                decimal periodCr = lTot.PeriodCr;
 
                 decimal totalDr = periodDr;
                 decimal totalCr = periodCr;
@@ -2627,13 +2921,74 @@ namespace Bhisi.Api.Controllers
 
         // GET: api/Reports/ProfitAndLoss
         [HttpGet("ProfitAndLoss")]
-        public async Task<ActionResult<ProfitAndLossDto>> GetProfitAndLoss([FromQuery] DateTime? fromDate, [FromQuery] DateTime? toDate, [FromQuery] int? branchId)
+        public async Task<ActionResult<ProfitAndLossDto>> GetProfitAndLoss(
+            [FromQuery] DateTime? fromDate,
+            [FromQuery] DateTime? toDate,
+            [FromQuery] int? branchId,
+            [FromQuery] int? financialYearId = null,
+            [FromQuery] bool includeComparativePriorFy = false,
+            [FromQuery] bool includeAuditMeta = false)
         {
             branchId = User?.Identity?.IsAuthenticated == true ? User.ResolveOptionalBranchId(branchId) : branchId;
             var dto = new ProfitAndLossDto();
-            
-            dto.Expenses = await BuildReportNodes("Expenses", fromDate, toDate, branchId);
-            dto.Incomes = await BuildReportNodes("Income", fromDate, toDate, branchId);
+
+            DateTime? pnlRefDate = (toDate.HasValue && fromDate.HasValue && fromDate.Value.Date < toDate.Value.Date && fromDate.Value.Month == 3 && fromDate.Value.Day == 31)
+                ? toDate
+                : (fromDate ?? toDate);
+
+            FinancialYear? targetFy = null;
+            if (financialYearId.HasValue && financialYearId.Value > 0)
+            {
+                targetFy = await _context.FinancialYears
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(f => f.FinancialYearID == financialYearId.Value);
+            }
+            if (targetFy == null && pnlRefDate.HasValue)
+            {
+                var refDay = pnlRefDate.Value.Date;
+                targetFy = await _context.FinancialYears
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(f => refDay >= f.StartDate.Date && refDay <= f.EndDate.Date);
+            }
+            if (targetFy == null)
+            {
+                targetFy = await _context.FinancialYears
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(f => f.IsActive);
+            }
+
+            int? resolvedFyId = financialYearId ?? targetFy?.FinancialYearID;
+            dto.IsMidYearFromDate = targetFy != null
+                && fromDate.HasValue
+                && fromDate.Value.Date > targetFy.StartDate.Date;
+            dto.FinancialYearCode = targetFy?.YearCode;
+
+            dto.Expenses = await BuildReportNodes("Expenses", fromDate, toDate, branchId, financialYearId: resolvedFyId);
+            dto.Incomes = await BuildReportNodes("Income", fromDate, toDate, branchId, financialYearId: resolvedFyId);
+
+            // Comparative Prior Financial Year Support (PL-02):
+            // When viewing a full-FY P&L (not mid-year), load actual FY-1 Income & Expense figures
+            // into PreviousYearAmount without affecting GetBalanceSheet's internal call (default false).
+            if (includeComparativePriorFy && !dto.IsMidYearFromDate && targetFy != null)
+            {
+                var prevFy = await _context.FinancialYears
+                    .AsNoTracking()
+                    .Where(f => f.EndDate.Date < targetFy.StartDate.Date)
+                    .OrderByDescending(f => f.EndDate)
+                    .FirstOrDefaultAsync();
+
+                if (prevFy != null)
+                {
+                    var prevExpenses = await BuildReportNodes("Expenses", prevFy.StartDate, prevFy.EndDate, branchId, financialYearId: prevFy.FinancialYearID);
+                    var prevIncomes = await BuildReportNodes("Income", prevFy.StartDate, prevFy.EndDate, branchId, financialYearId: prevFy.FinancialYearID);
+
+                    dto.Expenses = MergeComparativePriorFyNodes(dto.Expenses, prevExpenses);
+                    dto.Incomes = MergeComparativePriorFyNodes(dto.Incomes, prevIncomes);
+                    dto.IsComparativePriorFy = true;
+                    dto.PreviousFinancialYearCode = prevFy.YearCode;
+                    dto.PreviousYearLabel = prevFy.EndDate.ToString("dd/MM/yyyy", System.Globalization.CultureInfo.InvariantCulture);
+                }
+            }
 
             dto.TotalExpense = dto.Expenses.Sum(e => e.Amount);
             dto.TotalIncome = dto.Incomes.Sum(i => i.Amount);
@@ -2644,7 +2999,7 @@ namespace Bhisi.Api.Controllers
             {
                 dto.NetProfit = dto.TotalIncome - dto.TotalExpense;
             }
-            else
+            else if (dto.TotalExpense > dto.TotalIncome)
             {
                 dto.NetLoss = dto.TotalExpense - dto.TotalIncome;
             }
@@ -2653,15 +3008,176 @@ namespace Bhisi.Api.Controllers
             {
                 dto.PreviousYearNetProfit = dto.TotalPreviousYearIncome - dto.TotalPreviousYearExpense;
             }
-            else
+            else if (dto.TotalPreviousYearExpense > dto.TotalPreviousYearIncome)
             {
                 dto.PreviousYearNetLoss = dto.TotalPreviousYearExpense - dto.TotalPreviousYearIncome;
             }
 
-            dto.PreviousYearLabel = fromDate.HasValue ? fromDate.Value.AddDays(-1).ToString("dd/MM/yyyy") : "मागील वर्ष";
-            dto.CurrentYearLabel = toDate.HasValue ? toDate.Value.ToString("dd/MM/yyyy") : "चालू वर्ष";
+            if (string.IsNullOrWhiteSpace(dto.PreviousYearLabel))
+            {
+                dto.PreviousYearLabel = fromDate.HasValue
+                    ? fromDate.Value.AddDays(-1).ToString("dd/MM/yyyy", System.Globalization.CultureInfo.InvariantCulture)
+                    : "मागील वर्ष";
+            }
+            dto.CurrentYearLabel = toDate.HasValue
+                ? toDate.Value.ToString("dd/MM/yyyy", System.Globalization.CultureInfo.InvariantCulture)
+                : "चालू वर्ष";
+
+            if (includeAuditMeta)
+            {
+                var pnlBaseline = await Helpers.FinancialYearBaselineHelper.ResolveBaselineAsync(
+                    _context,
+                    pnlRefDate,
+                    explicitFinancialYearId: resolvedFyId,
+                    branchId: branchId);
+
+                if (pnlBaseline.BaselineFinancialYearId > 0)
+                {
+                    var baselineFy = await _context.FinancialYears
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync(f => f.FinancialYearID == pnlBaseline.BaselineFinancialYearId);
+                    if (baselineFy != null)
+                    {
+                        dto.IsOpeningBalanceLocked = baselineFy.IsOpeningBalanceLocked;
+                        dto.OpeningBalanceLockedOn = baselineFy.OpeningBalanceLockedOn;
+                    }
+                }
+
+                DateTime effStart = fromDate?.Date ?? targetFy?.StartDate.Date ?? pnlBaseline.BaselineStartDate ?? DateTime.Today;
+                DateTime effEnd = (toDate ?? targetFy?.EndDate ?? DateTime.Today).Date.AddDays(1).AddTicks(-1);
+
+                var pendingQuery = _context.Vouchers
+                    .AsNoTracking()
+                    .Where(v => v.Status == "Pending" && v.VoucherDate >= effStart && v.VoucherDate <= effEnd);
+                if (branchId.HasValue && branchId.Value > 0)
+                {
+                    int bId = branchId.Value;
+                    pendingQuery = pendingQuery.Where(v => v.BranchID == bId);
+                }
+                var pendingStats = await pendingQuery
+                    .GroupBy(_ => 1)
+                    .Select(g => new { Count = g.Count(), Total = g.Sum(x => x.TotalAmount) })
+                    .FirstOrDefaultAsync();
+                if (pendingStats != null)
+                {
+                    dto.PendingVouchersCount = pendingStats.Count;
+                    dto.PendingVouchersAmount = pendingStats.Total;
+                }
+
+                var diagHolder = new BalanceSheetDto();
+                await PopulateExcludedOpeningLedgersAsync(diagHolder, branchId, pnlBaseline);
+                dto.IncomeExpenseOpeningLedgers = diagHolder.ExcludedOpeningLedgers;
+                dto.IncomeExpenseOpeningNetDifference = diagHolder.ExcludedOpeningNetDifference;
+            }
 
             return dto;
+        }
+
+        private static List<ReportNodeDto> MergeComparativePriorFyNodes(
+            List<ReportNodeDto> currentGroups,
+            List<ReportNodeDto> priorGroups)
+        {
+            var mergedByKey = new Dictionary<string, ReportNodeDto>(StringComparer.OrdinalIgnoreCase);
+            var orderedResult = new List<ReportNodeDto>();
+
+            static string GroupKey(ReportNodeDto g) => $"{g.Id}::{g.Name?.Trim() ?? ""}";
+
+            foreach (var curGrp in currentGroups)
+            {
+                var cloned = new ReportNodeDto
+                {
+                    Id = curGrp.Id,
+                    Name = curGrp.Name,
+                    Code = curGrp.Code,
+                    DisplayOrder = curGrp.DisplayOrder,
+                    GroupDisplayOrder = curGrp.GroupDisplayOrder,
+                    Nature = curGrp.Nature,
+                    IsGroup = curGrp.IsGroup,
+                    Amount = curGrp.Amount,
+                    PreviousYearAmount = 0m,
+                    Children = curGrp.Children.Select(c => new ReportNodeDto
+                    {
+                        Id = c.Id,
+                        Name = c.Name,
+                        Code = c.Code,
+                        DisplayOrder = c.DisplayOrder,
+                        GroupDisplayOrder = c.GroupDisplayOrder,
+                        Nature = c.Nature,
+                        IsGroup = c.IsGroup,
+                        Amount = c.Amount,
+                        PreviousYearAmount = 0m,
+                        TotalDebit = c.TotalDebit,
+                        TotalCredit = c.TotalCredit,
+                        ClosingBalance = c.ClosingBalance,
+                        Children = new List<ReportNodeDto>()
+                    }).ToList()
+                };
+                string key = GroupKey(cloned);
+                mergedByKey[key] = cloned;
+                orderedResult.Add(cloned);
+            }
+
+            foreach (var priorGrp in priorGroups)
+            {
+                string key = GroupKey(priorGrp);
+                if (!mergedByKey.TryGetValue(key, out var targetGrp))
+                {
+                    targetGrp = new ReportNodeDto
+                    {
+                        Id = priorGrp.Id,
+                        Name = priorGrp.Name,
+                        Code = priorGrp.Code,
+                        DisplayOrder = priorGrp.DisplayOrder,
+                        GroupDisplayOrder = priorGrp.GroupDisplayOrder,
+                        Nature = priorGrp.Nature,
+                        IsGroup = priorGrp.IsGroup,
+                        Amount = 0m,
+                        PreviousYearAmount = 0m,
+                        Children = new List<ReportNodeDto>()
+                    };
+                    mergedByKey[key] = targetGrp;
+                    orderedResult.Add(targetGrp);
+                }
+
+                var childById = targetGrp.Children.ToDictionary(c => c.Id, c => c);
+                foreach (var priorLeaf in priorGrp.Children)
+                {
+                    if (childById.TryGetValue(priorLeaf.Id, out var curLeaf))
+                    {
+                        curLeaf.PreviousYearAmount = priorLeaf.Amount;
+                    }
+                    else if (Math.Abs(priorLeaf.Amount) >= 0.01m)
+                    {
+                        var addedLeaf = new ReportNodeDto
+                        {
+                            Id = priorLeaf.Id,
+                            Name = priorLeaf.Name,
+                            Code = priorLeaf.Code,
+                            DisplayOrder = priorLeaf.DisplayOrder,
+                            GroupDisplayOrder = priorLeaf.GroupDisplayOrder,
+                            Nature = priorLeaf.Nature,
+                            IsGroup = false,
+                            Amount = 0m,
+                            PreviousYearAmount = priorLeaf.Amount,
+                            Children = new List<ReportNodeDto>()
+                        };
+                        targetGrp.Children.Add(addedLeaf);
+                        childById[addedLeaf.Id] = addedLeaf;
+                    }
+                }
+
+                targetGrp.Children = targetGrp.Children
+                    .OrderBy(l => l.Code, new AlphanumericComparer())
+                    .ThenBy(l => l.Name)
+                    .ToList();
+                targetGrp.PreviousYearAmount = targetGrp.Children.Sum(c => c.PreviousYearAmount);
+            }
+
+            return orderedResult
+                .OrderBy(g => g.DisplayOrder)
+                .ThenBy(g => g.Code, new AlphanumericComparer())
+                .ThenBy(g => g.Id)
+                .ToList();
         }
 
         // GET: api/Reports/BalanceSheet
@@ -2671,7 +3187,8 @@ namespace Bhisi.Api.Controllers
             [FromQuery] DateTime? toDate,
             [FromQuery] int? branchId,
             [FromQuery] bool openingOnly = false,
-            [FromQuery] int? financialYearId = null)
+            [FromQuery] int? financialYearId = null,
+            [FromQuery] bool includeFormNDisclosures = false)
         {
             // Strictly read-only: NEVER trigger Deadstock or any other OB write/sync during GET Balance Sheet.
             branchId = User?.Identity?.IsAuthenticated == true ? User.ResolveOptionalBranchId(branchId) : branchId;
@@ -2722,6 +3239,86 @@ namespace Bhisi.Api.Controllers
             dto.TotalPreviousYearLiabilities = dto.Liabilities.Sum(l => l.PreviousYearAmount);
             dto.TotalPreviousYearAssets = dto.Assets.Sum(a => a.PreviousYearAmount);
 
+            // Multi-Year Case A Safeguard (F-03): When FY2 starts before Year-End Carry Forward runs
+            // (BaselineStartDate < TargetFyStartDate), BranchLedgerBalanceHelper injects prior-FY Net P&L
+            // into the P&L Appropriation ledger if one exists under Liabilities/Assets. If no such ledger
+            // exists in the society's Chart of Accounts, synthesize the prior unclosed FY Net Profit/Loss
+            // node here so both Previous Year and Current Year columns tally 100%.
+            if (bsBaseline.BaselineStartDate.HasValue &&
+                bsBaseline.TargetFyStartDate.HasValue &&
+                bsBaseline.BaselineStartDate.Value.Date < bsBaseline.TargetFyStartDate.Value.Date)
+            {
+                var priorCheckGroups = await _context.AccountGroups.AsNoTracking().ToListAsync();
+                var priorCheckLedgers = await _context.Ledgers.AsNoTracking().ToListAsync();
+                var existingPlLedger = Helpers.BranchLedgerBalanceHelper.FindProfitLossAppropriationLedger(priorCheckLedgers, priorCheckGroups);
+                if (existingPlLedger == null)
+                {
+                    var incomeExpenseLedgerIds = priorCheckLedgers
+                        .Where(l =>
+                        {
+                            string nat = Helpers.BranchLedgerBalanceHelper.ResolveGroupRootNature(l.GroupID, priorCheckGroups);
+                            return nat == "Income" || nat == "Expenses";
+                        })
+                        .Select(l => l.LedgerID)
+                        .ToHashSet();
+
+                    if (incomeExpenseLedgerIds.Count > 0)
+                    {
+                        var priorStart = bsBaseline.BaselineStartDate.Value.Date;
+                        var targetStart = bsBaseline.TargetFyStartDate.Value.Date;
+                        var priorPnlQuery = _context.VoucherDetails
+                            .AsNoTracking()
+                            .Where(vd => incomeExpenseLedgerIds.Contains(vd.LedgerID)
+                                      && vd.Voucher != null
+                                      && (vd.Voucher.Status == "Approved" || string.IsNullOrEmpty(vd.Voucher.Status) || vd.Voucher.Status == "Posted")
+                                      && vd.Voucher.Status != "Rejected"
+                                      && vd.Voucher.Status != "Cancelled"
+                                      && vd.Voucher.VoucherDate >= priorStart
+                                      && vd.Voucher.VoucherDate < targetStart);
+                        if (branchId.HasValue && branchId.Value > 0)
+                        {
+                            int bId = branchId.Value;
+                            priorPnlQuery = priorPnlQuery.Where(vd => vd.Voucher != null && vd.Voucher.BranchID == bId);
+                        }
+
+                        var priorTotals = await priorPnlQuery
+                            .GroupBy(vd => vd.DrCr)
+                            .Select(g => new { DrCr = g.Key, Total = g.Sum(x => x.Amount) })
+                            .ToListAsync();
+
+                        decimal priorDr = priorTotals.Where(t => t.DrCr == "Dr").Sum(t => t.Total);
+                        decimal priorCr = priorTotals.Where(t => t.DrCr == "Cr").Sum(t => t.Total);
+                        decimal priorUnclosedNet = Math.Round(priorCr - priorDr, 2);
+
+                        if (priorUnclosedNet >= 0.01m)
+                        {
+                            dto.Liabilities.Add(new ReportNodeDto
+                            {
+                                Name = "मागील वर्षाचा नफा (असमायोजित / Prior Year Net Profit)",
+                                Amount = priorUnclosedNet,
+                                PreviousYearAmount = priorUnclosedNet,
+                                IsGroup = true
+                            });
+                            dto.TotalLiabilities += priorUnclosedNet;
+                            dto.TotalPreviousYearLiabilities += priorUnclosedNet;
+                        }
+                        else if (priorUnclosedNet <= -0.01m)
+                        {
+                            decimal priorLoss = Math.Abs(priorUnclosedNet);
+                            dto.Assets.Add(new ReportNodeDto
+                            {
+                                Name = "मागील वर्षाचा तोटा (असमायोजित / Prior Year Net Loss)",
+                                Amount = priorLoss,
+                                PreviousYearAmount = priorLoss,
+                                IsGroup = true
+                            });
+                            dto.TotalAssets += priorLoss;
+                            dto.TotalPreviousYearAssets += priorLoss;
+                        }
+                    }
+                }
+            }
+
             DateTime currentAsOfDate;
             DateTime previousAsOfDate;
 
@@ -2771,64 +3368,7 @@ namespace Bhisi.Api.Controllers
                 }
                 else
                 {
-                    // Audit Diagnostic: identify any non-zero Opening Balances sitting on Income/Expenses/Unmapped ledgers
-                    // which are counted in TrialBalanceCheck (Summary) but excluded from Asset/Liability Balance Sheet
-                    var obMap = await GetBranchLedgerOpeningBalanceMapAsync(branchId, preResolvedBaseline: bsBaseline);
-                    if (obMap.Count > 0)
-                    {
-                        var diagGroups = await _context.AccountGroups.AsNoTracking().ToListAsync();
-                        var diagLedgers = await _context.Ledgers.AsNoTracking()
-                            .Where(l => obMap.Keys.Contains(l.LedgerID))
-                            .ToDictionaryAsync(l => l.LedgerID, l => l);
-                        var groupNameById = diagGroups.ToDictionary(g => g.GroupID, g => g.GroupName ?? "");
-
-                        decimal excludedDr = 0m;
-                        decimal excludedCr = 0m;
-                        foreach (var kv in obMap)
-                        {
-                            decimal netDr = Math.Round(kv.Value.Dr - kv.Value.Cr, 2);
-                            if (Math.Abs(netDr) < 0.01m) continue;
-
-                            diagLedgers.TryGetValue(kv.Key, out var led);
-                            string resolvedNature = "Unmapped";
-                            if (led != null)
-                            {
-                                var curGrp = diagGroups.FirstOrDefault(g => g.GroupID == led.GroupID);
-                                var visited = new HashSet<int>();
-                                string nat = "";
-                                while (curGrp != null && visited.Add(curGrp.GroupID))
-                                {
-                                    nat = NormalizeNature(curGrp.NatureOfGroup);
-                                    if (!string.IsNullOrEmpty(nat)) break;
-                                    curGrp = curGrp.ParentGroupID.HasValue
-                                        ? diagGroups.FirstOrDefault(g => g.GroupID == curGrp.ParentGroupID.Value)
-                                        : null;
-                                }
-                                resolvedNature = string.IsNullOrEmpty(nat) ? "Unmapped" : nat;
-                            }
-
-                            if (!string.Equals(resolvedNature, "Assets", StringComparison.OrdinalIgnoreCase) &&
-                                !string.Equals(resolvedNature, "Liabilities", StringComparison.OrdinalIgnoreCase))
-                            {
-                                string balType = netDr >= 0m ? "Dr" : "Cr";
-                                decimal absAmt = Math.Abs(netDr);
-                                if (balType == "Dr") excludedDr += absAmt; else excludedCr += absAmt;
-
-                                dto.ExcludedOpeningLedgers.Add(new ExcludedOpeningLedgerDto
-                                {
-                                    LedgerID = kv.Key,
-                                    LedgerCode = led != null && !string.IsNullOrWhiteSpace(led.LedgerCode) ? led.LedgerCode.Trim() : kv.Key.ToString(),
-                                    LedgerName = led?.LedgerName ?? $"Deleted/Missing Ledger #{kv.Key}",
-                                    GroupName = led != null && groupNameById.TryGetValue(led.GroupID, out var gn) ? gn : "गट नाही (Unmapped)",
-                                    RootNature = resolvedNature,
-                                    OpeningBalance = absAmt,
-                                    OpeningBalanceType = balType
-                                });
-                            }
-                        }
-
-                        dto.ExcludedOpeningNetDifference = Math.Round(Math.Abs(excludedDr - excludedCr), 2);
-                    }
+                    await PopulateExcludedOpeningLedgersAsync(dto, branchId, bsBaseline);
                 }
 
                 DateTime openingDate = isCustomAsOfOpening
@@ -2884,8 +3424,8 @@ namespace Bhisi.Api.Controllers
                     }
                 }
 
-                dto.PreviousYearLabel = fromDate.HasValue ? fromDate.Value.AddDays(-1).ToString("dd/MM/yyyy") : "मागील वर्ष";
-                dto.CurrentYearLabel = toDate.HasValue ? toDate.Value.ToString("dd/MM/yyyy") : "चालू वर्ष";
+                dto.PreviousYearLabel = fromDate.HasValue ? fromDate.Value.AddDays(-1).ToString("dd/MM/yyyy", System.Globalization.CultureInfo.InvariantCulture) : "मागील वर्ष";
+                dto.CurrentYearLabel = toDate.HasValue ? toDate.Value.ToString("dd/MM/yyyy", System.Globalization.CultureInfo.InvariantCulture) : "चालू वर्ष";
 
                 currentAsOfDate = (toDate ?? DateTime.Today).Date;
                 previousAsOfDate = fromDate.HasValue
@@ -2894,6 +3434,9 @@ namespace Bhisi.Api.Controllers
             }
 
             var sansthaForCap = await _context.SansthaDetails.AsNoTracking().FirstOrDefaultAsync();
+            decimal effectiveDefaultShareFaceValue = await Helpers.ShareLedgerHelper.GetEffectiveShareFaceValueAsync(_context);
+            if (effectiveDefaultShareFaceValue <= 0m) effectiveDefaultShareFaceValue = 100m;
+
             var capHistories = await _context.SansthaAuthorizedCapitalHistories
                 .AsNoTracking()
                 .OrderByDescending(h => h.EffectiveDate)
@@ -2909,7 +3452,9 @@ namespace Bhisi.Api.Controllers
                 decimal prevAmt = prevRow?.AuthorizedCapitalAmount ?? 0m;
                 decimal faceVal = curRow?.ShareFaceValue > 0m
                     ? curRow.ShareFaceValue
-                    : (prevRow?.ShareFaceValue > 0m ? prevRow.ShareFaceValue : (sansthaForCap?.ShareFaceValue > 0m ? sansthaForCap.ShareFaceValue : 100m));
+                    : (prevRow?.ShareFaceValue > 0m
+                        ? prevRow.ShareFaceValue
+                        : (sansthaForCap?.ShareFaceValue > 0m ? sansthaForCap.ShareFaceValue : effectiveDefaultShareFaceValue));
 
                 if (curAmt > 0m || prevAmt > 0m)
                 {
@@ -2933,7 +3478,7 @@ namespace Bhisi.Api.Controllers
             }
             else if (sansthaForCap != null && sansthaForCap.AuthorizedShareCapital > 0m)
             {
-                decimal faceVal = sansthaForCap.ShareFaceValue > 0m ? sansthaForCap.ShareFaceValue : 100m;
+                decimal faceVal = sansthaForCap.ShareFaceValue > 0m ? sansthaForCap.ShareFaceValue : effectiveDefaultShareFaceValue;
                 int shareCnt = sansthaForCap.AuthorizedShareCount > 0
                     ? sansthaForCap.AuthorizedShareCount
                     : (int)Math.Floor(sansthaForCap.AuthorizedShareCapital / faceVal);
@@ -2948,10 +3493,120 @@ namespace Bhisi.Api.Controllers
                 };
             }
 
+            if (includeFormNDisclosures)
+            {
+                string? targetFyCode = null;
+                if (financialYearId.HasValue && financialYearId.Value > 0)
+                {
+                    targetFyCode = await _context.FinancialYears
+                        .AsNoTracking()
+                        .Where(f => f.FinancialYearID == financialYearId.Value)
+                        .Select(f => f.YearCode)
+                        .FirstOrDefaultAsync();
+                }
+                if (string.IsNullOrWhiteSpace(targetFyCode) && bsRefDate.HasValue)
+                {
+                    var refDay = bsRefDate.Value.Date;
+                    targetFyCode = await _context.FinancialYears
+                        .AsNoTracking()
+                        .Where(f => refDay >= f.StartDate.Date && refDay <= f.EndDate.Date)
+                        .Select(f => f.YearCode)
+                        .FirstOrDefaultAsync();
+                }
+                if (string.IsNullOrWhiteSpace(targetFyCode) && bsBaseline.BaselineFinancialYearId > 0)
+                {
+                    targetFyCode = await _context.FinancialYears
+                        .AsNoTracking()
+                        .Where(f => f.FinancialYearID == bsBaseline.BaselineFinancialYearId)
+                        .Select(f => f.YearCode)
+                        .FirstOrDefaultAsync();
+                }
+
+                var loanQuery = _context.LoanAccounts
+                    .AsNoTracking()
+                    .Where(l => l.Status == "Active");
+                if (branchId.HasValue && branchId.Value > 0)
+                {
+                    int bId = branchId.Value;
+                    loanQuery = loanQuery.Where(l => l.BranchID == bId);
+                }
+
+                var loanRows = await loanQuery
+                    .Select(l => new
+                    {
+                        l.PrincipalBalance,
+                        l.InterestBalance,
+                        l.OverdueInterestBalance,
+                        l.MaturityDate
+                    })
+                    .ToListAsync();
+
+                int activeLoanCount = loanRows.Count;
+                decimal totalLoanPrincipal = 0m;
+                int overdueLoanCount = 0;
+                decimal overdueLoanPrincipal = 0m;
+                decimal receivableInterest = 0m;
+                decimal overdueInterest = 0m;
+
+                foreach (var lr in loanRows)
+                {
+                    totalLoanPrincipal += lr.PrincipalBalance;
+                    receivableInterest += lr.InterestBalance;
+                    overdueInterest += lr.OverdueInterestBalance;
+
+                    bool isOverdue = lr.OverdueInterestBalance > 0m
+                        || (lr.MaturityDate.HasValue && lr.MaturityDate.Value.Date < currentAsOfDate && lr.PrincipalBalance > 0m);
+                    if (isOverdue)
+                    {
+                        overdueLoanCount++;
+                        overdueLoanPrincipal += lr.PrincipalBalance;
+                    }
+                }
+
+                var legalQuery = _context.Sec101CaseMasters
+                    .AsNoTracking()
+                    .Where(c => c.Status != "CLOSED_RECOVERED"
+                             && c.Status != "DISMISSED"
+                             && c.Status != "WITHDRAWN"
+                             && c.Status != "CLOSED");
+                if (branchId.HasValue && branchId.Value > 0)
+                {
+                    int bId = branchId.Value;
+                    legalQuery = legalQuery.Where(c => c.BranchId == bId);
+                }
+
+                var legalStats = await legalQuery
+                    .GroupBy(_ => 1)
+                    .Select(g => new { Count = g.Count(), TotalClaim = g.Sum(x => x.TotalClaimAmount) })
+                    .FirstOrDefaultAsync();
+
+                dto.FormNDisclosures = new FormNDisclosuresDto
+                {
+                    RegistrationNo = sansthaForCap?.RegistrationNo,
+                    RegistrationDate = sansthaForCap?.RegistrationDate,
+                    FinancialYearCode = targetFyCode,
+                    ActiveLoanAccountsCount = activeLoanCount,
+                    TotalLoanPrincipalOutstanding = Math.Round(totalLoanPrincipal, 2),
+                    OverdueLoanAccountsCount = overdueLoanCount,
+                    OverdueLoanPrincipalAmount = Math.Round(overdueLoanPrincipal, 2),
+                    ReceivableInterestAmount = Math.Round(receivableInterest, 2),
+                    OverdueInterestAmount = Math.Round(overdueInterest, 2),
+                    ActiveLegalCasesCount = legalStats?.Count ?? 0,
+                    ActiveLegalCasesClaimAmount = Math.Round(legalStats?.TotalClaim ?? 0m, 2)
+                };
+            }
+
             dto.Difference = Math.Abs(dto.TotalLiabilities - dto.TotalAssets);
             dto.IsTallied = dto.Difference < 0.01m;
             dto.PreviousYearDifference = Math.Abs(dto.TotalPreviousYearLiabilities - dto.TotalPreviousYearAssets);
             dto.IsPreviousYearTallied = dto.PreviousYearDifference < 0.01m;
+
+            // Diagnostic (F-05): Also detect Income/Expenses/Unmapped Opening Balances in Live / Form 'N' mode
+            // whenever either Current Year or Previous Year Balance Sheet is out of tally.
+            if (!openingOnly && (!dto.IsTallied || !dto.IsPreviousYearTallied))
+            {
+                await PopulateExcludedOpeningLedgersAsync(dto, branchId, bsBaseline);
+            }
 
             if (!openingOnly)
             {
@@ -2986,6 +3641,68 @@ namespace Bhisi.Api.Controllers
             }
 
             return dto;
+        }
+
+        private async Task PopulateExcludedOpeningLedgersAsync(
+            BalanceSheetDto dto,
+            int? branchId,
+            Helpers.FinancialYearBaselineResult bsBaseline)
+        {
+            var obMap = await GetBranchLedgerOpeningBalanceMapAsync(branchId, preResolvedBaseline: bsBaseline);
+            if (obMap.Count == 0) return;
+
+            var diagGroups = await _context.AccountGroups.AsNoTracking().ToListAsync();
+            var diagLedgers = await _context.Ledgers.AsNoTracking()
+                .Where(l => obMap.Keys.Contains(l.LedgerID))
+                .ToDictionaryAsync(l => l.LedgerID, l => l);
+            var groupById = diagGroups.ToDictionary(g => g.GroupID, g => g);
+
+            decimal excludedDr = 0m;
+            decimal excludedCr = 0m;
+            foreach (var kv in obMap)
+            {
+                decimal netDr = Math.Round(kv.Value.Dr - kv.Value.Cr, 2);
+                if (Math.Abs(netDr) < 0.01m) continue;
+
+                diagLedgers.TryGetValue(kv.Key, out var led);
+                string resolvedNature = "Unmapped";
+                if (led != null)
+                {
+                    groupById.TryGetValue(led.GroupID, out var curGrp);
+                    var visited = new HashSet<int>();
+                    string nat = "";
+                    while (curGrp != null && visited.Add(curGrp.GroupID))
+                    {
+                        nat = NormalizeNature(curGrp.NatureOfGroup);
+                        if (!string.IsNullOrEmpty(nat)) break;
+                        curGrp = curGrp.ParentGroupID.HasValue && groupById.TryGetValue(curGrp.ParentGroupID.Value, out var parentGrp)
+                            ? parentGrp
+                            : null;
+                    }
+                    resolvedNature = string.IsNullOrEmpty(nat) ? "Unmapped" : nat;
+                }
+
+                if (!string.Equals(resolvedNature, "Assets", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(resolvedNature, "Liabilities", StringComparison.OrdinalIgnoreCase))
+                {
+                    string balType = netDr >= 0m ? "Dr" : "Cr";
+                    decimal absAmt = Math.Abs(netDr);
+                    if (balType == "Dr") excludedDr += absAmt; else excludedCr += absAmt;
+
+                    dto.ExcludedOpeningLedgers.Add(new ExcludedOpeningLedgerDto
+                    {
+                        LedgerID = kv.Key,
+                        LedgerCode = led != null && !string.IsNullOrWhiteSpace(led.LedgerCode) ? led.LedgerCode.Trim() : kv.Key.ToString(),
+                        LedgerName = led?.LedgerName ?? $"Deleted/Missing Ledger #{kv.Key}",
+                        GroupName = led != null && groupById.TryGetValue(led.GroupID, out var grp) ? (grp.GroupName ?? "") : "गट नाही (Unmapped)",
+                        RootNature = resolvedNature,
+                        OpeningBalance = absAmt,
+                        OpeningBalanceType = balType
+                    });
+                }
+            }
+
+            dto.ExcludedOpeningNetDifference = Math.Round(Math.Abs(excludedDr - excludedCr), 2);
         }
 
         // GET: api/Reports/GeneralLedger

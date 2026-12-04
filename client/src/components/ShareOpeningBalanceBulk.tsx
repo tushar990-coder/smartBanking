@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import MemberSearchSelect, { MemberOption } from './common/MemberSearchSelect';
-import { safeArray } from '../utils/apiCache';
+import { safeArray, invalidateApiCache } from '../utils/apiCache';
 import { 
   Coins, 
   Plus, 
@@ -98,14 +98,14 @@ const ShareOpeningBalanceBulk: React.FC<ShareOpeningBalanceBulkProps> = ({ onSwi
     return token ? { 'Authorization': `Bearer ${token}` } : {};
   };
 
-  // Ensure uniform 4-digit zero-padded Member Code format (MEM0001, MEM0002, etc.)
+  // Display only an actual assigned Member Code — NEVER fabricate phantom MEM{customerID} codes for non-shareholders!
   const formatMemberCode = (code?: string, id?: number | string): string => {
     const clean = (code || '').trim();
-    if (clean && clean !== 'MEM-नवीन' && !clean.startsWith('MEM#')) {
+    if (clean && clean !== 'MEM-नवीन' && !clean.startsWith('MEM#') && !clean.toUpperCase().startsWith('TEMP')) {
       return clean;
     }
     if (id && Number(id) > 0) {
-      return `MEM${String(id).padStart(4, '0')}`;
+      return 'नवीन (Auto)';
     }
     return '';
   };
@@ -671,8 +671,9 @@ const ShareOpeningBalanceBulk: React.FC<ShareOpeningBalanceBulkProps> = ({ onSwi
           String(mem.id ?? '') === String(r.memberId) ||
           String(mem.memberProfile?.memberID ?? '') === String(r.memberId)
         );
-        const resolvedCustId = (m as any)?.customerID || (m as any)?.id || Number(r.memberId);
-        const resolvedMemId = m?.memberProfile?.memberID || m?.memberID || (m as any)?.customerID || Number(r.memberId);
+        const resolvedCustId = Number((m as any)?.customerID || (m as any)?.id || r.memberId || 0);
+        // Never fallback to CustomerID as MemberID — pass 0 when not yet a Member so backend enrolls cleanly by CustomerID!
+        const resolvedMemId = Number(m?.memberProfile?.memberID || (m as any)?.memberID || 0);
         return {
           memberId: resolvedMemId,
           customerId: resolvedCustId,
@@ -712,11 +713,14 @@ const ShareOpeningBalanceBulk: React.FC<ShareOpeningBalanceBulkProps> = ({ onSwi
       }
 
       if (res.ok) {
+        invalidateApiCache('/api/customers');
+        invalidateApiCache('/api/members');
+        invalidateApiCache('/api/shareaccounts');
         setMessage(data.message || `एकूण ${validRows.length} नोंदी यशस्वीरित्या सेव्ह झाल्या!`);
         setMessageType('success');
         alert(data.message || `एकूण ${validRows.length} नोंदी यशस्वीरित्या सेव्ह झाल्या!`);
         
-        await Promise.all([fetchBalances(), fetchNextShareConfig()]);
+        await Promise.all([fetchMembers(), fetchBalances(), fetchNextShareConfig()]);
         setRows(Array.from({ length: 10 }, () => createBlankRow()));
       } else {
         const errMsg = data.message || (typeof data === 'string' ? data : 'बल्क सेव्ह करताना त्रुटी आली.');

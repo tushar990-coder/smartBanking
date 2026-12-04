@@ -246,8 +246,9 @@ export default function PigmyKhatavaniReport() {
         </div>
         <div>
           <span className="text-slate-500 block text-[9.5px] uppercase font-semibold">खातेदाराचे नाव</span>
-          <strong className="text-slate-900 text-[11px] truncate block">
-            {reportData.customerName} {reportData.cifNo ? `[CIF: ${reportData.cifNo}]` : ''}
+          <strong className="text-slate-900 text-[11px] leading-tight block">
+            {reportData.customerName}{' '}
+            {reportData.cifNo && <span className="font-mono text-[10px] text-slate-600">[CIF: {reportData.cifNo}]</span>}
           </strong>
         </div>
         <div>
@@ -481,106 +482,129 @@ export default function PigmyKhatavaniReport() {
         </div>
       }
     >
-      {/* STANDARD CBS KHATAVANI LEDGER TABLE WITH TRANSACTION DATE & COLLECTION DATE */}
-      <table className="cbs-table w-full border-collapse border border-slate-900 text-xs">
-        <thead>
-          <tr className="bg-slate-100 text-slate-900 border-b border-slate-900 text-center font-bold">
-            <th className="border border-slate-900 py-1.5 px-1 w-[4%] text-center">अ.क्र.</th>
-            <th className="border border-slate-900 py-1.5 px-1.5 w-[10%] text-center">व्यवहार दिनांक</th>
-            <th className="border border-slate-900 py-1.5 px-1.5 w-[10%] text-center">वसुली दिनांक</th>
-            <th className="border border-slate-900 py-1.5 px-2 w-[13%] text-center">संदर्भ / पावती क्र.</th>
-            <th className="border border-slate-900 py-1.5 px-3 w-[27%] text-left">तपशील (Particulars)</th>
-            <th className="border border-slate-900 py-1.5 px-2 w-[12%] text-right">नावे रक्कम (Dr ₹)</th>
-            <th className="border border-slate-900 py-1.5 px-2 w-[12%] text-right">जमा रक्कम (Cr ₹)</th>
-            <th className="border border-slate-900 py-1.5 px-2 w-[12%] text-right font-extrabold">शिल्लक रक्कम (₹)</th>
-          </tr>
-        </thead>
-        <tbody>
-          {transactions.map((row: any, idx: number) => {
-            const isOpening = row.transactionType === 'OPENING_BALANCE' || row.transactionType === 'Opening';
-            const isInterest = row.isInterest || row.transactionType === 'INTEREST';
-            return (
-              <tr 
-                key={idx} 
-                className={`hover:bg-slate-50 text-slate-900 text-[11px] ${
-                  isOpening 
-                    ? 'bg-amber-50/60 font-semibold' 
-                    : isInterest 
-                    ? 'bg-emerald-50/70 border-l-4 border-l-emerald-600 font-medium' 
-                    : ''
-                }`}
-              >
-                <td className="border border-slate-900 py-1 px-1 text-center font-mono">
-                  {isOpening ? '-' : idx + 1}
-                </td>
-                <td 
-                  className="border border-slate-900 py-1 px-1.5 text-center font-mono"
-                  title={row.systemPostedOn ? `सिस्टीम नोंद दिनांक व वेळ: ${new Date(row.systemPostedOn).toLocaleString('mr-IN')}` : undefined}
-                >
-                  {formatDisplayDate(row.transactionDate || row.date)}
-                </td>
-                <td className="border border-slate-900 py-1 px-1.5 text-center font-mono">
-                  {isOpening ? '-' : formatDisplayDate(row.valueDate || row.date)}
-                </td>
-                <td className="border border-slate-900 py-1 px-2 text-center font-mono font-bold text-slate-900">
-                  <div>{row.referenceId || '-'}</div>
-                  {row.passingStatus && (
-                    <span
-                      className={`inline-block mt-0.5 px-1 py-0.2 rounded text-[8.5px] font-bold border ${
-                        row.passingStatus === 'Pending'
-                          ? 'bg-amber-100 text-amber-800 border-amber-300'
-                          : 'bg-emerald-50 text-emerald-800 border-emerald-300'
+      {/* STANDARD CBS KHATAVANI LEDGER TABLE WITH COMPACT SINGLE-LINE ROWS */}
+      {(() => {
+        const hasAnyPassingStatus = transactions.some((t: any) => Boolean(t.passingStatus));
+        const totalTableCols = 8 + (hasAnyPassingStatus ? 1 : 0);
+        const leadingFooterColSpan = 5 + (hasAnyPassingStatus ? 1 : 0);
+        let txCounter = 0;
+
+        return (
+          <div className="overflow-x-auto">
+            <table className="cbs-table w-full border-collapse border border-slate-900 text-[10px] leading-tight">
+              <thead>
+                <tr className="bg-slate-100 text-slate-900 border-b border-slate-900 text-center font-bold whitespace-nowrap">
+                  <th className="border border-slate-900 py-1 px-1 text-center">अ.क्र.</th>
+                  <th className="border border-slate-900 py-1 px-1 text-center">व्यवहार दि.</th>
+                  <th className="border border-slate-900 py-1 px-1 text-center">वसुली दि.</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-center">संदर्भ / पावती क्र.</th>
+                  {hasAnyPassingStatus && (
+                    <th className="border border-slate-900 py-1 px-1 text-center">स्थिती</th>
+                  )}
+                  <th className="border border-slate-900 py-1 px-2 text-left">तपशील (Particulars)</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-right">नावे (Dr ₹)</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-right">जमा (Cr ₹)</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-right font-extrabold">शिल्लक (₹)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {transactions.map((row: any, idx: number) => {
+                  const isOpening = row.transactionType === 'OPENING_BALANCE' || row.transactionType === 'Opening';
+                  const isInterest = row.isInterest || row.transactionType === 'INTEREST';
+                  const displaySrNo = isOpening ? '-' : ++txCounter;
+                  return (
+                    <tr
+                      key={idx}
+                      className={`hover:bg-slate-50 text-slate-900 text-[10px] leading-tight ${
+                        isOpening
+                          ? 'bg-amber-50/60 font-semibold'
+                          : isInterest
+                          ? 'bg-emerald-50/70 border-l-4 border-l-emerald-600 font-medium'
+                          : idx % 2 === 1
+                          ? 'bg-slate-50/35'
+                          : 'bg-white'
                       }`}
                     >
-                      {row.passingStatus === 'Pending' ? 'प्रलंबित' : 'मंजूर'}
-                    </span>
-                  )}
-                </td>
-                <td className="border border-slate-900 py-1 px-3 text-left">
-                  {isInterest && (
-                    <span className="inline-block px-1.5 py-0.5 rounded text-[9px] font-black bg-emerald-100 text-emerald-900 border border-emerald-300 mr-1.5 shrink-0 shadow-2xs">
-                      व्याज जमा
-                    </span>
-                  )}
-                  {row.particulars}
-                </td>
-                <td className="border border-slate-900 py-1 px-2 cbs-num-cell cbs-amt-dr">
-                  {row.debit > 0 ? fmtCurrency(row.debit) : '-'}
-                </td>
-                <td className="border border-slate-900 py-1 px-2 cbs-num-cell cbs-amt-cr font-bold">
-                  {row.credit > 0 ? fmtCurrency(row.credit) : '-'}
-                </td>
-                <td className="border border-slate-900 py-1 px-2 cbs-num-cell cbs-amt-bal font-bold">
-                  {fmtCurrency(row.balance)}
-                </td>
-              </tr>
-            );
-          })}
-          {transactions.length === 0 && (
-            <tr>
-              <td colSpan={8} className="py-6 text-center text-slate-500 font-semibold border border-slate-900">
-                या कालावधीत कोणतेही पिग्मी व्यवहार आढळले नाहीत.
-              </td>
-            </tr>
-          )}
-        </tbody>
-        <tfoot>
-          <tr className="bg-slate-100 font-bold text-slate-950 border-t-2 border-slate-900 text-xs">
-            <td colSpan={5} className="border border-slate-900 py-1.5 px-3 text-right uppercase tracking-wider">
-              एकूण व्यवहार / अखेर शिल्लक:
-            </td>
-            <td className="border border-slate-900 py-1.5 px-2 cbs-num-cell cbs-amt-dr font-bold">
-              ₹ {fmtCurrency(totalDebit)}
-            </td>
-            <td className="border border-slate-900 py-1.5 px-2 cbs-num-cell cbs-amt-cr font-bold">
-              ₹ {fmtCurrency(totalCredit)}
-            </td>
-            <td className="border border-slate-900 py-1.5 px-2 cbs-num-cell cbs-amt-bal font-black text-primary bg-primary/10">
-              ₹ {fmtCurrency(latestBalance)}
-            </td>
-          </tr>
-        </tfoot>
-      </table>
+                      <td className="border border-slate-900 py-0.5 px-1 text-center font-mono whitespace-nowrap">
+                        {displaySrNo}
+                      </td>
+                      <td
+                        className="border border-slate-900 py-0.5 px-1 text-center font-mono whitespace-nowrap"
+                        title={row.systemPostedOn ? `सिस्टीम नोंद दिनांक व वेळ: ${new Date(row.systemPostedOn).toLocaleString('mr-IN')}` : undefined}
+                      >
+                        {formatDisplayDate(row.transactionDate || row.date)}
+                      </td>
+                      <td className="border border-slate-900 py-0.5 px-1 text-center font-mono whitespace-nowrap">
+                        {isOpening ? '-' : formatDisplayDate(row.valueDate || row.date)}
+                      </td>
+                      <td className="border border-slate-900 py-0.5 px-1.5 text-center font-mono font-bold text-slate-900 text-[9.5px] whitespace-nowrap">
+                        {row.referenceId || '-'}
+                      </td>
+                      {hasAnyPassingStatus && (
+                        <td className="border border-slate-900 py-0.5 px-1 text-center whitespace-nowrap">
+                          {row.passingStatus ? (
+                            <span
+                              className={`inline-block px-1 py-0 rounded text-[9px] font-bold border ${
+                                row.passingStatus === 'Pending'
+                                  ? 'bg-amber-100 text-amber-800 border-amber-300 print:bg-transparent print:border-0 print:text-slate-950'
+                                  : 'bg-emerald-50 text-emerald-800 border-emerald-300 print:bg-transparent print:border-0 print:text-slate-950'
+                              }`}
+                            >
+                              {row.passingStatus === 'Pending' ? 'प्रलंबित' : 'मंजूर'}
+                            </span>
+                          ) : (
+                            '-'
+                          )}
+                        </td>
+                      )}
+                      <td className="border border-slate-900 py-0.5 px-1.5 text-left leading-snug">
+                        {isInterest && (
+                          <span className="inline-block px-1 py-0 rounded text-[8.5px] font-black bg-emerald-100 text-emerald-900 border border-emerald-300 mr-1 shrink-0">
+                            व्याज जमा
+                          </span>
+                        )}
+                        <span>{row.particulars}</span>
+                      </td>
+                      <td className="border border-slate-900 py-0.5 px-1.5 cbs-num-cell cbs-amt-dr whitespace-nowrap">
+                        {row.debit > 0 ? fmtCurrency(row.debit) : '-'}
+                      </td>
+                      <td className="border border-slate-900 py-0.5 px-1.5 cbs-num-cell cbs-amt-cr font-bold whitespace-nowrap">
+                        {row.credit > 0 ? fmtCurrency(row.credit) : '-'}
+                      </td>
+                      <td className="border border-slate-900 py-0.5 px-1.5 cbs-num-cell cbs-amt-bal font-bold whitespace-nowrap">
+                        {fmtCurrency(row.balance)}
+                      </td>
+                    </tr>
+                  );
+                })}
+                {transactions.length === 0 && (
+                  <tr>
+                    <td colSpan={totalTableCols} className="py-6 text-center text-slate-500 font-semibold border border-slate-900">
+                      या कालावधीत कोणतेही पिग्मी व्यवहार आढळले नाहीत.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+              <tfoot>
+                <tr className="bg-slate-100 font-bold text-slate-950 border-t-2 border-slate-900 text-[10.5px]">
+                  <td colSpan={leadingFooterColSpan} className="border border-slate-900 py-1 px-2 text-right uppercase tracking-wider">
+                    एकूण व्यवहार / अखेर शिल्लक:
+                  </td>
+                  <td className="border border-slate-900 py-1 px-1.5 cbs-num-cell cbs-amt-dr font-bold whitespace-nowrap">
+                    ₹ {fmtCurrency(totalDebit)}
+                  </td>
+                  <td className="border border-slate-900 py-1 px-1.5 cbs-num-cell cbs-amt-cr font-bold whitespace-nowrap">
+                    ₹ {fmtCurrency(totalCredit)}
+                  </td>
+                  <td className="border border-slate-900 py-1 px-1.5 cbs-num-cell cbs-amt-bal font-black text-primary print:text-slate-950 bg-primary/10 print:bg-slate-200 whitespace-nowrap">
+                    ₹ {fmtCurrency(latestBalance)}
+                  </td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        );
+      })()}
 
       {/* CBS Financial Summary Strip */}
       {reportData && (

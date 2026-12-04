@@ -51,6 +51,18 @@ namespace Bhisi.Api.Models
         public List<ReportNodeDto> Children { get; set; } = new();
     }
 
+    public class TrialBalanceResponseDto
+    {
+        public List<ReportNodeDto> Nodes { get; set; } = new();
+        public string? FinancialYearCode { get; set; }
+        public bool IsOpeningBalanceLocked { get; set; }
+        public DateTime? OpeningBalanceLockedOn { get; set; }
+        public int PendingVouchersCount { get; set; }
+        public decimal PendingVouchersAmount { get; set; }
+        public List<ExcludedOpeningLedgerDto> IncomeExpenseOpeningLedgers { get; set; } = new();
+        public decimal IncomeExpenseOpeningNetDifference { get; set; }
+    }
+
     public class ProfitAndLossDto
     {
         public List<ReportNodeDto> Expenses { get; set; } = new();
@@ -65,6 +77,16 @@ namespace Bhisi.Api.Models
         public decimal PreviousYearNetLoss { get; set; }
         public string? PreviousYearLabel { get; set; }
         public string? CurrentYearLabel { get; set; }
+        public string? FinancialYearCode { get; set; }
+        public string? PreviousFinancialYearCode { get; set; }
+        public bool IsMidYearFromDate { get; set; }
+        public bool IsComparativePriorFy { get; set; }
+        public bool IsOpeningBalanceLocked { get; set; }
+        public DateTime? OpeningBalanceLockedOn { get; set; }
+        public int PendingVouchersCount { get; set; }
+        public decimal PendingVouchersAmount { get; set; }
+        public List<ExcludedOpeningLedgerDto> IncomeExpenseOpeningLedgers { get; set; } = new();
+        public decimal IncomeExpenseOpeningNetDifference { get; set; }
     }
 
     public class AuthorizedCapitalDisclosureDto
@@ -91,9 +113,25 @@ namespace Bhisi.Api.Models
         public string OpeningBalanceType { get; set; } = "Dr";
     }
 
+    public class FormNDisclosuresDto
+    {
+        public string? RegistrationNo { get; set; }
+        public DateTime? RegistrationDate { get; set; }
+        public string? FinancialYearCode { get; set; }
+        public int ActiveLoanAccountsCount { get; set; }
+        public decimal TotalLoanPrincipalOutstanding { get; set; }
+        public int OverdueLoanAccountsCount { get; set; }
+        public decimal OverdueLoanPrincipalAmount { get; set; }
+        public decimal ReceivableInterestAmount { get; set; }
+        public decimal OverdueInterestAmount { get; set; }
+        public int ActiveLegalCasesCount { get; set; }
+        public decimal ActiveLegalCasesClaimAmount { get; set; }
+    }
+
     public class BalanceSheetDto
     {
         public AuthorizedCapitalDisclosureDto? AuthorizedCapital { get; set; }
+        public FormNDisclosuresDto? FormNDisclosures { get; set; }
         public List<ReportNodeDto> Liabilities { get; set; } = new();
         public List<ReportNodeDto> Assets { get; set; } = new();
         public decimal TotalLiabilities { get; set; }

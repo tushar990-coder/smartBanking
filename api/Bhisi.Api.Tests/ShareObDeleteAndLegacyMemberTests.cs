@@ -248,7 +248,7 @@ namespace Bhisi.Api.Tests
             var newMember = await db.Members.AsNoTracking().SingleAsync();
             Assert.Equal(4, newMember.CustomerID);
             Assert.Equal("5", newMember.LegacyMemberNo);
-            Assert.Equal("MEM0005", newMember.MemberCode); // Aligned 1-to-1 with LegacyMemberNo = "5"
+            Assert.Equal("MEM0001", newMember.MemberCode); // Strictly sequential MEM0001 (decoupled from LegacyMemberNo = "5")
         }
 
         [Fact]

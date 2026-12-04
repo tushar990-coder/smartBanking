@@ -426,7 +426,7 @@ namespace Bhisi.Api.Controllers
                 {
                     string finalAccNo = !string.IsNullOrWhiteSpace(request.AccountNo)
                         ? request.AccountNo.Trim()
-                        : $"SH-{(await _context.ShareAccounts.CountAsync() + 1):D4}";
+                        : await ShareCleanupHelper.GenerateUniqueShareAccountNoAsync(_context, member.MemberCode, member.MemberID);
 
                     account = new ShareAccount
                     {
@@ -1237,67 +1237,11 @@ namespace Bhisi.Api.Controllers
             public int? DividendPayableLedgerId { get; set; }
         }
 
-        private async Task<string> GenerateNextMemberCodeAsync(string? legacyMemberNo = null)
+        private Task<string> GenerateNextMemberCodeAsync(string? legacyMemberNo = null, bool autoHealOrphanConflicts = true)
         {
-            // 1. Fetch member codes STRICTLY of members holding active shares (TotalShareCount > 0)
-            var activeShareholderMemberIds = await _context.ShareAccounts
-                .AsNoTracking()
-                .Where(sa => sa.TotalShareCount > 0)
-                .Select(sa => sa.MemberId)
-                .Distinct()
-                .ToListAsync();
-
-            var activeShareholderCodes = await _context.Members
-                .AsNoTracking()
-                .Where(m => activeShareholderMemberIds.Contains(m.MemberID) && !string.IsNullOrEmpty(m.MemberCode))
-                .Select(m => m.MemberCode!)
-                .ToListAsync();
-
-            // 2. If legacy member number is provided and numeric, bind to it if available and not taken by active shareholder
-            if (!string.IsNullOrWhiteSpace(legacyMemberNo))
-            {
-                var digits = new string(legacyMemberNo.Trim().Where(char.IsDigit).ToArray());
-                if (int.TryParse(digits, out int legNum) && legNum > 0)
-                {
-                    string legCandidate = $"MEM{legNum:D4}";
-                    bool exists = activeShareholderCodes.Any(c => string.Equals(c.Trim(), legCandidate, StringComparison.OrdinalIgnoreCase));
-                    if (!exists)
-                    {
-                        return legCandidate;
-                    }
-                }
-            }
-
-            int maxCodeNum = 0;
-            foreach (var code in activeShareholderCodes)
-            {
-                if (string.IsNullOrEmpty(code)) continue;
-                var trimmed = code.Trim();
-                if (trimmed.StartsWith("MEM", StringComparison.OrdinalIgnoreCase))
-                {
-                    var digits = new string(trimmed.Substring(3).Where(char.IsDigit).ToArray());
-                    if (int.TryParse(digits, out int num) && num > maxCodeNum)
-                    {
-                        maxCodeNum = num;
-                    }
-                }
-            }
-
-            if (maxCodeNum == 0)
-            {
-                maxCodeNum = activeShareholderMemberIds.Count;
-            }
-
-            int nextNum = maxCodeNum + 1;
-            string candidateCode = $"MEM{nextNum:D4}";
-
-            while (activeShareholderCodes.Any(c => string.Equals(c?.Trim(), candidateCode, StringComparison.OrdinalIgnoreCase)))
-            {
-                nextNum++;
-                candidateCode = $"MEM{nextNum:D4}";
-            }
-
-            return candidateCode;
+            // Strictly sequential MEM0001..MEMxxxx based on active shareholders (never jumps to LegacyMemberNo)
+            // and auto-heals any 0-share orphan holding the candidate code on write paths so IX_Members_MemberCode never crashes.
+            return ShareCleanupHelper.GenerateSafeNextMemberCodeAsync(_context, autoHealOrphanConflicts);
         }
 
         [HttpGet("NextShareConfig")]
@@ -1312,7 +1256,7 @@ namespace Bhisi.Api.Controllers
                 var maxToShareNo = await _context.ShareCertificates.MaxAsync(c => (int?)c.ToShareNo) ?? 0;
                 var nextFromShareNo = maxToShareNo + 1;
 
-                string nextMemberCode = await GenerateNextMemberCodeAsync();
+                string nextMemberCode = await GenerateNextMemberCodeAsync(autoHealOrphanConflicts: false);
 
                 var lastCert = await _context.ShareCertificates
                     .OrderByDescending(c => c.CertificateId)
@@ -1474,12 +1418,12 @@ namespace Bhisi.Api.Controllers
 
                 if (account == null)
                 {
-                    int nextSeq = await _context.ShareAccounts.CountAsync() + 1;
+                    string uniqueAccNo = await ShareCleanupHelper.GenerateUniqueShareAccountNoAsync(_context, member.MemberCode, request.MemberId);
                     account = new ShareAccount
                     {
                         MemberId = request.MemberId,
                         CustomerID = resolvedCustId,
-                        AccountNo = $"SH-{nextSeq:D4}",
+                        AccountNo = uniqueAccNo,
                         TotalShareCount = request.ShareQuantity,
                         TotalShareAmount = totalAmount,
                         DividendPayableBalance = request.DividendPayable,
@@ -1766,7 +1710,7 @@ namespace Bhisi.Api.Controllers
             }
 
             var validRecords = bulkRequest.Records
-                .Where(r => r.MemberId > 0 && r.ShareQuantity > 0 && r.FaceValue > 0)
+                .Where(r => (r.MemberId > 0 || (r.CustomerId.HasValue && r.CustomerId.Value > 0)) && r.ShareQuantity > 0 && r.FaceValue > 0)
                 .ToList();
 
             if (validRecords.Count == 0)
@@ -1795,50 +1739,37 @@ namespace Bhisi.Api.Controllers
 
                 foreach (var request in validRecords)
                 {
-                    Member? member = null;
-                    Customer? cust = null;
-
-                    // 1. Prioritize direct Member lookup by MemberId
-                    if (request.MemberId > 0)
+                    // Safe Multi-Key Resolution: Prevents CustomerID from accidentally overwriting another MemberID!
+                    var (member, cust, resolveErr) = await ResolveMemberAndCustomerAsync(request.MemberId, request.CustomerId);
+                    if (!string.IsNullOrEmpty(resolveErr))
                     {
-                        member = await _context.Members.Include(m => m.Customer).FirstOrDefaultAsync(m => m.MemberID == request.MemberId);
-                        if (member != null)
-                        {
-                            cust = member.Customer ?? (member.CustomerID.HasValue ? await _context.Customers.FindAsync(member.CustomerID.Value) : null);
-                        }
+                        await transaction.RollbackAsync();
+                        return BadRequest(new { message = resolveErr });
                     }
 
-                    // 2. Fallback to Customer lookup if member was not found
-                    if (member == null && request.CustomerId.HasValue && request.CustomerId.Value > 0)
-                    {
-                        cust = await _context.Customers.FindAsync(request.CustomerId.Value);
-                        if (cust != null)
-                        {
-                            member = await _context.Members.Include(m => m.Customer).FirstOrDefaultAsync(m => m.CustomerID == cust.CustomerID);
-                        }
-                    }
-
-                    // 3. Create member only if customer exists and has NO linked member
+                    // Create member only if customer exists and has NO linked active member
                     if (member == null && cust != null)
                     {
-                        var existingMem = await _context.Members.FirstOrDefaultAsync(m => m.CustomerID == cust.CustomerID);
+                        var existingMem = await _context.Members.FirstOrDefaultAsync(m => !m.IsDeleted && m.CustomerID == cust.CustomerID);
                         if (existingMem != null)
                         {
                             member = existingMem;
                         }
                         else
                         {
-                            string newMemCode = $"MEM{DateTime.Now.Ticks % 1000000:D6}";
+                            string newMemCode = await GenerateNextMemberCodeAsync(autoHealOrphanConflicts: true);
                             member = new Member
                             {
                                 BranchID = cust.BranchID,
                                 CustomerID = cust.CustomerID,
+                                Customer = cust,
                                 MemberCode = newMemCode,
-                                LegacyMemberNo = !string.IsNullOrWhiteSpace(request.LegacyMemberNo) ? request.LegacyMemberNo.Trim() : null,
+                                LegacyMemberNo = null, // Assigned safely below after duplicate check
                                 JoiningDate = request.OpeningDate,
                                 MembershipType = "Regular",
                                 Status = "Active",
-                                CreatedOn = DateTime.Now
+                                CreatedBy = 1,
+                                CreatedOn = DateTime.UtcNow
                             };
                             _context.Members.Add(member);
                             await _context.SaveChangesAsync();
@@ -1851,7 +1782,7 @@ namespace Bhisi.Api.Controllers
 
                     if (string.IsNullOrWhiteSpace(member.MemberCode) || member.MemberCode.StartsWith("TEMP", StringComparison.OrdinalIgnoreCase))
                     {
-                        member.MemberCode = await GenerateNextMemberCodeAsync(member.LegacyMemberNo ?? request.LegacyMemberNo);
+                        member.MemberCode = await GenerateNextMemberCodeAsync(autoHealOrphanConflicts: true);
                         member.MembershipType = "Regular";
                         _context.Entry(member).State = EntityState.Modified;
                     }
@@ -1887,11 +1818,7 @@ namespace Bhisi.Api.Controllers
 
                     if (account == null)
                     {
-                        string accNo = $"SA{request.MemberId:D4}";
-                        if (await _context.ShareAccounts.AnyAsync(a => a.AccountNo == accNo))
-                        {
-                            accNo = $"SA{request.MemberId:D4}_{DateTime.Now.Ticks % 1000}";
-                        }
+                        string accNo = await ShareCleanupHelper.GenerateUniqueShareAccountNoAsync(_context, member.MemberCode, request.MemberId);
 
                         account = new ShareAccount
                         {
@@ -2997,11 +2924,12 @@ namespace Bhisi.Api.Controllers
                         _context.Entry(toMember).State = EntityState.Modified;
                     }
 
+                    string uniqueToAccNo = await ShareCleanupHelper.GenerateUniqueShareAccountNoAsync(_context, toMember.MemberCode, toMember.MemberID);
                     toAccount = new ShareAccount
                     {
                         MemberId = toMember.MemberID,
                         CustomerID = toResolvedCustId,
-                        AccountNo = $"SA-{(string.IsNullOrWhiteSpace(toMember.MemberCode) ? toMember.MemberID.ToString() : toMember.MemberCode.Trim())}",
+                        AccountNo = uniqueToAccNo,
                         OpeningDate = DateTime.Today,
                         TotalShareCount = 0,
                         TotalShareAmount = 0m,

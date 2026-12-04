@@ -420,6 +420,7 @@ namespace Bhisi.Api.Controllers
                 if (!hasActiveShares)
                 {
                     customer.MemberProfile.MemberCode = null;
+                    customer.MemberProfile.LegacyMemberNo = null;
                 }
             }
 
@@ -1310,25 +1311,29 @@ namespace Bhisi.Api.Controllers
                 return StatusCode(403, new { message = "आपण केवळ आपल्या शाखेतील खातेदारांची माहिती डिलीट करू शकता." });
             }
 
-            // Find linked member record if any
-            var linkedMember = await _context.Members.FirstOrDefaultAsync(m => m.CustomerID == id);
-            int linkedMemberId = linkedMember?.MemberID ?? 0;
+            // Find ALL linked member records (handles any legacy duplicate/orphan rows cleanly)
+            var linkedMembers = await _context.Members.Where(m => m.CustomerID == id).ToListAsync();
+            var linkedMemberIds = linkedMembers.Select(m => m.MemberID).ToList();
 
             // Check if there are active loans, savings, FDs, RDs, Pigmies, Shares, Lockers, Opening Balances
             bool hasSavings = await _context.SavingAccountMasters.AnyAsync(s => s.CustomerID == id);
-            bool hasLoans = await _context.LoanAccounts.AnyAsync(l => (l.CustomerID == id || l.CoCustomerID == id || l.CoCustomer2ID == id || l.Guarantor1CustomerID == id || l.Guarantor2CustomerID == id || (linkedMemberId > 0 && l.MemberID == linkedMemberId)));
+            bool hasLoans = await _context.LoanAccounts.AnyAsync(l => (l.CustomerID == id || l.CoCustomerID == id || l.CoCustomer2ID == id || l.Guarantor1CustomerID == id || l.Guarantor2CustomerID == id || (linkedMemberIds.Count > 0 && l.MemberID.HasValue && linkedMemberIds.Contains(l.MemberID.Value))));
             bool hasFds = await _context.FdAccounts.AnyAsync(f => f.CustomerID == id);
             bool hasRds = await _context.RdAccounts.AnyAsync(r => r.CustomerID == id);
             bool hasPigmies = await _context.PigmyAccounts.AnyAsync(p => p.CustomerID == id);
-            bool hasShares = linkedMemberId > 0 && await _context.ShareAccounts.AnyAsync(s => s.MemberId == linkedMemberId && s.TotalShareCount > 0);
-            bool hasLockers = await _context.LockerAllotments.AnyAsync(l => (l.CustomerID == id || (linkedMemberId > 0 && l.MemberID == linkedMemberId)));
+            bool hasShares = await _context.ShareAccounts.AnyAsync(s => (s.CustomerID == id || (linkedMemberIds.Count > 0 && linkedMemberIds.Contains(s.MemberId))) && s.TotalShareCount > 0);
+            bool hasLockers = await _context.LockerAllotments.AnyAsync(l => (l.CustomerID == id || (linkedMemberIds.Count > 0 && l.MemberID.HasValue && linkedMemberIds.Contains(l.MemberID.Value))));
             bool hasCustomerOpeningBalances = await _context.CustomerOpeningBalances.AnyAsync(o => o.CustomerID == id);
-            bool hasMemberOpeningBalances = linkedMemberId > 0 && await _context.MemberOpeningBalances.AnyAsync(o => o.MemberID == linkedMemberId);
+            bool hasMemberOpeningBalances = linkedMemberIds.Count > 0 && await _context.MemberOpeningBalances.AnyAsync(o => linkedMemberIds.Contains(o.MemberID));
             bool hasSec101Records = await _context.Sec101CaseMasters.AnyAsync(c => c.CustomerId == id) ||
                                     await _context.Sec101NoticeHistories.AnyAsync(n => n.CustomerId == id || n.RecipientCustomerId == id) ||
                                     await _context.Sec101LegalExpenses.AnyAsync(e => e.CustomerId == id);
+            bool hasDeceasedClaims = linkedMemberIds.Count > 0 && await _context.DeceasedClaimSettlements.AnyAsync(d => linkedMemberIds.Contains(d.MemberID));
+            bool hasActiveCommittee = linkedMemberIds.Count > 0 && await _context.CommitteeMembers.AnyAsync(c => linkedMemberIds.Contains(c.MemberID) && c.Status == "Active");
+            bool hasHistoricalShareTxns = linkedMemberIds.Count > 0 && await _context.ShareAccounts
+                .AnyAsync(sa => linkedMemberIds.Contains(sa.MemberId) && _context.ShareTransactions.Any(st => st.ShareAccountId == sa.ShareAccountId));
 
-            if (hasSavings || hasLoans || hasFds || hasRds || hasPigmies || hasShares || hasLockers || hasCustomerOpeningBalances || hasMemberOpeningBalances || hasSec101Records)
+            if (hasSavings || hasLoans || hasFds || hasRds || hasPigmies || hasShares || hasLockers || hasCustomerOpeningBalances || hasMemberOpeningBalances || hasSec101Records || hasDeceasedClaims || hasActiveCommittee || hasHistoricalShareTxns)
             {
                 return BadRequest(new
                 {
@@ -1336,18 +1341,43 @@ namespace Bhisi.Api.Controllers
                 });
             }
 
+            Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction? transaction = null;
+            if (_context.Database.IsRelational())
+            {
+                transaction = await _context.Database.BeginTransactionAsync();
+            }
+
             try
             {
-                // If an empty share account exists with 0 shares, remove it
-                if (linkedMemberId > 0)
+                // Atomically purge every linked 0-share Member & 0-share ShareAccount (prevents ghost MemberID/MemberCode rows!)
+                foreach (var lmId in linkedMemberIds)
                 {
-                    var emptyShares = await _context.ShareAccounts.Where(s => s.MemberId == linkedMemberId).ToListAsync();
-                    if (emptyShares.Any())
-                    {
-                        _context.ShareAccounts.RemoveRange(emptyShares);
-                    }
+                    await ShareCleanupHelper.PurgeZeroShareAccountAndOrphanMemberAsync(
+                        _context,
+                        shareAccountId: null,
+                        memberId: lmId,
+                        reseedIdentities: false);
 
-                    _context.Members.Remove(linkedMember!);
+                    var remainingMem = await _context.Members.FindAsync(lmId);
+                    if (remainingMem != null)
+                    {
+                        await ShareCleanupHelper.TryUnlinkLegacySqlMemberReferencesAsync(_context, lmId);
+                        _context.Members.Remove(remainingMem);
+                        await _context.SaveChangesAsync();
+                    }
+                }
+
+                // Also clean any dangling 0-share ShareAccounts linked only by CustomerID
+                var orphanCustShares = await _context.ShareAccounts
+                    .Where(s => s.CustomerID == id && s.TotalShareCount <= 0)
+                    .ToListAsync();
+                foreach (var osh in orphanCustShares)
+                {
+                    await ShareCleanupHelper.PurgeZeroShareAccountAndOrphanMemberAsync(
+                        _context,
+                        shareAccountId: osh.ShareAccountId,
+                        memberId: osh.MemberId > 0 ? osh.MemberId : (int?)null,
+                        reseedIdentities: false);
                 }
 
                 // Unlink any AgentCustomerRequests referencing this customer to avoid FK constraint error
@@ -1360,7 +1390,12 @@ namespace Bhisi.Api.Controllers
                 _context.Customers.Remove(customer);
                 await _context.SaveChangesAsync();
 
-                // If the deleted record was the highest CustomerID, automatically decrement/reseed identity counter
+                if (transaction != null)
+                {
+                    await transaction.CommitAsync();
+                }
+
+                // Reseed Customers, Members & Share identities cleanly and keep CIF sequence synced
                 try
                 {
                     if (_context.Database.IsSqlServer())
@@ -1372,6 +1407,8 @@ namespace Bhisi.Api.Controllers
                             await _context.Database.ExecuteSqlInterpolatedAsync($"DBCC CHECKIDENT ('Customers', RESEED, {reseedVal});");
                         }
                     }
+
+                    await ShareCleanupHelper.TryReseedShareAndMemberIdentitiesAsync(_context);
 
                     // Keep independent CIF sequence synced to remaining max CIF so deleting the latest customer never leaves a CIF gap
                     await Bhisi.Api.Helpers.AccountNumberHelper.SyncCifSequenceToMaxAsync(_context);
@@ -1388,8 +1425,13 @@ namespace Bhisi.Api.Controllers
             }
             catch (Exception ex)
             {
+                if (transaction != null) await transaction.RollbackAsync();
                 string detailedError = ex.InnerException?.Message ?? ex.Message;
                 return BadRequest(new { message = "खातेदार डिलीट करताना त्रुटी आली: " + detailedError });
+            }
+            finally
+            {
+                if (transaction != null) await transaction.DisposeAsync();
             }
         }
 

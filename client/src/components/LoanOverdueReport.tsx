@@ -102,6 +102,7 @@ export default function LoanOverdueReport({ onNavigate }: { onNavigate?: (tab: s
   const [selectedBranchId, setSelectedBranchId] = useState<string>(initialBranchId);
 
   const [searchTerm, setSearchTerm] = useState<string>('');
+  const [showGuarantorCol, setShowGuarantorCol] = useState<boolean>(true);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const reportRef = useRef<HTMLDivElement>(null);
 
@@ -194,7 +195,19 @@ export default function LoanOverdueReport({ onNavigate }: { onNavigate?: (tab: s
   const totalOverduePrincipal = filteredRows.reduce((sum, r) => sum + (r.overduePrincipal || 0), 0);
   const totalOutstandingInterest = filteredRows.reduce((sum, r) => sum + (r.outstandingInterest || 0), 0);
   const totalRecoveryDue = filteredRows.reduce((sum, r) => sum + (r.recoveryExpensesDue || 0), 0);
+  const totalCapitalizedRecovery = filteredRows.reduce((sum, r) => sum + (r.capitalizedRecoveryCharges || 0), 0);
   const totalOverdueDemand = totalOverduePrincipal + totalOutstandingInterest + totalRecoveryDue;
+  const hasAnyRecoveryCol = totalRecoveryDue > 0 || totalCapitalizedRecovery > 0;
+  const showLoanTypeCol = Object.keys(groupedRows).length <= 1;
+  const leadingLabelColSpan = 5 + (showLoanTypeCol ? 1 : 0);
+  const totalCols = leadingLabelColSpan + 5 + (hasAnyRecoveryCol ? 1 : 0) + 1 + (showGuarantorCol ? 1 : 0);
+
+  const formattedSansthaAddress = [
+    activeSanstha?.address,
+    activeSanstha?.village && !activeSanstha?.address?.includes(activeSanstha.village) ? `मु. ${activeSanstha.village}` : null,
+    activeSanstha?.taluka && !activeSanstha?.address?.includes(activeSanstha.taluka) ? `ता. ${activeSanstha.taluka}` : null,
+    activeSanstha?.district && !activeSanstha?.address?.includes(activeSanstha.district) ? `जि. ${activeSanstha.district}` : null
+  ].filter(Boolean).join(', ');
 
   const handleExportExcel = () => {
     if (filteredRows.length === 0) {
@@ -288,6 +301,11 @@ export default function LoanOverdueReport({ onNavigate }: { onNavigate?: (tab: s
             }
             table {
               page-break-inside: auto;
+            }
+            table th, table td {
+              padding: 2px 3.5px !important;
+              font-size: 8pt !important;
+              line-height: 1.15 !important;
             }
             tr {
               page-break-inside: avoid;
@@ -431,15 +449,26 @@ export default function LoanOverdueReport({ onNavigate }: { onNavigate?: (tab: s
 
         {/* Row 2: In-Table Search + Summary Metrics Strip */}
         <div className="pt-1.5 border-t border-gray-100 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="relative w-64 max-w-full">
-            <Search size={12} className="absolute left-2 top-1/2 -translate-y-1/2 text-gray-400" />
-            <input
-              type="text"
-              placeholder="खाते क्र., कर्जदाराचे नाव किंवा जामीनदार शोधा..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full pl-6 pr-2 py-0.5 h-6 border border-gray-300 rounded-sm text-[11px] focus:outline-none focus:border-primary bg-gray-50/50 focus:bg-white"
-            />
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative w-64 max-w-full">
+              <Search size={12} className="absolute left-2 top-1/2 -translate-y-1/2 text-gray-400" />
+              <input
+                type="text"
+                placeholder="खाते क्र., कर्जदाराचे नाव किंवा जामीनदार शोधा..."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                className="w-full pl-6 pr-2 py-0.5 h-6 border border-gray-300 rounded-sm text-[11px] focus:outline-none focus:border-primary bg-gray-50/50 focus:bg-white"
+              />
+            </div>
+            <label className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-gray-700 cursor-pointer select-none px-2 h-6 border border-gray-300 rounded-sm bg-gray-50">
+              <input
+                type="checkbox"
+                checked={showGuarantorCol}
+                onChange={(e) => setShowGuarantorCol(e.target.checked)}
+                className="accent-primary"
+              />
+              <span>जामीनदार स्तंभ</span>
+            </label>
           </div>
 
           <div className="flex items-center gap-2 text-[11px] text-gray-600">
@@ -495,9 +524,11 @@ export default function LoanOverdueReport({ onNavigate }: { onNavigate?: (tab: s
             </h1>
 
             {/* Subtitle / Address */}
-            <p className="text-xs sm:text-[13px] font-bold text-gray-800 mt-1">
-              {activeSanstha?.address || ''} {activeSanstha?.village ? `मु. ${activeSanstha.village}, ` : ''}{activeSanstha?.taluka ? `ता. ${activeSanstha.taluka}, ` : ''}{activeSanstha?.district ? `जि. ${activeSanstha.district}` : ''}
-            </p>
+            {formattedSansthaAddress && (
+              <p className="text-xs sm:text-[13px] font-bold text-gray-800 mt-1">
+                {formattedSansthaAddress}
+              </p>
+            )}
           </div>
 
           {/* Report Title Banner Section */}
@@ -519,35 +550,43 @@ export default function LoanOverdueReport({ onNavigate }: { onNavigate?: (tab: s
             </div>
           </div>
 
-          {/* Table Data */}
+          {/* Table Data — Compact Single-Line CBS Layout */}
           <div className="overflow-x-auto mt-2">
-            <table className="w-full border-collapse border border-gray-900 text-xs">
+            <table className="cbs-table w-full border-collapse border border-gray-900 text-[10px] leading-tight">
               <thead>
-                <tr className="bg-gray-100/90 text-gray-900 border-b border-gray-900 text-center font-bold">
-                  <th className="border border-gray-900 py-1.5 px-1 w-[4%] text-center">अ.क्र.</th>
-                  <th className="border border-gray-900 py-1.5 px-1.5 w-[8%] text-center">खाते नं.</th>
-                  <th className="border border-gray-900 py-1.5 px-2 w-[18%] text-left">कर्जदाराचे नाव व मोबाईल</th>
-                  <th className="border border-gray-900 py-1.5 px-1.5 w-[10%] text-left">कर्ज प्रकार</th>
-                  <th className="border border-gray-900 py-1.5 px-1.5 w-[7%] text-center">कर्ज दिनांक</th>
-                  <th className="border border-gray-900 py-1.5 px-2 w-[10%] text-right">मंजूर रक्कम</th>
-                  <th className="border border-gray-900 py-1.5 px-2 w-[10%] text-right">मुद्दल शिल्लक</th>
-                  <th className="border border-gray-900 py-1.5 px-2 w-[9%] text-right text-red-900">थकीत मुद्दल</th>
-                  <th className="border border-gray-900 py-1.5 px-1.5 w-[8%] text-right text-amber-900">थकीत व्याज</th>
-                  <th className="border border-gray-900 py-1.5 px-2 w-[10%] text-right font-extrabold text-red-950">एकूण थकीत</th>
-                  <th className="border border-gray-900 py-1.5 px-1 w-[5%] text-center">हप्ते</th>
-                  <th className="border border-gray-900 py-1.5 px-1.5 w-[11%] text-left">जामीनदार</th>
+                <tr className="bg-gray-100/90 text-gray-900 border-b border-gray-900 text-center font-bold whitespace-nowrap">
+                  <th className="border border-gray-900 py-1 px-1 text-center">अ.क्र.</th>
+                  <th className="border border-gray-900 py-1 px-1 text-center">खाते नं.</th>
+                  <th className="border border-gray-900 py-1 px-1.5 text-left">कर्जदाराचे नाव</th>
+                  <th className="border border-gray-900 py-1 px-1 text-center">मोबाईल क्र.</th>
+                  {showLoanTypeCol && (
+                    <th className="border border-gray-900 py-1 px-1.5 text-left">कर्ज प्रकार</th>
+                  )}
+                  <th className="border border-gray-900 py-1 px-1 text-center">कर्ज दिनांक</th>
+                  <th className="border border-gray-900 py-1 px-1.5 text-right">मंजूर रक्कम</th>
+                  <th className="border border-gray-900 py-1 px-1.5 text-right">मुद्दल शिल्लक</th>
+                  <th className="border border-gray-900 py-1 px-1.5 text-right text-red-900">थकीत मुद्दल</th>
+                  <th className="border border-gray-900 py-1 px-1.5 text-right text-amber-900">थकीत व्याज</th>
+                  {hasAnyRecoveryCol && (
+                    <th className="border border-gray-900 py-1 px-1.5 text-right text-rose-900">वसूली खर्च</th>
+                  )}
+                  <th className="border border-gray-900 py-1 px-1.5 text-right font-extrabold text-red-950">एकूण थकीत</th>
+                  <th className="border border-gray-900 py-1 px-1 text-center">हप्ते</th>
+                  {showGuarantorCol && (
+                    <th className="border border-gray-900 py-1 px-1.5 text-left">जामीनदार</th>
+                  )}
                 </tr>
               </thead>
               <tbody>
                 {isLoading ? (
                   <tr>
-                    <td colSpan={12} className="text-center py-8 text-gray-500 font-semibold border border-gray-900">
+                    <td colSpan={totalCols} className="text-center py-8 text-gray-500 font-semibold border border-gray-900">
                       माहिती लोड होत आहे, कृपया प्रतीक्षा करा...
                     </td>
                   </tr>
                 ) : filteredRows.length === 0 ? (
                   <tr>
-                    <td colSpan={12} className="text-center py-8 text-gray-500 font-semibold border border-gray-900">
+                    <td colSpan={totalCols} className="text-center py-8 text-gray-500 font-semibold border border-gray-900">
                       निवडलेल्या कालावधीत कोणतीही थकीत कर्ज नोंद आढळली नाही.
                     </td>
                   </tr>
@@ -565,87 +604,109 @@ export default function LoanOverdueReport({ onNavigate }: { onNavigate?: (tab: s
                       <React.Fragment key={typeStr}>
                         {/* Section Sub-heading if multiple types */}
                         {Object.keys(groupedRows).length > 1 && (
-                          <tr className="bg-gray-50 font-bold text-gray-950 border-t border-b border-gray-900">
-                            <td colSpan={12} className="py-1 px-2 text-left text-primary font-bold">
+                          <tr className="bg-slate-100 font-bold text-gray-950 border-t border-b border-gray-900 text-[10.5px]">
+                            <td colSpan={totalCols} className="py-1 px-2 text-left text-primary print:text-slate-950 font-bold">
                               › कर्ज प्रकार: {typeStr} ({rows.length} थकीत खाती)
                             </td>
                           </tr>
                         )}
 
-                        {rows.map((row, idx) => (
-                          <tr key={row.loanAccountID || idx} className="hover:bg-slate-50 text-gray-900 text-[11px]">
-                            <td className="border border-gray-900 py-1 px-1 text-center font-mono font-medium">
-                              {idx + 1}
-                            </td>
-                            <td className="border border-gray-900 py-1 px-1.5 text-center font-mono font-bold text-gray-900">
-                              {row.loanAccountNo}
-                            </td>
-                            <td className="border border-gray-900 py-1 px-2 font-medium">
-                              <div>{row.memberName}</div>
-                              {row.mobileNo && <div className="text-[10px] text-gray-500 font-mono">{row.mobileNo}</div>}
-                            </td>
-                            <td className="border border-gray-900 py-1 px-1.5 text-gray-700">
-                              {row.loanType}
-                            </td>
-                            <td className="border border-gray-900 py-1 px-1.5 text-center font-mono">
-                              {formatDisplayDate(row.loanDate)}
-                            </td>
-                            <td className="border border-gray-900 py-1 px-2 text-right font-mono text-gray-900">
-                              {fmtCurrency(row.sanctionedAmount)}
-                            </td>
-                            <td className="border border-gray-900 py-1 px-2 text-right font-mono font-bold text-gray-900">
-                              <div>{fmtCurrency(row.principalBalance)}</div>
-                              {(row.capitalizedRecoveryCharges || 0) > 0 && (
-                                <div className="text-[9px] text-amber-800 font-semibold">
-                                  (खर्च: ₹{fmtCurrency(row.capitalizedRecoveryCharges || 0)})
-                                </div>
+                        {rows.map((row, idx) => {
+                          const rowRecoveryExpense = (row.recoveryExpensesDue || 0) > 0
+                            ? (row.recoveryExpensesDue || 0)
+                            : (row.capitalizedRecoveryCharges || 0);
+                          return (
+                            <tr
+                              key={row.loanAccountID || idx}
+                              className={`hover:bg-amber-50/50 text-gray-900 text-[10px] leading-tight ${
+                                idx % 2 === 1 ? 'bg-slate-50/40' : 'bg-white'
+                              }`}
+                            >
+                              <td className="border border-gray-900 py-0.5 px-1 text-center font-mono font-medium whitespace-nowrap">
+                                {idx + 1}
+                              </td>
+                              <td className="border border-gray-900 py-0.5 px-1 text-center font-mono font-bold text-gray-900 whitespace-nowrap">
+                                {row.loanAccountNo}
+                              </td>
+                              <td
+                                className="border border-gray-900 py-0.5 px-1.5 font-semibold text-gray-950 whitespace-nowrap max-w-[185px] truncate print:whitespace-normal print:max-w-none"
+                                title={row.memberName}
+                              >
+                                {row.memberName}
+                              </td>
+                              <td className="border border-gray-900 py-0.5 px-1 text-center font-mono text-gray-700 whitespace-nowrap">
+                                {row.mobileNo || '-'}
+                              </td>
+                              {showLoanTypeCol && (
+                                <td className="border border-gray-900 py-0.5 px-1.5 text-gray-700 whitespace-nowrap max-w-[125px] truncate">
+                                  {row.loanType}
+                                </td>
                               )}
-                            </td>
-                            <td className="border border-gray-900 py-1 px-2 text-right font-mono font-bold text-red-700">
-                              {fmtCurrency(row.overduePrincipal)}
-                            </td>
-                            <td className="border border-gray-900 py-1 px-1.5 text-right font-mono text-amber-800">
-                              {fmtCurrency(row.outstandingInterest)}
-                            </td>
-                            <td className="border border-gray-900 py-1 px-2 text-right font-mono font-extrabold text-red-900 bg-red-50/50">
-                              <div>{fmtCurrency((row.overduePrincipal || 0) + (row.outstandingInterest || 0) + (row.recoveryExpensesDue || 0))}</div>
-                              {(row.recoveryExpensesDue || 0) > 0 && (
-                                <div className="text-[9px] text-rose-700 font-semibold">
-                                  (+खर्च: ₹{fmtCurrency(row.recoveryExpensesDue || 0)})
-                                </div>
+                              <td className="border border-gray-900 py-0.5 px-1 text-center font-mono whitespace-nowrap">
+                                {formatDisplayDate(row.loanDate)}
+                              </td>
+                              <td className="border border-gray-900 py-0.5 px-1.5 text-right font-mono text-gray-900 whitespace-nowrap">
+                                {fmtCurrency(row.sanctionedAmount)}
+                              </td>
+                              <td className="border border-gray-900 py-0.5 px-1.5 text-right font-mono font-bold text-gray-900 whitespace-nowrap">
+                                {fmtCurrency(row.principalBalance)}
+                              </td>
+                              <td className="border border-gray-900 py-0.5 px-1.5 text-right font-mono font-bold text-red-700 print:text-slate-950 whitespace-nowrap">
+                                {fmtCurrency(row.overduePrincipal)}
+                              </td>
+                              <td className="border border-gray-900 py-0.5 px-1.5 text-right font-mono text-amber-800 print:text-slate-950 whitespace-nowrap">
+                                {fmtCurrency(row.outstandingInterest)}
+                              </td>
+                              {hasAnyRecoveryCol && (
+                                <td className="border border-gray-900 py-0.5 px-1.5 text-right font-mono text-rose-700 print:text-slate-950 whitespace-nowrap">
+                                  {rowRecoveryExpense > 0 ? fmtCurrency(rowRecoveryExpense) : '-'}
+                                </td>
                               )}
-                            </td>
-                            <td className="border border-gray-900 py-1 px-1 text-center font-mono font-bold text-red-600">
-                              {row.overdueInstallmentsCount || 0}
-                            </td>
-                            <td className="border border-gray-900 py-1 px-1.5 text-left text-[10px] text-gray-700">
-                              {row.guarantorDetails || '-'}
-                            </td>
-                          </tr>
-                        ))}
+                              <td className="border border-gray-900 py-0.5 px-1.5 text-right font-mono font-extrabold text-red-900 print:text-slate-950 bg-red-50/40 print:bg-transparent whitespace-nowrap">
+                                {fmtCurrency((row.overduePrincipal || 0) + (row.outstandingInterest || 0) + (row.recoveryExpensesDue || 0))}
+                              </td>
+                              <td className="border border-gray-900 py-0.5 px-1 text-center font-mono font-bold text-red-600 print:text-slate-950 whitespace-nowrap">
+                                {row.overdueInstallmentsCount || 0}
+                              </td>
+                              {showGuarantorCol && (
+                                <td
+                                  className="border border-gray-900 py-0.5 px-1.5 text-left text-[9.5px] text-gray-700 max-w-[165px] truncate print:whitespace-normal print:max-w-none"
+                                  title={row.guarantorDetails || ''}
+                                >
+                                  {row.guarantorDetails || '-'}
+                                </td>
+                              )}
+                            </tr>
+                          );
+                        })}
 
                         {/* Subtotal row if multiple types */}
                         {Object.keys(groupedRows).length > 1 && (
-                          <tr className="bg-gray-50/80 font-bold text-gray-900 border-t border-b border-gray-800 text-[11px]">
-                            <td colSpan={5} className="border border-gray-900 py-1 px-2 text-right italic">
+                          <tr className="bg-gray-100/90 font-bold text-gray-900 border-t border-b border-gray-800 text-[10px]">
+                            <td colSpan={leadingLabelColSpan} className="border border-gray-900 py-0.5 px-2 text-right italic">
                               उप-एकूण ({typeStr}):
                             </td>
-                            <td className="border border-gray-900 py-1 px-2 text-right font-mono font-bold">
+                            <td className="border border-gray-900 py-0.5 px-1.5 text-right font-mono font-bold whitespace-nowrap">
                               {fmtCurrency(subSanctioned)}
                             </td>
-                            <td className="border border-gray-900 py-1 px-2 text-right font-mono font-bold">
+                            <td className="border border-gray-900 py-0.5 px-1.5 text-right font-mono font-bold whitespace-nowrap">
                               {fmtCurrency(subBal)}
                             </td>
-                            <td className="border border-gray-900 py-1 px-2 text-right font-mono font-bold text-red-700">
+                            <td className="border border-gray-900 py-0.5 px-1.5 text-right font-mono font-bold text-red-700 print:text-slate-950 whitespace-nowrap">
                               {fmtCurrency(subOverduePrin)}
                             </td>
-                            <td className="border border-gray-900 py-1 px-1.5 text-right font-mono font-bold text-amber-800">
+                            <td className="border border-gray-900 py-0.5 px-1.5 text-right font-mono font-bold text-amber-800 print:text-slate-950 whitespace-nowrap">
                               {fmtCurrency(subOverdueInt)}
                             </td>
-                            <td className="border border-gray-900 py-1 px-2 text-right font-mono font-extrabold text-red-900">
+                            {hasAnyRecoveryCol && (
+                              <td className="border border-gray-900 py-0.5 px-1.5 text-right font-mono font-bold text-rose-700 print:text-slate-950 whitespace-nowrap">
+                                {fmtCurrency(subRecoveryDue)}
+                              </td>
+                            )}
+                            <td className="border border-gray-900 py-0.5 px-1.5 text-right font-mono font-extrabold text-red-900 print:text-slate-950 whitespace-nowrap">
                               {fmtCurrency(subTotalOverdue)}
                             </td>
-                            <td colSpan={2} className="border border-gray-900"></td>
+                            <td colSpan={1 + (showGuarantorCol ? 1 : 0)} className="border border-gray-900"></td>
                           </tr>
                         )}
                       </React.Fragment>
@@ -653,30 +714,35 @@ export default function LoanOverdueReport({ onNavigate }: { onNavigate?: (tab: s
                   })
                 )}
               </tbody>
-              
+
               {/* Grand Total Footer */}
               {filteredRows.length > 0 && (
                 <tfoot>
-                  <tr className="bg-gray-100 font-bold text-gray-950 border-t-2 border-gray-900 text-xs">
-                    <td colSpan={5} className="border border-gray-900 py-1.5 px-3 text-right uppercase tracking-wider">
+                  <tr className="bg-gray-200 font-bold text-gray-950 border-t-2 border-gray-900 text-[10.5px]">
+                    <td colSpan={leadingLabelColSpan} className="border border-gray-900 py-1 px-2 text-right uppercase tracking-wider">
                       एकूण थकीत बेरीज (Grand Total):
                     </td>
-                    <td className="border border-gray-900 py-1.5 px-2 text-right font-mono font-extrabold text-gray-950">
+                    <td className="border border-gray-900 py-1 px-1.5 text-right font-mono font-extrabold text-gray-950 whitespace-nowrap">
                       ₹ {fmtCurrency(totalSanctioned)}
                     </td>
-                    <td className="border border-gray-900 py-1.5 px-2 text-right font-mono font-extrabold text-gray-950">
+                    <td className="border border-gray-900 py-1 px-1.5 text-right font-mono font-extrabold text-gray-950 whitespace-nowrap">
                       ₹ {fmtCurrency(totalPrincipalBal)}
                     </td>
-                    <td className="border border-gray-900 py-1.5 px-2 text-right font-mono font-extrabold text-red-700">
+                    <td className="border border-gray-900 py-1 px-1.5 text-right font-mono font-extrabold text-red-700 print:text-slate-950 whitespace-nowrap">
                       ₹ {fmtCurrency(totalOverduePrincipal)}
                     </td>
-                    <td className="border border-gray-900 py-1.5 px-1.5 text-right font-mono font-extrabold text-amber-800">
+                    <td className="border border-gray-900 py-1 px-1.5 text-right font-mono font-extrabold text-amber-800 print:text-slate-950 whitespace-nowrap">
                       ₹ {fmtCurrency(totalOutstandingInterest)}
                     </td>
-                    <td className="border border-gray-900 py-1.5 px-2 text-right font-mono font-black text-red-950 bg-red-100/60">
+                    {hasAnyRecoveryCol && (
+                      <td className="border border-gray-900 py-1 px-1.5 text-right font-mono font-extrabold text-rose-700 print:text-slate-950 whitespace-nowrap">
+                        ₹ {fmtCurrency(totalRecoveryDue)}
+                      </td>
+                    )}
+                    <td className="border border-gray-900 py-1 px-1.5 text-right font-mono font-black text-red-950 print:text-slate-950 bg-red-100/60 print:bg-transparent whitespace-nowrap">
                       ₹ {fmtCurrency(totalOverdueDemand)}
                     </td>
-                    <td colSpan={2} className="border border-gray-900"></td>
+                    <td colSpan={1 + (showGuarantorCol ? 1 : 0)} className="border border-gray-900"></td>
                   </tr>
                 </tfoot>
               )}

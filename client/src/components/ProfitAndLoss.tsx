@@ -1,16 +1,20 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import axios from 'axios';
 import * as XLSX from 'xlsx';
 import { useAuth } from '../context/AuthContext';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
-import { 
-  Printer, 
-  FileSpreadsheet, 
-  Search, 
-  RefreshCw, 
-  TrendingUp, 
-  Building2,
-  Calendar
+import CbsReportLayout, { CbsPaperSize, formatDisplayDate } from './common/CbsReportLayout';
+import {
+  Search,
+  RefreshCw,
+  TrendingUp,
+  TrendingDown,
+  AlertTriangle,
+  Lock,
+  Unlock,
+  FileWarning,
+  ChevronsUpDown,
+  ChevronsDownUp
 } from 'lucide-react';
 import CbsDateInput from './common/CbsDateInput';
 
@@ -25,89 +29,209 @@ interface ReportNode {
   children: ReportNode[];
 }
 
-const fmtCurrency = (n: number | null | undefined) => {
-  return (n || 0).toLocaleString('en-IN', {
+interface ExcludedOpeningLedger {
+  ledgerID: number;
+  ledgerCode: string;
+  ledgerName: string;
+  groupName: string;
+  rootNature: string;
+  openingBalance: number;
+  openingBalanceType: string;
+}
+
+interface FlattenedPnlRow {
+  rowKey: string;
+  kind: 'node' | 'net-profit' | 'net-loss';
+  node?: ReportNode;
+  level: number;
+  hasChildren: boolean;
+  isExpanded: boolean;
+  label?: string;
+  prevAmount: number;
+  currAmount: number;
+}
+
+type PnlSignatureMode = 'form-n-statutory' | '3-tier' | '4-tier';
+
+const fmtCurrency = (n: number | null | undefined): string => {
+  const num = Number(n ?? 0);
+  const absStr = Math.abs(num).toLocaleString('en-IN', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2
   });
+  return num < -0.004 ? `-${absStr}` : absStr;
 };
 
-const formatDisplayDate = (dStr?: string | null) => {
-  if (!dStr) return '-';
-  try {
-    const clean = dStr.split('T')[0];
-    const parts = clean.split('-');
-    if (parts.length === 3) {
-      const [y, m, d] = parts;
-      return `${d.padStart(2, '0')}/${m.padStart(2, '0')}/${y}`;
+const getPreviousDayIso = (isoDate: string): string => {
+  if (!isoDate) return '';
+  const parts = isoDate.split('T')[0].split('-').map(Number);
+  if (parts.length !== 3 || parts.some(isNaN)) return '';
+  const d = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+  d.setUTCDate(d.getUTCDate() - 1);
+  return d.toISOString().split('T')[0];
+};
+
+const clampBusinessDateToFy = (
+  startIso: string,
+  endIso: string,
+  businessDateStr?: string | null
+): string => {
+  const todayIso = new Date().toISOString().split('T')[0];
+  const candidate = (businessDateStr ? businessDateStr.split('T')[0] : todayIso) || endIso;
+  if (candidate < startIso) return startIso;
+  if (candidate > endIso) return endIso;
+  return candidate;
+};
+
+const filterPnlTree = (
+  nodes: ReportNode[],
+  hideZeroNet: boolean,
+  searchTerm: string
+): ReportNode[] => {
+  if (!nodes || nodes.length === 0) return [];
+  const term = searchTerm.trim().toLowerCase();
+
+  return nodes
+    .map((node) => {
+      const hasChildren = Boolean(node.children && node.children.length > 0);
+      if (hasChildren) {
+        const groupMatchesSearch =
+          !term ||
+          node.name.toLowerCase().includes(term) ||
+          Boolean(node.code && node.code.toLowerCase().includes(term));
+
+        const filteredChildren = filterPnlTree(
+          node.children,
+          hideZeroNet,
+          groupMatchesSearch ? '' : searchTerm
+        );
+
+        const groupSelfNonZero =
+          Math.abs(Number(node.amount ?? 0)) >= 0.01 ||
+          Math.abs(Number(node.previousYearAmount ?? 0)) >= 0.01;
+
+        if (filteredChildren.length > 0) {
+          return { ...node, children: filteredChildren };
+        }
+        if (!term && !hideZeroNet && groupSelfNonZero) {
+          return { ...node, children: [] };
+        }
+        return null;
+      }
+
+      const leafNonZero =
+        Math.abs(Number(node.amount ?? 0)) >= 0.01 ||
+        Math.abs(Number(node.previousYearAmount ?? 0)) >= 0.01;
+      if (hideZeroNet && !leafNonZero) return null;
+
+      if (term) {
+        const matches =
+          node.name.toLowerCase().includes(term) ||
+          Boolean(node.code && node.code.toLowerCase().includes(term)) ||
+          node.id.toString().includes(term);
+        if (!matches) return null;
+      }
+
+      return node;
+    })
+    .filter((n): n is ReportNode => n !== null);
+};
+
+const flattenVisiblePnlTree = (
+  nodes: ReportNode[],
+  sidePrefix: string,
+  collapsedKeys: Set<string>,
+  level = 0,
+  parentPath = ''
+): FlattenedPnlRow[] => {
+  const rows: FlattenedPnlRow[] = [];
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i];
+    const rowKey = `${sidePrefix}:${parentPath}/${node.isGroup ? 'G' : 'L'}-${node.id || node.name}-${i}`;
+    const hasChildren = Boolean(node.children && node.children.length > 0);
+    const isExpanded = !collapsedKeys.has(rowKey);
+    rows.push({
+      rowKey,
+      kind: 'node',
+      node,
+      level,
+      hasChildren,
+      isExpanded,
+      prevAmount: Number(node.previousYearAmount ?? 0),
+      currAmount: Number(node.amount ?? 0)
+    });
+    if (hasChildren && isExpanded) {
+      rows.push(...flattenVisiblePnlTree(node.children, sidePrefix, collapsedKeys, level + 1, rowKey));
     }
-    const d = new Date(dStr);
-    if (isNaN(d.getTime())) return dStr;
-    return d.toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' });
-  } catch {
-    return dStr;
   }
+  return rows;
 };
 
-const TreeNode: React.FC<{ node: ReportNode, level: number }> = ({ node, level }) => {
-  const [expanded, setExpanded] = useState(true);
-  const hasChildren = node.children && node.children.length > 0;
-  const isHead = level === 0 || node.isGroup;
-  
-  return (
-    <React.Fragment>
-      <tr className={`border-b transition-colors ${
-        isHead 
-          ? 'bg-amber-50/75 hover:bg-amber-100/60 font-bold text-gray-950 border-gray-400 print:bg-slate-100/90' 
-          : 'bg-white hover:bg-slate-50 font-normal text-gray-800 border-gray-200'
-      }`}>
-        <td className={`py-1 px-1.5 text-right border-r border-gray-900 w-[24%] align-top font-mono ${
-          isHead ? 'font-bold text-gray-900 text-[11px]' : 'font-normal text-gray-500 text-[10.5px]'
-        }`}>
-          {node.previousYearAmount ? fmtCurrency(Math.abs(node.previousYearAmount)) : '-'}
-        </td>
-        <td className="py-1 px-1.5 border-r border-gray-900 w-[52%] align-top text-[11px]" style={{ paddingLeft: `${(level * 0.8) + 0.3}rem` }}>
-          {hasChildren ? (
-            <button 
-              onClick={() => setExpanded(!expanded)} 
-              className="mr-1 w-3.5 h-3.5 inline-flex items-center justify-center rounded bg-gray-200 hover:bg-gray-300 text-gray-800 font-bold text-[9px] cursor-pointer print:hidden select-none"
-            >
-              {expanded ? '-' : '+'}
-            </button>
-          ) : (
-            <span className="mr-1 w-3.5 inline-block print:hidden"></span>
-          )}
-          <span className={`font-mono mr-1.5 ${isHead ? 'text-[#5A1A14] font-bold' : 'text-gray-500 font-normal'}`}>
-            {node.isGroup 
-              ? (node.displayOrder && node.displayOrder > 0 ? `${node.displayOrder} -` : (node.code ? `${node.code} -` : '')) 
-              : `${node.code || node.id} -`}
-          </span>
-          <span className={isHead ? 'text-gray-950 font-extrabold tracking-tight' : 'text-gray-800 font-normal'}>{node.name}</span>
-        </td>
-        <td className={`py-1 px-1.5 text-right w-[24%] align-top font-mono ${
-          isHead ? 'font-bold text-gray-950 text-[11.5px]' : 'font-normal text-gray-700 text-[11px]'
-        }`}>
-          {fmtCurrency(Math.abs(node.amount))}
-        </td>
-      </tr>
-      {expanded && hasChildren && node.children.map((child, idx) => (
-        <TreeNode key={`${child.id}-${idx}`} node={child} level={level + 1} />
-      ))}
-    </React.Fragment>
-  );
+const collectAllGroupKeys = (
+  nodes: ReportNode[],
+  sidePrefix: string,
+  parentPath = ''
+): string[] => {
+  const keys: string[] = [];
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i];
+    const rowKey = `${sidePrefix}:${parentPath}/${node.isGroup ? 'G' : 'L'}-${node.id || node.name}-${i}`;
+    if (node.children && node.children.length > 0) {
+      keys.push(rowKey);
+      keys.push(...collectAllGroupKeys(node.children, sidePrefix, rowKey));
+    }
+  }
+  return keys;
+};
+
+const flattenAllLevelsForExcel = (
+  nodes: ReportNode[],
+  level = 0
+): { name: string; isGroup: boolean; prev: number; curr: number }[] => {
+  const res: { name: string; isGroup: boolean; prev: number; curr: number }[] = [];
+  const indent = '   '.repeat(level);
+  for (const n of nodes || []) {
+    const prefix = n.isGroup
+      ? n.displayOrder && n.displayOrder > 0
+        ? `${n.displayOrder} - `
+        : n.code
+        ? `${n.code} - `
+        : ''
+      : `${n.code || n.id} - `;
+    res.push({
+      name: `${indent}${prefix}${n.name}`,
+      isGroup: n.isGroup || level === 0,
+      prev: Number(n.previousYearAmount ?? 0),
+      curr: Number(n.amount ?? 0)
+    });
+    if (n.children && n.children.length > 0) {
+      res.push(...flattenAllLevelsForExcel(n.children, level + 1));
+    }
+  }
+  return res;
 };
 
 export default function ProfitAndLoss() {
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
+
+  const [financialYears, setFinancialYears] = useState<any[]>([]);
+  const [selectedFyId, setSelectedFyId] = useState<string>('');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
+  const [paperSize] = useState<CbsPaperSize>('a4-landscape');
+  const [signatureMode, setSignatureMode] = useState<PnlSignatureMode>('form-n-statutory');
   const [reportData, setReportData] = useState<any>(null);
   const [loading, setLoading] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [sansthaDetail, setSansthaDetail] = useState<any>(null);
   const [branches, setBranches] = useState<any[]>([]);
-  const reportRef = useRef<HTMLDivElement>(null);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [hideZeroNet, setHideZeroNet] = useState(true);
+  const [collapsedKeys, setCollapsedKeys] = useState<Set<string>>(new Set());
+
+  const requestSeqRef = useRef(0);
 
   const effectiveBranch = getEffectiveBranchId(user, globalBranchId);
   const initialBranchId = effectiveBranch === null ? 'all' : String(effectiveBranch);
@@ -122,10 +246,11 @@ export default function ProfitAndLoss() {
     try {
       const response = await axios.get('/api/SansthaDetails');
       if (response.data) {
-        if (Array.isArray(response.data) && response.data.length > 0) {
-          setSansthaDetail(response.data[0]);
-        } else if (!Array.isArray(response.data)) {
-          setSansthaDetail(response.data);
+        const parsed = typeof response.data === 'string' ? JSON.parse(response.data) : response.data;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          setSansthaDetail(parsed[0]);
+        } else if (parsed && !Array.isArray(parsed)) {
+          setSansthaDetail(parsed);
         }
       }
     } catch (err) {
@@ -140,39 +265,94 @@ export default function ProfitAndLoss() {
         axios.get('/api/Branches')
       ]);
 
-      if (resFy.data && Array.isArray(resFy.data)) {
-        const active = resFy.data.find((y: any) => y.isActive);
+      const fyData = typeof resFy.data === 'string' ? JSON.parse(resFy.data) : resFy.data;
+      if (fyData && Array.isArray(fyData)) {
+        const sortedFys = [...fyData].sort(
+          (a: any, b: any) => new Date(b.startDate).getTime() - new Date(a.startDate).getTime()
+        );
+        setFinancialYears(sortedFys);
+
+        const active = sortedFys.find((y: any) => y.isActive) || sortedFys[0];
         if (active) {
-          setFromDate(active.startDate.split('T')[0]);
-          setToDate(active.endDate.split('T')[0]);
+          const startIso = String(active.startDate).split('T')[0];
+          const endIso = String(active.endDate).split('T')[0];
+          setSelectedFyId(String(active.financialYearID));
+          setFromDate(startIso);
+          setToDate(
+            active.isActive ? clampBusinessDateToFy(startIso, endIso, user?.businessDate) : endIso
+          );
         }
       }
 
-      const branchesData = typeof resBranches.data === 'string' ? JSON.parse(resBranches.data) : resBranches.data;
+      const branchesData =
+        typeof resBranches.data === 'string' ? JSON.parse(resBranches.data) : resBranches.data;
       if (Array.isArray(branchesData)) {
         setBranches(branchesData);
       }
     } catch (error) {
       console.error('Failed to fetch active financial year', error);
+      setErrorMessage('आर्थिक वर्ष व शाखा माहिती लोड करताना त्रुटी आली. कृपया पुन्हा प्रयत्न करा.');
     }
   };
 
-  const fetchReport = async () => {
-    setLoading(true);
-    try {
-      let url = '/api/Reports/ProfitAndLoss';
-      const params = new URLSearchParams();
-      if (fromDate) params.append('fromDate', fromDate);
-      if (toDate) params.append('toDate', toDate);
-      if (selectedBranchId !== 'all') params.append('branchId', selectedBranchId);
-      if (params.toString()) url += `?${params.toString()}`;
+  const handleFinancialYearChange = (fyIdStr: string) => {
+    setSelectedFyId(fyIdStr);
+    const fy = financialYears.find((y: any) => String(y.financialYearID) === fyIdStr);
+    if (!fy) return;
+    const startIso = String(fy.startDate).split('T')[0];
+    const endIso = String(fy.endDate).split('T')[0];
+    setFromDate(startIso);
+    setToDate(fy.isActive ? clampBusinessDateToFy(startIso, endIso, user?.businessDate) : endIso);
+  };
 
-      const res = await axios.get(url);
+  const handleManualDateChange = (kind: 'from' | 'to', val: string) => {
+    if (kind === 'from') setFromDate(val);
+    else setToDate(val);
+
+    const nextFrom = kind === 'from' ? val : fromDate;
+    const nextTo = kind === 'to' ? val : toDate;
+    const matchingFy = financialYears.find((fy: any) => {
+      const s = String(fy.startDate).split('T')[0];
+      const e = String(fy.endDate).split('T')[0];
+      return nextFrom >= s && nextTo <= e;
+    });
+    setSelectedFyId(matchingFy ? String(matchingFy.financialYearID) : 'custom');
+  };
+
+  const fetchReport = async () => {
+    if (!fromDate || !toDate) return;
+    if (fromDate > toDate) {
+      setErrorMessage('प्रारंभ तारीख (पासून) ही अंतिम तारखेपेक्षा (पर्यंत) मोठी असू शकत नाही.');
+      return;
+    }
+
+    const reqId = ++requestSeqRef.current;
+    setLoading(true);
+    setErrorMessage(null);
+    try {
+      const params = new URLSearchParams();
+      params.append('fromDate', fromDate);
+      params.append('toDate', toDate);
+      params.append('includeComparativePriorFy', 'true');
+      params.append('includeAuditMeta', 'true');
+      if (selectedBranchId !== 'all') params.append('branchId', selectedBranchId);
+      if (selectedFyId && selectedFyId !== 'custom') params.append('financialYearId', selectedFyId);
+
+      const res = await axios.get(`/api/Reports/ProfitAndLoss?${params.toString()}`);
+      if (reqId !== requestSeqRef.current) return;
       setReportData(res.data);
-    } catch (error) {
+      setCollapsedKeys(new Set());
+    } catch (error: any) {
+      if (reqId !== requestSeqRef.current) return;
       console.error('Error fetching P&L', error);
+      const serverMsg = error?.response?.data?.message || error?.message || '';
+      setErrorMessage(
+        `नफा-तोटा पत्रक लोड करताना तांत्रिक त्रुटी आली.${serverMsg ? ` (${serverMsg})` : ''}`
+      );
     } finally {
-      setLoading(false);
+      if (reqId === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -180,444 +360,799 @@ export default function ProfitAndLoss() {
     if (fromDate && toDate) {
       fetchReport();
     }
-  }, [fromDate, toDate, selectedBranchId]);
+  }, [fromDate, toDate, selectedBranchId, selectedFyId]);
 
-  const handlePrint = () => {
-    window.print();
+  const toggleCollapse = (rowKey: string) => {
+    setCollapsedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(rowKey)) next.delete(rowKey);
+      else next.add(rowKey);
+      return next;
+    });
   };
 
+  const filteredExpenses = useMemo(
+    () => filterPnlTree(reportData?.expenses || [], hideZeroNet, searchTerm),
+    [reportData, hideZeroNet, searchTerm]
+  );
+
+  const filteredIncomes = useMemo(
+    () => filterPnlTree(reportData?.incomes || [], hideZeroNet, searchTerm),
+    [reportData, hideZeroNet, searchTerm]
+  );
+
+  const handleExpandAll = () => setCollapsedKeys(new Set());
+  const handleCollapseAll = () => {
+    const allKeys = [
+      ...collectAllGroupKeys(filteredExpenses, 'E'),
+      ...collectAllGroupKeys(filteredIncomes, 'I')
+    ];
+    setCollapsedKeys(new Set(allKeys));
+  };
+
+  const totalExpense = Number(reportData?.totalExpense ?? 0);
+  const totalIncome = Number(reportData?.totalIncome ?? 0);
+  const totalPrevExpense = Number(reportData?.totalPreviousYearExpense ?? 0);
+  const totalPrevIncome = Number(reportData?.totalPreviousYearIncome ?? 0);
+  const netProfit = Number(reportData?.netProfit ?? 0);
+  const netLoss = Number(reportData?.netLoss ?? 0);
+  const prevNetProfit = Number(reportData?.previousYearNetProfit ?? 0);
+  const prevNetLoss = Number(reportData?.previousYearNetLoss ?? 0);
+
+  const grandLeftCurrent = totalExpense + (netProfit > 0 ? netProfit : 0);
+  const grandLeftPrev = totalPrevExpense + (prevNetProfit > 0 ? prevNetProfit : 0);
+  const grandRightCurrent = totalIncome + (netLoss > 0 ? netLoss : 0);
+  const grandRightPrev = totalPrevIncome + (prevNetLoss > 0 ? prevNetLoss : 0);
+
+  const isProfitable = netProfit > 0 || (netProfit === 0 && netLoss === 0);
+  const profitMarginPct =
+    totalIncome >= 0.01 ? (((totalIncome - totalExpense) / totalIncome) * 100).toFixed(2) : '0.00';
+
+  const leftRows = useMemo(() => {
+    const rows = flattenVisiblePnlTree(filteredExpenses, 'E', collapsedKeys);
+    if (netProfit > 0 || prevNetProfit > 0) {
+      rows.push({
+        rowKey: 'E:net-profit',
+        kind: 'net-profit',
+        level: 0,
+        hasChildren: false,
+        isExpanded: true,
+        label: 'चालू वर्षाचा निव्वळ नफा (Net Profit)',
+        prevAmount: prevNetProfit,
+        currAmount: netProfit
+      });
+    }
+    return rows;
+  }, [filteredExpenses, collapsedKeys, netProfit, prevNetProfit]);
+
+  const rightRows = useMemo(() => {
+    const rows = flattenVisiblePnlTree(filteredIncomes, 'I', collapsedKeys);
+    if (netLoss > 0 || prevNetLoss > 0) {
+      rows.push({
+        rowKey: 'I:net-loss',
+        kind: 'net-loss',
+        level: 0,
+        hasChildren: false,
+        isExpanded: true,
+        label: 'चालू वर्षाचा निव्वळ तोटा (Net Loss)',
+        prevAmount: prevNetLoss,
+        currAmount: netLoss
+      });
+    }
+    return rows;
+  }, [filteredIncomes, collapsedKeys, netLoss, prevNetLoss]);
+
+  const selectedBranchName =
+    selectedBranchId === 'all'
+      ? 'सर्व शाखा (एकत्रित)'
+      : branches.find((b) => String(b.branchID) === String(selectedBranchId))?.branchName ||
+        (branches.length === 1 ? branches[0].branchName : '');
+
+  const fyCodeDisplay =
+    reportData?.financialYearCode ||
+    financialYears.find((y: any) => String(y.financialYearID) === selectedFyId)?.yearCode ||
+    '-';
+
+  const fallbackPrevDateStr = fromDate
+    ? formatDisplayDate(getPreviousDayIso(fromDate))
+    : 'मागील वर्ष';
+  const fallbackCurrDateStr = toDate ? formatDisplayDate(toDate) : 'चालू वर्ष';
+  const previousYearLabel = reportData?.previousYearLabel || fallbackPrevDateStr;
+  const currentYearLabel = reportData?.currentYearLabel || fallbackCurrDateStr;
+
+  const prevColumnHeading = reportData?.isMidYearFromDate
+    ? 'पूर्वीचा कालावधी'
+    : reportData?.isComparativePriorFy && reportData?.previousFinancialYearCode
+    ? `मागील वर्ष (${reportData.previousFinancialYearCode})`
+    : 'मागील वर्ष';
+
+  const periodTextStr =
+    fromDate && toDate
+      ? `${formatDisplayDate(fromDate)} ते ${formatDisplayDate(toDate)} कालावधीकरिता`
+      : toDate
+      ? `${formatDisplayDate(toDate)} अखेर`
+      : '';
+
+  const excludedIncomeExpOpenings: ExcludedOpeningLedger[] =
+    reportData?.incomeExpenseOpeningLedgers || [];
+
   const handleExportExcel = () => {
-    if (!reportData) return alert('एक्सपोर्ट करण्यासाठी डेटा नाही.');
-    const rows: any[] = [];
-    rows.push(['नफा-तोटा पत्रक (Profit & Loss Statement)']);
-    rows.push([`कालावधी: ${formatDisplayDate(fromDate)} ते ${formatDisplayDate(toDate)}`]);
+    if (!reportData) {
+      setErrorMessage('एक्सपोर्ट करण्यासाठी डेटा उपलब्ध नाही.');
+      return;
+    }
+
+    const expList = flattenAllLevelsForExcel(filteredExpenses);
+    const incList = flattenAllLevelsForExcel(filteredIncomes);
+
+    if (netProfit > 0 || prevNetProfit > 0) {
+      expList.push({
+        name: 'चालू वर्षाचा निव्वळ नफा (Net Profit)',
+        isGroup: true,
+        prev: prevNetProfit,
+        curr: netProfit
+      });
+    }
+    if (netLoss > 0 || prevNetLoss > 0) {
+      incList.push({
+        name: 'चालू वर्षाचा निव्वळ तोटा (Net Loss)',
+        isGroup: true,
+        prev: prevNetLoss,
+        curr: netLoss
+      });
+    }
+
+    const prevColLabel = `${prevColumnHeading} (${previousYearLabel})`;
+    const currColLabel = `चालू वर्ष (${currentYearLabel})`;
+    const regNo = sansthaDetail?.registrationNo || '-';
+    const regDate = sansthaDetail?.registrationDate
+      ? formatDisplayDate(sansthaDetail.registrationDate)
+      : '-';
+
+    const rows: (string | number)[][] = [];
+    rows.push([sansthaDetail?.sansthaName || 'सहकारी पतसंस्था मर्यादित']);
+    rows.push([
+      `नोंदणी क्र.: ${regNo} | नोंदणी दि.: ${regDate} | शाखा: ${selectedBranchName} | आर्थिक वर्ष: ${fyCodeDisplay}`
+    ]);
+    rows.push(["नमुना 'न' (नियम ६२ (१) पहा) — नफा-तोटा पत्रक (Profit & Loss Statement)"]);
+    rows.push([`कालावधी: ${periodTextStr}`]);
     rows.push([]);
-    rows.push(['खर्च बाजू (Expenses)', 'मागील वर्ष (₹)', 'चालू वर्ष (₹)', '', 'उत्पन्न बाजू (Income)', 'मागील वर्ष (₹)', 'चालू वर्ष (₹)']);
-
-    const flattenForExport = (nodes: ReportNode[], level = 0): { name: string; prev: number; curr: number }[] => {
-      let res: { name: string; prev: number; curr: number }[] = [];
-      for (const n of nodes) {
-        const numPrefix = n.isGroup 
-          ? (n.displayOrder && n.displayOrder > 0 ? `${n.displayOrder} - ` : (n.code ? `${n.code} - ` : '')) 
-          : `${n.code || n.id} - `;
-        const prefix = '  '.repeat(level) + numPrefix;
-        res.push({
-          name: `${prefix}${n.name}`,
-          prev: n.previousYearAmount || 0,
-          curr: n.amount || 0
-        });
-        if (n.children && n.children.length > 0) {
-          res = res.concat(flattenForExport(n.children, level + 1));
-        }
-      }
-      return res;
-    };
-
-    const expList = flattenForExport(reportData.expenses || []);
-    const incList = flattenForExport(reportData.incomes || []);
+    rows.push([
+      prevColLabel,
+      'खर्च व तोटा बाजू (Expenditure)',
+      currColLabel,
+      '',
+      prevColLabel,
+      'जमा व उत्पन्न बाजू (Income)',
+      currColLabel
+    ]);
 
     const maxRows = Math.max(expList.length, incList.length);
     for (let i = 0; i < maxRows; i++) {
       const exp = expList[i];
       const inc = incList[i];
       rows.push([
-        exp?.name || '',
         exp ? exp.prev : '',
+        exp ? exp.name : '',
         exp ? exp.curr : '',
         '',
-        inc?.name || '',
         inc ? inc.prev : '',
+        inc ? inc.name : '',
         inc ? inc.curr : ''
       ]);
     }
 
-    if (reportData.netProfit > 0 || reportData.previousYearNetProfit > 0) {
-      rows.push([
-        'चालू वर्षाचा निव्वळ नफा (Net Profit)',
-        reportData.previousYearNetProfit || '',
-        reportData.netProfit || '',
-        '',
-        '',
-        '',
-        ''
-      ]);
-    }
-    if (reportData.netLoss > 0 || reportData.previousYearNetLoss > 0) {
-      rows.push([
-        '',
-        '',
-        '',
-        '',
-        'चालू वर्षाचा निव्वळ तोटा (Net Loss)',
-        reportData.previousYearNetLoss || '',
-        reportData.netLoss || ''
-      ]);
-    }
+    rows.push([]);
+    rows.push([
+      grandLeftPrev,
+      'एकूण खर्च व नफा (Total Expenditure & Profit)',
+      grandLeftCurrent,
+      '',
+      grandRightPrev,
+      'एकूण उत्पन्न व तोटा (Total Income & Loss)',
+      grandRightCurrent
+    ]);
+    rows.push([]);
+    rows.push([
+      '',
+      `एकूण उत्पन्न: ₹${fmtCurrency(totalIncome)} | एकूण खर्च: ₹${fmtCurrency(totalExpense)}`,
+      '',
+      '',
+      '',
+      netProfit > 0
+        ? `निव्वळ नफा: ₹${fmtCurrency(netProfit)} (नफा प्रमाण: ${profitMarginPct}%)`
+        : netLoss > 0
+        ? `निव्वळ तोटा: ₹${fmtCurrency(netLoss)}`
+        : 'ना नफा ना तोटा (₹0.00)',
+      ''
+    ]);
+    rows.push([]);
+    rows.push([
+      '',
+      'व्यवस्थापक / मानद सचिव',
+      '',
+      '',
+      'अध्यक्ष / संचालक मंडळ',
+      '',
+      'प्रमाणित लेखापरीक्षक (Statutory Auditor)'
+    ]);
 
     const ws = XLSX.utils.aoa_to_sheet(rows);
+    ws['!cols'] = [
+      { wch: 18 },
+      { wch: 42 },
+      { wch: 18 },
+      { wch: 3 },
+      { wch: 18 },
+      { wch: 42 },
+      { wch: 18 }
+    ];
+    ws['!merges'] = [
+      { s: { r: 0, c: 0 }, e: { r: 0, c: 6 } },
+      { s: { r: 1, c: 0 }, e: { r: 1, c: 6 } },
+      { s: { r: 2, c: 0 }, e: { r: 2, c: 6 } },
+      { s: { r: 3, c: 0 }, e: { r: 3, c: 6 } }
+    ];
+
+    const range = XLSX.utils.decode_range(ws['!ref'] || 'A1');
+    const numericCols = new Set([0, 2, 4, 6]);
+    for (let r = 6; r <= range.e.r; r++) {
+      for (const c of numericCols) {
+        const addr = XLSX.utils.encode_cell({ r, c });
+        const cell = ws[addr];
+        if (cell && typeof cell.v === 'number') {
+          cell.z = '#,##,##0.00';
+        }
+      }
+    }
+
     const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'P&L Statement');
-    XLSX.writeFile(wb, `Profit_And_Loss_${new Date().toISOString().split('T')[0]}.xlsx`);
+    XLSX.utils.book_append_sheet(wb, ws, 'Profit & Loss');
+    XLSX.writeFile(wb, `Profit_And_Loss_${toDate || new Date().toISOString().split('T')[0]}.xlsx`);
   };
 
-  return (
-    <div className="p-2 sm:p-4 md:p-6 bg-slate-50 min-h-screen font-sans text-slate-800 print:p-0 print:m-0 print:bg-white print:min-h-0">
-      
-      {/* Print Specific CSS */}
-      <style>
-        {`
-          @media print {
-            @page {
-              size: A4 landscape;
-              margin: 6mm 8mm 6mm 8mm;
-            }
-            html, body {
-              margin: 0 !important;
-              padding: 0 !important;
-              background: white !important;
-              color: black !important;
-              overflow: visible !important;
-              height: auto !important;
-            }
-            body * {
-              visibility: hidden;
-            }
-            .print-area, .print-area * {
-              visibility: visible;
-            }
-            .print-area {
-              position: static !important;
-              width: 100% !important;
-              max-width: 100% !important;
-              min-height: auto !important;
-              height: auto !important;
-              padding: 0 !important;
-              margin: 0 auto !important;
-              box-shadow: none !important;
-              border: none !important;
-              background: white !important;
-              overflow: visible !important;
-              display: block !important;
-            }
-            .no-print {
-              display: none !important;
-            }
-            .overflow-x-auto, .overflow-y-auto {
-              overflow: visible !important;
-            }
-            table {
-              page-break-inside: auto !important;
-              break-inside: auto !important;
-            }
-            tr {
-              page-break-inside: avoid !important;
-              break-inside: avoid !important;
-            }
-            thead {
-              display: table-header-group !important;
-            }
-            tfoot {
-              display: table-footer-group !important;
-            }
-          }
-        `}
-      </style>
+  const renderHalfCells = (row: FlattenedPnlRow | undefined, isLeftHalf: boolean) => {
+    const rightBorderCls = isLeftHalf ? 'border-r-2 border-slate-900' : 'border-r border-slate-900';
 
-      {/* Sleek Compact CBS Header & Filter Control Panel (Hidden on Print) */}
-      <div className="bg-white px-3 py-2 rounded-sm shadow-xs border border-gray-200 border-b-2 border-primary mb-3 no-print space-y-1.5 max-w-[1280px] mx-auto">
-        
-        {/* Row 1: Title + Inline Filters + Action Buttons */}
-        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
-          
-          {/* Left: Compact Title */}
-          <div className="flex items-center gap-1.5 shrink-0">
-            <div className="w-6 h-6 rounded bg-primary/10 border border-primary/20 flex items-center justify-center text-primary">
-              <TrendingUp size={14} className="stroke-[2.5]" />
-            </div>
-            <h1 className="text-xs font-bold text-gray-900 tracking-tight flex items-center gap-1">
-              <span>नफा-तोटा पत्रक</span>
-              <span className="text-[10px] font-semibold text-primary font-mono hidden sm:inline">(Profit & Loss Statement)</span>
-            </h1>
-          </div>
+    if (!row) {
+      return (
+        <>
+          <td className="border border-slate-900 py-1 px-1.5 align-top bg-white">&nbsp;</td>
+          <td className="border border-slate-900 py-1 px-2 align-top bg-white">&nbsp;</td>
+          <td className={`border border-slate-900 ${rightBorderCls} py-1 px-1.5 align-top bg-white`}>&nbsp;</td>
+        </>
+      );
+    }
 
-          {/* Center: Integrated Inline Filter Inputs */}
-          <div className="flex flex-wrap items-center gap-1.5 flex-1 justify-end sm:justify-center">
-            
-            {/* Branch */}
-            <div className="flex items-center gap-1">
-              <label className="text-[11px] font-semibold text-gray-600 whitespace-nowrap">शाखा:</label>
-              <select
-                value={selectedBranchId}
-                disabled={!isHOUser}
-                onChange={(e) => setSelectedBranchId(e.target.value)}
-                className="h-6 border border-gray-300 rounded-sm px-1.5 text-[11px] font-medium bg-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary w-28 sm:w-32 disabled:bg-slate-100 disabled:text-slate-600"
-              >
-                {isHOUser && <option value="all">सर्व शाखा (All)</option>}
-                {(isHOUser || !lockedBranchId ? branches : branches.filter((b) => Number(b.branchID) === Number(lockedBranchId))).map((b) => (
-                  <option key={b.branchID} value={b.branchID.toString()}>
-                    {b.branchName}
-                  </option>
-                ))}
-              </select>
-            </div>
+    if (row.kind === 'net-profit' || row.kind === 'net-loss') {
+      const isProfitRow = row.kind === 'net-profit';
+      const bgCls = isProfitRow ? 'bg-emerald-50 print:bg-slate-100' : 'bg-rose-50 print:bg-slate-100';
+      const txtCls = isProfitRow
+        ? 'text-emerald-900 print:text-slate-950'
+        : 'text-rose-900 print:text-slate-950';
+      return (
+        <>
+          <td className={`border border-slate-900 py-1.5 px-1.5 align-top cbs-num-cell font-bold text-[11px] ${bgCls} ${txtCls}`}>
+            {Math.abs(row.prevAmount) >= 0.005 ? fmtCurrency(row.prevAmount) : '-'}
+          </td>
+          <td className={`border border-slate-900 py-1.5 px-2 align-top text-[11px] font-extrabold text-center ${bgCls} ${txtCls}`}>
+            {row.label}
+          </td>
+          <td className={`border border-slate-900 ${rightBorderCls} py-1.5 px-1.5 align-top cbs-num-cell font-black text-[11.5px] ${bgCls} ${txtCls}`}>
+            {Math.abs(row.currAmount) >= 0.005 ? fmtCurrency(row.currAmount) : '-'}
+          </td>
+        </>
+      );
+    }
 
-            {/* Dates */}
-            <div className="flex items-center gap-1">
-              <label className="text-[11px] font-semibold text-gray-600 whitespace-nowrap">पासून:</label>
-              <CbsDateInput
-                value={fromDate}
-                onChange={(e) => setFromDate(e.target.value)}
-                className="h-6 border border-gray-300 rounded-sm px-1 text-[11px] font-medium bg-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary w-28"
-              />
-            </div>
+    const node = row.node!;
+    const isHead = row.level === 0 || node.isGroup;
+    const prevVal = row.prevAmount;
+    const currVal = row.currAmount;
+    const isPrevNeg = prevVal < -0.004;
+    const isCurrNeg = currVal < -0.004;
+    const bgCls = isHead ? 'bg-slate-50/90' : 'bg-white';
 
-            <div className="flex items-center gap-1">
-              <label className="text-[11px] font-semibold text-gray-600 whitespace-nowrap">पर्यंत:</label>
-              <CbsDateInput
-                value={toDate}
-                onChange={(e) => setToDate(e.target.value)}
-                className="h-6 border border-gray-300 rounded-sm px-1 text-[11px] font-medium bg-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary w-28"
-              />
-            </div>
-
-            {/* View Button */}
+    return (
+      <>
+        <td
+          className={`border border-slate-900 py-1 px-1.5 align-top cbs-num-cell ${bgCls} ${
+            isPrevNeg
+              ? 'font-bold text-red-700 text-[10.5px]'
+              : isHead
+              ? 'font-bold text-slate-900 text-[11px]'
+              : 'font-normal text-slate-700 text-[10.5px]'
+          }`}
+        >
+          {Math.abs(prevVal) >= 0.005 ? fmtCurrency(prevVal) : '-'}
+        </td>
+        <td
+          className={`border border-slate-900 py-1 px-2 align-top text-[11px] ${bgCls}`}
+          style={{ paddingLeft: `${row.level * 0.75 + 0.35}rem` }}
+        >
+          {row.hasChildren ? (
             <button
-              onClick={fetchReport}
-              disabled={loading}
-              className="h-6 bg-primary hover:opacity-90 text-white px-2.5 rounded-sm text-[11px] font-bold shadow-2xs transition-all flex items-center gap-1 cursor-pointer disabled:opacity-50"
+              type="button"
+              onClick={() => toggleCollapse(row.rowKey)}
+              className="mr-1 w-3.5 h-3.5 inline-flex items-center justify-center rounded bg-primary/15 hover:bg-primary/25 text-primary font-bold text-[9px] cursor-pointer print:hidden select-none"
             >
-              {loading ? <RefreshCw size={11} className="animate-spin" /> : <Search size={11} />}
-              <span>पहा</span>
+              {row.isExpanded ? '-' : '+'}
             </button>
-          </div>
+          ) : (
+            <span className="mr-1 w-3.5 inline-block print:hidden"></span>
+          )}
+          <span
+            className={`font-mono mr-1 ${
+              isHead ? 'text-primary font-bold print:text-slate-950' : 'text-slate-500 font-normal'
+            }`}
+          >
+            {node.isGroup
+              ? node.displayOrder && node.displayOrder > 0
+                ? `${node.displayOrder} -`
+                : node.code
+                ? `${node.code} -`
+                : ''
+              : `${node.code || node.id} -`}
+          </span>
+          <span className={isHead ? 'text-slate-950 font-extrabold tracking-tight' : 'text-slate-900 font-normal'}>
+            {node.name}
+          </span>
+          {!isHead && isCurrNeg && (
+            <span className="ml-1 text-[9px] font-bold text-red-700 bg-red-50 border border-red-200 px-1 rounded print:border-0">
+              विपरीत
+            </span>
+          )}
+        </td>
+        <td
+          className={`border border-slate-900 ${rightBorderCls} py-1 px-1.5 align-top cbs-num-cell ${bgCls} ${
+            isCurrNeg
+              ? 'font-bold text-red-700 text-[11px]'
+              : isHead
+              ? 'font-bold text-slate-950 text-[11px]'
+              : 'font-normal text-slate-800 text-[10.5px]'
+          }`}
+        >
+          {fmtCurrency(currVal)}
+        </td>
+      </>
+    );
+  };
 
-          {/* Right: Export & Print Action Buttons */}
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              onClick={handleExportExcel}
-              disabled={!reportData}
-              className={`h-6 bg-emerald-600 hover:bg-emerald-700 text-white px-2 py-0.5 rounded-sm text-[11px] font-semibold shadow-2xs transition-colors flex items-center gap-1 cursor-pointer ${!reportData ? 'opacity-50 cursor-not-allowed' : ''}`}
-              title="एक्सेल फाइल डाउनलोड करा"
-            >
-              <FileSpreadsheet size={12} />
-              <span>एक्सेल</span>
-            </button>
+  const maxPairedRows = Math.max(leftRows.length, rightRows.length);
 
-            <button
-              onClick={handlePrint}
-              disabled={!reportData}
-              className={`h-6 bg-slate-800 hover:bg-slate-900 text-white px-2 py-0.5 rounded-sm text-[11px] font-semibold shadow-2xs transition-colors flex items-center gap-1 cursor-pointer ${!reportData ? 'opacity-50 cursor-not-allowed' : ''}`}
-              title="A4 Landscape प्रिंट काढा"
-            >
-              <Printer size={12} />
-              <span>प्रिंट (Landscape)</span>
-            </button>
-          </div>
-
-        </div>
-
+  const filterControls = (
+    <div className="flex flex-wrap items-center gap-1.5 text-xs">
+      <div className="flex items-center gap-1">
+        <label className="text-[10.5px] font-semibold text-slate-600 whitespace-nowrap">आर्थिक वर्ष:</label>
+        <select
+          value={selectedFyId}
+          onChange={(e) => handleFinancialYearChange(e.target.value)}
+          className="h-6 border border-slate-300 rounded px-1.5 text-[10.5px] font-medium bg-white text-slate-800 focus:outline-none focus:border-primary w-24"
+        >
+          {financialYears.map((fy: any) => (
+            <option key={fy.financialYearID} value={String(fy.financialYearID)}>
+              {fy.yearCode}
+            </option>
+          ))}
+          {selectedFyId === 'custom' && <option value="custom">कस्टम</option>}
+        </select>
       </div>
 
-      {/* Main Printable A4 Document Frame */}
-      {reportData ? (
-        <div 
-          ref={reportRef} 
-          className="print-area bg-white mx-auto max-w-[1280px] p-5 md:p-8 rounded-sm shadow-md border border-slate-300 min-h-[900px] print:min-h-0 print:border-none print:shadow-none print:p-0 print:m-0 flex flex-col justify-between text-xs"
+      <div className="flex items-center gap-1">
+        <label className="text-[10.5px] font-semibold text-slate-600 whitespace-nowrap">शाखा:</label>
+        <select
+          value={selectedBranchId}
+          disabled={!isHOUser || branches.length <= 1}
+          onChange={(e) => setSelectedBranchId(e.target.value)}
+          className="h-6 border border-slate-300 rounded px-1.5 text-[10.5px] font-medium bg-white text-slate-800 focus:outline-none focus:border-primary w-28 sm:w-32 disabled:bg-slate-100 disabled:text-slate-600"
         >
-          <div>
-            
-            {/* Official Bank Header Box (Exact Reference Format) */}
-            <div className="border border-gray-900 p-3 relative text-center">
-              
-              {/* Registration Top Bar */}
-              <div className="flex justify-between items-center text-[12px] font-bold text-gray-900 border-b border-gray-300 pb-1 mb-2">
-                <div>
-                  <span>रजि. नं. - </span>
-                  <span className="font-mono">{sansthaDetail?.registrationNo || '-'}</span>
-                </div>
-                <div>
-                  <span>रजि. दि. - </span>
-                  <span className="font-mono">{sansthaDetail?.registrationDate ? formatDisplayDate(sansthaDetail.registrationDate) : '-'}</span>
-                </div>
-              </div>
+          {isHOUser && branches.length > 1 && <option value="all">सर्व शाखा (All)</option>}
+          {(isHOUser || !lockedBranchId
+            ? branches
+            : branches.filter((b) => Number(b.branchID) === Number(lockedBranchId))
+          ).map((b) => (
+            <option key={b.branchID} value={b.branchID.toString()}>
+              {b.branchName}
+            </option>
+          ))}
+        </select>
+      </div>
 
-              {/* Central Sanstha Name */}
-              <h1 className="text-lg sm:text-xl font-extrabold text-gray-950 tracking-tight leading-snug font-serif uppercase">
-                {sansthaDetail?.sansthaName || 'सहकारी पतसंस्था मर्यादित'}
-              </h1>
+      <div className="flex items-center gap-1">
+        <label className="text-[10.5px] font-semibold text-slate-600 whitespace-nowrap">पासून:</label>
+        <CbsDateInput
+          value={fromDate}
+          onChange={(e) => handleManualDateChange('from', e.target.value)}
+          className="h-6 border border-slate-300 rounded px-1 text-[10.5px] font-medium bg-white text-slate-800 focus:outline-none focus:border-primary w-28"
+        />
+      </div>
 
-              {/* Subtitle / Address */}
-              <p className="text-xs sm:text-[13px] font-bold text-gray-800 mt-1">
-                {sansthaDetail?.address || ''} {sansthaDetail?.village ? `मु. ${sansthaDetail.village}, ` : ''}{sansthaDetail?.taluka ? `ता. ${sansthaDetail.taluka}, ` : ''}{sansthaDetail?.district ? `जि. ${sansthaDetail.district}` : ''}
-              </p>
-            </div>
+      <div className="flex items-center gap-1">
+        <label className="text-[10.5px] font-semibold text-slate-600 whitespace-nowrap">पर्यंत:</label>
+        <CbsDateInput
+          value={toDate}
+          onChange={(e) => handleManualDateChange('to', e.target.value)}
+          className="h-6 border border-slate-300 rounded px-1 text-[10.5px] font-medium bg-white text-slate-800 focus:outline-none focus:border-primary w-28"
+        />
+      </div>
 
-            {/* Report Title Banner Section */}
-            <div className="mt-3 mb-2 flex items-center justify-between">
-              <div className="w-28 hidden sm:block"></div>
+      <button
+        type="button"
+        onClick={fetchReport}
+        disabled={loading}
+        className="h-6 bg-primary hover:opacity-90 text-white px-2.5 rounded text-[11px] font-bold shadow-2xs transition-all flex items-center gap-1 cursor-pointer disabled:opacity-50"
+      >
+        {loading ? <RefreshCw size={11} className="animate-spin" /> : <Search size={11} />}
+        <span>पहा</span>
+      </button>
+    </div>
+  );
 
-              {/* Title Banner Box */}
-              <div className="mx-auto inline-block border border-gray-400 bg-gray-50/80 px-8 py-1 rounded-xs shadow-2xs text-center">
-                <h2 className="text-sm sm:text-base font-extrabold text-gray-950 tracking-wider uppercase font-serif">
-                  नफा-तोटा पत्रक (Profit & Loss Statement)
-                </h2>
-              </div>
-
-              {/* Date Tag on Right */}
-              <div className="text-right text-xs font-bold text-gray-800">
-                <span>दिनांक : </span>
-                <span className="font-mono">{toDate ? formatDisplayDate(toDate) : ''} अखेर</span>
-              </div>
-            </div>
-
-            {/* T-Format P&L Grid */}
-            <div className="overflow-x-auto mt-2">
-              <div className="flex w-full border border-gray-900">
-                
-                {/* Expenditure Side (Left / खर्च व तोटा बाजू) */}
-                <div className="w-1/2 border-r border-gray-900 flex flex-col">
-                  <table className="w-full text-[11px] border-collapse">
-                    <thead>
-                      <tr className="border-b border-gray-900 bg-gray-100/90 text-gray-900 font-bold">
-                        <th className="py-1.5 px-1 font-bold text-center border-r border-gray-900 w-[24%] text-[10px]">
-                          मागील वर्ष<br/>{reportData.previousYearLabel || '३१/०३/२०२५'}
-                        </th>
-                        <th className="py-1.5 px-1 font-extrabold text-center border-r border-gray-900 w-[52%] text-xs">
-                          खर्च व तोटा बाजू (Expenditure)
-                        </th>
-                        <th className="py-1.5 px-1 font-bold text-center w-[24%] text-[10px]">
-                          चालू वर्ष<br/>{reportData.currentYearLabel || (toDate ? formatDisplayDate(toDate) : '३१/०३/२०२६')}
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody className="flex-1 divide-y divide-gray-200">
-                      {reportData.expenses.map((node: ReportNode, i: number) => (
-                        <TreeNode key={`exp-${node.id}-${i}`} node={node} level={0} />
-                      ))}
-                      {(reportData.netProfit > 0 || reportData.previousYearNetProfit > 0) && (
-                        <tr className="border-b border-gray-900 font-bold text-gray-950 bg-emerald-50 text-[11px]">
-                          <td className="py-1 px-1.5 text-right border-r border-gray-900 font-mono text-emerald-800">
-                            {reportData.previousYearNetProfit ? fmtCurrency(reportData.previousYearNetProfit) : '-'}
-                          </td>
-                          <td className="py-1 px-1.5 border-r border-gray-900 text-center text-emerald-950">
-                            चालू वर्षाचा निव्वळ नफा (Net Profit)
-                          </td>
-                          <td className="py-1 px-1.5 text-right font-mono font-black text-emerald-900">
-                            {reportData.netProfit ? fmtCurrency(reportData.netProfit) : '-'}
-                          </td>
-                        </tr>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-
-                {/* Income Side (Right / जमा व उत्पन्न बाजू) */}
-                <div className="w-1/2 flex flex-col">
-                  <table className="w-full text-[11px] border-collapse">
-                    <thead>
-                      <tr className="border-b border-gray-900 bg-gray-100/90 text-gray-900 font-bold">
-                        <th className="py-1.5 px-1 font-bold text-center border-r border-gray-900 w-[24%] text-[10px]">
-                          मागील वर्ष<br/>{reportData.previousYearLabel || '३१/०३/२०२५'}
-                        </th>
-                        <th className="py-1.5 px-1 font-extrabold text-center border-r border-gray-900 w-[52%] text-xs">
-                          जमा व उत्पन्न बाजू (Income)
-                        </th>
-                        <th className="py-1.5 px-1 font-bold text-center w-[24%] text-[10px]">
-                          चालू वर्ष<br/>{reportData.currentYearLabel || (toDate ? formatDisplayDate(toDate) : '३१/०३/२०२६')}
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody className="flex-1 divide-y divide-gray-200">
-                      {reportData.incomes.map((node: ReportNode, i: number) => (
-                        <TreeNode key={`inc-${node.id}-${i}`} node={node} level={0} />
-                      ))}
-                      {(reportData.netLoss > 0 || reportData.previousYearNetLoss > 0) && (
-                        <tr className="border-b border-gray-900 font-bold text-gray-950 bg-rose-50 text-[11px]">
-                          <td className="py-1 px-1.5 text-right border-r border-gray-900 font-mono text-rose-800">
-                            {reportData.previousYearNetLoss ? fmtCurrency(reportData.previousYearNetLoss) : '-'}
-                          </td>
-                          <td className="py-1 px-1.5 border-r border-gray-900 text-center text-rose-950">
-                            चालू वर्षाचा निव्वळ तोटा (Net Loss)
-                          </td>
-                          <td className="py-1 px-1.5 text-right font-mono font-black text-rose-900">
-                            {reportData.netLoss ? fmtCurrency(reportData.netLoss) : '-'}
-                          </td>
-                        </tr>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-
-              </div>
-
-              {/* Totals Row */}
-              <div className="flex w-full border-b-2 border-l border-r border-gray-900 font-bold text-gray-950 bg-gray-200/90 text-[11px]">
-                <div className="w-1/2 flex border-r border-gray-900">
-                  <div className="w-[24%] py-1.5 px-1 text-right border-r border-gray-900 font-mono">
-                    {fmtCurrency(reportData.totalPreviousYearExpense + (reportData.previousYearNetProfit > 0 ? reportData.previousYearNetProfit : 0))}
-                  </div>
-                  <div className="w-[52%] py-1.5 px-1 text-center border-r border-gray-900 font-bold">एकूण खर्च व नफा:</div>
-                  <div className="w-[24%] py-1.5 px-1 text-right font-mono font-black text-gray-950">
-                    ₹ {fmtCurrency(reportData.totalExpense + (reportData.netProfit > 0 ? reportData.netProfit : 0))}
-                  </div>
-                </div>
-                <div className="w-1/2 flex">
-                  <div className="w-[24%] py-1.5 px-1 text-right border-r border-gray-900 font-mono">
-                    {fmtCurrency(reportData.totalPreviousYearIncome + (reportData.previousYearNetLoss > 0 ? reportData.previousYearNetLoss : 0))}
-                  </div>
-                  <div className="w-[52%] py-1.5 px-1 text-center border-r border-gray-900 font-bold">एकूण उत्पन्न:</div>
-                  <div className="w-[24%] py-1.5 px-1 text-right font-mono font-black text-gray-950">
-                    ₹ {fmtCurrency(reportData.totalIncome + (reportData.netLoss > 0 ? reportData.netLoss : 0))}
-                  </div>
-                </div>
-              </div>
-            </div>
-
-          </div>
-
-          {/* Ultra-Compact Official Verification Signatures & Metadata Footer Section */}
-          <div className="mt-3 pt-1.5 border-t border-gray-900 break-inside-avoid print:break-inside-avoid text-gray-950">
-            
-            {/* 3 Verification Signatures (Compact) */}
-            <div className="grid grid-cols-3 gap-6 text-center text-[11px] font-bold">
-              <div className="flex flex-col justify-end pt-4">
-                <p className="border-t border-gray-800 mx-6 pt-0.5 font-extrabold text-gray-950">लेखापाल / मुख्य हिशोबनीस</p>
-                <span className="text-[9.5px] text-gray-500 font-medium">(Accountant)</span>
-              </div>
-
-              <div className="flex flex-col justify-end pt-4">
-                <p className="border-t border-gray-800 mx-6 pt-0.5 font-extrabold text-gray-950">शाखा व्यवस्थापक / मानद सचिव</p>
-                <span className="text-[9.5px] text-gray-500 font-medium">(Manager / Secretary)</span>
-              </div>
-
-              <div className="flex flex-col justify-end pt-4">
-                <p className="border-t border-gray-800 mx-6 pt-0.5 font-extrabold text-gray-950">चेअरमन / व्हाईस चेअरमन</p>
-                <span className="text-[9.5px] text-gray-500 font-medium">(Chairman / Vice-Chairman)</span>
-              </div>
-            </div>
-
-            {/* Ultra-Compact Bottom Print Timestamp & Certification Bar */}
-            <div className="flex justify-between items-center text-[9px] font-medium text-gray-600 border-t border-gray-300 mt-2 pt-1 px-1 font-mono">
-              <div>
-                <span>मुद्रण दिनांक: </span>
-                <span>{new Date().toLocaleDateString('en-GB')} {new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</span>
-                <span className="ml-1 text-gray-400">| वापरकर्ता: {user?.username || 'Admin'}</span>
-              </div>
-              <div className="text-right text-gray-600 font-sans">
-                {sansthaDetail?.sansthaName || ''} - SmartBanking CBS
-              </div>
-            </div>
-
-          </div>
-
+  const toolbarSecondRow = (
+    <div className="flex flex-wrap items-center justify-between gap-2 w-full text-xs">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex items-center gap-1">
+          <label className="text-[10.5px] font-semibold text-slate-600 whitespace-nowrap">स्वाक्षरी:</label>
+          <select
+            value={signatureMode}
+            onChange={(e) => setSignatureMode(e.target.value as PnlSignatureMode)}
+            className="h-6 border border-slate-300 rounded px-1.5 text-[10.5px] bg-white text-slate-800 focus:outline-none focus:border-primary"
+          >
+            <option value="form-n-statutory">नमुना 'न' वैधानिक + लेखापरीक्षक</option>
+            <option value="3-tier">३-स्तरीय स्वाक्षरी</option>
+            <option value="4-tier">४-स्तरीय स्वाक्षरी</option>
+          </select>
         </div>
-      ) : (
-        <div className="bg-white p-12 text-center text-gray-500 rounded-sm border border-gray-200 shadow-xs max-w-5xl mx-auto">
+
+        <label className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-slate-700 cursor-pointer select-none px-1.5 h-6 border border-slate-300 rounded bg-white">
+          <input
+            type="checkbox"
+            checked={hideZeroNet}
+            onChange={(e) => setHideZeroNet(e.target.checked)}
+            className="accent-primary"
+          />
+          <span>शून्य निव्वळ खाती लपवा</span>
+        </label>
+
+        <button
+          type="button"
+          onClick={handleExpandAll}
+          className="h-6 px-1.5 border border-slate-300 rounded bg-white hover:bg-slate-100 text-[10px] font-semibold text-slate-700 inline-flex items-center gap-0.5 cursor-pointer"
+        >
+          <ChevronsUpDown size={11} />
+          <span>सर्व उघडा</span>
+        </button>
+        <button
+          type="button"
+          onClick={handleCollapseAll}
+          className="h-6 px-1.5 border border-slate-300 rounded bg-white hover:bg-slate-100 text-[10px] font-semibold text-slate-700 inline-flex items-center gap-0.5 cursor-pointer"
+        >
+          <ChevronsDownUp size={11} />
+          <span>सर्व बंद</span>
+        </button>
+      </div>
+
+      <div className="relative w-44 sm:w-56">
+        <Search size={11} className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-400" />
+        <input
+          type="text"
+          placeholder="खर्च / उत्पन्न खाते शोधा..."
+          value={searchTerm}
+          onChange={(e) => setSearchTerm(e.target.value)}
+          className="w-full pl-6 pr-2 py-0.5 h-6 border border-slate-300 rounded text-[10.5px] focus:outline-none focus:border-primary bg-white"
+        />
+      </div>
+    </div>
+  );
+
+  const summaryBanner =
+    reportData || errorMessage ? (
+      <div className="space-y-1.5">
+        {errorMessage && (
+          <div className="flex items-center gap-1.5 bg-red-50 border border-red-300 text-red-800 px-2.5 py-1.5 rounded text-[11px] font-semibold no-print">
+            <AlertTriangle size={14} className="text-red-600 shrink-0" />
+            <span>{errorMessage}</span>
+          </div>
+        )}
+
+        {reportData && (
+          <>
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 items-center text-xs">
+              <div>
+                <span className="text-slate-500 block text-[9.5px] uppercase font-semibold">
+                  एकूण उत्पन्न (Total Income)
+                </span>
+                <strong className="text-emerald-800 font-mono text-[11px]">
+                  ₹ {fmtCurrency(totalIncome)}
+                </strong>
+              </div>
+              <div>
+                <span className="text-slate-500 block text-[9.5px] uppercase font-semibold">
+                  एकूण खर्च (Total Expense)
+                </span>
+                <strong className="text-rose-800 font-mono text-[11px]">
+                  ₹ {fmtCurrency(totalExpense)}
+                </strong>
+              </div>
+              <div>
+                <span className="text-slate-500 block text-[9.5px] uppercase font-semibold">
+                  {netLoss > 0 ? 'निव्वळ तोटा (Net Loss)' : 'निव्वळ नफा (Net Profit)'}
+                </span>
+                {isProfitable ? (
+                  <strong className="text-emerald-700 font-mono font-black text-[11.5px] inline-flex items-center gap-1">
+                    <TrendingUp size={12} className="stroke-[2.5]" />
+                    <span>₹ {fmtCurrency(netProfit)}</span>
+                  </strong>
+                ) : (
+                  <strong className="text-rose-700 font-mono font-black text-[11.5px] inline-flex items-center gap-1">
+                    <TrendingDown size={12} className="stroke-[2.5]" />
+                    <span>₹ {fmtCurrency(netLoss)}</span>
+                  </strong>
+                )}
+              </div>
+              <div>
+                <span className="text-slate-500 block text-[9.5px] uppercase font-semibold">
+                  नफा प्रमाण / OB लॉक
+                </span>
+                <div className="flex items-center gap-2">
+                  <strong
+                    className={`font-mono text-[10.5px] ${
+                      Number(profitMarginPct) >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                    }`}
+                  >
+                    {profitMarginPct}%
+                  </strong>
+                  {reportData.isOpeningBalanceLocked ? (
+                    <span className="text-emerald-700 font-bold text-[10px] inline-flex items-center gap-0.5">
+                      <Lock size={10} /> लॉक
+                    </span>
+                  ) : (
+                    <span className="text-amber-700 font-bold text-[10px] inline-flex items-center gap-0.5">
+                      <Unlock size={10} /> अनलॉक
+                    </span>
+                  )}
+                </div>
+              </div>
+              <div className="sm:text-right">
+                <span className="text-slate-500 block text-[9.5px] uppercase font-semibold">
+                  तुलनात्मक कालावधी
+                </span>
+                <strong className="text-primary font-mono text-[10.5px]">
+                  {reportData.isComparativePriorFy
+                    ? `FY ${reportData.previousFinancialYearCode} विरुद्ध ${fyCodeDisplay}`
+                    : reportData.isMidYearFromDate
+                    ? 'मध्य-वर्ष कालावधी'
+                    : `FY ${fyCodeDisplay}`}
+                </strong>
+              </div>
+            </div>
+
+            {((reportData.pendingVouchersCount || 0) > 0 || excludedIncomeExpOpenings.length > 0) && (
+              <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-200 text-[10.5px] no-print">
+                {(reportData.pendingVouchersCount || 0) > 0 && (
+                  <div className="flex items-center gap-1 bg-amber-50 border border-amber-300 text-amber-900 px-2 py-0.5 rounded font-semibold">
+                    <AlertTriangle size={12} className="text-amber-600 shrink-0" />
+                    <span>
+                      सूचना: निवडलेल्या कालावधीत <b>{reportData.pendingVouchersCount}</b> प्रलंबित (Pending) व्हाउचर्स
+                      (₹{fmtCurrency(reportData.pendingVouchersAmount)}) मंजुरीअभावी नफा-तोट्यात समाविष्ट नाहीत.
+                    </span>
+                  </div>
+                )}
+                {excludedIncomeExpOpenings.length > 0 && (
+                  <div className="flex items-center gap-1 bg-rose-50 border border-rose-300 text-rose-900 px-2 py-0.5 rounded font-semibold">
+                    <FileWarning size={12} className="text-rose-700 shrink-0" />
+                    <span>
+                      ऑडिट सूचना: <b>{excludedIncomeExpOpenings.length}</b> उत्पन्न/खर्च खात्यांवर आरंभिक शिल्लक आढळली
+                      (निव्वळ ₹{fmtCurrency(reportData.incomeExpenseOpeningNetDifference)}) — नफा-तोटा पत्रकात फक्त चालू
+                      कालावधीचे व्यवहार मोजले जातात.
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    ) : undefined;
+
+  return (
+    <CbsReportLayout
+      defaultPaperSize={paperSize}
+      allowPaperSizeToggle={true}
+      titleStyle="ribbon"
+      reportTitle="नमुना 'न' (नियम ६२ (१) पहा) — नफा-तोटा पत्रक"
+      reportSubtitle="महाराष्ट्र सहकारी संस्था नियम, १९६१ — Profit & Loss Statement"
+      periodText={periodTextStr}
+      branchName={selectedBranchName}
+      sansthaInfo={sansthaDetail}
+      summaryBanner={summaryBanner}
+      signatureTier={signatureMode === 'form-n-statutory' ? 'none' : signatureMode}
+      signatureTitles={
+        signatureMode === '4-tier'
+          ? [
+              { title: 'लिपिक / तयार करणार', subtitle: '(Clerk / Maker)' },
+              { title: 'लेखापाल / तपासनीस', subtitle: '(Accountant / Checker)' },
+              { title: 'शाखा व्यवस्थापक / मानद सचिव', subtitle: '(Manager / Secretary)' },
+              { title: 'अध्यक्ष / संचालक मंडळ', subtitle: '(Chairman / Board of Directors)' }
+            ]
+          : [
+              { title: 'लेखापाल / मुख्य हिशोबनीस', subtitle: '(Accountant)' },
+              { title: 'शाखा व्यवस्थापक / मानद सचिव', subtitle: '(Manager / Secretary)' },
+              { title: 'चेअरमन / व्हाईस चेअरमन', subtitle: '(Chairman / Vice-Chairman)' }
+            ]
+      }
+      onExportExcel={handleExportExcel}
+      extraToolbarControls={filterControls}
+      toolbarSecondRow={toolbarSecondRow}
+      isLoading={loading}
+      hasData={Boolean(reportData)}
+      preparedBy={user?.username || 'Admin'}
+      emptyState={
+        <div className="bg-white p-12 text-center text-slate-500 rounded-xs border border-slate-200 shadow-xs max-w-4xl mx-auto">
           <TrendingUp size={32} className="mx-auto mb-2 text-primary/40" />
-          <p className="font-semibold text-xs">माहिती लोड होत आहे किंवा उपलब्ध नाही.</p>
+          <p className="font-semibold text-xs">
+            {errorMessage || 'माहिती लोड होत आहे किंवा उपलब्ध नाही.'}
+          </p>
+        </div>
+      }
+    >
+      {reportData && (
+        <div className="space-y-2.5">
+          {/* Statutory Metadata Strip */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-2 py-1 border border-slate-900 bg-slate-50 text-[10.5px] text-slate-900">
+            <div>
+              <span className="font-semibold text-slate-600">वैधानिक नमुना: </span>
+              <span className="font-bold">महाराष्ट्र सहकारी संस्था नियम, १९६१ — नियम ६२ (१)</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-3 font-mono">
+              <span>
+                <strong className="font-sans text-slate-600">नोंदणी क्र.: </strong>
+                <strong>{sansthaDetail?.registrationNo || '-'}</strong>
+              </span>
+              <span>
+                <strong className="font-sans text-slate-600">आर्थिक वर्ष: </strong>
+                <strong>{fyCodeDisplay}</strong>
+              </span>
+              <span>
+                <strong className="font-sans text-slate-600">शाखा: </strong>
+                <strong className="font-sans">{selectedBranchName}</strong>
+              </span>
+            </div>
+          </div>
+
+          {/* Unified Single 6-Column T-Format P&L Table (100% Row-Aligned Across Multi-Page Prints) */}
+          <table className="cbs-table w-full table-fixed border-collapse border border-slate-900 text-xs">
+            <colgroup>
+              <col style={{ width: '11.5%' }} />
+              <col style={{ width: '27%' }} />
+              <col style={{ width: '11.5%' }} />
+              <col style={{ width: '11.5%' }} />
+              <col style={{ width: '27%' }} />
+              <col style={{ width: '11.5%' }} />
+            </colgroup>
+            <thead>
+              <tr className="bg-slate-100 text-slate-900 border-b border-slate-900 text-center font-bold">
+                <th className="border border-slate-900 py-1.5 px-1 text-center text-[10px]">
+                  {prevColumnHeading}
+                  <br />
+                  <span className="font-mono">{previousYearLabel}</span>
+                </th>
+                <th className="border border-slate-900 py-1.5 px-2 text-center text-xs font-extrabold text-primary print:text-slate-950">
+                  खर्च व तोटा बाजू (Expenditure)
+                </th>
+                <th className="border border-slate-900 border-r-2 py-1.5 px-1 text-center text-[10px]">
+                  चालू वर्ष
+                  <br />
+                  <span className="font-mono">{currentYearLabel}</span>
+                </th>
+                <th className="border border-slate-900 py-1.5 px-1 text-center text-[10px]">
+                  {prevColumnHeading}
+                  <br />
+                  <span className="font-mono">{previousYearLabel}</span>
+                </th>
+                <th className="border border-slate-900 py-1.5 px-2 text-center text-xs font-extrabold text-primary print:text-slate-950">
+                  जमा व उत्पन्न बाजू (Income)
+                </th>
+                <th className="border border-slate-900 py-1.5 px-1 text-center text-[10px]">
+                  चालू वर्ष
+                  <br />
+                  <span className="font-mono">{currentYearLabel}</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {maxPairedRows === 0 ? (
+                <tr>
+                  <td colSpan={6} className="border border-slate-900 py-6 text-center text-slate-500 font-semibold">
+                    निवडलेल्या कालावधीत कोणतेही उत्पन्न किंवा खर्च व्यवहार आढळले नाहीत.
+                  </td>
+                </tr>
+              ) : (
+                Array.from({ length: maxPairedRows }).map((_, idx) => (
+                  <tr key={`pnl-pair-${idx}`} className="hover:bg-slate-50/60 transition-colors">
+                    {renderHalfCells(leftRows[idx], true)}
+                    {renderHalfCells(rightRows[idx], false)}
+                  </tr>
+                ))
+              )}
+
+              {/* Grand Total Row */}
+              <tr className="bg-slate-100 font-bold text-slate-950 border-t-2 border-b-2 border-slate-900 text-[11px] break-inside-avoid">
+                <td className="border border-slate-900 py-1.5 px-1.5 cbs-num-cell font-bold">
+                  {fmtCurrency(grandLeftPrev)}
+                </td>
+                <td className="border border-slate-900 py-1.5 px-2 text-right font-extrabold uppercase tracking-wide">
+                  एकूण खर्च व नफा:
+                </td>
+                <td className="border border-slate-900 border-r-2 py-1.5 px-1.5 cbs-num-cell font-black text-primary bg-primary/10 print:bg-slate-200 print:text-slate-950">
+                  ₹ {fmtCurrency(grandLeftCurrent)}
+                </td>
+                <td className="border border-slate-900 py-1.5 px-1.5 cbs-num-cell font-bold">
+                  {fmtCurrency(grandRightPrev)}
+                </td>
+                <td className="border border-slate-900 py-1.5 px-2 text-right font-extrabold uppercase tracking-wide">
+                  एकूण उत्पन्न व तोटा:
+                </td>
+                <td className="border border-slate-900 py-1.5 px-1.5 cbs-num-cell font-black text-primary bg-primary/10 print:bg-slate-200 print:text-slate-950">
+                  ₹ {fmtCurrency(grandRightCurrent)}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+
+          {/* MCS Rule 62(1) Statutory Board + Certified Auditor Sign-Off Block */}
+          {signatureMode === 'form-n-statutory' && (
+            <div className="border border-slate-900 bg-white p-3 space-y-4 break-inside-avoid text-[10.5px] text-slate-900">
+              <div className="grid grid-cols-4 gap-4 pt-6 text-center">
+                <div>
+                  <div className="border-t border-slate-900 pt-1 font-bold">व्यवस्थापक / मानद सचिव</div>
+                  <div className="text-[9.5px] text-slate-600">(Manager / Hon. Secretary)</div>
+                </div>
+                <div>
+                  <div className="border-t border-slate-900 pt-1 font-bold">संचालक</div>
+                  <div className="text-[9.5px] text-slate-600">(Director)</div>
+                </div>
+                <div>
+                  <div className="border-t border-slate-900 pt-1 font-bold">उपाध्यक्ष / संचालक</div>
+                  <div className="text-[9.5px] text-slate-600">(Vice-Chairman / Director)</div>
+                </div>
+                <div>
+                  <div className="border-t border-slate-900 pt-1 font-bold">अध्यक्ष / चेअरमन</div>
+                  <div className="text-[9.5px] text-slate-600">(Chairman)</div>
+                </div>
+              </div>
+
+              <div className="border-t border-dashed border-slate-500 pt-2.5 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+                <div className="space-y-1 max-w-xl">
+                  <div className="font-bold text-slate-950">
+                    वैधानिक लेखापरीक्षक प्रमाणपत्र (Statutory Auditor&apos;s Certificate):
+                  </div>
+                  <p className="text-[10px] text-slate-700 leading-snug">
+                    &ldquo;आमच्या समदिनांकित लेखापरीक्षण अहवालास अधीन राहून तपासले व बरोबर आढळले.&rdquo;
+                    <br />
+                    <span className="italic">
+                      (Audited and found correct, subject to our audit report of even date.)
+                    </span>
+                  </p>
+                  <div className="flex flex-wrap gap-6 pt-1 text-[10px] font-medium text-slate-800">
+                    <span>ठिकाण (Place): ___________________</span>
+                    <span>दिनांक (Date): ____/____/20____</span>
+                    <span>पॅनेल / नोंदणी क्र.: ________________</span>
+                  </div>
+                </div>
+                <div className="text-center min-w-[210px] pt-6 sm:pt-0">
+                  <div className="border-t border-slate-900 pt-1 font-extrabold text-slate-950">
+                    प्रमाणित लेखापरीक्षक / सहकार लेखापरीक्षक
+                  </div>
+                  <div className="text-[9.5px] text-slate-600">
+                    (Certified Statutory Auditor / Govt. Auditor — शिक्का व स्वाक्षरी)
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
-
-    </div>
+    </CbsReportLayout>
   );
 }

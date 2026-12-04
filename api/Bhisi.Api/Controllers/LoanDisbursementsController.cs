@@ -772,118 +772,98 @@ namespace Bhisi.Api.Controllers
                 await _context.SaveChangesAsync();
 
                 await Helpers.VoucherBalanceHelper.EnsureBalancedInContextAsync(_context, voucher.VoucherID, voucher.VoucherNo);
-                // Auto-allocate shares in Share Module if Share Deduction is present
+                // Auto-allocate shares in Share Module ONLY when ShareDeduction actually yields >= 1 share!
+                // (Prevents creating 0-share orphan Members & premature MemberCode leaks when ShareDeduction < ShareFaceValue)
                 if (disbursement.ShareDeduction > 0)
                 {
-                    Member? targetMember = null;
-                    if (memberId.HasValue && memberId.Value > 0)
-                    {
-                        targetMember = await _context.Members.Include(m => m.Customer).FirstOrDefaultAsync(m => m.MemberID == memberId.Value);
-                    }
-                    else if (loanAccFetched?.CustomerID.HasValue == true && loanAccFetched.CustomerID.Value > 0)
-                    {
-                        targetMember = await _context.Members.Include(m => m.Customer).FirstOrDefaultAsync(m => m.CustomerID == loanAccFetched.CustomerID.Value);
-                        if (targetMember == null)
-                        {
-                            var cust = await _context.Customers.FindAsync(loanAccFetched.CustomerID.Value);
-                            if (cust != null)
-                            {
-                                int maxMemId = await _context.Members.MaxAsync(m => (int?)m.MemberID) ?? 0;
-                                int nextNum = maxMemId + 1;
-                                targetMember = new Member
-                                {
-                                    CustomerID = cust.CustomerID,
-                                    BranchID = loanAccFetched.BranchID,
-                                    MemberCode = $"MEM{nextNum:D4}",
-                                    MembershipType = "Regular", // Strictly Regular Member (Class A) when purchasing shares
-                                    JoiningDate = DateTime.Today,
-                                    Status = "Active"
-                                };
-                                _context.Members.Add(targetMember);
-                                await _context.SaveChangesAsync();
+                    decimal shareDeductionAmt = disbursement.ShareDeduction;
+                    decimal effectiveShareFaceVal = await Helpers.ShareLedgerHelper.GetEffectiveShareFaceValueAsync(_context, memberType: "Regular");
+                    int numShares = effectiveShareFaceVal > 0m ? (int)Math.Floor(shareDeductionAmt / effectiveShareFaceVal) : 0;
+                    decimal allottedShareAmt = Math.Round(numShares * effectiveShareFaceVal, 2, MidpointRounding.AwayFromZero);
 
+                    if (numShares > 0)
+                    {
+                        Member? targetMember = null;
+                        if (memberId.HasValue && memberId.Value > 0)
+                        {
+                            targetMember = await _context.Members.Include(m => m.Customer).FirstOrDefaultAsync(m => m.MemberID == memberId.Value && !m.IsDeleted);
+                        }
+                        else if (loanAccFetched?.CustomerID.HasValue == true && loanAccFetched.CustomerID.Value > 0)
+                        {
+                            targetMember = await _context.Members.Include(m => m.Customer).FirstOrDefaultAsync(m => m.CustomerID == loanAccFetched.CustomerID.Value && !m.IsDeleted);
+                            if (targetMember == null)
+                            {
+                                var cust = await _context.Customers.FindAsync(loanAccFetched.CustomerID.Value);
+                                if (cust != null)
+                                {
+                                    string safeMemCode = await Helpers.ShareCleanupHelper.GenerateSafeNextMemberCodeAsync(_context, autoHealOrphanConflicts: true);
+                                    targetMember = new Member
+                                    {
+                                        CustomerID = cust.CustomerID,
+                                        BranchID = loanAccFetched.BranchID,
+                                        MemberCode = safeMemCode,
+                                        MembershipType = "Regular", // Strictly Regular Member (Class A) when purchasing shares
+                                        JoiningDate = DateTime.Today,
+                                        Status = "Active"
+                                    };
+                                    _context.Members.Add(targetMember);
+                                    await _context.SaveChangesAsync();
+
+                                    loanAccFetched.MemberID = targetMember.MemberID;
+                                    memberId = targetMember.MemberID;
+                                    _context.Entry(loanAccFetched).State = EntityState.Modified;
+                                    await _context.SaveChangesAsync();
+                                }
+                            }
+                            else
+                            {
                                 loanAccFetched.MemberID = targetMember.MemberID;
                                 memberId = targetMember.MemberID;
                                 _context.Entry(loanAccFetched).State = EntityState.Modified;
                                 await _context.SaveChangesAsync();
                             }
                         }
-                        else
-                        {
-                            loanAccFetched.MemberID = targetMember.MemberID;
-                            memberId = targetMember.MemberID;
-                            _context.Entry(loanAccFetched).State = EntityState.Modified;
-                            await _context.SaveChangesAsync();
-                        }
-                    }
 
-                    decimal shareDeductionAmt = disbursement.ShareDeduction;
-                    decimal effectiveShareFaceVal = await Helpers.ShareLedgerHelper.GetEffectiveShareFaceValueAsync(_context, memberType: "Regular");
-                    int numShares = effectiveShareFaceVal > 0m ? (int)Math.Floor(shareDeductionAmt / effectiveShareFaceVal) : 0;
-                    decimal allottedShareAmt = Math.Round(numShares * effectiveShareFaceVal, 2, MidpointRounding.AwayFromZero);
-                    if (numShares > 0 && targetMember != null && memberId.HasValue && memberId.Value > 0)
-                    {
-                        // 1. Auto-upgrade to Regular (Class A) if existing member was Nominal
-                        if (targetMember.MembershipType != "Regular")
+                        if (targetMember != null && memberId.HasValue && memberId.Value > 0)
                         {
-                            targetMember.MembershipType = "Regular";
-                            _context.Entry(targetMember).State = EntityState.Modified;
-                        }
+                            // 1. Auto-upgrade to Regular (Class A) if existing member was Nominal
+                            if (targetMember.MembershipType != "Regular")
+                            {
+                                targetMember.MembershipType = "Regular";
+                                _context.Entry(targetMember).State = EntityState.Modified;
+                            }
 
-                        // 2. Assign official Member Code (MEM0001 format) upon Loan Share Deduction if missing or temporary
-                        if (string.IsNullOrWhiteSpace(targetMember.MemberCode) || targetMember.MemberCode.StartsWith("TEMP"))
-                        {
-                            var existingCodes = await _context.Members
-                                .Where(m => !string.IsNullOrEmpty(m.MemberCode))
-                                .Select(m => m.MemberCode)
+                            // 2. Assign official Member Code (MEM0001 format) upon Loan Share Deduction if missing or temporary
+                            if (string.IsNullOrWhiteSpace(targetMember.MemberCode) || targetMember.MemberCode.StartsWith("TEMP", StringComparison.OrdinalIgnoreCase))
+                            {
+                                targetMember.MemberCode = await Helpers.ShareCleanupHelper.GenerateSafeNextMemberCodeAsync(_context, autoHealOrphanConflicts: true);
+                                _context.Entry(targetMember).State = EntityState.Modified;
+                            }
+
+                            // 3. Ensure borrower's voucher details reflect newly created MemberID (never overwrite third-party Saving Transfer holder!)
+                            var detailsToUpdate = await _context.VoucherDetails
+                                .Where(vd => vd.VoucherID == voucher.VoucherID &&
+                                             vd.MemberID == null &&
+                                             (!isSavingTransfer || vd.CustomerID == borrowerCustomerId))
                                 .ToListAsync();
-                            var existingLegacy = await _context.Members
-                                .Where(m => !string.IsNullOrEmpty(m.LegacyMemberNo))
-                                .Select(m => m.LegacyMemberNo)
-                                .ToListAsync();
-
-                            int maxCodeNum = await _context.Members.MaxAsync(m => (int?)m.MemberID) ?? 0;
-                            foreach (var code in existingCodes)
+                            if (detailsToUpdate.Any())
                             {
-                                if (string.IsNullOrEmpty(code)) continue;
-                                var digits = new string(code.Where(char.IsDigit).ToArray());
-                                if (int.TryParse(digits, out int num) && num > maxCodeNum) maxCodeNum = num;
+                                foreach (var d in detailsToUpdate)
+                                {
+                                    d.MemberID = memberId.Value;
+                                }
+                                await _context.SaveChangesAsync();
                             }
-                            foreach (var code in existingLegacy)
-                            {
-                                if (string.IsNullOrEmpty(code)) continue;
-                                var digits = new string(code.Where(char.IsDigit).ToArray());
-                                if (int.TryParse(digits, out int num) && num > maxCodeNum) maxCodeNum = num;
-                            }
-
-                            int nextMemberNum = maxCodeNum + 1;
-                            targetMember.MemberCode = $"MEM{nextMemberNum:D4}";
-                            _context.Entry(targetMember).State = EntityState.Modified;
-                        }
-
-                        // 3. Ensure borrower's voucher details reflect newly created MemberID (never overwrite third-party Saving Transfer holder!)
-                        var detailsToUpdate = await _context.VoucherDetails
-                            .Where(vd => vd.VoucherID == voucher.VoucherID &&
-                                         vd.MemberID == null &&
-                                         (!isSavingTransfer || vd.CustomerID == borrowerCustomerId))
-                            .ToListAsync();
-                        if (detailsToUpdate.Any())
-                        {
-                            foreach (var d in detailsToUpdate)
-                            {
-                                d.MemberID = memberId.Value;
-                            }
-                            await _context.SaveChangesAsync();
-                        }
 
                             var shAcc = await _context.ShareAccounts.FirstOrDefaultAsync(s => s.MemberId == memberId.Value);
                             if (shAcc == null)
                             {
-                                int nextShSeq = await _context.ShareAccounts.CountAsync() + 1;
+                                string uniqueShAccNo = await Helpers.ShareCleanupHelper.GenerateUniqueShareAccountNoAsync(_context, targetMember.MemberCode, memberId.Value);
                                 shAcc = new ShareAccount
                                 {
                                     MemberId = memberId.Value,
-                                    AccountNo = $"SH-{nextShSeq:D4}",
+                                    CustomerID = targetMember.CustomerID ?? borrowerCustomerId ?? 0,
+                                    AccountNo = uniqueShAccNo,
                                     OpeningDate = cleanDate,
                                     TotalShareCount = 0,
                                     TotalShareAmount = 0m,
@@ -934,6 +914,7 @@ namespace Bhisi.Api.Controllers
                             await _context.SaveChangesAsync();
                         }
                     }
+                }
 
                 // Maker-Checker Rule: Credit Saving Account ONLY if Voucher is auto-approved (Status == "Approved").
                 // When Pending, Saving credit is deferred until Checker passes the voucher in VoucherPostingController.

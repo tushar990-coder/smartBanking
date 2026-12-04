@@ -4174,145 +4174,200 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
       {/* ============================================================
           VIEW 6: STANDARD FD TABLE (१. नोंदवही, २. बाकी अहवाल, ३. मुदतपूर्ती देय)
           ============================================================ */}
-      {reportType !== 'MemberLedger' && reportType !== 'VoucherPassing' && reportType !== 'DeletedEntries' && reportType !== 'MigratedFD' && reportType !== 'CustomerSummary' && reportType !== 'RenewedFD' && (
+      {reportType !== 'MemberLedger' && reportType !== 'VoucherPassing' && reportType !== 'DeletedEntries' && reportType !== 'MigratedFD' && reportType !== 'CustomerSummary' && reportType !== 'RenewedFD' && (() => {
+        const hasAnyLegacyReceipt = filteredData.some((r) => Boolean(r.legacyAccountNumber));
+        const hasAnyPassingStatus = filteredData.some((r) => Boolean(r.passingStatus));
+        const leadingColSpan = 6 + (hasAnyLegacyReceipt ? 1 : 0);
+        const totalPostedInterestSum = reportType === 'Outstanding'
+          ? filteredData.reduce((s, r) => s + (r.isInterestCapitalized ? Number(r.postedInterest || 0) : 0), 0)
+          : 0;
+
+        return (
         <div className="overflow-x-auto">
-          <table className="cbs-table w-full border-collapse border border-slate-900 text-xs">
+          <table className="cbs-table w-full border-collapse border border-slate-900 text-[10px] leading-tight">
             <thead>
-              <tr className="bg-slate-100 text-slate-900 border-b border-slate-900 text-center font-bold">
-                <th className="border border-slate-900 py-1.5 px-1 w-[4%] text-center">#</th>
-                <th className="border border-slate-900 py-1.5 px-2 w-[12%] text-center">FD पावती क्र.</th>
-                <th className="border border-slate-900 py-1.5 px-2 w-[10%] text-center font-mono">CIF नं.</th>
-                <th className="border border-slate-900 py-1.5 px-3 w-[20%] text-left">खातेदाराचे नाव</th>
-                <th className="border border-slate-900 py-1.5 px-2 w-[12%] text-left">योजना</th>
-                <th className="border border-slate-900 py-1.5 px-2 w-[9%] text-center">ठेव दिनांक</th>
-                <th className="border border-slate-900 py-1.5 px-2 w-[11%] text-right font-extrabold">ठेव रक्कम (₹)</th>
+              <tr className="bg-slate-100 text-slate-900 border-b border-slate-900 text-center font-bold whitespace-nowrap">
+                <th className="border border-slate-900 py-1 px-1 text-center">#</th>
+                <th className="border border-slate-900 py-1 px-1.5 text-center">FD पावती क्र.</th>
+                {hasAnyLegacyReceipt && (
+                  <th className="border border-slate-900 py-1 px-1 text-center">जुनी पावती</th>
+                )}
+                <th className="border border-slate-900 py-1 px-1 text-center font-mono">CIF नं.</th>
+                <th className="border border-slate-900 py-1 px-1.5 text-left">खातेदाराचे नाव</th>
+                <th className="border border-slate-900 py-1 px-1.5 text-left">योजना</th>
+                <th className="border border-slate-900 py-1 px-1 text-center">ठेव दिनांक</th>
+                <th className="border border-slate-900 py-1 px-1.5 text-right font-extrabold">ठेव रक्कम (₹)</th>
                 {reportType === 'Outstanding' && (
-                  <th className="border border-slate-900 py-1.5 px-2 w-[13%] text-right font-extrabold bg-amber-100/70 text-amber-950">
-                    मुद्दल + पोस्ट व्याज (₹)
-                  </th>
+                  <>
+                    <th className="border border-slate-900 py-1 px-1.5 text-right font-bold bg-amber-50 text-amber-900">
+                      पोस्ट व्याज (₹)
+                    </th>
+                    <th className="border border-slate-900 py-1 px-1.5 text-right font-extrabold bg-amber-100/70 text-amber-950">
+                      मुद्दल + व्याज (₹)
+                    </th>
+                  </>
                 )}
-                <th className="border border-slate-900 py-1.5 px-1 w-[5%] text-center">व्याज %</th>
-                <th className="border border-slate-900 py-1.5 px-2 w-[9%] text-center">मुदतपूर्ती दिनांक</th>
+                <th className="border border-slate-900 py-1 px-1 text-center">व्याज %</th>
+                <th className="border border-slate-900 py-1 px-1 text-center">मुदतपूर्ती दि.</th>
                 {(reportType === 'Register' || reportType === 'MaturityDue') && (
-                  <th className="border border-slate-900 py-1.5 px-2 w-[11%] text-right font-bold">मुदतपूर्ती रक्कम (₹)</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-right font-bold">मुदतपूर्ती रक्कम (₹)</th>
                 )}
-                <th className="border border-slate-900 py-1.5 px-1 w-[6%] text-center">स्थिती</th>
+                <th className="border border-slate-900 py-1 px-1 text-center">स्थिती</th>
+                {hasAnyPassingStatus && (
+                  <th className="border border-slate-900 py-1 px-1 text-center">पासिंग</th>
+                )}
               </tr>
             </thead>
             <tbody>
               {filteredData.map((row, idx) => (
-                <tr key={row.fdAccountID || idx} className="hover:bg-slate-50 text-slate-900 text-[11px]">
-                  <td className="border border-slate-900 py-1 px-1 text-center font-mono font-medium">{idx + 1}</td>
-                  <td className="border border-slate-900 py-1 px-2 text-center font-mono text-slate-900">
-                    <span className="font-bold text-slate-900">{format14DigitDisplay(row.accountNo)}</span>
-                    <div className="flex flex-wrap items-center justify-center gap-1 mt-0.5">
-                      {row.legacyAccountNumber && (
-                        <span className="text-[10px] text-amber-900 font-semibold bg-amber-50 px-1 rounded border border-amber-300" title="जुना पावती क्र. (Legacy Receipt No)">
-                          जुनी: {row.legacyAccountNumber}
-                        </span>
-                      )}
-                      {reportType === 'Outstanding' && row.isLegacyAccount && (
-                        <span className="text-[9px] text-[#5A1A14] font-bold bg-orange-50 px-1 rounded border border-amber-300" title="स्थलांतरित आरंभिक शिल्लक खाते (Opening Balance)">
-                          ओपनिंग (OB)
-                        </span>
-                      )}
-                    </div>
+                <tr
+                  key={row.fdAccountID || idx}
+                  className={`hover:bg-amber-50/50 text-slate-900 text-[10px] leading-tight ${
+                    idx % 2 === 1 ? 'bg-slate-50/40' : 'bg-white'
+                  }`}
+                >
+                  <td className="border border-slate-900 py-0.5 px-1 text-center font-mono font-medium whitespace-nowrap">
+                    {idx + 1}
                   </td>
-                  <td className="border border-slate-900 py-1 px-2 text-center font-mono font-bold text-[#5A1A14]">
-                    {row.cifNo || '-'}
+                  <td className="border border-slate-900 py-0.5 px-1.5 text-center font-mono font-bold text-slate-900 whitespace-nowrap">
+                    <span>{format14DigitDisplay(row.accountNo)}</span>
+                    {reportType === 'Outstanding' && row.isLegacyAccount && (
+                      <span
+                        className="ml-1 text-[8.5px] text-[#5A1A14] font-bold bg-orange-50 px-1 rounded border border-amber-300"
+                        title="स्थलांतरित आरंभिक शिल्लक खाते (Opening Balance)"
+                      >
+                        OB
+                      </span>
+                    )}
                   </td>
-                  <td className="border border-slate-900 py-1 px-3 font-medium">{row.customerName || row.memberName}</td>
-                  <td className="border border-slate-900 py-1 px-2 text-slate-700">{row.schemeName}</td>
-                  <td className="border border-slate-900 py-1 px-2 text-center font-mono">{formatDisplayDate(row.openingDate)}</td>
-                  <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-emerald-800">{fmtCurrency(row.depositAmount)}</td>
-                  {reportType === 'Outstanding' && (
-                    <td className="border border-slate-900 py-1 px-2 text-right font-mono font-black text-amber-950 bg-amber-50/40">
-                      <div>₹ {fmtCurrency(row.totalOutstandingWithInterest ?? row.depositAmount)}</div>
-                      {row.isInterestCapitalized && (row.postedInterest || 0) > 0 ? (
-                        <div className="text-[9px] font-normal text-emerald-700">
-                          (+₹{fmtCurrency(row.postedInterest)} व्याज)
-                        </div>
-                      ) : (
-                        <div className="text-[9px] font-normal text-slate-400">
-                          {row.isInterestCapitalized ? '(व्याज निरंक)' : '(परतावा योजना)'}
-                        </div>
-                      )}
+                  {hasAnyLegacyReceipt && (
+                    <td className="border border-slate-900 py-0.5 px-1 text-center font-mono text-amber-900 font-semibold whitespace-nowrap">
+                      {row.legacyAccountNumber || '-'}
                     </td>
                   )}
-                  <td className="border border-slate-900 py-1 px-1 text-center font-mono">{row.interestRate}%</td>
-                  <td className="border border-slate-900 py-1 px-2 text-center font-mono">{formatDisplayDate(row.maturityDate)}</td>
+                  <td className="border border-slate-900 py-0.5 px-1 text-center font-mono font-bold text-[#5A1A14] print:text-slate-950 whitespace-nowrap">
+                    {row.cifNo || '-'}
+                  </td>
+                  <td
+                    className="border border-slate-900 py-0.5 px-1.5 font-semibold text-slate-950 whitespace-nowrap max-w-[190px] truncate print:whitespace-normal print:max-w-none"
+                    title={row.customerName || row.memberName}
+                  >
+                    {row.customerName || row.memberName}
+                  </td>
+                  <td
+                    className="border border-slate-900 py-0.5 px-1.5 text-slate-700 whitespace-nowrap max-w-[135px] truncate print:whitespace-normal print:max-w-none"
+                    title={row.schemeName}
+                  >
+                    {row.schemeName}
+                  </td>
+                  <td className="border border-slate-900 py-0.5 px-1 text-center font-mono whitespace-nowrap">
+                    {formatDisplayDate(row.openingDate)}
+                  </td>
+                  <td className="border border-slate-900 py-0.5 px-1.5 text-right font-mono font-bold text-emerald-800 print:text-slate-950 whitespace-nowrap">
+                    {fmtCurrency(row.depositAmount)}
+                  </td>
+                  {reportType === 'Outstanding' && (
+                    <>
+                      <td className="border border-slate-900 py-0.5 px-1.5 text-right font-mono text-emerald-700 print:text-slate-950 whitespace-nowrap">
+                        {row.isInterestCapitalized && (row.postedInterest || 0) > 0
+                          ? fmtCurrency(row.postedInterest)
+                          : '-'}
+                      </td>
+                      <td className="border border-slate-900 py-0.5 px-1.5 text-right font-mono font-black text-amber-950 print:text-slate-950 bg-amber-50/40 print:bg-transparent whitespace-nowrap">
+                        {fmtCurrency(row.totalOutstandingWithInterest ?? row.depositAmount)}
+                      </td>
+                    </>
+                  )}
+                  <td className="border border-slate-900 py-0.5 px-1 text-center font-mono whitespace-nowrap">
+                    {row.interestRate}%
+                  </td>
+                  <td className="border border-slate-900 py-0.5 px-1 text-center font-mono whitespace-nowrap">
+                    {formatDisplayDate(row.maturityDate)}
+                  </td>
                   {(reportType === 'Register' || reportType === 'MaturityDue') && (
-                    <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-[#5A1A14]">
+                    <td className="border border-slate-900 py-0.5 px-1.5 text-right font-mono font-bold text-[#5A1A14] print:text-slate-950 whitespace-nowrap">
                       {fmtCurrency(row.maturityAmount)}
                     </td>
                   )}
-                  <td className="border border-slate-900 py-1 px-1 text-center">
-                    <span className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                  <td
+                    className="border border-slate-900 py-0.5 px-1 text-center whitespace-nowrap"
+                    title={
+                      row.exitDate && row.currentStatus && row.currentStatus !== 'Active' && row.currentStatus !== 'Matured'
+                        ? `सद्यस्थिती: ${row.currentStatus} (दि. ${formatDisplayDate(row.exitDate)})`
+                        : undefined
+                    }
+                  >
+                    <span className={`inline-block px-1 py-0 rounded text-[9px] font-bold ${
                       (row.statusAsOfDate || row.status) === 'Active'
-                        ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                        ? 'bg-emerald-100 text-emerald-800 print:bg-transparent print:text-slate-950'
                         : (row.statusAsOfDate || row.status) === 'Matured'
-                        ? 'bg-amber-100 text-amber-900 border border-amber-300'
-                        : 'bg-slate-100 text-slate-700 border border-slate-300'
+                        ? 'bg-amber-100 text-amber-900 print:bg-transparent print:text-slate-950'
+                        : 'bg-slate-100 text-slate-700 print:bg-transparent print:text-slate-950'
                     }`}>
                       {row.statusAsOfDate || row.status}
                     </span>
                     {row.exitDate && row.currentStatus && row.currentStatus !== 'Active' && row.currentStatus !== 'Matured' && (
-                      <div className="mt-0.5">
-                        <span
-                          className="inline-block px-1 py-0.2 rounded text-[8.5px] font-semibold bg-rose-50 text-rose-800 border border-rose-200"
-                          title={`सद्यस्थिती: ${row.currentStatus} (दि. ${formatDisplayDate(row.exitDate)})`}
-                        >
-                          {row.currentStatus === 'Renewed' ? 'नंतर नूतनीकरण' : 'नंतर बंद'}: {formatDisplayDate(row.exitDate)}
-                        </span>
-                      </div>
+                      <span className="ml-1 text-[8.5px] font-semibold text-rose-800 print:text-slate-700">
+                        ({row.currentStatus === 'Renewed' ? 'नूतनी.' : 'बंद'} {formatDisplayDate(row.exitDate)})
+                      </span>
                     )}
-                    {row.passingStatus && (
-                      <div className="mt-0.5">
+                  </td>
+                  {hasAnyPassingStatus && (
+                    <td className="border border-slate-900 py-0.5 px-1 text-center whitespace-nowrap">
+                      {row.passingStatus ? (
                         <span
-                          className={`inline-block px-1 py-0.2 rounded text-[8.5px] font-bold border ${
+                          className={`inline-block px-1 py-0 rounded text-[9px] font-bold ${
                             row.passingStatus === 'Pending'
-                              ? 'bg-amber-100 text-amber-800 border-amber-300'
-                              : 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                              ? 'bg-amber-100 text-amber-800 print:bg-transparent print:text-slate-950'
+                              : 'bg-emerald-50 text-emerald-800 print:bg-transparent print:text-slate-950'
                           }`}
                           title={row.voucherNo ? `व्हाउचर क्र.: ${row.voucherNo}` : undefined}
                         >
-                          {row.passingStatus === 'Pending' ? 'व्हा.प्रलंबित' : 'व्हा.मंजूर'}
+                          {row.passingStatus === 'Pending' ? 'प्रलंबित' : 'मंजूर'}
                         </span>
-                      </div>
-                    )}
-                  </td>
+                      ) : (
+                        '-'
+                      )}
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>
             {filteredData.length > 0 && (
               <tfoot>
-                <tr className="bg-slate-100 font-bold text-slate-950 border-t-2 border-slate-900 text-xs">
-                  <td colSpan={6} className="border border-slate-900 py-1.5 px-3 text-right uppercase tracking-wider">
-                    {selectedSchemeId > 0 
+                <tr className="bg-slate-100 font-bold text-slate-950 border-t-2 border-slate-900 text-[10.5px]">
+                  <td colSpan={leadingColSpan} className="border border-slate-900 py-1 px-2 text-right uppercase tracking-wider">
+                    {selectedSchemeId > 0
                       ? `एकूण मुदत ठेव बेरीज (${schemes.find(s => s.fdSchemeID === selectedSchemeId)?.schemeName || 'निवडलेली योजना'} - ${filteredData.length} खाती):`
                       : `एकूण मुदत ठेव बेरीज (सर्व योजना - ${filteredData.length} खाती):`}
                   </td>
-                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-emerald-950 bg-emerald-100/50">
+                  <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-black text-emerald-950 print:text-slate-950 bg-emerald-100/50 print:bg-transparent whitespace-nowrap">
                     ₹ {fmtCurrency(totalDepositSum)}
                   </td>
                   {reportType === 'Outstanding' && (
-                    <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-amber-950 bg-amber-100/70">
-                      ₹ {fmtCurrency(totalOutstandingWithInterestSum)}
-                    </td>
+                    <>
+                      <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-bold text-emerald-900 print:text-slate-950 bg-amber-50/70 print:bg-transparent whitespace-nowrap">
+                        ₹ {fmtCurrency(totalPostedInterestSum)}
+                      </td>
+                      <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-black text-amber-950 print:text-slate-950 bg-amber-100/70 print:bg-transparent whitespace-nowrap">
+                        ₹ {fmtCurrency(totalOutstandingWithInterestSum)}
+                      </td>
+                    </>
                   )}
-                  <td colSpan={2} className="border border-slate-900 py-1.5 px-2 text-center"></td>
+                  <td colSpan={2} className="border border-slate-900 py-1 px-1 text-center"></td>
                   {(reportType === 'Register' || reportType === 'MaturityDue') && (
-                    <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-[#4A1410] bg-amber-100/50">
+                    <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-black text-[#4A1410] print:text-slate-950 bg-amber-100/50 print:bg-transparent whitespace-nowrap">
                       ₹ {fmtCurrency(totalMaturitySum)}
                     </td>
                   )}
-                  <td className="border border-slate-900 py-1.5 px-2 text-center"></td>
+                  <td colSpan={1 + (hasAnyPassingStatus ? 1 : 0)} className="border border-slate-900 py-1 px-1 text-center"></td>
                 </tr>
               </tfoot>
             )}
           </table>
         </div>
-      )}
+        );
+      })()}
     </CbsReportLayout>
   );
 }

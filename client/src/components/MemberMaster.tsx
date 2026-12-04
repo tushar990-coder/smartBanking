@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
-import { getCachedMasterData } from '../utils/apiCache';
+import { getCachedMasterData, invalidateApiCache } from '../utils/apiCache';
 import CustomerSearchSelect, { CustomerOption } from './common/CustomerSearchSelect';
 import BankLedgerSelect from './common/BankLedgerSelect';
 import DeceasedClaimSettlementModal from './DeceasedClaimSettlementModal';
@@ -78,6 +78,7 @@ interface Member {
   joiningDate: string;
   status: string;
   membershipType: string;
+  isDeleted?: boolean;
   gender?: string;
   birthDate?: string;
   occupation?: string;
@@ -436,7 +437,7 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
 
   const fetchCustomers = async (existingMembers?: Member[]) => {
     try {
-      const res = await fetch(CUSTOMER_API_URL, { headers: getAuthHeaders() });
+      const res = await fetch(CUSTOMER_API_URL, { headers: getAuthHeaders(), cache: 'no-store' });
       if (res.ok && isMountedRef.current) {
         const data = await res.json();
         const rawCusts = Array.isArray(data) ? data : [];
@@ -462,7 +463,7 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
 
   const fetchMembers = async () => {
     try {
-      const res = await fetch(`${API_URL}?membersOnly=true`, { headers: getAuthHeaders() });
+      const res = await fetch(`${API_URL}?membersOnly=true`, { headers: getAuthHeaders(), cache: 'no-store' });
       let memberList: Member[] = [];
       if (res.ok && isMountedRef.current) {
         const data = await res.json();
@@ -495,9 +496,11 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
       if (!isMountedRef.current) return;
 
       const strictlyMembers = memberList.filter(m => 
+        !m.isDeleted &&
         m.memberCode && 
         m.memberCode.trim() !== '' && 
-        !m.memberCode.startsWith('TEMP')
+        !m.memberCode.startsWith('TEMP') &&
+        Boolean((m.firstName && m.firstName.trim()) || (m.lastName && m.lastName.trim()) || ((m as any).fullName && String((m as any).fullName).trim()))
       );
 
       const getMemberNumericCode = (code?: string, id?: number) => {
@@ -977,6 +980,9 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
           const data = await response.json();
           msg = data.message || msg;
         } catch {}
+        invalidateApiCache('/api/members');
+        invalidateApiCache('/api/customers');
+        invalidateApiCache('/api/shareaccounts');
         setSuccess(msg);
         await fetchMembers();
         await fetchNextMemberCode();

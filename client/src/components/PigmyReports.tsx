@@ -437,6 +437,11 @@ export default function PigmyReports() {
             table {
               page-break-inside: auto;
             }
+            table th, table td {
+              padding: 2px 3.5px !important;
+              font-size: 8.5pt !important;
+              line-height: 1.15 !important;
+            }
             tr {
               page-break-inside: avoid;
               page-break-after: auto;
@@ -741,71 +746,109 @@ export default function PigmyReports() {
           </div>
 
           {/* Table 1: Daily Collection Register */}
-          {reportType === 'collection-register' && (
+          {reportType === 'collection-register' && (() => {
+            const hasAnyLegacyAcct = filteredCollections.some((c) => Boolean(c.legacyAccountNumber));
+            const hasAnyCif = filteredCollections.some((c) => Boolean(c.legacyCustomerNo || c.cifNo));
+            const totalCols1 = 9 + (hasAnyLegacyAcct ? 1 : 0) + (hasAnyCif ? 1 : 0);
+            const leadingColSpan1 = totalCols1 - 2;
+            return (
             <div className="overflow-x-auto mt-2">
-              <table className="w-full border-collapse border border-gray-900 text-xs">
+              <table className="cbs-table w-full border-collapse border border-gray-900 text-[10px] leading-tight">
                 <thead>
-                  <tr className="bg-gray-100/90 text-gray-900 border-b border-gray-900 text-center font-bold">
-                    <th className="border border-gray-900 py-1.5 px-1 w-[4%] text-center">#</th>
-                    <th className="border border-gray-900 py-1.5 px-2 w-[11%] text-center">पावती क्र.</th>
-                    <th className="border border-gray-900 py-1.5 px-2 w-[10%] text-center">वसुली दिनांक</th>
-                    <th className="border border-gray-900 py-1.5 px-2 w-[11%] text-center">शाखेत भरणा दिनांक</th>
-                    <th className="border border-gray-900 py-1.5 px-2 w-[12%] text-center">खाते क्र.</th>
-                    <th className="border border-gray-900 py-1.5 px-3 w-[22%] text-left">सभासदाचे नाव</th>
-                    <th className="border border-gray-900 py-1.5 px-2 w-[12%] text-left">एजंट</th>
-                    <th className="border border-gray-900 py-1.5 px-2 w-[12%] text-right font-extrabold">जमा रक्कम (₹)</th>
-                    <th className="border border-gray-900 py-1.5 px-1 w-[6%] text-center">स्थिती</th>
+                  <tr className="bg-gray-100/90 text-gray-900 border-b border-gray-900 text-center font-bold whitespace-nowrap">
+                    <th className="border border-gray-900 py-1 px-1 text-center">#</th>
+                    <th className="border border-gray-900 py-1 px-1.5 text-center">पावती क्र.</th>
+                    <th className="border border-gray-900 py-1 px-1 text-center">वसुली दि.</th>
+                    <th className="border border-gray-900 py-1 px-1 text-center">भरणा दि.</th>
+                    <th className="border border-gray-900 py-1 px-1.5 text-center">खाते क्र.</th>
+                    {hasAnyLegacyAcct && (
+                      <th className="border border-gray-900 py-1 px-1 text-center">जुना क्र.</th>
+                    )}
+                    {hasAnyCif && (
+                      <th className="border border-gray-900 py-1 px-1 text-center">CIF क्र.</th>
+                    )}
+                    <th className="border border-gray-900 py-1 px-1.5 text-left">सभासदाचे नाव</th>
+                    <th className="border border-gray-900 py-1 px-1.5 text-left">एजंट</th>
+                    <th className="border border-gray-900 py-1 px-1.5 text-right font-extrabold">जमा रक्कम (₹)</th>
+                    <th className="border border-gray-900 py-1 px-1 text-center">स्थिती</th>
                   </tr>
                 </thead>
                 <tbody>
                   {loading ? (
                     <tr>
-                      <td colSpan={9} className="py-6 text-center text-gray-500 font-semibold border border-gray-900">
+                      <td colSpan={totalCols1} className="py-6 text-center text-gray-500 font-semibold border border-gray-900">
                         माहिती लोड होत आहे, कृपया प्रतीक्षा करा...
                       </td>
                     </tr>
                   ) : filteredCollections.length === 0 ? (
                     <tr>
-                      <td colSpan={9} className="py-6 text-center text-gray-500 font-semibold border border-gray-900">
+                      <td colSpan={totalCols1} className="py-6 text-center text-gray-500 font-semibold border border-gray-900">
                         निवडलेल्या कालावधीत कोणतीही पिग्मी जमा नोंद आढळली नाही.
                       </td>
                     </tr>
                   ) : (
                     filteredCollections.map((c, idx) => (
-                      <tr key={c.collectionId || idx} className="hover:bg-slate-50 text-gray-900 text-[11px]">
-                        <td className="border border-gray-900 py-1 px-1 text-center font-mono font-medium">{idx + 1}</td>
-                        <td className="border border-gray-900 py-1 px-2 text-center font-mono font-bold text-gray-900">{c.receiptNo}</td>
-                        <td className="border border-gray-900 py-1 px-2 text-center font-mono">{formatDisplayDate(c.collectionDate)}</td>
-                        <td className="border border-gray-900 py-1 px-2 text-center font-mono">
+                      <tr
+                        key={c.collectionId || idx}
+                        className={`hover:bg-amber-50/50 text-gray-900 text-[10px] leading-tight ${
+                          idx % 2 === 1 ? 'bg-slate-50/40' : 'bg-white'
+                        }`}
+                      >
+                        <td className="border border-gray-900 py-0.5 px-1 text-center font-mono font-medium whitespace-nowrap">
+                          {idx + 1}
+                        </td>
+                        <td className="border border-gray-900 py-0.5 px-1.5 text-center font-mono font-bold text-gray-900 whitespace-nowrap">
+                          {c.receiptNo}
+                        </td>
+                        <td className="border border-gray-900 py-0.5 px-1 text-center font-mono whitespace-nowrap">
+                          {formatDisplayDate(c.collectionDate)}
+                        </td>
+                        <td className="border border-gray-900 py-0.5 px-1 text-center font-mono whitespace-nowrap">
                           {c.depositDate ? (
                             <span title={c.voucherNo ? `व्हाउचर क्र: ${c.voucherNo}` : undefined}>
                               {formatDisplayDate(c.depositDate)}
                             </span>
                           ) : (
-                            <span className="text-amber-700 italic text-[10px]">प्रलंबित</span>
+                            <span className="text-amber-700 italic text-[9.5px]">प्रलंबित</span>
                           )}
                         </td>
-                        <td className="border border-gray-900 py-1 px-2 text-center font-mono text-primary font-bold">
-                          <div>{c.pigmyAccountNo || '-'}</div>
-                          {c.legacyAccountNumber && (
-                            <div className="text-[10px] text-purple-800 font-semibold">(जुना खाते: {c.legacyAccountNumber})</div>
-                          )}
+                        <td className="border border-gray-900 py-0.5 px-1.5 text-center font-mono text-primary print:text-slate-950 font-bold whitespace-nowrap">
+                          {c.pigmyAccountNo || '-'}
                         </td>
-                        <td className="border border-gray-900 py-1 px-3 font-medium">
-                          {c.legacyCustomerNo ? (
-                            <span className="text-[10px] font-mono font-bold text-[#7C2418] mr-1">[जुना CIF: {c.legacyCustomerNo}]</span>
-                          ) : c.cifNo ? (
-                            <span className="text-[10px] font-mono text-slate-600 mr-1">[{c.cifNo}]</span>
-                          ) : null}
-                          <span>{c.customerName || c.memberName || '-'}</span>
+                        {hasAnyLegacyAcct && (
+                          <td className="border border-gray-900 py-0.5 px-1 text-center font-mono text-purple-800 print:text-slate-800 font-semibold whitespace-nowrap">
+                            {c.legacyAccountNumber || '-'}
+                          </td>
+                        )}
+                        {hasAnyCif && (
+                          <td className="border border-gray-900 py-0.5 px-1 text-center font-mono text-[#7C2418] print:text-slate-800 font-semibold whitespace-nowrap">
+                            {c.legacyCustomerNo || c.cifNo || '-'}
+                          </td>
+                        )}
+                        <td
+                          className="border border-gray-900 py-0.5 px-1.5 font-semibold text-gray-950 whitespace-nowrap max-w-[195px] truncate print:whitespace-normal print:max-w-none"
+                          title={c.customerName || c.memberName || ''}
+                        >
+                          {c.customerName || c.memberName || '-'}
                         </td>
-                        <td className="border border-gray-900 py-1 px-2 text-gray-700">{c.agentName || '-'}</td>
-                        <td className="border border-gray-900 py-1 px-2 text-right font-mono font-bold text-emerald-800">{fmtCurrency(c.collectionAmount)}</td>
-                        <td className="border border-gray-900 py-1 px-1 text-center">
+                        <td
+                          className="border border-gray-900 py-0.5 px-1.5 text-gray-700 whitespace-nowrap max-w-[130px] truncate print:whitespace-normal print:max-w-none"
+                          title={c.agentName || ''}
+                        >
+                          {c.agentName || '-'}
+                        </td>
+                        <td className="border border-gray-900 py-0.5 px-1.5 text-right font-mono font-bold text-emerald-800 print:text-slate-950 whitespace-nowrap">
+                          {fmtCurrency(c.collectionAmount)}
+                        </td>
+                        <td className="border border-gray-900 py-0.5 px-1 text-center whitespace-nowrap">
                           {c.isVoucherGenerated ? (
-                            <span className="px-1 py-0.5 rounded text-[9px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">जमा</span>
+                            <span className="px-1 py-0 rounded text-[9px] font-bold bg-emerald-100 text-emerald-800 print:bg-transparent print:text-slate-950">
+                              जमा
+                            </span>
                           ) : (
-                            <span className="px-1 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-800 border border-amber-300">एजंटकडे</span>
+                            <span className="px-1 py-0 rounded text-[9px] font-bold bg-amber-100 text-amber-800 print:bg-transparent print:text-slate-950">
+                              एजंटकडे
+                            </span>
                           )}
                         </td>
                       </tr>
@@ -814,32 +857,45 @@ export default function PigmyReports() {
                 </tbody>
                 {filteredCollections.length > 0 && (
                   <tfoot>
-                    <tr className="bg-gray-100 font-bold text-gray-950 border-t-2 border-gray-900 text-xs">
-                      <td colSpan={7} className="border border-gray-900 py-1.5 px-3 text-right uppercase tracking-wider">
-                        एकूण पिग्मी जमा बेरीज:
+                    <tr className="bg-gray-100 font-bold text-gray-950 border-t-2 border-gray-900 text-[10.5px]">
+                      <td colSpan={leadingColSpan1} className="border border-gray-900 py-1 px-2 text-right uppercase tracking-wider">
+                        एकूण पिग्मी जमा बेरीज ({filteredCollections.length} पावत्या):
                       </td>
-                      <td className="border border-gray-900 py-1.5 px-2 text-right font-mono font-black text-emerald-950 bg-emerald-100/50">
+                      <td className="border border-gray-900 py-1 px-1.5 text-right font-mono font-black text-emerald-950 print:text-slate-950 bg-emerald-100/50 print:bg-transparent whitespace-nowrap">
                         ₹ {fmtCurrency(totalRegisterCollection)}
                       </td>
+                      <td className="border border-gray-900 py-1 px-1"></td>
                     </tr>
                   </tfoot>
                 )}
               </table>
             </div>
-          )}
+            );
+          })()}
 
           {/* Table 2: Accounts Master Register */}
-          {(reportType === 'account-register' || reportType === 'register' || reportType === 'accounts') && (
+          {(reportType === 'account-register' || reportType === 'register' || reportType === 'accounts') && (() => {
+            const hasAnyOldNo = filteredAccounts.some((a) => Boolean(a.oldAccountNo || a.legacyAccountNumber));
+            const hasAnyScheme = filteredAccounts.some((a) => Boolean(a.schemeName || a.pigmyScheme?.schemeName));
+            const totalCols2 = 6 + (hasAnyOldNo ? 1 : 0) + (hasAnyScheme ? 1 : 0);
+            const leadingColSpan2 = totalCols2 - 1;
+            return (
             <div className="overflow-x-auto mt-2">
-              <table className="w-full border-collapse border border-gray-900 text-xs">
+              <table className="cbs-table w-full border-collapse border border-gray-900 text-[10px] leading-tight">
                 <thead>
-                  <tr className="bg-gray-100/90 text-gray-900 border-b border-gray-900 text-center font-bold">
-                    <th className="border border-gray-900 py-1.5 px-1 w-[5%] text-center">#</th>
-                    <th className="border border-gray-900 py-1.5 px-2 w-[16%] text-center">खाते क्र.</th>
-                    <th className="border border-gray-900 py-1.5 px-3 w-[32%] text-left">खातेदाराचे नाव</th>
-                    <th className="border border-gray-900 py-1.5 px-2 w-[20%] text-left">पिग्मी एजंट / योजना</th>
-                    <th className="border border-gray-900 py-1.5 px-2 w-[12%] text-center">चालू दिनांक</th>
-                    <th className="border border-gray-900 py-1.5 px-2 w-[15%] text-right font-extrabold">
+                  <tr className="bg-gray-100/90 text-gray-900 border-b border-gray-900 text-center font-bold whitespace-nowrap">
+                    <th className="border border-gray-900 py-1 px-1 text-center">#</th>
+                    <th className="border border-gray-900 py-1 px-1.5 text-center">खाते क्र.</th>
+                    {hasAnyOldNo && (
+                      <th className="border border-gray-900 py-1 px-1 text-center">जुना क्र.</th>
+                    )}
+                    <th className="border border-gray-900 py-1 px-2 text-left">खातेदाराचे नाव</th>
+                    <th className="border border-gray-900 py-1 px-1.5 text-left">पिग्मी एजंट</th>
+                    {hasAnyScheme && (
+                      <th className="border border-gray-900 py-1 px-1.5 text-left">योजना</th>
+                    )}
+                    <th className="border border-gray-900 py-1 px-1.5 text-center">चालू दिनांक</th>
+                    <th className="border border-gray-900 py-1 px-1.5 text-right font-extrabold">
                       शिल्लक ({formatDisplayDate(asOfDate)} अखेर ₹)
                     </th>
                   </tr>
@@ -847,13 +903,13 @@ export default function PigmyReports() {
                 <tbody>
                   {loading ? (
                     <tr>
-                      <td colSpan={6} className="py-6 text-center text-gray-500 font-semibold border border-gray-900">
+                      <td colSpan={totalCols2} className="py-6 text-center text-gray-500 font-semibold border border-gray-900">
                         माहिती लोड होत आहे, कृपया प्रतीक्षा करा...
                       </td>
                     </tr>
                   ) : filteredAccounts.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="py-6 text-center text-gray-500 font-semibold border border-gray-900">
+                      <td colSpan={totalCols2} className="py-6 text-center text-gray-500 font-semibold border border-gray-900">
                         दिनांक {formatDisplayDate(asOfDate)} अखेर कोणतीही पिग्मी खाते नोंद आढळली नाही.
                       </td>
                     </tr>
@@ -863,28 +919,54 @@ export default function PigmyReports() {
                       const schName = a.schemeName || a.pigmyScheme?.schemeName;
                       const bal = a.asOfBalance ?? a.totalDepositedAmount ?? 0;
                       return (
-                        <tr key={a.pigmyAccountID || idx} className="hover:bg-slate-50 text-gray-900 text-[11px]">
-                          <td className="border border-gray-900 py-1 px-1 text-center font-mono font-medium">{idx + 1}</td>
-                          <td className="border border-gray-900 py-1 px-2 text-center font-mono font-bold text-gray-900">
-                            <div>{a.accountNo}</div>
-                            {oldNo && (
-                              <div className="text-[9.5px] text-amber-800 font-semibold">जुना: {oldNo}</div>
-                            )}
+                        <tr
+                          key={a.pigmyAccountID || idx}
+                          className={`hover:bg-amber-50/50 text-gray-900 text-[10px] leading-tight ${
+                            idx % 2 === 1 ? 'bg-slate-50/40' : 'bg-white'
+                          }`}
+                        >
+                          <td className="border border-gray-900 py-0.5 px-1 text-center font-mono font-medium whitespace-nowrap">
+                            {idx + 1}
                           </td>
-                          <td className="border border-gray-900 py-1 px-3 font-medium">
-                            {getCustomerFullName(a)}
+                          <td className="border border-gray-900 py-0.5 px-1.5 text-center font-mono font-bold text-gray-900 whitespace-nowrap">
+                            {a.accountNo}
+                          </td>
+                          {hasAnyOldNo && (
+                            <td className="border border-gray-900 py-0.5 px-1 text-center font-mono text-amber-800 print:text-slate-800 font-semibold whitespace-nowrap">
+                              {oldNo || '-'}
+                            </td>
+                          )}
+                          <td
+                            className="border border-gray-900 py-0.5 px-2 font-semibold text-gray-950 whitespace-nowrap max-w-[215px] truncate print:whitespace-normal print:max-w-none"
+                            title={getCustomerFullName(a)}
+                          >
+                            <span>{getCustomerFullName(a)}</span>
                             {a.status === 'Closed' && (
-                              <span className="ml-1.5 px-1 py-0.2 rounded text-[9px] font-bold bg-rose-100 text-rose-800 border border-rose-300">बंद</span>
+                              <span className="ml-1 px-1 py-0 rounded text-[8.5px] font-bold bg-rose-100 text-rose-800 print:bg-transparent print:text-slate-700">
+                                बंद
+                              </span>
                             )}
                           </td>
-                          <td className="border border-gray-900 py-1 px-2 text-gray-700">
-                            <div>{a.pigmyAgent?.agentName || '-'}</div>
-                            {schName && (
-                              <div className="text-[9.5px] text-gray-500">{schName}</div>
-                            )}
+                          <td
+                            className="border border-gray-900 py-0.5 px-1.5 text-gray-800 whitespace-nowrap max-w-[140px] truncate print:whitespace-normal print:max-w-none"
+                            title={a.pigmyAgent?.agentName || ''}
+                          >
+                            {a.pigmyAgent?.agentName || '-'}
                           </td>
-                          <td className="border border-gray-900 py-1 px-2 text-center font-mono">{formatDisplayDate(a.openingDate)}</td>
-                          <td className="border border-gray-900 py-1 px-2 text-right font-mono font-bold text-gray-950">{fmtCurrency(bal)}</td>
+                          {hasAnyScheme && (
+                            <td
+                              className="border border-gray-900 py-0.5 px-1.5 text-gray-700 whitespace-nowrap max-w-[130px] truncate print:whitespace-normal print:max-w-none"
+                              title={schName || ''}
+                            >
+                              {schName || '-'}
+                            </td>
+                          )}
+                          <td className="border border-gray-900 py-0.5 px-1.5 text-center font-mono whitespace-nowrap">
+                            {formatDisplayDate(a.openingDate)}
+                          </td>
+                          <td className="border border-gray-900 py-0.5 px-1.5 text-right font-mono font-bold text-gray-950 whitespace-nowrap">
+                            {fmtCurrency(bal)}
+                          </td>
                         </tr>
                       );
                     })
@@ -892,11 +974,11 @@ export default function PigmyReports() {
                 </tbody>
                 {filteredAccounts.length > 0 && (
                   <tfoot>
-                    <tr className="bg-gray-100 font-bold text-gray-950 border-t-2 border-gray-900 text-xs">
-                      <td colSpan={5} className="border border-gray-900 py-1.5 px-3 text-right uppercase tracking-wider">
-                        एकूण पिग्मी ठेव बाकी बेरीज (दि. {formatDisplayDate(asOfDate)} अखेर):
+                    <tr className="bg-gray-100 font-bold text-gray-950 border-t-2 border-gray-900 text-[10.5px]">
+                      <td colSpan={leadingColSpan2} className="border border-gray-900 py-1 px-2 text-right uppercase tracking-wider">
+                        एकूण पिग्मी ठेव बाकी बेरीज (दि. {formatDisplayDate(asOfDate)} अखेर — {filteredAccounts.length} खाती):
                       </td>
-                      <td className="border border-gray-900 py-1.5 px-2 text-right font-mono font-black text-emerald-950 bg-emerald-100/50">
+                      <td className="border border-gray-900 py-1 px-1.5 text-right font-mono font-black text-emerald-950 print:text-slate-950 bg-emerald-100/50 print:bg-transparent whitespace-nowrap">
                         ₹ {fmtCurrency(totalAccountsBalance)}
                       </td>
                     </tr>
@@ -904,7 +986,8 @@ export default function PigmyReports() {
                 )}
               </table>
             </div>
-          )}
+            );
+          })()}
 
         </div>
 

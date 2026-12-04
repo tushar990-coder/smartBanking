@@ -188,8 +188,14 @@ namespace Bhisi.Api.Helpers
                         if (!anyRemainingShareAccounts && !hasDeceasedClaims && !hasActiveCommitteeRole)
                         {
                             // Unlink all nullable MemberID foreign keys (CustomerID remains intact 100%)
-                            var linkedLoans = await context.LoanAccounts.Where(l => l.MemberID == resolvedMemberId).ToListAsync();
-                            foreach (var l in linkedLoans) l.MemberID = null;
+                            var linkedLoans = await context.LoanAccounts
+                                .Where(l => l.MemberID == resolvedMemberId || l.RecommendedByDirectorID == resolvedMemberId)
+                                .ToListAsync();
+                            foreach (var l in linkedLoans)
+                            {
+                                if (l.MemberID == resolvedMemberId) l.MemberID = null;
+                                if (l.RecommendedByDirectorID == resolvedMemberId) l.RecommendedByDirectorID = null;
+                            }
 
                             var linkedLockers = await context.LockerAllotments.Where(l => l.MemberID == resolvedMemberId).ToListAsync();
                             foreach (var l in linkedLockers) l.MemberID = null;
@@ -221,6 +227,11 @@ namespace Bhisi.Api.Helpers
                             var remainingMobs = await context.MemberOpeningBalances.Where(m => m.MemberID == resolvedMemberId).ToListAsync();
                             var remMobLedgerIds = remainingMobs.Select(m => m.LedgerID).Distinct().ToList();
                             if (remainingMobs.Count > 0) context.MemberOpeningBalances.RemoveRange(remainingMobs);
+
+                            await context.SaveChangesAsync();
+
+                            // Unlink any legacy physical SQL Server FK columns that may still exist on upgraded VPS databases
+                            await TryUnlinkLegacySqlMemberReferencesAsync(context, resolvedMemberId);
 
                             context.Members.Remove(member);
                             await context.SaveChangesAsync();
@@ -283,7 +294,9 @@ namespace Bhisi.Api.Helpers
 
             var orphanMemberIds = await context.Members
                 .AsNoTracking()
-                .Where(m => !context.ShareAccounts.Any(sa => sa.MemberId == m.MemberID && sa.TotalShareCount > 0))
+                .Where(m => !context.ShareAccounts.Any(sa => sa.MemberId == m.MemberID && sa.TotalShareCount > 0) ||
+                            m.CustomerID == null ||
+                            !context.Customers.Any(c => c.CustomerID == m.CustomerID && !c.IsDeleted))
                 .Select(m => m.MemberID)
                 .ToListAsync();
 
@@ -303,6 +316,230 @@ namespace Bhisi.Api.Helpers
             }
 
             return cleanedCount;
+        }
+
+        /// <summary>
+        /// Safely unlinks any legacy physical MemberID foreign keys that may still exist in older upgraded SQL Server databases
+        /// (even after EF models migrated to CustomerID-first) so physical Member deletion never fails mid-way leaving ghost rows.
+        /// </summary>
+        public static async Task TryUnlinkLegacySqlMemberReferencesAsync(AppDbContext context, int memberId)
+        {
+            if (memberId <= 0) return;
+            try
+            {
+                if (!context.Database.IsRelational()) return;
+                string? provider = context.Database.ProviderName;
+                if (provider == null || !provider.Contains("SqlServer", StringComparison.OrdinalIgnoreCase)) return;
+
+                string sql = @"
+IF OBJECT_ID(N'[dbo].[DemandMemberDetails]', N'U') IS NOT NULL AND COL_LENGTH('dbo.DemandMemberDetails', 'MemberId') IS NOT NULL
+    EXEC sp_executesql N'UPDATE [dbo].[DemandMemberDetails] SET [MemberId] = NULL WHERE [MemberId] = @p0;', N'@p0 INT', @p0 = {0};
+
+IF OBJECT_ID(N'[dbo].[LoanAccounts]', N'U') IS NOT NULL
+BEGIN
+    IF COL_LENGTH('dbo.LoanAccounts', 'CoMemberID') IS NOT NULL
+        EXEC sp_executesql N'UPDATE [dbo].[LoanAccounts] SET [CoMemberID] = NULL WHERE [CoMemberID] = @p0;', N'@p0 INT', @p0 = {0};
+    IF COL_LENGTH('dbo.LoanAccounts', 'CoMember2ID') IS NOT NULL
+        EXEC sp_executesql N'UPDATE [dbo].[LoanAccounts] SET [CoMember2ID] = NULL WHERE [CoMember2ID] = @p0;', N'@p0 INT', @p0 = {0};
+    IF COL_LENGTH('dbo.LoanAccounts', 'RecommendedByDirectorID') IS NOT NULL
+        EXEC sp_executesql N'UPDATE [dbo].[LoanAccounts] SET [RecommendedByDirectorID] = NULL WHERE [RecommendedByDirectorID] = @p0;', N'@p0 INT', @p0 = {0};
+END
+
+IF OBJECT_ID(N'[dbo].[LoanApplications]', N'U') IS NOT NULL
+BEGIN
+    IF COL_LENGTH('dbo.LoanApplications', 'MemberID') IS NOT NULL
+        EXEC sp_executesql N'UPDATE [dbo].[LoanApplications] SET [MemberID] = NULL WHERE [MemberID] = @p0;', N'@p0 INT', @p0 = {0};
+    IF COL_LENGTH('dbo.LoanApplications', 'CoMemberID') IS NOT NULL
+        EXEC sp_executesql N'UPDATE [dbo].[LoanApplications] SET [CoMemberID] = NULL WHERE [CoMemberID] = @p0;', N'@p0 INT', @p0 = {0};
+    IF COL_LENGTH('dbo.LoanApplications', 'CoMember2ID') IS NOT NULL
+        EXEC sp_executesql N'UPDATE [dbo].[LoanApplications] SET [CoMember2ID] = NULL WHERE [CoMember2ID] = @p0;', N'@p0 INT', @p0 = {0};
+    IF COL_LENGTH('dbo.LoanApplications', 'RecommendedByDirectorID') IS NOT NULL
+        EXEC sp_executesql N'UPDATE [dbo].[LoanApplications] SET [RecommendedByDirectorID] = NULL WHERE [RecommendedByDirectorID] = @p0;', N'@p0 INT', @p0 = {0};
+END
+
+IF OBJECT_ID(N'[dbo].[SavingAccountJointHolders]', N'U') IS NOT NULL AND COL_LENGTH('dbo.SavingAccountJointHolders', 'MemberID') IS NOT NULL
+    EXEC sp_executesql N'DELETE FROM [dbo].[SavingAccountJointHolders] WHERE [MemberID] = @p0;', N'@p0 INT', @p0 = {0};
+
+IF OBJECT_ID(N'[dbo].[SavingAccountMasters]', N'U') IS NOT NULL AND COL_LENGTH('dbo.SavingAccountMasters', 'MemberID') IS NOT NULL
+    EXEC sp_executesql N'UPDATE [dbo].[SavingAccountMasters] SET [MemberID] = NULL WHERE [MemberID] = @p0;', N'@p0 INT', @p0 = {0};
+
+IF OBJECT_ID(N'[dbo].[FdAccounts]', N'U') IS NOT NULL AND COL_LENGTH('dbo.FdAccounts', 'MemberID') IS NOT NULL
+    EXEC sp_executesql N'UPDATE [dbo].[FdAccounts] SET [MemberID] = NULL WHERE [MemberID] = @p0;', N'@p0 INT', @p0 = {0};
+
+IF OBJECT_ID(N'[dbo].[RdAccounts]', N'U') IS NOT NULL AND COL_LENGTH('dbo.RdAccounts', 'MemberID') IS NOT NULL
+    EXEC sp_executesql N'UPDATE [dbo].[RdAccounts] SET [MemberID] = NULL WHERE [MemberID] = @p0;', N'@p0 INT', @p0 = {0};
+
+IF OBJECT_ID(N'[dbo].[PigmyAccounts]', N'U') IS NOT NULL AND COL_LENGTH('dbo.PigmyAccounts', 'MemberID') IS NOT NULL
+    EXEC sp_executesql N'UPDATE [dbo].[PigmyAccounts] SET [MemberID] = NULL WHERE [MemberID] = @p0;', N'@p0 INT', @p0 = {0};
+";
+                await context.Database.ExecuteSqlRawAsync(sql, memberId);
+            }
+            catch
+            {
+                // Ignore if restricted environment or legacy columns absent
+            }
+        }
+
+        /// <summary>
+        /// Checks whether an explicit MemberCode is already held by a REAL active shareholder.
+        /// If held ONLY by 0-share orphan/ghost Member rows, auto-clears MemberCode on those orphans so
+        /// IX_Members_MemberCode never causes false 400/500 duplicate key failures.
+        /// Returns true ONLY when a real active shareholder (or active member conflict) owns the code.
+        /// </summary>
+        public static async Task<bool> ResolveOrphanMemberCodeConflictAsync(
+            AppDbContext context,
+            string? rawMemberCode,
+            int excludeMemberId = 0)
+        {
+            if (string.IsNullOrWhiteSpace(rawMemberCode)) return false;
+            string code = rawMemberCode.Trim();
+
+            var holders = await context.Members
+                .Where(m => !m.IsDeleted && m.MemberID != excludeMemberId && m.MemberCode != null && m.MemberCode == code)
+                .ToListAsync();
+
+            if (holders.Count == 0) return false;
+
+            bool hasActiveConflict = false;
+            bool clearedAny = false;
+            foreach (var holder in holders)
+            {
+                bool hasActiveShares = await context.ShareAccounts
+                    .AnyAsync(sa => sa.MemberId == holder.MemberID && sa.TotalShareCount > 0);
+                bool hasValidCustomer = holder.CustomerID.HasValue && holder.CustomerID.Value > 0 &&
+                    await context.Customers.AnyAsync(c => c.CustomerID == holder.CustomerID.Value && !c.IsDeleted);
+
+                if (hasActiveShares && hasValidCustomer)
+                {
+                    hasActiveConflict = true;
+                }
+                else
+                {
+                    holder.MemberCode = null;
+                    holder.LegacyMemberNo = null;
+                    context.Members.Update(holder);
+                    clearedAny = true;
+                }
+            }
+
+            if (clearedAny)
+            {
+                await context.SaveChangesAsync();
+            }
+
+            return hasActiveConflict;
+        }
+
+        /// <summary>
+        /// Single-source-of-truth sequential MemberCode generator (MEM0001, MEM0002...).
+        /// Strictly calculates next code from active shareholders (TotalShareCount > 0) without jumping to LegacyMemberNo.
+        /// When autoHealOrphanConflicts is true (write paths), any 0-share orphan holding the candidate code has its
+        /// MemberCode cleared automatically so SQL Server IX_Members_MemberCode NEVER crashes with duplicate key errors.
+        /// </summary>
+        public static async Task<string> GenerateSafeNextMemberCodeAsync(
+            AppDbContext context,
+            bool autoHealOrphanConflicts = true)
+        {
+            var activeShareholderMemberIds = await context.ShareAccounts
+                .AsNoTracking()
+                .Where(sa => sa.TotalShareCount > 0)
+                .Select(sa => sa.MemberId)
+                .Distinct()
+                .ToListAsync();
+
+            var activeShareholderIdSet = new HashSet<int>(activeShareholderMemberIds);
+
+            var activeShareholderCodes = activeShareholderMemberIds.Count > 0
+                ? await context.Members
+                    .AsNoTracking()
+                    .Where(m => !m.IsDeleted && activeShareholderMemberIds.Contains(m.MemberID) && m.MemberCode != null && m.MemberCode != "")
+                    .Select(m => m.MemberCode!)
+                    .ToListAsync()
+                : new List<string>();
+
+            var activeCodeSet = new HashSet<string>(
+                activeShareholderCodes.Select(c => c.Trim()),
+                StringComparer.OrdinalIgnoreCase);
+
+            int maxCodeNum = 0;
+            foreach (var code in activeShareholderCodes)
+            {
+                if (string.IsNullOrWhiteSpace(code)) continue;
+                var trimmed = code.Trim();
+                if (trimmed.StartsWith("MEM", StringComparison.OrdinalIgnoreCase))
+                {
+                    var digits = new string(trimmed.Substring(3).Where(char.IsDigit).ToArray());
+                    if (int.TryParse(digits, out int num) && num > maxCodeNum)
+                    {
+                        maxCodeNum = num;
+                    }
+                }
+            }
+
+            if (maxCodeNum == 0)
+            {
+                maxCodeNum = activeShareholderMemberIds.Count;
+            }
+
+            int nextNum = maxCodeNum + 1;
+            string candidate = $"MEM{nextNum:D4}";
+
+            while (activeCodeSet.Contains(candidate))
+            {
+                nextNum++;
+                candidate = $"MEM{nextNum:D4}";
+            }
+
+            if (autoHealOrphanConflicts)
+            {
+                // Verify against ALL !IsDeleted rows (same filter as IX_Members_MemberCode) and heal any 0-share orphan collision
+                while (true)
+                {
+                    bool realConflict = await ResolveOrphanMemberCodeConflictAsync(context, candidate, excludeMemberId: 0);
+                    if (!realConflict)
+                    {
+                        break;
+                    }
+                    nextNum++;
+                    candidate = $"MEM{nextNum:D4}";
+                    while (activeCodeSet.Contains(candidate))
+                    {
+                        nextNum++;
+                        candidate = $"MEM{nextNum:D4}";
+                    }
+                }
+            }
+
+            return candidate;
+        }
+
+        /// <summary>
+        /// Single-source-of-truth ShareAccount.AccountNo generator standardized to 'SA-{MemberCode}' (e.g. SA-MEM0001).
+        /// Prevents CountAsync()+1 collisions after deletions and matches VPS patch normalization 100%.
+        /// </summary>
+        public static async Task<string> GenerateUniqueShareAccountNoAsync(
+            AppDbContext context,
+            string? memberCode,
+            int memberId)
+        {
+            string cleanCode = !string.IsNullOrWhiteSpace(memberCode)
+                ? memberCode.Trim().ToUpperInvariant()
+                : $"MEM{Math.Max(1, memberId):D4}";
+
+            string baseNo = $"SA-{cleanCode}";
+            if (!await context.ShareAccounts.AsNoTracking().AnyAsync(a => a.AccountNo == baseNo))
+            {
+                return baseNo;
+            }
+
+            int suffix = 2;
+            string candidate = $"{baseNo}-{suffix}";
+            while (await context.ShareAccounts.AsNoTracking().AnyAsync(a => a.AccountNo == candidate))
+            {
+                suffix++;
+                candidate = $"{baseNo}-{suffix}";
+            }
+            return candidate;
         }
 
         public static async Task TryReseedShareAndMemberIdentitiesAsync(AppDbContext context)

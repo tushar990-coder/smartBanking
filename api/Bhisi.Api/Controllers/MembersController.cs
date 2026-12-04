@@ -89,7 +89,14 @@ namespace Bhisi.Api.Controllers
             try
             {
                 var (_, _, userBranchId, _, isHeadOfficeAdmin) = GetCurrentUserContext();
-                var query = _context.Members.AsNoTracking().AsSplitQuery().Include(m => m.Customer).Include(m => m.Branch).OrderBy(m => m.MemberID).AsQueryable();
+                var query = _context.Members
+                    .AsNoTracking()
+                    .AsSplitQuery()
+                    .Include(m => m.Customer)
+                    .Include(m => m.Branch)
+                    .Where(m => !m.IsDeleted && m.Customer != null && !m.Customer.IsDeleted)
+                    .OrderBy(m => m.MemberID)
+                    .AsQueryable();
 
                 // Multi-Branch Isolation Barrier: Non-admin users are strictly forced to their assigned branch
                 if (!isHeadOfficeAdmin)
@@ -233,50 +240,7 @@ namespace Bhisi.Api.Controllers
             try
             {
                 int effectiveBranchId = User.ResolveRequiredBranchId(branchId > 0 ? branchId : null);
-                // Only consider codes of active shareholding members (TotalShareCount > 0)
-                var activeShareholderMemberIds = await _context.ShareAccounts
-                    .AsNoTracking()
-                    .Where(sa => sa.TotalShareCount > 0)
-                    .Select(sa => sa.MemberId)
-                    .Distinct()
-                    .ToListAsync();
-
-                var allMemberCodes = await _context.Members
-                    .AsNoTracking()
-                    .Where(m => activeShareholderMemberIds.Contains(m.MemberID) && !string.IsNullOrEmpty(m.MemberCode))
-                    .Select(m => m.MemberCode!)
-                    .ToListAsync();
-
-                int maxNum = 0;
-                foreach (var code in allMemberCodes)
-                {
-                    if (!string.IsNullOrWhiteSpace(code))
-                    {
-                        var trimmed = code.Trim();
-                        if (trimmed.StartsWith("MEM", StringComparison.OrdinalIgnoreCase))
-                        {
-                            var digits = new string(trimmed.Substring(3).Where(char.IsDigit).ToArray());
-                            if (int.TryParse(digits, out int num) && num > maxNum)
-                            {
-                                maxNum = num;
-                            }
-                        }
-                    }
-                }
-
-                if (maxNum == 0)
-                {
-                    maxNum = activeShareholderMemberIds.Count;
-                }
-
-                int nextNum = maxNum + 1;
-                string candidate = $"MEM{nextNum:D4}";
-
-                while (allMemberCodes.Any(c => string.Equals(c, candidate, StringComparison.OrdinalIgnoreCase)))
-                {
-                    nextNum++;
-                    candidate = $"MEM{nextNum:D4}";
-                }
+                string candidate = await ShareCleanupHelper.GenerateSafeNextMemberCodeAsync(_context, autoHealOrphanConflicts: false);
 
                 var existingLegacyList = await _context.Members
                     .AsNoTracking()
@@ -599,8 +563,7 @@ namespace Bhisi.Api.Controllers
 
             if (!string.IsNullOrWhiteSpace(req.MemberCode))
             {
-                bool codeExists = await _context.Members
-                    .AnyAsync(m => m.MemberID != id && !m.IsDeleted && m.MemberCode == req.MemberCode);
+                bool codeExists = await ShareCleanupHelper.ResolveOrphanMemberCodeConflictAsync(_context, req.MemberCode, excludeMemberId: id);
                 if (codeExists)
                 {
                     return BadRequest(new { message = $"हा सभासद क्रमांक ({req.MemberCode}) आधीच दुसऱ्या सभासदाकडे नोंदवला आहे." });
@@ -820,11 +783,22 @@ namespace Bhisi.Api.Controllers
                 }
 
                 var existingMemberForCust = await _context.Members
-                    .AsNoTracking()
                     .FirstOrDefaultAsync(m => !m.IsDeleted && m.CustomerID == customer.CustomerID);
                 if (existingMemberForCust != null)
                 {
-                    return BadRequest(new { message = $"हा खातेदार ({customer.FirstName} {customer.LastName}) आधीच सभासद कोड '{existingMemberForCust.MemberCode ?? existingMemberForCust.MemberID.ToString()}' ला जोडलेला आहे." });
+                    bool existingHasActiveShares = await _context.ShareAccounts
+                        .AnyAsync(sa => sa.MemberId == existingMemberForCust.MemberID && sa.TotalShareCount > 0);
+                    if (existingHasActiveShares)
+                    {
+                        return BadRequest(new { message = $"हा खातेदार ({customer.FirstName} {customer.LastName}) आधीच सभासद कोड '{existingMemberForCust.MemberCode ?? existingMemberForCust.MemberID.ToString()}' ला जोडलेला आहे." });
+                    }
+
+                    // Self-heal stale 0-share orphan Member row so genuine member registration is never blocked
+                    await ShareCleanupHelper.PurgeZeroShareAccountAndOrphanMemberAsync(
+                        _context,
+                        shareAccountId: null,
+                        memberId: existingMemberForCust.MemberID,
+                        reseedIdentities: false);
                 }
 
                 // Auto-fill KYC fields from customer if omitted in member payload
@@ -864,8 +838,7 @@ namespace Bhisi.Api.Controllers
 
             if (!string.IsNullOrWhiteSpace(req.MemberCode))
             {
-                bool codeExists = await _context.Members
-                    .AnyAsync(m => !m.IsDeleted && m.MemberCode == req.MemberCode);
+                bool codeExists = await ShareCleanupHelper.ResolveOrphanMemberCodeConflictAsync(_context, req.MemberCode, excludeMemberId: 0);
                 if (codeExists)
                 {
                     return BadRequest(new { message = $"हा सभासद क्रमांक ({req.MemberCode}) आधीच दुसऱ्या सभासदाकडे नोंदवला आहे." });
@@ -967,15 +940,26 @@ namespace Bhisi.Api.Controllers
                 ? req.MembershipType.Trim()
                 : (!string.IsNullOrWhiteSpace(resolvedShareScheme?.MemberType) ? resolvedShareScheme!.MemberType.Trim() : "Regular");
 
+            int numShares = req.NumberOfShares.HasValue && req.NumberOfShares.Value > 0 ? req.NumberOfShares.Value : 0;
+
+            // Strictly enforce: Official MemberCode (MEMxxxx) is assigned ONLY when actual shares are being allotted (numShares > 0)
+            string? resolvedMemberCode = null;
+            if (numShares > 0)
+            {
+                resolvedMemberCode = !string.IsNullOrWhiteSpace(req.MemberCode)
+                    ? req.MemberCode.Trim()
+                    : await ShareCleanupHelper.GenerateSafeNextMemberCodeAsync(_context, autoHealOrphanConflicts: true);
+            }
+
             var member = new Member
             {
                 CustomerID = customer.CustomerID,
                 BranchID = req.BranchID,
-                MemberCode = string.IsNullOrWhiteSpace(req.MemberCode) ? null : req.MemberCode.Trim(),
+                MemberCode = resolvedMemberCode,
                 JoiningDate = req.JoiningDate == default ? DateTime.Today : req.JoiningDate,
                 Status = string.IsNullOrWhiteSpace(req.Status) ? "Active" : req.Status.Trim(),
                 MembershipType = resolvedMembershipType,
-                LegacyMemberNo = req.LegacyMemberNo,
+                LegacyMemberNo = numShares > 0 ? req.LegacyMemberNo : null,
                 CreatedBy = userId,
                 CreatedOn = DateTime.Now,
                 IsDeleted = false
@@ -987,14 +971,15 @@ namespace Bhisi.Api.Controllers
             string? savedCertNo = null;
             int? savedVoucherId = null;
 
-            using var dbTransaction = await _context.Database.BeginTransactionAsync();
+            Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction? dbTransaction = _context.Database.IsRelational()
+                ? await _context.Database.BeginTransactionAsync()
+                : null;
             try
             {
                 _context.Members.Add(member);
                 await _context.SaveChangesAsync();
 
                 // --- Integrated Share Allotment + Fee Posting (Dynamic ShareScheme SSOT) ---
-                int numShares = req.NumberOfShares.HasValue && req.NumberOfShares.Value > 0 ? req.NumberOfShares.Value : 0;
                 decimal defaultSchemeFaceVal = (resolvedShareScheme != null && resolvedShareScheme.ShareFaceValue > 0m)
                     ? resolvedShareScheme.ShareFaceValue
                     : 100M;
@@ -1018,13 +1003,13 @@ namespace Bhisi.Api.Controllers
 
                 if (numShares > 0)
                 {
-                    // 1. Create ShareAccount
-                    int nextSeq = await _context.ShareAccounts.CountAsync() + 1;
+                    // 1. Create ShareAccount using standardized SA-{MemberCode} format
+                    string uniqueShareAccNo = await ShareCleanupHelper.GenerateUniqueShareAccountNoAsync(_context, member.MemberCode, member.MemberID);
                     shareAccount = new ShareAccount
                     {
                         MemberId = member.MemberID,
                         CustomerID = member.CustomerID ?? customer.CustomerID,
-                        AccountNo = $"SH-{nextSeq:D4}",
+                        AccountNo = uniqueShareAccNo,
                         TotalShareCount = numShares,
                         TotalShareAmount = shareCapitalAmount,
                         Status = "Active"
@@ -1081,7 +1066,7 @@ namespace Bhisi.Api.Controllers
                         var bankCheck = await Helpers.BankLedgerHelper.ValidateBankLedgerAsync(_context, req.BankLedgerId);
                         if (!bankCheck.IsValid)
                         {
-                            await dbTransaction.RollbackAsync();
+                            if (dbTransaction != null) await dbTransaction.RollbackAsync();
                             return BadRequest(new { message = bankCheck.ErrorMessage });
                         }
                         debitLedgerId = bankCheck.LedgerId;
@@ -1090,27 +1075,27 @@ namespace Bhisi.Api.Controllers
                     {
                         if (!req.SavingAccountId.HasValue || req.SavingAccountId.Value <= 0)
                         {
-                            await dbTransaction.RollbackAsync();
+                            if (dbTransaction != null) await dbTransaction.RollbackAsync();
                             return BadRequest(new { message = "बचत खात्यातून वर्ग करण्यासाठी बचत खाते निवडणे आवश्यक आहे." });
                         }
 
                         var savingAcc = await _context.SavingAccountMasters.FirstOrDefaultAsync(s => s.SavingAccountID == req.SavingAccountId.Value);
                         if (savingAcc == null || savingAcc.CustomerID != customer.CustomerID)
                         {
-                            await dbTransaction.RollbackAsync();
+                            if (dbTransaction != null) await dbTransaction.RollbackAsync();
                             return BadRequest(new { message = "निवडलेले बचत खाते अमान्य आहे किंवा या खातेदाराचे नाही." });
                         }
 
                         if (savingAcc.Status == "Closed" || savingAcc.Status == "Frozen")
                         {
-                            await dbTransaction.RollbackAsync();
+                            if (dbTransaction != null) await dbTransaction.RollbackAsync();
                             return BadRequest(new { message = $"बचत खाते {savingAcc.Status} असल्याने यातून हस्तांतरण करता येणार नाही." });
                         }
 
                         var (availBal, effectiveMinBal) = await Helpers.SavingLedgerHelper.ResolveAvailableBalanceAsync(_context, savingAcc);
                         if (availBal < totalAmount)
                         {
-                            await dbTransaction.RollbackAsync();
+                            if (dbTransaction != null) await dbTransaction.RollbackAsync();
                             return BadRequest(new { message = $"बचत खात्यामध्ये अपुरी शिल्लक आहे. (किमान शिल्लक ₹{effectiveMinBal:N2} वगळता उपलब्ध: ₹{availBal:N2}, आवश्यक: ₹{totalAmount:N2})" });
                         }
 
@@ -1243,14 +1228,14 @@ namespace Bhisi.Api.Controllers
                     savedVoucherId = voucher.VoucherID;
                 }
 
-                await dbTransaction.CommitAsync();
+                if (dbTransaction != null) await dbTransaction.CommitAsync();
 
                 member.Customer = customer;
                 await LogAuditAsync("MEMBER_CREATE", member.MemberID.ToString(), $"नवीन सभासद नोंदणी: {customer.FirstName} {customer.LastName}, CIF: {customer.CIFNo}" + (!string.IsNullOrEmpty(generatedVoucherNo) ? $", पावती व्हाऊचर (Pending): {generatedVoucherNo}" : ""));
             }
             catch (DbUpdateException ex)
             {
-                await dbTransaction.RollbackAsync();
+                if (dbTransaction != null) await dbTransaction.RollbackAsync();
                 string detailedError = ex.InnerException?.Message ?? ex.Message;
                 if (detailedError.Contains("IX_Members_MemberCode"))
                 {
@@ -1264,8 +1249,12 @@ namespace Bhisi.Api.Controllers
             }
             catch (Exception ex)
             {
-                await dbTransaction.RollbackAsync();
+                if (dbTransaction != null) await dbTransaction.RollbackAsync();
                 return StatusCode(500, new { message = "सभासद नोंदणी करताना अनपेक्षित त्रुटी आली: " + (ex.InnerException?.Message ?? ex.Message) });
+            }
+            finally
+            {
+                if (dbTransaction != null) await dbTransaction.DisposeAsync();
             }
 
             InvalidateCustomerCache();
@@ -1312,12 +1301,22 @@ namespace Bhisi.Api.Controllers
             bool hasPendingLoanApps = await _context.LoanApplications.AnyAsync(a => mCustId != null && (a.CustomerID == mCustId || a.CoCustomerID == mCustId || a.CoCustomer2ID == mCustId || a.Guarantor1CustomerID == mCustId || a.Guarantor2CustomerID == mCustId) && !_context.LoanAccounts.Any(l => l.LoanAccountNo == a.LoanAccountNo));
             bool hasActiveJointMembers = await _context.JointMembers.AnyAsync(j => j.PrimaryMemberID == id && j.Status == "Active");
 
-            if (hasActiveLoans || hasActiveSavings || hasActiveFds || hasActiveRds || hasActivePigmies || hasActiveShares || hasActiveLockers || isCommitteeMember || hasActiveLegalCases || hasPendingLoanApps || hasActiveJointMembers)
+            bool hasDeceasedClaims = await _context.DeceasedClaimSettlements.AnyAsync(d => d.MemberID == id);
+            bool hasHistoricalShareTxns = await _context.ShareAccounts
+                .AnyAsync(sa => sa.MemberId == id && _context.ShareTransactions.Any(st => st.ShareAccountId == sa.ShareAccountId));
+
+            if (hasActiveLoans || hasActiveSavings || hasActiveFds || hasActiveRds || hasActivePigmies || hasActiveShares || hasActiveLockers || isCommitteeMember || hasActiveLegalCases || hasPendingLoanApps || hasActiveJointMembers || hasDeceasedClaims || hasHistoricalShareTxns)
             {
                 return BadRequest(new
                 {
-                    message = "या सभासदाची चालू खाती, ठेवी, शेअर्स, जामीनकी, प्रलंबित कर्ज अर्ज, सह-सभासद, लॉकर किंवा कायदेशीर प्रकरणे जोडलेली असल्याने सभासद डिलीट करता येत नाही."
+                    message = "या सभासदाची चालू खाती, ठेवी, शेअर्स, ऐतिहासिक शेअर व्यवहार, जामीनकी, प्रलंबित कर्ज अर्ज, सह-सभासद, लॉकर किंवा कायदेशीर प्रकरणे जोडलेली असल्याने सभासद डिलीट करता येत नाही."
                 });
+            }
+
+            Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction? transaction = null;
+            if (_context.Database.IsRelational())
+            {
+                transaction = await _context.Database.BeginTransactionAsync();
             }
 
             try
@@ -1326,16 +1325,23 @@ namespace Bhisi.Api.Controllers
                     _context,
                     shareAccountId: null,
                     memberId: id,
-                    reseedIdentities: true);
+                    reseedIdentities: false);
 
-                // Ensure Member row is physically removed if still tracked
+                // Ensure Member row is physically removed atomically — NEVER leave a ghost MemberID/MemberCode row!
                 var stillExists = await _context.Members.FindAsync(id);
                 if (stillExists != null)
                 {
+                    await ShareCleanupHelper.TryUnlinkLegacySqlMemberReferencesAsync(_context, id);
                     _context.Members.Remove(stillExists);
                     await _context.SaveChangesAsync();
                 }
 
+                if (transaction != null)
+                {
+                    await transaction.CommitAsync();
+                }
+
+                await ShareCleanupHelper.TryReseedShareAndMemberIdentitiesAsync(_context);
                 InvalidateCustomerCache();
 
                 string memberName = member.Customer != null ? $"{member.Customer.FirstName} {member.Customer.LastName}".Trim() : "Member";
@@ -1346,8 +1352,13 @@ namespace Bhisi.Api.Controllers
             }
             catch (Exception ex)
             {
+                if (transaction != null) await transaction.RollbackAsync();
                 string detailedError = ex.InnerException?.Message ?? ex.Message;
                 return BadRequest(new { message = "सभासद डिलीट करताना त्रुटी आली: " + detailedError });
+            }
+            finally
+            {
+                if (transaction != null) await transaction.DisposeAsync();
             }
         }
 
@@ -1588,8 +1599,12 @@ namespace Bhisi.Api.Controllers
         public async Task<IActionResult> GetDeceasedClaimInfo(int id)
         {
             var (_, _, userBranchId, _, isHeadOfficeAdmin) = GetCurrentUserContext();
-            var member = await _context.Members.AsNoTracking().Include(m => m.Customer).FirstOrDefaultAsync(m => m.MemberID == id);
+            var member = await _context.Members.AsNoTracking().Include(m => m.Customer)
+                .FirstOrDefaultAsync(m => !m.IsDeleted && m.MemberID == id)
+                ?? await _context.Members.AsNoTracking().Include(m => m.Customer)
+                    .FirstOrDefaultAsync(m => !m.IsDeleted && m.CustomerID == id);
             if (member == null) return NotFound("Member not found.");
+            int resolvedMemberId = member.MemberID;
 
             if (!isHeadOfficeAdmin && member.BranchID != userBranchId)
             {
@@ -1615,14 +1630,14 @@ namespace Bhisi.Api.Controllers
                     .SumAsync(p => p.TotalDepositedAmount)
                 : 0m;
 
-            var shareAccount = await _context.ShareAccounts.FirstOrDefaultAsync(s => s.MemberId == id);
+            var shareAccount = await _context.ShareAccounts.FirstOrDefaultAsync(s => s.MemberId == resolvedMemberId);
             var shareAmount = shareAccount?.TotalShareAmount ?? 0;
             var shareCount = shareAccount?.TotalShareCount ?? 0;
 
             var totalGrossAssets = savingsBalance + fdBalance + rdBalance + pigmyBalance + shareAmount;
 
             var loanLiability = await _context.LoanAccounts
-                .Where(l => l.MemberID == id && l.Status != "Closed")
+                .Where(l => (l.MemberID == resolvedMemberId || (member.CustomerID != null && l.CustomerID == member.CustomerID)) && l.Status != "Closed")
                 .SumAsync(l => l.PrincipalBalance + l.InterestBalance + l.OverdueInterestBalance);
 
             int? memCustId = member.CustomerID;

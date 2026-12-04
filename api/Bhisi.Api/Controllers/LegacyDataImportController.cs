@@ -272,15 +272,16 @@ namespace Bhisi.Api.Controllers
                                 _context.Customers.Add(customer);
                                 await _context.SaveChangesAsync();
 
+                                // Keep MemberCode = null on legacy customer import until actual Share Capital is allotted/imported
                                 _context.Members.Add(new Member
                                 {
                                     CustomerID = customer.CustomerID,
                                     BranchID = 1,
                                     LegacyMemberNo = !string.IsNullOrWhiteSpace(empCode) ? empCode : legacyStr,
-                                    MemberCode = "M" + legacyId,
+                                    MemberCode = null,
                                     JoiningDate = DateTime.Today,
                                     Status = "Active",
-                                    MembershipType = "Regular"
+                                    MembershipType = "Nominal"
                                 });
                                 importedMembers++;
                             }

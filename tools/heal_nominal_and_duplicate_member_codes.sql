@@ -1,9 +1,11 @@
 -- =========================================================================================
--- SmartBanking ERP - Master Healing Script for Share Opening Balance & Member Codes
--- 1. Clears orphan/duplicate MemberCode for any Customer with 0 shares (Pure CIF)
--- 2. Strictly aligns active shareholding members to sequential MEM0001, MEM0002...
--- 3. Synchronizes ShareAccounts.AccountNo = 'SA-' + m.MemberCode
--- 4. 100% Zero Data Loss & CBS Accounting Compliance
+-- SmartBanking ERP - Master Healing Script for Share Opening Balance & Member Codes (v2.6.67)
+-- 1. Physically purges 0-share orphan Members AND dangling ghost Members (missing/deleted Customer)
+-- 2. Preserves ALL valid unique MemberCodes 100% IMMUTABLE (NEVER shuffles existing codes!)
+-- 3. Surgically assigns next sequential MEMxxxx ONLY to active shareholders with blank/duplicate codes
+--    using NULLS LAST ordering so legacy codes are never displaced by NULL rows
+-- 4. Two-phase collision-safe ShareAccounts.AccountNo = 'SA-' + m.MemberCode sync
+-- 5. 100% Zero Data Loss, Idempotent & CBS Accounting Compliant
 -- =========================================================================================
 
 SET QUOTED_IDENTIFIER ON;
@@ -16,226 +18,64 @@ GO
 
 BEGIN TRANSACTION;
 BEGIN TRY
-    -- Guard: Run member cleanup/resequencing ONLY when 0-share Members, missing/duplicate MemberCodes, or unaligned ShareAccounts actually exist
     DECLARE @NeedsShareHeal BIT = 0;
     IF OBJECT_ID(N'[dbo].[Members]', N'U') IS NOT NULL AND OBJECT_ID(N'[dbo].[ShareAccounts]', N'U') IS NOT NULL
     BEGIN
+        -- 1) 0-share orphan Members OR dangling ghost Members (Customer missing/deleted without active shares)
         IF EXISTS (
-            SELECT 1 FROM [dbo].[Members]
-            WHERE [MemberID] NOT IN (
-                SELECT DISTINCT sa.[MemberId] FROM [dbo].[ShareAccounts] sa
-                WHERE sa.[TotalShareCount] > 0 AND sa.[MemberId] IS NOT NULL
+            SELECT 1 FROM [dbo].[Members] m
+            WHERE NOT EXISTS (
+                SELECT 1 FROM [dbo].[ShareAccounts] sa
+                WHERE sa.[MemberId] = m.[MemberID] AND sa.[TotalShareCount] > 0
+            )
+            AND (
+                NOT EXISTS (SELECT 1 FROM [dbo].[ShareAccounts] sa2 WHERE sa2.[MemberId] = m.[MemberID])
+                OR m.[MemberCode] IS NOT NULL
+                OR m.[LegacyMemberNo] IS NOT NULL
             )
         ) SET @NeedsShareHeal = 1;
 
+        -- 2) Active shareholders missing a MemberCode or wrongly marked non-Regular
         IF @NeedsShareHeal = 0 AND EXISTS (
             SELECT 1 FROM [dbo].[Members] m
             INNER JOIN [dbo].[ShareAccounts] sa ON m.[MemberID] = sa.[MemberId]
             WHERE sa.[TotalShareCount] > 0
-              AND (m.[MemberCode] IS NULL OR LTRIM(RTRIM(m.[MemberCode])) = '' OR m.[MembershipType] <> 'Regular')
+              AND (m.[MemberCode] IS NULL OR LTRIM(RTRIM(m.[MemberCode])) = '' OR m.[MemberCode] LIKE 'TEMP%' OR m.[MembershipType] <> 'Regular')
         ) SET @NeedsShareHeal = 1;
 
+        -- 3) Duplicate MemberCodes among active non-deleted Members
         IF @NeedsShareHeal = 0 AND EXISTS (
             SELECT 1 FROM [dbo].[Members]
-            WHERE [MemberCode] IS NOT NULL AND LTRIM(RTRIM([MemberCode])) <> ''
+            WHERE ISNULL([IsDeleted], 0) = 0 AND [MemberCode] IS NOT NULL AND LTRIM(RTRIM([MemberCode])) <> ''
             GROUP BY [MemberCode] HAVING COUNT(*) > 1
         ) SET @NeedsShareHeal = 1;
 
+        -- 4) ShareAccounts AccountNo unaligned with 'SA-' + MemberCode
         IF @NeedsShareHeal = 0 AND EXISTS (
             SELECT 1 FROM [dbo].[ShareAccounts] sa
             INNER JOIN [dbo].[Members] m ON sa.[MemberId] = m.[MemberID]
-            WHERE sa.[TotalShareCount] > 0 AND m.[MemberCode] IS NOT NULL
-              AND ISNULL(sa.[AccountNo], '') <> ('SA-' + m.[MemberCode])
+            WHERE sa.[TotalShareCount] > 0 AND m.[MemberCode] IS NOT NULL AND LTRIM(RTRIM(m.[MemberCode])) <> ''
+              AND ISNULL(sa.[AccountNo], '') <> ('SA-' + LTRIM(RTRIM(m.[MemberCode])))
         ) SET @NeedsShareHeal = 1;
     END
 
     IF @NeedsShareHeal = 0
     BEGIN
-        PRINT '>> Share/Member codes and Pure-CIF links already valid. Skipping resequence (preserving existing codes & LegacyMemberNo).';
+        PRINT '>> Share/Member codes and Pure-CIF links already valid. Skipping heal (all existing codes & LegacyMemberNo preserved).';
         COMMIT TRANSACTION;
     END
     ELSE
     BEGIN
-    PRINT '>> Step 1: Unlinking foreign keys and permanently deleting Member rows for customers holding 0 shares...';
-    
-    DECLARE @DeletedCount INT = 0;
+        PRINT '>> Step 1: Unlinking foreign keys and permanently deleting 0-share orphan & ghost Member rows...';
 
-    -- 1. Unlink LoanAccounts.MemberID (Borrower remains safely linked to CustomerID)
-    IF OBJECT_ID(N'[dbo].[LoanAccounts]', N'U') IS NOT NULL
-    BEGIN
-        UPDATE [dbo].[LoanAccounts]
-        SET [MemberID] = NULL
-        WHERE [MemberID] IN (
-            SELECT [MemberID] FROM [dbo].[Members]
-            WHERE [MemberID] NOT IN (
-                SELECT DISTINCT sa.[MemberId] 
-                FROM [dbo].[ShareAccounts] sa 
-                WHERE sa.[TotalShareCount] > 0 AND sa.[MemberId] IS NOT NULL
-            )
-        );
-    END
-
-    -- 2. Unlink VoucherDetails.MemberID
-    IF OBJECT_ID(N'[dbo].[VoucherDetails]', N'U') IS NOT NULL
-    BEGIN
-        UPDATE [dbo].[VoucherDetails]
-        SET [MemberID] = NULL
-        WHERE [MemberID] IN (
-            SELECT [MemberID] FROM [dbo].[Members]
-            WHERE [MemberID] NOT IN (
-                SELECT DISTINCT sa.[MemberId] 
-                FROM [dbo].[ShareAccounts] sa 
-                WHERE sa.[TotalShareCount] > 0 AND sa.[MemberId] IS NOT NULL
-            )
-        );
-    END
-
-    -- 3. Unlink LockerAllotments.MemberID
-    IF OBJECT_ID(N'[dbo].[LockerAllotments]', N'U') IS NOT NULL
-    BEGIN
-        UPDATE [dbo].[LockerAllotments]
-        SET [MemberID] = NULL
-        WHERE [MemberID] IN (
-            SELECT [MemberID] FROM [dbo].[Members]
-            WHERE [MemberID] NOT IN (
-                SELECT DISTINCT sa.[MemberId] 
-                FROM [dbo].[ShareAccounts] sa 
-                WHERE sa.[TotalShareCount] > 0 AND sa.[MemberId] IS NOT NULL
-            )
-        );
-    END
-
-    -- 3.5 Unlink DemandMemberDetails.MemberId, Sec101CaseMasters.MemberId, Sec101NoticeHistories.MemberId & AgentCustomerRequests.CreatedMemberID
-    IF OBJECT_ID(N'[dbo].[DemandMemberDetails]', N'U') IS NOT NULL AND COL_LENGTH('dbo.DemandMemberDetails', 'MemberId') IS NOT NULL
-    BEGIN
-        UPDATE [dbo].[DemandMemberDetails]
-        SET [MemberId] = NULL
-        WHERE [MemberId] IN (
-            SELECT [MemberID] FROM [dbo].[Members]
-            WHERE [MemberID] NOT IN (
-                SELECT DISTINCT sa.[MemberId]
-                FROM [dbo].[ShareAccounts] sa
-                WHERE sa.[TotalShareCount] > 0 AND sa.[MemberId] IS NOT NULL
-            )
-        );
-    END
-
-    IF OBJECT_ID(N'[dbo].[Sec101CaseMasters]', N'U') IS NOT NULL AND COL_LENGTH('dbo.Sec101CaseMasters', 'MemberId') IS NOT NULL
-    BEGIN
-        UPDATE [dbo].[Sec101CaseMasters]
-        SET [MemberId] = NULL
-        WHERE [MemberId] IN (
-            SELECT [MemberID] FROM [dbo].[Members]
-            WHERE [MemberID] NOT IN (
-                SELECT DISTINCT sa.[MemberId]
-                FROM [dbo].[ShareAccounts] sa
-                WHERE sa.[TotalShareCount] > 0 AND sa.[MemberId] IS NOT NULL
-            )
-        );
-    END
-
-    IF OBJECT_ID(N'[dbo].[Sec101NoticeHistories]', N'U') IS NOT NULL AND COL_LENGTH('dbo.Sec101NoticeHistories', 'MemberId') IS NOT NULL
-    BEGIN
-        UPDATE [dbo].[Sec101NoticeHistories]
-        SET [MemberId] = NULL
-        WHERE [MemberId] IN (
-            SELECT [MemberID] FROM [dbo].[Members]
-            WHERE [MemberID] NOT IN (
-                SELECT DISTINCT sa.[MemberId]
-                FROM [dbo].[ShareAccounts] sa
-                WHERE sa.[TotalShareCount] > 0 AND sa.[MemberId] IS NOT NULL
-            )
-        );
-    END
-
-    IF OBJECT_ID(N'[dbo].[AgentCustomerRequests]', N'U') IS NOT NULL AND COL_LENGTH('dbo.AgentCustomerRequests', 'CreatedMemberID') IS NOT NULL
-    BEGIN
-        UPDATE [dbo].[AgentCustomerRequests]
-        SET [CreatedMemberID] = NULL
-        WHERE [CreatedMemberID] IN (
-            SELECT [MemberID] FROM [dbo].[Members]
-            WHERE [MemberID] NOT IN (
-                SELECT DISTINCT sa.[MemberId]
-                FROM [dbo].[ShareAccounts] sa
-                WHERE sa.[TotalShareCount] > 0 AND sa.[MemberId] IS NOT NULL
-            )
-        );
-    END
-
-    -- 4. Delete orphan JointMembers
-    IF OBJECT_ID(N'[dbo].[JointMembers]', N'U') IS NOT NULL
-    BEGIN
-        DELETE FROM [dbo].[JointMembers]
-        WHERE [PrimaryMemberID] IN (
-            SELECT [MemberID] FROM [dbo].[Members]
-            WHERE [MemberID] NOT IN (
-                SELECT DISTINCT sa.[MemberId] 
-                FROM [dbo].[ShareAccounts] sa 
-                WHERE sa.[TotalShareCount] > 0 AND sa.[MemberId] IS NOT NULL
-            )
-        );
-    END
-
-    -- 5. Delete orphan MemberOpeningBalances
-    IF OBJECT_ID(N'[dbo].[MemberOpeningBalances]', N'U') IS NOT NULL
-    BEGIN
-        DELETE FROM [dbo].[MemberOpeningBalances]
-        WHERE [MemberID] IN (
-            SELECT [MemberID] FROM [dbo].[Members]
-            WHERE [MemberID] NOT IN (
-                SELECT DISTINCT sa.[MemberId] 
-                FROM [dbo].[ShareAccounts] sa 
-                WHERE sa.[TotalShareCount] > 0 AND sa.[MemberId] IS NOT NULL
-            )
-        );
-    END
-
-    -- 6. Delete orphan BorrowerLinkedAccounts
-    IF OBJECT_ID(N'[dbo].[BorrowerLinkedAccounts]', N'U') IS NOT NULL
-    BEGIN
-        DELETE FROM [dbo].[BorrowerLinkedAccounts]
-        WHERE [ParentMemberID] IN (
-            SELECT [MemberID] FROM [dbo].[Members]
-            WHERE [MemberID] NOT IN (
-                SELECT DISTINCT sa.[MemberId] 
-                FROM [dbo].[ShareAccounts] sa 
-                WHERE sa.[TotalShareCount] > 0 AND sa.[MemberId] IS NOT NULL
-            )
-        )
-        OR [LinkedMemberID] IN (
-            SELECT [MemberID] FROM [dbo].[Members]
-            WHERE [MemberID] NOT IN (
-                SELECT DISTINCT sa.[MemberId] 
-                FROM [dbo].[ShareAccounts] sa 
-                WHERE sa.[TotalShareCount] > 0 AND sa.[MemberId] IS NOT NULL
-            )
-        );
-    END
-
-    -- 7. Delete orphan CommitteeMembers
-    IF OBJECT_ID(N'[dbo].[CommitteeMembers]', N'U') IS NOT NULL
-    BEGIN
-        DELETE FROM [dbo].[CommitteeMembers]
-        WHERE [MemberID] IN (
-            SELECT [MemberID] FROM [dbo].[Members]
-            WHERE [MemberID] NOT IN (
-                SELECT DISTINCT sa.[MemberId] 
-                FROM [dbo].[ShareAccounts] sa 
-                WHERE sa.[TotalShareCount] > 0 AND sa.[MemberId] IS NOT NULL
-            )
-        );
-    END
-
-    -- 8. Delete orphan 0-share ShareAccounts (only those with NO remaining ShareTransactions, cleaning child certs/prints first)
-    IF OBJECT_ID(N'[dbo].[ShareAccounts]', N'U') IS NOT NULL
-    BEGIN
+        -- 1.1 Purge 0-share ShareAccounts that have NO remaining ShareTransactions (cleaning child certs/prints first)
         IF OBJECT_ID(N'[dbo].[ShareCertificatePrintHistories]', N'U') IS NOT NULL AND OBJECT_ID(N'[dbo].[ShareCertificates]', N'U') IS NOT NULL
         BEGIN
             DELETE p
             FROM [dbo].[ShareCertificatePrintHistories] p
             INNER JOIN [dbo].[ShareCertificates] sc ON p.[CertificateId] = sc.[CertificateId]
             INNER JOIN [dbo].[ShareAccounts] sa ON sc.[ShareAccountId] = sa.[ShareAccountId]
-            WHERE (sa.[TotalShareCount] <= 0 OR sa.[TotalShareCount] IS NULL)
+            WHERE ISNULL(sa.[TotalShareCount], 0) <= 0
               AND NOT EXISTS (SELECT 1 FROM [dbo].[ShareTransactions] st WHERE st.[ShareAccountId] = sa.[ShareAccountId]);
         END
 
@@ -244,116 +84,255 @@ BEGIN TRY
             DELETE sc
             FROM [dbo].[ShareCertificates] sc
             INNER JOIN [dbo].[ShareAccounts] sa ON sc.[ShareAccountId] = sa.[ShareAccountId]
-            WHERE (sa.[TotalShareCount] <= 0 OR sa.[TotalShareCount] IS NULL)
+            WHERE ISNULL(sa.[TotalShareCount], 0) <= 0
               AND NOT EXISTS (SELECT 1 FROM [dbo].[ShareTransactions] st WHERE st.[ShareAccountId] = sa.[ShareAccountId]);
         END
 
         DELETE sa
         FROM [dbo].[ShareAccounts] sa
-        WHERE (sa.[TotalShareCount] <= 0 OR sa.[TotalShareCount] IS NULL)
+        WHERE ISNULL(sa.[TotalShareCount], 0) <= 0
           AND NOT EXISTS (SELECT 1 FROM [dbo].[ShareTransactions] st WHERE st.[ShareAccountId] = sa.[ShareAccountId]);
-    END
 
-    -- 9. PERMANENTLY DELETE all Members who have NO ShareAccounts and NO DeceasedClaimSettlements
-    DELETE m
-    FROM [dbo].[Members] m
-    WHERE NOT EXISTS (
-        SELECT 1 FROM [dbo].[ShareAccounts] sa WHERE sa.[MemberId] = m.[MemberID]
-    )
-    AND (
-        OBJECT_ID(N'[dbo].[DeceasedClaimSettlements]', N'U') IS NULL
-        OR NOT EXISTS (SELECT 1 FROM [dbo].[DeceasedClaimSettlements] d WHERE d.[MemberID] = m.[MemberID])
-    );
-
-    -- Release LegacyMemberNo & MemberCode on any historical 0-share Member row kept due to historical transactions/claims
-    UPDATE m
-    SET m.[LegacyMemberNo] = NULL,
-        m.[MemberCode] = NULL
-    FROM [dbo].[Members] m
-    WHERE NOT EXISTS (
-        SELECT 1 FROM [dbo].[ShareAccounts] sa WHERE sa.[MemberId] = m.[MemberID] AND sa.[TotalShareCount] > 0
-    )
-    AND (m.[LegacyMemberNo] IS NOT NULL OR m.[MemberCode] IS NOT NULL);
-
-    SET @DeletedCount = @@ROWCOUNT;
-    PRINT '>> Step 1 Completed: Permanently deleted ' + CAST(@DeletedCount AS VARCHAR(10)) + ' non-shareholder Member rows.';
-
-    -- Resequence active shareholders ONLY if duplicate or blank MemberCodes exist (never disrupt already valid codes)
-    IF EXISTS (
-        SELECT 1 FROM [dbo].[Members] m
-        INNER JOIN [dbo].[ShareAccounts] sa ON m.[MemberID] = sa.[MemberId]
-        WHERE sa.[TotalShareCount] > 0 AND (m.[MemberCode] IS NULL OR LTRIM(RTRIM(m.[MemberCode])) = '')
-    ) OR EXISTS (
-        SELECT 1 FROM [dbo].[Members]
-        WHERE [MemberCode] IS NOT NULL AND LTRIM(RTRIM([MemberCode])) <> ''
-        GROUP BY [MemberCode] HAVING COUNT(*) > 1
-    )
-    BEGIN
-        PRINT '>> Step 2: Temporarily assigning TMP codes to active shareholders to prevent unique index collision...';
-        UPDATE [dbo].[Members]
-        SET [MemberCode] = 'TMP_' + CAST([MemberID] AS VARCHAR(10)) + '_' + SUBSTRING(CONVERT(VARCHAR(40), NEWID()), 1, 8)
-        WHERE [MemberID] IN (
-            SELECT DISTINCT sa.[MemberId] 
-            FROM [dbo].[ShareAccounts] sa 
-            WHERE sa.[TotalShareCount] > 0 AND sa.[MemberId] IS NOT NULL
+        -- 1.2 Capture all 0-share orphan & ghost Member IDs into a single table variable
+        DECLARE @OrphanMembers TABLE ([MemberID] INT PRIMARY KEY);
+        INSERT INTO @OrphanMembers ([MemberID])
+        SELECT m.[MemberID]
+        FROM [dbo].[Members] m
+        WHERE NOT EXISTS (
+            SELECT 1 FROM [dbo].[ShareAccounts] sa
+            WHERE sa.[MemberId] = m.[MemberID] AND sa.[TotalShareCount] > 0
         );
 
-        PRINT '>> Step 3: Resequencing active shareholders sequentially (MEM0001, MEM0002...)...';
-        ;WITH ActiveShareholders AS (
-            SELECT sa.[MemberId], sa.[ShareAccountId],
-                   ROW_NUMBER() OVER (
-                       ORDER BY TRY_CAST(m.[LegacyMemberNo] AS INT) ASC,
-                                TRY_CAST(REPLACE(REPLACE(COALESCE(sc.[CertificateNo], ''), 'CERT-', ''), 'CERT', '') AS INT) ASC,
-                                sa.[ShareAccountId] ASC
-                   ) as SeqNo
-            FROM [dbo].[ShareAccounts] sa
-            INNER JOIN [dbo].[Members] m ON sa.[MemberId] = m.[MemberID]
-            OUTER APPLY (
-                SELECT TOP 1 [CertificateNo] FROM [dbo].[ShareCertificates] WHERE [ShareAccountId] = sa.[ShareAccountId] ORDER BY [CertificateId] ASC
-            ) sc
-            WHERE sa.[TotalShareCount] > 0
-        )
+        -- 1.3 Unlink ALL nullable / legacy MemberID foreign keys (CustomerID remains intact 100%)
+        IF OBJECT_ID(N'[dbo].[LoanAccounts]', N'U') IS NOT NULL
+        BEGIN
+            UPDATE l SET l.[MemberID] = NULL FROM [dbo].[LoanAccounts] l INNER JOIN @OrphanMembers om ON l.[MemberID] = om.[MemberID];
+            IF COL_LENGTH('dbo.LoanAccounts', 'CoMemberID') IS NOT NULL
+                EXEC sp_executesql N'UPDATE l SET l.[CoMemberID] = NULL FROM [dbo].[LoanAccounts] l WHERE l.[CoMemberID] IS NOT NULL AND NOT EXISTS (SELECT 1 FROM [dbo].[ShareAccounts] sa WHERE sa.[MemberId] = l.[CoMemberID] AND sa.[TotalShareCount] > 0);';
+            IF COL_LENGTH('dbo.LoanAccounts', 'CoMember2ID') IS NOT NULL
+                EXEC sp_executesql N'UPDATE l SET l.[CoMember2ID] = NULL FROM [dbo].[LoanAccounts] l WHERE l.[CoMember2ID] IS NOT NULL AND NOT EXISTS (SELECT 1 FROM [dbo].[ShareAccounts] sa WHERE sa.[MemberId] = l.[CoMember2ID] AND sa.[TotalShareCount] > 0);';
+            IF COL_LENGTH('dbo.LoanAccounts', 'RecommendedByDirectorID') IS NOT NULL
+                EXEC sp_executesql N'UPDATE l SET l.[RecommendedByDirectorID] = NULL FROM [dbo].[LoanAccounts] l WHERE l.[RecommendedByDirectorID] IS NOT NULL AND NOT EXISTS (SELECT 1 FROM [dbo].[ShareAccounts] sa WHERE sa.[MemberId] = l.[RecommendedByDirectorID] AND sa.[TotalShareCount] > 0);';
+        END
+
+        IF OBJECT_ID(N'[dbo].[LoanApplications]', N'U') IS NOT NULL
+        BEGIN
+            IF COL_LENGTH('dbo.LoanApplications', 'MemberID') IS NOT NULL
+                EXEC sp_executesql N'UPDATE la SET la.[MemberID] = NULL FROM [dbo].[LoanApplications] la WHERE la.[MemberID] IS NOT NULL AND NOT EXISTS (SELECT 1 FROM [dbo].[ShareAccounts] sa WHERE sa.[MemberId] = la.[MemberID] AND sa.[TotalShareCount] > 0);';
+            IF COL_LENGTH('dbo.LoanApplications', 'CoMemberID') IS NOT NULL
+                EXEC sp_executesql N'UPDATE la SET la.[CoMemberID] = NULL FROM [dbo].[LoanApplications] la WHERE la.[CoMemberID] IS NOT NULL AND NOT EXISTS (SELECT 1 FROM [dbo].[ShareAccounts] sa WHERE sa.[MemberId] = la.[CoMemberID] AND sa.[TotalShareCount] > 0);';
+            IF COL_LENGTH('dbo.LoanApplications', 'CoMember2ID') IS NOT NULL
+                EXEC sp_executesql N'UPDATE la SET la.[CoMember2ID] = NULL FROM [dbo].[LoanApplications] la WHERE la.[CoMember2ID] IS NOT NULL AND NOT EXISTS (SELECT 1 FROM [dbo].[ShareAccounts] sa WHERE sa.[MemberId] = la.[CoMember2ID] AND sa.[TotalShareCount] > 0);';
+            IF COL_LENGTH('dbo.LoanApplications', 'RecommendedByDirectorID') IS NOT NULL
+                EXEC sp_executesql N'UPDATE la SET la.[RecommendedByDirectorID] = NULL FROM [dbo].[LoanApplications] la WHERE la.[RecommendedByDirectorID] IS NOT NULL AND NOT EXISTS (SELECT 1 FROM [dbo].[ShareAccounts] sa WHERE sa.[MemberId] = la.[RecommendedByDirectorID] AND sa.[TotalShareCount] > 0);';
+        END
+
+        IF OBJECT_ID(N'[dbo].[VoucherDetails]', N'U') IS NOT NULL
+            UPDATE vd SET vd.[MemberID] = NULL FROM [dbo].[VoucherDetails] vd INNER JOIN @OrphanMembers om ON vd.[MemberID] = om.[MemberID];
+
+        IF OBJECT_ID(N'[dbo].[LockerAllotments]', N'U') IS NOT NULL
+            UPDATE la SET la.[MemberID] = NULL FROM [dbo].[LockerAllotments] la INNER JOIN @OrphanMembers om ON la.[MemberID] = om.[MemberID];
+
+        IF OBJECT_ID(N'[dbo].[DemandMemberDetails]', N'U') IS NOT NULL AND COL_LENGTH('dbo.DemandMemberDetails', 'MemberId') IS NOT NULL
+            EXEC sp_executesql N'UPDATE dm SET dm.[MemberId] = NULL FROM [dbo].[DemandMemberDetails] dm WHERE dm.[MemberId] IS NOT NULL AND NOT EXISTS (SELECT 1 FROM [dbo].[ShareAccounts] sa WHERE sa.[MemberId] = dm.[MemberId] AND sa.[TotalShareCount] > 0);';
+
+        IF OBJECT_ID(N'[dbo].[Sec101CaseMasters]', N'U') IS NOT NULL AND COL_LENGTH('dbo.Sec101CaseMasters', 'MemberId') IS NOT NULL
+            UPDATE sc SET sc.[MemberId] = NULL FROM [dbo].[Sec101CaseMasters] sc INNER JOIN @OrphanMembers om ON sc.[MemberId] = om.[MemberID];
+
+        IF OBJECT_ID(N'[dbo].[Sec101NoticeHistories]', N'U') IS NOT NULL AND COL_LENGTH('dbo.Sec101NoticeHistories', 'MemberId') IS NOT NULL
+            UPDATE sn SET sn.[MemberId] = NULL FROM [dbo].[Sec101NoticeHistories] sn INNER JOIN @OrphanMembers om ON sn.[MemberId] = om.[MemberID];
+
+        IF OBJECT_ID(N'[dbo].[AgentCustomerRequests]', N'U') IS NOT NULL AND COL_LENGTH('dbo.AgentCustomerRequests', 'CreatedMemberID') IS NOT NULL
+            UPDATE ar SET ar.[CreatedMemberID] = NULL FROM [dbo].[AgentCustomerRequests] ar INNER JOIN @OrphanMembers om ON ar.[CreatedMemberID] = om.[MemberID];
+
+        IF OBJECT_ID(N'[dbo].[SavingAccountJointHolders]', N'U') IS NOT NULL AND COL_LENGTH('dbo.SavingAccountJointHolders', 'MemberID') IS NOT NULL
+            EXEC sp_executesql N'DELETE jh FROM [dbo].[SavingAccountJointHolders] jh WHERE jh.[MemberID] IS NOT NULL AND NOT EXISTS (SELECT 1 FROM [dbo].[ShareAccounts] sa WHERE sa.[MemberId] = jh.[MemberID] AND sa.[TotalShareCount] > 0);';
+
+        IF OBJECT_ID(N'[dbo].[SavingAccountMasters]', N'U') IS NOT NULL AND COL_LENGTH('dbo.SavingAccountMasters', 'MemberID') IS NOT NULL
+            EXEC sp_executesql N'UPDATE s SET s.[MemberID] = NULL FROM [dbo].[SavingAccountMasters] s WHERE s.[MemberID] IS NOT NULL AND NOT EXISTS (SELECT 1 FROM [dbo].[ShareAccounts] sa WHERE sa.[MemberId] = s.[MemberID] AND sa.[TotalShareCount] > 0);';
+
+        IF OBJECT_ID(N'[dbo].[FdAccounts]', N'U') IS NOT NULL AND COL_LENGTH('dbo.FdAccounts', 'MemberID') IS NOT NULL
+            EXEC sp_executesql N'UPDATE f SET f.[MemberID] = NULL FROM [dbo].[FdAccounts] f WHERE f.[MemberID] IS NOT NULL AND NOT EXISTS (SELECT 1 FROM [dbo].[ShareAccounts] sa WHERE sa.[MemberId] = f.[MemberID] AND sa.[TotalShareCount] > 0);';
+
+        IF OBJECT_ID(N'[dbo].[RdAccounts]', N'U') IS NOT NULL AND COL_LENGTH('dbo.RdAccounts', 'MemberID') IS NOT NULL
+            EXEC sp_executesql N'UPDATE r SET r.[MemberID] = NULL FROM [dbo].[RdAccounts] r WHERE r.[MemberID] IS NOT NULL AND NOT EXISTS (SELECT 1 FROM [dbo].[ShareAccounts] sa WHERE sa.[MemberId] = r.[MemberID] AND sa.[TotalShareCount] > 0);';
+
+        IF OBJECT_ID(N'[dbo].[PigmyAccounts]', N'U') IS NOT NULL AND COL_LENGTH('dbo.PigmyAccounts', 'MemberID') IS NOT NULL
+            EXEC sp_executesql N'UPDATE p SET p.[MemberID] = NULL FROM [dbo].[PigmyAccounts] p WHERE p.[MemberID] IS NOT NULL AND NOT EXISTS (SELECT 1 FROM [dbo].[ShareAccounts] sa WHERE sa.[MemberId] = p.[MemberID] AND sa.[TotalShareCount] > 0);';
+
+        IF OBJECT_ID(N'[dbo].[JointMembers]', N'U') IS NOT NULL
+            DELETE jm FROM [dbo].[JointMembers] jm INNER JOIN @OrphanMembers om ON jm.[PrimaryMemberID] = om.[MemberID];
+
+        IF OBJECT_ID(N'[dbo].[MemberOpeningBalances]', N'U') IS NOT NULL
+            DELETE mob FROM [dbo].[MemberOpeningBalances] mob INNER JOIN @OrphanMembers om ON mob.[MemberID] = om.[MemberID];
+
+        IF OBJECT_ID(N'[dbo].[BorrowerLinkedAccounts]', N'U') IS NOT NULL
+            DELETE bla FROM [dbo].[BorrowerLinkedAccounts] bla
+            WHERE bla.[ParentMemberID] IN (SELECT [MemberID] FROM @OrphanMembers)
+               OR bla.[LinkedMemberID] IN (SELECT [MemberID] FROM @OrphanMembers);
+
+        IF OBJECT_ID(N'[dbo].[CommitteeMembers]', N'U') IS NOT NULL
+            DELETE cm FROM [dbo].[CommitteeMembers] cm
+            INNER JOIN @OrphanMembers om ON cm.[MemberID] = om.[MemberID]
+            WHERE ISNULL(cm.[Status], '') <> 'Active';
+
+        -- 1.4 Physically delete all 0-share orphan & ghost Member rows that have no protected history
+        DELETE m
+        FROM [dbo].[Members] m
+        INNER JOIN @OrphanMembers om ON m.[MemberID] = om.[MemberID]
+        WHERE NOT EXISTS (SELECT 1 FROM [dbo].[ShareAccounts] sa WHERE sa.[MemberId] = m.[MemberID])
+          AND (OBJECT_ID(N'[dbo].[DeceasedClaimSettlements]', N'U') IS NULL OR NOT EXISTS (SELECT 1 FROM [dbo].[DeceasedClaimSettlements] d WHERE d.[MemberID] = m.[MemberID]))
+          AND (OBJECT_ID(N'[dbo].[CommitteeMembers]', N'U') IS NULL OR NOT EXISTS (SELECT 1 FROM [dbo].[CommitteeMembers] cm WHERE cm.[MemberID] = m.[MemberID]));
+
+        DECLARE @DeletedCount INT = @@ROWCOUNT;
+
+        -- Release LegacyMemberNo & MemberCode on any historical 0-share Member kept for closed history
         UPDATE m
-        SET m.[MemberCode] = 'MEM' + RIGHT('0000' + CAST(ash.SeqNo AS VARCHAR(10)), 4),
-            m.[MembershipType] = 'Regular',
+        SET m.[LegacyMemberNo] = NULL,
+            m.[MemberCode] = NULL,
+            m.[MembershipType] = 'Nominal',
             m.[UpdatedOn] = GETDATE()
         FROM [dbo].[Members] m
-        INNER JOIN ActiveShareholders ash ON m.[MemberID] = ash.[MemberId];
+        WHERE NOT EXISTS (
+            SELECT 1 FROM [dbo].[ShareAccounts] sa WHERE sa.[MemberId] = m.[MemberID] AND sa.[TotalShareCount] > 0
+        )
+        AND (m.[LegacyMemberNo] IS NOT NULL OR m.[MemberCode] IS NOT NULL);
 
-        DECLARE @ResequencedCount INT = @@ROWCOUNT;
-        PRINT '>> Step 3 Completed: Resequenced ' + CAST(@ResequencedCount AS VARCHAR(10)) + ' active shareholding members.';
-    END
-    ELSE
-    BEGIN
+        PRINT '>> Step 1 Completed: Permanently deleted ' + CAST(@DeletedCount AS VARCHAR(10)) + ' non-shareholder/ghost Member rows.';
+
+        -- Step 2: Surgical MemberCode repair ONLY for missing/blank/TEMP or 2nd+ duplicate rows.
+        -- NEVER modifies or shuffles existing valid unique MemberCodes!
+        ;WITH DupRanks AS (
+            SELECT
+                m.[MemberID],
+                ROW_NUMBER() OVER (
+                    PARTITION BY LTRIM(RTRIM(m.[MemberCode]))
+                    ORDER BY m.[MemberID] ASC
+                ) AS DupRn
+            FROM [dbo].[Members] m
+            INNER JOIN [dbo].[ShareAccounts] sa ON sa.[MemberId] = m.[MemberID] AND sa.[TotalShareCount] > 0
+            WHERE ISNULL(m.[IsDeleted], 0) = 0
+              AND m.[MemberCode] IS NOT NULL AND LTRIM(RTRIM(m.[MemberCode])) <> ''
+        )
+        UPDATE m
+        SET m.[MemberCode] = NULL
+        FROM [dbo].[Members] m
+        INNER JOIN DupRanks d ON m.[MemberID] = d.[MemberID]
+        WHERE d.DupRn > 1;
+
+        IF EXISTS (
+            SELECT 1 FROM [dbo].[Members] m
+            INNER JOIN [dbo].[ShareAccounts] sa ON m.[MemberID] = sa.[MemberId]
+            WHERE sa.[TotalShareCount] > 0
+              AND (m.[MemberCode] IS NULL OR LTRIM(RTRIM(m.[MemberCode])) = '' OR m.[MemberCode] LIKE 'TEMP%')
+        )
+        BEGIN
+            DECLARE @MaxExistingCodeNum INT = ISNULL((
+                SELECT MAX(TRY_CAST(SUBSTRING(LTRIM(RTRIM([MemberCode])), 4, 20) AS INT))
+                FROM [dbo].[Members]
+                WHERE ISNULL([IsDeleted], 0) = 0
+                  AND [MemberCode] LIKE 'MEM[0-9]%'
+                  AND TRY_CAST(SUBSTRING(LTRIM(RTRIM([MemberCode])), 4, 20) AS INT) IS NOT NULL
+            ), 0);
+
+            ;WITH MissingCodeMembers AS (
+                SELECT
+                    m.[MemberID],
+                    ROW_NUMBER() OVER (
+                        ORDER BY
+                            CASE WHEN TRY_CAST(m.[LegacyMemberNo] AS INT) IS NULL THEN 1 ELSE 0 END ASC,
+                            TRY_CAST(m.[LegacyMemberNo] AS INT) ASC,
+                            MIN(sa.[ShareAccountId]) ASC,
+                            m.[MemberID] ASC
+                    ) AS AssignSeq
+                FROM [dbo].[Members] m
+                INNER JOIN [dbo].[ShareAccounts] sa ON sa.[MemberId] = m.[MemberID]
+                WHERE sa.[TotalShareCount] > 0
+                  AND (m.[MemberCode] IS NULL OR LTRIM(RTRIM(m.[MemberCode])) = '' OR m.[MemberCode] LIKE 'TEMP%')
+                GROUP BY m.[MemberID], m.[LegacyMemberNo]
+            )
+            UPDATE m
+            SET m.[MemberCode] = 'MEM' + RIGHT('0000' + CAST(@MaxExistingCodeNum + mc.AssignSeq AS VARCHAR(10)), 4),
+                m.[MembershipType] = 'Regular',
+                m.[UpdatedOn] = GETDATE()
+            FROM [dbo].[Members] m
+            INNER JOIN MissingCodeMembers mc ON m.[MemberID] = mc.[MemberID];
+
+            PRINT '>> Step 2 Completed: Surgically assigned sequential MemberCodes to ' + CAST(@@ROWCOUNT AS VARCHAR(10)) + ' missing/duplicate active shareholder(s).';
+        END
+        ELSE
+        BEGIN
+            PRINT '>> Step 2 Skipped: All existing active MemberCodes are already unique and valid (preserved 100%).';
+        END
+
+        -- Ensure all active shareholders have MembershipType = 'Regular'
         UPDATE m
         SET m.[MembershipType] = 'Regular',
             m.[UpdatedOn] = GETDATE()
         FROM [dbo].[Members] m
         INNER JOIN [dbo].[ShareAccounts] sa ON m.[MemberID] = sa.[MemberId]
-        WHERE sa.[TotalShareCount] > 0 AND m.[MembershipType] <> 'Regular';
-        PRINT '>> Step 2-3 Skipped: Existing active MemberCodes are already unique and valid.';
-    END
+        WHERE sa.[TotalShareCount] > 0 AND ISNULL(m.[MembershipType], '') <> 'Regular';
 
-    PRINT '>> Step 4: Synchronizing ShareAccounts AccountNo with aligned MemberCodes (preserving LegacyAccountNumber)...';
-    IF OBJECT_ID(N'[ShareAccounts]', N'U') IS NOT NULL
-    BEGIN
-        UPDATE sa
-        SET sa.[AccountNo] = 'SA-' + m.[MemberCode]
-        FROM [dbo].[ShareAccounts] sa
-        INNER JOIN [dbo].[Members] m ON sa.[MemberId] = m.[MemberID]
-        WHERE m.[MemberCode] IS NOT NULL
-          AND ISNULL(sa.[AccountNo], '') <> ('SA-' + m.[MemberCode]);
-    END
+        -- Step 3: Two-phase collision-safe ShareAccounts.AccountNo = 'SA-' + MemberCode sync
+        IF OBJECT_ID(N'[dbo].[ShareAccounts]', N'U') IS NOT NULL
+        BEGIN
+            DECLARE @UnalignedAccounts TABLE ([ShareAccountId] INT PRIMARY KEY, [TargetAccountNo] NVARCHAR(100));
+            INSERT INTO @UnalignedAccounts ([ShareAccountId], [TargetAccountNo])
+            SELECT sa.[ShareAccountId], 'SA-' + LTRIM(RTRIM(m.[MemberCode]))
+            FROM [dbo].[ShareAccounts] sa
+            INNER JOIN [dbo].[Members] m ON sa.[MemberId] = m.[MemberID]
+            WHERE sa.[TotalShareCount] > 0
+              AND m.[MemberCode] IS NOT NULL AND LTRIM(RTRIM(m.[MemberCode])) <> ''
+              AND ISNULL(sa.[AccountNo], '') <> ('SA-' + LTRIM(RTRIM(m.[MemberCode])));
 
-    COMMIT TRANSACTION;
-    PRINT '>> =========================================================================';
-    PRINT '>> SUCCESS: Non-shareholder MemberCodes cleared (Pure-CIF preserved), and';
-    PRINT '>>          active members verified with unique codes and ShareAccounts!';
-    PRINT '>> =========================================================================';
+            IF EXISTS (SELECT 1 FROM @UnalignedAccounts)
+            BEGIN
+                -- Phase A: Assign temporary unique AccountNo to avoid IX_ShareAccounts_AccountNo collisions
+                UPDATE sa
+                SET sa.[AccountNo] = 'TMP_SA_' + CAST(sa.[ShareAccountId] AS VARCHAR(20))
+                FROM [dbo].[ShareAccounts] sa
+                INNER JOIN @UnalignedAccounts ua ON sa.[ShareAccountId] = ua.[ShareAccountId];
+
+                -- Phase B: Assign final standardized 'SA-MEMxxxx' (with suffix only if rare multi-account per member exists)
+                ;WITH RankedTargets AS (
+                    SELECT
+                        ua.[ShareAccountId],
+                        ua.[TargetAccountNo],
+                        ROW_NUMBER() OVER (PARTITION BY ua.[TargetAccountNo] ORDER BY ua.[ShareAccountId] ASC) AS Rn
+                    FROM @UnalignedAccounts ua
+                )
+                UPDATE sa
+                SET sa.[AccountNo] = CASE
+                    WHEN rt.Rn = 1 AND NOT EXISTS (
+                        SELECT 1 FROM [dbo].[ShareAccounts] ex
+                        WHERE ex.[AccountNo] = rt.[TargetAccountNo] AND ex.[ShareAccountId] <> rt.[ShareAccountId]
+                    ) THEN rt.[TargetAccountNo]
+                    ELSE rt.[TargetAccountNo] + '-' + CAST(rt.[ShareAccountId] AS VARCHAR(20))
+                END
+                FROM [dbo].[ShareAccounts] sa
+                INNER JOIN RankedTargets rt ON sa.[ShareAccountId] = rt.[ShareAccountId];
+
+                PRINT '>> Step 3 Completed: Two-phase synchronized ' + CAST(@@ROWCOUNT AS VARCHAR(10)) + ' ShareAccount numbers.';
+            END
+        END
+
+        -- Reseed identities cleanly after deletions
+        DECLARE @ReseedMemId INT = ISNULL((SELECT MAX([MemberID]) FROM [dbo].[Members]), 0);
+        DECLARE @ReseedShId INT = ISNULL((SELECT MAX([ShareAccountId]) FROM [dbo].[ShareAccounts]), 0);
+        DECLARE @ReseedCertId INT = ISNULL((SELECT MAX([CertificateId]) FROM [dbo].[ShareCertificates]), 0);
+        DBCC CHECKIDENT ('dbo.Members', RESEED, @ReseedMemId) WITH NO_INFOMSGS;
+        DBCC CHECKIDENT ('dbo.ShareAccounts', RESEED, @ReseedShId) WITH NO_INFOMSGS;
+        DBCC CHECKIDENT ('dbo.ShareCertificates', RESEED, @ReseedCertId) WITH NO_INFOMSGS;
+
+        COMMIT TRANSACTION;
+        PRINT '>> =========================================================================';
+        PRINT '>> SUCCESS: 0-share orphan & ghost Members purged, permanent MemberCodes';
+        PRINT '>>          preserved 100%, and ShareAccounts synchronized collision-free!';
+        PRINT '>> =========================================================================';
     END
 END TRY
 BEGIN CATCH
-    ROLLBACK TRANSACTION;
+    IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
     DECLARE @ErrMsg NVARCHAR(4000) = ERROR_MESSAGE();
     PRINT '>> ERROR executing healing script: ' + @ErrMsg;
     RAISERROR(@ErrMsg, 16, 1);

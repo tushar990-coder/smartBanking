@@ -122,12 +122,12 @@ if (Test-Path $sqlSource) {
     Write-Host "  -> master_vps_update_schema.sql copied as database\update_schema.sql (UTF-8 BOM)." -ForegroundColor White
 }
 
-$cleanupSource = Join-Path $workspaceRoot "tools\members_normalization_and_cleanup.sql"
-if (Test-Path $cleanupSource) {
-    $cleanupDest = Join-Path $patchFolder "database\members_normalization_and_cleanup.sql"
-    $cleanupContent = [System.IO.File]::ReadAllText($cleanupSource, [System.Text.Encoding]::UTF8)
-    [System.IO.File]::WriteAllText($cleanupDest, $cleanupContent, $utf8WithBom)
-    Write-Host "  -> members_normalization_and_cleanup.sql included in database package." -ForegroundColor White
+$memberHealSource = Join-Path $workspaceRoot "tools\heal_nominal_and_duplicate_member_codes.sql"
+if (Test-Path $memberHealSource) {
+    $memberHealDest = Join-Path $patchFolder "database\heal_nominal_and_duplicate_member_codes.sql"
+    $memberHealContent = [System.IO.File]::ReadAllText($memberHealSource, [System.Text.Encoding]::UTF8)
+    [System.IO.File]::WriteAllText($memberHealDest, $memberHealContent, $utf8WithBom)
+    Write-Host "  -> heal_nominal_and_duplicate_member_codes.sql included in database package (UTF-8 BOM)." -ForegroundColor White
 }
 
 $universalSyncSource = Join-Path $workspaceRoot "tools\Universal_Schema_Only_Sync.sql"
@@ -299,10 +299,10 @@ if (Test-Path $sqlFile) {
     Write-Host "  -> SQL script not found at '$sqlFile', skipping DB patch." -ForegroundColor Yellow
 }
 
-# Run optional members normalization if present
-$cleanupFile = Join-Path $scriptDir "database\members_normalization_and_cleanup.sql"
+# Run safe MemberCode & ghost cleanup auto-healer if present
+$cleanupFile = Join-Path $scriptDir "database\heal_nominal_and_duplicate_member_codes.sql"
 if (Test-Path $cleanupFile) {
-    Write-Host "`n  -> Applying Members table canonical 13-columns normalization..." -ForegroundColor Yellow
+    Write-Host "`n  -> Applying safe Non-Shareholder & Ghost MemberCode Auto-Heal..." -ForegroundColor Yellow
     $cleanDone = $false
     if ($config.SqlUser -and $config.SqlPassword) {
         try {

@@ -73,17 +73,20 @@ namespace Bhisi.Api.Controllers
             }
 
             var errors = new List<string>();
-            var newMembers = new List<Member>();
+            var newCustomers = new List<Customer>();
 
-            var maxId = await _context.Members.MaxAsync(m => (int?)m.MemberID) ?? 0;
             var employers = await _context.EmployerMasters.Select(e => new { e.Id, e.Name }).ToListAsync();
 
-            // Load existing codes from database for fast duplicate check
+            // Load existing legacy/CIF codes from Customers & Members for fast duplicate check
             var existingCodes = new HashSet<string>(
-                await _context.Members
-                    .Where(m => m.LegacyMemberNo != null || m.MemberCode != null)
+                (await _context.Customers
+                    .Where(c => !c.IsDeleted && c.BranchID == branchId && c.LegacyCustomerNo != null && c.LegacyCustomerNo != "")
+                    .Select(c => c.LegacyCustomerNo!)
+                    .ToListAsync())
+                .Concat(await _context.Members
+                    .Where(m => !m.IsDeleted && (m.LegacyMemberNo != null || m.MemberCode != null))
                     .Select(m => (m.LegacyMemberNo ?? m.MemberCode)!)
-                    .ToListAsync(), 
+                    .ToListAsync()),
                 StringComparer.OrdinalIgnoreCase
             );
 
@@ -168,15 +171,22 @@ namespace Bhisi.Api.Controllers
                 }
 
                 string? oldMemberCode = string.IsNullOrWhiteSpace(inputCode) ? null : (inputCode.Length > 20 ? inputCode.Substring(0, 20) : inputCode);
-                string autoMemberCode = $"MEM{(maxId + newMembers.Count + 1).ToString("D4")}";
-                string? legacyMemberNo = !string.IsNullOrWhiteSpace(row.LegacyMemberNo) 
+                string? legacyCustomerNo = !string.IsNullOrWhiteSpace(row.LegacyMemberNo)
                     ? (row.LegacyMemberNo.Length > 50 ? row.LegacyMemberNo.Substring(0, 50) : row.LegacyMemberNo)
                     : oldMemberCode;
 
+                string assignedCif = !string.IsNullOrWhiteSpace(row.CIFNo)
+                    ? (row.CIFNo.Trim().Length > 20 ? row.CIFNo.Trim().Substring(0, 20) : row.CIFNo.Trim())
+                    : await Helpers.AccountNumberHelper.ReserveNextCifAsync(_context);
+
+                // Strictly Pure-CIF architecture: Importing Customers must NEVER auto-create 0-share Members or MEMxxxx codes!
                 var customer = new Customer
                 {
                     BranchID = branchId,
-                    CIFNo = string.IsNullOrWhiteSpace(row.CIFNo) ? $"CIF{autoMemberCode}" : (row.CIFNo.Length > 20 ? row.CIFNo.Substring(0, 20) : row.CIFNo),
+                    HomeBranchID = branchId,
+                    CIFNo = assignedCif,
+                    LegacyCustomerNo = legacyCustomerNo,
+                    RegistrationDate = row.JoiningDate ?? DateTime.Today,
                     FirstName = firstName.Length > 50 ? firstName.Substring(0, 50) : firstName,
                     MiddleName = string.IsNullOrWhiteSpace(row.MiddleName) ? null : (row.MiddleName.Trim().Length > 50 ? row.MiddleName.Trim().Substring(0, 50) : row.MiddleName.Trim()),
                     LastName = lastName.Length > 50 ? lastName.Substring(0, 50) : lastName,
@@ -208,20 +218,11 @@ namespace Bhisi.Api.Controllers
                     GuardianMobileNo = string.IsNullOrWhiteSpace(row.GuardianMobileNo) ? null : (row.GuardianMobileNo.Trim().Length > 15 ? row.GuardianMobileNo.Trim().Substring(0, 15) : row.GuardianMobileNo.Trim()),
                     GuardianAddress = string.IsNullOrWhiteSpace(row.GuardianAddress) ? null : (row.GuardianAddress.Trim().Length > 500 ? row.GuardianAddress.Trim().Substring(0, 500) : row.GuardianAddress.Trim()),
                     Status = status,
-                    EmployerId = empId
+                    EmployerId = empId,
+                    IsDeleted = false
                 };
 
-                var member = new Member
-                {
-                    MemberCode = autoMemberCode,
-                    LegacyMemberNo = legacyMemberNo,
-                    JoiningDate = row.JoiningDate ?? DateTime.Today,
-                    Status = status,
-                    BranchID = branchId,
-                    Customer = customer
-                };
-
-                newMembers.Add(member);
+                newCustomers.Add(customer);
             }
 
             if (errors.Count > 0)
@@ -231,9 +232,10 @@ namespace Bhisi.Api.Controllers
 
             try
             {
-                _context.Members.AddRange(newMembers);
+                _context.Customers.AddRange(newCustomers);
                 await _context.SaveChangesAsync();
-                return Ok(new { successCount = newMembers.Count });
+                Helpers.ShareCleanupHelper.InvalidateCustomerListCache(httpContext: HttpContext);
+                return Ok(new { successCount = newCustomers.Count });
             }
             catch (DbUpdateException dbEx)
             {
@@ -310,11 +312,18 @@ namespace Bhisi.Api.Controllers
                     accountNo = "AUTO"; // Or handle your custom auto-generation here later
                 }
 
-                var member = await _context.Members.FirstOrDefaultAsync(m => m.BranchID == branchId && (m.LegacyMemberNo == row.MemberCode || m.MemberCode == row.MemberCode))
-                    ?? await _context.Members.FirstOrDefaultAsync(m => m.MemberCode == row.MemberCode);
-                if (member == null)
+                var member = await _context.Members.FirstOrDefaultAsync(m => !m.IsDeleted && m.BranchID == branchId && (m.LegacyMemberNo == row.MemberCode || m.MemberCode == row.MemberCode))
+                    ?? await _context.Members.FirstOrDefaultAsync(m => !m.IsDeleted && m.MemberCode == row.MemberCode);
+                int? resolvedSavingCustId = member?.CustomerID;
+                if (!resolvedSavingCustId.HasValue)
                 {
-                    errors.Add($"Row {rowNum}: Member with Code or Old Code '{row.MemberCode}' not found.");
+                    var matchedCust = await _context.Customers.FirstOrDefaultAsync(c => !c.IsDeleted && c.BranchID == branchId && (c.LegacyCustomerNo == row.MemberCode || c.CIFNo == row.MemberCode))
+                        ?? await _context.Customers.FirstOrDefaultAsync(c => !c.IsDeleted && c.CIFNo == row.MemberCode);
+                    resolvedSavingCustId = matchedCust?.CustomerID;
+                }
+                if (!resolvedSavingCustId.HasValue)
+                {
+                    errors.Add($"Row {rowNum}: Customer/Member with Code or Old Code '{row.MemberCode}' not found.");
                     continue;
                 }
 
@@ -361,7 +370,7 @@ namespace Bhisi.Api.Controllers
                 
                 var newAccount = new SavingAccountMaster
                 {
-                    CustomerID = member.CustomerID ?? 1,
+                    CustomerID = resolvedSavingCustId.Value,
                     AccountNo = accountNo,
                     SavingSchemeID = matchedRowScheme?.SettingID,
                     AccountType = row.AccountType,
@@ -476,11 +485,34 @@ namespace Bhisi.Api.Controllers
                     accountNo = "AUTO"; 
                 }
 
-                var member = await _context.Members.FirstOrDefaultAsync(m => m.BranchID == branchId && (m.LegacyMemberNo == row.MemberCode || m.MemberCode == row.MemberCode))
-                    ?? await _context.Members.FirstOrDefaultAsync(m => m.MemberCode == row.MemberCode);
+                var member = await _context.Members.FirstOrDefaultAsync(m => !m.IsDeleted && m.BranchID == branchId && (m.LegacyMemberNo == row.MemberCode || m.MemberCode == row.MemberCode))
+                    ?? await _context.Members.FirstOrDefaultAsync(m => !m.IsDeleted && m.MemberCode == row.MemberCode);
                 if (member == null)
                 {
-                    errors.Add($"Row {rowNum}: Member with Code or Old Code '{row.MemberCode}' not found.");
+                    // Auto-enroll Pure-CIF Customer into Members ONLY now that actual Share Capital is being imported!
+                    var matchedCust = await _context.Customers.FirstOrDefaultAsync(c => !c.IsDeleted && c.BranchID == branchId && (c.LegacyCustomerNo == row.MemberCode || c.CIFNo == row.MemberCode))
+                        ?? await _context.Customers.FirstOrDefaultAsync(c => !c.IsDeleted && c.CIFNo == row.MemberCode);
+                    if (matchedCust != null)
+                    {
+                        string nextCode = await Helpers.ShareCleanupHelper.GenerateSafeNextMemberCodeAsync(_context, autoHealOrphanConflicts: true);
+                        member = new Member
+                        {
+                            CustomerID = matchedCust.CustomerID,
+                            BranchID = matchedCust.BranchID,
+                            MemberCode = nextCode,
+                            LegacyMemberNo = !string.IsNullOrWhiteSpace(matchedCust.LegacyCustomerNo) ? matchedCust.LegacyCustomerNo : row.MemberCode,
+                            JoiningDate = row.OpeningDate == default ? DateTime.Today : row.OpeningDate,
+                            MembershipType = "Regular",
+                            Status = "Active",
+                            IsDeleted = false
+                        };
+                        _context.Members.Add(member);
+                        await _context.SaveChangesAsync();
+                    }
+                }
+                if (member == null)
+                {
+                    errors.Add($"Row {rowNum}: Member/Customer with Code or Old Code '{row.MemberCode}' not found.");
                     continue;
                 }
 
@@ -527,7 +559,8 @@ namespace Bhisi.Api.Controllers
             {
                 if(acc.AccountNo == "AUTO")
                 {
-                    acc.AccountNo = $"SHR{DateTime.Now.Ticks.ToString().Substring(8, 6)}";
+                    var accMember = await _context.Members.AsNoTracking().FirstOrDefaultAsync(m => m.MemberID == acc.MemberId);
+                    acc.AccountNo = await Helpers.ShareCleanupHelper.GenerateUniqueShareAccountNoAsync(_context, accMember?.MemberCode, acc.MemberId);
                 }
             }
 

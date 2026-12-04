@@ -80,6 +80,7 @@ export default function CustomerListReport() {
   const [fromDate, setFromDate] = useState<string>('');
   const [toDate, setToDate] = useState<string>('');
   const [searchTerm, setSearchTerm] = useState<string>('');
+  const [showEngNameCol, setShowEngNameCol] = useState<boolean>(true);
 
   const isMountedRef = useRef(true);
 
@@ -197,6 +198,28 @@ export default function CustomerListReport() {
   const selectedBranchName = selectedBranchId === 'all' 
     ? 'सर्व शाखा (All Branches)' 
     : branches.find(b => String(b.branchID) === String(selectedBranchId))?.branchName || `शाखा #${selectedBranchId}`;
+
+  const hasAnyEngName = displayedRows.some((r) => Boolean(r.fullNameEng && r.fullNameEng.trim()));
+  const showEngCol = showEngNameCol && hasAnyEngName;
+  const showBranchCol = selectedBranchId === 'all' && branches.length > 1;
+  const totalTableCols = 13 + (showEngCol ? 1 : 0) + (showBranchCol ? 1 : 0);
+
+  const formatCustomerTypeMarathi = (t?: string | null) => {
+    switch ((t || 'Individual').trim()) {
+      case 'Individual': return 'वैयक्तिक';
+      case 'Joint': return 'संयुक्त';
+      case 'Proprietorship': return 'प्रोप्रायटर';
+      case 'SHG': return 'बचत गट';
+      case 'Trust': return 'संस्था';
+      default: return t || 'वैयक्तिक';
+    }
+  };
+
+  const formatCleanAddress = (r: CustomerReportRowDto) => {
+    const addr = (r.address || '').trim();
+    if (!addr) return '-';
+    return addr;
+  };
 
   const periodText = fromDate && toDate
     ? `कालावधी: ${formatDisplayDate(fromDate)} ते ${formatDisplayDate(toDate)}`
@@ -411,17 +434,30 @@ export default function CustomerListReport() {
           </div>
         </div>
 
-        {/* Compact Quick Search Bar */}
-        <div className="relative w-full">
-          <Search className="w-3.5 h-3.5 absolute left-2.5 top-2 text-gray-400" />
-          <input
-            type="text"
-            placeholder="सीआयएफ (CIF), जुना क्र., खातेदाराचे नाव, मोबाईल, आधार किंवा गावाने त्वरित शोधा..."
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && fetchData()}
-            className="w-full pl-8 pr-3 py-1 text-xs border border-gray-300 rounded focus:ring-1 focus:ring-primary focus:outline-none h-7 bg-slate-50/50 focus:bg-white transition"
-          />
+        {/* Compact Quick Search Bar + Column Toggle */}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative flex-1 min-w-[220px]">
+            <Search className="w-3.5 h-3.5 absolute left-2.5 top-2 text-gray-400" />
+            <input
+              type="text"
+              placeholder="सीआयएफ (CIF), जुना क्र., खातेदाराचे नाव, मोबाईल, आधार किंवा गावाने त्वरित शोधा..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && fetchData()}
+              className="w-full pl-8 pr-3 py-1 text-xs border border-gray-300 rounded focus:ring-1 focus:ring-primary focus:outline-none h-7 bg-slate-50/50 focus:bg-white transition"
+            />
+          </div>
+          {hasAnyEngName && (
+            <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-gray-700 cursor-pointer select-none px-2 h-7 border border-gray-300 rounded bg-slate-50">
+              <input
+                type="checkbox"
+                checked={showEngNameCol}
+                onChange={(e) => setShowEngNameCol(e.target.checked)}
+                className="accent-primary"
+              />
+              <span>इंग्रजी नाव स्तंभ दाखवा</span>
+            </label>
+          )}
         </div>
       </div>
 
@@ -489,6 +525,7 @@ export default function CustomerListReport() {
       {/* 3. AUDIT-READY CBS REPORT LAYOUT & DATA TABLE */}
       <CbsReportLayout
         defaultPaperSize="a4-landscape"
+        allowPaperSizeToggle={true}
         reportTitle="खातेदार यादी अहवाल (Customer / CIF Master Register)"
         reportSubtitle="कोर बँकिंग प्रणाली - शाखावार व केवायसी वर्गवारीनिहाय खातेदार नोंदवही"
         periodText={periodText}
@@ -506,96 +543,103 @@ export default function CustomerListReport() {
         }
       >
         <div className="overflow-x-auto">
-          <table className="w-full text-[10px] border-collapse border border-gray-400 font-sans">
+          <table className="cbs-table w-full text-[9.5px] leading-tight border-collapse border border-slate-700 font-sans">
             <thead>
-              <tr className="bg-slate-100 text-slate-900 border-b border-gray-400 font-bold text-center">
-                <th className="p-1 border border-gray-400 w-8">अ.क्र.</th>
-                <th className="p-1 border border-gray-400 w-16">सीआयएफ क्र. (CIF)</th>
-                <th className="p-1 border border-gray-400 w-16">जुना क्र.</th>
-                <th className="p-1 border border-gray-400 text-left">खातेदाराचे पूर्ण नाव (मराठी व इंग्रजीत)</th>
-                <th className="p-1 border border-gray-400 w-24">मोबाईल क्र.</th>
-                <th className="p-1 border border-gray-400 text-left">पत्ता व गाव / शहर</th>
-                <th className="p-1 border border-gray-400 w-18">प्रकार</th>
-                <th className="p-1 border border-gray-400 w-18">केवायसी स्थिती</th>
-                <th className="p-1 border border-gray-400 w-24">आधार क्रमांक</th>
-                <th className="p-1 border border-gray-400 w-16">पॅन क्र.</th>
-                <th className="p-1 border border-gray-400 w-18">नोंदणी दिनांक</th>
-                <th className="p-1 border border-gray-400 w-20">शाखा</th>
-                <th className="p-1 border border-gray-400 w-14">स्थिती</th>
+              <tr className="bg-slate-100 text-slate-900 border-b border-slate-700 font-bold text-center whitespace-nowrap">
+                <th className="py-1 px-1 border border-slate-700 w-7">अ.क्र.</th>
+                <th className="py-1 px-1 border border-slate-700">CIF क्र.</th>
+                <th className="py-1 px-1 border border-slate-700">जुना क्र.</th>
+                <th className="py-1 px-1.5 border border-slate-700 text-left">खातेदाराचे पूर्ण नाव</th>
+                {showEngCol && (
+                  <th className="py-1 px-1.5 border border-slate-700 text-left">नाव (इंग्रजी)</th>
+                )}
+                <th className="py-1 px-1 border border-slate-700">मोबाईल क्र.</th>
+                <th className="py-1 px-1.5 border border-slate-700 text-left">पत्ता</th>
+                <th className="py-1 px-1.5 border border-slate-700 text-left">गाव / शहर</th>
+                <th className="py-1 px-1 border border-slate-700">प्रकार</th>
+                <th className="py-1 px-1 border border-slate-700">केवायसी</th>
+                <th className="py-1 px-1 border border-slate-700">आधार क्र.</th>
+                <th className="py-1 px-1 border border-slate-700">पॅन क्र.</th>
+                <th className="py-1 px-1 border border-slate-700">नोंदणी दि.</th>
+                {showBranchCol && (
+                  <th className="py-1 px-1 border border-slate-700 text-left">शाखा</th>
+                )}
+                <th className="py-1 px-1 border border-slate-700">स्थिती</th>
               </tr>
             </thead>
             <tbody>
               {displayedRows.map((r, idx) => (
-                <tr 
-                  key={r.customerID || idx} 
-                  className={`border-b border-gray-300 hover:bg-amber-50/50 transition-colors ${
+                <tr
+                  key={r.customerID || idx}
+                  className={`border-b border-slate-300 hover:bg-amber-50/50 transition-colors ${
                     idx % 2 === 1 ? 'bg-slate-50/50' : 'bg-white'
                   }`}
                 >
-                  <td className="p-1 border border-gray-300 text-center font-medium text-gray-600">
+                  <td className="py-0.5 px-1 border border-slate-400 text-center font-medium text-gray-600 whitespace-nowrap">
                     {idx + 1}
                   </td>
-                  <td className="p-1 border border-gray-300 text-center font-bold font-mono text-primary">
+                  <td className="py-0.5 px-1 border border-slate-400 text-center font-bold font-mono text-primary print:text-slate-950 whitespace-nowrap">
                     {r.cifNo || '-'}
                   </td>
-                  <td className="p-1 border border-gray-300 text-center font-mono text-gray-600">
+                  <td className="py-0.5 px-1 border border-slate-400 text-center font-mono text-gray-700 whitespace-nowrap">
                     {r.legacyCustomerNo || '-'}
                   </td>
-                  <td className="p-1 border border-gray-300">
-                    <div className="font-bold text-gray-900 leading-tight">
-                      {r.fullName}
-                    </div>
-                    {r.fullNameEng && (
-                      <div className="text-[9px] text-gray-500 font-normal leading-tight">
-                        {r.fullNameEng}
-                      </div>
-                    )}
+                  <td className="py-0.5 px-1.5 border border-slate-400 font-bold text-gray-900 whitespace-nowrap max-w-[190px] truncate print:whitespace-normal print:max-w-none">
+                    {r.fullName}
                   </td>
-                  <td className="p-1 border border-gray-300 text-center font-mono">
+                  {showEngCol && (
+                    <td className="py-0.5 px-1.5 border border-slate-400 text-gray-700 whitespace-nowrap max-w-[155px] truncate print:whitespace-normal print:max-w-none">
+                      {r.fullNameEng || '-'}
+                    </td>
+                  )}
+                  <td className="py-0.5 px-1 border border-slate-400 text-center font-mono whitespace-nowrap">
                     {r.mobileNo || '-'}
                   </td>
-                  <td className="p-1 border border-gray-300 leading-tight">
-                    <span>{r.address || ''}</span>
-                    {r.village && (
-                      <span className="text-gray-600 font-medium">, {r.village}</span>
-                    )}
+                  <td
+                    className="py-0.5 px-1.5 border border-slate-400 text-gray-800 max-w-[180px] truncate print:whitespace-normal print:max-w-none"
+                    title={r.address || ''}
+                  >
+                    {formatCleanAddress(r)}
                   </td>
-                  <td className="p-1 border border-gray-300 text-center">
-                    <span className="px-1.5 py-0.5 rounded text-[9px] font-medium bg-slate-100 text-slate-700">
-                      {r.customerType || 'Individual'}
-                    </span>
+                  <td className="py-0.5 px-1.5 border border-slate-400 text-gray-800 font-medium whitespace-nowrap">
+                    {r.village || '-'}
                   </td>
-                  <td className="p-1 border border-gray-300 text-center">
+                  <td className="py-0.5 px-1 border border-slate-400 text-center whitespace-nowrap text-slate-800 font-medium">
+                    {formatCustomerTypeMarathi(r.customerType)}
+                  </td>
+                  <td className="py-0.5 px-1 border border-slate-400 text-center whitespace-nowrap">
                     {r.kycStatus === 'Verified' || r.kycStatus === 'पूर्ण' ? (
-                      <span className="text-emerald-700 font-bold flex items-center justify-center gap-0.5">
-                        <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0" />
+                      <span className="text-emerald-700 print:text-slate-950 font-bold inline-flex items-center gap-0.5">
+                        <CheckCircle2 className="w-2.5 h-2.5 text-emerald-600 print:hidden shrink-0" />
                         पूर्ण
                       </span>
                     ) : (
-                      <span className="text-amber-700 font-bold flex items-center justify-center gap-0.5">
-                        <Clock className="w-3 h-3 text-amber-600 shrink-0" />
+                      <span className="text-amber-700 print:text-slate-950 font-bold inline-flex items-center gap-0.5">
+                        <Clock className="w-2.5 h-2.5 text-amber-600 print:hidden shrink-0" />
                         अपूर्ण
                       </span>
                     )}
                   </td>
-                  <td className="p-1 border border-gray-300 text-center font-mono text-gray-700">
+                  <td className="py-0.5 px-1 border border-slate-400 text-center font-mono text-gray-800 whitespace-nowrap">
                     {r.aadhaarNoMasked || '-'}
                   </td>
-                  <td className="p-1 border border-gray-300 text-center font-mono font-medium">
+                  <td className="py-0.5 px-1 border border-slate-400 text-center font-mono font-medium whitespace-nowrap">
                     {r.panNo || '-'}
                   </td>
-                  <td className="p-1 border border-gray-300 text-center font-mono">
+                  <td className="py-0.5 px-1 border border-slate-400 text-center font-mono whitespace-nowrap">
                     {formatDisplayDate(r.registrationDate)}
                   </td>
-                  <td className="p-1 border border-gray-300 text-center truncate">
-                    {r.branchName || '-'}
-                  </td>
-                  <td className="p-1 border border-gray-300 text-center">
+                  {showBranchCol && (
+                    <td className="py-0.5 px-1 border border-slate-400 text-left whitespace-nowrap max-w-[110px] truncate">
+                      {r.branchName || '-'}
+                    </td>
+                  )}
+                  <td className="py-0.5 px-1 border border-slate-400 text-center whitespace-nowrap">
                     <span
-                      className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                      className={`px-1 py-0 rounded text-[9px] font-bold ${
                         r.status === 'Active'
-                          ? 'text-emerald-800 bg-emerald-100'
-                          : 'text-red-800 bg-red-100'
+                          ? 'text-emerald-800 bg-emerald-100 print:bg-transparent print:text-slate-950'
+                          : 'text-red-800 bg-red-100 print:bg-transparent print:text-slate-950'
                       }`}
                     >
                       {r.status === 'Active' ? 'सक्रिय' : r.status || 'निष्क्रिय'}
@@ -605,15 +649,15 @@ export default function CustomerListReport() {
               ))}
             </tbody>
             <tfoot>
-              <tr className="bg-slate-200 font-bold border-t-2 border-gray-500 text-[10px]">
-                <td colSpan={3} className="p-1 text-center border border-gray-400">
+              <tr className="bg-slate-200 font-bold border-t-2 border-slate-700 text-[9.5px]">
+                <td colSpan={3} className="py-1 px-1 text-center border border-slate-700 whitespace-nowrap">
                   एकूण नोंदवही नोंदी
                 </td>
-                <td colSpan={10} className="p-1 border border-gray-400">
-                  एकूण खातेदार संख्या: <strong className="text-primary font-bold">{displayedRows.length}</strong> 
-                  {' '}| सक्रिय: <strong className="text-emerald-700 font-bold">{displayedRows.filter(x => x.status === 'Active').length}</strong>
-                  {' '}| केवायसी पूर्ण: <strong className="text-[#9A3412] font-bold">{displayedRows.filter(x => x.kycStatus === 'Verified' || x.kycStatus === 'पूर्ण').length}</strong>
-                  {' '}| केवायसी अपूर्ण: <strong className="text-amber-700 font-bold">{displayedRows.filter(x => !(x.kycStatus === 'Verified' || x.kycStatus === 'पूर्ण')).length}</strong>
+                <td colSpan={totalTableCols - 3} className="py-1 px-2 border border-slate-700">
+                  एकूण खातेदार संख्या: <strong className="text-primary print:text-slate-950 font-bold">{displayedRows.length}</strong>
+                  {' '}| सक्रिय: <strong className="text-emerald-700 print:text-slate-950 font-bold">{displayedRows.filter(x => x.status === 'Active').length}</strong>
+                  {' '}| केवायसी पूर्ण: <strong className="text-[#9A3412] print:text-slate-950 font-bold">{displayedRows.filter(x => x.kycStatus === 'Verified' || x.kycStatus === 'पूर्ण').length}</strong>
+                  {' '}| केवायसी अपूर्ण: <strong className="text-amber-700 print:text-slate-950 font-bold">{displayedRows.filter(x => !(x.kycStatus === 'Verified' || x.kycStatus === 'पूर्ण')).length}</strong>
                 </td>
               </tr>
             </tfoot>

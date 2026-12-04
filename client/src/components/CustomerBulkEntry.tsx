@@ -23,12 +23,14 @@ import {
   Building2,
   FolderDown,
   Calendar,
+  MapPin,
 } from 'lucide-react';
 import axios from 'axios';
 import toast from 'react-hot-toast';
 import * as XLSX from 'xlsx';
 import { transliterateMarathi } from '../utils/transliterateMarathi';
 import { isValidAadhaar, isValidPAN } from '../utils/kycValidation';
+import { invalidateApiCache } from '../utils/apiCache';
 import CbsDateInput from './common/CbsDateInput';
 
 export interface BulkCustomerRow {
@@ -346,10 +348,30 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
   } | null>(null);
 
   // Quick-fill popover state
+  const [quickFillAddress, setQuickFillAddress] = useState('');
   const [quickFillVillage, setQuickFillVillage] = useState('');
   const [quickFillTaluka, setQuickFillTaluka] = useState('');
   const [quickFillDistrict, setQuickFillDistrict] = useState('');
+  const [quickFillMode, setQuickFillMode] = useState<'OnlyBlank' | 'OverwriteAll'>('OnlyBlank');
   const [showQuickFill, setShowQuickFill] = useState(false);
+
+  // 1-Click Server-Side Bulk Address Update Modal (ALL DB Customers)
+  const [showDbAddressModal, setShowDbAddressModal] = useState(false);
+  const [dbAddrBranchId, setDbAddrBranchId] = useState<string>('all');
+  const [dbAddrAddress, setDbAddrAddress] = useState('');
+  const [dbAddrVillage, setDbAddrVillage] = useState('');
+  const [dbAddrTaluka, setDbAddrTaluka] = useState('');
+  const [dbAddrDistrict, setDbAddrDistrict] = useState('');
+  const [dbAddrMode, setDbAddrMode] = useState<'OnlyBlank' | 'OverwriteAll'>('OnlyBlank');
+  const [dbAddrPreview, setDbAddrPreview] = useState<{
+    totalMatchingCustomers: number;
+    willUpdateCount: number;
+    unchangedCount: number;
+    updateMode: string;
+    sampleCustomers: any[];
+  } | null>(null);
+  const [isLoadingDbAddrPreview, setIsLoadingDbAddrPreview] = useState(false);
+  const [isApplyingDbAddr, setIsApplyingDbAddr] = useState(false);
 
   // Existing Customers Load Modal State
   const [showExistingModal, setShowExistingModal] = useState(false);
@@ -363,6 +385,7 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
   const [existingCustomersList, setExistingCustomersList] = useState<any[]>([]);
   const [selectedExistingIds, setSelectedExistingIds] = useState<Set<number>>(new Set());
   const [isLoadingExisting, setIsLoadingExisting] = useState(false);
+  const [isLoadingAllExisting, setIsLoadingAllExisting] = useState(false);
 
   const loadMetadata = useCallback(async (applyFreshDefaults = false) => {
     try {
@@ -389,6 +412,7 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
       const s = res.data?.sansthaDefaults;
       if (s) {
         setSansthaDefaults(s);
+        setQuickFillAddress((prev) => prev || s.address || '');
         setQuickFillVillage((prev) => prev || s.village || '');
         setQuickFillTaluka((prev) => prev || s.taluka || '');
         setQuickFillDistrict((prev) => prev || s.district || '');
@@ -756,7 +780,11 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
         kycStatus: r.kycStatus,
         riskCategory: r.riskCategory,
       }))
-      .filter((r) => r.firstName || r.lastName || r.mobileNo || r.aadhaarNo || r.panNo || r.ckycNo || r.legacyCustomerNo);
+      .filter(
+        (r, idx) =>
+          (!sourceRows[idx]?.isExisting || Boolean(sourceRows[idx]?.isDirty)) &&
+          Boolean(r.firstName || r.lastName || r.mobileNo || r.aadhaarNo || r.panNo || r.ckycNo || r.legacyCustomerNo)
+      );
 
     if (candidateRows.length === 0) {
       setServerErrorsMap({});
@@ -765,16 +793,20 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
 
     try {
       setIsValidatingServer(true);
-      const res = await axios.post('/api/CustomerBulk/validate-live', candidateRows, {
-        params: parsedBranchId ? { branchId: parsedBranchId } : undefined
-      });
       const errMap: Record<string, string[]> = {};
-      if (res.data?.results) {
-        res.data.results.forEach((item: any) => {
-          if (!item.isValid && item.errors?.length > 0 && item.clientRowId) {
-            errMap[item.clientRowId] = item.errors;
-          }
+      const chunkSize = 500;
+      for (let i = 0; i < candidateRows.length; i += chunkSize) {
+        const chunk = candidateRows.slice(i, i + chunkSize);
+        const res = await axios.post('/api/CustomerBulk/validate-live', chunk, {
+          params: parsedBranchId ? { branchId: parsedBranchId } : undefined
         });
+        if (res.data?.results) {
+          res.data.results.forEach((item: any) => {
+            if (!item.isValid && item.errors?.length > 0 && item.clientRowId) {
+              errMap[item.clientRowId] = item.errors;
+            }
+          });
+        }
       }
       setServerErrorsMap(errMap);
       return errMap;
@@ -958,90 +990,204 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
     if (showQuickFill) setShowQuickFill(false);
   };
 
-  const applyQuickFill = () => {
+  const applyAddressValuesToGrid = (
+    addrVal: string,
+    villVal: string,
+    talVal: string,
+    distVal: string,
+    mode: 'OnlyBlank' | 'OverwriteAll',
+    successPrefix: string
+  ) => {
+    const cleanAddr = addrVal.trim();
+    const cleanVill = villVal.trim();
+    const cleanTal = talVal.trim();
+    const cleanDist = distVal.trim();
+
+    if (!cleanAddr && !cleanVill && !cleanTal && !cleanDist) {
+      toast.error('कृपया पत्ता, गाव, तालुका किंवा जिल्हा यापैकी किमान एक फील्ड भरा.');
+      return;
+    }
+
+    const overwriteAll = mode === 'OverwriteAll';
+    const hasSelection = selectedRowIds.size > 0;
+    let touchedCount = 0;
+
     setRows((prev) =>
-      prev.map((r) => ({
-        ...r,
-        village: quickFillVillage || r.village,
-        taluka: quickFillTaluka || r.taluka,
-        district: quickFillDistrict || r.district,
-        isDirty: r.isDirty || Boolean(quickFillVillage || quickFillTaluka || quickFillDistrict),
-      }))
+      prev.map((r) => {
+        if (hasSelection && !selectedRowIds.has(r.id)) return r;
+        let changed = false;
+        let nextAddress = r.address;
+        let nextVillage = r.village;
+        let nextTaluka = r.taluka;
+        let nextDistrict = r.district;
+
+        if (cleanAddr && (overwriteAll || !r.address?.trim()) && r.address?.trim() !== cleanAddr) {
+          nextAddress = cleanAddr;
+          changed = true;
+        }
+        if (cleanVill && (overwriteAll || !r.village?.trim()) && r.village?.trim() !== cleanVill) {
+          nextVillage = cleanVill;
+          changed = true;
+        }
+        if (cleanTal && (overwriteAll || !r.taluka?.trim()) && r.taluka?.trim() !== cleanTal) {
+          nextTaluka = cleanTal;
+          changed = true;
+        }
+        if (cleanDist && (overwriteAll || !r.district?.trim()) && r.district?.trim() !== cleanDist) {
+          nextDistrict = cleanDist;
+          changed = true;
+        }
+
+        if (!changed) return r;
+        touchedCount++;
+        return {
+          ...r,
+          address: nextAddress,
+          village: nextVillage,
+          taluka: nextTaluka,
+          district: nextDistrict,
+          isDirty: true,
+        };
+      })
     );
+
     setShowQuickFill(false);
-    toast.success('निवडलेली गाव/तालुका/जिल्हा माहिती सर्व ओळींना लागू केली!');
+    if (touchedCount > 0) {
+      toast.success(
+        `${successPrefix} (${touchedCount} ओळी अपडेट झाल्या — सेव्ह करण्यासाठी 'जतन करा' वर क्लिक करा).`
+      );
+    } else {
+      toast('निवडलेल्या मोडनुसार कोणत्याही ओळीत बदल आवश्यक नव्हता (सर्व ओळी आधीच भरलेल्या आहेत).');
+    }
+  };
+
+  const applyQuickFill = () => {
+    applyAddressValuesToGrid(
+      quickFillAddress,
+      quickFillVillage,
+      quickFillTaluka,
+      quickFillDistrict,
+      quickFillMode,
+      quickFillMode === 'OnlyBlank'
+        ? 'कस्टम पत्ता माहिती फक्त रिकाम्या ओळींना लागू केली'
+        : 'कस्टम पत्ता माहिती सर्व ओळींना लागू केली'
+    );
   };
 
   const applySansthaAddressToAll = () => {
     if (!sansthaDefaults) return;
-    setRows((prev) =>
-      prev.map((r) => ({
-        ...r,
-        address: sansthaDefaults.address || r.address,
-        village: sansthaDefaults.village || r.village,
-        taluka: sansthaDefaults.taluka || r.taluka,
-        district: sansthaDefaults.district || r.district,
-        isDirty: true,
-      }))
+    applyAddressValuesToGrid(
+      sansthaDefaults.address || '',
+      sansthaDefaults.village || '',
+      sansthaDefaults.taluka || '',
+      sansthaDefaults.district || '',
+      quickFillMode,
+      quickFillMode === 'OnlyBlank'
+        ? 'संस्थेचा पत्ता फक्त रिकाम्या ओळींना लागू केला'
+        : 'संस्थेचा पत्ता सर्व ओळींना लागू केला'
     );
-    setShowQuickFill(false);
-    toast.success('सर्व ओळींना संस्थेचा पत्ता यशस्वीरित्या लागू केला!');
   };
 
-  // EXISTING CUSTOMERS LOAD / BULK EDIT HANDLERS
-  const fetchExistingCustomers = async (targetPage = 1) => {
-    setIsLoadingExisting(true);
+  // 1-CLICK SERVER-SIDE BULK ADDRESS UPDATE HANDLERS (ALL DB CUSTOMERS)
+  const openDbAddressModal = () => {
+    setShowQuickFill(false);
+    setDbAddrAddress((prev) => prev || sansthaDefaults?.address || '');
+    setDbAddrVillage((prev) => prev || sansthaDefaults?.village || '');
+    setDbAddrTaluka((prev) => prev || sansthaDefaults?.taluka || '');
+    setDbAddrDistrict((prev) => prev || sansthaDefaults?.district || '');
+    setDbAddrBranchId(isHoAdmin ? 'all' : (selectedBranchId || 'all'));
+    setDbAddrPreview(null);
+    setShowDbAddressModal(true);
+  };
+
+  const buildDbAddressPayload = () => ({
+    branchID: isHoAdmin && dbAddrBranchId !== 'all' ? Number(dbAddrBranchId) : undefined,
+    address: dbAddrAddress.trim() || null,
+    village: dbAddrVillage.trim() || null,
+    taluka: dbAddrTaluka.trim() || null,
+    district: dbAddrDistrict.trim() || null,
+    updateMode: dbAddrMode,
+  });
+
+  const handlePreviewDbAddress = async () => {
+    if (!dbAddrAddress.trim() && !dbAddrVillage.trim() && !dbAddrTaluka.trim() && !dbAddrDistrict.trim()) {
+      toast.error('कृपया पत्ता, गाव, तालुका किंवा जिल्हा यापैकी किमान एक फील्ड भरा.');
+      return;
+    }
+    setIsLoadingDbAddrPreview(true);
     try {
-      const targetBranch = isHoAdmin && existingBranchFilter !== 'all' ? existingBranchFilter : undefined;
-      const res = await axios.get('/api/CustomerBulk/existing-customers', {
-        params: {
-          search: existingSearch,
-          onlyIncomplete: existingOnlyIncomplete,
-          onlyNonOpeningDate: existingOnlyNonOpeningDate,
-          page: targetPage,
-          limit: existingLimit,
-          branchId: targetBranch,
-        },
-      });
-      const list = res.data?.customers || [];
-      setExistingCustomersList(list);
-      setExistingPage(res.data?.page || targetPage);
-      setExistingTotalMatching(res.data?.totalMatching ?? list.length);
-      setSelectedExistingIds(new Set(list.map((c: any) => c.customerID)));
-    } catch (err) {
-      console.error('Fetch existing customers failed', err);
-      toast.error('विद्यमान खातेदार यादी आणताना त्रुटी आली.');
+      const res = await axios.post('/api/CustomerBulk/bulk-update-address/preview', buildDbAddressPayload());
+      setDbAddrPreview(res.data);
+    } catch (err: any) {
+      toast.error(err?.response?.data?.message || 'प्रिव्ह्यू तपासताना त्रुटी आली.');
     } finally {
-      setIsLoadingExisting(false);
+      setIsLoadingDbAddrPreview(false);
     }
   };
 
-  const handleLoadExistingIntoGrid = (mode: 'replace' | 'append') => {
-    const chosen = existingCustomersList.filter((c) => selectedExistingIds.has(c.customerID));
-    if (chosen.length === 0) {
-      toast.error('कृपया ग्रिडमध्ये लोड करण्यासाठी किमान एक खातेदार निवडा.');
+  const handleApplyDbAddress = async () => {
+    if (!dbAddrAddress.trim() && !dbAddrVillage.trim() && !dbAddrTaluka.trim() && !dbAddrDistrict.trim()) {
+      toast.error('कृपया पत्ता, गाव, तालुका किंवा जिल्हा यापैकी किमान एक फील्ड भरा.');
       return;
     }
 
-    chosen.sort((a, b) => {
+    const modeDesc = dbAddrMode === 'OverwriteAll'
+      ? 'सर्व खातेदारांचा पत्ता ओव्हरराईट (Overwrite All)'
+      : 'फक्त रिकामा पत्ता असलेले खातेदार (Only Blank)';
+    const previewNote = dbAddrPreview
+      ? `\nअपडेट होणारे खातेदार: ${dbAddrPreview.willUpdateCount} / ${dbAddrPreview.totalMatchingCustomers}`
+      : '';
+    if (!window.confirm(`डेटाबेसमधील सर्व जुळणाऱ्या खातेदारांचा पत्ता एकाच वेळी अपडेट करायचा का?\nमोड: ${modeDesc}${previewNote}`)) {
+      return;
+    }
+
+    setIsApplyingDbAddr(true);
+    try {
+      const payload = buildDbAddressPayload();
+      const res = await axios.post('/api/CustomerBulk/bulk-update-address', payload);
+      if (res.data?.success) {
+        invalidateApiCache('/api/customers');
+        toast.success(res.data.message || 'सर्व खातेदारांचा पत्ता यशस्वीरित्या अद्ययावत झाला!');
+
+        // Sync any already-loaded existing rows in the grid (keeping isDirty untouched since DB is now saved)
+        const targetBranchNum = isHoAdmin && dbAddrBranchId !== 'all' ? Number(dbAddrBranchId) : null;
+        const overwriteAll = dbAddrMode === 'OverwriteAll';
+        setRows((prev) =>
+          prev.map((r) => {
+            if (!r.isExisting) return r;
+            if (targetBranchNum && r.branchID && r.branchID !== targetBranchNum) return r;
+            return {
+              ...r,
+              address: payload.address && (overwriteAll || !r.address?.trim()) ? payload.address : r.address,
+              village: payload.village && (overwriteAll || !r.village?.trim()) ? payload.village : r.village,
+              taluka: payload.taluka && (overwriteAll || !r.taluka?.trim()) ? payload.taluka : r.taluka,
+              district: payload.district && (overwriteAll || !r.district?.trim()) ? payload.district : r.district,
+            };
+          })
+        );
+
+        setShowDbAddressModal(false);
+        setDbAddrPreview(null);
+      }
+    } catch (err: any) {
+      toast.error(err?.response?.data?.message || 'सर्व खातेदारांचा पत्ता अपडेट करताना त्रुटी आली.');
+    } finally {
+      setIsApplyingDbAddr(false);
+    }
+  };
+
+  // EXISTING CUSTOMERS LOAD / BULK EDIT HANDLERS
+  const mapExistingCustomerListToGridRows = (chosen: any[]): BulkCustomerRow[] => {
+    const sorted = [...chosen].sort((a, b) => {
       if (a.cifNo && b.cifNo) {
         return a.cifNo.localeCompare(b.cifNo, undefined, { numeric: true });
       }
       return (a.customerID || 0) - (b.customerID || 0);
     });
 
-    const existingIdsInGrid = mode === 'append' ? new Set(rows.map((r) => r.customerID).filter(Boolean)) : new Set<number>();
-    const filteredChosen = chosen.filter((c) => !existingIdsInGrid.has(c.customerID));
-
-    if (mode === 'append' && filteredChosen.length === 0) {
-      toast('निवडलेले सर्व खातेदार आधीच ग्रिडमध्ये लोड केलेले आहेत.');
-      setShowExistingModal(false);
-      return;
-    }
-
-    // Preserve DB branchID, registrationDate, blank birthDate / address faithfully!
-    const mappedRows: BulkCustomerRow[] = filteredChosen.map((c) => ({
-      id: 'row_' + Math.random().toString(36).substring(2, 9) + '_' + Date.now(),
+    const ts = Date.now();
+    return sorted.map((c, idx) => ({
+      id: `row_${c.customerID}_${idx}_${ts}`,
       customerID: c.customerID,
       branchID: c.branchID || undefined,
       cifNo: c.cifNo || '',
@@ -1073,9 +1219,113 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
       nomineeRelation: c.nomineeRelation || '',
       legacyCustomerNo: c.legacyCustomerNo || '',
     }));
+  };
+
+  const fetchExistingCustomers = async (targetPage = 1, overrideLimit?: number) => {
+    setIsLoadingExisting(true);
+    try {
+      const effectiveLimit = overrideLimit !== undefined ? overrideLimit : existingLimit;
+      const isLoadAll = effectiveLimit === 0;
+      const targetBranch = isHoAdmin && existingBranchFilter !== 'all' ? existingBranchFilter : undefined;
+      const res = await axios.get('/api/CustomerBulk/existing-customers', {
+        params: {
+          search: existingSearch,
+          onlyIncomplete: existingOnlyIncomplete,
+          onlyNonOpeningDate: existingOnlyNonOpeningDate,
+          page: isLoadAll ? 1 : targetPage,
+          limit: effectiveLimit,
+          loadAll: isLoadAll,
+          branchId: targetBranch,
+        },
+      });
+      const list = res.data?.customers || [];
+      setExistingCustomersList(list);
+      setExistingPage(res.data?.page || targetPage);
+      setExistingTotalMatching(res.data?.totalMatching ?? list.length);
+      setSelectedExistingIds(new Set(list.map((c: any) => c.customerID)));
+    } catch (err) {
+      console.error('Fetch existing customers failed', err);
+      toast.error('विद्यमान खातेदार यादी आणताना त्रुटी आली.');
+    } finally {
+      setIsLoadingExisting(false);
+    }
+  };
+
+  const handleLoadAllMatchingIntoGrid = async (mode: 'replace' | 'append') => {
+    setIsLoadingAllExisting(true);
+    try {
+      const targetBranch = isHoAdmin && existingBranchFilter !== 'all' ? existingBranchFilter : undefined;
+      const res = await axios.get('/api/CustomerBulk/existing-customers', {
+        params: {
+          search: existingSearch,
+          onlyIncomplete: existingOnlyIncomplete,
+          onlyNonOpeningDate: existingOnlyNonOpeningDate,
+          page: 1,
+          limit: 0,
+          loadAll: true,
+          branchId: targetBranch,
+        },
+      });
+      const allList: any[] = res.data?.customers || [];
+      if (allList.length === 0) {
+        toast.error('लोड करण्यासाठी एकही जुळणारा खातेदार सापडला नाही.');
+        return;
+      }
+
+      const existingIdsInGrid = mode === 'append' ? new Set(rows.map((r) => r.customerID).filter(Boolean)) : new Set<number>();
+      const filteredAll = allList.filter((c) => !existingIdsInGrid.has(c.customerID));
+
+      if (mode === 'append' && filteredAll.length === 0) {
+        toast('सर्व जुळणारे खातेदार आधीच ग्रिडमध्ये लोड केलेले आहेत.');
+        setShowExistingModal(false);
+        return;
+      }
+
+      const mappedRows = mapExistingCustomerListToGridRows(filteredAll);
+      if (mode === 'replace') {
+        setRows(mappedRows);
+        setSelectedRowIds(new Set());
+        setCurrentPage(1);
+      } else {
+        setRows((prev) => {
+          const activeRows = prev.filter((r) => r.isExisting || isRowContentPresent(r));
+          return [...activeRows, ...mappedRows];
+        });
+      }
+
+      setShowExistingModal(false);
+      toast.success(
+        `सर्व ${mappedRows.length} खातेदार एकाच वेळी ग्रिडमध्ये लोड झाले! आता तुम्ही पत्ता किंवा कोणतीही माहिती एडिट करून सेव्ह करू शकता.`
+      );
+    } catch (err) {
+      console.error('Load all existing customers failed', err);
+      toast.error('सर्व खातेदार लोड करताना त्रुटी आली.');
+    } finally {
+      setIsLoadingAllExisting(false);
+    }
+  };
+
+  const handleLoadExistingIntoGrid = (mode: 'replace' | 'append') => {
+    const chosen = existingCustomersList.filter((c) => selectedExistingIds.has(c.customerID));
+    if (chosen.length === 0) {
+      toast.error('कृपया ग्रिडमध्ये लोड करण्यासाठी किमान एक खातेदार निवडा.');
+      return;
+    }
+
+    const existingIdsInGrid = mode === 'append' ? new Set(rows.map((r) => r.customerID).filter(Boolean)) : new Set<number>();
+    const filteredChosen = chosen.filter((c) => !existingIdsInGrid.has(c.customerID));
+
+    if (mode === 'append' && filteredChosen.length === 0) {
+      toast('निवडलेले सर्व खातेदार आधीच ग्रिडमध्ये लोड केलेले आहेत.');
+      setShowExistingModal(false);
+      return;
+    }
+
+    const mappedRows = mapExistingCustomerListToGridRows(filteredChosen);
 
     if (mode === 'replace') {
       setRows(mappedRows);
+      setSelectedRowIds(new Set());
       setCurrentPage(1);
     } else {
       setRows((prev) => {
@@ -1564,57 +1814,97 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
         legacyCustomerNo: row.legacyCustomerNo,
       }));
 
-      const res = await axios.post('/api/CustomerBulk/save', {
-        batchName: `DirectGrid_${getLocalIsoDate()}`,
-        branchID: selectedBranchId ? Number(selectedBranchId) : undefined,
-        defaultRegistrationDate: effectiveDefaultReg,
-        saveValidOnly: true,
-        customers: payloadRows,
-      });
+      const CHUNK_SIZE = 400;
+      const totalChunks = Math.ceil(payloadRows.length / CHUNK_SIZE);
+      const confirmedSavedIds = new Set<string>();
+      const skipErrMap: Record<string, string[]> = {};
+      let totalInserted = 0;
+      let totalUpdated = 0;
+      let totalSkipped = 0;
+      let firstStartCif = '';
+      let lastEndCif = '';
+      let lastBatchNumber = '';
+      let lastMessage = '';
 
-      if (res.data?.success) {
-        const confirmedSavedIds = new Set<string>(
-          Array.isArray(res.data.savedClientRowIds)
-            ? res.data.savedClientRowIds
-            : payloadRows.map((p) => p.clientRowId)
+      for (let chunkIdx = 0; chunkIdx < totalChunks; chunkIdx++) {
+        const chunk = payloadRows.slice(chunkIdx * CHUNK_SIZE, (chunkIdx + 1) * CHUNK_SIZE);
+        const processedSoFar = Math.min((chunkIdx + 1) * CHUNK_SIZE, payloadRows.length);
+        setSaveProgress(
+          totalChunks > 1
+            ? `बॅच ${chunkIdx + 1}/${totalChunks} जतन होत आहे (${processedSoFar} / ${payloadRows.length} खातेदार)...`
+            : 'डेटाबेस ट्रान्झॅक्शन सुरू करत आहे व सलग CIF वाटप / अपडेट करत आहे...'
         );
 
-        if (Array.isArray(res.data.validationErrors) && res.data.validationErrors.length > 0) {
-          const skipErrMap: Record<string, string[]> = {};
-          res.data.validationErrors.forEach((v: any) => {
-            if (v.clientRowId && v.errors?.length) {
-              skipErrMap[v.clientRowId] = v.errors;
-            }
-          });
-          setServerErrorsMap((prev) => ({ ...prev, ...skipErrMap }));
-        }
+        const res = await axios.post('/api/CustomerBulk/save', {
+          batchName: totalChunks > 1
+            ? `DirectGrid_${getLocalIsoDate()}_P${chunkIdx + 1}`
+            : `DirectGrid_${getLocalIsoDate()}`,
+          branchID: selectedBranchId ? Number(selectedBranchId) : undefined,
+          defaultRegistrationDate: effectiveDefaultReg,
+          saveValidOnly: true,
+          customers: chunk,
+        });
 
-        localStorage.removeItem(STORAGE_DRAFT_KEY);
-        toast.success(res.data.message || 'सर्व बदल यशस्वीरित्या जतन झाले!');
+        if (res.data?.success) {
+          const chunkSavedIds: string[] = Array.isArray(res.data.savedClientRowIds)
+            ? res.data.savedClientRowIds
+            : chunk.map((p) => p.clientRowId);
+          chunkSavedIds.forEach((id) => confirmedSavedIds.add(id));
 
-        setRows((prev) => {
-          const remaining = prev.filter((r) => !confirmedSavedIds.has(r.id) && (isRowContentPresent(r) || r.isExisting));
-          if (remaining.length > 0) {
-            return remaining;
+          totalInserted += res.data.insertedCount ?? 0;
+          totalUpdated += res.data.updatedCount ?? 0;
+          totalSkipped += res.data.skippedCount ?? 0;
+          if (!firstStartCif && res.data.startCif) firstStartCif = res.data.startCif;
+          if (res.data.endCif) lastEndCif = res.data.endCif;
+          lastBatchNumber = res.data.batchNumber || lastBatchNumber;
+          lastMessage = res.data.message || lastMessage;
+
+          if (Array.isArray(res.data.validationErrors) && res.data.validationErrors.length > 0) {
+            res.data.validationErrors.forEach((v: any) => {
+              if (v.clientRowId && v.errors?.length) {
+                skipErrMap[v.clientRowId] = v.errors;
+              }
+            });
           }
-          return Array.from({ length: 10 }, () => createEmptyRow(undefined, sansthaDefaults, effectiveDefaultReg));
-        });
-
-        // Refresh metadata so nextCifPreview reflects newly allocated CIFs!
-        loadMetadata(false);
-
-        setSaveResultModal({
-          isOpen: true,
-          success: true,
-          batchNumber: res.data.batchNumber,
-          importedCount: res.data.insertedCount ?? res.data.importedCount ?? 0,
-          updatedCount: res.data.updatedCount || 0,
-          skippedCount: res.data.skippedCount || 0,
-          startCif: res.data.startCif || '-',
-          endCif: res.data.endCif || '-',
-          message: res.data.message || 'सर्व खातेदार यशस्वीरित्या जतन झाले.',
-        });
+        }
       }
+
+      if (Object.keys(skipErrMap).length > 0) {
+        setServerErrorsMap((prev) => ({ ...prev, ...skipErrMap }));
+      }
+
+      localStorage.removeItem(STORAGE_DRAFT_KEY);
+      invalidateApiCache('/api/customers');
+
+      const summaryMsg =
+        totalChunks > 1
+          ? `${totalInserted} नवीन खातेदार नोंदवले व ${totalUpdated} खातेदार अद्ययावत झाले (${totalChunks} बॅचेस).`
+          : lastMessage || 'सर्व बदल यशस्वीरित्या जतन झाले!';
+
+      toast.success(summaryMsg);
+
+      setRows((prev) => {
+        const remaining = prev.filter((r) => !confirmedSavedIds.has(r.id) && (isRowContentPresent(r) || r.isExisting));
+        if (remaining.length > 0) {
+          return remaining;
+        }
+        return Array.from({ length: 10 }, () => createEmptyRow(undefined, sansthaDefaults, effectiveDefaultReg));
+      });
+
+      // Refresh metadata so nextCifPreview reflects newly allocated CIFs!
+      loadMetadata(false);
+
+      setSaveResultModal({
+        isOpen: true,
+        success: true,
+        batchNumber: lastBatchNumber || `CUST-BLK-${getLocalIsoDate()}`,
+        importedCount: totalInserted,
+        updatedCount: totalUpdated,
+        skippedCount: totalSkipped,
+        startCif: firstStartCif || '-',
+        endCif: lastEndCif || '-',
+        message: summaryMsg,
+      });
     } catch (err: any) {
       console.error(err);
       const data = err.response?.data;
@@ -1807,12 +2097,21 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
             <span>विद्यमान खातेदार लोड करा</span>
           </button>
 
+          <button
+            onClick={openDbAddressModal}
+            className="h-6 px-2 bg-amber-50 hover:bg-amber-100 text-[#7C2418] text-[11px] font-bold rounded-sm border border-amber-300 flex items-center gap-1 cursor-pointer transition"
+            title="डेटाबेसमधील सर्व खातेदारांना एकाच क्लिकमध्ये पत्ता, गाव, तालुका व जिल्हा सेट करा"
+          >
+            <MapPin className="w-3 h-3 text-[#7C2418]" />
+            <span>सर्व खातेदार पत्ता सेट करा</span>
+          </button>
+
           {/* Quick-Fill Popover Toggle */}
           <div className="relative">
             <button
               onClick={() => setShowQuickFill(!showQuickFill)}
               className="h-6 px-2 bg-white hover:bg-primary/10 hover:text-primary hover:border-primary text-slate-700 text-[11px] font-bold rounded-sm border border-slate-300 flex items-center gap-1 cursor-pointer transition"
-              title="सर्व ओळींमध्ये समान गाव/पत्ता भरणे"
+              title="ग्रिडमधील ओळींमध्ये समान पत्ता/गाव/तालुका/जिल्हा भरणे"
             >
               <Sparkles className="w-3 h-3 text-primary" />
               <span>ऑटो-फिल</span>
@@ -1820,11 +2119,41 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
             </button>
 
             {showQuickFill && (
-              <div className="absolute right-0 mt-1 w-72 bg-white border border-slate-300 border-t-2 border-t-primary rounded-sm shadow-lg p-3 z-50">
+              <div className="absolute right-0 mt-1 w-80 bg-white border border-slate-300 border-t-2 border-t-primary rounded-sm shadow-lg p-3 z-50">
                 <div className="text-xs font-bold text-primary mb-2 flex items-center justify-between">
-                  <span>सर्व ओळींना समान माहिती लावा:</span>
+                  <span>
+                    {selectedRowIds.size > 0
+                      ? `निवडलेल्या ${selectedRowIds.size} ओळींना लागू करा:`
+                      : `ग्रिडमधील सर्व ${rows.length} ओळींना लागू करा:`}
+                  </span>
                   <button onClick={() => setShowQuickFill(false)} className="text-slate-400 hover:text-slate-600 cursor-pointer">
                     <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {/* Fill Mode Toggle: OnlyBlank vs OverwriteAll */}
+                <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-sm p-1 mb-2.5 text-[10.5px]">
+                  <button
+                    type="button"
+                    onClick={() => setQuickFillMode('OnlyBlank')}
+                    className={`flex-1 py-1 px-1.5 rounded-xs font-bold cursor-pointer transition ${
+                      quickFillMode === 'OnlyBlank'
+                        ? 'bg-emerald-600 text-white shadow-2xs'
+                        : 'text-slate-600 hover:bg-slate-200/70'
+                    }`}
+                  >
+                    फक्त रिकामे भरा
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setQuickFillMode('OverwriteAll')}
+                    className={`flex-1 py-1 px-1.5 rounded-xs font-bold cursor-pointer transition ${
+                      quickFillMode === 'OverwriteAll'
+                        ? 'bg-[#7C2418] text-white shadow-2xs'
+                        : 'text-slate-600 hover:bg-slate-200/70'
+                    }`}
+                  >
+                    सर्व ओव्हरराईट करा
                   </button>
                 </div>
 
@@ -1842,12 +2171,23 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
                       onClick={applySansthaAddressToAll}
                       className="w-full py-1 bg-primary hover:opacity-90 text-white text-[11px] font-bold rounded-sm cursor-pointer transition"
                     >
-                      सर्व ओळींना संस्थेचा पत्ता लावा
+                      {quickFillMode === 'OnlyBlank' ? 'रिकाम्या ओळींना संस्थेचा पत्ता लावा' : 'सर्व ओळींना संस्थेचा पत्ता लावा'}
                     </button>
                   </div>
                 )}
 
-                <div className="space-y-2 text-xs">
+                <div className="space-y-1.5 text-xs">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-0.5">पत्ता (Address)</label>
+                    <input
+                      type="text"
+                      maxLength={500}
+                      value={quickFillAddress}
+                      onChange={(e) => setQuickFillAddress(e.target.value)}
+                      placeholder="उदा. मु.पो. पडवळवाडी, ता. पन्हाळा..."
+                      className="w-full px-2 py-1 border border-slate-300 rounded-sm text-xs focus:outline-none focus:border-primary"
+                    />
+                  </div>
                   <div>
                     <label className="block text-[11px] font-medium text-slate-600 mb-0.5">गाव / शहर</label>
                     <input
@@ -1859,37 +2199,47 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
                       className="w-full px-2 py-1 border border-slate-300 rounded-sm text-xs focus:outline-none focus:border-primary"
                     />
                   </div>
-                  <div>
-                    <label className="block text-[11px] font-medium text-slate-600 mb-0.5">तालुका</label>
-                    <input
-                      type="text"
-                      maxLength={100}
-                      value={quickFillTaluka}
-                      onChange={(e) => setQuickFillTaluka(e.target.value)}
-                      placeholder="उदा. कडेगाव"
-                      className="w-full px-2 py-1 border border-slate-300 rounded-sm text-xs focus:outline-none focus:border-primary"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-medium text-slate-600 mb-0.5">जिल्हा</label>
-                    <input
-                      type="text"
-                      maxLength={100}
-                      value={quickFillDistrict}
-                      onChange={(e) => setQuickFillDistrict(e.target.value)}
-                      placeholder="उदा. सांगली"
-                      className="w-full px-2 py-1 border border-slate-300 rounded-sm text-xs focus:outline-none focus:border-primary"
-                    />
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-0.5">तालुका</label>
+                      <input
+                        type="text"
+                        maxLength={100}
+                        value={quickFillTaluka}
+                        onChange={(e) => setQuickFillTaluka(e.target.value)}
+                        placeholder="उदा. कडेगाव"
+                        className="w-full px-2 py-1 border border-slate-300 rounded-sm text-xs focus:outline-none focus:border-primary"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-0.5">जिल्हा</label>
+                      <input
+                        type="text"
+                        maxLength={100}
+                        value={quickFillDistrict}
+                        onChange={(e) => setQuickFillDistrict(e.target.value)}
+                        placeholder="उदा. सांगली"
+                        className="w-full px-2 py-1 border border-slate-300 rounded-sm text-xs focus:outline-none focus:border-primary"
+                      />
+                    </div>
                   </div>
                   <button
                     onClick={applyQuickFill}
-                    className="w-full mt-2 py-1 bg-primary text-white text-xs font-bold rounded-sm hover:opacity-90 cursor-pointer"
+                    className="w-full mt-1 py-1 bg-primary text-white text-xs font-bold rounded-sm hover:opacity-90 cursor-pointer"
                   >
-                    कस्टम लागू करा (Apply Custom)
+                    ग्रिडमध्ये लागू करा (Apply to Grid)
                   </button>
                 </div>
 
                 <div className="pt-2 border-t border-slate-200 mt-2 space-y-1.5">
+                  <button
+                    type="button"
+                    onClick={openDbAddressModal}
+                    className="w-full py-1.5 bg-[#7C2418] hover:opacity-90 text-white text-[11px] font-bold rounded-sm flex items-center justify-center gap-1.5 cursor-pointer transition"
+                  >
+                    <MapPin className="w-3.5 h-3.5" />
+                    <span>डेटाबेसमधील सर्व खातेदारांना लावा (१-क्लिक)</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => applyRegistrationDateToAll(defaultOpeningRegDate, `ओपनिंग दिनांक ${formatDisplayDateShort(defaultOpeningRegDate)}`)}
@@ -2837,14 +3187,19 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
                   <span>मर्यादा:</span>
                   <select
                     value={existingLimit}
-                    onChange={(e) => setExistingLimit(Number(e.target.value))}
-                    className="border border-slate-300 rounded-sm px-1.5 py-1 bg-white focus:outline-none focus:border-primary"
+                    onChange={(e) => {
+                      const nextLim = Number(e.target.value);
+                      setExistingLimit(nextLim);
+                      fetchExistingCustomers(1, nextLim);
+                    }}
+                    className="border border-slate-300 rounded-sm px-1.5 py-1 bg-white font-semibold focus:outline-none focus:border-primary"
                   >
                     <option value={25}>२५</option>
                     <option value={50}>५०</option>
                     <option value={100}>१००</option>
                     <option value={200}>२००</option>
                     <option value={500}>५००</option>
+                    <option value={0}>सर्व (All)</option>
                   </select>
                 </div>
               </div>
@@ -2946,7 +3301,7 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
                 <span>
                   निवडलेले: <strong className="text-primary font-black">{selectedExistingIds.size}</strong> / {existingCustomersList.length} (एकूण जुळणारे: <strong>{existingTotalMatching}</strong>)
                 </span>
-                {existingTotalMatching > existingLimit && (
+                {existingLimit > 0 && existingTotalMatching > existingLimit && (
                   <div className="flex items-center gap-1">
                     <button
                       type="button"
@@ -2971,18 +3326,34 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
                 )}
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   onClick={() => setShowExistingModal(false)}
                   className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-sm cursor-pointer transition"
                 >
                   रद्द करा
                 </button>
+                {existingTotalMatching > 0 && existingTotalMatching > existingCustomersList.length && (
+                  <button
+                    type="button"
+                    onClick={() => handleLoadAllMatchingIntoGrid('replace')}
+                    disabled={isLoadingAllExisting || isLoadingExisting}
+                    className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold rounded-sm cursor-pointer transition shadow-xs flex items-center gap-1.5 disabled:opacity-50"
+                    title="फिल्टरनुसार जुळणारे सर्व खातेदार एकाच क्लिकमध्ये ग्रिडमध्ये लोड करा"
+                  >
+                    {isLoadingAllExisting ? (
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <FolderDown className="w-3.5 h-3.5" />
+                    )}
+                    <span>सर्व जुळणारे लोड करा ({existingTotalMatching})</span>
+                  </button>
+                )}
                 <button
                   onClick={() => handleLoadExistingIntoGrid('append')}
-                  disabled={selectedExistingIds.size === 0}
+                  disabled={selectedExistingIds.size === 0 || isLoadingAllExisting}
                   className={`px-3 py-1.5 rounded-sm font-bold transition cursor-pointer ${
-                    selectedExistingIds.size > 0
+                    selectedExistingIds.size > 0 && !isLoadingAllExisting
                       ? 'bg-primary/10 hover:bg-primary/20 text-primary border border-primary/30'
                       : 'bg-slate-200 text-slate-400 cursor-not-allowed'
                   }`}
@@ -2991,14 +3362,247 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
                 </button>
                 <button
                   onClick={() => handleLoadExistingIntoGrid('replace')}
-                  disabled={selectedExistingIds.size === 0}
+                  disabled={selectedExistingIds.size === 0 || isLoadingAllExisting}
                   className={`px-3.5 py-1.5 rounded-sm font-bold transition cursor-pointer ${
-                    selectedExistingIds.size > 0
+                    selectedExistingIds.size > 0 && !isLoadingAllExisting
                       ? 'bg-primary hover:opacity-90 text-white shadow-xs'
                       : 'bg-slate-200 text-slate-400 cursor-not-allowed'
                   }`}
                 >
                   ग्रिड बदला (Replace Grid)
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 1-CLICK SERVER-SIDE BULK ADDRESS UPDATE MODAL (ALL DB CUSTOMERS) */}
+      {showDbAddressModal && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50">
+          <div className="bg-white rounded-sm shadow-xl max-w-xl w-full p-5 border border-slate-300 border-t-4 border-t-[#7C2418]">
+            <div className="flex items-start justify-between gap-3 pb-3 mb-3 border-b border-slate-200">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-sm bg-amber-100 text-[#7C2418] flex items-center justify-center shrink-0">
+                  <MapPin className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm sm:text-base font-extrabold text-[#4A1410]">
+                    सर्व खातेदारांचा पत्ता सेट करा (१-क्लिक बल्क अपडेट)
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    ग्रिडमध्ये लोड न करता थेट डेटाबेसमधील सर्व खातेदारांचा पत्ता, गाव, तालुका व जिल्हा एकाच वेळी अपडेट करा.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowDbAddressModal(false)}
+                className="text-slate-400 hover:text-slate-700 p-1 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {sansthaDefaults && (
+              <div className="mb-3 p-2.5 bg-amber-50/70 border border-amber-200 rounded-sm flex items-center justify-between gap-2 text-xs">
+                <div className="text-[#4A1410] leading-snug">
+                  <strong className="text-[#7C2418]">संस्थेचा पत्ता:</strong>{' '}
+                  {[sansthaDefaults.address, sansthaDefaults.village, sansthaDefaults.taluka, sansthaDefaults.district].filter(Boolean).join(', ') || '-'}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDbAddrAddress(sansthaDefaults.address || '');
+                    setDbAddrVillage(sansthaDefaults.village || '');
+                    setDbAddrTaluka(sansthaDefaults.taluka || '');
+                    setDbAddrDistrict(sansthaDefaults.district || '');
+                    setDbAddrPreview(null);
+                  }}
+                  className="px-2.5 py-1 bg-[#7C2418] hover:opacity-90 text-white text-[11px] font-bold rounded-sm shrink-0 cursor-pointer"
+                >
+                  संस्थेचा पत्ता भरा
+                </button>
+              </div>
+            )}
+
+            <div className="space-y-2.5 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {isHoAdmin && branches.length > 0 && (
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">लक्ष्य शाखा (Branch)</label>
+                    <select
+                      value={dbAddrBranchId}
+                      onChange={(e) => {
+                        setDbAddrBranchId(e.target.value);
+                        setDbAddrPreview(null);
+                      }}
+                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-sm bg-white font-semibold focus:outline-none focus:border-primary"
+                    >
+                      <option value="all">सर्व शाखा (All Branches)</option>
+                      {branches.map((b) => (
+                        <option key={b.branchID} value={String(b.branchID)}>
+                          {b.branchName} ({b.branchCode})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div className={isHoAdmin && branches.length > 0 ? '' : 'sm:col-span-2'}>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">अपडेट मोड (Update Mode)</label>
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDbAddrMode('OnlyBlank');
+                        setDbAddrPreview(null);
+                      }}
+                      className={`flex-1 py-1.5 px-2 rounded-sm font-bold text-[11px] border cursor-pointer transition ${
+                        dbAddrMode === 'OnlyBlank'
+                          ? 'bg-emerald-600 text-white border-emerald-700'
+                          : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      फक्त रिकामे भरा (सुरक्षित)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDbAddrMode('OverwriteAll');
+                        setDbAddrPreview(null);
+                      }}
+                      className={`flex-1 py-1.5 px-2 rounded-sm font-bold text-[11px] border cursor-pointer transition ${
+                        dbAddrMode === 'OverwriteAll'
+                          ? 'bg-[#7C2418] text-white border-[#5A1A14]'
+                          : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      सर्व ओव्हरराईट करा
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                  पत्ता (Address) <span className="text-slate-400 font-normal">(रिकामे ठेवल्यास पत्ता बदलणार नाही)</span>
+                </label>
+                <input
+                  type="text"
+                  maxLength={500}
+                  value={dbAddrAddress}
+                  onChange={(e) => {
+                    setDbAddrAddress(e.target.value);
+                    setDbAddrPreview(null);
+                  }}
+                  placeholder="उदा. मु.पो. पडवळवाडी, ता. पन्हाळा, जि. कोल्हापूर"
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-sm focus:outline-none focus:border-primary"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">गाव / शहर</label>
+                  <input
+                    type="text"
+                    maxLength={100}
+                    value={dbAddrVillage}
+                    onChange={(e) => {
+                      setDbAddrVillage(e.target.value);
+                      setDbAddrPreview(null);
+                    }}
+                    placeholder="उदा. पडवळवाडी"
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-sm focus:outline-none focus:border-primary"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">तालुका</label>
+                  <input
+                    type="text"
+                    maxLength={100}
+                    value={dbAddrTaluka}
+                    onChange={(e) => {
+                      setDbAddrTaluka(e.target.value);
+                      setDbAddrPreview(null);
+                    }}
+                    placeholder="उदा. पन्हाळा"
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-sm focus:outline-none focus:border-primary"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">जिल्हा</label>
+                  <input
+                    type="text"
+                    maxLength={100}
+                    value={dbAddrDistrict}
+                    onChange={(e) => {
+                      setDbAddrDistrict(e.target.value);
+                      setDbAddrPreview(null);
+                    }}
+                    placeholder="उदा. कोल्हापूर"
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-sm focus:outline-none focus:border-primary"
+                  />
+                </div>
+              </div>
+
+              {dbAddrPreview && (
+                <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-sm text-xs space-y-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2 font-bold text-emerald-900">
+                    <span>एकूण जुळणारे खातेदार: <strong>{dbAddrPreview.totalMatchingCustomers}</strong></span>
+                    <span className="text-[#7C2418]">अपडेट होणारे: <strong>{dbAddrPreview.willUpdateCount}</strong></span>
+                    <span className="text-slate-600">अबाधित: <strong>{dbAddrPreview.unchangedCount}</strong></span>
+                  </div>
+                  {dbAddrPreview.sampleCustomers?.length > 0 && (
+                    <div className="text-[10.5px] text-slate-700 pt-1 border-t border-emerald-200/70 space-y-0.5">
+                      <div className="font-bold text-slate-600">नमुना बदल (पहिले {dbAddrPreview.sampleCustomers.length}):</div>
+                      {dbAddrPreview.sampleCustomers.map((s: any) => (
+                        <div key={s.customerID} className="truncate">
+                          • <span className="font-mono font-bold text-primary">{s.cifNo}</span> {s.fullName}:{' '}
+                          <span className="text-slate-500">{s.currentAddress || s.currentVillage || 'रिकामे'}</span> →{' '}
+                          <strong className="text-emerald-800">{[s.newAddress, s.newVillage, s.newTaluka, s.newDistrict].filter(Boolean).join(', ')}</strong>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-3 mt-4 border-t border-slate-200 text-xs">
+              <button
+                type="button"
+                onClick={handlePreviewDbAddress}
+                disabled={isLoadingDbAddrPreview || isApplyingDbAddr}
+                className="px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-[#7C2418] border border-amber-300 font-bold rounded-sm cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+              >
+                {isLoadingDbAddrPreview ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
+                <span>प्रिव्ह्यू पहा (Preview Count)</span>
+              </button>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowDbAddressModal(false)}
+                  disabled={isApplyingDbAddr}
+                  className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-sm cursor-pointer"
+                >
+                  रद्द करा
+                </button>
+                <button
+                  type="button"
+                  onClick={handleApplyDbAddress}
+                  disabled={isApplyingDbAddr || isLoadingDbAddrPreview}
+                  className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold rounded-sm cursor-pointer shadow-xs flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  {isApplyingDbAddr ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                  <span>
+                    {isApplyingDbAddr
+                      ? 'अपडेट होत आहे...'
+                      : dbAddrPreview
+                        ? `सर्व ${dbAddrPreview.willUpdateCount} खातेदार अपडेट करा`
+                        : 'सर्व खातेदार अपडेट करा'}
+                  </span>
                 </button>
               </div>
             </div>

@@ -99,12 +99,12 @@ if (Test-Path $sqlSource) {
     Write-Host "  -> master_vps_update_schema.sql copied as database\update_schema.sql (UTF-8 BOM)." -ForegroundColor White
 }
 
-$alignCodesSource = Join-Path $workspaceRoot "tools\align_member_codes_1to1.sql"
-$alignCodesDest = Join-Path $patchFolder "database\align_member_codes_1to1.sql"
-if (Test-Path $alignCodesSource) {
-    $alignSqlContent = [System.IO.File]::ReadAllText($alignCodesSource, [System.Text.Encoding]::UTF8)
-    [System.IO.File]::WriteAllText($alignCodesDest, $alignSqlContent, $utf8WithBom)
-    Write-Host "  -> align_member_codes_1to1.sql included in database package (UTF-8 BOM)." -ForegroundColor White
+$memberHealSource = Join-Path $workspaceRoot "tools\heal_nominal_and_duplicate_member_codes.sql"
+$memberHealDest = Join-Path $patchFolder "database\heal_nominal_and_duplicate_member_codes.sql"
+if (Test-Path $memberHealSource) {
+    $memberHealContent = [System.IO.File]::ReadAllText($memberHealSource, [System.Text.Encoding]::UTF8)
+    [System.IO.File]::WriteAllText($memberHealDest, $memberHealContent, $utf8WithBom)
+    Write-Host "  -> heal_nominal_and_duplicate_member_codes.sql included in database package (UTF-8 BOM)." -ForegroundColor White
 }
 
 $universalSyncSource = Join-Path $workspaceRoot "tools\Universal_Schema_Only_Sync.sql"
@@ -298,8 +298,8 @@ function Execute-SqlFile ([string]$filePath, [string]$scriptDescription) {
 $schemaSql = Join-Path $scriptDir "database\update_schema.sql"
 Execute-SqlFile $schemaSql "Database Schema Update"
 
-$alignSql = Join-Path $scriptDir "database\align_member_codes_1to1.sql"
-Execute-SqlFile $alignSql "1:1 MemberCode & ShareAccount Exact Alignment"
+$memberHealSql = Join-Path $scriptDir "database\heal_nominal_and_duplicate_member_codes.sql"
+Execute-SqlFile $memberHealSql "Safe Non-Shareholder & Ghost MemberCode Auto-Heal"
 
 # Step 4: Deploy Backend & Frontend
 Write-Host "`n[4/5] Deploying Application Files..." -ForegroundColor Cyan

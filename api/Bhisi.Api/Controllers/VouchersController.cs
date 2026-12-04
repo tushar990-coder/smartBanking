@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using Bhisi.Api.Data;
 using Bhisi.Api.Models;
 using Bhisi.Api.Helpers;
@@ -22,13 +23,16 @@ namespace Bhisi.Api.Controllers
     {
         private readonly AppDbContext _context;
         private readonly VoucherRollbackAndDeleteService _rollbackService;
+        private readonly IMemoryCache? _cache;
 
         public VouchersController(
             AppDbContext context,
-            VoucherRollbackAndDeleteService rollbackService)
+            VoucherRollbackAndDeleteService rollbackService,
+            IMemoryCache? cache = null)
         {
             _context = context;
             _rollbackService = rollbackService;
+            _cache = cache;
         }
 
         private DateTime? ResolveActiveLoginDate(DateTime? explicitDate = null)
@@ -807,6 +811,8 @@ namespace Bhisi.Api.Controllers
                 return StatusCode(result.HttpStatusCode, new { message = result.Message });
             }
 
+            ShareCleanupHelper.InvalidateCustomerListCache(_cache, HttpContext);
+
             return Ok(new
             {
                 message = result.Message,
@@ -1063,6 +1069,8 @@ namespace Bhisi.Api.Controllers
                 return StatusCode(result.HttpStatusCode, new { message = result.Message });
             }
 
+            ShareCleanupHelper.InvalidateCustomerListCache(_cache, HttpContext);
+
             return Ok(new
             {
                 message = result.Message,
@@ -1106,6 +1114,8 @@ namespace Bhisi.Api.Controllers
             {
                 return StatusCode(result.HttpStatusCode, new { message = result.Message });
             }
+
+            ShareCleanupHelper.InvalidateCustomerListCache(_cache, HttpContext);
 
             return Ok(new
             {

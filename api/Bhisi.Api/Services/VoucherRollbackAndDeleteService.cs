@@ -35,6 +35,7 @@ namespace Bhisi.Api.Services
         public int DeletedPrimaryVoucherId { get; set; }
         public string DeletedPrimaryVoucherNo { get; set; } = string.Empty;
         public List<string> DeletedVoucherNos { get; set; } = new();
+        public bool ShareOrMemberPurged { get; set; }
     }
 
     public class LoanInterestBatchAccountSnapshot
@@ -318,7 +319,7 @@ namespace Bhisi.Api.Services
                 // =========================================================================
                 // MODULE 6: SHARE & MEMBER (Allotment, Transfer, Withdrawal/Member Closure, Dividends)
                 // =========================================================================
-                await RollbackShareAndMemberModuleAsync(
+                bool shareOrMemberPurged = await RollbackShareAndMemberModuleAsync(
                     voucherGroup,
                     voucherIds,
                     voucherNos);
@@ -509,6 +510,12 @@ namespace Bhisi.Api.Services
                     await transaction.CommitAsync();
                 }
 
+                // After independent transaction commits, reseed Share/Member SQL identities when a Share/Member row was purged
+                if (ownsTransaction && shareOrMemberPurged)
+                {
+                    await ShareCleanupHelper.TryReseedShareAndMemberIdentitiesAsync(_context);
+                }
+
                 return new VoucherDeleteResult
                 {
                     Success = true,
@@ -516,7 +523,8 @@ namespace Bhisi.Api.Services
                     Message = $"व्हाउचर {primaryVoucherNo} आणि सर्व संलग्न नोंदी डेटाबेसमधून पूर्णपणे डिलीट करून खात्याची मूळ स्थिती पूर्ववत करण्यात आली आहे.",
                     DeletedPrimaryVoucherId = primaryVoucher.VoucherID,
                     DeletedPrimaryVoucherNo = primaryVoucherNo,
-                    DeletedVoucherNos = extraDeletedVoucherNos.ToList()
+                    DeletedVoucherNos = extraDeletedVoucherNos.ToList(),
+                    ShareOrMemberPurged = shareOrMemberPurged
                 };
             }
             catch (VoucherRollbackDomainException dex)
@@ -2179,11 +2187,13 @@ namespace Bhisi.Api.Services
         // MODULE 6: SHARE & MEMBER
         // =====================================================================
 
-        private async Task RollbackShareAndMemberModuleAsync(
+        private async Task<bool> RollbackShareAndMemberModuleAsync(
             List<Voucher> voucherGroup,
             HashSet<int> voucherIds,
             HashSet<string> voucherNos)
         {
+            bool shareOrMemberPurged = false;
+
             // Skip ShareTransactions belonging to LoanDisbursement here so LoanDisbursementReversalHelper reverses them once
             bool isLoanDisbursement = await _context.LoanDisbursements
                 .AnyAsync(d => d.VoucherID.HasValue && voucherIds.Contains(d.VoucherID.Value));
@@ -2193,6 +2203,89 @@ namespace Bhisi.Api.Services
                 var shareTxns = await _context.ShareTransactions
                     .Where(st => st.VoucherId.HasValue && voucherIds.Contains(st.VoucherId.Value))
                     .ToListAsync();
+
+                // Detect Share Allotment / Member Registration / Admission Fee vouchers for fallback hard-delete
+                bool isShareOrMemberRegVoucher = voucherGroup.Any(v =>
+                    (!string.IsNullOrWhiteSpace(v.VoucherNo) &&
+                     (v.VoucherNo.StartsWith("VCH-SHR-", StringComparison.OrdinalIgnoreCase) ||
+                      v.VoucherNo.StartsWith("VCH-ADM-", StringComparison.OrdinalIgnoreCase))) ||
+                    (!string.IsNullOrWhiteSpace(v.Narration) &&
+                     (v.Narration.Contains("सभासद नोंदणी", StringComparison.OrdinalIgnoreCase) ||
+                      v.Narration.Contains("सभासद प्रवेश शुल्क", StringComparison.OrdinalIgnoreCase) ||
+                      v.Narration.Contains("Admission Fee", StringComparison.OrdinalIgnoreCase) ||
+                      v.Narration.Contains("भाग वाटप", StringComparison.OrdinalIgnoreCase))));
+
+                var candidateMemberIdsFromVoucher = new HashSet<int>();
+                if (isShareOrMemberRegVoucher)
+                {
+                    var detailMemberIds = voucherGroup
+                        .SelectMany(v => v.VoucherDetails ?? Enumerable.Empty<VoucherDetail>())
+                        .Where(d => d.MemberID.HasValue && d.MemberID.Value > 0)
+                        .Select(d => d.MemberID!.Value)
+                        .ToList();
+                    foreach (var mId in detailMemberIds) candidateMemberIdsFromVoucher.Add(mId);
+
+                    var detailCustomerIds = voucherGroup
+                        .SelectMany(v => v.VoucherDetails ?? Enumerable.Empty<VoucherDetail>())
+                        .Where(d => d.CustomerID.HasValue && d.CustomerID.Value > 0)
+                        .Select(d => d.CustomerID!.Value)
+                        .Distinct()
+                        .ToList();
+                    if (detailCustomerIds.Count > 0)
+                    {
+                        var custMemIds = await _context.Members
+                            .Where(m => m.CustomerID.HasValue && detailCustomerIds.Contains(m.CustomerID.Value))
+                            .Select(m => m.MemberID)
+                            .ToListAsync();
+                        foreach (var mId in custMemIds) candidateMemberIdsFromVoucher.Add(mId);
+                    }
+
+                    // Extract explicit MemberCode (MEM0001) or (M-1) token from Voucher Narration
+                    var extractedCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var v in voucherGroup)
+                    {
+                        if (string.IsNullOrWhiteSpace(v.Narration)) continue;
+                        foreach (Match mCode in Regex.Matches(v.Narration, @"\b(MEM\d+)\b", RegexOptions.IgnoreCase))
+                        {
+                            extractedCodes.Add(mCode.Groups[1].Value.Trim());
+                        }
+                        foreach (Match mIdTok in Regex.Matches(v.Narration, @"\(M-(\d+)\)", RegexOptions.IgnoreCase))
+                        {
+                            if (int.TryParse(mIdTok.Groups[1].Value, out int parsedMid) && parsedMid > 0)
+                            {
+                                candidateMemberIdsFromVoucher.Add(parsedMid);
+                            }
+                        }
+                    }
+
+                    if (extractedCodes.Count > 0)
+                    {
+                        var codeMemIds = await _context.Members
+                            .Where(m => m.MemberCode != null && extractedCodes.Contains(m.MemberCode))
+                            .Select(m => m.MemberID)
+                            .ToListAsync();
+                        foreach (var mId in codeMemIds) candidateMemberIdsFromVoucher.Add(mId);
+                    }
+
+                    // Fallback A: Unlinked Allotment ShareTransaction (VoucherId == null) for the same member/date
+                    if (!shareTxns.Any() && candidateMemberIdsFromVoucher.Count > 0)
+                    {
+                        var voucherDates = voucherGroup.Select(v => v.VoucherDate.Date).Distinct().ToList();
+                        var fallbackAccIds = await _context.ShareAccounts
+                            .Where(sa => candidateMemberIdsFromVoucher.Contains(sa.MemberId))
+                            .Select(sa => sa.ShareAccountId)
+                            .ToListAsync();
+                        if (fallbackAccIds.Count > 0)
+                        {
+                            shareTxns = await _context.ShareTransactions
+                                .Where(st => st.VoucherId == null &&
+                                             st.TransactionType == "Allotment" &&
+                                             fallbackAccIds.Contains(st.ShareAccountId) &&
+                                             voucherDates.Contains(st.TransactionDate.Date))
+                                .ToListAsync();
+                        }
+                    }
+                }
 
                 if (shareTxns.Any())
                 {
@@ -2365,11 +2458,27 @@ namespace Bhisi.Api.Services
                     // Hard-delete 0-share ShareAccounts and 0-share Member rows left behind after cancelling initial Share Allotment
                     foreach (var accRef in allotmentAccountRefs.Distinct())
                     {
-                        await ShareCleanupHelper.PurgeZeroShareAccountAndOrphanMemberAsync(
+                        var (accRemoved, memRemoved) = await ShareCleanupHelper.PurgeZeroShareAccountAndOrphanMemberAsync(
                             _context,
                             accRef.ShareAccountId,
                             accRef.MemberId,
                             reseedIdentities: false);
+                        if (accRemoved || memRemoved) shareOrMemberPurged = true;
+                        candidateMemberIdsFromVoucher.Remove(accRef.MemberId);
+                    }
+                }
+
+                // Fallback B: Hard-delete 0-share Member row created by Admission-Fee-Only voucher (VCH-ADM-*) or unlinked Member registration
+                if (isShareOrMemberRegVoucher && candidateMemberIdsFromVoucher.Count > 0)
+                {
+                    foreach (int candMemId in candidateMemberIdsFromVoucher)
+                    {
+                        var (accRemoved, memRemoved) = await ShareCleanupHelper.PurgeZeroShareAccountAndOrphanMemberAsync(
+                            _context,
+                            shareAccountId: null,
+                            memberId: candMemId,
+                            reseedIdentities: false);
+                        if (accRemoved || memRemoved) shareOrMemberPurged = true;
                     }
                 }
             }
@@ -2384,6 +2493,8 @@ namespace Bhisi.Api.Services
                 _context.DividendDistributions.RemoveRange(dividends);
                 await _context.SaveChangesAsync();
             }
+
+            return shareOrMemberPurged;
         }
 
         private async Task<ShareCertificate?> FindShareCertificateForTransactionAsync(ShareTransaction st)

@@ -118,6 +118,8 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const [deletingMemberId, setDeletingMemberId] = useState<number | null>(null);
+  const [listModalNotice, setListModalNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const cbsDate = useMemo(() => {
     if (user?.businessDate) {
@@ -441,6 +443,7 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
       if (res.ok && isMountedRef.current) {
         const data = await res.json();
         const rawCusts = Array.isArray(data) ? data : [];
+        const hasFreshMemberList = Array.isArray(existingMembers);
         const memList = existingMembers || members;
         
         const enriched = rawCusts.map((c: any) => {
@@ -448,7 +451,10 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
                        || (c.cifNo && c.cifNo.trim() ? memList.find(m => m.cifNo && m.cifNo.trim().toLowerCase() === c.cifNo.trim().toLowerCase()) : undefined);
           return {
             ...c,
-            memberCode: matched?.memberCode || c.memberProfile?.memberCode || c.memberCode || ''
+            // When fresh /api/Members list was fetched, trust it as SSOT so stale /api/Customers cache never locks a deleted member!
+            memberCode: hasFreshMemberList
+              ? (matched?.memberCode || '')
+              : (matched?.memberCode || c.memberProfile?.memberCode || c.memberCode || '')
           };
         });
 
@@ -471,7 +477,7 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
       }
 
       try {
-        const shRes = await fetch('/api/ShareAccounts/Shareholders', { headers: getAuthHeaders() });
+        const shRes = await fetch('/api/ShareAccounts/Shareholders', { headers: getAuthHeaders(), cache: 'no-store' });
         if (shRes.ok && isMountedRef.current) {
           const shData = await shRes.json();
           if (Array.isArray(shData)) {
@@ -967,15 +973,27 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
     }
   };
 
-  const handleDelete = async (id: number) => {
-    if (!window.confirm("तुम्हाला खात्री आहे का की हा सभासद रद्द / डिलीट करायचा आहे? (Are you sure you want to delete this member?)")) return;
+  const handleDelete = async (member: Member) => {
+    if (deletingMemberId !== null) return;
+    const fullName = `${member.firstName || ''} ${member.middleName || ''} ${member.lastName || ''}`.trim() || member.memberCode || `ID-${member.memberID}`;
+    const codeLabel = member.memberCode || `M-${member.memberID}`;
+    const confirmed = window.confirm(
+      `तुम्हाला खात्री आहे का की सभासद '${fullName}' (${codeLabel}) कायमचा हार्ड-डिलीट करायचा आहे?\n\nसंलग्न प्रलंबित (Pending) व्हाउचर असल्यास ते 'व्हाउचर पासिंग' मधूनही कायमचे डिलीट होईल.`
+    );
+    if (!confirmed) return;
+
+    setDeletingMemberId(member.memberID);
+    setListModalNotice(null);
+    setError('');
+    setSuccess('');
+
     try {
-      const response = await fetch(`${API_URL}/${id}`, {
+      const response = await fetch(`${API_URL}/${member.memberID}`, {
         method: 'DELETE',
         headers: getAuthHeaders()
       });
       if (response.ok) {
-        let msg = "सभासद यशस्वीरित्या डिलीट केला.";
+        let msg = `सभासद (${codeLabel}) यशस्वीरित्या कायमचा डिलीट केला.`;
         try {
           const data = await response.json();
           msg = data.message || msg;
@@ -983,12 +1001,16 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
         invalidateApiCache('/api/members');
         invalidateApiCache('/api/customers');
         invalidateApiCache('/api/shareaccounts');
+        invalidateApiCache('/api/vouchers');
         setSuccess(msg);
+        setListModalNotice({ type: 'success', text: msg });
         await fetchMembers();
         await fetchNextMemberCode();
-        resetForm();
+        if (editingId === member.memberID || Number(selectedCustomerId) === Number(member.customerID)) {
+          resetForm();
+        }
       } else {
-        let errorMsg = 'डिलीट करता आले नाही.';
+        let errorMsg = 'सभासद डिलीट करता आले नाही.';
         try {
           const text = await response.text();
           try {
@@ -1001,10 +1023,15 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
           errorMsg = response.statusText;
         }
         setError(`त्रुटी: ${errorMsg}`);
+        setListModalNotice({ type: 'error', text: errorMsg });
       }
     } catch (e: any) {
       console.error("Delete member error:", e);
-      setError(`सर्व्हर एरर: ${e?.message || e}`);
+      const errText = `सर्व्हर एरर: ${e?.message || e}`;
+      setError(errText);
+      setListModalNotice({ type: 'error', text: errText });
+    } finally {
+      setDeletingMemberId(null);
     }
   };
 
@@ -1884,7 +1911,13 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
                   <p className="text-[10px] text-[#7C4A3A] font-medium">संस्थेचे अधिकृत भागधारक सभासद व शेअर्स तपशील (Form 'I' / Register of Members)</p>
                 </div>
               </div>
-              <button onClick={() => setIsListModalOpen(false)} className="text-[#7C2418] hover:text-[#4A1410] hover:bg-amber-100/80 rounded-lg p-1.5 transition cursor-pointer">
+              <button
+                onClick={() => {
+                  setListModalNotice(null);
+                  setIsListModalOpen(false);
+                }}
+                className="text-[#7C2418] hover:text-[#4A1410] hover:bg-amber-100/80 rounded-lg p-1.5 transition cursor-pointer"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -1988,6 +2021,34 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
 
             </div>
 
+            {/* Modal-Internal Delete Feedback Banner (Success / Approved-Unpass Guidance Error) */}
+            {listModalNotice && (
+              <div
+                className={`px-3 py-2 text-xs font-bold flex items-center justify-between gap-2 border-b shrink-0 ${
+                  listModalNotice.type === 'success'
+                    ? 'bg-emerald-50 text-emerald-900 border-emerald-200'
+                    : 'bg-rose-50 text-rose-900 border-rose-200'
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  {listModalNotice.type === 'success' ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  ) : (
+                    <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                  )}
+                  <span>{listModalNotice.text}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setListModalNotice(null)}
+                  className="p-0.5 rounded hover:bg-black/5 cursor-pointer shrink-0"
+                  title="बंद करा"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
             {/* Table Content — Compact Single-Line ERP Grid */}
             <div className="flex-1 overflow-auto bg-white custom-scrollbar">
               <table className="w-full text-left border-collapse text-[11px] leading-tight">
@@ -2070,14 +2131,29 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
                           </span>
                         </td>
                         <td className="px-2 py-1 text-center whitespace-nowrap align-middle">
-                          <button
-                            type="button"
-                            onClick={() => handleEdit(m)}
-                            className="px-2 py-0.5 bg-amber-50 hover:bg-amber-100 text-[#7C2418] border border-amber-300 rounded text-[10px] font-bold transition cursor-pointer"
-                            title="सभासद माहिती उघडा / एडिट करा"
-                          >
-                            ✏️ पहा
-                          </button>
+                          <div className="inline-flex items-center justify-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleEdit(m)}
+                              disabled={deletingMemberId === m.memberID}
+                              className="px-2 py-0.5 bg-amber-50 hover:bg-amber-100 text-[#7C2418] border border-amber-300 rounded text-[10px] font-bold transition cursor-pointer disabled:opacity-50"
+                              title="सभासद माहिती उघडा / एडिट करा"
+                            >
+                              ✏️ पहा
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleDelete(m);
+                              }}
+                              disabled={deletingMemberId !== null}
+                              className="px-2 py-0.5 bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-300 rounded text-[10px] font-bold transition cursor-pointer disabled:opacity-50"
+                              title="सभासद व संलग्न प्रलंबित व्हाउचर कायमचे हार्ड-डिलीट करा"
+                            >
+                              {deletingMemberId === m.memberID ? '⏳...' : '🗑️ डिलीट'}
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );

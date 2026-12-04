@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using Bhisi.Api.Models;
 using Bhisi.Api.Data;
 using Bhisi.Api.Helpers;
@@ -22,13 +23,16 @@ namespace Bhisi.Api.Controllers
     {
         private readonly AppDbContext _context;
         private readonly VoucherRollbackAndDeleteService _rollbackService;
+        private readonly IMemoryCache? _cache;
 
         public VoucherPostingController(
             AppDbContext context,
-            VoucherRollbackAndDeleteService rollbackService)
+            VoucherRollbackAndDeleteService rollbackService,
+            IMemoryCache? cache = null)
         {
             _context = context;
             _rollbackService = rollbackService;
+            _cache = cache;
         }
 
         // GET: api/VoucherPosting/Unposted
@@ -675,6 +679,8 @@ namespace Bhisi.Api.Controllers
                 return StatusCode(result.HttpStatusCode, new { message = result.Message });
             }
 
+            ShareCleanupHelper.InvalidateCustomerListCache(_cache, HttpContext);
+
             return Ok(new
             {
                 message = result.Message,
@@ -705,6 +711,7 @@ namespace Bhisi.Api.Controllers
 
             await using var dbTransaction = await _context.Database.BeginTransactionAsync();
             var deletedVoucherNumbers = new List<string>();
+            bool anyShareOrMemberPurged = false;
 
             foreach (int vId in request.VoucherIds.Distinct())
             {
@@ -718,6 +725,8 @@ namespace Bhisi.Api.Controllers
                     await dbTransaction.RollbackAsync();
                     return StatusCode(res.HttpStatusCode, new { message = res.Message });
                 }
+
+                if (res.ShareOrMemberPurged) anyShareOrMemberPurged = true;
 
                 foreach (var vNo in res.DeletedVoucherNos)
                 {
@@ -735,6 +744,12 @@ namespace Bhisi.Api.Controllers
             }
 
             await dbTransaction.CommitAsync();
+
+            if (anyShareOrMemberPurged)
+            {
+                await ShareCleanupHelper.TryReseedShareAndMemberIdentitiesAsync(_context);
+            }
+            ShareCleanupHelper.InvalidateCustomerListCache(_cache, HttpContext);
 
             return Ok(new
             {

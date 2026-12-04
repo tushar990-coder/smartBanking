@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { isHeadOfficeUser } from '../utils/branchAccess';
+import { invalidateApiCache } from '../utils/apiCache';
 import {
   Trash2,
   CheckCircle2,
@@ -791,6 +792,9 @@ const VoucherPosting: React.FC<VoucherPostingProps> = ({ onNavigate }) => {
       const resData = await res.json().catch(() => null);
 
       if (res.ok) {
+        invalidateApiCache('/api/members');
+        invalidateApiCache('/api/customers');
+        invalidateApiCache('/api/shareaccounts');
         setMessage(resData?.message || `व्हाउचर क्र. ${voucher.voucherNo} यशस्वीरीत्या रद्द व हटवले गेले.`);
         setSelectedVouchers(new Set());
         refreshAll();
@@ -842,6 +846,9 @@ const VoucherPosting: React.FC<VoucherPostingProps> = ({ onNavigate }) => {
       const resData = await res.json().catch(() => null);
 
       if (res.ok) {
+        invalidateApiCache('/api/members');
+        invalidateApiCache('/api/customers');
+        invalidateApiCache('/api/shareaccounts');
         setMessage(resData?.message || `${selectedVouchers.size} व्हाउचर्स यशस्वीरीत्या रद्द व हटवले गेले.`);
         setSelectedVouchers(new Set());
         refreshAll();

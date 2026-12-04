@@ -12,6 +12,7 @@ using Microsoft.Extensions.Caching.Memory;
 using Bhisi.Api.Data;
 using Bhisi.Api.Models;
 using Bhisi.Api.Helpers;
+using Bhisi.Api.Services;
 
 namespace Bhisi.Api.Controllers
 {
@@ -22,11 +23,16 @@ namespace Bhisi.Api.Controllers
     {
         private readonly AppDbContext _context;
         private readonly IMemoryCache? _cache;
+        private readonly VoucherRollbackAndDeleteService _rollbackService;
 
-        public MembersController(AppDbContext context, IMemoryCache? cache = null)
+        public MembersController(
+            AppDbContext context,
+            IMemoryCache? cache = null,
+            VoucherRollbackAndDeleteService? rollbackService = null)
         {
             _context = context;
             _cache = cache;
+            _rollbackService = rollbackService ?? new VoucherRollbackAndDeleteService(context);
         }
 
         private void InvalidateCustomerCache()
@@ -782,22 +788,23 @@ namespace Bhisi.Api.Controllers
                     return BadRequest(new { message = $"दिलेला खातेदार आयडी ({req.CustomerID}) आढळला नाही." });
                 }
 
-                var existingMemberForCust = await _context.Members
-                    .FirstOrDefaultAsync(m => !m.IsDeleted && m.CustomerID == customer.CustomerID);
-                if (existingMemberForCust != null)
+                var existingMembersForCust = await _context.Members
+                    .Where(m => m.CustomerID == customer.CustomerID)
+                    .ToListAsync();
+                foreach (var exMem in existingMembersForCust)
                 {
                     bool existingHasActiveShares = await _context.ShareAccounts
-                        .AnyAsync(sa => sa.MemberId == existingMemberForCust.MemberID && sa.TotalShareCount > 0);
-                    if (existingHasActiveShares)
+                        .AnyAsync(sa => sa.MemberId == exMem.MemberID && sa.TotalShareCount > 0);
+                    if (!exMem.IsDeleted && existingHasActiveShares)
                     {
-                        return BadRequest(new { message = $"हा खातेदार ({customer.FirstName} {customer.LastName}) आधीच सभासद कोड '{existingMemberForCust.MemberCode ?? existingMemberForCust.MemberID.ToString()}' ला जोडलेला आहे." });
+                        return BadRequest(new { message = $"हा खातेदार ({customer.FirstName} {customer.LastName}) आधीच सभासद कोड '{exMem.MemberCode ?? exMem.MemberID.ToString()}' ला जोडलेला आहे." });
                     }
 
-                    // Self-heal stale 0-share orphan Member row so genuine member registration is never blocked
+                    // Self-heal stale 0-share or soft-deleted orphan Member row so genuine member registration is never blocked
                     await ShareCleanupHelper.PurgeZeroShareAccountAndOrphanMemberAsync(
                         _context,
                         shareAccountId: null,
-                        memberId: existingMemberForCust.MemberID,
+                        memberId: exMem.MemberID,
                         reseedIdentities: false);
                 }
 
@@ -1049,7 +1056,7 @@ namespace Bhisi.Api.Controllers
                         TransactionType = "Allotment",
                         NumberOfShares = numShares,
                         Amount = shareCapitalAmount,
-                        Narration = $"भाग भांडवल वाटप : {numShares} शेअर्स. {member.MemberCode}",
+                        Narration = $"भाग भांडवल वाटप : {numShares} शेअर्स. {member.MemberCode} (Cert: {certNo})",
                         CustomerID = member.CustomerID ?? customer.CustomerID
                     };
                     _context.ShareTransactions.Add(shareTxn);
@@ -1206,7 +1213,8 @@ namespace Bhisi.Api.Controllers
                         ApprovedOn = null,
                         VoucherDetails = voucherDetailsList.Select((d, idx) => {
                             d.MemberID = null;
-                            bool keepCustomer = (idx == 0 && pMode.Equals("Transfer", StringComparison.OrdinalIgnoreCase)) || (idx == 1 && shareCapitalAmount > 0);
+                            bool keepCustomer = (idx == 0 && pMode.Equals("Transfer", StringComparison.OrdinalIgnoreCase)) ||
+                                                (idx == 1 && (shareCapitalAmount > 0 || admissionFee > 0));
                             d.CustomerID = keepCustomer ? custId : null;
                             return d;
                         }).ToList()
@@ -1273,7 +1281,7 @@ namespace Bhisi.Api.Controllers
         [HttpDelete("{id}")]
         public async Task<IActionResult> DeleteMember(int id)
         {
-            var (userId, username, userBranchId, _, isHeadOfficeAdmin) = GetCurrentUserContext();
+            var (userId, username, userBranchId, userRole, isHeadOfficeAdmin) = GetCurrentUserContext();
             var member = await _context.Members.Include(m => m.Customer).FirstOrDefaultAsync(m => m.MemberID == id);
             if (member == null)
             {
@@ -1285,14 +1293,114 @@ namespace Bhisi.Api.Controllers
                 return StatusCode(403, new { message = "आपण केवळ आपल्या शाखेतील सभासद बंद किंवा डिलीट करू शकता (Cross-Branch Deletion Denied)." });
             }
 
-            // Comprehensive active accounts & dependency check
             int? mCustId = member.CustomerID;
+            string memberCode = member.MemberCode ?? $"M-{id}";
+            string memberName = member.Customer != null ? $"{member.Customer.FirstName} {member.Customer.LastName}".Trim() : "Member";
+            string cifNo = member.Customer?.CIFNo ?? "";
+
+            // 1. Discover ShareAccounts, ShareTransactions & linked Member Registration / Share / Admission Vouchers
+            var shareAccounts = await _context.ShareAccounts
+                .Where(s => s.MemberId == id)
+                .ToListAsync();
+            var shareAccountIds = shareAccounts.Select(s => s.ShareAccountId).ToList();
+
+            var shareTxns = shareAccountIds.Count > 0
+                ? await _context.ShareTransactions
+                    .Where(st => shareAccountIds.Contains(st.ShareAccountId))
+                    .ToListAsync()
+                : new List<ShareTransaction>();
+
+            var shareTxnVoucherIds = shareTxns
+                .Where(st => st.VoucherId.HasValue && st.VoucherId.Value > 0)
+                .Select(st => st.VoucherId!.Value)
+                .Distinct()
+                .ToList();
+
+            string? memberCodeToken = !string.IsNullOrWhiteSpace(member.MemberCode) ? $"({member.MemberCode.Trim()})" : null;
+            string memberIdToken = $"(M-{id})";
+
+            var candidateShareOrAdmVouchers = await _context.Vouchers
+                .Include(v => v.VoucherDetails)
+                .Where(v =>
+                    (shareTxnVoucherIds.Contains(v.VoucherID)) ||
+                    (v.VoucherNo != null &&
+                     (v.VoucherNo.StartsWith("VCH-SHR-") || v.VoucherNo.StartsWith("VCH-ADM-")) &&
+                     ((v.Narration != null && ((memberCodeToken != null && v.Narration.Contains(memberCodeToken)) || v.Narration.Contains(memberIdToken))) ||
+                      (v.VoucherNo.StartsWith("VCH-ADM-") && mCustId != null && v.VoucherDetails.Any(d => d.CustomerID == mCustId)))))
+                .ToListAsync();
+
+            var linkedMemberVouchers = candidateShareOrAdmVouchers
+                .GroupBy(v => v.VoucherID)
+                .Select(g => g.First())
+                .ToList();
+
+            // 2. CBS Maker-Checker / Day-End safety: NEVER silently delete Approved/Passed vouchers
+            var approvedMemberVouchers = linkedMemberVouchers
+                .Where(v => string.Equals(v.Status, "Approved", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            if (approvedMemberVouchers.Any())
+            {
+                string approvedVoucherNos = string.Join(", ", approvedMemberVouchers
+                    .Select(v => string.IsNullOrWhiteSpace(v.VoucherNo) ? $"ID-{v.VoucherID}" : v.VoucherNo!.Trim())
+                    .Distinct());
+
+                return BadRequest(new
+                {
+                    message = $"या सभासदाचे व्हाउचर ({approvedVoucherNos}) आधीच मंजूर (Approved) आहे. कृपया प्रथम 'व्हाउचर पासिंग' मधून ते व्हाउचर 'अन-पास (Unpass)' करा, त्यानंतरच सभासद डिलीट करा."
+                });
+            }
+
+            var pendingMemberVouchers = linkedMemberVouchers
+                .Where(v => !string.Equals(v.Status, "Approved", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            var pendingVoucherIdSet = pendingMemberVouchers.Select(v => v.VoucherID).ToHashSet();
+
+            bool IsCoveredByPendingVoucher(ShareTransaction st)
+            {
+                if (st.VoucherId.HasValue && pendingVoucherIdSet.Contains(st.VoucherId.Value))
+                {
+                    return true;
+                }
+
+                // Legacy unlinked VCH-SHR-* allotment fallback (where ShareTransaction.VoucherId was null)
+                if (!st.VoucherId.HasValue &&
+                    string.Equals(st.TransactionType, "Allotment", StringComparison.OrdinalIgnoreCase) &&
+                    pendingMemberVouchers.Any(v =>
+                        !string.IsNullOrWhiteSpace(v.VoucherNo) &&
+                        v.VoucherNo!.StartsWith("VCH-SHR-", StringComparison.OrdinalIgnoreCase) &&
+                        v.VoucherDate.Date == st.TransactionDate.Date))
+                {
+                    return true;
+                }
+
+                return false;
+            }
+
+            bool hasNonPendingShareTxns = shareTxns.Any(st => !IsCoveredByPendingVoucher(st));
+            bool hasUnexplainedActiveShares = false;
+            foreach (var sa in shareAccounts)
+            {
+                int coveredAddedShares = shareTxns
+                    .Where(st => st.ShareAccountId == sa.ShareAccountId &&
+                                 IsCoveredByPendingVoucher(st) &&
+                                 (string.Equals(st.TransactionType, "Allotment", StringComparison.OrdinalIgnoreCase) ||
+                                  string.Equals(st.TransactionType, "Purchase", StringComparison.OrdinalIgnoreCase)))
+                    .Sum(st => st.NumberOfShares);
+
+                if (sa.TotalShareCount > coveredAddedShares ||
+                    (sa.TotalShareCount == 0 && sa.TotalShareAmount > 0 && coveredAddedShares == 0))
+                {
+                    hasUnexplainedActiveShares = true;
+                    break;
+                }
+            }
+
+            bool hasShareDividends = shareAccountIds.Count > 0 &&
+                await _context.DividendDistributions.AnyAsync(d => shareAccountIds.Contains(d.ShareAccountId));
+
+            // 3. Member-bound & Loan/Legal dependency checks (Customer-First safe: Customer's independent Saving/FD/RD/Pigmy deposits stay intact!)
             bool hasActiveLoans = await _context.LoanAccounts.AnyAsync(l => (l.MemberID == id || (mCustId != null && (l.CustomerID == mCustId || l.CoCustomerID == mCustId || l.CoCustomer2ID == mCustId || l.Guarantor1CustomerID == mCustId || l.Guarantor2CustomerID == mCustId))) && l.Status != "Closed");
-            bool hasActiveSavings = await _context.SavingAccountMasters.AnyAsync(s => member.CustomerID != null && s.CustomerID == member.CustomerID && s.Status != "Closed");
-            bool hasActiveFds = member.CustomerID != null && await _context.FdAccounts.Where(FdDepositQueryHelper.LiveFdPredicate).AnyAsync(f => f.CustomerID == member.CustomerID);
-            bool hasActiveRds = member.CustomerID != null && await _context.RdAccounts.Where(FdDepositQueryHelper.LiveRdPredicate).AnyAsync(r => r.CustomerID == member.CustomerID);
-            bool hasActivePigmies = member.CustomerID != null && await _context.PigmyAccounts.Where(FdDepositQueryHelper.LivePigmyPredicate).AnyAsync(p => p.CustomerID == member.CustomerID);
-            bool hasActiveShares = await _context.ShareAccounts.AnyAsync(s => s.MemberId == id && s.TotalShareCount > 0);
             bool hasActiveLockers = await _context.LockerAllotments.AnyAsync(l => l.MemberID == id && l.Status == "Allotted");
             bool isCommitteeMember = await _context.CommitteeMembers.AnyAsync(c => c.MemberID == id && c.Status == "Active");
             bool hasActiveLegalCases = await _context.Sec101CaseMasters.AnyAsync(c =>
@@ -1300,16 +1408,13 @@ namespace Bhisi.Api.Controllers
                 c.Status != "CLOSED_RECOVERED" && c.Status != "DISMISSED" && c.Status != "WITHDRAWN");
             bool hasPendingLoanApps = await _context.LoanApplications.AnyAsync(a => mCustId != null && (a.CustomerID == mCustId || a.CoCustomerID == mCustId || a.CoCustomer2ID == mCustId || a.Guarantor1CustomerID == mCustId || a.Guarantor2CustomerID == mCustId) && !_context.LoanAccounts.Any(l => l.LoanAccountNo == a.LoanAccountNo));
             bool hasActiveJointMembers = await _context.JointMembers.AnyAsync(j => j.PrimaryMemberID == id && j.Status == "Active");
-
             bool hasDeceasedClaims = await _context.DeceasedClaimSettlements.AnyAsync(d => d.MemberID == id);
-            bool hasHistoricalShareTxns = await _context.ShareAccounts
-                .AnyAsync(sa => sa.MemberId == id && _context.ShareTransactions.Any(st => st.ShareAccountId == sa.ShareAccountId));
 
-            if (hasActiveLoans || hasActiveSavings || hasActiveFds || hasActiveRds || hasActivePigmies || hasActiveShares || hasActiveLockers || isCommitteeMember || hasActiveLegalCases || hasPendingLoanApps || hasActiveJointMembers || hasDeceasedClaims || hasHistoricalShareTxns)
+            if (hasActiveLoans || hasUnexplainedActiveShares || hasNonPendingShareTxns || hasShareDividends || hasActiveLockers || isCommitteeMember || hasActiveLegalCases || hasPendingLoanApps || hasActiveJointMembers || hasDeceasedClaims)
             {
                 return BadRequest(new
                 {
-                    message = "या सभासदाची चालू खाती, ठेवी, शेअर्स, ऐतिहासिक शेअर व्यवहार, जामीनकी, प्रलंबित कर्ज अर्ज, सह-सभासद, लॉकर किंवा कायदेशीर प्रकरणे जोडलेली असल्याने सभासद डिलीट करता येत नाही."
+                    message = "या सभासदाची चालू कर्जे, मंजूर/ऐतिहासिक शेअर्स, लाभांश, जामीनकी, प्रलंबित कर्ज अर्ज, सह-सभासद, लॉकर किंवा कायदेशीर प्रकरणे जोडलेली असल्याने सभासद डिलीट करता येत नाही."
                 });
             }
 
@@ -1319,8 +1424,51 @@ namespace Bhisi.Api.Controllers
                 transaction = await _context.Database.BeginTransactionAsync();
             }
 
+            var deletedVoucherNos = new List<string>();
             try
             {
+                // 4. Atomically rollback & hard-delete all Pending registration / share / admission vouchers
+                //    (removes them from Voucher Passing, restores Saving balance if Transfer, purges ShareTransactions/Certificates/Account/Member)
+                foreach (var pv in pendingMemberVouchers.OrderByDescending(v => v.VoucherID))
+                {
+                    if (!await _context.Vouchers.AnyAsync(v => v.VoucherID == pv.VoucherID))
+                    {
+                        continue;
+                    }
+
+                    var vchDelRes = await _rollbackService.DeleteVoucherWithRollbackAsync(
+                        pv.VoucherID,
+                        new VoucherDeleteRequestContext
+                        {
+                            UserId = userId,
+                            Username = username,
+                            UserRole = userRole,
+                            UserBranchId = userBranchId,
+                            IsHeadOfficeAdmin = isHeadOfficeAdmin,
+                            Reason = $"नोंदणीकृत सभासद यादीतून कायमचा हार्ड-डिलीट ({memberCode})",
+                            ActionSource = "MEMBER_HARD_DELETE_WITH_VOUCHER",
+                            EnforceSameBusinessDateForBranchUser = false,
+                            RequireMinTenCharReason = false,
+                            ClientIpAddress = HttpContext?.Connection?.RemoteIpAddress?.ToString() ?? "127.0.0.1"
+                        });
+
+                    if (!vchDelRes.Success)
+                    {
+                        if (transaction != null) await transaction.RollbackAsync();
+                        return StatusCode(vchDelRes.HttpStatusCode, new { message = vchDelRes.Message });
+                    }
+
+                    if (vchDelRes.DeletedVoucherNos.Any())
+                    {
+                        deletedVoucherNos.AddRange(vchDelRes.DeletedVoucherNos);
+                    }
+                    else if (!string.IsNullOrWhiteSpace(pv.VoucherNo))
+                    {
+                        deletedVoucherNos.Add(pv.VoucherNo!.Trim());
+                    }
+                }
+
+                // 5. Purge any remaining 0-share ShareAccount / orphan Member row cleanly
                 await ShareCleanupHelper.PurgeZeroShareAccountAndOrphanMemberAsync(
                     _context,
                     shareAccountId: null,
@@ -1344,11 +1492,24 @@ namespace Bhisi.Api.Controllers
                 await ShareCleanupHelper.TryReseedShareAndMemberIdentitiesAsync(_context);
                 InvalidateCustomerCache();
 
-                string memberName = member.Customer != null ? $"{member.Customer.FirstName} {member.Customer.LastName}".Trim() : "Member";
-                string cifNo = member.Customer?.CIFNo ?? "";
-                await LogAuditAsync("MEMBER_DELETE", id.ToString(), $"सभासद कायमचा डिलीट केला: {memberName}, CIF: {cifNo}, Code: {member.MemberCode}");
+                var distinctDeletedVouchers = deletedVoucherNos.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                string auditAction = distinctDeletedVouchers.Count > 0 ? "MEMBER_HARD_DELETE_WITH_VOUCHER" : "MEMBER_DELETE";
+                string voucherInfo = distinctDeletedVouchers.Count > 0
+                    ? $", संलग्न प्रलंबित व्हाउचर डिलीट: {string.Join(", ", distinctDeletedVouchers)}"
+                    : "";
 
-                return Ok(new { message = "सभासद यशस्वीरित्या कायमचा डिलीट केला." });
+                await LogAuditAsync(auditAction, id.ToString(), $"सभासद कायमचा डिलीट केला: {memberName}, CIF: {cifNo}, Code: {memberCode}{voucherInfo}");
+
+                string successMsg = distinctDeletedVouchers.Count > 0
+                    ? $"सभासद ({memberCode}) व संलग्न प्रलंबित व्हाउचर ({string.Join(", ", distinctDeletedVouchers)}) यशस्वीरित्या कायमचे हार्ड-डिलीट केले."
+                    : $"सभासद ({memberCode}) यशस्वीरित्या कायमचा डिलीट केला.";
+
+                return Ok(new
+                {
+                    message = successMsg,
+                    deletedVoucherNos = distinctDeletedVouchers,
+                    memberCode
+                });
             }
             catch (Exception ex)
             {

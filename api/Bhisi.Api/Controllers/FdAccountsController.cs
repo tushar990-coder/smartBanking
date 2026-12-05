@@ -1133,6 +1133,15 @@ namespace Bhisi.Api.Controllers
                     return NotFound(new { message = "मुदत ठेव खाते सापडले नाही." });
                 }
 
+                if (account.IsLegacyAccount)
+                {
+                    string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+                    if (lockError != null)
+                    {
+                        return Conflict(new { message = lockError });
+                    }
+                }
+
                 // 1. Status Guard: Closed किंवा Renewed खाती ऑडिट रेकॉर्ड असल्याने नष्ट करता येत नाहीत (force=true असल्यास डेटा दुरुस्तीसाठी मुभा)
                 if (!force && (string.Equals(account.Status, "Closed", StringComparison.OrdinalIgnoreCase) || 
                                string.Equals(account.Status, "Renewed", StringComparison.OrdinalIgnoreCase)))
@@ -2040,6 +2049,12 @@ namespace Bhisi.Api.Controllers
         [MigrationLockFilter]
         public async Task<ActionResult<FdAccount>> MigrateFdAccount(FdAccount account)
         {
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null)
+            {
+                return Conflict(new { message = lockError });
+            }
+
             // Simple validation
             if (account.DepositAmount <= 0)
             {
@@ -3798,7 +3813,7 @@ namespace Bhisi.Api.Controllers
                     .SumAsync(t => (decimal?)t.Amount) ?? 0m;
                 misPayoutSum = Math.Max(misPayoutSum, misTxSum);
             }
-            decimal verifiedProvEff = isPeriodicPayout ? 0m : verifiedProvision;
+            decimal verifiedProvEff = isPeriodicPayout ? 0m : (verifiedProvision + postingBreakdown.BackedLegacyProvision);
             decimal totalPostedInterest = verifiedProvEff + capitalizedInterest;
             decimal alreadyAccruedInt = isPeriodicPayout ? (misPayoutSum + capitalizedInterest) : totalPostedInterest;
 
@@ -4016,8 +4031,13 @@ namespace Bhisi.Api.Controllers
                         misPayoutSum = Math.Max(misPayoutSum, misTxSum);
                     }
 
-                    decimal verifiedProvision = isPeriodicPayout ? 0m : postingBreakdown.VerifiedProvision;
+                    decimal verifiedProvision = isPeriodicPayout
+                        ? 0m
+                        : Math.Round(postingBreakdown.VerifiedProvision + postingBreakdown.BackedLegacyProvision, 2, MidpointRounding.AwayFromZero);
                     bool isCompoundPremature = Helpers.FdOpeningBalanceSyncHelper.IsCompoundCapitalizedScheme(account.FdScheme);
+                    decimal effectiveLegacyProvision = postingBreakdown.BackedLegacyProvision > 0m
+                        ? postingBreakdown.BackedLegacyProvision
+                        : (isCompoundPremature ? 0m : account.LegacyAccruedInt);
 
                     var allocation = Helpers.FdInterestSettlementHelper.ResolveClosureInterestAllocation(new Helpers.FdInterestAllocationRequest
                     {
@@ -4025,7 +4045,7 @@ namespace Bhisi.Api.Controllers
                         OverdueInterest = 0m,
                         VerifiedProvision = verifiedProvision,
                         VerifiedCapitalized = dbCapitalizedInt,
-                        LegacyAccruedInt = isCompoundPremature ? 0m : account.LegacyAccruedInt,
+                        LegacyAccruedInt = effectiveLegacyProvision,
                         MisPayoutSum = misPayoutSum,
                         IsPremature = true,
                         IsPeriodicPayout = isPeriodicPayout,
@@ -5577,10 +5597,17 @@ namespace Bhisi.Api.Controllers
                     Math.Abs(existing.DepositAmount - account.DepositAmount) > 0.01m ||
                     Math.Abs(existing.LegacyAccruedInt - account.LegacyAccruedInt) > 0.01m ||
                     existing.FdSchemeID != account.FdSchemeID ||
+                    existing.BranchID != account.BranchID ||
                     existing.OpeningDate.Date != account.OpeningDate.Date;
 
                 if (financialOpeningChanged)
                 {
+                    string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+                    if (lockError != null)
+                    {
+                        return Conflict(new { message = lockError });
+                    }
+
                     string oldOpVoucherNo = $"JV-FD-OP-{oldAccountNo}";
                     bool hasPostMigrationActivity =
                         await _context.FdInterestAccruals.AsNoTracking()
@@ -6577,6 +6604,12 @@ namespace Bhisi.Api.Controllers
         [HttpPost("SyncOpeningBalances")]
         public async Task<IActionResult> SyncOpeningBalances()
         {
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null)
+            {
+                return Conflict(new { success = false, message = lockError });
+            }
+
             try
             {
                 var result = await SyncFdOpeningBalancesInternalAsync();
@@ -6677,10 +6710,23 @@ namespace Bhisi.Api.Controllers
 
         private async Task<Ledger?> ResolveClawbackLedgerAsync(FdScheme? scheme)
         {
-            if (scheme?.PrematurePenaltyLedger != null && scheme.PrematurePenaltyLedger.IsActive)
-                return scheme.PrematurePenaltyLedger;
+            // Never allow misconfigured PrematurePenaltyLedgerID pointing to FD Liability or Interest Payable
+            // (e.g. Scheme pointing Penalty to FD Liability Ledger 48 would corrupt FD GL on premature reversal).
+            int fdLiabilityLedgerId = scheme?.FdLiabilityLedgerID ?? 0;
+            int interestPayableLedgerId = scheme?.InterestPayableLedgerID ?? 0;
 
-            if (scheme?.PrematurePenaltyLedgerID.HasValue == true && scheme.PrematurePenaltyLedgerID.Value > 0)
+            if (scheme?.PrematurePenaltyLedger != null &&
+                scheme.PrematurePenaltyLedger.IsActive &&
+                scheme.PrematurePenaltyLedger.LedgerID != fdLiabilityLedgerId &&
+                scheme.PrematurePenaltyLedger.LedgerID != interestPayableLedgerId)
+            {
+                return scheme.PrematurePenaltyLedger;
+            }
+
+            if (scheme?.PrematurePenaltyLedgerID.HasValue == true &&
+                scheme.PrematurePenaltyLedgerID.Value > 0 &&
+                scheme.PrematurePenaltyLedgerID.Value != fdLiabilityLedgerId &&
+                scheme.PrematurePenaltyLedgerID.Value != interestPayableLedgerId)
             {
                 var ledger = await _context.Ledgers.FindAsync(scheme.PrematurePenaltyLedgerID.Value);
                 if (ledger != null && ledger.IsActive) return ledger;

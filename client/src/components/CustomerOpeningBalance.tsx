@@ -2,6 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { Wallet, Search, PlusCircle, Save, Trash2, RefreshCw, BookOpen, Layers, ArrowUpRight, ArrowDownLeft, AlertCircle, Filter, Edit2, X } from 'lucide-react';
 import CustomerSearchSelect from './common/CustomerSearchSelect';
 import { safeArray } from '../utils/apiCache';
+import { useOpeningBalanceLock } from '../hooks/useOpeningBalanceLock';
+import OpeningBalanceLockBanner from './OpeningBalanceLockBanner';
 
 interface Ledger {
   ledgerID: number;
@@ -36,6 +38,7 @@ interface CustomerOpeningBalance {
 }
 
 export default function CustomerOpeningBalanceForm() {
+  const obLock = useOpeningBalanceLock();
   const [ledgers, setLedgers] = useState<Ledger[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [balances, setBalances] = useState<CustomerOpeningBalance[]>([]);
@@ -165,6 +168,10 @@ export default function CustomerOpeningBalanceForm() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (obLock.isLocked) {
+      alert('या आर्थिक वर्षाची ३१/०३ आरंभिक शिल्लक लॉक (Freeze) केलेली आहे. बदल करता येणार नाही.');
+      return;
+    }
     if (!formData.ledgerID) {
       alert("कृपया लेजर खाते निवडा.");
       return;
@@ -220,6 +227,10 @@ export default function CustomerOpeningBalanceForm() {
   };
 
   const handleDelete = async (id: number) => {
+    if (obLock.isLocked) {
+      alert('या आर्थिक वर्षाची ३१/०३ आरंभिक शिल्लक लॉक (Freeze) केलेली आहे. डिलीट करता येणार नाही.');
+      return;
+    }
     if (!window.confirm("तुम्हाला खात्री आहे का की ही नोंद डिलीट करायची आहे?")) return;
     try {
       const response = await fetch(`/api/CustomerOpeningBalances/${id}`, { method: 'DELETE' });
@@ -305,6 +316,7 @@ export default function CustomerOpeningBalanceForm() {
 
   return (
     <div className="cbs-page-canvas p-2 sm:p-3 rounded-lg text-xs">
+      <OpeningBalanceLockBanner lock={obLock} />
       <div className="cbs-top-banner p-3 mb-3 flex flex-wrap justify-between items-center gap-2">
         <div className="flex items-center gap-2.5">
           <div className="bg-[#FDF4EF] border border-amber-300/80 text-[#7C2418] p-2 rounded-lg shadow-2xs">
@@ -475,8 +487,8 @@ export default function CustomerOpeningBalanceForm() {
               )}
               <button
                 type="submit"
-                disabled={isSubmitting}
-                className={`flex-1 py-2 ${editingId ? 'bg-amber-600 hover:bg-amber-700' : 'bg-emerald-600 hover:bg-emerald-700'} text-white rounded font-bold transition shadow cursor-pointer text-center`}
+                disabled={isSubmitting || obLock.isLocked}
+                className={`flex-1 py-2 ${editingId ? 'bg-amber-600 hover:bg-amber-700' : 'bg-emerald-600 hover:bg-emerald-700'} text-white rounded font-bold transition shadow cursor-pointer text-center disabled:opacity-50 disabled:cursor-not-allowed`}
               >
                 {isSubmitting 
                   ? "जतन होत आहे..." 

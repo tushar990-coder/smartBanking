@@ -911,6 +911,9 @@ namespace Bhisi.Api.Controllers
         [MigrationLockFilter]
         public async Task<ActionResult<PigmyAccount>> MigrateAccount(PigmyOpenAccountDto request)
         {
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null) return Conflict(new { message = lockError });
+
             using var transaction = await _context.Database.BeginTransactionAsync();
             try
             {
@@ -1043,6 +1046,9 @@ namespace Bhisi.Api.Controllers
         [MigrationLockFilter]
         public async Task<IActionResult> ImportPigmyOpeningBalances([FromBody] PigmyOpeningImportRequestDto request)
         {
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null) return Conflict(new { message = lockError });
+
             if (request == null || request.Rows == null || request.Rows.Count == 0)
             {
                 return BadRequest(new { message = "आयात करण्यासाठी एक्सेलमध्ये किमान एक नोंद असणे आवश्यक आहे." });
@@ -1434,6 +1440,16 @@ namespace Bhisi.Api.Controllers
                 bool asOfDateChanged = dto.AsOfDate.HasValue && dto.AsOfDate.Value != default &&
                     opBalRecord != null && opBalRecord.AsOfDate.Date != dto.AsOfDate.Value.Date;
 
+                if (openingAmtChanged || asOfDateChanged || (opBalRecord != null && dto.PigmySchemeID > 0 && dto.PigmySchemeID != oldSchemeId))
+                {
+                    string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+                    if (lockError != null)
+                    {
+                        await transaction.RollbackAsync();
+                        return Conflict(new { message = lockError });
+                    }
+                }
+
                 if (openingAmtChanged || asOfDateChanged)
                 {
                     bool hasPostMigrationTxns = await _context.PigmyTransactions.AsNoTracking()
@@ -1617,6 +1633,13 @@ namespace Bhisi.Api.Controllers
             if (pigmyAccount == null)
             {
                 return NotFound(new { message = "पिग्मी खाते सापडले नाही." });
+            }
+
+            bool hasOpeningRecord = await _context.PigmyOpeningBalances.AsNoTracking().AnyAsync(o => o.PigmyAccountID == id);
+            if (hasOpeningRecord)
+            {
+                string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+                if (lockError != null) return Conflict(new { message = lockError });
             }
             int schemeIdToSync = pigmyAccount.PigmySchemeID;
 
@@ -1802,6 +1825,9 @@ namespace Bhisi.Api.Controllers
         [HttpGet("SyncAllGlOpeningBalances")]
         public async Task<IActionResult> SyncAllGlOpeningBalances()
         {
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null) return Conflict(new { message = lockError });
+
             try
             {
                 var schemes = await _context.PigmySchemes.ToListAsync();

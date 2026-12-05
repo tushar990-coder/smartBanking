@@ -71,6 +71,12 @@ namespace Bhisi.Api.Controllers
         [HttpPost]
         public async Task<ActionResult<Asset>> PostAsset(Asset asset)
         {
+            if (asset.IsOpeningBalance)
+            {
+                string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+                if (lockError != null) return Conflict(new { message = lockError });
+            }
+
             // Validate category
             var category = await _context.AssetCategories.FindAsync(asset.CategoryID);
             if (category == null)
@@ -110,6 +116,9 @@ namespace Bhisi.Api.Controllers
         [HttpPost("opening-batch")]
         public async Task<ActionResult<IEnumerable<Asset>>> PostOpeningBatch([FromBody] AssetOpeningBatchDto request)
         {
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null) return Conflict(new { message = lockError });
+
             if (request == null)
             {
                 return BadRequest("अवैध विनंती डेटा. (Invalid request data.)");
@@ -241,6 +250,12 @@ namespace Bhisi.Api.Controllers
                 return NotFound();
             }
 
+            if (existing.IsOpeningBalance || asset.IsOpeningBalance)
+            {
+                string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+                if (lockError != null) return Conflict(new { message = lockError });
+            }
+
             existing.CategoryID = asset.CategoryID;
             existing.AssetCode = asset.AssetCode;
             existing.AssetName = asset.AssetName;
@@ -303,6 +318,12 @@ namespace Bhisi.Api.Controllers
             if (asset == null)
             {
                 return NotFound();
+            }
+
+            if (asset.IsOpeningBalance)
+            {
+                string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+                if (lockError != null) return Conflict(new { message = lockError });
             }
 
             // Check if there are any activities logged against this asset (Allocations, Maintenance, etc.)
@@ -417,6 +438,9 @@ namespace Bhisi.Api.Controllers
         [HttpPost("sync-opening-balances")]
         public async Task<IActionResult> SyncOpeningBalances([FromQuery] int? branchId)
         {
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null) return Conflict(new { success = false, message = lockError });
+
             try
             {
                 await Helpers.DeadstockLedgerHelper.SyncDeadstockOpeningBalancesAsync(_context, branchId);

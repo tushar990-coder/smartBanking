@@ -838,6 +838,12 @@ namespace Bhisi.Api.Controllers
         [HttpPost("Migrate")]
         public async Task<ActionResult<RdAccount>> MigrateRdAccount(RdAccount account)
         {
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null)
+            {
+                return Conflict(new { message = lockError });
+            }
+
             if (account.CustomerID <= 0)
             {
                 return BadRequest("कृपया खातेदाराची (CustomerID) निवड करा.");
@@ -972,6 +978,8 @@ namespace Bhisi.Api.Controllers
                 return NotFound(new { message = "आरडी खाते सापडले नाही." });
             }
 
+            int originalRdSchemeId = account.RdSchemeID;
+
             // Keep the same AccountNo on edit - do not change account number!
             if (updated.CustomerID > 0) account.CustomerID = updated.CustomerID;
             if (updated.RdSchemeID > 0) account.RdSchemeID = updated.RdSchemeID;
@@ -998,6 +1006,15 @@ namespace Bhisi.Api.Controllers
             bool principalOrCountChanged = Math.Abs(account.TotalDepositedAmount - updated.TotalDepositedAmount) > 0.01m ||
                                            account.TotalPaidInstallments != updated.TotalPaidInstallments ||
                                            Math.Abs(account.LegacyAccruedInt - updated.LegacyAccruedInt) > 0.01m;
+
+            if (account.IsLegacyAccount && (principalOrCountChanged || (updated.RdSchemeID > 0 && updated.RdSchemeID != originalRdSchemeId)))
+            {
+                string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+                if (lockError != null)
+                {
+                    return Conflict(new { message = lockError });
+                }
+            }
 
             bool hasPostMigrationTxns = await _context.RdTransactions
                 .AsNoTracking()
@@ -1133,6 +1150,15 @@ namespace Bhisi.Api.Controllers
             if (account == null)
             {
                 return NotFound(new { message = "आरडी खाते सापडले नाही." });
+            }
+
+            if (account.IsLegacyAccount)
+            {
+                string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+                if (lockError != null)
+                {
+                    return Conflict(new { message = lockError });
+                }
             }
 
             var transactions = await _context.RdTransactions.Where(t => t.RdAccountID == id).ToListAsync();
@@ -2865,6 +2891,12 @@ namespace Bhisi.Api.Controllers
         [HttpPost("SyncOpeningBalances")]
         public async Task<IActionResult> SyncRdOpeningBalances()
         {
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null)
+            {
+                return Conflict(new { success = false, message = lockError });
+            }
+
             var result = await SyncRdOpeningBalancesInternalAsync();
             return Ok(result);
         }

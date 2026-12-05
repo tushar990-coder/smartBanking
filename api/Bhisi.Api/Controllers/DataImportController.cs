@@ -267,6 +267,9 @@ namespace Bhisi.Api.Controllers
         [HttpPost("SavingAccounts")]
         public async Task<IActionResult> ImportSavingAccounts([FromBody] List<SavingAccountImportDto> data, [FromQuery] int branchId = 1, [FromQuery] int? ledgerId = null)
         {
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null) return Conflict(new { message = lockError });
+
             if (data == null || data.Count == 0)
             {
                 return BadRequest(new { message = "No data provided." });
@@ -450,6 +453,9 @@ namespace Bhisi.Api.Controllers
         [HttpPost("ShareAccounts")]
         public async Task<IActionResult> ImportShareAccounts([FromBody] List<ShareAccountImportDto> data, [FromQuery] int branchId = 1, [FromQuery] int? ledgerId = null)
         {
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null) return Conflict(new { message = lockError });
+
             if (data == null || data.Count == 0)
             {
                 return BadRequest(new { message = "No data provided." });

@@ -45,10 +45,12 @@ interface Branch {
 
 interface FinancialYear {
   financialYearID: number;
-  yearName: string;
+  yearCode?: string;
+  yearName?: string;
   startDate: string;
   endDate: string;
-  isCurrent: boolean;
+  isActive?: boolean;
+  isCurrent?: boolean;
 }
 
 interface LedgerRow {
@@ -173,9 +175,9 @@ export default function BranchLedgerOpeningMaster({ initialBranchId }: BranchLed
         setSelectedBranchId(ho.branchID);
       }
 
-      // Default active FY: current FY or first
+      // Default active FY: active/current FY or first
       if (!selectedFyId && fyList.length > 0) {
-        const currentFy = fyList.find(f => f.isCurrent) || fyList[0];
+        const currentFy = fyList.find(f => f.isActive || f.isCurrent) || fyList[0];
         setSelectedFyId(currentFy.financialYearID);
       }
     } catch (err: any) {
@@ -323,9 +325,14 @@ export default function BranchLedgerOpeningMaster({ initialBranchId }: BranchLed
   const handleToggleLock = async () => {
     if (!selectedFyId || !isHOUser || togglingLock) return;
     const targetLock = !isOpeningLocked;
+    const activeFyObj = financialYears.find(f => Number(f.financialYearID) === Number(selectedFyId));
+    const fyLabel = activeFyObj?.yearCode || activeFyObj?.yearName || `FY #${selectedFyId}`;
+    const diffWarning = targetLock && !metrics.isBalanced
+      ? `\n\n⚠️ चेतावणी: सध्या ताळेबंदामध्ये ${fmtCurrency(metrics.diff)} (${metrics.diffType} जास्त) तफावत आहे!`
+      : '';
     const confirmMsg = targetLock
-      ? 'या आर्थिक वर्षाची ३१/०३ आरंभिक शिल्लक लॉक (Freeze) करायची का? लॉक केल्यावर कोणताही ऑटो-सिंक किंवा एडिट आरंभिक शिल्लक बदलू शकणार नाही.'
-      : 'या आर्थिक वर्षाची आरंभिक शिल्लक अनलॉक करायची का?';
+      ? `आर्थिक वर्ष ${fyLabel} ची ३१/०३ आरंभिक शिल्लक लॉक (Freeze) करायची का? लॉक केल्यावर GL सोबतच सर्व सब-लेजर (शेअर्स, FD, RD, पिग्मी, कर्ज, बचत, गुंतवणूक, डेडस्टॉक) आरंभिक शिल्लक बदलासाठी पूर्णपणे बंद होतील.${diffWarning}`
+      : `आर्थिक वर्ष ${fyLabel} ची आरंभिक शिल्लक अनलॉक (Unfreeze) करायची का?`;
     if (!window.confirm(confirmMsg)) return;
 
     setTogglingLock(true);
@@ -723,7 +730,7 @@ export default function BranchLedgerOpeningMaster({ initialBranchId }: BranchLed
               >
                 {financialYears.map(f => (
                   <option key={f.financialYearID} value={f.financialYearID}>
-                    {f.yearName} {f.isCurrent ? '⭐ (चालू)' : ''}
+                    {f.yearCode || f.yearName || `FY #${f.financialYearID}`} {(f.isActive || f.isCurrent) ? '⭐ (चालू)' : ''}
                   </option>
                 ))}
               </select>
@@ -926,8 +933,11 @@ export default function BranchLedgerOpeningMaster({ initialBranchId }: BranchLed
                 <th className="px-2 py-1.5 border-r border-amber-400/25 min-w-[200px] whitespace-nowrap">खात्याचे नाव (Ledger Name)</th>
                 <th className="px-2 py-1.5 border-r border-amber-400/25 w-36 whitespace-nowrap">खाते गट (Group)</th>
                 <th className="px-2 py-1.5 border-r border-amber-400/25 w-24 text-center whitespace-nowrap">गट स्वरूप</th>
-                <th className="px-2 py-1.5 border-r border-amber-400/25 w-36 text-right bg-purple-50/60 text-purple-900 whitespace-nowrap">
-                  🏛️ HO / संस्था शिल्लक
+                <th
+                  className="px-2 py-1.5 border-r border-amber-400/25 w-36 text-right bg-purple-50/60 text-purple-900 whitespace-nowrap"
+                  title="जुन्या Ledgers मास्टरमधील डेप्रिकेटेड शिल्लक (फक्त संदर्भासाठी — अधिकृत ३१/०३ शिल्लक 'शाखा शिल्लक' मध्ये असते)"
+                >
+                  🏛️ जुनी मास्टर शिल्लक (संदर्भ)
                 </th>
                 <th className="px-2 py-1.5 border-r border-amber-400/25 w-44 text-right bg-amber-50/80 text-[#4A1410] whitespace-nowrap">
                   🏢 शाखा शिल्लक (₹) *

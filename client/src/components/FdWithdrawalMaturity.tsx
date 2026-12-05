@@ -1584,10 +1584,17 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
       || scheme?.interestExpenseLedgerName 
       || '१३२ मुदत ठेवीवरील व्याज (NAFATOTA DEY VYAJ / Interest Expense)';
 
-    const defaultPrematurePenalty = selectedAccount.prematurePenaltyLedgerName 
-      || scheme?.prematurePenaltyLedger?.ledgerName 
-      || scheme?.prematurePenaltyLedgerName 
-      || defaultInterestExpense;
+    const schemeLiabId = Number(selectedAccount.fdLiabilityLedgerID || scheme?.fdLiabilityLedgerID || 0);
+    const schemePayId = Number(selectedAccount.interestPayableLedgerID || scheme?.interestPayableLedgerID || 0);
+    const schemePenId = Number(selectedAccount.prematurePenaltyLedgerID || scheme?.prematurePenaltyLedgerID || 0);
+    const isInvalidPenaltyMapping = schemePenId > 0 && (schemePenId === schemeLiabId || schemePenId === schemePayId);
+
+    const defaultPrematurePenalty = isInvalidPenaltyMapping
+      ? defaultInterestExpense
+      : (selectedAccount.prematurePenaltyLedgerName 
+          || scheme?.prematurePenaltyLedger?.ledgerName 
+          || scheme?.prematurePenaltyLedgerName 
+          || defaultInterestExpense);
 
     const interestPayable = resolveLedgerLabelFromId(postedIntrLedgerId, defaultInterestPayable);
     const interestExpense = resolveLedgerLabelFromId(expenseIntrLedgerId, defaultInterestExpense);
@@ -2370,12 +2377,25 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
         });
       }
 
-      if (expenseAmount > 0) {
+      // Same-Ledger Auto-Netting for preview (mirrors backend FdInterestSettlementHelper.AppendInterestAllocationVoucherDetails)
+      let previewExpense = expenseAmount;
+      let previewClawback = clawback;
+      if (previewExpense > 0 && previewClawback > 0 && ledgers.interestExpense === ledgers.prematurePenalty) {
+        if (previewExpense >= previewClawback) {
+          previewExpense = Math.round((previewExpense - previewClawback) * 100) / 100;
+          previewClawback = 0;
+        } else {
+          previewClawback = Math.round((previewClawback - previewExpense) * 100) / 100;
+          previewExpense = 0;
+        }
+      }
+
+      if (previewExpense > 0) {
         entries.push({
           drCr: 'Dr',
           ledgerName: ledgers.interestExpense,
           note: 'चालू कालावधीचे / नफा-तोटा देय व्याज (NAFATOTA DEY VYAJ / Interest Expense)' + (isManualOverride && customPrematureInterest !== '' ? ' [✍️ मॅन्युअल संपादन]' : ''),
-          amount: expenseAmount,
+          amount: previewExpense,
           isEditable: isManualOverride,
           editKey: 'premature'
         });
@@ -2384,19 +2404,25 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
       entries.push({
         drCr: 'Cr',
         ledgerName: ledgers.cashLedger,
-        note: paymentMode === 'Cash' ? 'प्रत्यक्ष अंतिम रोख पेआउट रक्कम (Net Cash Paid)' : (paymentMode === 'Bank' ? 'प्रत्यक्ष अंतिम बँक पेआउट (Net Bank Payout)' : 'बचत खात्यात वर्ग अंतिम पेआउट (Net SB Transfer)'),
+        note: paymentMode === 'Cash'
+          ? (previewClawback > 0
+              ? 'प्रत्यक्ष अंतिम रोख पेआउट रक्कम (Net Cash Paid — रोजकीर्द/रोख पुस्तकात सर्व ओळी रोख कॉलममध्ये येतील)'
+              : 'प्रत्यक्ष अंतिम रोख पेआउट रक्कम (Net Cash Paid)')
+          : (paymentMode === 'Bank' ? 'प्रत्यक्ष अंतिम बँक पेआउट (Net Bank Payout)' : 'बचत खात्यात वर्ग अंतिम पेआउट (Net SB Transfer)'),
         amount: netPayout,
         isBalancing: true
       });
 
-      if (clawback > 0) {
+      if (previewClawback > 0) {
         entries.push({
           drCr: 'Cr',
           ledgerName: ledgers.prematurePenalty,
-          note: isPeriodicPayout && misPrincipalClawback >= clawback
+          note: isPeriodicPayout && misPrincipalClawback >= previewClawback
             ? 'मासिक मिळालेल्या जास्तीच्या व्याजाची मुद्दलातून कपात (Clawback Deduction)'
-            : 'जास्तीच्या पोस्टिंग व्याजाची रिव्हर्सल जमा (POSTING_INTR / Capitalized Reversal to P&L / Expense)',
-          amount: clawback
+            : (paymentMode === 'Cash'
+                ? 'जास्तीच्या पोस्टिंग व्याजाची रिव्हर्सल जमा (रोख पुस्तकात जमा रोख बाजूला दिसेल)'
+                : 'जास्तीच्या पोस्टिंग व्याजाची रिव्हर्सल जमा (POSTING_INTR / Capitalized Reversal to Interest Expense)'),
+          amount: previewClawback
         });
       }
 

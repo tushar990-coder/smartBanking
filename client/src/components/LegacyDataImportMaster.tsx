@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { CheckCircle2, Loader2, RefreshCw } from 'lucide-react';
 import Select from 'react-select';
+import { useOpeningBalanceLock } from '../hooks/useOpeningBalanceLock';
+import OpeningBalanceLockBanner from './OpeningBalanceLockBanner';
 
 interface FinancialYear {
   financialYearID: number;
@@ -23,6 +25,7 @@ interface SystemLedger {
 }
 
 export default function LegacyDataImportMaster() {
+  const obLock = useOpeningBalanceLock();
   const [file, setFile] = useState<File | null>(null);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState('');
@@ -293,13 +296,14 @@ export default function LegacyDataImportMaster() {
 
   return (
     <div className="p-3 max-w-5xl mx-auto font-sans">
+      <OpeningBalanceLockBanner lock={obLock} />
       <div className="mb-3 pb-2 border-b-2 border-primary flex justify-between items-end">
         <div>
           <h1 className="text-lg font-bold text-gray-800">Legacy Database Import (FinEx)</h1>
           <p className="text-gray-500 text-xs mt-0.5">Migrate your data from the legacy FinEx system.</p>
         </div>
         <div>
-          <button onClick={clearExistingData} disabled={loading} className="bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 px-3 py-1 rounded-sm text-xs font-semibold shadow-sm transition-colors disabled:opacity-50 flex items-center gap-1">
+          <button onClick={clearExistingData} disabled={loading || obLock.isLocked} className="bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 px-3 py-1 rounded-sm text-xs font-semibold shadow-sm transition-colors disabled:opacity-50 flex items-center gap-1">
             ⚠️ Clear Existing Data
           </button>
         </div>

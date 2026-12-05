@@ -22,6 +22,8 @@ import {
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import CbsDateInput from './common/CbsDateInput';
+import { useOpeningBalanceLock } from '../hooks/useOpeningBalanceLock';
+import OpeningBalanceLockBanner from './OpeningBalanceLockBanner';
 
 interface Member extends CustomerOption {
   memberProfile?: { memberID?: number; [key: string]: any };
@@ -70,6 +72,7 @@ interface ShareOpeningBalanceProps {
 }
 
 const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBulk }) => {
+  const obLock = useOpeningBalanceLock();
   const [members, setMembers] = useState<Member[]>([]);
   const [schemes, setSchemes] = useState<ShareScheme[]>([]);
   const [balances, setBalances] = useState<ShareOpeningBalance[]>([]);
@@ -435,6 +438,13 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (obLock.isLocked) {
+      const errMsg = 'या आर्थिक वर्षाची ३१/०३ आरंभिक शिल्लक लॉक (Freeze) केलेली आहे. बदल करता येणार नाही.';
+      setMessage(errMsg);
+      setMessageType('error');
+      alert(errMsg);
+      return;
+    }
     if (!formData.memberId || !formData.shareQuantity || !formData.faceValue || !formData.openingDate) {
       setMessage('कृपया सर्व अनिवार्य (*) फील्ड भरा.');
       setMessageType('error');
@@ -568,6 +578,10 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
   };
 
   const handleSyncImported = async () => {
+    if (obLock.isLocked) {
+      alert('या आर्थिक वर्षाची ३१/०३ आरंभिक शिल्लक लॉक (Freeze) केलेली आहे. सिंक करता येणार नाही.');
+      return;
+    }
     if (!formData.ledgerId) { alert("कृपया आधी 'लेजर निवडा' (Please select a ledger first)."); return; }
     setLoading(true);
     try {
@@ -596,6 +610,10 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
   };
 
   const handleDelete = async (targetId: number, isCertificate: boolean = false) => {
+    if (obLock.isLocked) {
+      alert('या आर्थिक वर्षाची ३१/०३ आरंभिक शिल्लक लॉक (Freeze) केलेली आहे. डिलीट करता येणार नाही.');
+      return;
+    }
     const itemDesc = isCertificate ? "हे शेअर प्रमाणपत्र / नोंद" : "ही संपूर्ण शेअर ओपनिंग नोंद";
     if (!window.confirm(`तुम्हाला नक्की ${itemDesc} डिलीट करायची आहे का? (Are you sure you want to delete this record?)`)) return;
     try {
@@ -748,6 +766,7 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
 
   return (
     <div className="cbs-page-canvas p-2 sm:p-3 max-w-6xl mx-auto min-h-screen flex flex-col text-[11px] font-sans">
+      <OpeningBalanceLockBanner lock={obLock} />
       
       {/* Top Sleek CBS Header Banner */}
       <div className="cbs-top-banner px-3.5 py-2.5 mb-3 flex flex-wrap justify-between items-center gap-2">
@@ -1304,7 +1323,7 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
               </button>
               <button 
                 type="submit"
-                disabled={loading}
+                disabled={loading || obLock.isLocked}
                 className={`px-6 py-2 ${
                   isEditMode 
                     ? 'bg-amber-600 hover:bg-amber-700' 

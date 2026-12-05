@@ -313,6 +313,9 @@ namespace Bhisi.Api.Helpers
             return result;
         }
 
+        public const string OpeningBalanceLockedMessage =
+            "या आर्थिक वर्षाची ३१/०३ आरंभिक शिल्लक लॉक (Freeze) केलेली आहे. कोणतीही आरंभिक शिल्लक जोडता, बदलता, डिलीट किंवा सिंक करता येणार नाही. बदलासाठी व्यवस्थापकाकडून तात्पुरते अनलॉक (Unfreeze) करा.";
+
         public static async Task<bool> IsOpeningBalanceLockedAsync(AppDbContext context, int financialYearId)
         {
             if (financialYearId <= 0) return false;
@@ -321,6 +324,23 @@ namespace Bhisi.Api.Helpers
                 .Where(f => f.FinancialYearID == financialYearId)
                 .Select(f => f.IsOpeningBalanceLocked)
                 .FirstOrDefaultAsync();
+        }
+
+        /// <summary>
+        /// Checks whether Opening Balance mutations are frozen for the given FinancialYearID (or initial FY if null/0).
+        /// Returns a Marathi error message suitable for HTTP 409 Conflict when locked, or null when unlocked.
+        /// </summary>
+        public static async Task<string?> CheckOpeningBalanceLockedErrorAsync(AppDbContext context, int? financialYearId = null)
+        {
+            int targetFyId = financialYearId.HasValue && financialYearId.Value > 0
+                ? financialYearId.Value
+                : await GetInitialFinancialYearIdAsync(context);
+
+            if (targetFyId <= 0) return null;
+
+            return await IsOpeningBalanceLockedAsync(context, targetFyId)
+                ? OpeningBalanceLockedMessage
+                : null;
         }
 
         public static bool IsAutoSyncRemark(string? remarks)

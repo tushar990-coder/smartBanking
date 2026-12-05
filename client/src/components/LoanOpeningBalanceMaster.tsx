@@ -38,6 +38,8 @@ import { safeArray } from '../utils/apiCache';
 import { useAuth } from '../context/AuthContext';
 import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
+import { useOpeningBalanceLock } from '../hooks/useOpeningBalanceLock';
+import OpeningBalanceLockBanner from './OpeningBalanceLockBanner';
 
 interface Customer {
   customerID: number;
@@ -171,6 +173,7 @@ const getDisbursedAmt = (b: any): number => {
 };
 
 export default function LoanOpeningBalanceMaster() {
+  const obLock = useOpeningBalanceLock();
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
@@ -570,6 +573,10 @@ export default function LoanOpeningBalanceMaster() {
   const [isSyncingGl, setIsSyncingGl] = useState<boolean>(false);
 
   const handleSyncAllGlBalances = async () => {
+    if (obLock.isLocked) {
+      alert('या आर्थिक वर्षाची ३१/०३ आरंभिक शिल्लक लॉक (Freeze) केलेली आहे. सिंक करता येणार नाही.');
+      return;
+    }
     if (!window.confirm('सर्व कर्ज योजनांची मुख्य खतावणी (GL) आरंभिक शिल्लक उप-खात्यांनुसार सिंक करावी का? यामुळे तेरीज पत्रक व ताळेबंद अचूक जुळेल.')) return;
     try {
       setIsSyncingGl(true);
@@ -1342,6 +1349,10 @@ export default function LoanOpeningBalanceMaster() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (obLock.isLocked) {
+      alert('या आर्थिक वर्षाची ३१/०३ आरंभिक शिल्लक लॉक (Freeze) केलेली आहे. बदल करता येणार नाही.');
+      return;
+    }
     if (!formData.customerID || !formData.loanRateID || !formData.loanAccountNo) {
         alert("कृपया कर्जदार खातेदार व आवश्यक माहिती भरा!");
         return;
@@ -1668,6 +1679,10 @@ export default function LoanOpeningBalanceMaster() {
   };
 
   const handleDelete = async (id: number) => {
+    if (obLock.isLocked) {
+      alert('या आर्थिक वर्षाची ३१/०३ आरंभिक शिल्लक लॉक (Freeze) केलेली आहे. डिलीट करता येणार नाही.');
+      return;
+    }
     if(window.confirm('तुम्हाला नक्की डिलीट करायचे आहे का?')) {
       try {
         const response = await fetch(`${GET_API_URL}/${id}`, {
@@ -1744,6 +1759,7 @@ export default function LoanOpeningBalanceMaster() {
 
   return (
     <div className="cbs-page-canvas p-2 sm:p-3 max-w-6xl mx-auto min-h-screen flex flex-col text-[11px] font-sans">
+      <OpeningBalanceLockBanner lock={obLock} />
       
       {/* Top Sleek CBS Header Banner */}
       <div className="cbs-top-banner px-3.5 py-2.5 mb-3 flex flex-wrap justify-between items-center gap-2">
@@ -2449,9 +2465,10 @@ export default function LoanOpeningBalanceMaster() {
               </button>
               <button 
                 type="submit" 
+                disabled={obLock.isLocked}
                 className={`${
                   isEditing ? 'bg-amber-600 hover:bg-amber-700' : 'bg-primary hover:opacity-90'
-                } text-white px-6 py-2 rounded-sm font-bold shadow-xs transition-all text-xs flex items-center gap-1.5 cursor-pointer`}
+                } text-white px-6 py-2 rounded-sm font-bold shadow-xs transition-all text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed`}
               >
                 <Save className="w-4 h-4" />
                 <span>{isEditing ? 'बदल सेव्ह करा (Update)' : 'नोंद सेव्ह करा (Save)'}</span>

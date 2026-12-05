@@ -862,6 +862,9 @@ namespace Bhisi.Api.Controllers
         [MigrationLockFilter]
         public async Task<ActionResult<object>> MigrateSavingAccountMaster([FromBody] CreateSavingAccountDto dto)
         {
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null) return Conflict(new { message = lockError });
+
             var branch = await _context.Branches.FindAsync(dto.BranchID);
             if (branch == null) return BadRequest(new { message = "निवडलेली शाखा सापडली नाही." });
 
@@ -1122,6 +1125,17 @@ namespace Bhisi.Api.Controllers
 
                     // Adjust Branch Ledger Opening Balances
                     int accBranchId = existing.BranchID > 0 ? existing.BranchID : 1;
+                    bool obChanged = oldLedgerId != newLedgerId || Math.Abs(newBalance - oldBalance) > 0.01m;
+                    if (obChanged)
+                    {
+                        string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+                        if (lockError != null)
+                        {
+                            await transaction.RollbackAsync();
+                            return Conflict(new { message = lockError });
+                        }
+                    }
+
                     if (oldLedgerId == newLedgerId)
                     {
                         decimal balanceDiff = newBalance - oldBalance;
@@ -1370,6 +1384,12 @@ namespace Bhisi.Api.Controllers
             if (savingAccount == null)
             {
                 return NotFound(new { message = "खाते सापडले नाही." });
+            }
+
+            if (savingAccount.IsLegacyAccount)
+            {
+                string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+                if (lockError != null) return Conflict(new { message = lockError });
             }
 
             // Check if there are transactions other than "Opening Balance"

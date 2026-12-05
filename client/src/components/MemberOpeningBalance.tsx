@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { Wallet, Search, PlusCircle, Save, Trash2, RefreshCw, BookOpen, Layers, ArrowUpRight, ArrowDownLeft, AlertCircle } from 'lucide-react';
 import MemberSearchSelect, { MemberOption } from './common/MemberSearchSelect';
+import { useOpeningBalanceLock } from '../hooks/useOpeningBalanceLock';
+import OpeningBalanceLockBanner from './OpeningBalanceLockBanner';
 
 interface Ledger {
   ledgerID: number;
@@ -21,6 +23,7 @@ interface MemberOpeningBalance {
 }
 
 export default function MemberOpeningBalanceForm() {
+  const obLock = useOpeningBalanceLock();
   const [ledgers, setLedgers] = useState<Ledger[]>([]);
   const [members, setMembers] = useState<Member[]>([]);
   const [balances, setBalances] = useState<MemberOpeningBalance[]>([]);
@@ -86,6 +89,10 @@ export default function MemberOpeningBalanceForm() {
   };
 
   const handleDelete = async (id: number) => {
+    if (obLock.isLocked) {
+      alert('या आर्थिक वर्षाची ३१/०३ आरंभिक शिल्लक लॉक (Freeze) केलेली आहे. डिलीट करता येणार नाही.');
+      return;
+    }
     if (!window.confirm('तुम्हाला खात्री आहे का की तुम्हाला ही नोंद डिलीट करायची आहे?')) {
       return;
     }
@@ -119,6 +126,10 @@ export default function MemberOpeningBalanceForm() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (obLock.isLocked) {
+      alert('या आर्थिक वर्षाची ३१/०३ आरंभिक शिल्लक लॉक (Freeze) केलेली आहे. बदल करता येणार नाही.');
+      return;
+    }
     const member = members.find(m => m.memberID.toString() === formData.cifNo)
                 || members.find(m => m.customerID && m.customerID.toString() === formData.cifNo);
     if (!member) {
@@ -169,6 +180,10 @@ export default function MemberOpeningBalanceForm() {
   };
 
   const handleSyncAll = async () => {
+    if (obLock.isLocked) {
+      alert('या आर्थिक वर्षाची ३१/०३ आरंभिक शिल्लक लॉक (Freeze) केलेली आहे. सिंक करता येणार नाही.');
+      return;
+    }
     setIsSyncing(true);
     try {
       const response = await fetch('/api/MemberOpeningBalances/SyncAllLedgers');
@@ -223,6 +238,7 @@ export default function MemberOpeningBalanceForm() {
 
   return (
     <div className="p-3 max-w-6xl mx-auto bg-gray-50 min-h-screen font-sans pb-8">
+      <OpeningBalanceLockBanner lock={obLock} />
       
       {/* Top Header Card */}
       <div className="mb-4 flex flex-wrap justify-between items-center bg-white p-3 rounded-lg shadow-sm border border-gray-200">
@@ -369,7 +385,7 @@ export default function MemberOpeningBalanceForm() {
             </button>
             <button 
               type="submit" 
-              disabled={isSubmitting}
+              disabled={isSubmitting || obLock.isLocked}
               className="bg-gradient-to-r from-primary to-[#7C2418] hover:from-[#7C2418] hover:to-[#003452] text-white px-6 py-1.5 rounded-md font-bold text-xs shadow-md transition-all cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
             >
               <Save className="w-3.5 h-3.5" />

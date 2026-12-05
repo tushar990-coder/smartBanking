@@ -217,6 +217,9 @@ namespace Bhisi.Api.Controllers
         [HttpPost("import-members-accounts")]
         public async Task<IActionResult> ImportMembersAccounts([FromBody] ImportMembersRequest request)
         {
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null) return Conflict(new { message = lockError });
+
             try
             {
                 CleanLogFile(request.FilePath);
@@ -530,6 +533,9 @@ namespace Bhisi.Api.Controllers
         [HttpPost("import-financial-data")]
         public async Task<IActionResult> ImportFinancialData([FromBody] ImportMembersRequest req)
         {
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context, req?.FinancialYearId);
+            if (lockError != null) return Conflict(new { message = lockError });
+
             if (string.IsNullOrEmpty(req.FilePath) || !System.IO.File.Exists(req.FilePath))
                 return BadRequest(new { message = "Invalid database file path." });
             if (req.FinancialYearId <= 0)

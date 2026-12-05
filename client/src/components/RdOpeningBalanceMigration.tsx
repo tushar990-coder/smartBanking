@@ -27,6 +27,8 @@ import CustomerSearchSelect, { CustomerOption } from './common/CustomerSearchSel
 import { getCachedMasterData } from '../utils/apiCache';
 import * as XLSX from 'xlsx';
 import CbsDateInput from './common/CbsDateInput';
+import { useOpeningBalanceLock } from '../hooks/useOpeningBalanceLock';
+import OpeningBalanceLockBanner from './OpeningBalanceLockBanner';
 
 interface Customer extends CustomerOption {}
 
@@ -58,6 +60,7 @@ const getMaxOpeningDate = () => {
 };
 
 export default function RdOpeningBalanceMigration() {
+  const obLock = useOpeningBalanceLock();
   const { user } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const [customers, setCustomers] = useState<Customer[]>(() => {
@@ -509,6 +512,11 @@ export default function RdOpeningBalanceMigration() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (obLock.isLocked) {
+      setMessage('या आर्थिक वर्षाची ३१/०३ आरंभिक शिल्लक लॉक (Freeze) केलेली आहे. बदल करता येणार नाही.');
+      setIsSuccess(false);
+      return;
+    }
     if (!formData.customerID) {
       setMessage('कृपया खातेदार / ग्राहक निवडा.');
       setIsSuccess(false);
@@ -683,6 +691,7 @@ export default function RdOpeningBalanceMigration() {
 
   return (
     <div className="p-2.5 sm:p-3.5 max-w-6xl mx-auto min-h-full flex flex-col cbs-page-canvas text-[11px] font-sans">
+      <OpeningBalanceLockBanner lock={obLock} />
       
       {/* Top Sleek Pastel Maroon Gold Header Banner */}
       <div className="cbs-top-banner rounded-xl px-4 py-2.5 mb-3 flex flex-wrap justify-between items-center gap-2">
@@ -1195,7 +1204,7 @@ export default function RdOpeningBalanceMigration() {
 
             <button
               type="submit"
-              disabled={loading}
+              disabled={loading || obLock.isLocked}
               className={`px-6 py-2 ${
                 editingAccountId ? 'bg-amber-600 hover:bg-amber-700' : 'bg-primary hover:opacity-90'
               } text-white font-bold rounded-sm text-xs shadow-xs flex items-center gap-1.5 disabled:opacity-50 cursor-pointer transition-all`}

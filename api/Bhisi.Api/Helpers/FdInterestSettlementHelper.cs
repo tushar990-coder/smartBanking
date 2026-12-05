@@ -767,27 +767,51 @@ namespace Bhisi.Api.Helpers
                 });
             }
 
-            if (allocation.TotalExpenseInterest > 0m && expenseInterestLedger != null)
+            decimal expenseToPost = allocation.TotalExpenseInterest;
+            decimal reversalToPost = allocation.ReversePostedInterestAmount;
+
+            // Same-Ledger Auto-Netting: Prevent emitting redundant gross Dr & Cr lines on the exact same
+            // Interest Expense ledger (e.g., Dr 1,007 + Cr 1,064 on Ledger 333 -> clean single Cr 57).
+            // Distinct custom ledgers (e.g., Expense 502 vs Penalty 503) remain intact on both sides.
+            if (expenseToPost > 0m &&
+                reversalToPost > 0m &&
+                expenseInterestLedger != null &&
+                reversalCreditLedger != null &&
+                expenseInterestLedger.LedgerID == reversalCreditLedger.LedgerID)
+            {
+                if (expenseToPost >= reversalToPost)
+                {
+                    expenseToPost = Round2(expenseToPost - reversalToPost);
+                    reversalToPost = 0m;
+                }
+                else
+                {
+                    reversalToPost = Round2(reversalToPost - expenseToPost);
+                    expenseToPost = 0m;
+                }
+            }
+
+            if (expenseToPost > 0m && expenseInterestLedger != null)
             {
                 context.VoucherDetails.Add(new VoucherDetail
                 {
                     VoucherID = voucherId,
                     LedgerID = expenseInterestLedger.LedgerID,
                     DrCr = "Dr",
-                    Amount = allocation.TotalExpenseInterest,
+                    Amount = expenseToPost,
                     CustomerID = customerId,
                     MemberID = memberId
                 });
             }
 
-            if (allocation.ReversePostedInterestAmount > 0m && reversalCreditLedger != null)
+            if (reversalToPost > 0m && reversalCreditLedger != null)
             {
                 context.VoucherDetails.Add(new VoucherDetail
                 {
                     VoucherID = voucherId,
                     LedgerID = reversalCreditLedger.LedgerID,
                     DrCr = "Cr",
-                    Amount = allocation.ReversePostedInterestAmount,
+                    Amount = reversalToPost,
                     CustomerID = customerId,
                     MemberID = memberId
                 });

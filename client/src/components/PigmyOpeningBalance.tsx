@@ -33,8 +33,11 @@ import CustomerSearchSelect from './common/CustomerSearchSelect';
 import { getCachedMasterArray, safeArray } from '../utils/apiCache';
 import * as XLSX from 'xlsx';
 import CbsDateInput from './common/CbsDateInput';
+import { useOpeningBalanceLock } from '../hooks/useOpeningBalanceLock';
+import OpeningBalanceLockBanner from './OpeningBalanceLockBanner';
 
 export default function PigmyOpeningBalance() {
+  const obLock = useOpeningBalanceLock();
   const [customers, setCustomers] = useState<any[]>(
     () => getCachedMasterArray<any>('/api/Customers')
   );
@@ -126,6 +129,10 @@ export default function PigmyOpeningBalance() {
   };
 
   const handleSyncAllGl = async () => {
+    if (obLock.isLocked) {
+      toast.error('या आर्थिक वर्षाची ३१/०३ आरंभिक शिल्लक लॉक (Freeze) केलेली आहे. सिंक करता येणार नाही.');
+      return;
+    }
     try {
       setReconciling(true);
       const res = await api.post('/api/PigmyAccounts/SyncAllGlOpeningBalances');
@@ -263,6 +270,10 @@ export default function PigmyOpeningBalance() {
   };
 
   const handleDelete = async (id: number, accNo: string) => {
+    if (obLock.isLocked) {
+      toast.error('या आर्थिक वर्षाची ३१/०३ आरंभिक शिल्लक लॉक (Freeze) केलेली आहे. डिलीट करता येणार नाही.');
+      return;
+    }
     if (!window.confirm(`तुम्हाला खरोखर पिग्मी खाते '${accNo}' डिलीट करायचे आहे का?`)) {
       return;
     }
@@ -295,6 +306,10 @@ export default function PigmyOpeningBalance() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (obLock.isLocked) {
+      toast.error('या आर्थिक वर्षाची ३१/०३ आरंभिक शिल्लक लॉक (Freeze) केलेली आहे. बदल करता येणार नाही.');
+      return;
+    }
     if (!formData.customerID) return toast.error('कृपया खातेदार निवडा.');
     if (!formData.pigmySchemeID) return toast.error('कृपया पिग्मी योजना निवडा.');
     if (!formData.pigmyAgentID) return toast.error('कृपया एजंट निवडा.');
@@ -756,6 +771,7 @@ export default function PigmyOpeningBalance() {
 
   return (
     <div className="p-2.5 sm:p-3.5 max-w-6xl mx-auto min-h-full flex flex-col cbs-page-canvas text-[11px] font-sans">
+      <OpeningBalanceLockBanner lock={obLock} />
       
       {/* Top Sleek Pastel Maroon Gold Header Banner */}
       <div className="cbs-top-banner rounded-xl px-4 py-2.5 mb-3 flex flex-wrap justify-between items-center gap-2">
@@ -1095,7 +1111,7 @@ export default function PigmyOpeningBalance() {
 
             <button
               type="submit"
-              disabled={loading}
+              disabled={loading || obLock.isLocked}
               className={`px-6 py-2 ${
                 editingAccountId ? 'bg-amber-600 hover:bg-amber-700' : 'bg-primary hover:opacity-90'
               } text-white font-bold rounded-sm text-xs shadow-xs flex items-center gap-1.5 disabled:opacity-50 cursor-pointer transition-all`}

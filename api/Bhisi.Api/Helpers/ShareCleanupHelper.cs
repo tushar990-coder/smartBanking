@@ -97,6 +97,13 @@ namespace Bhisi.Api.Helpers
                             }
 
                             int resolvedCustId = account.CustomerID;
+                            bool isObLocked = await BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(context) != null;
+                            bool hasApprovedMemberVouchers = account.MemberId > 0 && await context.VoucherDetails
+                                .AsNoTracking()
+                                .AnyAsync(vd => vd.MemberID == account.MemberId &&
+                                                vd.Voucher != null &&
+                                                (vd.Voucher.Status == "Approved" || vd.Voucher.Status == "Posted"));
+
                             var orphanShareMobs = await context.MemberOpeningBalances
                                 .Include(m => m.Ledger)
                                 .Where(m => (m.MemberID == account.MemberId || (resolvedCustId > 0 && m.CustomerID == resolvedCustId)) &&
@@ -110,9 +117,12 @@ namespace Bhisi.Api.Helpers
                                              m.Ledger.LedgerName.ToLower().Contains("dividend")))
                                 .ToListAsync();
 
-                            var affectedLedgerIds = orphanShareMobs.Select(m => m.LedgerID).Distinct().ToList();
-                            if (orphanShareMobs.Count > 0)
+                            // NEVER delete historical 31/03 MemberOpeningBalances when OB is Frozen (Locked)
+                            // or when the member has post-01/04 approved financial vouchers.
+                            var affectedLedgerIds = new List<int>();
+                            if (!isObLocked && !hasApprovedMemberVouchers && orphanShareMobs.Count > 0)
                             {
+                                affectedLedgerIds = orphanShareMobs.Select(m => m.LedgerID).Distinct().ToList();
                                 context.MemberOpeningBalances.RemoveRange(orphanShareMobs);
                             }
 
@@ -120,7 +130,7 @@ namespace Bhisi.Api.Helpers
                             await context.SaveChangesAsync();
                             shareAccountRemoved = true;
 
-                            if (affectedLedgerIds.Count > 0)
+                            if (!isObLocked && !hasApprovedMemberVouchers && affectedLedgerIds.Count > 0)
                             {
                                 await BranchLedgerBalanceHelper.SyncMemberOpeningBalancesToBranchAsync(
                                     context,
@@ -185,7 +195,18 @@ namespace Bhisi.Api.Helpers
                         bool hasActiveCommitteeRole = await context.CommitteeMembers
                             .AnyAsync(c => c.MemberID == resolvedMemberId && c.Status == "Active");
 
-                        if (!anyRemainingShareAccounts && !hasDeceasedClaims && !hasActiveCommitteeRole)
+                        bool isObLockedForMember = await BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(context) != null;
+                        bool hasMemberOpeningRows = await context.MemberOpeningBalances
+                            .AsNoTracking()
+                            .AnyAsync(m => m.MemberID == resolvedMemberId);
+                        bool hasApprovedPostVouchers = await context.VoucherDetails
+                            .AsNoTracking()
+                            .AnyAsync(vd => vd.MemberID == resolvedMemberId &&
+                                            vd.Voucher != null &&
+                                            (vd.Voucher.Status == "Approved" || vd.Voucher.Status == "Posted"));
+                        bool preserveHistoricalOb = hasMemberOpeningRows && (isObLockedForMember || hasApprovedPostVouchers);
+
+                        if (!anyRemainingShareAccounts && !hasDeceasedClaims && !hasActiveCommitteeRole && !preserveHistoricalOb)
                         {
                             // Unlink all nullable MemberID foreign keys (CustomerID remains intact 100%)
                             var linkedLoans = await context.LoanAccounts

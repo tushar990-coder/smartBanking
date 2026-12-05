@@ -653,7 +653,12 @@ namespace Bhisi.Api.Controllers
             int branchId = User.ResolveBranchId(req.BranchID > 0 ? req.BranchID : 1);
             DateTime sanctionDate = (req.SanctionDate ?? await ResolveBranchBusinessDateAsync(branchId)).Date;
 
-            if (!req.IsOpeningBalance)
+            if (req.IsOpeningBalance)
+            {
+                string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+                if (lockError != null) return Conflict(new { message = lockError });
+            }
+            else
             {
                 string? dateErr = await ValidateDateGuardsAsync(branchId, sanctionDate);
                 if (dateErr != null) return BadRequest(dateErr);
@@ -790,6 +795,11 @@ namespace Bhisi.Api.Controllers
         {
             var borrowing = await _context.SansthaBorrowings.FirstOrDefaultAsync(b => b.BorrowingID == id);
             if (borrowing == null) return NotFound("बाह्य कर्ज खाते सापडले नाही.");
+            if (borrowing.IsOpeningBalance)
+            {
+                string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+                if (lockError != null) return Conflict(new { message = lockError });
+            }
 
             var liabCheck = await GoldCustodyAndBorrowingHelper.ValidateBorrowingLiabilityLedgerAsync(_context, req.BorrowingLiabilityLedgerID);
             if (!liabCheck.IsValid) return BadRequest(liabCheck.ErrorMessage);
@@ -837,6 +847,11 @@ namespace Bhisi.Api.Controllers
                 .FirstOrDefaultAsync(b => b.BorrowingID == id);
 
             if (borrowing == null) return NotFound("बाह्य कर्ज खाते सापडले नाही.");
+            if (borrowing.IsOpeningBalance)
+            {
+                string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+                if (lockError != null) return Conflict(new { message = lockError });
+            }
             if (!string.Equals(borrowing.Status, "Sanctioned", StringComparison.OrdinalIgnoreCase) ||
                 borrowing.Disbursements.Any() ||
                 borrowing.Repayments.Any() ||

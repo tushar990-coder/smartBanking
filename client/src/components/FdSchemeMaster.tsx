@@ -402,6 +402,16 @@ const FdSchemeMaster: React.FC = () => {
       return;
     }
 
+    const penaltyLedgerNum = Number(formData.prematurePenaltyLedgerID) || 0;
+    if (
+      penaltyLedgerNum > 0 &&
+      (penaltyLedgerNum === Number(formData.fdLiabilityLedgerID) ||
+        penaltyLedgerNum === Number(formData.interestPayableLedgerID))
+    ) {
+      setError('मुदतपूर्व दंड / रिव्हर्सल खाते हे मुदत ठेव देयता किंवा देणे व्याज खाते असू शकत नाही. कृपया हे रिकामा ठेवा (आपोआप मुदत ठेवीवरील व्याज खाते वापरले जाईल) किंवा स्वतंत्र दंड उत्पन्न खाते निवडा.');
+      return;
+    }
+
     // Validate Slabs if Slab model
     let sortedSlabs = slabs;
     if (formData.schemeDurationModel === 'Slab') {

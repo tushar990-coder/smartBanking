@@ -22,6 +22,8 @@ import {
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import CbsDateInput from './common/CbsDateInput';
+import { useOpeningBalanceLock } from '../hooks/useOpeningBalanceLock';
+import OpeningBalanceLockBanner from './OpeningBalanceLockBanner';
 
 interface Member extends MemberOption {}
 
@@ -67,6 +69,7 @@ interface ShareOpeningBalanceBulkProps {
 }
 
 const ShareOpeningBalanceBulk: React.FC<ShareOpeningBalanceBulkProps> = ({ onSwitchToSingle }) => {
+  const obLock = useOpeningBalanceLock();
   const [members, setMembers] = useState<Member[]>([]);
   const [schemes, setSchemes] = useState<ShareScheme[]>([]);
   const [ledgers, setLedgers] = useState<any[]>([]);
@@ -641,6 +644,13 @@ const ShareOpeningBalanceBulk: React.FC<ShareOpeningBalanceBulkProps> = ({ onSwi
 
   // Submit Bulk Batch
   const handleSaveBatch = async () => {
+    if (obLock.isLocked) {
+      const errMsg = 'या आर्थिक वर्षाची ३१/०३ आरंभिक शिल्लक लॉक (Freeze) केलेली आहे. बल्क सेव्ह करता येणार नाही.';
+      setMessage(errMsg);
+      setMessageType('error');
+      alert(errMsg);
+      return;
+    }
     // 🛡️ Mandatory Capital Ledger Validation
     if (!defaultLedgerId) {
       const errMsg = 'कृपया शेअर भांडवल लेजर (Capital Ledger) निवडा. लेजर निवडल्याशिवाय शेअर ओपनिंग बॅलन्स सेव्ह करता येत नाही.';
@@ -840,6 +850,7 @@ const ShareOpeningBalanceBulk: React.FC<ShareOpeningBalanceBulkProps> = ({ onSwi
 
   return (
     <div className="cbs-page-canvas p-2 sm:p-3 max-w-6xl mx-auto min-h-screen flex flex-col text-[11px] font-sans">
+      <OpeningBalanceLockBanner lock={obLock} />
       
       {/* Top Sleek CBS Header Banner */}
       <div className="cbs-top-banner px-3.5 py-2.5 mb-3 flex flex-wrap justify-between items-center gap-2">

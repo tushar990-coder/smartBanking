@@ -248,10 +248,23 @@ namespace Bhisi.Api.Helpers
                     t.TransactionDate,
                     t.TransactionType,
                     t.NumberOfShares,
-                    t.Amount
+                    t.Amount,
+                    t.VoucherId
                 })
                 .ToListAsync();
             var txnsByAccount = txns.GroupBy(t => t.ShareAccountId).ToDictionary(g => g.Key, g => g.ToList());
+
+            var txnVoucherIds = txns
+                .Where(t => t.VoucherId.HasValue && t.VoucherId.Value > 0)
+                .Select(t => t.VoucherId!.Value)
+                .Distinct()
+                .ToList();
+            var voucherStatusMap = txnVoucherIds.Count > 0
+                ? await context.Vouchers
+                    .AsNoTracking()
+                    .Where(v => txnVoucherIds.Contains(v.VoucherID))
+                    .ToDictionaryAsync(v => v.VoucherID, v => v.Status ?? string.Empty)
+                : new Dictionary<int, string>();
 
             var certs = await context.ShareCertificates
                 .AsNoTracking()
@@ -367,10 +380,23 @@ namespace Bhisi.Api.Helpers
                 else
                 {
                     // Mid-year (e.g. 30/06) or Multi-Year (FY2+) As-Of Snapshot Mode:
-                    // Reconstruct exact share balance as of effectiveCutoffDate from ShareTransactions <= cutoffDay
+                    // Reconstruct exact share balance as of effectiveCutoffDate from ShareTransactions <= cutoffDay,
+                    // strictly excluding Pending / Rejected / Cancelled / deleted-voucher transactions so As-Of matches GL 100%.
                     if (accTxns != null && accTxns.Count > 0)
                     {
-                        var txnsUpToCutoff = accTxns.Where(t => t.TransactionDate.Date <= cutoffDay).ToList();
+                        var txnsUpToCutoff = accTxns.Where(t =>
+                        {
+                            if (t.TransactionDate.Date > cutoffDay) return false;
+                            if (t.VoucherId.HasValue && t.VoucherId.Value > 0)
+                            {
+                                if (!voucherStatusMap.TryGetValue(t.VoucherId.Value, out var vStatus))
+                                    return false; // Orphaned / hard-deleted voucher
+                                if (!string.Equals(vStatus, "Approved", StringComparison.OrdinalIgnoreCase) &&
+                                    !string.Equals(vStatus, "Posted", StringComparison.OrdinalIgnoreCase))
+                                    return false; // Exclude Pending / Rejected / Cancelled
+                            }
+                            return true;
+                        }).ToList();
                         foreach (var t in txnsUpToCutoff)
                         {
                             if (IsDebitShareTxn(t.TransactionType))

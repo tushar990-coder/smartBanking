@@ -56,6 +56,9 @@ namespace Bhisi.Api.Controllers
         [MigrationLockFilter]
         public async Task<IActionResult> PutMemberOpeningBalance(int id, MemberOpeningBalance memberOpeningBalance)
         {
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null) return Conflict(new { message = lockError });
+
             if (id != memberOpeningBalance.MemberOpeningBalanceID)
             {
                 return BadRequest();
@@ -125,6 +128,9 @@ namespace Bhisi.Api.Controllers
         [MigrationLockFilter]
         public async Task<ActionResult<MemberOpeningBalance>> PostMemberOpeningBalance(MemberOpeningBalance memberOpeningBalance)
         {
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null) return Conflict(new { message = lockError });
+
             Member? mem = null;
             if (memberOpeningBalance.CustomerID.HasValue && memberOpeningBalance.CustomerID.Value > 0)
             {
@@ -165,6 +171,9 @@ namespace Bhisi.Api.Controllers
         [MigrationLockFilter]
         public async Task<IActionResult> DeleteMemberOpeningBalance(int id)
         {
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null) return Conflict(new { message = lockError });
+
             var memberOpeningBalance = await _context.MemberOpeningBalances.FindAsync(id);
             if (memberOpeningBalance == null)
             {
@@ -195,6 +204,9 @@ namespace Bhisi.Api.Controllers
         [HttpGet("SyncAllLedgers")]
         public async Task<IActionResult> SyncAllLedgers()
         {
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null) return Conflict(new { message = lockError });
+
             var distinctLedgerIds = await _context.MemberOpeningBalances
                 .AsNoTracking()
                 .Select(m => m.LedgerID)

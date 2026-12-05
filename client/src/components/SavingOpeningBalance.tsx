@@ -32,6 +32,8 @@ import {
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import CbsDateInput from './common/CbsDateInput';
+import { useOpeningBalanceLock } from '../hooks/useOpeningBalanceLock';
+import OpeningBalanceLockBanner from './OpeningBalanceLockBanner';
 
 interface CustomerItem extends CustomerOption {
   id?: number;
@@ -40,6 +42,7 @@ interface CustomerItem extends CustomerOption {
 }
 
 const SavingOpeningBalance: React.FC = () => {
+  const obLock = useOpeningBalanceLock();
   const { user } = useAuth();
   const [customers, setCustomers] = useState<CustomerItem[]>(
     () => getCachedMasterArray<CustomerItem>('/api/Customers')
@@ -355,6 +358,10 @@ const SavingOpeningBalance: React.FC = () => {
   };
 
   const handleDelete = async (id: number, accNo: string) => {
+    if (obLock.isLocked) {
+      setError('या आर्थिक वर्षाची ३१/०३ आरंभिक शिल्लक लॉक (Freeze) केलेली आहे. डिलीट करता येणार नाही.');
+      return;
+    }
     if (!window.confirm(`तुम्हाला खरोखर बचत खाते '${accNo}' हटवायचे आहे का?`)) {
       return;
     }
@@ -398,6 +405,10 @@ const SavingOpeningBalance: React.FC = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (obLock.isLocked) {
+      setError('या आर्थिक वर्षाची ३१/०३ आरंभिक शिल्लक लॉक (Freeze) केलेली आहे. बदल करता येणार नाही.');
+      return;
+    }
     setError('');
     setSuccess('');
 
@@ -613,6 +624,7 @@ const SavingOpeningBalance: React.FC = () => {
 
   return (
     <div className="p-2.5 sm:p-3.5 max-w-6xl mx-auto min-h-full flex flex-col cbs-page-canvas text-[11px] font-sans">
+      <OpeningBalanceLockBanner lock={obLock} />
       
       {/* Top Sleek Pastel Maroon Gold Header Banner */}
       <div className="cbs-top-banner rounded-xl px-4 py-2.5 mb-3 flex flex-wrap justify-between items-center gap-2">
@@ -1113,7 +1125,7 @@ const SavingOpeningBalance: React.FC = () => {
 
             <button
               type="submit"
-              disabled={loading}
+              disabled={loading || obLock.isLocked}
               className="cbs-btn-primary px-6 py-2 font-bold rounded-lg text-xs flex items-center gap-1.5 disabled:opacity-50 cursor-pointer transition-all"
             >
               <Save className="w-4 h-4" />

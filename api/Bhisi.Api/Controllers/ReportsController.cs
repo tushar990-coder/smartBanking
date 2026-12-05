@@ -785,6 +785,7 @@ namespace Bhisi.Api.Controllers
                 var nonCashDetails = v.VoucherDetails.Where(vd => !cashLedgerIds.Contains(vd.LedgerID)).ToList();
                 decimal totalNonCashDr = nonCashDetails.Where(vd => vd.DrCr == "Dr").Sum(vd => vd.Amount);
                 decimal totalNonCashCr = nonCashDetails.Where(vd => vd.DrCr == "Cr").Sum(vd => vd.Amount);
+                bool isPureCashPremature = IsPureCashPrematureReversalVoucher(v, cashLedgerIds);
 
                 foreach (var vd in nonCashDetails)
                 {
@@ -808,7 +809,15 @@ namespace Bhisi.Api.Controllers
                     decimal cashAmt = 0m;
                     decimal transferAmt = 0m;
 
-                    if (cashDetail == null)
+                    if (isPureCashPremature)
+                    {
+                        // Co-op Cash-Basis Premature FD/RD Closure: all Dr legs (FD + Payable) go 100% to Cash Payment
+                        // and Cr reversal leg (Interest Expense Reversal) goes 100% to Cash Receipt (Transfer = 0).
+                        // Net Cash change = Sum(Cr Reversal) - Sum(Dr) = -CashAmountInVoucher (100% GL Tally).
+                        cashAmt = vd.Amount;
+                        transferAmt = 0m;
+                    }
+                    else if (cashDetail == null)
                     {
                         // Pure Transfer / Journal Voucher
                         transferAmt = vd.Amount;
@@ -1382,6 +1391,7 @@ namespace Bhisi.Api.Controllers
                         var nonCashDetails = v.VoucherDetails.Where(vd => !cashLedgerIds.Contains(vd.LedgerID)).ToList();
                         decimal totalNonCashDr = nonCashDetails.Where(vd => vd.DrCr == "Dr").Sum(vd => vd.Amount);
                         decimal totalNonCashCr = nonCashDetails.Where(vd => vd.DrCr == "Cr").Sum(vd => vd.Amount);
+                        bool isPureCashPremature = IsPureCashPrematureReversalVoucher(v, cashLedgerIds);
 
                         foreach (var vd in nonCashDetails)
                         {
@@ -1410,7 +1420,12 @@ namespace Bhisi.Api.Controllers
                             decimal cashAmt = 0m;
                             decimal transferAmt = 0m;
 
-                            if (cashDetail == null)
+                            if (isPureCashPremature)
+                            {
+                                cashAmt = vd.Amount;
+                                transferAmt = 0m;
+                            }
+                            else if (cashDetail == null)
                             {
                                 // Pure Transfer / Journal Voucher
                                 transferAmt = vd.Amount;
@@ -3905,11 +3920,32 @@ namespace Bhisi.Api.Controllers
             group.TotalAmount += entry.Amount;
         }
 
+        private static bool IsPureCashPrematureReversalVoucher(Voucher v, HashSet<int> cashLedgerIds)
+        {
+            if (v == null || v.VoucherDetails == null || v.VoucherDetails.Count == 0) return false;
+            string vNo = v.VoucherNo ?? string.Empty;
+            bool isPrematureDepositVoucher =
+                vNo.Contains("-FD-PRECLOSE-", StringComparison.OrdinalIgnoreCase) ||
+                vNo.Contains("-RD-PRECLOSE-", StringComparison.OrdinalIgnoreCase);
+            if (!isPrematureDepositVoucher) return false;
+            if (!string.Equals(v.VoucherType, "Payment", StringComparison.OrdinalIgnoreCase)) return false;
+
+            var cashLines = v.VoucherDetails.Where(vd => cashLedgerIds.Contains(vd.LedgerID)).ToList();
+            if (cashLines.Count == 0 || !cashLines.All(vd => string.Equals(vd.DrCr, "Cr", StringComparison.OrdinalIgnoreCase)))
+                return false;
+
+            return v.VoucherDetails.Any(vd =>
+                !cashLedgerIds.Contains(vd.LedgerID) &&
+                string.Equals(vd.DrCr, "Cr", StringComparison.OrdinalIgnoreCase) &&
+                vd.Amount > 0m);
+        }
+
         private void AddVoucherToBookGroups(
             Voucher v,
             HashSet<int> targetLedgerIds,
             Dictionary<int, CashBookGroupDto> receiptsDict,
-            Dictionary<int, CashBookGroupDto> paymentsDict)
+            Dictionary<int, CashBookGroupDto> paymentsDict,
+            bool isCashBook = true)
         {
             var bookDetails = v.VoucherDetails.Where(vd => targetLedgerIds.Contains(vd.LedgerID)).ToList();
             if (bookDetails.Count == 0) return;
@@ -3917,6 +3953,22 @@ namespace Bhisi.Api.Controllers
             decimal bookDr = bookDetails.Where(vd => vd.DrCr == "Dr").Sum(vd => vd.Amount);
             decimal bookCr = bookDetails.Where(vd => vd.DrCr == "Cr").Sum(vd => vd.Amount);
             var nonBookDetails = v.VoucherDetails.Where(vd => !targetLedgerIds.Contains(vd.LedgerID)).ToList();
+
+            // Pure Cash FD/RD Premature Closure with Interest Reversal:
+            // Show gross Dr legs (FD + Payable) on Payment side and Cr reversal leg (Interest Expense Reversal)
+            // on Receipt side so Cash Book Closing Balance matches GL 100% with zero fractional distortion.
+            if (isCashBook && IsPureCashPrematureReversalVoucher(v, targetLedgerIds))
+            {
+                foreach (var vd in nonBookDetails)
+                {
+                    if (vd.Amount <= 0m) continue;
+                    if (string.Equals(vd.DrCr, "Dr", StringComparison.OrdinalIgnoreCase))
+                        AddBookGroupEntry(paymentsDict, v, vd, vd.Amount);
+                    else if (string.Equals(vd.DrCr, "Cr", StringComparison.OrdinalIgnoreCase))
+                        AddBookGroupEntry(receiptsDict, v, vd, vd.Amount);
+                }
+                return;
+            }
 
             // Case 1: Pure internal Contra within the selected book ledgers (e.g. Bank A -> Bank B in All-Banks view)
             // or balanced internal book movement where bookDr == bookCr.
@@ -4082,7 +4134,7 @@ namespace Bhisi.Api.Controllers
                 {
                     foreach (var v in dayVouchers)
                     {
-                        AddVoucherToBookGroups(v, targetLedgerIds, receiptsDict, paymentsDict);
+                        AddVoucherToBookGroups(v, targetLedgerIds, receiptsDict, paymentsDict, isCashBook: !string.Equals(bookMode, "Bank", StringComparison.OrdinalIgnoreCase));
                     }
                 }
 
@@ -4217,7 +4269,7 @@ namespace Bhisi.Api.Controllers
 
             foreach (var v in vouchers)
             {
-                AddVoucherToBookGroups(v, targetLedgerIds, receiptsDict, paymentsDict);
+                AddVoucherToBookGroups(v, targetLedgerIds, receiptsDict, paymentsDict, isCashBook: !string.Equals(bookMode, "Bank", StringComparison.OrdinalIgnoreCase));
             }
 
             response.Receipts = receiptsDict.Values.OrderBy(g => g.LedgerId).ToList();

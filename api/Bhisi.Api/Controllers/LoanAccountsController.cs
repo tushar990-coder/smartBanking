@@ -680,6 +680,9 @@ namespace Bhisi.Api.Controllers
         [HttpPost("OpeningBalance")]
         public async Task<ActionResult<LoanAccount>> PostOpeningBalance(LoanOpeningBalanceDto dto)
         {
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null) return Conflict(new { message = lockError });
+
             // Server-Side Guard Clause: Validate negative values, date cut-offs, and financial sanity
             var validationError = await ValidateOpeningBalanceDtoAsync(dto);
             if (!string.IsNullOrEmpty(validationError))
@@ -1070,6 +1073,9 @@ namespace Bhisi.Api.Controllers
         [HttpPut("OpeningBalance/{id}")]
         public async Task<IActionResult> PutOpeningBalance(int id, LoanOpeningBalanceDto dto)
         {
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null) return Conflict(new { message = lockError });
+
             // Server-Side Guard Clause: Validate negative values, date cut-offs, and financial sanity
             var validationError = await ValidateOpeningBalanceDtoAsync(dto);
             if (!string.IsNullOrEmpty(validationError))
@@ -2162,6 +2168,9 @@ namespace Bhisi.Api.Controllers
         [HttpPost("SyncAllGlOpeningBalances")]
         public async Task<IActionResult> SyncAllGlOpeningBalances()
         {
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null) return Conflict(new { message = lockError });
+
             try
             {
                 var rates = await _context.LoanRates.AsNoTracking().ToListAsync();
@@ -2733,6 +2742,12 @@ namespace Bhisi.Api.Controllers
                 return NotFound($"खाते क्रमांक {accountNo} सापडले नाही.");
             }
 
+            if (loanAccount.IsOpeningBalance)
+            {
+                string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+                if (lockError != null) return Conflict(new { message = lockError });
+            }
+
             using var transaction = await _context.Database.BeginTransactionAsync();
             try
             {
@@ -2756,6 +2771,12 @@ namespace Bhisi.Api.Controllers
             if (loanAccount == null)
             {
                 return NotFound();
+            }
+
+            if (loanAccount.IsOpeningBalance)
+            {
+                string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+                if (lockError != null) return Conflict(new { message = lockError });
             }
 
             using var transaction = await _context.Database.BeginTransactionAsync();
@@ -2795,6 +2816,9 @@ namespace Bhisi.Api.Controllers
         [HttpPost("Import")]
         public async Task<IActionResult> ImportLoans([FromBody] List<LoanImportRowDto> rows)
         {
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null) return Conflict(new { message = lockError });
+
             if (rows == null || !rows.Any())
                 return BadRequest("No rows provided for import.");
 

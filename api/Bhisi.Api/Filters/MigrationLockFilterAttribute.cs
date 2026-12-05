@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.Extensions.DependencyInjection;
 using Bhisi.Api.Data;
+using Bhisi.Api.Helpers;
 
 namespace Bhisi.Api.Filters
 {
@@ -22,6 +23,16 @@ namespace Bhisi.Api.Filters
                     context.Result = new ObjectResult(new { message = "Migration is locked. Opening balance entries cannot be added or modified." })
                     {
                         StatusCode = 403
+                    };
+                    return;
+                }
+
+                string? obLockError = await BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(dbContext);
+                if (obLockError != null)
+                {
+                    context.Result = new ObjectResult(new { message = obLockError })
+                    {
+                        StatusCode = 409
                     };
                     return;
                 }

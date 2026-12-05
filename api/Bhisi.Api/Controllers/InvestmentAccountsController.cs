@@ -153,6 +153,12 @@ namespace Bhisi.Api.Controllers
                 return;
             }
 
+            // Respect Opening Balance Freeze Lock BEFORE any delete or mutation
+            if (await Helpers.BranchLedgerBalanceHelper.IsOpeningBalanceLockedAsync(_context, activeFyId))
+            {
+                return;
+            }
+
             var straySubsequentRows = await _context.BranchLedgerOpeningBalances
                 .Where(b => b.FinancialYearID != activeFyId &&
                             b.Remarks != null &&
@@ -178,12 +184,6 @@ namespace Bhisi.Api.Controllers
                 .ToList();
 
             if (!allSchemeLedgerIds.Any())
-            {
-                return;
-            }
-
-            // Respect Opening Balance Freeze Lock
-            if (await Helpers.BranchLedgerBalanceHelper.IsOpeningBalanceLockedAsync(_context, activeFyId))
             {
                 return;
             }
@@ -283,6 +283,12 @@ namespace Bhisi.Api.Controllers
         [HttpPost("sync-opening-balances")]
         public async Task<IActionResult> SyncOpeningBalances([FromQuery] int? branchId)
         {
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null)
+            {
+                return Conflict(new { success = false, message = lockError });
+            }
+
             try
             {
                 await SyncInvestmentOpeningBalancesAsync(branchId);
@@ -784,6 +790,12 @@ namespace Bhisi.Api.Controllers
 
             if (isLegacy)
             {
+                string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+                if (lockError != null)
+                {
+                    return Conflict(new { message = lockError });
+                }
+
                 var scheme = await _context.InvestmentSchemes.FindAsync(account.SchemeID);
                 if (scheme == null)
                 {
@@ -902,6 +914,12 @@ namespace Bhisi.Api.Controllers
 
             if (account.IsLegacyAccount)
             {
+                string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+                if (lockError != null)
+                {
+                    return Conflict(new { message = lockError });
+                }
+
                 if (string.IsNullOrWhiteSpace(account.OldInvestmentNo))
                 {
                     return BadRequest("सुरुवातीची शिल्लक स्थलांतर करताना जुना गुंतवणूक खाते क्रमांक (Old Investment No) भरणे अनिवार्य आहे.");
@@ -1051,6 +1069,12 @@ namespace Bhisi.Api.Controllers
         [MigrationLockFilter]
         public async Task<ActionResult> MigrateInvestmentAccount([FromBody] InvestmentAccount account)
         {
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null)
+            {
+                return Conflict(new { message = lockError });
+            }
+
             if (account.PrincipalAmount <= 0)
             {
                 return BadRequest("मुद्दल रक्कम ₹0 पेक्षा जास्त असणे आवश्यक आहे.");
@@ -1149,6 +1173,15 @@ namespace Bhisi.Api.Controllers
             if (account == null)
             {
                 return NotFound(new { message = "गुंतवणूक खाते सापडले नाही." });
+            }
+
+            if (account.IsLegacyAccount)
+            {
+                string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+                if (lockError != null)
+                {
+                    return Conflict(new { message = lockError });
+                }
             }
 
             bool hasMaturity = await _context.InvestmentMaturities.AnyAsync(m => m.InvestmentAccountID == id);

@@ -26,6 +26,8 @@ import * as XLSX from 'xlsx';
 import { useAuth } from '../context/AuthContext';
 import { isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
+import { useOpeningBalanceLock } from '../hooks/useOpeningBalanceLock';
+import OpeningBalanceLockBanner from './OpeningBalanceLockBanner';
 
 interface AssetCategory {
   categoryID: number;
@@ -55,6 +57,7 @@ interface Asset {
 }
 
 export default function DeadstockOpeningBalance() {
+  const obLock = useOpeningBalanceLock();
   const { user, globalBranchId } = useAuth();
   const isHeadOfficeOrAdmin = isHeadOfficeUser(user);
   const effectiveBranchId = resolveWriteBranchId(user, globalBranchId);
@@ -192,6 +195,10 @@ export default function DeadstockOpeningBalance() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (obLock.isLocked) {
+      setError('या आर्थिक वर्षाची ३१/०३ आरंभिक शिल्लक लॉक (Freeze) केलेली आहे. बदल करता येणार नाही.');
+      return;
+    }
     if (!formData.categoryID || formData.categoryID === 0) {
       setError('कृपया मालमत्ता वर्ग (Category) निवडा.');
       return;
@@ -269,6 +276,10 @@ export default function DeadstockOpeningBalance() {
   };
 
   const handleDelete = async (asset: Asset) => {
+    if (obLock.isLocked) {
+      setError('या आर्थिक वर्षाची ३१/०३ आरंभिक शिल्लक लॉक (Freeze) केलेली आहे. डिलीट करता येणार नाही.');
+      return;
+    }
     if (!window.confirm(`मालमत्ता क्र. ${asset.assetCode} (${asset.assetName}) ची सुरुवातीची शिल्लक खरोखर डिलीट करायची आहे का?`)) {
       return;
     }
@@ -296,6 +307,10 @@ export default function DeadstockOpeningBalance() {
 
   // 1-Click GL & Balance Sheet Sync
   const handleSyncToGl = async () => {
+    if (obLock.isLocked) {
+      setError('या आर्थिक वर्षाची ३१/०३ आरंभिक शिल्लक लॉक (Freeze) केलेली आहे. सिंक करता येणार नाही.');
+      return;
+    }
     setSyncingGl(true);
     setError('');
     setSuccess('');
@@ -365,6 +380,7 @@ export default function DeadstockOpeningBalance() {
 
   return (
     <div className="cbs-page-canvas p-2 sm:p-3 max-w-7xl mx-auto min-h-screen flex flex-col text-[11px] font-sans">
+      <OpeningBalanceLockBanner lock={obLock} />
 
       {/* 1. Header Banner */}
       <div className="cbs-top-banner px-3.5 py-2.5 mb-3 flex flex-wrap justify-between items-center gap-2">
@@ -731,7 +747,7 @@ export default function DeadstockOpeningBalance() {
 
             <button
               type="submit"
-              disabled={saving}
+              disabled={saving || obLock.isLocked}
               className="px-4 py-1.5 bg-primary hover:opacity-90 disabled:opacity-50 text-white rounded-sm text-xs font-bold transition-all shadow-xs flex items-center gap-1.5 cursor-pointer"
             >
               <Save size={13} />

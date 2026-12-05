@@ -62,6 +62,9 @@ namespace Bhisi.Api.Controllers
         [MigrationLockFilter]
         public async Task<IActionResult> PutCustomerOpeningBalance(int id, CustomerOpeningBalance customerOpeningBalance)
         {
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null) return Conflict(new { message = lockError });
+
             if (id != customerOpeningBalance.CustomerOpeningBalanceID)
             {
                 return BadRequest();
@@ -105,6 +108,9 @@ namespace Bhisi.Api.Controllers
         [MigrationLockFilter]
         public async Task<ActionResult<CustomerOpeningBalance>> PostCustomerOpeningBalance(CustomerOpeningBalance customerOpeningBalance)
         {
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null) return Conflict(new { message = lockError });
+
             customerOpeningBalance.CreatedOn = DateTime.Now;
             if (string.IsNullOrWhiteSpace(customerOpeningBalance.SourceModule))
             {
@@ -123,6 +129,9 @@ namespace Bhisi.Api.Controllers
         [MigrationLockFilter]
         public async Task<IActionResult> DeleteCustomerOpeningBalance(int id)
         {
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null) return Conflict(new { message = lockError });
+
             var customerOpeningBalance = await _context.CustomerOpeningBalances.FindAsync(id);
             if (customerOpeningBalance == null)
             {

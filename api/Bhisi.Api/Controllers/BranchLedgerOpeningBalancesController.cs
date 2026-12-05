@@ -367,6 +367,12 @@ namespace Bhisi.Api.Controllers
                 return BadRequest("आर्थिक वर्ष उपलब्ध नाही.");
             }
 
+            string? lockError = await BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context, targetFyId);
+            if (lockError != null)
+            {
+                return Conflict(new { message = lockError });
+            }
+
             var legacyLedgers = await _context.Ledgers
                 .Where(l => l.OpeningBalance > 0)
                 .ToListAsync();

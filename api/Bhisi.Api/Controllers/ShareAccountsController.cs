@@ -1322,6 +1322,9 @@ namespace Bhisi.Api.Controllers
         [HttpPost("OpeningBalance")]
         public async Task<IActionResult> CreateOpeningBalance([FromBody] ShareOpeningBalanceRequest request)
         {
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null) return Conflict(new { message = lockError });
+
             if (request.ShareQuantity <= 0) return BadRequest(new { message = "Share quantity must be greater than zero." });
             if (request.FaceValue <= 0) return BadRequest(new { message = "Face value must be greater than zero." });
             if (!request.LedgerId.HasValue || request.LedgerId.Value <= 0)
@@ -1704,6 +1707,9 @@ namespace Bhisi.Api.Controllers
         [HttpPost("BulkOpeningBalance")]
         public async Task<IActionResult> CreateBulkOpeningBalance([FromBody] BulkShareOpeningBalanceRequest bulkRequest)
         {
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null) return Conflict(new { message = lockError });
+
             if (bulkRequest?.Records == null || bulkRequest.Records.Count == 0)
             {
                 return BadRequest(new { message = "कोणतीही नोंद पाठवली नाही (No records provided)." });
@@ -2036,6 +2042,9 @@ namespace Bhisi.Api.Controllers
         [HttpPut("OpeningBalance/{id}")]
         public async Task<IActionResult> UpdateOpeningBalance(int id, [FromBody] ShareOpeningBalanceRequest request)
         {
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null) return Conflict(new { message = lockError });
+
             if (request.ShareQuantity <= 0) return BadRequest(new { message = "Share quantity must be greater than zero." });
             if (request.FaceValue <= 0) return BadRequest(new { message = "Face value must be greater than zero." });
 
@@ -2354,6 +2363,9 @@ namespace Bhisi.Api.Controllers
         [HttpDelete("OpeningBalance/Certificate/{certId}")]
         public async Task<IActionResult> DeleteOpeningBalance(int? id, int? certId)
         {
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null) return Conflict(new { message = lockError });
+
             using var transaction = await _context.Database.BeginTransactionAsync();
             try
             {
@@ -2569,6 +2581,9 @@ namespace Bhisi.Api.Controllers
         [HttpPost("SyncImportedBalances")]
         public async Task<IActionResult> SyncImportedBalances([FromBody] SyncShareBalancesRequest request)
         {
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null) return Conflict(new { message = lockError });
+
             if (request.LedgerId <= 0) return BadRequest("Invalid ledger ID.");
 
             using var transaction = await _context.Database.BeginTransactionAsync();

@@ -251,6 +251,27 @@ namespace Bhisi.Api.Controllers
                     return BadRequest($"वाटप रक्कम (₹{disbursement.DisbursementAmount:N2}) ही शिल्लक मंजूर मर्यादेपेक्षा (₹{pendingLimit:N2}) जास्त असू शकत नाही! एकूण मंजूर मर्यादा: ₹{sanctionedLimit:N2}, यापूर्वीचे वाटप: ₹{alreadyDisbursed:N2}.");
                 }
 
+                // Strict Share Deduction Face-Value Multiple Validation (prevents ₹50 GL vs Share Sub-Ledger drift!)
+                if (disbursement.ShareDeduction > 0m)
+                {
+                    decimal earlyShareFaceVal = await Helpers.ShareLedgerHelper.GetEffectiveShareFaceValueAsync(_context, memberType: "Regular");
+                    if (earlyShareFaceVal <= 0m)
+                    {
+                        await transaction.RollbackAsync();
+                        return BadRequest(new { message = "शेअर योजनेचे दर्शनी मूल्य (Face Value) वैध नाही. कृपया शेअर योजना मास्टर तपासा." });
+                    }
+
+                    decimal remainder = Math.Round(disbursement.ShareDeduction % earlyShareFaceVal, 2, MidpointRounding.AwayFromZero);
+                    if (remainder > 0.001m && Math.Abs(remainder - earlyShareFaceVal) > 0.001m)
+                    {
+                        await transaction.RollbackAsync();
+                        return BadRequest(new
+                        {
+                            message = $"शेअर कपात रक्कम (₹{disbursement.ShareDeduction:N2}) ही शेअर दर्शनी मूल्याच्या (₹{earlyShareFaceVal:N2}) पूर्ण पटीत असणे आवश्यक आहे. अपूर्णांक रक्कम (₹{remainder:N2}) असल्यास GL व शेअर खात्यात तफावत येते — कृपया ₹{earlyShareFaceVal:N0} च्या पटीत रक्कम भरा."
+                        });
+                    }
+                }
+
                 // Fail-Fast: Validate Saving Transfer target account (Same-Branch, Active, Liability Ledger) or Bank Ledger upfront
                 bool isSavingTransfer = Helpers.LoanDisbursementReversalHelper.IsSavingTransferMode(disbursement.PaymentMode);
                 bool isBankMode = !isSavingTransfer && Helpers.BankLedgerHelper.IsBankPaymentMode(disbursement.PaymentMode);
@@ -874,44 +895,57 @@ namespace Bhisi.Api.Controllers
                                 await _context.SaveChangesAsync();
                             }
 
-                            shAcc.TotalShareCount += numShares;
-                            shAcc.TotalShareAmount += allottedShareAmt;
-                            _context.Entry(shAcc).State = EntityState.Modified;
-
-                            int nextCertCount = await _context.ShareCertificates.CountAsync() + 1;
-                            int maxToShareNo = await _context.ShareCertificates.MaxAsync(c => (int?)c.ToShareNo) ?? 0;
-                            int nextFromShareNo = maxToShareNo + 1;
-                            int nextToShareNo = nextFromShareNo + numShares - 1;
-                            string certNo = $"CERT-{cleanDate.Year}-{nextCertCount:D5}";
-                            int certCustomerId = borrowerCustomerId ?? targetMember?.CustomerID ?? memberId.Value;
-
-                            var cert = new ShareCertificate
+                            if (voucher.VoucherID <= 0)
                             {
-                                ShareAccountId = shAcc.ShareAccountId,
-                                CustomerID = certCustomerId,
-                                CertificateNo = certNo,
-                                FromShareNo = nextFromShareNo,
-                                ToShareNo = nextToShareNo,
-                                NumberOfShares = numShares,
-                                FaceValue = effectiveShareFaceVal,
-                                IssueDate = cleanDate,
-                                Status = vStatus == "Approved" ? "Active" : "PendingApproval"
-                            };
-                            _context.ShareCertificates.Add(cert);
+                                throw new InvalidOperationException("कर्ज वाटप व्हाउचर आयडी तयार न झाल्यामुळे शेअर कपात नोंदवता येत नाही.");
+                            }
 
-                            var shareTx = new ShareTransaction
+                            bool alreadyAllottedForVoucher = await _context.ShareTransactions
+                                .AsNoTracking()
+                                .AnyAsync(t => t.ShareAccountId == shAcc.ShareAccountId &&
+                                               t.VoucherId == voucher.VoucherID &&
+                                               t.TransactionType == "Allotment");
+                            if (!alreadyAllottedForVoucher)
                             {
-                                ShareAccountId = shAcc.ShareAccountId,
-                                CustomerID = certCustomerId,
-                                TransactionDate = cleanDate,
-                                TransactionType = "Allotment",
-                                NumberOfShares = numShares,
-                                Amount = allottedShareAmt,
-                                Narration = $"Loan Disbursement Share Deduction (Cert: {certNo})",
-                                VoucherId = voucher.VoucherID
-                            };
-                            _context.ShareTransactions.Add(shareTx);
-                            await _context.SaveChangesAsync();
+                                shAcc.TotalShareCount += numShares;
+                                shAcc.TotalShareAmount += allottedShareAmt;
+                                _context.Entry(shAcc).State = EntityState.Modified;
+
+                                int nextCertCount = await _context.ShareCertificates.CountAsync() + 1;
+                                int maxToShareNo = await _context.ShareCertificates.MaxAsync(c => (int?)c.ToShareNo) ?? 0;
+                                int nextFromShareNo = maxToShareNo + 1;
+                                int nextToShareNo = nextFromShareNo + numShares - 1;
+                                string certNo = $"CERT-{cleanDate.Year}-{nextCertCount:D5}";
+                                int certCustomerId = borrowerCustomerId ?? targetMember?.CustomerID ?? memberId.Value;
+
+                                var cert = new ShareCertificate
+                                {
+                                    ShareAccountId = shAcc.ShareAccountId,
+                                    CustomerID = certCustomerId,
+                                    CertificateNo = certNo,
+                                    FromShareNo = nextFromShareNo,
+                                    ToShareNo = nextToShareNo,
+                                    NumberOfShares = numShares,
+                                    FaceValue = effectiveShareFaceVal,
+                                    IssueDate = cleanDate,
+                                    Status = vStatus == "Approved" ? "Active" : "PendingApproval"
+                                };
+                                _context.ShareCertificates.Add(cert);
+
+                                var shareTx = new ShareTransaction
+                                {
+                                    ShareAccountId = shAcc.ShareAccountId,
+                                    CustomerID = certCustomerId,
+                                    TransactionDate = cleanDate,
+                                    TransactionType = "Allotment",
+                                    NumberOfShares = numShares,
+                                    Amount = allottedShareAmt,
+                                    Narration = $"Loan Disbursement Share Deduction (Cert: {certNo})",
+                                    VoucherId = voucher.VoucherID
+                                };
+                                _context.ShareTransactions.Add(shareTx);
+                                await _context.SaveChangesAsync();
+                            }
                         }
                     }
                 }

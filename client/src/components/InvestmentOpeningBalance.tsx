@@ -28,6 +28,8 @@ import { getCachedMasterArray, safeArray } from '../utils/apiCache';
 import { useAuth } from '../context/AuthContext';
 import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
+import { useOpeningBalanceLock } from '../hooks/useOpeningBalanceLock';
+import OpeningBalanceLockBanner from './OpeningBalanceLockBanner';
 
 interface Institution {
   institutionID: number;
@@ -68,6 +70,7 @@ const isValidIsoDate = (dateStr: string): boolean => {
 };
 
 const InvestmentOpeningBalance: React.FC = () => {
+  const obLock = useOpeningBalanceLock();
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
@@ -197,6 +200,10 @@ const InvestmentOpeningBalance: React.FC = () => {
   };
 
   const handleSyncToGL = async () => {
+    if (obLock.isLocked) {
+      setError('या आर्थिक वर्षाची ३१/०३ आरंभिक शिल्लक लॉक (Freeze) केलेली आहे. सिंक करता येणार नाही.');
+      return;
+    }
     setSyncingGL(true);
     setError('');
     setSuccess('');
@@ -371,6 +378,10 @@ const InvestmentOpeningBalance: React.FC = () => {
   };
 
   const handleDelete = async (id: number, invNo: string) => {
+    if (obLock.isLocked) {
+      setError('या आर्थिक वर्षाची ३१/०३ आरंभिक शिल्लक लॉक (Freeze) केलेली आहे. डिलीट करता येणार नाही.');
+      return;
+    }
     if (!window.confirm(`तुम्हाला खरोखर गुंतवणूक खाते '${invNo}' डिलीट करायचे आहे का?`)) {
       return;
     }
@@ -417,6 +428,10 @@ const InvestmentOpeningBalance: React.FC = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (obLock.isLocked) {
+      setError('या आर्थिक वर्षाची ३१/०३ आरंभिक शिल्लक लॉक (Freeze) केलेली आहे. बदल करता येणार नाही.');
+      return;
+    }
     setError('');
     setSuccess('');
 
@@ -565,6 +580,7 @@ const InvestmentOpeningBalance: React.FC = () => {
 
   return (
     <div className="p-2.5 sm:p-3.5 max-w-6xl mx-auto min-h-full flex flex-col cbs-page-canvas text-[11px] font-sans">
+      <OpeningBalanceLockBanner lock={obLock} />
       
       {/* Top Sleek Pastel Maroon Gold Header Banner */}
       <div className="cbs-top-banner rounded-xl px-4 py-2.5 mb-3 flex flex-wrap justify-between items-center gap-2">
@@ -1105,7 +1121,7 @@ const InvestmentOpeningBalance: React.FC = () => {
 
             <button
               type="submit"
-              disabled={saving}
+              disabled={saving || obLock.isLocked}
               className={`px-6 py-2 ${
                 editingAccountId
                   ? 'bg-amber-600 hover:bg-amber-700'

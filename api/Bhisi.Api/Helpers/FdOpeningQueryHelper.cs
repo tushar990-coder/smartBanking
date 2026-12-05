@@ -35,6 +35,7 @@ namespace Bhisi.Api.Helpers
         public decimal MaturityAmount { get; set; }
         public string StatusAsOf { get; set; } = "Active";
         public string CurrentStatus { get; set; } = "Active";
+        public DateTime? ExitDate { get; set; }
     }
 
     /// <summary>
@@ -232,7 +233,9 @@ namespace Bhisi.Api.Helpers
             int? effBranchId,
             DateTime initialCutoffDate)
         {
-            var q = db.FdAccounts.AsNoTracking().Where(f => f.IsLegacyAccount);
+            DateTime cutoffDay = initialCutoffDate.Date;
+            var q = db.FdAccounts.AsNoTracking()
+                .Where(f => f.IsLegacyAccount && f.OpeningDate.Date <= cutoffDay);
             if (effBranchId.HasValue && effBranchId.Value > 0)
                 q = q.Where(f => f.BranchID == effBranchId.Value);
 
@@ -288,27 +291,52 @@ namespace Bhisi.Api.Helpers
                     .ToListAsync();
 
                 var liabByAcc = candidates.ToDictionary(c => c.FdAccountID, c => c.FdLiabilityLedgerID ?? 0);
+                var accNoById = candidates.ToDictionary(c => c.FdAccountID, c => c.AccountNo ?? string.Empty);
+
+                // Fallback lookup for real closure/renewal vouchers whenever FdTransactions.VoucherID was hijacked onto JV-FD-OP-*
+                var hijackedAccIds = closeTxs
+                    .Where(t => t.Voucher == null || FdInterestSettlementHelper.IsOpeningMigrationVoucherNo(t.Voucher.VoucherNo, t.Voucher.VoucherType))
+                    .Select(t => t.FdAccountID)
+                    .Distinct()
+                    .ToList();
+
+                var fallbackClosureVouchersByAcc = await ResolveFallbackClosureVouchersByAccountAsync(db, hijackedAccIds, accNoById);
 
                 foreach (var grp in closeTxs.GroupBy(t => t.FdAccountID))
                 {
-                    var approvedTxs = grp
-                        .Where(t => t.Voucher == null || !IsNonApprovedVoucherStatus(t.Voucher.Status))
+                    var resolvedRows = grp.Select(t =>
+                    {
+                        Voucher? effVch = (t.Voucher != null && !FdInterestSettlementHelper.IsOpeningMigrationVoucherNo(t.Voucher.VoucherNo, t.Voucher.VoucherType))
+                            ? t.Voucher
+                            : (fallbackClosureVouchersByAcc.TryGetValue(grp.Key, out var fbVch) ? fbVch : null);
+                        return new { Tx = t, EffectiveVoucher = effVch };
+                    })
+                    .Where(x => x.EffectiveVoucher == null ||
+                                (!string.Equals(x.EffectiveVoucher.Status, "Rejected", StringComparison.OrdinalIgnoreCase) &&
+                                 !string.Equals(x.EffectiveVoucher.Status, "Cancelled", StringComparison.OrdinalIgnoreCase)))
+                    .ToList();
+
+                    if (resolvedRows.Count == 0)
+                        continue;
+
+                    var approvedTxs = resolvedRows
+                        .Where(x => x.EffectiveVoucher == null || !IsNonApprovedVoucherStatus(x.EffectiveVoucher.Status))
                         .ToList();
 
                     if (approvedTxs.Count > 0)
                     {
-                        DateTime latestExit = approvedTxs.Max(t => t.Voucher != null ? t.Voucher.VoucherDate.Date : t.TransactionDate.Date);
+                        DateTime latestExit = approvedTxs.Max(x => x.EffectiveVoucher != null ? x.EffectiveVoucher.VoucherDate.Date : x.Tx.TransactionDate.Date);
                         exitDateMap[grp.Key] = latestExit;
 
                         int liabLedgerId = liabByAcc.GetValueOrDefault(grp.Key);
                         if (liabLedgerId > 0)
                         {
                             decimal maxDr = 0m;
-                            foreach (var tx in approvedTxs)
+                            foreach (var item in approvedTxs)
                             {
-                                if (tx.Voucher?.VoucherDetails != null)
+                                if (item.EffectiveVoucher?.VoucherDetails != null)
                                 {
-                                    decimal dr = tx.Voucher.VoucherDetails
+                                    decimal dr = item.EffectiveVoucher.VoucherDetails
                                         .Where(vd => vd.LedgerID == liabLedgerId && vd.DrCr == "Dr")
                                         .Sum(vd => vd.Amount);
                                     if (dr > maxDr) maxDr = dr;
@@ -387,7 +415,8 @@ namespace Bhisi.Api.Helpers
                     CurrentBalance = currentBal,
                     MaturityAmount = f.MaturityAmount > 0 ? Math.Round(f.MaturityAmount, 2, MidpointRounding.AwayFromZero) : Math.Round(depAmt + accruedInt, 2, MidpointRounding.AwayFromZero),
                     StatusAsOf = statusAsOf,
-                    CurrentStatus = liveStatus
+                    CurrentStatus = liveStatus,
+                    ExitDate = !isLive && exitDateMap.TryGetValue(f.FdAccountID, out var postExitDt) ? postExitDt : null
                 });
             }
 
@@ -415,6 +444,9 @@ namespace Bhisi.Api.Helpers
             if (baseSnaps.Count == 0) return new List<FdOpeningSnapshotRow>();
 
             var targetIds = baseSnaps.Select(s => s.FdAccountID).Distinct().ToList();
+            var snapExitDateById = baseSnaps
+                .GroupBy(s => s.FdAccountID)
+                .ToDictionary(g => g.Key, g => g.First().ExitDate);
             var accounts = new List<(
                 int FdAccountID, string AccountNo, string? LegacyAccountNumber, string? ReceiptNo, int? LegacyAccountId,
                 string CifNo, string FirstName, string MiddleName, string LastName, string BranchName,
@@ -478,6 +510,7 @@ namespace Bhisi.Api.Helpers
             if (nonLiveLegacyIds.Count > 0)
             {
                 var liabByAcc = accounts.ToDictionary(c => c.FdAccountID, c => c.FdLiabilityLedgerID ?? 0);
+                var accNoById = accounts.ToDictionary(c => c.FdAccountID, c => c.AccountNo ?? string.Empty);
                 for (int i = 0; i < nonLiveLegacyIds.Count; i += 1000)
                 {
                     var chunk = nonLiveLegacyIds.Skip(i).Take(1000).ToList();
@@ -489,20 +522,30 @@ namespace Bhisi.Api.Helpers
                                     ClosureOrRenewalTxTypes.Contains(t.TransactionType))
                         .ToListAsync();
 
+                    var hijackedChunkIds = closeTxs
+                        .Where(t => t.Voucher == null || FdInterestSettlementHelper.IsOpeningMigrationVoucherNo(t.Voucher.VoucherNo, t.Voucher.VoucherType))
+                        .Select(t => t.FdAccountID)
+                        .Distinct()
+                        .ToList();
+                    var fbClosureByAcc = await ResolveFallbackClosureVouchersByAccountAsync(db, hijackedChunkIds, accNoById);
+
                     foreach (var grp in closeTxs.GroupBy(t => t.FdAccountID))
                     {
-                        var approvedTxs = grp
-                            .Where(t => t.Voucher == null || !IsNonApprovedVoucherStatus(t.Voucher.Status))
+                        var approvedVouchers = grp
+                            .Select(t => (t.Voucher != null && !FdInterestSettlementHelper.IsOpeningMigrationVoucherNo(t.Voucher.VoucherNo, t.Voucher.VoucherType))
+                                ? t.Voucher
+                                : (fbClosureByAcc.TryGetValue(grp.Key, out var fb) ? fb : null))
+                            .Where(v => v != null && !IsNonApprovedVoucherStatus(v.Status))
                             .ToList();
                         int liabLedgerId = liabByAcc.GetValueOrDefault(grp.Key);
-                        if (liabLedgerId > 0 && approvedTxs.Count > 0)
+                        if (liabLedgerId > 0 && approvedVouchers.Count > 0)
                         {
                             decimal maxDr = 0m;
-                            foreach (var tx in approvedTxs)
+                            foreach (var vch in approvedVouchers)
                             {
-                                if (tx.Voucher?.VoucherDetails != null)
+                                if (vch?.VoucherDetails != null)
                                 {
-                                    decimal dr = tx.Voucher.VoucherDetails
+                                    decimal dr = vch.VoucherDetails
                                         .Where(vd => vd.LedgerID == liabLedgerId && vd.DrCr == "Dr")
                                         .Sum(vd => vd.Amount);
                                     if (dr > maxDr) maxDr = dr;
@@ -744,7 +787,8 @@ namespace Bhisi.Api.Helpers
                     CurrentBalance = currentBal,
                     MaturityAmount = f.MaturityAmount > 0 ? Math.Round(f.MaturityAmount, 2, MidpointRounding.AwayFromZero) : Math.Round(depAmt + totalAccruedAsOf, 2, MidpointRounding.AwayFromZero),
                     StatusAsOf = statusAsOf,
-                    CurrentStatus = liveStatus
+                    CurrentStatus = liveStatus,
+                    ExitDate = snapExitDateById.TryGetValue(f.FdAccountID, out var sExDt) ? sExDt : null
                 });
             }
 
@@ -753,6 +797,53 @@ namespace Bhisi.Api.Helpers
                 .ThenBy(r => r.RawAccountNo, StringComparer.OrdinalIgnoreCase)
                 .ThenBy(r => r.FdAccountID)
                 .ToList();
+        }
+
+        public static async Task<Dictionary<int, Voucher>> ResolveFallbackClosureVouchersByAccountAsync(
+            AppDbContext db,
+            List<int> accountIds,
+            IReadOnlyDictionary<int, string> accNoById)
+        {
+            var result = new Dictionary<int, Voucher>();
+            if (accountIds == null || accountIds.Count == 0) return result;
+
+            var closureCandidates = await db.Vouchers.AsNoTracking()
+                .Include(v => v.VoucherDetails)
+                .Where(v => v.Status != "Rejected" &&
+                            v.Status != "Cancelled" &&
+                            v.VoucherNo != null &&
+                            !v.VoucherNo.StartsWith("JV-FD-OP-") &&
+                            !v.VoucherNo.StartsWith("REC-FD-OP-") &&
+                            (v.VoucherNo.Contains("-FD-CLOSE-") ||
+                             v.VoucherNo.Contains("-FD-PRECLOSE-") ||
+                             v.VoucherNo.Contains("-FD-REN-") ||
+                             v.VoucherNo.Contains("-FD-AUTOREN-")))
+                .OrderByDescending(v => v.VoucherDate)
+                .ThenByDescending(v => v.VoucherID)
+                .ToListAsync();
+
+            if (closureCandidates.Count == 0) return result;
+
+            foreach (int accId in accountIds)
+            {
+                if (!accNoById.TryGetValue(accId, out string? rawAccNo) || string.IsNullOrWhiteSpace(rawAccNo))
+                    continue;
+                string cleanAcc = rawAccNo.Trim();
+                string digitsAcc = cleanAcc.Replace("-", "");
+
+                var match = closureCandidates.FirstOrDefault(v =>
+                    (v.VoucherNo != null && (
+                        v.VoucherNo.Contains(cleanAcc, StringComparison.OrdinalIgnoreCase) ||
+                        (digitsAcc.Length >= 10 && v.VoucherNo.Replace("-", "").Contains(digitsAcc, StringComparison.OrdinalIgnoreCase)))) ||
+                    (v.Narration != null && v.Narration.Contains(cleanAcc, StringComparison.OrdinalIgnoreCase)));
+
+                if (match != null)
+                {
+                    result[accId] = match;
+                }
+            }
+
+            return result;
         }
     }
 }

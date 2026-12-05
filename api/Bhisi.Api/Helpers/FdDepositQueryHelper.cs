@@ -114,6 +114,7 @@ namespace Bhisi.Api.Helpers
                 .Select(f => new
                 {
                     f.FdAccountID,
+                    f.AccountNo,
                     f.BranchID,
                     f.CustomerID,
                     f.DepositAmount,
@@ -210,23 +211,73 @@ namespace Bhisi.Api.Helpers
                         .ToListAsync();
 
                     var closeVchIds = closeTxRows.Where(x => x.VoucherID > 0).Select(x => x.VoucherID).Distinct().ToList();
-                    var ignoredCloseVchIds = closeVchIds.Count > 0
-                        ? new HashSet<int>(await context.Vouchers.AsNoTracking()
-                            .Where(v => closeVchIds.Contains(v.VoucherID) &&
-                                        (v.Status == "Rejected" || v.Status == "Cancelled" ||
-                                         (excludePendingVouchers && (v.Status == "Pending" || v.Status == "Unapproved" || v.Status == "Draft"))))
-                            .Select(v => v.VoucherID)
-                            .ToListAsync())
-                        : new HashSet<int>();
+                    var vchMetaById = new Dictionary<int, (string VoucherNo, string? VoucherType, string? Status, DateTime VDate)>();
+                    if (closeVchIds.Count > 0)
+                    {
+                        var vRows = await context.Vouchers.AsNoTracking()
+                            .Where(v => closeVchIds.Contains(v.VoucherID))
+                            .Select(v => new { v.VoucherID, v.VoucherNo, v.VoucherType, v.Status, VDate = v.VoucherDate.Date })
+                            .ToListAsync();
+                        foreach (var vr in vRows)
+                        {
+                            vchMetaById[vr.VoucherID] = (vr.VoucherNo ?? string.Empty, vr.VoucherType, vr.Status, vr.VDate);
+                        }
+                    }
+
+                    // Guard against hijacked FdTransactions.VoucherID pointing to JV-FD-OP-* / REC-FD-OP-*
+                    var accNoById = candidateAccounts.ToDictionary(c => c.FdAccountID, c => c.AccountNo ?? string.Empty);
+                    var hijackedAccIds = closeTxRows
+                        .Where(x => x.VoucherID <= 0 ||
+                                    (vchMetaById.TryGetValue(x.VoucherID, out var vm) &&
+                                     FdInterestSettlementHelper.IsOpeningMigrationVoucherNo(vm.VoucherNo, vm.VoucherType)))
+                        .Select(x => x.FdAccountID)
+                        .Distinct()
+                        .ToList();
+                    var fallbackClosureVouchers = await FdOpeningQueryHelper.ResolveFallbackClosureVouchersByAccountAsync(
+                        context, hijackedAccIds, accNoById);
 
                     foreach (var grp in closeTxRows.GroupBy(t => t.FdAccountID))
                     {
-                        var validCloses = grp.Where(x => x.VoucherID <= 0 || !ignoredCloseVchIds.Contains(x.VoucherID)).ToList();
-                        if (validCloses.Count > 0)
+                        var validDates = new List<DateTime>();
+                        bool sawPendingClosure = false;
+
+                        foreach (var row in grp)
                         {
-                            exitDateMap[grp.Key] = validCloses.Max(x => x.TxDate);
+                            string? vStatus = null;
+                            DateTime effExitDt = row.TxDate;
+
+                            if (row.VoucherID > 0 && vchMetaById.TryGetValue(row.VoucherID, out var vm) &&
+                                !FdInterestSettlementHelper.IsOpeningMigrationVoucherNo(vm.VoucherNo, vm.VoucherType))
+                            {
+                                vStatus = vm.Status;
+                                effExitDt = vm.VDate;
+                            }
+                            else if (fallbackClosureVouchers.TryGetValue(grp.Key, out var fbVch))
+                            {
+                                vStatus = fbVch.Status;
+                                effExitDt = fbVch.VoucherDate.Date;
+                            }
+
+                            if (string.Equals(vStatus, "Rejected", StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(vStatus, "Cancelled", StringComparison.OrdinalIgnoreCase))
+                            {
+                                continue;
+                            }
+
+                            if (excludePendingVouchers && FdOpeningQueryHelper.IsNonApprovedVoucherStatus(vStatus))
+                            {
+                                sawPendingClosure = true;
+                                continue;
+                            }
+
+                            validDates.Add(effExitDt);
                         }
-                        else if (excludePendingVouchers)
+
+                        if (validDates.Count > 0)
+                        {
+                            exitDateMap[grp.Key] = validDates.Max();
+                        }
+                        else if (excludePendingVouchers && sawPendingClosure)
                         {
                             // Closure voucher is strictly Pending/Unapproved — account was NOT closed in GL as of targetDate
                             pendingOnlyClosureAccIds.Add(grp.Key);

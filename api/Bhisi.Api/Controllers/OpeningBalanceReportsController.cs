@@ -808,7 +808,8 @@ namespace Bhisi.Api.Controllers
                             maturityAmount = f.MaturityAmount,
                             lastInterestDate = f.LastInterestPostingDate.HasValue ? f.LastInterestPostingDate.Value.ToString("yyyy-MM-dd") : "",
                             status = f.StatusAsOf,
-                            currentStatus = f.CurrentStatus
+                            currentStatus = f.CurrentStatus,
+                            exitDate = f.ExitDate.HasValue ? f.ExitDate.Value.ToString("yyyy-MM-dd") : ""
                         }).ToList();
 
                         var fdBranchLedgerObs = await LoadBranchLedgerObsLightAsync(
@@ -823,6 +824,31 @@ namespace Bhisi.Api.Controllers
                         decimal sumProvInt = Math.Round(rows.Sum(r => r.provisionInterest), 2);
                         decimal sumTotalInt = Math.Round(rows.Sum(r => r.legacyAccruedInt), 2);
                         decimal sumCapTotal = Math.Round(rows.Sum(r => r.capitalizedTotal), 2);
+
+                        decimal? schemeLiabilityGl = null;
+                        decimal? schemeLiabilityDiff = null;
+                        bool isSchemeGlExclusive = false;
+                        if (schemeId.HasValue && schemeId.Value > 0)
+                        {
+                            var allSchemesLiab = await _context.FdSchemes.AsNoTracking()
+                                .Select(s => new { s.FdSchemeID, s.FdLiabilityLedgerID })
+                                .ToListAsync();
+                            var selScheme = allSchemesLiab.FirstOrDefault(s => s.FdSchemeID == schemeId.Value);
+                            if (selScheme?.FdLiabilityLedgerID is int selLiabId && selLiabId > 0)
+                            {
+                                schemeLiabilityGl = SumGlBySide(fdBranchLedgerObs, new[] { selLiabId }, "Cr");
+                                var siblingSchemeIds = allSchemesLiab
+                                    .Where(s => s.FdLiabilityLedgerID == selLiabId)
+                                    .Select(s => s.FdSchemeID)
+                                    .ToHashSet();
+                                bool otherSchemeHasAccounts = snapshots.Any(x => x.FdSchemeID != schemeId.Value && siblingSchemeIds.Contains(x.FdSchemeID));
+                                isSchemeGlExclusive = !otherSchemeHasAccounts;
+                                decimal targetSubTotal = isSchemeGlExclusive
+                                    ? sumCapTotal
+                                    : Math.Round(snapshots.Where(x => siblingSchemeIds.Contains(x.FdSchemeID)).Sum(x => x.CapitalizedTotal), 2);
+                                schemeLiabilityDiff = Math.Round(targetSubTotal - schemeLiabilityGl.Value, 2);
+                            }
+                        }
 
                         return Ok(new
                         {
@@ -848,7 +874,10 @@ namespace Bhisi.Api.Controllers
                                 fdLiabilityGl = fdModLiabilityGl,
                                 fdLiabilityDiff = Math.Round(sumCapTotal - fdModLiabilityGl, 2),
                                 fdPayableGl = fdModPayableGl,
-                                fdPayableDiff = Math.Round(sumProvInt - fdModPayableGl, 2)
+                                fdPayableDiff = Math.Round(sumProvInt - fdModPayableGl, 2),
+                                schemeLiabilityGl,
+                                schemeLiabilityDiff,
+                                isSchemeGlExclusive
                             },
                             rows
                         });

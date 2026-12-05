@@ -180,12 +180,13 @@ BEGIN
                 SET @vchId = SCOPE_IDENTITY();
             END
 
-            -- FdTransactions ला व्हाउचरशी लिंक करा
+            -- FdTransactions मधील केवळ Opening व्यवहारालाच ओपनिंग व्हाउचरशी लिंक करा (Closure/Renewal/Accrual/MIS कधीही ओव्हरराईट करू नका!)
             IF OBJECT_ID('FdTransactions', 'U') IS NOT NULL
             BEGIN
                 UPDATE FdTransactions 
                 SET VoucherID = @vchId 
-                WHERE FdAccountID = @accId;
+                WHERE FdAccountID = @accId
+                  AND TransactionType = 'Opening';
             END
 
             FETCH NEXT FROM heal_cur INTO @accId, @branchId, @oldAccNo, @newAccNo, @depAmt, @opDate, @legNo;

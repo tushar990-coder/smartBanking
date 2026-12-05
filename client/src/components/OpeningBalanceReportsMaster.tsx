@@ -384,7 +384,8 @@ const OpeningBalanceReportsMaster: React.FC = () => {
           'मुदतपूर्ती तारीख': fmtDateCell(r.maturityDate),
           'मुदतपूर्ती रक्कम (₹)': Number(r.maturityAmount || 0),
           'स्थिती (दिनांक अखेर)': r.status,
-          'सध्याची स्थिती': r.currentStatus || r.status
+          'सध्याची स्थिती': r.currentStatus || r.status,
+          'बंद / नूतनीकरण तारीख': r.exitDate ? fmtDateCell(r.exitDate) : '-'
         }));
       case 'rd':
         return rows.map((r, i) => ({
@@ -405,7 +406,8 @@ const OpeningBalanceReportsMaster: React.FC = () => {
           'मुदत तारीख': fmtDateCell(r.maturityDate),
           'मुदतपूर्ती रक्कम (₹)': Number(r.maturityAmount || 0),
           'स्थिती (दिनांक अखेर)': r.status,
-          'सध्याची स्थिती': r.currentStatus || r.status
+          'सध्याची स्थिती': r.currentStatus || r.status,
+          'बंद / नूतनीकरण तारीख': r.exitDate ? fmtDateCell(r.exitDate) : '-'
         }));
       case 'pigmy':
         return rows.map((r, i) => ({
@@ -908,6 +910,11 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                       FD GL: ₹ {fmtCurrency(Number(t.fdLiabilityGl || 0))} {Math.abs(Number(t.fdLiabilityDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.fdLiabilityDiff || 0))})`}
                     </span>
                   )}
+                  {!isUnfilteredFd && selectedFilterId && !statusFilter && !searchTerm.trim() && t.schemeLiabilityGl !== undefined && t.schemeLiabilityGl !== null && (
+                    <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(Number(t.schemeLiabilityDiff || 0)) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                      {t.isSchemeGlExclusive ? 'योजना FD GL' : 'सामायिक लेजर GL'}: ₹ {fmtCurrency(Number(t.schemeLiabilityGl || 0))} {Math.abs(Number(t.schemeLiabilityDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.schemeLiabilityDiff || 0))})`}
+                    </span>
+                  )}
                 </>
               )}
               {isShare && (
@@ -1150,7 +1157,11 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                     <td className="border border-slate-900 py-0.5 px-1 text-center text-[9.5px] font-bold whitespace-nowrap">
                       <div>{r.status}</div>
                       {r.currentStatus && r.currentStatus !== r.status && (
-                        <div className="text-[8.5px] font-semibold text-rose-700">सध्या: {r.currentStatus}</div>
+                        <div className="text-[8.5px] font-semibold text-rose-700">
+                          {r.exitDate
+                            ? `नंतर ${r.currentStatus === 'Renewed' ? 'नूतनीकरण' : 'बंद'}: ${fmtDateCell(r.exitDate)}`
+                            : `सध्या: ${r.currentStatus}`}
+                        </div>
                       )}
                     </td>
                   </tr>

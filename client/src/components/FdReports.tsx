@@ -2364,9 +2364,9 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
                   className={`px-1 py-0.2 rounded text-[9.5px] font-bold cursor-pointer transition ${
                     asOfDate === quickDatePresets.prevFyEnd ? 'bg-primary text-white' : 'bg-white text-slate-700 hover:bg-amber-50 border border-slate-200'
                   }`}
-                  title={`मागील आर्थिक वर्ष अखेर (${formatDisplayDate(quickDatePresets.prevFyEnd)})`}
+                  title={`आरंभिक शिल्लक तारीख (${formatDisplayDate(quickDatePresets.prevFyEnd)} अखेर — OB अहवालाशी ताळमेळ)`}
                 >
-                  ३१/०३
+                  ३१/०३ (OB)
                 </button>
                 <button
                   type="button"
@@ -2374,7 +2374,7 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
                   className={`px-1 py-0.2 rounded text-[9.5px] font-bold cursor-pointer transition ${
                     asOfDate === quickDatePresets.fyOpening ? 'bg-primary text-white' : 'bg-white text-slate-700 hover:bg-amber-50 border border-slate-200'
                   }`}
-                  title={`आर्थिक वर्ष ओपनिंग तारीख (${formatDisplayDate(quickDatePresets.fyOpening)})`}
+                  title={`दि. ${formatDisplayDate(quickDatePresets.fyOpening)} अखेर (०१/०४ च्या व्यवहारांसह)`}
                 >
                   ०१/०४
                 </button>

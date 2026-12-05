@@ -10377,8 +10377,10 @@ namespace Bhisi.Api.Controllers
                                 await _context.SaveChangesAsync();
                             }
 
-                            // Re-link transactions
-                            var txs = await _context.FdTransactions.Where(t => t.FdAccountID == acc.FdAccountID).ToListAsync();
+                            // Re-link ONLY Opening transactions to the opening voucher (NEVER overwrite Closure/Renewal/Accrual/MIS VoucherIDs!)
+                            var txs = await _context.FdTransactions
+                                .Where(t => t.FdAccountID == acc.FdAccountID && t.TransactionType == "Opening")
+                                .ToListAsync();
                             foreach (var tx in txs)
                             {
                                 tx.VoucherID = vch.VoucherID;
@@ -10425,9 +10427,7 @@ namespace Bhisi.Api.Controllers
         {
             try
             {
-                // Auto-Heal: If duplicate AccountNo exists due to legacy sequence desync, heal them atomically
-                await AutoHealDuplicateMigratedAccountsAsync(branchID);
-
+                // Strictly Read-Only GET report (do NOT mutate FdAccounts/Vouchers/FdTransactions inside GET)
                 Dictionary<int, DateTime?>? liveExitMap = null;
                 List<int>? liveIdsAsOf = null;
                 DateTime? effectiveAsOf = asOfDate?.Date;
@@ -11376,7 +11376,7 @@ namespace Bhisi.Api.Controllers
                 else
                 {
                     var snapshots = await Helpers.FdDepositQueryHelper.GetLiveFdSnapshotsAsOfAsync(
-                        _context, targetDate, branchID, forceAsOfEvaluation: true);
+                        _context, targetDate, branchID, forceAsOfEvaluation: true, excludePendingVouchers: true);
 
                     if (snapshots.Count == 0)
                     {
@@ -11417,44 +11417,72 @@ namespace Bhisi.Api.Controllers
                     ? await _context.FdTransactions
                         .AsNoTracking()
                         .Where(t => accountIds.Contains(t.FdAccountID) &&
-                                    (t.TransactionType == "Accrual" || t.TransactionType == "Interest_Capitalized") &&
-                                    t.TransactionDate.Date <= targetDate)
-                        .Select(t => new { t.FdAccountID, t.VoucherID, t.Amount })
+                                    (t.TransactionType == "Accrual" || t.TransactionType == "Interest_Capitalized"))
+                        .Select(t => new { t.FdAccountID, t.VoucherID, t.Amount, TxDate = t.TransactionDate.Date })
                         .ToListAsync()
-                    : new List<dynamic>().Select(_ => new { FdAccountID = 0, VoucherID = 0, Amount = 0m }).ToList();
+                    : new List<dynamic>().Select(_ => new { FdAccountID = 0, VoucherID = 0, Amount = 0m, TxDate = DateTime.MinValue }).ToList();
 
                 var logAccrualRows = accountIds.Count > 0
                     ? await _context.FdInterestAccruals
                         .AsNoTracking()
                         .Where(a => accountIds.Contains(a.FdAccountID) &&
-                                    a.IsPosted &&
-                                    a.AccrualDate.Date <= targetDate)
-                        .Select(a => new { a.FdAccountID, a.VoucherID, a.InterestAmount })
+                                    a.IsPosted)
+                        .Select(a => new { a.FdAccountID, a.VoucherID, a.InterestAmount, AccDate = a.AccrualDate.Date })
                         .ToListAsync()
-                    : new List<dynamic>().Select(_ => new { FdAccountID = 0, VoucherID = 0, InterestAmount = 0m }).ToList();
+                    : new List<dynamic>().Select(_ => new { FdAccountID = 0, VoucherID = 0, InterestAmount = 0m, AccDate = DateTime.MinValue }).ToList();
 
                 var accrualVchIds = txAccrualRows.Where(x => x.VoucherID > 0).Select(x => x.VoucherID)
                     .Concat(logAccrualRows.Where(x => x.VoucherID > 0).Select(x => x.VoucherID))
                     .Distinct()
                     .ToList();
 
-                var rejectedAccrualVchIds = accrualVchIds.Count > 0
-                    ? new HashSet<int>(await _context.Vouchers
+                var liveAccrualVoucherMeta = new Dictionary<int, (string VoucherNo, string? VoucherType, string? Status, DateTime VDate)>();
+                if (accrualVchIds.Count > 0)
+                {
+                    var vRows = await _context.Vouchers
                         .AsNoTracking()
-                        .Where(v => accrualVchIds.Contains(v.VoucherID) && (v.Status == "Rejected" || v.Status == "Cancelled"))
-                        .Select(v => v.VoucherID)
-                        .ToListAsync())
-                    : new HashSet<int>();
+                        .Where(v => accrualVchIds.Contains(v.VoucherID))
+                        .Select(v => new { v.VoucherID, v.VoucherNo, v.VoucherType, v.Status, VDate = v.VoucherDate.Date })
+                        .ToListAsync();
+                    foreach (var vr in vRows)
+                    {
+                        liveAccrualVoucherMeta[vr.VoucherID] = (vr.VoucherNo ?? string.Empty, vr.VoucherType, vr.Status, vr.VDate);
+                    }
+                }
 
-                var txAccruals = txAccrualRows
-                    .Where(x => x.VoucherID <= 0 || !rejectedAccrualVchIds.Contains(x.VoucherID))
-                    .GroupBy(x => x.FdAccountID)
-                    .ToDictionary(g => g.Key, g => g.Sum(x => x.Amount));
+                // Exclude Pending/Rejected/Deleted orphan vouchers, JV-FD-OP-* opening vouchers (already counted via LegacyAccruedInt),
+                // and Closure/Renewal vouchers (so closure-time Accrual rows never inflate live PostedInterest!)
+                var countedLogPairs = new HashSet<(int FdAccountID, int VoucherID)>();
+                var logAccruals = new Dictionary<int, decimal>();
+                foreach (var row in logAccrualRows)
+                {
+                    DateTime effDt = row.AccDate;
+                    if (row.VoucherID > 0)
+                    {
+                        if (!liveAccrualVoucherMeta.TryGetValue(row.VoucherID, out var vm)) continue;
+                        if (Helpers.FdOpeningQueryHelper.IsNonApprovedVoucherStatus(vm.Status)) continue;
+                        if (Helpers.FdInterestSettlementHelper.IsOpeningMigrationVoucherNo(vm.VoucherNo, vm.VoucherType)) continue;
+                        if (Helpers.FdInterestSettlementHelper.IsClosureOrRenewalVoucherNo(vm.VoucherNo)) continue;
+                        effDt = vm.VDate;
+                    }
+                    if (effDt > targetDate) continue;
+                    logAccruals[row.FdAccountID] = logAccruals.GetValueOrDefault(row.FdAccountID) + row.InterestAmount;
+                    if (row.VoucherID > 0) countedLogPairs.Add((row.FdAccountID, row.VoucherID));
+                }
 
-                var logAccruals = logAccrualRows
-                    .Where(x => x.VoucherID <= 0 || !rejectedAccrualVchIds.Contains(x.VoucherID))
-                    .GroupBy(x => x.FdAccountID)
-                    .ToDictionary(g => g.Key, g => g.Sum(x => x.InterestAmount));
+                var txAccruals = new Dictionary<int, decimal>();
+                foreach (var row in txAccrualRows)
+                {
+                    if (row.VoucherID <= 0) continue; // Voucherless legacy rows are represented by LegacyAccruedInt
+                    if (countedLogPairs.Contains((row.FdAccountID, row.VoucherID))) continue;
+                    if (!liveAccrualVoucherMeta.TryGetValue(row.VoucherID, out var vm)) continue;
+                    if (Helpers.FdOpeningQueryHelper.IsNonApprovedVoucherStatus(vm.Status)) continue;
+                    if (Helpers.FdInterestSettlementHelper.IsOpeningMigrationVoucherNo(vm.VoucherNo, vm.VoucherType)) continue;
+                    if (Helpers.FdInterestSettlementHelper.IsClosureOrRenewalVoucherNo(vm.VoucherNo)) continue;
+                    DateTime effDt = vm.VDate;
+                    if (effDt > targetDate) continue;
+                    txAccruals[row.FdAccountID] = txAccruals.GetValueOrDefault(row.FdAccountID) + row.Amount;
+                }
 
                 var accounts = rawAccounts.Select(f =>
                 {
@@ -11465,27 +11493,10 @@ namespace Bhisi.Api.Controllers
                         ? f.LegacyAccruedInt
                         : 0m;
 
-                    // txSum from FdTransactions already includes legacy accrued interest from migration when posted <= targetDate.
-                    // Prevent double-counting by using Math.Max with (logSum + eligibleLegacyInt).
-                    decimal totalPostedInterest = Math.Max(txSum, logSum + eligibleLegacyInt);
+                    decimal totalPostedInterest = Math.Round(eligibleLegacyInt + logSum + txSum, 2, MidpointRounding.AwayFromZero);
 
+                    // Strictly align capitalization rule 1-to-1 with FdOpeningQueryHelper & FdOpeningBalanceSyncHelper
                     bool isCapitalized = Helpers.FdOpeningBalanceSyncHelper.IsCompoundCapitalizedScheme(f.FdScheme);
-                    if (!isCapitalized && f.FdScheme != null && string.IsNullOrWhiteSpace(f.FdScheme.InterestPostingMethod))
-                    {
-                        var intType = (f.FdScheme.InterestType ?? "").Trim().ToLower();
-                        var payoutFreq = (f.FdScheme.InterestPayoutFrequency ?? "").Trim().ToLower();
-                        var schemeName = (f.FdScheme.SchemeName ?? "").Trim().ToLower();
-
-                        if (intType == "cumulative" ||
-                            intType == "reinvestment" ||
-                            payoutFreq == "at maturity" ||
-                            schemeName.Contains("मुदतबंद") ||
-                            schemeName.Contains("पुनर्गंतवणूक") ||
-                            schemeName.Contains("cumulative"))
-                        {
-                            isCapitalized = true;
-                        }
-                    }
 
                     decimal totalOutstandingWithInterest = isCapitalized
                         ? (f.DepositAmount + totalPostedInterest)

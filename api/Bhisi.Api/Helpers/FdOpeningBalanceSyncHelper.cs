@@ -240,29 +240,55 @@ namespace Bhisi.Api.Helpers
             var closedLiabilityDebitsByAccount = new Dictionary<int, decimal>();
             if (nonLiveLegacyIds.Count > 0 && baselineFyStart.HasValue)
             {
+                string[] closureTxTypes =
+                {
+                    "Close", "Matured_Close", "Premature_Close", "PrematureClose",
+                    "Maturity", "Closure", "Payout", "Renewal"
+                };
+
                 var closeTxs = await context.FdTransactions
                     .AsNoTracking()
                     .Include(t => t.Voucher)
                         .ThenInclude(v => v!.VoucherDetails)
                     .Where(t => nonLiveLegacyIds.Contains(t.FdAccountID) &&
-                                t.Voucher != null &&
-                                t.Voucher.Status != "Rejected" &&
-                                t.Voucher.Status != "Cancelled" &&
-                                t.Voucher.VoucherDate >= baselineFyStart.Value &&
-                                (t.Voucher.VoucherNo.Contains("-FD-CLOSE-") ||
-                                 t.Voucher.VoucherNo.Contains("-FD-PRECLOSE-") ||
-                                 t.Voucher.VoucherNo.Contains("-FD-REN-") ||
-                                 t.Voucher.VoucherNo.Contains("-FD-AUTOREN-")))
+                                t.TransactionType != null &&
+                                closureTxTypes.Contains(t.TransactionType))
                     .ToListAsync();
+
+                var accNoById = allLegacyCandidates.ToDictionary(a => a.FdAccountID, a => a.AccountNo ?? string.Empty);
+                var hijackedIds = closeTxs
+                    .Where(t => t.Voucher == null || FdInterestSettlementHelper.IsOpeningMigrationVoucherNo(t.Voucher.VoucherNo, t.Voucher.VoucherType))
+                    .Select(t => t.FdAccountID)
+                    .Distinct()
+                    .ToList();
+                var fbClosureByAcc = await FdOpeningQueryHelper.ResolveFallbackClosureVouchersByAccountAsync(context, hijackedIds, accNoById);
 
                 foreach (var tx in closeTxs)
                 {
+                    Voucher? effVch = (tx.Voucher != null && !FdInterestSettlementHelper.IsOpeningMigrationVoucherNo(tx.Voucher.VoucherNo, tx.Voucher.VoucherType))
+                        ? tx.Voucher
+                        : (fbClosureByAcc.TryGetValue(tx.FdAccountID, out var fb) ? fb : null);
+
+                    if (effVch != null &&
+                        (string.Equals(effVch.Status, "Rejected", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(effVch.Status, "Cancelled", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        continue;
+                    }
+
+                    DateTime effExitDate = effVch != null ? effVch.VoucherDate.Date : tx.TransactionDate.Date;
+                    bool isPendingClose = effVch != null && FdOpeningQueryHelper.IsNonApprovedVoucherStatus(effVch.Status);
+                    if (!isPendingClose && effExitDate < baselineFyStart.Value)
+                    {
+                        continue;
+                    }
+
                     closedAfterBaselineIds.Add(tx.FdAccountID);
                     var accCandidate = allLegacyCandidates.FirstOrDefault(a => a.FdAccountID == tx.FdAccountID);
                     int liabLedgerId = accCandidate?.FdScheme?.FdLiabilityLedgerID ?? 0;
-                    if (liabLedgerId > 0 && tx.Voucher?.VoucherDetails != null)
+                    if (liabLedgerId > 0 && effVch?.VoucherDetails != null && !isPendingClose)
                     {
-                        decimal drOnLiab = tx.Voucher.VoucherDetails
+                        decimal drOnLiab = effVch.VoucherDetails
                             .Where(vd => vd.LedgerID == liabLedgerId && vd.DrCr == "Dr")
                             .Sum(vd => vd.Amount);
                         if (!closedLiabilityDebitsByAccount.TryGetValue(tx.FdAccountID, out decimal prevDr) || drOnLiab > prevDr)

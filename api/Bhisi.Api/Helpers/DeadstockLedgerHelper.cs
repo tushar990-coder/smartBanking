@@ -8,8 +8,276 @@ using Bhisi.Api.Models;
 
 namespace Bhisi.Api.Helpers
 {
+    public sealed class DeadstockOpeningSnapshotRow
+    {
+        public int AssetID { get; set; }
+        public int BranchID { get; set; }
+        public string BranchName { get; set; } = "मुख्य शाखा";
+        public int CategoryID { get; set; }
+        public string CategoryName { get; set; } = "-";
+        public string AssetCode { get; set; } = string.Empty;
+        public string AssetName { get; set; } = string.Empty;
+        public DateTime PurchaseDate { get; set; }
+        public decimal OriginalCost { get; set; }
+        public decimal OpeningDepreciation { get; set; }
+        public decimal OpeningBookValue { get; set; }
+        public decimal CurrentBookValue { get; set; }
+        public string Location { get; set; } = "-";
+        public string Custodian { get; set; } = "-";
+        public string StatusAsOf { get; set; } = "Active";
+        public string CurrentStatus { get; set; } = "Active";
+    }
+
     public static class DeadstockLedgerHelper
     {
+        public static decimal GetImmutableOpeningBookValue(Asset a)
+        {
+            if (a == null) return 0m;
+            decimal val = a.OpeningBookValue.HasValue
+                ? a.OpeningBookValue.Value
+                : Math.Max(0m, a.OriginalCost - a.AccumulatedDepreciation);
+
+            if (val <= 0m && a.CurrentBookValue > 0m && !a.OpeningBookValue.HasValue)
+            {
+                val = a.CurrentBookValue;
+            }
+
+            return Math.Round(val, 2, MidpointRounding.AwayFromZero);
+        }
+
+        public static decimal GetImmutableOpeningDepreciation(Asset a)
+        {
+            if (a == null) return 0m;
+            decimal obWdv = GetImmutableOpeningBookValue(a);
+            return Math.Max(0m, Math.Round(a.OriginalCost - obWdv, 2, MidpointRounding.AwayFromZero));
+        }
+
+        public static async Task<List<int>> ResolveAllDeadstockAssetLedgerIdsAsync(AppDbContext context)
+        {
+            var categories = await context.AssetCategories
+                .AsNoTracking()
+                .ToListAsync();
+
+            var ledgerIds = categories
+                .Where(c => c.AssetLedgerID.HasValue && c.AssetLedgerID.Value > 0)
+                .Select(c => c.AssetLedgerID!.Value)
+                .Distinct()
+                .ToList();
+
+            foreach (var cat in categories.Where(c => !c.AssetLedgerID.HasValue || c.AssetLedgerID.Value <= 0))
+            {
+                int resolvedId = await ResolveLedgerIdForCategoryAsync(context, cat);
+                if (resolvedId > 0 && !ledgerIds.Contains(resolvedId))
+                {
+                    ledgerIds.Add(resolvedId);
+                }
+            }
+
+            var allGroups = await context.AccountGroups.AsNoTracking().ToListAsync();
+            var allLedgers = await context.Ledgers
+                .AsNoTracking()
+                .Select(l => new { l.LedgerID, l.LedgerName, l.LedgerNameEnglish, l.GroupID, l.AccountType })
+                .ToListAsync();
+
+            var groupMap = allGroups.ToDictionary(g => g.GroupID, g => g.GroupName ?? string.Empty);
+
+            foreach (var l in allLedgers)
+            {
+                if (ledgerIds.Contains(l.LedgerID)) continue;
+
+                string rootNature = BranchLedgerBalanceHelper.ResolveGroupRootNature(l.GroupID, allGroups);
+                if (!string.Equals(rootNature, "Assets", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                string lname = (l.LedgerName ?? string.Empty).Trim();
+                string lnameEn = (l.LedgerNameEnglish ?? string.Empty).Trim();
+                string gname = groupMap.GetValueOrDefault(l.GroupID, string.Empty).Trim();
+
+                // Exclude non-deadstock asset / contra / advance / fund / expense-like names
+                bool isExcluded =
+                    lname.Contains("घसारा") ||
+                    lname.Contains("दुरुस्ती") ||
+                    lname.Contains("देखभाल") ||
+                    lname.Contains("निधी") ||
+                    lname.Contains("अनामत") ||
+                    lname.Contains("एडव्हान्स") ||
+                    lname.Contains("अॅडव्हान्स") ||
+                    lname.Contains("येणे") ||
+                    lname.Contains("देणे") ||
+                    lname.Contains("भाडे") ||
+                    lname.Contains("व्याज") ||
+                    lname.Contains("कर्ज") ||
+                    lname.Contains("गुंतवणूक") ||
+                    lname.Contains("ठेव") ||
+                    lname.Contains("बँक") ||
+                    lname.Contains("रोख") ||
+                    lname.Contains("रोकड") ||
+                    lnameEn.Contains("Depreciation", StringComparison.OrdinalIgnoreCase) ||
+                    lnameEn.Contains("Advance", StringComparison.OrdinalIgnoreCase) ||
+                    lnameEn.Contains("Fund", StringComparison.OrdinalIgnoreCase);
+
+                if (isExcluded) continue;
+
+                bool isFixedAssetGroup =
+                    gname.Contains("स्थिर मालमत्ता") ||
+                    gname.Contains("डेडस्टॉक") ||
+                    gname.Contains("Fixed Asset", StringComparison.OrdinalIgnoreCase) ||
+                    gname.Contains("Deadstock", StringComparison.OrdinalIgnoreCase);
+
+                bool isDeadstockLedgerName =
+                    lname.Contains("डेडस्टॉक") ||
+                    lname.Contains("फर्निचर") ||
+                    lname.Contains("संगणक") ||
+                    lname.Contains("इमारत") ||
+                    lname.Contains("जमीन व इमारत") ||
+                    lnameEn.Contains("Deadstock", StringComparison.OrdinalIgnoreCase) ||
+                    lnameEn.Contains("Furniture", StringComparison.OrdinalIgnoreCase);
+
+                if (isFixedAssetGroup || isDeadstockLedgerName)
+                {
+                    ledgerIds.Add(l.LedgerID);
+                }
+            }
+
+            return ledgerIds;
+        }
+
+        public static async Task<List<DeadstockOpeningSnapshotRow>> GetSnapshotsAsync(
+            AppDbContext context,
+            int? branchId,
+            DateTime effectiveCutoffDate,
+            DateTime initialCutoffDate,
+            bool useAsOfSnapshot)
+        {
+            DateTime cutoffDay = effectiveCutoffDate.Date;
+            DateTime initCutoffDay = initialCutoffDate.Date;
+
+            var q = context.Assets
+                .AsNoTracking()
+                .Where(a => a.Status != "Cancelled" && a.Status != "Deleted");
+
+            if (branchId.HasValue && branchId.Value > 0)
+                q = q.Where(a => a.BranchID == branchId.Value);
+
+            if (!useAsOfSnapshot)
+            {
+                q = q.Where(a => a.IsOpeningBalance);
+            }
+            else
+            {
+                q = q.Where(a => a.IsOpeningBalance || a.PurchaseDate.Date <= cutoffDay);
+            }
+
+            var rawAssets = await q
+                .OrderBy(a => a.AssetCode)
+                .ThenBy(a => a.AssetID)
+                .Select(a => new
+                {
+                    Asset = a,
+                    CategoryName = a.Category != null ? a.Category.CategoryName : "-",
+                    BranchName = a.Branch != null ? a.Branch.BranchName : "मुख्य शाखा"
+                })
+                .ToListAsync();
+
+            if (rawAssets.Count == 0) return new List<DeadstockOpeningSnapshotRow>();
+
+            var assetIds = rawAssets.Select(x => x.Asset.AssetID).ToList();
+            var disposalDateMap = new Dictionary<int, DateTime>();
+            var postDepByAsset = new Dictionary<int, List<(DateTime Date, decimal Amount)>>();
+
+            for (int i = 0; i < assetIds.Count; i += 1000)
+            {
+                var chunk = assetIds.Skip(i).Take(1000).ToList();
+                var disposals = await context.AssetDisposals
+                    .AsNoTracking()
+                    .Where(d => chunk.Contains(d.AssetID) &&
+                                (d.Voucher == null || (d.Voucher.Status != "Rejected" && d.Voucher.Status != "Cancelled" && d.Voucher.Status != "Pending")))
+                    .Select(d => new { d.AssetID, DisposalDate = d.DisposalDate.Date })
+                    .ToListAsync();
+                foreach (var grp in disposals.GroupBy(d => d.AssetID))
+                {
+                    disposalDateMap[grp.Key] = grp.Max(x => x.DisposalDate);
+                }
+
+                if (useAsOfSnapshot)
+                {
+                    var deps = await context.AssetDepreciations
+                        .AsNoTracking()
+                        .Where(d => chunk.Contains(d.AssetID) &&
+                                    d.CalculationDate.Date <= cutoffDay &&
+                                    (d.Voucher == null || d.Voucher.Status == "Approved" || d.Voucher.Status == "Posted"))
+                        .Select(d => new { d.AssetID, CalcDate = d.CalculationDate.Date, d.DepreciationAmount })
+                        .ToListAsync();
+                    foreach (var d in deps)
+                    {
+                        if (!postDepByAsset.TryGetValue(d.AssetID, out var list))
+                            postDepByAsset[d.AssetID] = list = new();
+                        list.Add((d.CalcDate, d.DepreciationAmount));
+                    }
+                }
+            }
+
+            var results = new List<DeadstockOpeningSnapshotRow>(rawAssets.Count);
+            foreach (var item in rawAssets)
+            {
+                var a = item.Asset;
+                DateTime checkCutoff = useAsOfSnapshot ? cutoffDay : initCutoffDay;
+
+                if (disposalDateMap.TryGetValue(a.AssetID, out var dispDt) && dispDt <= checkCutoff)
+                    continue;
+
+                string currStatus = string.IsNullOrWhiteSpace(a.Status) ? "Active" : a.Status.Trim();
+                string statusAsOf = currStatus;
+                if (string.Equals(currStatus, "Disposed", StringComparison.OrdinalIgnoreCase) &&
+                    (!disposalDateMap.ContainsKey(a.AssetID) || disposalDateMap[a.AssetID] > checkCutoff))
+                {
+                    statusAsOf = "Active";
+                }
+
+                decimal wdv;
+                decimal dep;
+                if (!useAsOfSnapshot)
+                {
+                    wdv = GetImmutableOpeningBookValue(a);
+                    dep = GetImmutableOpeningDepreciation(a);
+                }
+                else
+                {
+                    decimal baseVal = a.IsOpeningBalance ? GetImmutableOpeningBookValue(a) : Math.Round(a.OriginalCost, 2, MidpointRounding.AwayFromZero);
+                    decimal postDep = 0m;
+                    if (postDepByAsset.TryGetValue(a.AssetID, out var depList))
+                    {
+                        postDep = depList
+                            .Where(x => !a.IsOpeningBalance || x.Date > initCutoffDay)
+                            .Sum(x => x.Amount);
+                    }
+                    wdv = Math.Max(0m, Math.Round(baseVal - postDep, 2, MidpointRounding.AwayFromZero));
+                    dep = Math.Max(0m, Math.Round(a.OriginalCost - wdv, 2, MidpointRounding.AwayFromZero));
+                }
+
+                results.Add(new DeadstockOpeningSnapshotRow
+                {
+                    AssetID = a.AssetID,
+                    BranchID = a.BranchID,
+                    BranchName = item.BranchName ?? "मुख्य शाखा",
+                    CategoryID = a.CategoryID,
+                    CategoryName = item.CategoryName ?? "-",
+                    AssetCode = a.AssetCode ?? string.Empty,
+                    AssetName = a.AssetName ?? string.Empty,
+                    PurchaseDate = a.PurchaseDate.Date,
+                    OriginalCost = Math.Round(a.OriginalCost, 2, MidpointRounding.AwayFromZero),
+                    OpeningDepreciation = dep,
+                    OpeningBookValue = wdv,
+                    CurrentBookValue = Math.Round(a.CurrentBookValue, 2, MidpointRounding.AwayFromZero),
+                    Location = string.IsNullOrWhiteSpace(a.Location) ? "-" : a.Location,
+                    Custodian = string.IsNullOrWhiteSpace(a.Custodian) ? "-" : a.Custodian,
+                    StatusAsOf = statusAsOf,
+                    CurrentStatus = currStatus
+                });
+            }
+
+            return results;
+        }
         public static async Task<int> ResolveLedgerIdForCategoryAsync(AppDbContext context, AssetCategory? category)
         {
             // Candidate groups (Fixed Assets: 48, 49, 50, 51 or NatureOfGroup == "Assets")

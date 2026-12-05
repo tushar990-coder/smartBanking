@@ -209,23 +209,56 @@ namespace Bhisi.Api.Helpers
 
             if (hasUnmappedScheme || ledgerIds.Count == 0)
             {
-                var fallbackIds = await db.Ledgers.AsNoTracking()
-                    .Where(l =>
-                        l.AccountType == "Pigmy" ||
-                        l.AccountType == "PigmyDeposit" ||
-                        (l.LedgerName != null && (
-                            l.LedgerName.Contains("पिग्मी") ||
-                            l.LedgerName.Contains("Pigmy"))))
-                    .Select(l => l.LedgerID)
+                var candidates = await db.Ledgers.AsNoTracking()
+                    .Select(l => new { l.LedgerID, l.LedgerName, l.AccountType })
                     .ToListAsync();
 
-                foreach (int fid in fallbackIds)
+                foreach (var c in candidates)
                 {
-                    if (!ledgerIds.Contains(fid)) ledgerIds.Add(fid);
+                    if (IsPigmyDepositLiabilityLedger(c.LedgerName, c.AccountType) && !ledgerIds.Contains(c.LedgerID))
+                    {
+                        ledgerIds.Add(c.LedgerID);
+                    }
                 }
             }
 
             return ledgerIds;
+        }
+
+        public static bool IsPigmyDepositLiabilityLedger(string? ledgerName, string? accountType)
+        {
+            string accType = (accountType ?? string.Empty).Trim();
+            if (accType.Equals("Expense", StringComparison.OrdinalIgnoreCase) ||
+                accType.Equals("Expenses", StringComparison.OrdinalIgnoreCase) ||
+                accType.Equals("Income", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            if (accType.Equals("Pigmy", StringComparison.OrdinalIgnoreCase) ||
+                accType.Equals("PigmyDeposit", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            string lname = (ledgerName ?? string.Empty).Trim();
+            if (lname.Length == 0) return false;
+
+            if (lname.Contains("व्याज") ||
+                lname.Contains("देणे") ||
+                lname.Contains("कमिशन") ||
+                lname.Contains("खर्च") ||
+                lname.Contains("एजंट") ||
+                lname.Contains("अनामत") ||
+                lname.Contains("Interest", StringComparison.OrdinalIgnoreCase) ||
+                lname.Contains("Commission", StringComparison.OrdinalIgnoreCase) ||
+                lname.Contains("Payable", StringComparison.OrdinalIgnoreCase) ||
+                lname.Contains("Expense", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            return lname.Contains("पिग्मी") || lname.Contains("Pigmy", StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>
@@ -735,10 +768,8 @@ namespace Bhisi.Api.Helpers
                 }
                 else
                 {
-                    var fallback = await db.Ledgers.FirstOrDefaultAsync(l =>
-                        l.AccountType == "Pigmy" ||
-                        l.AccountType == "PigmyDeposit" ||
-                        (l.LedgerName != null && (l.LedgerName.Contains("पिग्मी") || l.LedgerName.Contains("Pigmy"))));
+                    var allLedgers = await db.Ledgers.ToListAsync();
+                    var fallback = allLedgers.FirstOrDefault(l => IsPigmyDepositLiabilityLedger(l.LedgerName, l.AccountType));
                     if (fallback != null)
                     {
                         liabilityLedgerId = fallback.LedgerID;
@@ -764,17 +795,20 @@ namespace Bhisi.Api.Helpers
                 if (allBranchIds.Count == 0) allBranchIds.Add(1);
 
                 DateTime syncCutoffDate = await ResolveOpeningCutoffDateAsync(db);
-                var approvedClosureMap = await GetApprovedClosureDateMapAsync(db);
+                var mappedSchemeSet = mappedSchemeIds.ToHashSet();
 
                 foreach (int bId in allBranchIds)
                 {
-                    var accounts = await db.PigmyAccounts
-                        .AsNoTracking()
-                        .Where(a => a.BranchID == bId && mappedSchemeIds.Contains(a.PigmySchemeID))
-                        .Select(a => a.PigmyAccountID)
-                        .ToListAsync();
-
-                    decimal totalOpeningCr = await SumLatestPigmyOpeningBalancesAsync(db, accounts, syncCutoffDate, approvedClosureMap);
+                    // Single Source of Truth (SSOT): compute exact 31/03 opening total via GetInitialOpeningSnapshotsAsync
+                    // so pre-cutoff transaction-backed Pigmy accounts (e.g. ₹4,000 without a PigmyOpeningBalances row)
+                    // and pre-cutoff settled closures stay 100% identical between Pigmy OB Report and Pigmy GL Sync.
+                    var branchSnapshots = await GetInitialOpeningSnapshotsAsync(db, bId, syncCutoffDate);
+                    decimal totalOpeningCr = Math.Round(
+                        branchSnapshots
+                            .Where(s => mappedSchemeSet.Contains(s.PigmySchemeID))
+                            .Sum(s => s.OpeningBalance),
+                        2,
+                        MidpointRounding.AwayFromZero);
 
                     await BranchLedgerBalanceHelper.SetBranchLedgerOpeningBalanceAsync(
                         db, bId, liabilityLedgerId, totalOpeningCr, "Cr", "पिग्मी सुरुवातीची शिल्लक सिंक", initialFyId);

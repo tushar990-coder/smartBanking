@@ -432,6 +432,8 @@ const OpeningBalanceReportsMaster: React.FC = () => {
         return rows.map((r, i) => {
           const prin = Number(r.principalBalance || 0);
           const intr = Number(r.interestBalance || 0);
+          const ov = Number(r.overdueBalance || 0);
+          const totInt = Number((intr + ov).toFixed(2));
           return {
             'अ.क्र.': i + 1,
             'जुना खाते क्र.': r.legacyAccountNo || '-',
@@ -449,7 +451,9 @@ const OpeningBalanceReportsMaster: React.FC = () => {
             'आरंभिक मुद्दल बाकी (₹)': prin,
             'सध्याची मुद्दल बाकी (₹)': Number(r.currentPrincipalBalance ?? prin),
             'आरंभिक व्याज बाकी (₹)': intr,
-            'एकूण आरंभिक बाकी (₹)': Number((prin + intr).toFixed(2)),
+            'आरंभिक दंड/थकीत व्याज (₹)': ov,
+            'एकूण व्याज + दंड बाकी (₹)': totInt,
+            'एकूण आरंभिक बाकी (₹)': Number((prin + totInt).toFixed(2)),
             'व्याज तरतूद / OIR (₹)': Number(r.interestProvision || 0),
             'NPA वर्गवारी': r.npaClassification || 'Standard',
             'स्थिती': r.status
@@ -484,12 +488,13 @@ const OpeningBalanceReportsMaster: React.FC = () => {
           'योजना': r.schemeName,
           'गुंतवणूक तारीख': fmtDateCell(r.investmentDate),
           'व्याज %': r.interestRate,
-          'मुद्दल (₹)': Number(r.principalAmount || 0),
+          'आरंभिक मुद्दल (₹)': Number(r.principalAmount || 0),
           'पुस्तक मूल्य (₹)': Number(r.bookValue || 0),
           'साचलेले व्याज (₹)': Number(r.accruedInterest || 0),
           'मुदत तारीख': fmtDateCell(r.maturityDate),
           'मुदतपूर्ती रक्कम (₹)': Number(r.maturityAmount || 0),
-          'स्थिती': r.status
+          'स्थिती (दिनांक अखेर)': r.status,
+          'सध्याची स्थिती': r.currentStatus || r.status
         }));
       case 'deadstock':
         return rows.map((r, i) => ({
@@ -500,10 +505,12 @@ const OpeningBalanceReportsMaster: React.FC = () => {
           'शाखा': r.branchName,
           'खरेदी तारीख': fmtDateCell(r.purchaseDate),
           'मूळ किंमत (₹)': Number(r.originalCost || 0),
-          'साचलेला घसारा (₹)': Number(r.accumulatedDepreciation || 0),
-          'निव्वळ मूल्य / WDV (₹)': Number(r.currentBookValue || 0),
+          'आरंभिक घसारा (₹)': Number(r.accumulatedDepreciation || 0),
+          'आरंभिक निव्वळ मूल्य / WDV (₹)': Number(r.openingBookValue ?? r.currentBookValue ?? 0),
+          'सध्याचे निव्वळ मूल्य (₹)': Number(r.liveBookValue ?? r.currentBookValue ?? 0),
           'ठिकाण': r.location || '-',
-          'स्थिती': r.status
+          'स्थिती (दिनांक अखेर)': r.status,
+          'सध्याची स्थिती': r.currentStatus || r.status
         }));
       case 'cash':
       case 'bank':
@@ -850,10 +857,16 @@ const OpeningBalanceReportsMaster: React.FC = () => {
       const isRd = activeModule === 'rd';
       const isPigmy = activeModule === 'pigmy';
       const isShare = activeModule === 'share';
+      const isInvestment = activeModule === 'investment';
+      const isDeadstock = activeModule === 'deadstock';
+      const isNoStatusOrSearch = (!statusFilter || statusFilter === 'ALL') && !searchTerm.trim();
+      const isUnfilteredModule = !selectedFilterId && isNoStatusOrSearch;
+      const isUnfilteredFd = isFd && isUnfilteredModule;
       const fdPrincipalSum = isFd ? filteredRows.reduce((s, r) => s + Number(r.depositAmount || 0), 0) : 0;
       const fdCapIntSum = isFd ? filteredRows.reduce((s, r) => s + Number(r.capitalizedInterest ?? 0), 0) : 0;
       const fdProvIntSum = isFd ? filteredRows.reduce((s, r) => s + Number(r.provisionInterest ?? 0), 0) : 0;
-      const isUnfilteredFd = isFd && !selectedFilterId && !statusFilter && !searchTerm.trim();
+      const loanRegIntSum = isLoan ? filteredRows.reduce((s, r) => s + Number(r.interestBalance || 0), 0) : 0;
+      const loanOverdueSum = isLoan ? filteredRows.reduce((s, r) => s + Number(r.overdueBalance || 0), 0) : 0;
       const shareCountSum = isShare ? filteredRows.reduce((s, r) => s + Number(r.shareCount || 0), 0) : 0;
       const shareCurrentSum = isShare ? filteredRows.reduce((s, r) => s + Number(r.currentShareAmount ?? 0), 0) : 0;
       const primaryAmount = isLoan
@@ -866,9 +879,13 @@ const OpeningBalanceReportsMaster: React.FC = () => {
         ? filteredRows.reduce((s, r) => s + Number(r.openingBalance || 0), 0)
         : isShare
         ? filteredRows.reduce((s, r) => s + Number(r.shareAmount || 0), 0)
-        : (t.openingBalance ?? t.depositAmount ?? t.principalBalance ?? t.shareAmount ?? t.bookValue ?? t.currentBookValue ?? t.totalDebit ?? 0);
+        : isInvestment
+        ? filteredRows.reduce((s, r) => s + Number(r.principalAmount || 0), 0)
+        : isDeadstock
+        ? filteredRows.reduce((s, r) => s + Number(r.openingBookValue ?? r.currentBookValue ?? 0), 0)
+        : (t.openingBalance ?? t.depositAmount ?? t.principalAmount ?? t.principalBalance ?? t.shareAmount ?? t.openingBookValue ?? t.currentBookValue ?? t.totalDebit ?? 0);
       const secondaryAmount = isLoan
-        ? filteredRows.reduce((s, r) => s + Number(r.interestBalance || 0), 0)
+        ? loanRegIntSum + loanOverdueSum
         : isFd
         ? fdProvIntSum
         : isRd
@@ -877,7 +894,11 @@ const OpeningBalanceReportsMaster: React.FC = () => {
         ? filteredRows.reduce((s, r) => s + Number(r.currentBalance ?? 0), 0)
         : isShare
         ? filteredRows.reduce((s, r) => s + Number(r.dividendPayable || 0), 0)
-        : (t.legacyAccruedInt ?? t.interestBalance ?? t.dividendPayable ?? t.accruedInterest ?? t.accumulatedDepreciation ?? t.totalCredit ?? t.currentBalance ?? 0);
+        : isInvestment
+        ? filteredRows.reduce((s, r) => s + Number(r.accruedInterest || 0), 0)
+        : isDeadstock
+        ? filteredRows.reduce((s, r) => s + Number(r.accumulatedDepreciation || 0), 0)
+        : (t.legacyAccruedInt ?? t.totalInterestAndOverdue ?? t.interestBalance ?? t.dividendPayable ?? t.accruedInterest ?? t.accumulatedDepreciation ?? t.totalCredit ?? t.currentBalance ?? 0);
 
       return (
         <div className="border border-slate-900 bg-white p-2 my-1 text-xs">
@@ -897,7 +918,21 @@ const OpeningBalanceReportsMaster: React.FC = () => {
             </div>
             <div className="border-r border-slate-300 pr-2">
               <span className="text-slate-500 block text-[9.5px] uppercase font-bold">
-                {isLoan ? 'आरंभिक मुद्दल बाकी (Dr)' : isFd ? 'ठेव एकूण / FD GL (Cr)' : isRd ? 'आरंभिक जमा मुद्दल (Cr)' : isPigmy ? 'आरंभिक पिग्मी शिल्लक (Cr)' : isShare ? 'आरंभिक भाग भांडवल (Cr)' : 'मुख्य आरंभिक शिल्लक / नावे'}
+                {isLoan
+                  ? 'आरंभिक मुद्दल बाकी (Dr)'
+                  : isFd
+                  ? 'ठेव एकूण / FD GL (Cr)'
+                  : isRd
+                  ? 'आरंभिक जमा मुद्दल (Cr)'
+                  : isPigmy
+                  ? 'आरंभिक पिग्मी शिल्लक (Cr)'
+                  : isShare
+                  ? 'आरंभिक भाग भांडवल (Cr)'
+                  : isInvestment
+                  ? 'आरंभिक गुंतवणूक मुद्दल (Dr)'
+                  : isDeadstock
+                  ? 'आरंभिक निव्वळ मूल्य / WDV (Dr)'
+                  : 'मुख्य आरंभिक शिल्लक / नावे'}
               </span>
               <strong className="text-emerald-800 font-mono text-xs">₹ {fmtCurrency(primaryAmount)}</strong>
               {isFd && (
@@ -910,29 +945,101 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                       FD GL: ₹ {fmtCurrency(Number(t.fdLiabilityGl || 0))} {Math.abs(Number(t.fdLiabilityDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.fdLiabilityDiff || 0))})`}
                     </span>
                   )}
-                  {!isUnfilteredFd && selectedFilterId && !statusFilter && !searchTerm.trim() && t.schemeLiabilityGl !== undefined && t.schemeLiabilityGl !== null && (
+                  {!isUnfilteredFd && selectedFilterId && isNoStatusOrSearch && t.schemeLiabilityGl !== undefined && t.schemeLiabilityGl !== null && (
                     <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(Number(t.schemeLiabilityDiff || 0)) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
                       {t.isSchemeGlExclusive ? 'योजना FD GL' : 'सामायिक लेजर GL'}: ₹ {fmtCurrency(Number(t.schemeLiabilityGl || 0))} {Math.abs(Number(t.schemeLiabilityDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.schemeLiabilityDiff || 0))})`}
                     </span>
                   )}
                 </>
               )}
+              {isLoan && (
+                <>
+                  {isUnfilteredModule && t.loanPrincipalGl !== undefined && (
+                    <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(Number(t.loanPrincipalDiff || 0)) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                      कर्ज GL: ₹ {fmtCurrency(Number(t.loanPrincipalGl || 0))} {Math.abs(Number(t.loanPrincipalDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.loanPrincipalDiff || 0))})`}
+                    </span>
+                  )}
+                  {!isUnfilteredModule && selectedFilterId && isNoStatusOrSearch && t.schemeLoanGl !== undefined && t.schemeLoanGl !== null && (
+                    <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(Number(t.schemeLoanDiff || 0)) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                      {t.isSchemeGlExclusive ? 'योजना कर्ज GL' : 'सामायिक कर्ज GL'}: ₹ {fmtCurrency(Number(t.schemeLoanGl || 0))} {Math.abs(Number(t.schemeLoanDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.schemeLoanDiff || 0))})`}
+                    </span>
+                  )}
+                </>
+              )}
+              {isPigmy && isUnfilteredModule && t.pigmyLiabilityGl !== undefined && (
+                <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(Number(t.pigmyLiabilityDiff || 0)) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                  पिग्मी GL: ₹ {fmtCurrency(Number(t.pigmyLiabilityGl || 0))} {Math.abs(Number(t.pigmyLiabilityDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.pigmyLiabilityDiff || 0))})`}
+                </span>
+              )}
               {isShare && (
-                <span className="block text-[9.5px] font-mono text-slate-600">एकूण शेअर्स: {shareCountSum.toLocaleString('en-IN')}</span>
+                <>
+                  <span className="block text-[9.5px] font-mono text-slate-600">एकूण शेअर्स: {shareCountSum.toLocaleString('en-IN')}</span>
+                  {isUnfilteredModule && t.shareCapitalGl !== undefined && (
+                    <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(Number(t.shareCapitalDiff || 0)) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                      भाग भांडवल GL: ₹ {fmtCurrency(Number(t.shareCapitalGl || 0))} {Math.abs(Number(t.shareCapitalDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.shareCapitalDiff || 0))})`}
+                    </span>
+                  )}
+                </>
+              )}
+              {isInvestment && isUnfilteredModule && t.investmentGl !== undefined && (
+                <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(Number(t.investmentDiff || 0)) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                  गुंतवणूक GL: ₹ {fmtCurrency(Number(t.investmentGl || 0))} {Math.abs(Number(t.investmentDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.investmentDiff || 0))})`}
+                </span>
+              )}
+              {isDeadstock && isUnfilteredModule && t.deadstockGl !== undefined && (
+                <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(Number(t.deadstockDiff || 0)) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                  डेडस्टॉक GL: ₹ {fmtCurrency(Number(t.deadstockGl || 0))} {Math.abs(Number(t.deadstockDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.deadstockDiff || 0))})`}
+                </span>
               )}
             </div>
             <div>
               <span className="text-slate-500 block text-[9.5px] uppercase font-bold">
-                {isLoan ? 'आरंभिक व्याज बाकी' : isFd ? 'देणे व्याज तरतूद (Provision Cr)' : isRd ? 'साचलेले व्याज (Accrued Int)' : isPigmy ? 'सध्याची पिग्मी शिल्लक' : isShare ? 'आरंभिक देय लाभांश (Cr)' : 'व्याज / जमा / सध्याची शिल्लक'}
+                {isLoan
+                  ? 'आरंभिक व्याज + दंड बाकी'
+                  : isFd
+                  ? 'देणे व्याज तरतूद (Provision Cr)'
+                  : isRd
+                  ? 'साचलेले व्याज (Accrued Int)'
+                  : isPigmy
+                  ? 'सध्याची पिग्मी शिल्लक'
+                  : isShare
+                  ? 'आरंभिक देय लाभांश (Cr)'
+                  : isInvestment
+                  ? 'साचलेले गुंतवणूक व्याज'
+                  : isDeadstock
+                  ? 'आरंभिक साचलेला घसारा'
+                  : 'व्याज / जमा / सध्याची शिल्लक'}
               </span>
               <strong className="text-[#9A3412] font-mono text-xs">₹ {fmtCurrency(secondaryAmount)}</strong>
+              {isLoan && loanOverdueSum > 0 && (
+                <span className="block text-[9.5px] font-mono text-slate-600">
+                  व्याज: ₹ {fmtCurrency(loanRegIntSum)} + दंड/थकीत: ₹ {fmtCurrency(loanOverdueSum)}
+                </span>
+              )}
+              {isLoan && isUnfilteredModule && t.loanInterestGl !== undefined && t.loanInterestGl !== null && (
+                <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(Number(t.loanInterestDiff || 0)) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                  येणे व्याज GL: ₹ {fmtCurrency(Number(t.loanInterestGl || 0))} {Math.abs(Number(t.loanInterestDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.loanInterestDiff || 0))})`}
+                </span>
+              )}
               {isFd && isUnfilteredFd && t.fdPayableGl !== undefined && (
                 <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(Number(t.fdPayableDiff || 0)) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
                   देणे व्याज GL: ₹ {fmtCurrency(Number(t.fdPayableGl || 0))} {Math.abs(Number(t.fdPayableDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.fdPayableDiff || 0))})`}
                 </span>
               )}
               {isShare && (
-                <span className="block text-[9.5px] font-mono text-slate-600">सध्याचे भाग भांडवल: ₹ {fmtCurrency(shareCurrentSum)}</span>
+                <>
+                  <span className="block text-[9.5px] font-mono text-slate-600">सध्याचे भाग भांडवल: ₹ {fmtCurrency(shareCurrentSum)}</span>
+                  {isUnfilteredModule && t.dividendPayableGl !== undefined && t.dividendPayableGl !== null && (
+                    <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(Number(t.dividendPayableDiff || 0)) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                      देय लाभांश GL: ₹ {fmtCurrency(Number(t.dividendPayableGl || 0))} {Math.abs(Number(t.dividendPayableDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.dividendPayableDiff || 0))})`}
+                    </span>
+                  )}
+                </>
+              )}
+              {isInvestment && isUnfilteredModule && t.interestGl !== undefined && t.interestGl !== null && (
+                <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(Number(t.interestDiff || 0)) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                  येणे व्याज GL: ₹ {fmtCurrency(Number(t.interestGl || 0))} {Math.abs(Number(t.interestDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.interestDiff || 0))})`}
+                </span>
               )}
             </div>
           </div>
@@ -998,13 +1105,13 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                     {m.secondaryTotal > 0 ? (
                       <div title={m.secondaryLabel}>
                         <span>₹ {fmtCurrency(m.secondaryTotal)}</span>
-                        {m.moduleKey === 'fd' && m.interestGlTotal !== undefined && m.interestGlTotal !== null && (
+                        {m.interestGlTotal !== undefined && m.interestGlTotal !== null && (
                           <div className={`text-[9px] font-bold ${m.isInterestMatched ? 'text-emerald-700' : 'text-rose-700'}`}>
                             GL ₹{fmtCurrency(m.interestGlTotal)} {m.isInterestMatched ? '✓' : `(±₹${fmtCurrency(Math.abs(Number(m.interestDifference || 0)))})`}
                           </div>
                         )}
                       </div>
-                    ) : m.moduleKey === 'fd' && Number(m.interestGlTotal || 0) > 0 ? (
+                    ) : m.interestGlTotal !== undefined && m.interestGlTotal !== null && Math.abs(Number(m.interestGlTotal || 0)) > 0 ? (
                       <div className="text-rose-700 text-[9.5px] font-bold" title={m.secondaryLabel}>
                         ₹ 0.00 (GL: ₹{fmtCurrency(Number(m.interestGlTotal || 0))})
                       </div>
@@ -1336,8 +1443,13 @@ const OpeningBalanceReportsMaster: React.FC = () => {
       case 'loan': {
         const sumPrin = filteredRows.reduce((s, r) => s + Number(r.principalBalance || 0), 0);
         const sumCurPrin = filteredRows.reduce((s, r) => s + Number(r.currentPrincipalBalance ?? r.principalBalance ?? 0), 0);
-        const sumInt = filteredRows.reduce((s, r) => s + Number(r.interestBalance || 0), 0);
-        const sumTot = filteredRows.reduce((s, r) => s + Number(r.principalBalance || 0) + Number(r.interestBalance || 0), 0);
+        const sumRegInt = filteredRows.reduce((s, r) => s + Number(r.interestBalance || 0), 0);
+        const sumOvInt = filteredRows.reduce((s, r) => s + Number(r.overdueBalance || 0), 0);
+        const sumInt = sumRegInt + sumOvInt;
+        const sumTot = filteredRows.reduce(
+          (s, r) => s + Number(r.principalBalance || 0) + Number(r.interestBalance || 0) + Number(r.overdueBalance || 0),
+          0
+        );
         return (
           <div className="overflow-x-auto">
             <table className="cbs-table w-full border-collapse border border-slate-900 text-[11px]">
@@ -1352,14 +1464,17 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                   <th className="border border-slate-900 py-1.5 px-1">दर %</th>
                   <th className="border border-slate-900 py-1.5 px-2 text-right bg-amber-50/70">आरंभिक मुद्दल (₹)</th>
                   <th className="border border-slate-900 py-1.5 px-2 text-right">सध्याची मुद्दल (₹)</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-right">व्याज बाकी (₹)</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-right">व्याज + दंड बाकी (₹)</th>
                   <th className="border border-slate-900 py-1.5 px-2 text-right bg-rose-50/60">एकूण आरंभिक (₹)</th>
                   <th className="border border-slate-900 py-1.5 px-1">स्थिती</th>
                 </tr>
               </thead>
               <tbody>
                 {filteredRows.map((r, i) => {
-                  const rowTotal = Number(r.principalBalance || 0) + Number(r.interestBalance || 0);
+                  const rowRegInt = Number(r.interestBalance || 0);
+                  const rowOvInt = Number(r.overdueBalance || 0);
+                  const rowIntTot = rowRegInt + rowOvInt;
+                  const rowTotal = Number(r.principalBalance || 0) + rowIntTot;
                   return (
                     <tr key={r.id || i} className="hover:bg-slate-50">
                       <td className="border border-slate-900 py-1 px-1 text-center font-mono">{i + 1}</td>
@@ -1393,7 +1508,14 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                         )}
                       </td>
                       <td className="border border-slate-900 py-1 px-2 text-right font-mono">{fmtCurrency(r.currentPrincipalBalance ?? r.principalBalance)}</td>
-                      <td className="border border-slate-900 py-1 px-2 text-right font-mono">{fmtCurrency(r.interestBalance)}</td>
+                      <td className="border border-slate-900 py-1 px-2 text-right font-mono">
+                        <div>{fmtCurrency(rowIntTot)}</div>
+                        {rowOvInt > 0 && (
+                          <div className="text-[8.5px] text-rose-700">
+                            व्याज: {fmtCurrency(rowRegInt)} | दंड: {fmtCurrency(rowOvInt)}
+                          </div>
+                        )}
+                      </td>
                       <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-rose-800 bg-rose-50/30">{fmtCurrency(rowTotal)}</td>
                       <td className="border border-slate-900 py-1 px-1 text-center text-[10px] font-bold">
                         <div>{r.status}</div>
@@ -1413,7 +1535,14 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                   <td colSpan={7} className="border border-slate-900 py-1.5 px-2 text-right">एकूण कर्ज आरंभिक शिल्लक ({filteredRows.length} खाती):</td>
                   <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-amber-950 bg-amber-100/60">₹ {fmtCurrency(sumPrin)}</td>
                   <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-bold">₹ {fmtCurrency(sumCurPrin)}</td>
-                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono">₹ {fmtCurrency(sumInt)}</td>
+                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono">
+                    <div>₹ {fmtCurrency(sumInt)}</div>
+                    {sumOvInt > 0 && (
+                      <div className="text-[8.5px] font-normal text-rose-800">
+                        व्याज ₹{fmtCurrency(sumRegInt)} + दंड ₹{fmtCurrency(sumOvInt)}
+                      </div>
+                    )}
+                  </td>
                   <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-rose-900 bg-rose-100/60">₹ {fmtCurrency(sumTot)}</td>
                   <td className="border border-slate-900 py-1.5 px-1"></td>
                 </tr>
@@ -1497,7 +1626,7 @@ const OpeningBalanceReportsMaster: React.FC = () => {
       }
 
       case 'investment': {
-        const sumBook = filteredRows.reduce((s, r) => s + Number(r.bookValue || 0), 0);
+        const sumPrin = filteredRows.reduce((s, r) => s + Number(r.principalAmount || 0), 0);
         const sumInt = filteredRows.reduce((s, r) => s + Number(r.accruedInterest || 0), 0);
         const sumMat = filteredRows.reduce((s, r) => s + Number(r.maturityAmount || 0), 0);
         return (
@@ -1511,7 +1640,7 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                   <th className="border border-slate-900 py-1.5 px-2 text-left">योजना</th>
                   <th className="border border-slate-900 py-1.5 px-2">तारीख</th>
                   <th className="border border-slate-900 py-1.5 px-1">दर %</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-right bg-amber-50/70">पुस्तक मूल्य (₹)</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-right bg-amber-50/70">आरंभिक मुद्दल (₹)</th>
                   <th className="border border-slate-900 py-1.5 px-2 text-right">साचलेले व्याज (₹)</th>
                   <th className="border border-slate-900 py-1.5 px-2">मुदत तारीख</th>
                   <th className="border border-slate-900 py-1.5 px-2 text-right">मुदतपूर्ती (₹)</th>
@@ -1519,29 +1648,44 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                 </tr>
               </thead>
               <tbody>
-                {filteredRows.map((r, i) => (
-                  <tr key={r.id || i} className="hover:bg-slate-50">
-                    <td className="border border-slate-900 py-1 px-1 text-center font-mono">{i + 1}</td>
-                    <td className="border border-slate-900 py-1 px-2 text-center font-mono">
-                      <span className="font-bold">{r.investmentNo}</span>
-                      {r.oldInvestmentNo && <div className="text-[9.5px] text-amber-900">जुनी: {r.oldInvestmentNo}</div>}
-                    </td>
-                    <td className="border border-slate-900 py-1 px-2 font-semibold">{r.institutionName}</td>
-                    <td className="border border-slate-900 py-1 px-2">{r.schemeName}</td>
-                    <td className="border border-slate-900 py-1 px-2 text-center font-mono">{fmtDateCell(r.investmentDate)}</td>
-                    <td className="border border-slate-900 py-1 px-1 text-center font-mono">{r.interestRate}%</td>
-                    <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-amber-950 bg-amber-50/30">{fmtCurrency(r.bookValue)}</td>
-                    <td className="border border-slate-900 py-1 px-2 text-right font-mono text-[#7C2418]">{fmtCurrency(r.accruedInterest)}</td>
-                    <td className="border border-slate-900 py-1 px-2 text-center font-mono">{fmtDateCell(r.maturityDate)}</td>
-                    <td className="border border-slate-900 py-1 px-2 text-right font-mono">{fmtCurrency(r.maturityAmount)}</td>
-                    <td className="border border-slate-900 py-1 px-1 text-center text-[10px] font-bold">{r.status}</td>
-                  </tr>
-                ))}
+                {filteredRows.map((r, i) => {
+                  const prinVal = Number(r.principalAmount || 0);
+                  const bookVal = Number(r.bookValue || 0);
+                  const hasDiffBook = Math.abs(bookVal - prinVal) > 0.01;
+                  return (
+                    <tr key={r.id || i} className="hover:bg-slate-50">
+                      <td className="border border-slate-900 py-1 px-1 text-center font-mono">{i + 1}</td>
+                      <td className="border border-slate-900 py-1 px-2 text-center font-mono">
+                        <span className="font-bold">{r.investmentNo}</span>
+                        {r.oldInvestmentNo && <div className="text-[9.5px] text-amber-900">जुनी: {r.oldInvestmentNo}</div>}
+                      </td>
+                      <td className="border border-slate-900 py-1 px-2 font-semibold">{r.institutionName}</td>
+                      <td className="border border-slate-900 py-1 px-2">{r.schemeName}</td>
+                      <td className="border border-slate-900 py-1 px-2 text-center font-mono">{fmtDateCell(r.investmentDate)}</td>
+                      <td className="border border-slate-900 py-1 px-1 text-center font-mono">{r.interestRate}%</td>
+                      <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-amber-950 bg-amber-50/30">
+                        <div>{fmtCurrency(prinVal)}</div>
+                        {hasDiffBook && (
+                          <div className="text-[8.5px] font-normal text-slate-600">पुस्तक मूल्य: {fmtCurrency(bookVal)}</div>
+                        )}
+                      </td>
+                      <td className="border border-slate-900 py-1 px-2 text-right font-mono text-[#7C2418]">{fmtCurrency(r.accruedInterest)}</td>
+                      <td className="border border-slate-900 py-1 px-2 text-center font-mono">{fmtDateCell(r.maturityDate)}</td>
+                      <td className="border border-slate-900 py-1 px-2 text-right font-mono">{fmtCurrency(r.maturityAmount)}</td>
+                      <td className="border border-slate-900 py-1 px-1 text-center text-[10px] font-bold">
+                        <div>{r.status}</div>
+                        {r.currentStatus && r.currentStatus !== r.status && (
+                          <div className="text-[8.5px] text-slate-500 font-normal">सध्या: {r.currentStatus}</div>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
               <tfoot>
                 <tr className="bg-slate-100 font-bold border-t-2 border-slate-900">
                   <td colSpan={6} className="border border-slate-900 py-1.5 px-2 text-right">एकूण गुंतवणूक आरंभिक शिल्लक ({filteredRows.length}):</td>
-                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-amber-950 bg-amber-100/60">₹ {fmtCurrency(sumBook)}</td>
+                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-amber-950 bg-amber-100/60">₹ {fmtCurrency(sumPrin)}</td>
                   <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-bold text-[#7C2418]">₹ {fmtCurrency(sumInt)}</td>
                   <td className="border border-slate-900 py-1.5 px-1"></td>
                   <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-bold">₹ {fmtCurrency(sumMat)}</td>
@@ -1556,7 +1700,7 @@ const OpeningBalanceReportsMaster: React.FC = () => {
       case 'deadstock': {
         const sumOrig = filteredRows.reduce((s, r) => s + Number(r.originalCost || 0), 0);
         const sumDep = filteredRows.reduce((s, r) => s + Number(r.accumulatedDepreciation || 0), 0);
-        const sumWdv = filteredRows.reduce((s, r) => s + Number(r.currentBookValue || 0), 0);
+        const sumWdv = filteredRows.reduce((s, r) => s + Number(r.openingBookValue ?? r.currentBookValue ?? 0), 0);
         return (
           <div className="overflow-x-auto">
             <table className="cbs-table w-full border-collapse border border-slate-900 text-[11px]">
@@ -1568,27 +1712,42 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                   <th className="border border-slate-900 py-1.5 px-2 text-left">वर्गवारी</th>
                   <th className="border border-slate-900 py-1.5 px-2">खरेदी तारीख</th>
                   <th className="border border-slate-900 py-1.5 px-2 text-right">मूळ किंमत (₹)</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-right">साचलेला घसारा (₹)</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-right bg-amber-50/70">निव्वळ मूल्य / WDV (₹)</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-right">आरंभिक घसारा (₹)</th>
+                  <th className="border border-slate-900 py-1.5 px-2 text-right bg-amber-50/70">आरंभिक निव्वळ मूल्य / WDV (₹)</th>
                   <th className="border border-slate-900 py-1.5 px-2 text-left">ठिकाण</th>
                   <th className="border border-slate-900 py-1.5 px-1">स्थिती</th>
                 </tr>
               </thead>
               <tbody>
-                {filteredRows.map((r, i) => (
-                  <tr key={r.id || i} className="hover:bg-slate-50">
-                    <td className="border border-slate-900 py-1 px-1 text-center font-mono">{i + 1}</td>
-                    <td className="border border-slate-900 py-1 px-2 text-center font-mono font-bold">{r.assetCode}</td>
-                    <td className="border border-slate-900 py-1 px-2 font-semibold">{r.assetName}</td>
-                    <td className="border border-slate-900 py-1 px-2">{r.categoryName}</td>
-                    <td className="border border-slate-900 py-1 px-2 text-center font-mono">{fmtDateCell(r.purchaseDate)}</td>
-                    <td className="border border-slate-900 py-1 px-2 text-right font-mono">{fmtCurrency(r.originalCost)}</td>
-                    <td className="border border-slate-900 py-1 px-2 text-right font-mono text-rose-700">{fmtCurrency(r.accumulatedDepreciation)}</td>
-                    <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-amber-950 bg-amber-50/30">{fmtCurrency(r.currentBookValue)}</td>
-                    <td className="border border-slate-900 py-1 px-2">{r.location || '-'}</td>
-                    <td className="border border-slate-900 py-1 px-1 text-center text-[10px] font-bold">{r.status}</td>
-                  </tr>
-                ))}
+                {filteredRows.map((r, i) => {
+                  const obWdv = Number(r.openingBookValue ?? r.currentBookValue ?? 0);
+                  const liveWdv = Number(r.liveBookValue ?? obWdv);
+                  const hasPostDep = Math.abs(liveWdv - obWdv) > 0.01;
+                  return (
+                    <tr key={r.id || i} className="hover:bg-slate-50">
+                      <td className="border border-slate-900 py-1 px-1 text-center font-mono">{i + 1}</td>
+                      <td className="border border-slate-900 py-1 px-2 text-center font-mono font-bold">{r.assetCode}</td>
+                      <td className="border border-slate-900 py-1 px-2 font-semibold">{r.assetName}</td>
+                      <td className="border border-slate-900 py-1 px-2">{r.categoryName}</td>
+                      <td className="border border-slate-900 py-1 px-2 text-center font-mono">{fmtDateCell(r.purchaseDate)}</td>
+                      <td className="border border-slate-900 py-1 px-2 text-right font-mono">{fmtCurrency(r.originalCost)}</td>
+                      <td className="border border-slate-900 py-1 px-2 text-right font-mono text-rose-700">{fmtCurrency(r.accumulatedDepreciation)}</td>
+                      <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-amber-950 bg-amber-50/30">
+                        <div>{fmtCurrency(obWdv)}</div>
+                        {hasPostDep && (
+                          <div className="text-[8.5px] font-normal text-slate-600">सध्याचे मूल्य: {fmtCurrency(liveWdv)}</div>
+                        )}
+                      </td>
+                      <td className="border border-slate-900 py-1 px-2">{r.location || '-'}</td>
+                      <td className="border border-slate-900 py-1 px-1 text-center text-[10px] font-bold">
+                        <div>{r.status}</div>
+                        {r.currentStatus && r.currentStatus !== r.status && (
+                          <div className="text-[8.5px] text-slate-500 font-normal">सध्या: {r.currentStatus}</div>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
               <tfoot>
                 <tr className="bg-slate-100 font-bold border-t-2 border-slate-900">

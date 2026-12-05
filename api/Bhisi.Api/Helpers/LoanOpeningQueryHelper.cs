@@ -812,5 +812,75 @@ namespace Bhisi.Api.Helpers
                 .ThenBy(r => r.LoanAccountID)
                 .ToList();
         }
+
+        public static async Task<List<int>> ResolveLoanPrincipalLedgerIdsAsync(AppDbContext context)
+        {
+            var rates = await context.LoanRates
+                .AsNoTracking()
+                .Select(r => new { r.LoanRateID, r.LoanLedgerID })
+                .ToListAsync();
+
+            var ids = rates
+                .Where(r => r.LoanLedgerID.HasValue && r.LoanLedgerID.Value > 0)
+                .Select(r => r.LoanLedgerID!.Value)
+                .Distinct()
+                .ToList();
+
+            bool hasUnmapped = rates.Count == 0 || rates.Any(r => !r.LoanLedgerID.HasValue || r.LoanLedgerID.Value <= 0);
+            if (hasUnmapped || ids.Count == 0)
+            {
+                var allGroups = await context.AccountGroups.AsNoTracking().ToListAsync();
+                var groupMap = allGroups.ToDictionary(g => g.GroupID, g => g.GroupName ?? string.Empty);
+                var ledgers = await context.Ledgers
+                    .AsNoTracking()
+                    .Select(l => new { l.LedgerID, l.LedgerName, l.AccountType, l.GroupID })
+                    .ToListAsync();
+
+                foreach (var l in ledgers)
+                {
+                    if (ids.Contains(l.LedgerID)) continue;
+                    string rootNature = BranchLedgerBalanceHelper.ResolveGroupRootNature(l.GroupID, allGroups);
+                    if (!string.Equals(rootNature, "Assets", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    string lname = (l.LedgerName ?? string.Empty).Trim();
+                    string gname = groupMap.GetValueOrDefault(l.GroupID, string.Empty).Trim();
+
+                    bool isExcluded =
+                        lname.Contains("व्याज") ||
+                        lname.Contains("बँक") ||
+                        lname.Contains("एडव्हान्स") ||
+                        lname.Contains("अॅडव्हान्स") ||
+                        lname.Contains("येणे") ||
+                        lname.Contains("देणे") ||
+                        lname.Contains("तरतूद") ||
+                        lname.Contains("निधी") ||
+                        lname.Contains("Interest", StringComparison.OrdinalIgnoreCase);
+
+                    if (isExcluded) continue;
+
+                    bool isLoan =
+                        string.Equals(l.AccountType, "Loan", StringComparison.OrdinalIgnoreCase) ||
+                        (lname.Contains("कर्ज") && (gname.Contains("कर्ज") || gname.Contains("Loan", StringComparison.OrdinalIgnoreCase)));
+
+                    if (isLoan)
+                    {
+                        ids.Add(l.LedgerID);
+                    }
+                }
+            }
+
+            return ids;
+        }
+
+        public static async Task<List<int>> ResolveLoanReceivableInterestLedgerIdsAsync(AppDbContext context)
+        {
+            return await context.LoanRates
+                .AsNoTracking()
+                .Where(r => r.ReceivableInterestLedgerID.HasValue && r.ReceivableInterestLedgerID.Value > 0)
+                .Select(r => r.ReceivableInterestLedgerID!.Value)
+                .Distinct()
+                .ToListAsync();
+        }
     }
 }

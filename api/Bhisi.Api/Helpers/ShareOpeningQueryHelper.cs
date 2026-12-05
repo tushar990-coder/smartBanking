@@ -112,37 +112,80 @@ namespace Bhisi.Api.Helpers
                 .Distinct()
                 .ToListAsync();
 
-            if (ids.Count > 0) return ids;
-
-            var mappedId = await context.VoucherMappings
+            var mappedIds = await context.VoucherMappings
                 .AsNoTracking()
-                .Where(m => m.TransactionType == "Share Capital" && m.CreditLedgerID.HasValue && m.CreditLedgerID.Value > 0)
+                .Where(m =>
+                    (m.TransactionType == "Share Capital" || m.TransactionType == "Nominal Share Capital") &&
+                    m.CreditLedgerID.HasValue &&
+                    m.CreditLedgerID.Value > 0)
                 .Select(m => m.CreditLedgerID!.Value)
-                .FirstOrDefaultAsync();
-            if (mappedId > 0)
-            {
-                ids.Add(mappedId);
-                return ids;
-            }
-
-            var fallbackIds = await context.Ledgers
-                .AsNoTracking()
-                .Where(l =>
-                    l.AccountType == "Share Capital" ||
-                    l.AccountType == "वसुल भाग भांडवल" ||
-                    l.AccountType == "भाग भांडवल" ||
-                    (l.LedgerName != null && (
-                        l.LedgerName.Contains("सभासद भाग") ||
-                        l.LedgerName.Contains("भाग भांडवल") ||
-                        l.LedgerName.Contains("भागभांडवल") ||
-                        l.LedgerName.Contains("वसुल भाग") ||
-                        l.LedgerName.Contains("वसूल भाग") ||
-                        l.LedgerName.ToLower().Contains("share capital"))))
-                .Select(l => l.LedgerID)
                 .Distinct()
                 .ToListAsync();
+            foreach (int mid in mappedIds)
+            {
+                if (!ids.Contains(mid)) ids.Add(mid);
+            }
 
-            return fallbackIds;
+            // Always union sibling Share Capital ledgers (e.g. Ledger 2 "नाममात्र सभासद" alongside Ledger 1 "सभासद भाग")
+            // while strictly excluding Deposits, Funds, Dividend Payable, Fees, and Advances.
+            var allGroups = await context.AccountGroups.AsNoTracking().ToListAsync();
+            var candidates = await context.Ledgers
+                .AsNoTracking()
+                .Select(l => new { l.LedgerID, l.LedgerName, l.AccountType, l.GroupID })
+                .ToListAsync();
+
+            foreach (var l in candidates)
+            {
+                if (ids.Contains(l.LedgerID)) continue;
+
+                string rootNature = BranchLedgerBalanceHelper.ResolveGroupRootNature(l.GroupID, allGroups);
+                if (!string.Equals(rootNature, "Liabilities", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                string accType = (l.AccountType ?? string.Empty).Trim();
+                string lname = (l.LedgerName ?? string.Empty).Trim();
+
+                bool isExcluded =
+                    lname.Contains("ठेव") ||
+                    lname.Contains("निधी") ||
+                    lname.Contains("लाभांश") ||
+                    lname.Contains("व्याज") ||
+                    lname.Contains("फी") ||
+                    lname.Contains("शुल्क") ||
+                    lname.Contains("कर्ज") ||
+                    lname.Contains("अनामत") ||
+                    lname.Contains("देणे") ||
+                    lname.Contains("येणे") ||
+                    lname.Contains("वर्गणी") ||
+                    lname.Contains("शेअर्स एवजी") ||
+                    lname.Contains("Dividend", StringComparison.OrdinalIgnoreCase) ||
+                    lname.Contains("Fund", StringComparison.OrdinalIgnoreCase) ||
+                    lname.Contains("Deposit", StringComparison.OrdinalIgnoreCase);
+
+                if (isExcluded) continue;
+
+                bool isShareType =
+                    accType.Equals("Share Capital", StringComparison.OrdinalIgnoreCase) ||
+                    accType.Equals("वसुल भाग भांडवल", StringComparison.OrdinalIgnoreCase) ||
+                    accType.Equals("भाग भांडवल", StringComparison.OrdinalIgnoreCase);
+
+                bool isShareName =
+                    lname.Contains("सभासद भाग") ||
+                    lname.Contains("नाममात्र सभासद") ||
+                    lname.Contains("सहयोगी सभासद") ||
+                    lname.Contains("भाग भांडवल") ||
+                    lname.Contains("भागभांडवल") ||
+                    lname.Contains("वसुल भाग") ||
+                    lname.Contains("वसूल भाग") ||
+                    lname.Contains("Share Capital", StringComparison.OrdinalIgnoreCase);
+
+                if (isShareType || isShareName)
+                {
+                    ids.Add(l.LedgerID);
+                }
+            }
+
+            return ids;
         }
 
         public static async Task<List<int>> ResolveDividendPayableLedgerIdsAsync(AppDbContext context)
@@ -154,7 +197,16 @@ namespace Bhisi.Api.Helpers
                 .Distinct()
                 .ToListAsync();
 
-            if (ids.Count > 0) return ids;
+            var mappedIds = await context.VoucherMappings
+                .AsNoTracking()
+                .Where(m => m.TransactionType == "Dividend Payable" && m.CreditLedgerID.HasValue && m.CreditLedgerID.Value > 0)
+                .Select(m => m.CreditLedgerID!.Value)
+                .Distinct()
+                .ToListAsync();
+            foreach (int mid in mappedIds)
+            {
+                if (!ids.Contains(mid)) ids.Add(mid);
+            }
 
             var fallbackIds = await context.Ledgers
                 .AsNoTracking()
@@ -163,12 +215,19 @@ namespace Bhisi.Api.Helpers
                     (l.LedgerName != null && (
                         l.LedgerName.Contains("देणे लाभांश") ||
                         l.LedgerName.Contains("देय लाभांश") ||
+                        l.LedgerName.Contains("देणे सभासद लाभांश") ||
+                        l.LedgerName.Contains("लाभांश देणे") ||
                         l.LedgerName.ToLower().Contains("dividend payable"))))
                 .Select(l => l.LedgerID)
                 .Distinct()
                 .ToListAsync();
 
-            return fallbackIds;
+            foreach (int fid in fallbackIds)
+            {
+                if (!ids.Contains(fid)) ids.Add(fid);
+            }
+
+            return ids;
         }
 
         public static async Task<List<ShareOpeningSnapshot>> GetSnapshotsAsync(

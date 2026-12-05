@@ -11316,13 +11316,13 @@ namespace Bhisi.Api.Controllers
 
                 if (onlyOpeningBalance && includeAllOpeningHistory)
                 {
-                    // Complete Opening Balance (Migrated) list opened on or before targetDate (including subsequently closed/renewed)
+                    // Complete Opening Balance (Migrated) list (including subsequently closed/renewed)
                     var obQuery = _context.FdAccounts
                         .AsNoTracking()
                         .Include(f => f.Branch)
                         .Include(f => f.Customer)
                         .Include(f => f.FdScheme)
-                        .Where(f => f.IsLegacyAccount && f.OpeningDate.Date <= targetDate)
+                        .Where(f => f.IsLegacyAccount)
                         .AsQueryable();
 
                     if (branchID.HasValue && branchID.Value > 0)

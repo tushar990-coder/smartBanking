@@ -100,8 +100,18 @@ namespace Bhisi.Api.Helpers
                     .ToListAsync();
             }
 
+            var firstFyStart = await context.FinancialYears.AsNoTracking()
+                .OrderBy(fy => fy.StartDate)
+                .ThenBy(fy => fy.FinancialYearID)
+                .Select(fy => (DateTime?)fy.StartDate.Date)
+                .FirstOrDefaultAsync();
+            DateTime initialCutoffDate = firstFyStart.HasValue
+                ? firstFyStart.Value.AddDays(-1)
+                : new DateTime(2026, 3, 31);
+            bool includeAllMigratedLegacy = targetDate >= initialCutoffDate;
+
             var accQuery = context.FdAccounts.AsNoTracking()
-                .Where(f => f.OpeningDate.Date <= targetDate);
+                .Where(f => (includeAllMigratedLegacy && f.IsLegacyAccount) || f.OpeningDate.Date <= targetDate);
 
             if (branchId.HasValue && branchId.Value > 0)
             {

@@ -234,8 +234,11 @@ namespace Bhisi.Api.Helpers
             DateTime initialCutoffDate)
         {
             DateTime cutoffDay = initialCutoffDate.Date;
+            // Match FdOpeningBalanceSyncHelper (Where(a => a.IsLegacyAccount)): all IsLegacyAccount == true receipts
+            // are migrated 31/03 opening balances (even if OpeningDate was entered post-31/03 during migration).
+            // Renewal child receipts always set IsLegacyAccount = false, and pre-cutoff closures are excluded below.
             var q = db.FdAccounts.AsNoTracking()
-                .Where(f => f.IsLegacyAccount && f.OpeningDate.Date <= cutoffDay);
+                .Where(f => f.IsLegacyAccount);
             if (effBranchId.HasValue && effBranchId.Value > 0)
                 q = q.Where(f => f.BranchID == effBranchId.Value);
 

@@ -102,6 +102,13 @@
       "IISAppPoolName": "mahalaxmigogave-backend",
       "BackendFolderPath": "D:\\WebApps\\mahalaxmigogave\\backend",
       "FrontendFolderPath": "D:\\WebApps\\mahalaxmigogave\\frontend"
+    },
+    {
+      "SansthaName": "Sandip Patole Nagari Sahakari Patsanstha Ltd Urun-Islampur",
+      "TargetDatabase": "SmartBanking_sandippatolepat",
+      "IISAppPoolName": "sandippatolepat-backend",
+      "BackendFolderPath": "D:\\WebApps\\sandippatolepat\\backend",
+      "FrontendFolderPath": "D:\\WebApps\\sandippatolepat\\frontend"
     }
   ],
   "_CommentedOtherTargets": []

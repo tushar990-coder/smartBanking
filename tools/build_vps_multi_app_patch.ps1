@@ -1562,6 +1562,10 @@ New-BatchScript -FilePath (Join-Path $patchFolder "1_Click_REVERSE_PATCH_Jankaly
 New-BatchScript -FilePath (Join-Path $patchFolder "1_Click_Update_MahalaxmiGogave.bat") -Title "SmartBanking ERP - 1-Click Update Mahalaxmi Gogave" -ScriptFile "apply_patch.ps1" -TargetName "mahalaxmigogave" -Color "0B"
 New-BatchScript -FilePath (Join-Path $patchFolder "1_Click_REVERSE_PATCH_MahalaxmiGogave.bat") -Title "SmartBanking ERP - 1-Click REVERSE PATCH Mahalaxmi Gogave" -ScriptFile "reverse_patch.ps1" -TargetName "mahalaxmigogave" -Color "0D"
 
+# 15. Sandip Patole Nagari Sahakari Patsanstha Ltd Urun-Islampur
+New-BatchScript -FilePath (Join-Path $patchFolder "1_Click_Update_SandipPatole.bat") -Title "SmartBanking ERP - 1-Click Update Sandip Patole Islampur" -ScriptFile "apply_patch.ps1" -TargetName "sandippatolepat" -Color "0B"
+New-BatchScript -FilePath (Join-Path $patchFolder "1_Click_REVERSE_PATCH_SandipPatole.bat") -Title "SmartBanking ERP - 1-Click REVERSE PATCH Sandip Patole Islampur" -ScriptFile "reverse_patch.ps1" -TargetName "sandippatolepat" -Color "0D"
+
 # Generate Comprehensive README & Patch Guide
 $readmeContent = @"
 # ==============================================================================
@@ -1719,6 +1723,7 @@ $readmeContent = @"
    - `1_Click_Update_SadoliKhalsa.bat`
    - `1_Click_Update_Jankalyan.bat`
    - `1_Click_Update_MahalaxmiGogave.bat`
+   - `1_Click_Update_SandipPatole.bat`
    - `1_Click_Update_Testing.bat`
    - `1_Click_Update_Testing1.bat`
    - `1_Click_Update_Template.bat`
@@ -1746,6 +1751,7 @@ $readmeContent = @"
    - `1_Click_REVERSE_PATCH_SadoliKhalsa.bat`
    - `1_Click_REVERSE_PATCH_Jankalyan.bat`
    - `1_Click_REVERSE_PATCH_MahalaxmiGogave.bat`
+   - `1_Click_REVERSE_PATCH_SandipPatole.bat`
    - `1_Click_REVERSE_PATCH_Testing.bat`
    - `1_Click_REVERSE_PATCH_Testing1.bat`
    - `1_Click_REVERSE_PATCH_Template.bat`

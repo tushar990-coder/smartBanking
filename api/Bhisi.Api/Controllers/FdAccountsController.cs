@@ -5798,19 +5798,77 @@ namespace Bhisi.Api.Controllers
                 .ToListAsync();
 
             var previewItems = new List<FdInterestPreviewItemDto>();
+            var activeIds = activeAccounts.Select(a => a.FdAccountID).ToList();
+
+            // Batch-load live-voucher-backed post-migration interest accruals/transactions (excluding JV-FD-OP-* & deleted/rejected vouchers)
+            // so LegacyAccruedInt is NEVER double-counted for compound ("On Interest") legacy FDs!
+            var postMigrationIntByAcc = new Dictionary<int, decimal>();
+            var lastAccrualDateByAcc = new Dictionary<int, DateTime>();
+            if (activeIds.Count > 0)
+            {
+                var rawAccruals = await _context.FdInterestAccruals.AsNoTracking()
+                    .Where(a => activeIds.Contains(a.FdAccountID) && a.IsPosted)
+                    .Select(a => new { a.FdAccountID, a.VoucherID, a.AccrualDate, a.InterestAmount })
+                    .ToListAsync();
+
+                var rawTxs = await _context.FdTransactions.AsNoTracking()
+                    .Where(t => activeIds.Contains(t.FdAccountID) &&
+                                (t.TransactionType == "Accrual" || t.TransactionType == "Interest_Capitalized"))
+                    .Select(t => new { t.FdAccountID, t.VoucherID, t.TransactionDate, t.Amount })
+                    .ToListAsync();
+
+                var allVchIds = rawAccruals.Where(x => x.VoucherID > 0).Select(x => x.VoucherID)
+                    .Concat(rawTxs.Where(x => x.VoucherID > 0).Select(x => x.VoucherID))
+                    .Distinct()
+                    .ToList();
+
+                var liveVchMap = allVchIds.Count > 0
+                    ? await _context.Vouchers.AsNoTracking()
+                        .Where(v => allVchIds.Contains(v.VoucherID))
+                        .Select(v => new { v.VoucherID, v.VoucherNo, v.Status })
+                        .ToDictionaryAsync(v => v.VoucherID, v => (VoucherNo: v.VoucherNo ?? string.Empty, Status: v.Status ?? string.Empty))
+                    : new Dictionary<int, (string VoucherNo, string Status)>();
+
+                var countedPairs = new HashSet<(int FdAccountID, int VoucherID)>();
+                foreach (var a in rawAccruals)
+                {
+                    if (a.VoucherID > 0)
+                    {
+                        if (!liveVchMap.TryGetValue(a.VoucherID, out var vm)) continue;
+                        if (string.Equals(vm.Status, "Rejected", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(vm.Status, "Cancelled", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (Helpers.FdInterestSettlementHelper.IsClosureOrRenewalVoucherNo(vm.VoucherNo)) continue;
+                        countedPairs.Add((a.FdAccountID, a.VoucherID));
+                    }
+
+                    postMigrationIntByAcc[a.FdAccountID] = postMigrationIntByAcc.GetValueOrDefault(a.FdAccountID) + a.InterestAmount;
+                    if (!lastAccrualDateByAcc.TryGetValue(a.FdAccountID, out var prevDt) || a.AccrualDate.Date > prevDt)
+                    {
+                        lastAccrualDateByAcc[a.FdAccountID] = a.AccrualDate.Date;
+                    }
+                }
+
+                foreach (var t in rawTxs)
+                {
+                    if (t.VoucherID <= 0) continue; // Voucherless legacy opening rows are covered by LegacyAccruedInt
+                    if (countedPairs.Contains((t.FdAccountID, t.VoucherID))) continue;
+                    if (!liveVchMap.TryGetValue(t.VoucherID, out var vm)) continue;
+                    if (string.Equals(vm.Status, "Rejected", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(vm.Status, "Cancelled", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (vm.VoucherNo.StartsWith("JV-FD-OP-", StringComparison.OrdinalIgnoreCase)) continue; // Covered by LegacyAccruedInt
+                    if (Helpers.FdInterestSettlementHelper.IsClosureOrRenewalVoucherNo(vm.VoucherNo)) continue;
+
+                    postMigrationIntByAcc[t.FdAccountID] = postMigrationIntByAcc.GetValueOrDefault(t.FdAccountID) + t.Amount;
+                }
+            }
 
             foreach (var acc in activeAccounts)
             {
-                var lastAccrual = await _context.FdInterestAccruals
-                    .Where(a => a.FdAccountID == acc.FdAccountID)
-                    .OrderByDescending(a => a.AccrualDate)
-                    .FirstOrDefaultAsync();
-
                 DateTime fromDate;
                 bool isFromOpening = false;
-                if (lastAccrual != null)
+                if (lastAccrualDateByAcc.TryGetValue(acc.FdAccountID, out var lastAccrualDt))
                 {
-                    fromDate = lastAccrual.AccrualDate.Date;
+                    fromDate = lastAccrualDt;
                 }
                 else if (acc.LastInterestPostingDate.HasValue)
                 {
@@ -5854,13 +5912,9 @@ namespace Bhisi.Api.Controllers
                 }
                 if (days <= 0) days = 0;
 
-                decimal txProvisionSum = await _context.FdTransactions
-                    .Where(t => t.FdAccountID == acc.FdAccountID && t.TransactionType == "Accrual")
-                    .SumAsync(t => (decimal?)t.Amount) ?? 0m;
-                decimal txCapitalizedSum = await _context.FdTransactions
-                    .Where(t => t.FdAccountID == acc.FdAccountID && t.TransactionType == "Interest_Capitalized")
-                    .SumAsync(t => (decimal?)t.Amount) ?? 0m;
-                decimal alreadyAccrued = Math.Max(txProvisionSum, acc.LegacyAccruedInt) + txCapitalizedSum;
+                decimal legacyBaseInt = acc.IsLegacyAccount ? Math.Max(0m, acc.LegacyAccruedInt) : 0m;
+                decimal postMigrationInt = postMigrationIntByAcc.GetValueOrDefault(acc.FdAccountID);
+                decimal alreadyAccrued = Math.Round(legacyBaseInt + postMigrationInt, 2, MidpointRounding.AwayFromZero);
 
                 decimal effectivePrincipal = acc.DepositAmount;
                 if (req.CalculationMethod == "OnInterest")

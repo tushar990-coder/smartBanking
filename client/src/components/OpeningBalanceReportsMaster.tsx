@@ -56,6 +56,9 @@ interface SummaryModuleRow {
   balanceSide: string;
   accountCount: number;
   principalTotal: number;
+  rawPrincipalTotal?: number;
+  capitalizedInterestTotal?: number;
+  totalAccruedInterest?: number;
   secondaryTotal: number;
   secondaryLabel: string;
   combinedTotal: number;
@@ -63,6 +66,9 @@ interface SummaryModuleRow {
   difference: number;
   hasGlComparison: boolean;
   isMatched: boolean;
+  interestGlTotal?: number | null;
+  interestDifference?: number | null;
+  isInterestMatched?: boolean;
 }
 
 interface FinancialYearItem {
@@ -370,8 +376,10 @@ const OpeningBalanceReportsMaster: React.FC = () => {
           'शेवटची व्याज तारीख': fmtDateCell(r.lastInterestDate),
           'व्याज %': r.interestRate,
           'ठेव मुद्दल (₹)': Number(r.depositAmount || 0),
-          'साचलेले व्याज (₹)': Number(r.legacyAccruedInt || 0),
-          'कॅपिटलाइज्ड एकूण (₹)': Number(r.capitalizedTotal || 0),
+          'मुद्दलात जमा व्याज (₹)': Number(r.capitalizedInterest ?? 0),
+          'ठेव एकूण / FD GL (₹)': Number(r.capitalizedTotal || 0),
+          'देणे व्याज तरतूद (₹)': Number(r.provisionInterest ?? 0),
+          'एकूण साचलेले व्याज (₹)': Number(r.legacyAccruedInt || 0),
           'सध्याची शिल्लक (₹)': Number(r.currentBalance ?? 0),
           'मुदतपूर्ती तारीख': fmtDateCell(r.maturityDate),
           'मुदतपूर्ती रक्कम (₹)': Number(r.maturityAmount || 0),
@@ -841,6 +849,9 @@ const OpeningBalanceReportsMaster: React.FC = () => {
       const isPigmy = activeModule === 'pigmy';
       const isShare = activeModule === 'share';
       const fdPrincipalSum = isFd ? filteredRows.reduce((s, r) => s + Number(r.depositAmount || 0), 0) : 0;
+      const fdCapIntSum = isFd ? filteredRows.reduce((s, r) => s + Number(r.capitalizedInterest ?? 0), 0) : 0;
+      const fdProvIntSum = isFd ? filteredRows.reduce((s, r) => s + Number(r.provisionInterest ?? 0), 0) : 0;
+      const isUnfilteredFd = isFd && !selectedFilterId && !statusFilter && !searchTerm.trim();
       const shareCountSum = isShare ? filteredRows.reduce((s, r) => s + Number(r.shareCount || 0), 0) : 0;
       const shareCurrentSum = isShare ? filteredRows.reduce((s, r) => s + Number(r.currentShareAmount ?? 0), 0) : 0;
       const primaryAmount = isLoan
@@ -857,7 +868,7 @@ const OpeningBalanceReportsMaster: React.FC = () => {
       const secondaryAmount = isLoan
         ? filteredRows.reduce((s, r) => s + Number(r.interestBalance || 0), 0)
         : isFd
-        ? filteredRows.reduce((s, r) => s + Number(r.legacyAccruedInt || 0), 0)
+        ? fdProvIntSum
         : isRd
         ? filteredRows.reduce((s, r) => s + Number(r.legacyAccruedInt || 0), 0)
         : isPigmy
@@ -884,11 +895,20 @@ const OpeningBalanceReportsMaster: React.FC = () => {
             </div>
             <div className="border-r border-slate-300 pr-2">
               <span className="text-slate-500 block text-[9.5px] uppercase font-bold">
-                {isLoan ? 'आरंभिक मुद्दल बाकी (Dr)' : isFd ? 'कॅपिटलाइज्ड ठेव एकूण (Cr)' : isRd ? 'आरंभिक जमा मुद्दल (Cr)' : isPigmy ? 'आरंभिक पिग्मी शिल्लक (Cr)' : isShare ? 'आरंभिक भाग भांडवल (Cr)' : 'मुख्य आरंभिक शिल्लक / नावे'}
+                {isLoan ? 'आरंभिक मुद्दल बाकी (Dr)' : isFd ? 'ठेव एकूण / FD GL (Cr)' : isRd ? 'आरंभिक जमा मुद्दल (Cr)' : isPigmy ? 'आरंभिक पिग्मी शिल्लक (Cr)' : isShare ? 'आरंभिक भाग भांडवल (Cr)' : 'मुख्य आरंभिक शिल्लक / नावे'}
               </span>
               <strong className="text-emerald-800 font-mono text-xs">₹ {fmtCurrency(primaryAmount)}</strong>
               {isFd && (
-                <span className="block text-[9.5px] font-mono text-slate-600">मुद्दल: ₹ {fmtCurrency(fdPrincipalSum)}</span>
+                <>
+                  <span className="block text-[9.5px] font-mono text-slate-600">
+                    मुद्दल: ₹ {fmtCurrency(fdPrincipalSum)} + मुद्दलात व्याज: ₹ {fmtCurrency(fdCapIntSum)}
+                  </span>
+                  {isUnfilteredFd && t.fdLiabilityGl !== undefined && (
+                    <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(Number(t.fdLiabilityDiff || 0)) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                      FD GL: ₹ {fmtCurrency(Number(t.fdLiabilityGl || 0))} {Math.abs(Number(t.fdLiabilityDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.fdLiabilityDiff || 0))})`}
+                    </span>
+                  )}
+                </>
               )}
               {isShare && (
                 <span className="block text-[9.5px] font-mono text-slate-600">एकूण शेअर्स: {shareCountSum.toLocaleString('en-IN')}</span>
@@ -896,9 +916,14 @@ const OpeningBalanceReportsMaster: React.FC = () => {
             </div>
             <div>
               <span className="text-slate-500 block text-[9.5px] uppercase font-bold">
-                {isLoan ? 'आरंभिक व्याज बाकी' : (isFd || isRd) ? 'साचलेले व्याज (Accrued Int)' : isPigmy ? 'सध्याची पिग्मी शिल्लक' : isShare ? 'आरंभिक देय लाभांश (Cr)' : 'व्याज / जमा / सध्याची शिल्लक'}
+                {isLoan ? 'आरंभिक व्याज बाकी' : isFd ? 'देणे व्याज तरतूद (Provision Cr)' : isRd ? 'साचलेले व्याज (Accrued Int)' : isPigmy ? 'सध्याची पिग्मी शिल्लक' : isShare ? 'आरंभिक देय लाभांश (Cr)' : 'व्याज / जमा / सध्याची शिल्लक'}
               </span>
               <strong className="text-[#9A3412] font-mono text-xs">₹ {fmtCurrency(secondaryAmount)}</strong>
+              {isFd && isUnfilteredFd && t.fdPayableGl !== undefined && (
+                <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(Number(t.fdPayableDiff || 0)) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                  देणे व्याज GL: ₹ {fmtCurrency(Number(t.fdPayableGl || 0))} {Math.abs(Number(t.fdPayableDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.fdPayableDiff || 0))})`}
+                </span>
+              )}
               {isShare && (
                 <span className="block text-[9.5px] font-mono text-slate-600">सध्याचे भाग भांडवल: ₹ {fmtCurrency(shareCurrentSum)}</span>
               )}
@@ -955,11 +980,27 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                     {m.accountCount.toLocaleString('en-IN')}
                   </td>
                   <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-slate-900">
-                    ₹ {fmtCurrency(m.principalTotal)}
+                    <div>₹ {fmtCurrency(m.principalTotal)}</div>
+                    {m.moduleKey === 'fd' && Number(m.capitalizedInterestTotal || 0) > 0 && (
+                      <div className="text-[9px] font-normal text-slate-500">
+                        मुद्दल ₹{fmtCurrency(Number(m.rawPrincipalTotal || 0))} + व्याज ₹{fmtCurrency(Number(m.capitalizedInterestTotal || 0))}
+                      </div>
+                    )}
                   </td>
                   <td className="border border-slate-900 py-1 px-2 text-right font-mono text-[#7C2418]">
                     {m.secondaryTotal > 0 ? (
-                      <span title={m.secondaryLabel}>₹ {fmtCurrency(m.secondaryTotal)}</span>
+                      <div title={m.secondaryLabel}>
+                        <span>₹ {fmtCurrency(m.secondaryTotal)}</span>
+                        {m.moduleKey === 'fd' && m.interestGlTotal !== undefined && m.interestGlTotal !== null && (
+                          <div className={`text-[9px] font-bold ${m.isInterestMatched ? 'text-emerald-700' : 'text-rose-700'}`}>
+                            GL ₹{fmtCurrency(m.interestGlTotal)} {m.isInterestMatched ? '✓' : `(±₹${fmtCurrency(Math.abs(Number(m.interestDifference || 0)))})`}
+                          </div>
+                        )}
+                      </div>
+                    ) : m.moduleKey === 'fd' && Number(m.interestGlTotal || 0) > 0 ? (
+                      <div className="text-rose-700 text-[9.5px] font-bold" title={m.secondaryLabel}>
+                        ₹ 0.00 (GL: ₹{fmtCurrency(Number(m.interestGlTotal || 0))})
+                      </div>
                     ) : (
                       <span className="text-slate-400">-</span>
                     )}
@@ -1047,76 +1088,84 @@ const OpeningBalanceReportsMaster: React.FC = () => {
 
       case 'fd': {
         const sumDep = filteredRows.reduce((s, r) => s + Number(r.depositAmount || 0), 0);
-        const sumInt = filteredRows.reduce((s, r) => s + Number(r.legacyAccruedInt || 0), 0);
+        const sumCapInt = filteredRows.reduce((s, r) => s + Number(r.capitalizedInterest ?? 0), 0);
         const sumCap = filteredRows.reduce((s, r) => s + Number(r.capitalizedTotal || 0), 0);
+        const sumProvInt = filteredRows.reduce((s, r) => s + Number(r.provisionInterest ?? 0), 0);
         const sumMat = filteredRows.reduce((s, r) => s + Number(r.maturityAmount || 0), 0);
         return (
           <div className="overflow-x-auto">
-            <table className="cbs-table w-full border-collapse border border-slate-900 text-[11px]">
+            <table className="cbs-table w-full border-collapse border border-slate-900 text-[10.5px] leading-tight">
               <thead>
-                <tr className="bg-slate-100 text-slate-900 font-bold text-center">
-                  <th className="border border-slate-900 py-1.5 px-1 w-[3%]">#</th>
-                  <th className="border border-slate-900 py-1.5 px-2">पावती क्र. / जुनी</th>
-                  <th className="border border-slate-900 py-1.5 px-2 font-mono">CIF</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-left">खातेदाराचे नाव</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-left">योजना</th>
-                  <th className="border border-slate-900 py-1.5 px-1.5">ठेव तारीख</th>
-                  <th className="border border-slate-900 py-1.5 px-1">दर %</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-right">ठेव मुद्दल (₹)</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-right">साचलेले व्याज (₹)</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-right bg-amber-50/70">कॅपिटलाइज्ड एकूण (₹)</th>
-                  <th className="border border-slate-900 py-1.5 px-1.5">मुदत तारीख</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-right">मुदतपूर्ती (₹)</th>
-                  <th className="border border-slate-900 py-1.5 px-1">स्थिती</th>
+                <tr className="bg-slate-100 text-slate-900 font-bold text-center whitespace-nowrap">
+                  <th className="border border-slate-900 py-1 px-1 w-7">#</th>
+                  <th className="border border-slate-900 py-1 px-1.5">पावती क्र. / जुनी</th>
+                  <th className="border border-slate-900 py-1 px-1.5 font-mono">CIF</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-left">खातेदाराचे नाव</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-left">योजना</th>
+                  <th className="border border-slate-900 py-1 px-1">ठेव तारीख</th>
+                  <th className="border border-slate-900 py-1 px-1">दर %</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-right">ठेव मुद्दल (₹)</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-right text-emerald-900" title="मुद्दलात जमा झालेले चक्रवाढ व्याज (FD Liability GL)">मुद्दलात व्याज (₹)</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-right bg-amber-50/70" title="ठेव मुद्दल + मुद्दलात जमा व्याज (FD Liability GL)">ठेव एकूण (₹)</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-right text-[#7C2418]" title="केवळ व्याज तरतूद (देणे मुदत ठेव व्याज GL)">देणे व्याज तरतूद (₹)</th>
+                  <th className="border border-slate-900 py-1 px-1">मुदत तारीख</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-right">मुदतपूर्ती (₹)</th>
+                  <th className="border border-slate-900 py-1 px-1">स्थिती</th>
                 </tr>
               </thead>
               <tbody>
                 {filteredRows.map((r, i) => (
                   <tr key={r.id || i} className="hover:bg-slate-50">
-                    <td className="border border-slate-900 py-1 px-1 text-center font-mono">{i + 1}</td>
-                    <td className="border border-slate-900 py-1 px-2 text-center font-mono">
+                    <td className="border border-slate-900 py-0.5 px-1 text-center font-mono whitespace-nowrap">{i + 1}</td>
+                    <td className="border border-slate-900 py-0.5 px-1.5 text-center font-mono whitespace-nowrap">
                       {r.legacyAccountNo ? (
                         <>
-                          <div className="font-extrabold text-[#7C2418] text-[11px]">जुनी: {r.legacyAccountNo}</div>
-                          <div className="text-[9.5px] text-slate-600">{r.accountNo}</div>
+                          <div className="font-extrabold text-[#7C2418] text-[10.5px]">जुनी: {r.legacyAccountNo}</div>
+                          <div className="text-[9px] text-slate-600">{r.accountNo}</div>
                         </>
                       ) : (
                         <span className="font-bold">{r.accountNo}</span>
                       )}
                     </td>
-                    <td className="border border-slate-900 py-1 px-2 text-center font-mono font-bold text-[#5A1A14]">{r.cifNo || '-'}</td>
-                    <td className="border border-slate-900 py-1 px-2 font-semibold">{r.customerName}</td>
-                    <td className="border border-slate-900 py-1 px-2">
-                      <div>{r.schemeName}</div>
+                    <td className="border border-slate-900 py-0.5 px-1.5 text-center font-mono font-bold text-[#5A1A14] whitespace-nowrap">{r.cifNo || '-'}</td>
+                    <td className="border border-slate-900 py-0.5 px-1.5 font-semibold whitespace-nowrap max-w-[175px] truncate print:whitespace-normal print:max-w-none" title={r.customerName}>{r.customerName}</td>
+                    <td className="border border-slate-900 py-0.5 px-1.5 whitespace-nowrap">
+                      <div className="max-w-[145px] truncate print:whitespace-normal print:max-w-none" title={r.schemeName}>{r.schemeName}</div>
                       <div className="text-[9px] text-slate-500 font-mono">
-                        {r.schemeCode ? `${r.schemeCode} • ` : ''}{r.isCompound ? 'चक्रवाढ' : 'साधे'}
+                        {r.schemeCode ? `${r.schemeCode} • ` : ''}{r.isCompound ? 'चक्रवाढ (मुद्दलात)' : 'साधे (तरतूद)'}
                       </div>
                     </td>
-                    <td className="border border-slate-900 py-1 px-1.5 text-center font-mono">{fmtDateCell(r.openingDate)}</td>
-                    <td className="border border-slate-900 py-1 px-1 text-center font-mono">{r.interestRate}%</td>
-                    <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-emerald-800">{fmtCurrency(r.depositAmount)}</td>
-                    <td className="border border-slate-900 py-1 px-2 text-right font-mono text-[#7C2418]">{fmtCurrency(r.legacyAccruedInt)}</td>
-                    <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-amber-950 bg-amber-50/30">{fmtCurrency(r.capitalizedTotal)}</td>
-                    <td className="border border-slate-900 py-1 px-1.5 text-center font-mono">{fmtDateCell(r.maturityDate)}</td>
-                    <td className="border border-slate-900 py-1 px-2 text-right font-mono">{fmtCurrency(r.maturityAmount)}</td>
-                    <td className="border border-slate-900 py-1 px-1 text-center text-[10px] font-bold">
+                    <td className="border border-slate-900 py-0.5 px-1 text-center font-mono whitespace-nowrap">{fmtDateCell(r.openingDate)}</td>
+                    <td className="border border-slate-900 py-0.5 px-1 text-center font-mono whitespace-nowrap">{r.interestRate}%</td>
+                    <td className="border border-slate-900 py-0.5 px-1.5 text-right font-mono font-bold text-slate-900 whitespace-nowrap">{fmtCurrency(r.depositAmount)}</td>
+                    <td className="border border-slate-900 py-0.5 px-1.5 text-right font-mono text-emerald-800 whitespace-nowrap">
+                      {Number(r.capitalizedInterest || 0) > 0 ? fmtCurrency(r.capitalizedInterest) : <span className="text-slate-400">0.00</span>}
+                    </td>
+                    <td className="border border-slate-900 py-0.5 px-1.5 text-right font-mono font-bold text-amber-950 bg-amber-50/30 whitespace-nowrap">{fmtCurrency(r.capitalizedTotal)}</td>
+                    <td className="border border-slate-900 py-0.5 px-1.5 text-right font-mono text-[#7C2418] whitespace-nowrap">
+                      {Number(r.provisionInterest || 0) > 0 ? fmtCurrency(r.provisionInterest) : <span className="text-slate-400">0.00</span>}
+                    </td>
+                    <td className="border border-slate-900 py-0.5 px-1 text-center font-mono whitespace-nowrap">{fmtDateCell(r.maturityDate)}</td>
+                    <td className="border border-slate-900 py-0.5 px-1.5 text-right font-mono whitespace-nowrap">{fmtCurrency(r.maturityAmount)}</td>
+                    <td className="border border-slate-900 py-0.5 px-1 text-center text-[9.5px] font-bold whitespace-nowrap">
                       <div>{r.status}</div>
                       {r.currentStatus && r.currentStatus !== r.status && (
-                        <div className="text-[9px] font-semibold text-rose-700">सध्या: {r.currentStatus}</div>
+                        <div className="text-[8.5px] font-semibold text-rose-700">सध्या: {r.currentStatus}</div>
                       )}
                     </td>
                   </tr>
                 ))}
               </tbody>
               <tfoot>
-                <tr className="bg-slate-100 font-bold border-t-2 border-slate-900">
-                  <td colSpan={7} className="border border-slate-900 py-1.5 px-2 text-right">एकूण FD आरंभिक शिल्लक ({filteredRows.length} पावत्या):</td>
-                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-emerald-900">₹ {fmtCurrency(sumDep)}</td>
-                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-bold text-[#7C2418]">₹ {fmtCurrency(sumInt)}</td>
-                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-amber-950 bg-amber-100/60">₹ {fmtCurrency(sumCap)}</td>
-                  <td className="border border-slate-900 py-1.5 px-1"></td>
-                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-bold">₹ {fmtCurrency(sumMat)}</td>
-                  <td className="border border-slate-900 py-1.5 px-1"></td>
+                <tr className="bg-slate-100 font-bold border-t-2 border-slate-900 whitespace-nowrap">
+                  <td colSpan={7} className="border border-slate-900 py-1 px-2 text-right">एकूण FD आरंभिक शिल्लक ({filteredRows.length} पावत्या):</td>
+                  <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-black text-slate-950">₹ {fmtCurrency(sumDep)}</td>
+                  <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-bold text-emerald-900">₹ {fmtCurrency(sumCapInt)}</td>
+                  <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-black text-amber-950 bg-amber-100/60">₹ {fmtCurrency(sumCap)}</td>
+                  <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-bold text-[#7C2418]">₹ {fmtCurrency(sumProvInt)}</td>
+                  <td className="border border-slate-900 py-1 px-1"></td>
+                  <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-bold">₹ {fmtCurrency(sumMat)}</td>
+                  <td className="border border-slate-900 py-1 px-1"></td>
                 </tr>
               </tfoot>
             </table>

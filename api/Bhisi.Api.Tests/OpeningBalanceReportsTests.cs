@@ -1766,15 +1766,20 @@ namespace Bhisi.Api.Tests
 
             var ctrl = CreateController(db, branchId: 1, isHo: true);
 
-            // 1. Summary MUST count only FD 1001 + FD 1002 (exclude pre-cutoff closed FD 1003) and reconcile GL ₹84,000 with ₹0 diff
+            // 1. Summary MUST count only FD 1001 + FD 1002 (exclude pre-cutoff closed FD 1003) and reconcile BOTH FD Liability GL (₹84,000) & Interest Payable GL (₹1,500) with ₹0 diff!
             var summaryJson = ParseJson(await ctrl.GetSummary(branchId: 1, financialYearId: 1));
             var fdCard = summaryJson.GetProperty("modules").EnumerateArray().First(m => m.GetProperty("moduleKey").GetString() == "fd");
             Assert.Equal(2, fdCard.GetProperty("accountCount").GetInt32());
-            Assert.Equal(80000m, fdCard.GetProperty("principalTotal").GetDecimal());
-            Assert.Equal(5500m, fdCard.GetProperty("secondaryTotal").GetDecimal());
+            Assert.Equal(84000m, fdCard.GetProperty("principalTotal").GetDecimal());
+            Assert.Equal(80000m, fdCard.GetProperty("rawPrincipalTotal").GetDecimal());
+            Assert.Equal(4000m, fdCard.GetProperty("capitalizedInterestTotal").GetDecimal());
+            Assert.Equal(1500m, fdCard.GetProperty("secondaryTotal").GetDecimal());
             Assert.Equal(84000m, fdCard.GetProperty("glOpeningTotal").GetDecimal());
             Assert.Equal(0m, fdCard.GetProperty("difference").GetDecimal());
             Assert.True(fdCard.GetProperty("isMatched").GetBoolean());
+            Assert.Equal(1500m, fdCard.GetProperty("interestGlTotal").GetDecimal());
+            Assert.Equal(0m, fdCard.GetProperty("interestDifference").GetDecimal());
+            Assert.True(fdCard.GetProperty("isInterestMatched").GetBoolean());
 
             // 2. status="Active" MUST include both FD 1001 & FD 1002 (both Active on 31/03/2026), with currentBalance=0 and currentStatus="Closed"/"Renewed"
             var activeJson = ParseJson(await ctrl.GetModuleReport("fd", branchId: 1, financialYearId: 1, status: "Active"));
@@ -1981,6 +1986,253 @@ namespace Bhisi.Api.Tests
             Assert.Equal("नवीन वारस", reloaded.NomineeName);
             Assert.Equal(50000m, reloaded.DepositAmount);
             Assert.Equal(2000m, reloaded.LegacyAccruedInt);
+        }
+
+        [Fact]
+        public async Task FdOpeningBalance_InitialOB_MixedOnInterestAndOnPrincipal_SplitsCapitalizedAndProvision_MatchesBothGLs()
+        {
+            using var db = CreateDbContext(nameof(FdOpeningBalance_InitialOB_MixedOnInterestAndOnPrincipal_SplitsCapitalizedAndProvision_MatchesBothGLs));
+
+            db.FinancialYears.Add(new FinancialYear
+            {
+                FinancialYearID = 1, YearCode = "2026-27", StartDate = new DateTime(2026, 4, 1), EndDate = new DateTime(2027, 3, 31), IsActive = true
+            });
+            db.Branches.Add(new Branch { BranchID = 1, BranchCode = "HO", BranchName = "मुख्य शाखा", BranchType = "HeadOffice", IsActive = true });
+            db.AccountGroups.Add(new AccountGroup { GroupID = 2, GroupName = "ठेवी", NatureOfGroup = "Liabilities", DisplayOrder = 1 });
+            db.Ledgers.AddRange(
+                new Ledger { LedgerID = 601, LedgerCode = "FDL", LedgerName = "मुदत ठेव दायित्व", GroupID = 2, AccountType = "FD", IsActive = true },
+                new Ledger { LedgerID = 602, LedgerCode = "FDP", LedgerName = "देणे मुदत ठेव व्याज", GroupID = 2, AccountType = "Liabilities", IsActive = true }
+            );
+            db.FdSchemes.AddRange(
+                new FdScheme { FdSchemeID = 51, SchemeCode = "FD-C", SchemeName = "दामदुप्पट चक्रवाढ", InterestPostingMethod = "On Interest", DurationMonths = 60, InterestRate = 9m, FdLiabilityLedgerID = 601, InterestPayableLedgerID = 602, IsActive = true },
+                new FdScheme { FdSchemeID = 52, SchemeCode = "FD-S", SchemeName = "साधारण मुदत ठेव", InterestPostingMethod = "On Principal", DurationMonths = 24, InterestRate = 8m, FdLiabilityLedgerID = 601, InterestPayableLedgerID = 602, IsActive = true }
+            );
+            db.Customers.AddRange(
+                new Customer { CustomerID = 1, BranchID = 1, CIFNo = "CIF000001", FirstName = "राजेश", LastName = "पाटील" },
+                new Customer { CustomerID = 2, BranchID = 1, CIFNo = "CIF000002", FirstName = "सुनीता", LastName = "देशमुख" }
+            );
+            db.FdAccounts.AddRange(
+                new FdAccount
+                {
+                    FdAccountID = 1401, BranchID = 1, FinancialYearID = 1, CustomerID = 1, FdSchemeID = 51,
+                    AccountNo = "00100200001401", OpeningDate = new DateTime(2024, 4, 1), MaturityDate = new DateTime(2029, 4, 1),
+                    InterestRate = 9m, DepositAmount = 100000m, LegacyAccruedInt = 15000m, MaturityAmount = 200000m,
+                    IsLegacyAccount = true, Status = "Active"
+                },
+                new FdAccount
+                {
+                    FdAccountID = 1402, BranchID = 1, FinancialYearID = 1, CustomerID = 2, FdSchemeID = 52,
+                    AccountNo = "00100200001402", OpeningDate = new DateTime(2025, 4, 1), MaturityDate = new DateTime(2027, 4, 1),
+                    InterestRate = 8m, DepositAmount = 100000m, LegacyAccruedInt = 10000m, MaturityAmount = 116000m,
+                    IsLegacyAccount = true, Status = "Active"
+                }
+            );
+            db.BranchLedgerOpeningBalances.AddRange(
+                new BranchLedgerOpeningBalance { BranchLedgerOpeningBalanceID = 1, BranchID = 1, FinancialYearID = 1, LedgerID = 601, OpeningBalance = 215000m, OpeningBalanceType = "Cr" },
+                new BranchLedgerOpeningBalance { BranchLedgerOpeningBalanceID = 2, BranchID = 1, FinancialYearID = 1, LedgerID = 602, OpeningBalance = 10000m, OpeningBalanceType = "Cr" }
+            );
+            await db.SaveChangesAsync();
+
+            var ctrl = CreateController(db, branchId: 1, isHo: true);
+            var modJson = ParseJson(await ctrl.GetModuleReport("fd", branchId: 1, financialYearId: 1));
+            var totals = modJson.GetProperty("totals");
+            Assert.Equal(200000m, totals.GetProperty("depositAmount").GetDecimal());
+            Assert.Equal(15000m, totals.GetProperty("capitalizedInterest").GetDecimal());
+            Assert.Equal(10000m, totals.GetProperty("provisionInterest").GetDecimal());
+            Assert.Equal(215000m, totals.GetProperty("capitalizedTotal").GetDecimal());
+            Assert.Equal(215000m, totals.GetProperty("fdLiabilityGl").GetDecimal());
+            Assert.Equal(0m, totals.GetProperty("fdLiabilityDiff").GetDecimal());
+            Assert.Equal(10000m, totals.GetProperty("fdPayableGl").GetDecimal());
+            Assert.Equal(0m, totals.GetProperty("fdPayableDiff").GetDecimal());
+
+            var rows = modJson.GetProperty("rows").EnumerateArray().ToList();
+            var r1 = rows.First(r => r.GetProperty("id").GetInt32() == 1401);
+            Assert.Equal(15000m, r1.GetProperty("capitalizedInterest").GetDecimal());
+            Assert.Equal(0m, r1.GetProperty("provisionInterest").GetDecimal());
+            Assert.Equal(115000m, r1.GetProperty("capitalizedTotal").GetDecimal());
+
+            var r2 = rows.First(r => r.GetProperty("id").GetInt32() == 1402);
+            Assert.Equal(0m, r2.GetProperty("capitalizedInterest").GetDecimal());
+            Assert.Equal(10000m, r2.GetProperty("provisionInterest").GetDecimal());
+            Assert.Equal(100000m, r2.GetProperty("capitalizedTotal").GetDecimal());
+        }
+
+        [Fact]
+        public async Task FdOpeningBalance_AsOfSnapshot_AfterPrincipalAndProvisionInterestPosting_MatchesBothGLs()
+        {
+            using var db = CreateDbContext(nameof(FdOpeningBalance_AsOfSnapshot_AfterPrincipalAndProvisionInterestPosting_MatchesBothGLs));
+
+            db.FinancialYears.AddRange(
+                new FinancialYear { FinancialYearID = 1, YearCode = "2026-27", StartDate = new DateTime(2026, 4, 1), EndDate = new DateTime(2027, 3, 31), IsActive = true },
+                new FinancialYear { FinancialYearID = 2, YearCode = "2027-28", StartDate = new DateTime(2027, 4, 1), EndDate = new DateTime(2028, 3, 31), IsActive = false }
+            );
+            db.Branches.Add(new Branch { BranchID = 1, BranchCode = "HO", BranchName = "मुख्य शाखा", BranchType = "HeadOffice", IsActive = true });
+            db.AccountGroups.AddRange(
+                new AccountGroup { GroupID = 2, GroupName = "ठेवी", NatureOfGroup = "Liabilities", DisplayOrder = 1 },
+                new AccountGroup { GroupID = 4, GroupName = "खर्च", NatureOfGroup = "Expenses", DisplayOrder = 2 }
+            );
+            db.Ledgers.AddRange(
+                new Ledger { LedgerID = 611, LedgerCode = "FDL", LedgerName = "मुदत ठेव दायित्व", GroupID = 2, AccountType = "FD", IsActive = true },
+                new Ledger { LedgerID = 612, LedgerCode = "FDP", LedgerName = "देणे मुदत ठेव व्याज", GroupID = 2, AccountType = "Liabilities", IsActive = true },
+                new Ledger { LedgerID = 613, LedgerCode = "FDE", LedgerName = "मुदत ठेव व्याज खर्च", GroupID = 4, AccountType = "Expense", IsActive = true }
+            );
+            db.FdSchemes.AddRange(
+                new FdScheme { FdSchemeID = 53, SchemeCode = "FD-C", SchemeName = "चक्रवाढ ठेव", InterestPostingMethod = "On Interest", DurationMonths = 36, InterestRate = 9m, FdLiabilityLedgerID = 611, InterestPayableLedgerID = 612, InterestExpenseLedgerID = 613, IsActive = true },
+                new FdScheme { FdSchemeID = 54, SchemeCode = "FD-S", SchemeName = "साधे ठेव", InterestPostingMethod = "On Principal", DurationMonths = 36, InterestRate = 8m, FdLiabilityLedgerID = 611, InterestPayableLedgerID = 612, InterestExpenseLedgerID = 613, IsActive = true }
+            );
+            db.Customers.Add(new Customer { CustomerID = 1, BranchID = 1, CIFNo = "CIF000001", FirstName = "महेश", LastName = "जाधव" });
+
+            // Baseline 31/03/2026: FD 1501 (On Interest ₹50,000 + ₹5,000 = ₹55,000 FD GL), FD 1502 (On Principal ₹40,000 FD GL + ₹2,000 Payable GL)
+            db.FdAccounts.AddRange(
+                new FdAccount
+                {
+                    FdAccountID = 1501, BranchID = 1, FinancialYearID = 1, CustomerID = 1, FdSchemeID = 53,
+                    AccountNo = "00100200001501", OpeningDate = new DateTime(2025, 4, 1), MaturityDate = new DateTime(2028, 4, 1),
+                    InterestRate = 9m, DepositAmount = 50000m, LegacyAccruedInt = 5000m, MaturityAmount = 70000m, IsLegacyAccount = true, Status = "Active"
+                },
+                new FdAccount
+                {
+                    FdAccountID = 1502, BranchID = 1, FinancialYearID = 1, CustomerID = 1, FdSchemeID = 54,
+                    AccountNo = "00100200001502", OpeningDate = new DateTime(2025, 4, 1), MaturityDate = new DateTime(2028, 4, 1),
+                    InterestRate = 8m, DepositAmount = 40000m, LegacyAccruedInt = 2000m, MaturityAmount = 50000m, IsLegacyAccount = true, Status = "Active"
+                }
+            );
+            db.BranchLedgerOpeningBalances.AddRange(
+                new BranchLedgerOpeningBalance { BranchLedgerOpeningBalanceID = 1, BranchID = 1, FinancialYearID = 1, LedgerID = 611, OpeningBalance = 95000m, OpeningBalanceType = "Cr" },
+                new BranchLedgerOpeningBalance { BranchLedgerOpeningBalanceID = 2, BranchID = 1, FinancialYearID = 1, LedgerID = 612, OpeningBalance = 2000m, OpeningBalanceType = "Cr" }
+            );
+
+            // Live FY 2026-27 Interest Posting Runs:
+            // 1) JV-FD-CAP (Principal target): ₹4,500 Cr to FD Liability GL (611)
+            // 2) JV-FD-PROV (Provision target): ₹3,200 Cr to Interest Payable GL (612)
+            db.Vouchers.AddRange(
+                new Voucher
+                {
+                    VoucherID = 15001, BranchID = 1, VoucherNo = "JV-FD-CAP-BR1-20270331", VoucherType = "Journal",
+                    VoucherDate = new DateTime(2027, 3, 31), TotalAmount = 4500m, Status = "Approved",
+                    VoucherDetails = new List<VoucherDetail>
+                    {
+                        new VoucherDetail { LedgerID = 613, DrCr = "Dr", Amount = 4500m },
+                        new VoucherDetail { LedgerID = 611, DrCr = "Cr", Amount = 4500m }
+                    }
+                },
+                new Voucher
+                {
+                    VoucherID = 15002, BranchID = 1, VoucherNo = "JV-FD-PROV-BR1-20270331", VoucherType = "Journal",
+                    VoucherDate = new DateTime(2027, 3, 31), TotalAmount = 3200m, Status = "Approved",
+                    VoucherDetails = new List<VoucherDetail>
+                    {
+                        new VoucherDetail { LedgerID = 613, DrCr = "Dr", Amount = 3200m },
+                        new VoucherDetail { LedgerID = 612, DrCr = "Cr", Amount = 3200m }
+                    }
+                }
+            );
+            db.FdInterestAccruals.AddRange(
+                new FdInterestAccrual { AccrualID = 15001, BranchID = 1, FinancialYearID = 1, FdAccountID = 1501, VoucherID = 15001, AccrualDate = new DateTime(2027, 3, 31), CalculatedDays = 365, InterestAmount = 4500m, IsPosted = true, PostingTarget = "Principal" },
+                new FdInterestAccrual { AccrualID = 15002, BranchID = 1, FinancialYearID = 1, FdAccountID = 1502, VoucherID = 15002, AccrualDate = new DateTime(2027, 3, 31), CalculatedDays = 365, InterestAmount = 3200m, IsPosted = true, PostingTarget = "Provision" }
+            );
+            await db.SaveChangesAsync();
+
+            // Check FY 2027-28 OB (31/03/2027 As-Of):
+            // FD Liability GL = 95,000 + 4,500 = 99,500 | Interest Payable GL = 2,000 + 3,200 = 5,200
+            var ctrl = CreateController(db, branchId: 1, isHo: true);
+            var summaryJson = ParseJson(await ctrl.GetSummary(branchId: 1, financialYearId: 2));
+            var fdCard = summaryJson.GetProperty("modules").EnumerateArray().First(m => m.GetProperty("moduleKey").GetString() == "fd");
+            Assert.Equal(99500m, fdCard.GetProperty("principalTotal").GetDecimal());
+            Assert.Equal(90000m, fdCard.GetProperty("rawPrincipalTotal").GetDecimal());
+            Assert.Equal(9500m, fdCard.GetProperty("capitalizedInterestTotal").GetDecimal());
+            Assert.Equal(5200m, fdCard.GetProperty("secondaryTotal").GetDecimal());
+            Assert.Equal(99500m, fdCard.GetProperty("glOpeningTotal").GetDecimal());
+            Assert.Equal(0m, fdCard.GetProperty("difference").GetDecimal());
+            Assert.True(fdCard.GetProperty("isMatched").GetBoolean());
+            Assert.Equal(5200m, fdCard.GetProperty("interestGlTotal").GetDecimal());
+            Assert.Equal(0m, fdCard.GetProperty("interestDifference").GetDecimal());
+            Assert.True(fdCard.GetProperty("isInterestMatched").GetBoolean());
+        }
+
+        [Fact]
+        public async Task FdOpeningBalance_AsOfSnapshot_ExcludesOrphanDeletedVoucherAccruals_AndPendingVouchers()
+        {
+            using var db = CreateDbContext(nameof(FdOpeningBalance_AsOfSnapshot_ExcludesOrphanDeletedVoucherAccruals_AndPendingVouchers));
+
+            db.FinancialYears.AddRange(
+                new FinancialYear { FinancialYearID = 1, YearCode = "2026-27", StartDate = new DateTime(2026, 4, 1), EndDate = new DateTime(2027, 3, 31), IsActive = true },
+                new FinancialYear { FinancialYearID = 2, YearCode = "2027-28", StartDate = new DateTime(2027, 4, 1), EndDate = new DateTime(2028, 3, 31), IsActive = false }
+            );
+            db.Branches.Add(new Branch { BranchID = 1, BranchCode = "HO", BranchName = "मुख्य शाखा", BranchType = "HeadOffice", IsActive = true });
+            db.FdSchemes.Add(new FdScheme { FdSchemeID = 55, SchemeCode = "FD1", SchemeName = "मुदत ठेव", InterestPostingMethod = "On Principal", DurationMonths = 24, InterestRate = 8m, IsActive = true });
+            db.Customers.Add(new Customer { CustomerID = 1, BranchID = 1, CIFNo = "CIF000001", FirstName = "संजय", LastName = "शिंदे" });
+            db.FdAccounts.Add(new FdAccount
+            {
+                FdAccountID = 1601, BranchID = 1, FinancialYearID = 1, CustomerID = 1, FdSchemeID = 55,
+                AccountNo = "00100200001601", OpeningDate = new DateTime(2025, 4, 1), MaturityDate = new DateTime(2028, 4, 1),
+                InterestRate = 8m, DepositAmount = 50000m, LegacyAccruedInt = 1000m, MaturityAmount = 60000m, IsLegacyAccount = true, Status = "Active"
+            });
+            // Voucher 16001 is Pending -> excluded. Voucher 99999 does NOT exist (deleted orphan!) -> MUST ALSO be excluded!
+            db.Vouchers.Add(new Voucher
+            {
+                VoucherID = 16001, BranchID = 1, VoucherNo = "JV-FD-PROV-PENDING", VoucherType = "Journal",
+                VoucherDate = new DateTime(2026, 12, 31), TotalAmount = 2000m, Status = "Pending"
+            });
+            db.FdInterestAccruals.AddRange(
+                new FdInterestAccrual { AccrualID = 16001, BranchID = 1, FinancialYearID = 1, FdAccountID = 1601, VoucherID = 16001, AccrualDate = new DateTime(2026, 12, 31), CalculatedDays = 90, InterestAmount = 2000m, IsPosted = true, PostingTarget = "Provision" },
+                new FdInterestAccrual { AccrualID = 16002, BranchID = 1, FinancialYearID = 1, FdAccountID = 1601, VoucherID = 99999, AccrualDate = new DateTime(2026, 9, 30), CalculatedDays = 90, InterestAmount = 1800m, IsPosted = true, PostingTarget = "Principal" }
+            );
+            await db.SaveChangesAsync();
+
+            var ctrl = CreateController(db, branchId: 1, isHo: true);
+            var fy2Json = ParseJson(await ctrl.GetModuleReport("fd", branchId: 1, financialYearId: 2));
+            var row = fy2Json.GetProperty("rows").EnumerateArray().Single();
+
+            // ONLY LegacyAccruedInt ₹1,000 remains (both Pending ₹2,000 and Orphan Deleted-Voucher ₹1,800 excluded!)
+            Assert.Equal(0m, row.GetProperty("capitalizedInterest").GetDecimal());
+            Assert.Equal(1000m, row.GetProperty("provisionInterest").GetDecimal());
+            Assert.Equal(50000m, row.GetProperty("capitalizedTotal").GetDecimal());
+        }
+
+        [Fact]
+        public async Task CalculateInterestPreview_LegacyCompoundFd_DoesNotDoubleCountLegacyAccruedInt()
+        {
+            using var db = CreateDbContext(nameof(CalculateInterestPreview_LegacyCompoundFd_DoesNotDoubleCountLegacyAccruedInt));
+
+            db.Branches.Add(new Branch { BranchID = 1, BranchCode = "HO", BranchName = "मुख्य शाखा", BranchType = "HeadOffice", IsActive = true });
+            db.FdSchemes.Add(new FdScheme { FdSchemeID = 56, SchemeCode = "FD-C", SchemeName = "दामदुप्पट ठेव", InterestPostingMethod = "On Interest", DurationMonths = 60, InterestRate = 10m, IsActive = true });
+            db.Customers.Add(new Customer { CustomerID = 1, BranchID = 1, CIFNo = "CIF000001", FirstName = "अमित", LastName = "कुलकर्णी" });
+            db.FdAccounts.Add(new FdAccount
+            {
+                FdAccountID = 1701, BranchID = 1, FinancialYearID = 1, CustomerID = 1, FdSchemeID = 56,
+                AccountNo = "00100200001701", OpeningDate = new DateTime(2024, 4, 1), MaturityDate = new DateTime(2029, 4, 1),
+                LastInterestPostingDate = new DateTime(2026, 3, 31),
+                InterestRate = 10m, DepositAmount = 100000m, LegacyAccruedInt = 15000m, MaturityAmount = 200000m,
+                IsLegacyAccount = true, Status = "Active"
+            });
+            // Migration created JV-FD-OP-* voucher + Interest_Capitalized transaction of ₹15,000 (mirroring CreateOpeningBalance)
+            db.Vouchers.Add(new Voucher
+            {
+                VoucherID = 17001, BranchID = 1, VoucherNo = "JV-FD-OP-00100200001701", VoucherType = "Journal",
+                VoucherDate = new DateTime(2024, 4, 1), TotalAmount = 115000m, Status = "Approved"
+            });
+            db.FdTransactions.Add(new FdTransaction
+            {
+                FdTransactionID = 17001, BranchID = 1, FinancialYearID = 1, FdAccountID = 1701, VoucherID = 17001,
+                TransactionDate = new DateTime(2026, 3, 31), TransactionType = "Interest_Capitalized", DebitCredit = "Cr", Amount = 15000m
+            });
+            await db.SaveChangesAsync();
+
+            var fdCtrl = new FdAccountsController(db) { ControllerContext = CreateController(db, branchId: 1, isHo: true).ControllerContext };
+            var res = await fdCtrl.CalculateInterestPreview(new FdInterestPreviewRequestDto
+            {
+                BranchID = 1,
+                AccrualDate = new DateTime(2026, 6, 30),
+                CalculationMethod = "OnInterest"
+            });
+            var ok = Assert.IsType<OkObjectResult>(res);
+            var items = Assert.IsAssignableFrom<IEnumerable<FdInterestPreviewItemDto>>(ok.Value).ToList();
+            var item = Assert.Single(items);
+
+            // MUST be ₹15,000 (NOT double-counted ₹30,000!) and EffectivePrincipal MUST be ₹1,15,000 (NOT ₹1,30,000!)
+            Assert.Equal(15000m, item.AlreadyAccruedInterest);
+            Assert.Equal(115000m, item.EffectivePrincipal);
         }
     }
 }

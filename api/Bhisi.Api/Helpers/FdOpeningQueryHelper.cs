@@ -27,6 +27,8 @@ namespace Bhisi.Api.Helpers
         public DateTime? LastInterestPostingDate { get; set; }
         public decimal InterestRate { get; set; }
         public decimal DepositAmount { get; set; }
+        public decimal CapitalizedInterest { get; set; }
+        public decimal ProvisionInterest { get; set; }
         public decimal AccruedInterest { get; set; }
         public decimal CapitalizedTotal { get; set; }
         public decimal CurrentBalance { get; set; }
@@ -353,7 +355,9 @@ namespace Bhisi.Api.Helpers
                     isCompound = false;
                 }
 
-                decimal capTotal = isCompound ? Math.Round(depAmt + accruedInt, 2, MidpointRounding.AwayFromZero) : depAmt;
+                decimal capInt = isCompound ? accruedInt : 0m;
+                decimal provInt = isCompound ? 0m : accruedInt;
+                decimal capTotal = Math.Round(depAmt + capInt, 2, MidpointRounding.AwayFromZero);
                 string statusAsOf = ComputeStatusAsOf(liveStatus, f.MaturityDate, initialCutoffDate.Date);
                 decimal currentBal = isLive ? capTotal : 0m;
 
@@ -376,6 +380,8 @@ namespace Bhisi.Api.Helpers
                     LastInterestPostingDate = f.LastInterestPostingDate?.Date,
                     InterestRate = f.InterestRate,
                     DepositAmount = depAmt,
+                    CapitalizedInterest = capInt,
+                    ProvisionInterest = provInt,
                     AccruedInterest = accruedInt,
                     CapitalizedTotal = capTotal,
                     CurrentBalance = currentBal,
@@ -412,7 +418,7 @@ namespace Bhisi.Api.Helpers
             var accounts = new List<(
                 int FdAccountID, string AccountNo, string? LegacyAccountNumber, string? ReceiptNo, int? LegacyAccountId,
                 string CifNo, string FirstName, string MiddleName, string LastName, string BranchName,
-                int FdSchemeID, string SchemeCode, string SchemeName, string? PostingMethod,
+                int FdSchemeID, string SchemeCode, string SchemeName, string? PostingMethod, int? FdLiabilityLedgerID,
                 DateTime OpeningDate, DateTime MaturityDate, DateTime? LastInterestPostingDate,
                 decimal InterestRate, decimal DepositAmount, decimal LegacyAccruedInt, decimal MaturityAmount,
                 bool IsLegacyAccount, string Status)>();
@@ -438,6 +444,7 @@ namespace Bhisi.Api.Helpers
                         SchemeCode = f.FdScheme != null ? (f.FdScheme.SchemeCode ?? "") : "",
                         SchemeName = f.FdScheme != null ? f.FdScheme.SchemeName : "मुदत ठेव योजना",
                         PostingMethod = f.FdScheme != null ? f.FdScheme.InterestPostingMethod : null,
+                        FdLiabilityLedgerID = f.FdScheme != null ? f.FdScheme.FdLiabilityLedgerID : null,
                         f.OpeningDate,
                         f.MaturityDate,
                         f.LastInterestPostingDate,
@@ -455,33 +462,167 @@ namespace Bhisi.Api.Helpers
                     accounts.Add((
                         r.FdAccountID, r.AccountNo ?? "", r.LegacyAccountNumber, r.ReceiptNo, r.LegacyAccountId,
                         r.CifNo ?? "", r.FirstName ?? "", r.MiddleName ?? "", r.LastName ?? "", r.BranchName ?? "मुख्य शाखा",
-                        r.FdSchemeID, r.SchemeCode ?? "", r.SchemeName ?? "मुदत ठेव योजना", r.PostingMethod,
+                        r.FdSchemeID, r.SchemeCode ?? "", r.SchemeName ?? "मुदत ठेव योजना", r.PostingMethod, r.FdLiabilityLedgerID,
                         r.OpeningDate.Date, r.MaturityDate.Date, r.LastInterestPostingDate?.Date,
                         r.InterestRate, r.DepositAmount, r.LegacyAccruedInt, r.MaturityAmount,
                         r.IsLegacyAccount, r.Status ?? "Active"));
                 }
             }
 
-            // Aggregate approved post-migration FdInterestAccruals up to targetAsOfDate
+            // Pre-v2.6.50 compound closure split lookup for non-live legacy accounts that were still open on targetAsOfDate
+            var nonLiveLegacyIds = accounts
+                .Where(a => a.IsLegacyAccount && !FdDepositQueryHelper.IsLiveDepositStatus(a.Status))
+                .Select(a => a.FdAccountID)
+                .ToList();
+            var closedLiabilityDebitsByAccount = new Dictionary<int, decimal>();
+            if (nonLiveLegacyIds.Count > 0)
+            {
+                var liabByAcc = accounts.ToDictionary(c => c.FdAccountID, c => c.FdLiabilityLedgerID ?? 0);
+                for (int i = 0; i < nonLiveLegacyIds.Count; i += 1000)
+                {
+                    var chunk = nonLiveLegacyIds.Skip(i).Take(1000).ToList();
+                    var closeTxs = await db.FdTransactions.AsNoTracking()
+                        .Include(t => t.Voucher)
+                            .ThenInclude(v => v!.VoucherDetails)
+                        .Where(t => chunk.Contains(t.FdAccountID) &&
+                                    t.TransactionType != null &&
+                                    ClosureOrRenewalTxTypes.Contains(t.TransactionType))
+                        .ToListAsync();
+
+                    foreach (var grp in closeTxs.GroupBy(t => t.FdAccountID))
+                    {
+                        var approvedTxs = grp
+                            .Where(t => t.Voucher == null || !IsNonApprovedVoucherStatus(t.Voucher.Status))
+                            .ToList();
+                        int liabLedgerId = liabByAcc.GetValueOrDefault(grp.Key);
+                        if (liabLedgerId > 0 && approvedTxs.Count > 0)
+                        {
+                            decimal maxDr = 0m;
+                            foreach (var tx in approvedTxs)
+                            {
+                                if (tx.Voucher?.VoucherDetails != null)
+                                {
+                                    decimal dr = tx.Voucher.VoucherDetails
+                                        .Where(vd => vd.LedgerID == liabLedgerId && vd.DrCr == "Dr")
+                                        .Sum(vd => vd.Amount);
+                                    if (dr > maxDr) maxDr = dr;
+                                }
+                            }
+                            if (maxDr > 0m) closedLiabilityDebitsByAccount[grp.Key] = maxDr;
+                        }
+                    }
+                }
+            }
+
+            // Aggregate verified, live-voucher-backed post-migration interest (FdInterestAccruals + FdTransactions fallback)
+            // aligned to Voucher.VoucherDate <= targetAsOfDate and matching BranchLedgerBalanceHelper status rules.
             DateTime cutoffEnd = targetAsOfDate.Date.AddDays(1);
             var provisionAccrualMap = new Dictionary<int, decimal>();
             var principalCapAccrualMap = new Dictionary<int, decimal>();
             var latestAccrualDateMap = new Dictionary<int, DateTime>();
+            var liabLedgerByAccId = accounts.ToDictionary(a => a.FdAccountID, a => a.FdLiabilityLedgerID ?? 0);
 
             for (int i = 0; i < targetIds.Count; i += 1000)
             {
                 var chunk = targetIds.Skip(i).Take(1000).ToList();
-                var accRows = await db.FdInterestAccruals.AsNoTracking()
-                    .Where(ia => chunk.Contains(ia.FdAccountID) &&
-                                 ia.IsPosted &&
-                                 ia.AccrualDate < cutoffEnd &&
-                                 (ia.VoucherID <= 0 || ia.Voucher == null || ia.Voucher.Status == "Approved"))
-                    .Select(ia => new { ia.FdAccountID, ia.InterestAmount, ia.PostingTarget, ia.AccrualDate })
+
+                var rawAccruals = await db.FdInterestAccruals.AsNoTracking()
+                    .Where(ia => chunk.Contains(ia.FdAccountID) && ia.IsPosted)
+                    .Select(ia => new { ia.FdAccountID, ia.VoucherID, ia.InterestAmount, ia.PostingTarget, ia.AccrualDate })
                     .ToListAsync();
 
-                foreach (var row in accRows)
+                var rawIntTxs = await db.FdTransactions.AsNoTracking()
+                    .Where(t => chunk.Contains(t.FdAccountID) &&
+                                (t.TransactionType == "Accrual" || t.TransactionType == "Interest_Capitalized"))
+                    .Select(t => new { t.FdAccountID, t.VoucherID, t.TransactionType, t.TransactionDate, t.Amount })
+                    .ToListAsync();
+
+                var allVchIds = rawAccruals.Where(x => x.VoucherID > 0).Select(x => x.VoucherID)
+                    .Concat(rawIntTxs.Where(x => x.VoucherID > 0).Select(x => x.VoucherID))
+                    .Distinct()
+                    .ToList();
+
+                var liveVoucherMetaMap = new Dictionary<int, (string VoucherNo, DateTime VoucherDate, string? Status)>();
+                var vchCreditedLedgersMap = new Dictionary<int, HashSet<int>>();
+                if (allVchIds.Count > 0)
                 {
+                    var vchRows = await db.Vouchers.AsNoTracking()
+                        .Where(v => allVchIds.Contains(v.VoucherID))
+                        .Select(v => new { v.VoucherID, v.VoucherNo, v.VoucherDate, v.Status })
+                        .ToListAsync();
+
+                    foreach (var v in vchRows)
+                    {
+                        liveVoucherMetaMap[v.VoucherID] = (v.VoucherNo ?? string.Empty, v.VoucherDate.Date, v.Status);
+                    }
+
+                    // For any accrual with missing/blank PostingTarget, inspect VoucherDetails Cr ledgers to classify accurately
+                    var blankTargetVchIds = rawAccruals
+                        .Where(a => a.VoucherID > 0 && string.IsNullOrWhiteSpace(a.PostingTarget) && liveVoucherMetaMap.ContainsKey(a.VoucherID))
+                        .Select(a => a.VoucherID)
+                        .Distinct()
+                        .ToList();
+                    if (blankTargetVchIds.Count > 0)
+                    {
+                        var crRows = await db.VoucherDetails.AsNoTracking()
+                            .Where(vd => blankTargetVchIds.Contains(vd.VoucherID) && vd.DrCr == "Cr")
+                            .Select(vd => new { vd.VoucherID, vd.LedgerID })
+                            .ToListAsync();
+                        foreach (var cr in crRows)
+                        {
+                            if (!vchCreditedLedgersMap.TryGetValue(cr.VoucherID, out var set))
+                            {
+                                set = new HashSet<int>();
+                                vchCreditedLedgersMap[cr.VoucherID] = set;
+                            }
+                            set.Add(cr.LedgerID);
+                        }
+                    }
+                }
+
+                var countedAccountVoucherPairs = new HashSet<(int FdAccountID, int VoucherID)>();
+
+                // 1. Primary source: FdInterestAccruals (excluding orphaned deleted vouchers, non-approved vouchers & closure vouchers)
+                foreach (var row in rawAccruals)
+                {
+                    DateTime effectiveDt;
+                    if (row.VoucherID > 0)
+                    {
+                        if (!liveVoucherMetaMap.TryGetValue(row.VoucherID, out var vMeta))
+                            continue; // Orphaned accrual whose voucher was deleted — NEVER count in OB!
+                        if (IsNonApprovedVoucherStatus(vMeta.Status))
+                            continue;
+                        if (FdInterestSettlementHelper.IsClosureOrRenewalVoucherNo(vMeta.VoucherNo))
+                            continue;
+                        effectiveDt = vMeta.VoucherDate;
+                    }
+                    else
+                    {
+                        effectiveDt = row.AccrualDate.Date;
+                    }
+
+                    if (effectiveDt >= cutoffEnd)
+                        continue;
+
+                    bool isPrincipalTarget;
                     if (string.Equals(row.PostingTarget, "Principal", StringComparison.OrdinalIgnoreCase))
+                    {
+                        isPrincipalTarget = true;
+                    }
+                    else if (string.Equals(row.PostingTarget, "Provision", StringComparison.OrdinalIgnoreCase))
+                    {
+                        isPrincipalTarget = false;
+                    }
+                    else
+                    {
+                        int accLiabLedger = liabLedgerByAccId.GetValueOrDefault(row.FdAccountID);
+                        isPrincipalTarget = accLiabLedger > 0 &&
+                                            row.VoucherID > 0 &&
+                                            vchCreditedLedgersMap.TryGetValue(row.VoucherID, out var crSet) &&
+                                            crSet.Contains(accLiabLedger);
+                    }
+
+                    if (isPrincipalTarget)
                     {
                         principalCapAccrualMap[row.FdAccountID] = principalCapAccrualMap.GetValueOrDefault(row.FdAccountID) + row.InterestAmount;
                     }
@@ -490,9 +631,49 @@ namespace Bhisi.Api.Helpers
                         provisionAccrualMap[row.FdAccountID] = provisionAccrualMap.GetValueOrDefault(row.FdAccountID) + row.InterestAmount;
                     }
 
-                    if (!latestAccrualDateMap.TryGetValue(row.FdAccountID, out var prevDt) || row.AccrualDate.Date > prevDt)
+                    if (row.VoucherID > 0)
                     {
-                        latestAccrualDateMap[row.FdAccountID] = row.AccrualDate.Date;
+                        countedAccountVoucherPairs.Add((row.FdAccountID, row.VoucherID));
+                    }
+
+                    if (!latestAccrualDateMap.TryGetValue(row.FdAccountID, out var prevDt) || effectiveDt > prevDt)
+                    {
+                        latestAccrualDateMap[row.FdAccountID] = effectiveDt;
+                    }
+                }
+
+                // 2. Fallback source: Approved non-opening, non-closure FdTransactions not already counted via FdInterestAccruals
+                foreach (var tx in rawIntTxs)
+                {
+                    if (tx.VoucherID <= 0)
+                        continue; // Voucherless legacy opening rows are already represented by FdAccount.LegacyAccruedInt
+                    if (countedAccountVoucherPairs.Contains((tx.FdAccountID, tx.VoucherID)))
+                        continue;
+                    if (!liveVoucherMetaMap.TryGetValue(tx.VoucherID, out var vMeta))
+                        continue; // Deleted voucher
+                    if (IsNonApprovedVoucherStatus(vMeta.Status))
+                        continue;
+                    if (vMeta.VoucherNo.StartsWith("JV-FD-OP-", StringComparison.OrdinalIgnoreCase))
+                        continue; // Migration opening voucher already counted via LegacyAccruedInt
+                    if (FdInterestSettlementHelper.IsClosureOrRenewalVoucherNo(vMeta.VoucherNo))
+                        continue;
+
+                    DateTime effectiveDt = vMeta.VoucherDate;
+                    if (effectiveDt >= cutoffEnd)
+                        continue;
+
+                    if (string.Equals(tx.TransactionType, "Interest_Capitalized", StringComparison.OrdinalIgnoreCase))
+                    {
+                        principalCapAccrualMap[tx.FdAccountID] = principalCapAccrualMap.GetValueOrDefault(tx.FdAccountID) + tx.Amount;
+                    }
+                    else
+                    {
+                        provisionAccrualMap[tx.FdAccountID] = provisionAccrualMap.GetValueOrDefault(tx.FdAccountID) + tx.Amount;
+                    }
+
+                    if (!latestAccrualDateMap.TryGetValue(tx.FdAccountID, out var prevDt) || effectiveDt > prevDt)
+                    {
+                        latestAccrualDateMap[tx.FdAccountID] = effectiveDt;
                     }
                 }
             }
@@ -501,19 +682,33 @@ namespace Bhisi.Api.Helpers
             foreach (var f in accounts)
             {
                 bool isCompound = FdOpeningBalanceSyncHelper.IsCompoundCapitalizedMethod(f.PostingMethod);
+                string liveStatus = string.IsNullOrWhiteSpace(f.Status) ? "Active" : f.Status.Trim();
+                bool isLive = FdDepositQueryHelper.IsLiveDepositStatus(liveStatus);
                 decimal depAmt = Math.Round(f.DepositAmount, 2, MidpointRounding.AwayFromZero);
                 decimal legacyInt = f.IsLegacyAccount ? Math.Round(Math.Max(0m, f.LegacyAccruedInt), 2, MidpointRounding.AwayFromZero) : 0m;
+
+                // Honor pre-v2.6.50 compound closure split for closed legacy accounts
+                if (isCompound &&
+                    f.IsLegacyAccount &&
+                    !isLive &&
+                    legacyInt > 0m &&
+                    closedLiabilityDebitsByAccount.TryGetValue(f.FdAccountID, out decimal closedLiabDr) &&
+                    closedLiabDr < depAmt + legacyInt - 0.01m)
+                {
+                    isCompound = false;
+                }
+
                 decimal postProvisionInt = Math.Round(provisionAccrualMap.GetValueOrDefault(f.FdAccountID), 2, MidpointRounding.AwayFromZero);
                 decimal postPrincipalCapInt = Math.Round(principalCapAccrualMap.GetValueOrDefault(f.FdAccountID), 2, MidpointRounding.AwayFromZero);
 
-                decimal totalAccruedAsOf = Math.Round(legacyInt + postProvisionInt + postPrincipalCapInt, 2, MidpointRounding.AwayFromZero);
-                decimal capitalizedIntPart = isCompound
-                    ? Math.Round(legacyInt + postPrincipalCapInt, 2, MidpointRounding.AwayFromZero)
-                    : postPrincipalCapInt;
+                decimal legacyCapInt = isCompound ? legacyInt : 0m;
+                decimal legacyProvInt = isCompound ? 0m : legacyInt;
+
+                decimal capitalizedIntPart = Math.Round(legacyCapInt + postPrincipalCapInt, 2, MidpointRounding.AwayFromZero);
+                decimal provisionIntPart = Math.Round(legacyProvInt + postProvisionInt, 2, MidpointRounding.AwayFromZero);
+                decimal totalAccruedAsOf = Math.Round(capitalizedIntPart + provisionIntPart, 2, MidpointRounding.AwayFromZero);
                 decimal capTotal = Math.Round(depAmt + capitalizedIntPart, 2, MidpointRounding.AwayFromZero);
 
-                string liveStatus = string.IsNullOrWhiteSpace(f.Status) ? "Active" : f.Status.Trim();
-                bool isLive = FdDepositQueryHelper.IsLiveDepositStatus(liveStatus);
                 string statusAsOf = ComputeStatusAsOf(liveStatus, f.MaturityDate, targetAsOfDate.Date);
                 decimal currentBal = isLive ? capTotal : 0m;
 
@@ -542,6 +737,8 @@ namespace Bhisi.Api.Helpers
                     LastInterestPostingDate = lastIntDate,
                     InterestRate = f.InterestRate,
                     DepositAmount = depAmt,
+                    CapitalizedInterest = capitalizedIntPart,
+                    ProvisionInterest = provisionIntPart,
                     AccruedInterest = totalAccruedAsOf,
                     CapitalizedTotal = capTotal,
                     CurrentBalance = currentBal,

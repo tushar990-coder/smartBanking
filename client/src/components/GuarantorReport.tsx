@@ -90,8 +90,21 @@ const GuarantorReport: React.FC = () => {
     const [searchTerm, setSearchTerm] = useState<string>('');
     const [auditFilter, setAuditFilter] = useState<'all' | 'excess' | 'own_loan' | 'defaulter'>('all');
     const [viewMode, setViewMode] = useState<'detailed' | 'grouped'>('detailed');
+    const [showSharesDepositsCol, setShowSharesDepositsCol] = useState<boolean>(false);
     const [loading, setLoading] = useState(false);
     const [expandedMemberIds, setExpandedMemberIds] = useState<number[]>([]);
+
+    const fmtNum = (val?: number | null) => Math.round(Number(val || 0)).toLocaleString('en-IN');
+
+    const formatShortPosition = (pos?: string) => {
+        if (!pos) return '-';
+        const clean = pos.trim();
+        if (clean.includes('1') || clean.includes('१')) return 'जा.१';
+        if (clean.includes('2') || clean.includes('२')) return 'जा.२';
+        if (clean.includes('3') || clean.includes('३')) return 'जा.३';
+        if (clean.includes('सह') || clean.toLowerCase().includes('co')) return 'सह-क.';
+        return clean;
+    };
 
     useEffect(() => {
         fetchBranches();
@@ -435,6 +448,18 @@ const GuarantorReport: React.FC = () => {
                 <RefreshCw size={11} /> रिसेट
             </button>
 
+            {viewMode === 'detailed' && (
+                <label className="flex items-center gap-1 text-[10.5px] font-semibold text-slate-700 bg-white border border-gray-300 rounded-xs px-1.5 h-6 cursor-pointer select-none whitespace-nowrap" title="भागभांडवल व बचत ठेवी कॉलम दाखवा/लपवा">
+                    <input
+                        type="checkbox"
+                        checked={showSharesDepositsCol}
+                        onChange={(e) => setShowSharesDepositsCol(e.target.checked)}
+                        className="accent-primary w-3 h-3 cursor-pointer"
+                    />
+                    <span>भाग/ठेवी</span>
+                </label>
+            )}
+
             {viewMode === 'grouped' && (
                 <button 
                     onClick={toggleAllExpand}
@@ -447,36 +472,33 @@ const GuarantorReport: React.FC = () => {
         </div>
     );
 
-    // KPI Summary Banner strip displayed at the top of the report
+    // Compact KPI Summary Strip displayed at the top of the report
     const summaryBanner = (
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2 text-xs print:grid-cols-6">
-            <div className="bg-white p-2 rounded-xs border border-slate-200 shadow-2xs">
-                <span className="text-[10px] text-slate-500 font-bold block uppercase tracking-wide">एकूण जामीनदार</span>
-                <span className="text-sm sm:text-base font-extrabold text-slate-900 font-mono">{totalGuarantorsCount}</span>
+        <div className="grid grid-cols-3 md:grid-cols-6 gap-1.5 text-xs print:grid-cols-6">
+            <div className="bg-white py-1 px-2 rounded-xs border border-slate-200 flex items-baseline justify-between gap-1">
+                <span className="text-[9.5px] text-slate-500 font-bold truncate">जामीनदार</span>
+                <span className="text-xs sm:text-sm font-extrabold text-slate-900 font-mono">{totalGuarantorsCount}</span>
             </div>
-            <div className="bg-white p-2 rounded-xs border border-slate-200 shadow-2xs">
-                <span className="text-[10px] text-slate-500 font-bold block uppercase tracking-wide">हमी दिलेली खाती</span>
-                <span className="text-sm sm:text-base font-extrabold text-[#9A3412] font-mono">{totalGuaranteedLoansCount}</span>
+            <div className="bg-white py-1 px-2 rounded-xs border border-slate-200 flex items-baseline justify-between gap-1">
+                <span className="text-[9.5px] text-slate-500 font-bold truncate">हमी खाती</span>
+                <span className="text-xs sm:text-sm font-extrabold text-[#9A3412] font-mono">{totalGuaranteedLoansCount}</span>
             </div>
-            <div className="bg-white p-2 rounded-xs border border-slate-200 shadow-2xs">
-                <span className="text-[10px] text-slate-500 font-bold block uppercase tracking-wide">एकूण मंजूर जामीन</span>
-                <span className="text-sm sm:text-base font-extrabold text-slate-900 font-mono">₹{totalSanctionedAmtSum.toLocaleString('en-IN')}</span>
+            <div className="bg-white py-1 px-2 rounded-xs border border-slate-200 flex items-baseline justify-between gap-1">
+                <span className="text-[9.5px] text-slate-500 font-bold truncate">मंजूर जामीन</span>
+                <span className="text-xs sm:text-sm font-extrabold text-slate-900 font-mono">₹{fmtNum(totalSanctionedAmtSum)}</span>
             </div>
-            <div className="bg-white p-2 rounded-xs border border-slate-200 shadow-2xs">
-                <span className="text-[10px] text-slate-500 font-bold block uppercase tracking-wide">एकूण मुद्दल बाकी</span>
-                <span className="text-sm sm:text-base font-extrabold text-[#9A3412] font-mono">₹{totalPrincipalBalSum.toLocaleString('en-IN')}</span>
+            <div className="bg-white py-1 px-2 rounded-xs border border-slate-200 flex items-baseline justify-between gap-1">
+                <span className="text-[9.5px] text-slate-500 font-bold truncate">मुद्दल बाकी</span>
+                <span className="text-xs sm:text-sm font-extrabold text-[#9A3412] font-mono">₹{fmtNum(totalPrincipalBalSum)}</span>
             </div>
-            <div className="bg-white p-2 rounded-xs border border-emerald-300 bg-emerald-50/40 shadow-2xs">
-                <span className="text-[10px] text-emerald-800 font-bold block uppercase tracking-wide">एकूण चालू येणेबाकी</span>
-                <span className="text-sm sm:text-base font-black text-emerald-800 font-mono">₹{totalCurrentBalSum.toLocaleString('en-IN')}</span>
+            <div className="py-1 px-2 rounded-xs border border-emerald-300 bg-emerald-50/50 flex items-baseline justify-between gap-1">
+                <span className="text-[9.5px] text-emerald-800 font-bold truncate">एकूण बाकी</span>
+                <span className="text-xs sm:text-sm font-black text-emerald-800 font-mono">₹{fmtNum(totalCurrentBalSum)}</span>
             </div>
-            <div className={`p-2 rounded-xs border shadow-2xs ${excessGuarantorsCount > 0 || defaulterGuarantorsCount > 0 ? 'bg-amber-50 border-amber-300 text-amber-900' : 'bg-slate-50 border-slate-200 text-slate-700'}`}>
-                <span className="text-[10px] font-bold block flex items-center gap-1 uppercase tracking-wide">
-                    {excessGuarantorsCount > 0 && <AlertTriangle size={11} className="text-amber-600 inline" />}
-                    ऑडिट आक्षेप (२+ जामीन/थकीत)
-                </span>
-                <span className="text-sm sm:text-base font-black font-mono">
-                    {excessGuarantorsCount} / {defaulterGuarantorsCount}
+            <div className={`py-1 px-2 rounded-xs border flex items-baseline justify-between gap-1 ${excessGuarantorsCount > 0 || defaulterGuarantorsCount > 0 ? 'bg-amber-50 border-amber-300 text-amber-900' : 'bg-slate-50 border-slate-200 text-slate-700'}`}>
+                <span className="text-[9.5px] font-bold truncate">आक्षेप (२+/थकीत)</span>
+                <span className="text-xs sm:text-sm font-black font-mono">
+                    {excessGuarantorsCount}/{defaulterGuarantorsCount}
                 </span>
             </div>
         </div>
@@ -513,56 +535,56 @@ const GuarantorReport: React.FC = () => {
                 </div>
             }
         >
-            {/* 1. STATUTORY DETAILED AUDIT REGISTER TABLE (नमुना - सविस्तर जामीनदार ऑडिट नोंदवही) */}
+            {/* 1. COMPACT SINGLE-LINE STATUTORY AUDIT REGISTER TABLE (नमुना - स्वच्छ व सुटसुटीत जामीनदार नोंदवही) */}
             {viewMode === 'detailed' ? (
                 <div className="overflow-x-auto">
-                    <table className="cbs-table w-full border-collapse border border-slate-900 text-xs">
+                    <table className="cbs-table w-full border-collapse border border-slate-800 text-[10.5px] leading-tight">
                         <thead>
-                            <tr className="bg-white text-slate-950 border-b border-slate-900 text-center font-bold text-[10.5px] sm:text-xs">
-                                <th className="border border-slate-900 py-1.5 px-1 w-[3%] text-center">अ.क्र.</th>
-                                <th className="border border-slate-900 py-1.5 px-2 w-[16%] text-left">जामीनदाराचे नाव व तपशील (GUARANTOR)</th>
-                                <th className="border border-slate-900 py-1.5 px-1.5 w-[7%] text-right leading-tight">भागभांडवल / ठेवी (₹)</th>
-                                <th className="border border-slate-900 py-1.5 px-1.5 w-[7.5%] text-center leading-tight">स्वतःचे कर्ज</th>
-                                <th className="border border-slate-900 py-1.5 px-2 w-[15%] text-left">मुख्य कर्जदाराचे नाव (BORROWER)</th>
-                                <th className="border border-slate-900 py-1.5 px-1.5 w-[7.5%] text-center leading-tight">कर्ज खाते नं.</th>
-                                <th className="border border-slate-900 py-1.5 px-1.5 w-[9%] text-left">कर्ज योजना</th>
-                                <th className="border border-slate-900 py-1.5 px-1.5 w-[6.5%] text-center">मंजूर दिनांक</th>
-                                <th className="border border-slate-900 py-1.5 px-2 w-[8%] text-right leading-tight">मंजूर रक्कम (₹)</th>
-                                <th className="border border-slate-900 py-1.5 px-2 w-[8%] text-right leading-tight">मुद्दल बाकी (₹)</th>
-                                <th className="border border-slate-900 py-1.5 px-2 w-[7.5%] text-right leading-tight">व्याज बाकी (₹)</th>
-                                <th className="border border-slate-900 py-1.5 px-2 w-[8.5%] text-right font-black">एकूण बाकी (₹)</th>
-                                <th className="border border-slate-900 py-1.5 px-1 w-[4.5%] text-center">स्थान</th>
-                                <th className="border border-slate-900 py-1.5 px-1.5 w-[7.5%] text-center">ऑडिट शेरा</th>
+                            <tr className="bg-slate-100 text-slate-950 border-b border-slate-800 font-bold text-[10px] whitespace-nowrap">
+                                <th className="border border-slate-400 py-1 px-1 text-center w-7">अ.क्र.</th>
+                                <th className="border border-slate-400 py-1 px-1.5 text-left">जामीनदाराचे नाव (कोड)</th>
+                                {showSharesDepositsCol && (
+                                    <th className="border border-slate-400 py-1 px-1.5 text-right">भाग / ठेवी (₹)</th>
+                                )}
+                                <th className="border border-slate-400 py-1 px-1.5 text-right">स्वतःचे कर्ज (₹)</th>
+                                <th className="border border-slate-400 py-1 px-1.5 text-left">मुख्य कर्जदार</th>
+                                <th className="border border-slate-400 py-1 px-1.5 text-center">कर्ज खाते क्र.</th>
+                                <th className="border border-slate-400 py-1 px-1.5 text-left">कर्ज योजना</th>
+                                <th className="border border-slate-400 py-1 px-1 text-center">दिनांक</th>
+                                <th className="border border-slate-400 py-1 px-1.5 text-right">मंजूर (₹)</th>
+                                <th className="border border-slate-400 py-1 px-1.5 text-right">मुद्दल (₹)</th>
+                                <th className="border border-slate-400 py-1 px-1.5 text-right">व्याज (₹)</th>
+                                <th className="border border-slate-400 py-1 px-1.5 text-right font-extrabold">एकूण बाकी (₹)</th>
+                                <th className="border border-slate-400 py-1 px-1 text-center">स्थान</th>
+                                <th className="border border-slate-400 py-1 px-1.5 text-center">शेरा</th>
                             </tr>
                         </thead>
                         <tbody>
                             {displayGuarantors.map((g, gIdx) => {
                                 const loans = g.activeLoans && g.activeLoans.length > 0 ? g.activeLoans : [];
+                                const guarantorTooltip = `${g.guarantorName} | कोड: ${g.guarantorCode || '-'} | CIF: ${g.cifNo || '-'} | मो: ${g.mobileNo || '-'}`;
 
                                 if (loans.length === 0) {
                                     return (
-                                        <tr key={g.guarantorMemberID} className="hover:bg-slate-50 text-slate-900 text-[11px] border-b border-slate-300">
-                                            <td className="border border-slate-900 py-1 px-1 text-center font-mono font-medium">{gIdx + 1}</td>
-                                            <td className="border border-slate-900 py-1 px-2">
-                                                <div className="font-bold text-slate-950 text-xs">{g.guarantorName}</div>
-                                                <div className="text-[10px] text-slate-600 font-mono">
-                                                    कोड: <span className="font-bold text-slate-900">{g.guarantorCode}</span> | CIF: {g.cifNo || '-'}
-                                                </div>
+                                        <tr key={g.guarantorMemberID} className="hover:bg-amber-50/40 text-slate-900 border-t border-slate-400">
+                                            <td className="border border-slate-300 py-0.5 px-1 text-center font-mono whitespace-nowrap">{gIdx + 1}</td>
+                                            <td className="border border-slate-300 py-0.5 px-1.5 whitespace-nowrap max-w-[200px] truncate" title={guarantorTooltip}>
+                                                <span className="font-bold text-slate-950">{g.guarantorName}</span>
+                                                {g.guarantorCode && <span className="ml-1 text-[9.5px] font-mono text-slate-500">({g.guarantorCode})</span>}
                                             </td>
-                                            <td className="border border-slate-900 py-1 px-1.5 text-right font-mono text-[10.5px]">
-                                                <div>शे: ₹{(g.guarantorShares || 0).toLocaleString('en-IN')}</div>
-                                                <div className="text-slate-600">ठे: ₹{(g.guarantorSavings || 0).toLocaleString('en-IN')}</div>
+                                            {showSharesDepositsCol && (
+                                                <td className="border border-slate-300 py-0.5 px-1.5 text-right font-mono text-[10px] whitespace-nowrap" title={`भागभांडवल: ₹${fmtNum(g.guarantorShares)} | बचत ठेवी: ₹${fmtNum(g.guarantorSavings)}`}>
+                                                    {fmtNum(g.guarantorShares)} / {fmtNum(g.guarantorSavings)}
+                                                </td>
+                                            )}
+                                            <td className="border border-slate-300 py-0.5 px-1.5 text-right font-mono text-[10px] whitespace-nowrap" title={g.ownLoanInfo || ''}>
+                                                {(g.ownLoansBalance || 0) > 0 ? fmtNum(g.ownLoansBalance) : '-'}
                                             </td>
-                                            <td className="border border-slate-900 py-1 px-1.5 text-center text-[10.5px]">
-                                                {g.ownLoanInfo || '-'}
+                                            <td colSpan={9} className="border border-slate-300 py-0.5 px-2 text-center text-slate-400 italic text-[10px]">
+                                                कोणतेही चालू जामीन खाते नाही
                                             </td>
-                                            <td colSpan={9} className="border border-slate-900 py-1 px-2 text-center text-slate-400 italic text-[10.5px]">
-                                                कोणतेही चालू जामीन खाते उपलब्ध नाही
-                                            </td>
-                                            <td className="border border-slate-900 py-1 px-1.5 text-center text-[10px]">
-                                                <span className="px-1.5 py-0.5 rounded text-emerald-800 bg-emerald-100 font-bold">
-                                                    {g.auditStatus || 'नियमित'}
-                                                </span>
+                                            <td className="border border-slate-300 py-0.5 px-1 text-center whitespace-nowrap">
+                                                <span className="text-[9.5px] font-bold text-emerald-800">{g.auditStatus || 'नियमित'}</span>
                                             </td>
                                         </tr>
                                     );
@@ -572,59 +594,71 @@ const GuarantorReport: React.FC = () => {
                                     <React.Fragment key={g.guarantorMemberID}>
                                         {loans.map((l, lIdx) => {
                                             const isFirstRow = lIdx === 0;
+                                            const borrowerTooltip = `${l.borrowerName}${l.borrowerCode ? ` (${l.borrowerCode})` : ''}${l.borrowerCIF ? ` | CIF: ${l.borrowerCIF}` : ''}`;
+                                            const accTooltip = l.legacyAccountNumber ? `${l.loanAccountNo} (जुने खाते क्र.: ${l.legacyAccountNumber})` : (l.loanAccountNo || '');
                                             return (
                                                 <tr 
                                                     key={`${g.guarantorMemberID}-${lIdx}`} 
-                                                    className={`hover:bg-slate-50 text-slate-900 text-[11px] ${isFirstRow ? 'border-t-2 border-slate-700 bg-slate-50/30' : 'border-t border-slate-200'}`}
+                                                    className={`hover:bg-amber-50/50 text-slate-900 ${
+                                                        isFirstRow
+                                                            ? `border-t border-slate-500 ${gIdx % 2 === 1 ? 'bg-slate-50/45' : 'bg-white'}`
+                                                            : `${gIdx % 2 === 1 ? 'bg-slate-50/45' : 'bg-white'}`
+                                                    }`}
                                                 >
                                                     {/* Sr No */}
-                                                    <td className="border border-slate-900 py-1 px-1 text-center font-mono font-medium">
+                                                    <td className="border border-slate-300 py-0.5 px-1 text-center font-mono text-[10px] whitespace-nowrap">
                                                         {isFirstRow ? gIdx + 1 : ''}
                                                     </td>
 
-                                                    {/* Guarantor Details */}
-                                                    <td className="border border-slate-900 py-1 px-2">
+                                                    {/* Guarantor Name (Code) - Single Compact Line */}
+                                                    <td
+                                                        className="border border-slate-300 py-0.5 px-1.5 whitespace-nowrap max-w-[205px] truncate print:whitespace-normal print:max-w-none"
+                                                        title={isFirstRow ? guarantorTooltip : `जामीनदार: ${g.guarantorName} (खाते क्र. ${lIdx + 1})`}
+                                                    >
                                                         {isFirstRow ? (
-                                                            <div>
-                                                                <div className="font-bold text-slate-950 text-xs flex items-center justify-between">
-                                                                    <span>{g.guarantorName}</span>
-                                                                    {loans.length > 1 && (
-                                                                        <span className="text-[9px] bg-amber-100 text-[#7C2418] font-bold px-1 rounded">
-                                                                            {loans.length} खाती
-                                                                        </span>
-                                                                    )}
-                                                                </div>
-                                                                <div className="text-[10px] text-slate-600 font-mono">
-                                                                    कोड: <span className="font-bold text-slate-900">{g.guarantorCode}</span> | CIF: {g.cifNo || '-'} | मो: {g.mobileNo || '-'}
-                                                                </div>
-                                                            </div>
+                                                            <>
+                                                                <span className="font-bold text-slate-950">{g.guarantorName}</span>
+                                                                {g.guarantorCode && (
+                                                                    <span className="ml-1 text-[9.5px] font-mono text-slate-500">({g.guarantorCode})</span>
+                                                                )}
+                                                                {loans.length > 1 && (
+                                                                    <span className="ml-1 text-[9px] bg-amber-100 text-[#7C2418] font-bold px-1 rounded-xs">
+                                                                        {loans.length}
+                                                                    </span>
+                                                                )}
+                                                            </>
                                                         ) : (
-                                                            <div className="text-[10px] text-slate-400 pl-2">
-                                                                └ (खाते क्र. {lIdx + 1})
-                                                            </div>
+                                                            <span className="text-[9.5px] text-slate-400 pl-3 font-mono">↳ खाते {lIdx + 1}</span>
                                                         )}
                                                     </td>
 
-                                                    {/* Guarantor Shares & Deposits */}
-                                                    <td className="border border-slate-900 py-1 px-1.5 text-right font-mono text-[10.5px]">
-                                                        {isFirstRow ? (
-                                                            <div>
-                                                                <div title="भागभांडवल">शे: ₹{(g.guarantorShares || 0).toLocaleString('en-IN')}</div>
-                                                                <div className="text-slate-600" title="बचत ठेवी">ठे: ₹{(g.guarantorSavings || 0).toLocaleString('en-IN')}</div>
-                                                            </div>
-                                                        ) : ''}
-                                                    </td>
+                                                    {/* Optional Shares / Deposits Column */}
+                                                    {showSharesDepositsCol && (
+                                                        <td
+                                                            className="border border-slate-300 py-0.5 px-1.5 text-right font-mono text-[10px] whitespace-nowrap"
+                                                            title={isFirstRow ? `भागभांडवल: ₹${fmtNum(g.guarantorShares)} | बचत ठेवी: ₹${fmtNum(g.guarantorSavings)}` : ''}
+                                                        >
+                                                            {isFirstRow ? (
+                                                                <span>
+                                                                    {fmtNum(g.guarantorShares)} <span className="text-slate-400">/</span> <span className="text-slate-600">{fmtNum(g.guarantorSavings)}</span>
+                                                                </span>
+                                                            ) : ''}
+                                                        </td>
+                                                    )}
 
-                                                    {/* Guarantor's Own Loan */}
-                                                    <td className="border border-slate-900 py-1 px-1.5 text-center text-[10.5px]">
+                                                    {/* Guarantor's Own Loan - Single Compact Line */}
+                                                    <td
+                                                        className="border border-slate-300 py-0.5 px-1.5 text-right font-mono text-[10px] whitespace-nowrap"
+                                                        title={isFirstRow && g.ownLoanInfo ? g.ownLoanInfo : ''}
+                                                    >
                                                         {isFirstRow ? (
                                                             g.hasOverdueOwnLoan ? (
-                                                                <span className="text-rose-700 font-bold bg-rose-50 px-1 py-0.5 rounded border border-rose-200 block text-[9.5px]">
-                                                                    ⚠️ थकीत: {g.ownLoanInfo}
+                                                                <span className="text-rose-700 font-bold">
+                                                                    थकीत {fmtNum(g.ownLoansBalance)}
                                                                 </span>
                                                             ) : (g.ownLoansCount || 0) > 0 ? (
-                                                                <span className="text-slate-800 font-medium block text-[10px]">
-                                                                    {g.ownLoanInfo}
+                                                                <span className="text-slate-800 font-medium">
+                                                                    {fmtNum(g.ownLoansBalance)}
                                                                 </span>
                                                             ) : (
                                                                 <span className="text-slate-400">-</span>
@@ -632,78 +666,86 @@ const GuarantorReport: React.FC = () => {
                                                         ) : ''}
                                                     </td>
 
-                                                    {/* Borrower Name */}
-                                                    <td className="border border-slate-900 py-1 px-2">
-                                                        <div className="font-bold text-slate-900">{l.borrowerName}</div>
-                                                        <div className="text-[10px] text-slate-500 font-mono">
-                                                            {l.borrowerCode ? `कोड: ${l.borrowerCode}` : ''} {l.borrowerCIF ? `| CIF: ${l.borrowerCIF}` : ''}
-                                                        </div>
+                                                    {/* Borrower Name - Single Compact Line */}
+                                                    <td
+                                                        className="border border-slate-300 py-0.5 px-1.5 whitespace-nowrap max-w-[185px] truncate print:whitespace-normal print:max-w-none"
+                                                        title={borrowerTooltip}
+                                                    >
+                                                        <span className="font-semibold text-slate-900">{l.borrowerName}</span>
+                                                        {l.borrowerCode && (
+                                                            <span className="ml-1 text-[9.5px] font-mono text-slate-500">({l.borrowerCode})</span>
+                                                        )}
                                                     </td>
 
-                                                    {/* Loan Account No */}
-                                                    <td className="border border-slate-900 py-1 px-1.5 text-center font-mono font-bold text-primary">
-                                                        <div>{l.loanAccountNo}</div>
+                                                    {/* Loan Account No (+ compact legacy no inline) */}
+                                                    <td
+                                                        className="border border-slate-300 py-0.5 px-1.5 text-center font-mono text-[10px] whitespace-nowrap"
+                                                        title={accTooltip}
+                                                    >
+                                                        <span className="font-bold text-primary print:text-slate-950">{l.loanAccountNo}</span>
                                                         {l.legacyAccountNumber && (
-                                                            <span className="inline-block mt-0.5 bg-purple-100 text-purple-950 border border-purple-300 px-1 py-0.2 rounded font-mono font-bold text-[9px]">
-                                                                🏷️ जुने: {l.legacyAccountNumber}
-                                                            </span>
+                                                            <span className="ml-1 text-[9px] text-purple-800 font-semibold">({l.legacyAccountNumber})</span>
                                                         )}
                                                     </td>
 
                                                     {/* Loan Type / Scheme */}
-                                                    <td className="border border-slate-900 py-1 px-1.5 font-medium text-slate-800">
+                                                    <td
+                                                        className="border border-slate-300 py-0.5 px-1.5 text-slate-800 whitespace-nowrap max-w-[125px] truncate print:whitespace-normal print:max-w-none"
+                                                        title={l.loanType}
+                                                    >
                                                         {l.loanType}
                                                     </td>
 
                                                     {/* Sanction Date */}
-                                                    <td className="border border-slate-900 py-1 px-1 text-center font-mono text-[10.5px]">
+                                                    <td className="border border-slate-300 py-0.5 px-1 text-center font-mono text-[10px] whitespace-nowrap">
                                                         {l.disbursementDateDisplay || formatDisplayDate(l.disbursementDate)}
                                                     </td>
 
                                                     {/* Sanctioned Amount */}
-                                                    <td className="border border-slate-900 py-1 px-2 text-right font-mono font-semibold text-slate-900">
-                                                        {l.sanctionedAmount ? `₹${l.sanctionedAmount.toLocaleString('en-IN')}` : '-'}
+                                                    <td className="border border-slate-300 py-0.5 px-1.5 text-right font-mono text-slate-900 whitespace-nowrap">
+                                                        {l.sanctionedAmount ? fmtNum(l.sanctionedAmount) : '-'}
                                                     </td>
 
                                                     {/* Principal Balance */}
-                                                    <td className="border border-slate-900 py-1 px-2 text-right font-mono font-medium text-slate-800">
-                                                        {l.principalBalance ? `₹${l.principalBalance.toLocaleString('en-IN')}` : '₹0'}
+                                                    <td className="border border-slate-300 py-0.5 px-1.5 text-right font-mono text-slate-800 whitespace-nowrap">
+                                                        {fmtNum(l.principalBalance)}
                                                     </td>
 
                                                     {/* Interest Balance */}
-                                                    <td className="border border-slate-900 py-1 px-2 text-right font-mono font-medium text-slate-700">
-                                                        {l.interestBalance ? `₹${l.interestBalance.toLocaleString('en-IN')}` : '₹0'}
+                                                    <td className="border border-slate-300 py-0.5 px-1.5 text-right font-mono text-slate-700 whitespace-nowrap">
+                                                        {fmtNum(l.interestBalance)}
                                                     </td>
 
                                                     {/* Total Current Outstanding */}
-                                                    <td className="border border-slate-900 py-1 px-2 text-right font-mono font-black text-emerald-800 bg-emerald-50/20">
-                                                        {l.currentBalance ? `₹${l.currentBalance.toLocaleString('en-IN')}` : '₹0'}
+                                                    <td className="border border-slate-300 py-0.5 px-1.5 text-right font-mono font-extrabold text-emerald-900 bg-emerald-50/25 whitespace-nowrap">
+                                                        {fmtNum(l.currentBalance)}
                                                     </td>
 
                                                     {/* Position */}
-                                                    <td className="border border-slate-900 py-1 px-1 text-center">
-                                                        <span className="inline-block bg-slate-100 text-slate-800 text-[9.5px] font-bold px-1.5 py-0.5 rounded border border-slate-300">
-                                                            {l.guarantorType}
-                                                        </span>
+                                                    <td
+                                                        className="border border-slate-300 py-0.5 px-1 text-center font-semibold text-slate-700 text-[9.5px] whitespace-nowrap"
+                                                        title={l.guarantorType}
+                                                    >
+                                                        {formatShortPosition(l.guarantorType)}
                                                     </td>
 
                                                     {/* Audit Remarks */}
-                                                    <td className="border border-slate-900 py-1 px-1 text-center text-[10px]">
+                                                    <td className="border border-slate-300 py-0.5 px-1 text-center text-[9.5px] whitespace-nowrap">
                                                         {isFirstRow ? (
                                                             g.auditAlertCode === 'EXCESS_GUARANTEE' ? (
-                                                                <span className="px-1.5 py-0.5 rounded text-amber-900 bg-amber-100 font-bold border border-amber-300 block leading-tight">
-                                                                    २+ जामीन (आक्षेप)
+                                                                <span className="px-1 py-0.2 rounded-xs text-amber-900 bg-amber-100 font-bold">
+                                                                    २+ जामीन
                                                                 </span>
                                                             ) : g.auditAlertCode === 'DEFAULTER_GUARANTOR' ? (
-                                                                <span className="px-1.5 py-0.5 rounded text-rose-900 bg-rose-100 font-bold border border-rose-300 block leading-tight">
-                                                                    थकीत कर्जदार
+                                                                <span className="px-1 py-0.2 rounded-xs text-rose-800 bg-rose-100 font-bold">
+                                                                    थकीत
                                                                 </span>
                                                             ) : g.auditAlertCode === 'OWN_BORROWER' ? (
-                                                                <span className="px-1.5 py-0.5 rounded text-[#5A1A14] bg-amber-100 font-semibold block leading-tight">
-                                                                    स्वतः कर्जदार
+                                                                <span className="px-1 py-0.2 rounded-xs text-[#5A1A14] bg-amber-50 font-semibold">
+                                                                    कर्जदार
                                                                 </span>
                                                             ) : (
-                                                                <span className="px-1.5 py-0.5 rounded text-emerald-900 bg-emerald-100 font-semibold block leading-tight">
+                                                                <span className="text-emerald-800 font-semibold">
                                                                     नियमित
                                                                 </span>
                                                             )
@@ -717,29 +759,26 @@ const GuarantorReport: React.FC = () => {
                             })}
                         </tbody>
                         <tfoot>
-                            <tr className="bg-slate-100 font-black text-slate-950 border-t-2 border-slate-900 text-xs">
-                                <td colSpan={4} className="border border-slate-900 py-2 px-2 text-right uppercase tracking-wider">
-                                    एकूण एकत्रित गोषवारा (Grand Total):
+                            <tr className="bg-slate-100 font-black text-slate-950 border-t-2 border-slate-800 text-[10.5px] whitespace-nowrap">
+                                <td colSpan={showSharesDepositsCol ? 4 : 3} className="border border-slate-400 py-1 px-2 text-right">
+                                    एकूण गोषवारा (Grand Total):
                                 </td>
-                                <td colSpan={3} className="border border-slate-900 py-2 px-2 text-left text-primary font-bold">
-                                    एकूण जामीनदार: {totalGuarantorsCount} | एकूण खाती: {totalGuaranteedLoansCount}
+                                <td colSpan={4} className="border border-slate-400 py-1 px-2 text-left text-primary print:text-slate-950 font-bold">
+                                    जामीनदार: {totalGuarantorsCount} | हमी खाती: {totalGuaranteedLoansCount}
                                 </td>
-                                <td className="border border-slate-900 py-2 px-1 text-center text-slate-600 font-medium text-[10px]">
-                                    एकूण रक्कम:
+                                <td className="border border-slate-400 py-1 px-1.5 text-right font-mono font-bold">
+                                    ₹{fmtNum(totalSanctionedAmtSum)}
                                 </td>
-                                <td className="border border-slate-900 py-2 px-2 text-right font-mono text-slate-950 font-bold">
-                                    ₹{totalSanctionedAmtSum.toLocaleString('en-IN')}
+                                <td className="border border-slate-400 py-1 px-1.5 text-right font-mono text-[#5A1A14] print:text-slate-950 font-bold">
+                                    ₹{fmtNum(totalPrincipalBalSum)}
                                 </td>
-                                <td className="border border-slate-900 py-2 px-2 text-right font-mono text-[#5A1A14] font-bold">
-                                    ₹{totalPrincipalBalSum.toLocaleString('en-IN')}
+                                <td className="border border-slate-400 py-1 px-1.5 text-right font-mono font-bold">
+                                    ₹{fmtNum(totalInterestBalSum)}
                                 </td>
-                                <td className="border border-slate-900 py-2 px-2 text-right font-mono text-slate-900 font-bold">
-                                    ₹{totalInterestBalSum.toLocaleString('en-IN')}
+                                <td className="border border-slate-400 py-1 px-1.5 text-right font-mono text-emerald-900 font-black bg-emerald-100/50">
+                                    ₹{fmtNum(totalCurrentBalSum)}
                                 </td>
-                                <td className="border border-slate-900 py-2 px-2 text-right font-mono text-emerald-900 font-black bg-emerald-100/50">
-                                    ₹{totalCurrentBalSum.toLocaleString('en-IN')}
-                                </td>
-                                <td colSpan={2} className="border border-slate-900 py-2 px-1 text-center text-[10px] text-slate-600">
+                                <td colSpan={2} className="border border-slate-400 py-1 px-1 text-center text-[9.5px] text-slate-600 font-semibold">
                                     पूर्ण पूर्तता
                                 </td>
                             </tr>
@@ -747,19 +786,19 @@ const GuarantorReport: React.FC = () => {
                     </table>
                 </div>
             ) : (
-                /* 2. GROUPED AUDIT VIEW (गटवारी नमुना - जामीनदारनिहाय सारांश व विस्तार) */
+                /* 2. COMPACT GROUPED AUDIT VIEW (गटवारी नमुना - जामीनदारनिहाय सारांश व विस्तार) */
                 <div className="overflow-x-auto">
-                    <table className="cbs-table w-full border-collapse border border-slate-900 text-xs">
+                    <table className="cbs-table w-full border-collapse border border-slate-800 text-[10.5px] leading-tight">
                         <thead>
-                            <tr className="bg-white text-slate-950 border-b border-slate-900 text-center font-bold text-[10.5px] sm:text-xs">
-                                <th className="border border-slate-900 py-1.5 px-1 w-[4%] text-center">अ.क्र.</th>
-                                <th className="border border-slate-900 py-1.5 px-2 text-left">जामीनदाराचे नाव व तपशील (GUARANTOR)</th>
-                                <th className="border border-slate-900 py-1.5 px-2 w-[12%] text-right">भागभांडवल / ठेवी (₹)</th>
-                                <th className="border border-slate-900 py-1.5 px-2 w-[12%] text-center">स्वतःचे कर्ज</th>
-                                <th className="border border-slate-900 py-1.5 px-2 w-[10%] text-center">हमी खाती</th>
-                                <th className="border border-slate-900 py-1.5 px-2 w-[12%] text-right">एकूण मंजूर जामीन (₹)</th>
-                                <th className="border border-slate-900 py-1.5 px-2 w-[13%] text-right">एकूण चालू बाकी (₹)</th>
-                                <th className="border border-slate-900 py-1.5 px-2 w-[11%] text-center">ऑडिट शेरा</th>
+                            <tr className="bg-slate-100 text-slate-950 border-b border-slate-800 text-center font-bold text-[10px] whitespace-nowrap">
+                                <th className="border border-slate-400 py-1 px-1 w-8 text-center">अ.क्र.</th>
+                                <th className="border border-slate-400 py-1 px-1.5 text-left">जामीनदाराचे नाव (कोड)</th>
+                                <th className="border border-slate-400 py-1 px-1.5 text-right">भाग / ठेवी (₹)</th>
+                                <th className="border border-slate-400 py-1 px-1.5 text-right">स्वतःचे कर्ज (₹)</th>
+                                <th className="border border-slate-400 py-1 px-1.5 text-center">हमी खाती</th>
+                                <th className="border border-slate-400 py-1 px-1.5 text-right">मंजूर जामीन (₹)</th>
+                                <th className="border border-slate-400 py-1 px-1.5 text-right">चालू बाकी (₹)</th>
+                                <th className="border border-slate-400 py-1 px-1.5 text-center">शेरा</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -770,123 +809,101 @@ const GuarantorReport: React.FC = () => {
                                 return (
                                     <React.Fragment key={g.guarantorMemberID}>
                                         {/* Master Guarantor Summary Row */}
-                                        <tr className="bg-slate-50/80 hover:bg-amber-50/40 border-t-2 border-slate-300 font-semibold text-slate-900 transition-colors">
-                                            <td className="border border-slate-900 py-1.5 px-1 text-center font-mono font-bold text-slate-800 bg-slate-100">
+                                        <tr className="bg-slate-50/80 hover:bg-amber-50/40 border-t border-slate-500 font-semibold text-slate-900">
+                                            <td className="border border-slate-300 py-0.5 px-1 text-center font-mono font-bold text-slate-800 whitespace-nowrap">
                                                 {gIdx + 1}
                                             </td>
-                                            <td className="border border-slate-900 py-1.5 px-2">
-                                                <div className="flex items-center gap-1.5">
+                                            <td className="border border-slate-300 py-0.5 px-1.5 whitespace-nowrap">
+                                                <div className="flex items-center gap-1">
                                                     <button 
                                                         type="button"
                                                         onClick={() => toggleMemberExpand(g.guarantorMemberID)}
                                                         className="text-primary hover:text-[#5A1A14] no-print cursor-pointer p-0.5 rounded hover:bg-amber-100"
                                                         title={isExpanded ? 'खाती लपवा' : 'खाती पहा'}
                                                     >
-                                                        {isExpanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                                                        {isExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                                                     </button>
-                                                    <div>
-                                                        <span className="font-extrabold text-slate-950 text-xs">{g.guarantorName}</span>
-                                                        <span className="ml-2 text-[10.5px] font-mono text-slate-600">
-                                                            (कोड: <span className="font-bold text-slate-900">{g.guarantorCode}</span> | CIF: {g.cifNo || '-'} | मो: {g.mobileNo || '-'})
-                                                        </span>
-                                                    </div>
+                                                    <span className="font-extrabold text-slate-950">{g.guarantorName}</span>
+                                                    <span className="text-[9.5px] font-mono text-slate-500">
+                                                        ({g.guarantorCode}{g.mobileNo ? ` | ${g.mobileNo}` : ''})
+                                                    </span>
                                                 </div>
                                             </td>
-                                            <td className="border border-slate-900 py-1.5 px-2 text-right font-mono text-[10.5px]">
-                                                <div>शे: ₹{(g.guarantorShares || 0).toLocaleString('en-IN')}</div>
-                                                <div className="text-slate-600">ठे: ₹{(g.guarantorSavings || 0).toLocaleString('en-IN')}</div>
+                                            <td className="border border-slate-300 py-0.5 px-1.5 text-right font-mono text-[10px] whitespace-nowrap" title={`भागभांडवल: ₹${fmtNum(g.guarantorShares)} | बचत ठेवी: ₹${fmtNum(g.guarantorSavings)}`}>
+                                                {fmtNum(g.guarantorShares)} <span className="text-slate-400">/</span> <span className="text-slate-600">{fmtNum(g.guarantorSavings)}</span>
                                             </td>
-                                            <td className="border border-slate-900 py-1.5 px-2 text-center text-[10.5px]">
+                                            <td className="border border-slate-300 py-0.5 px-1.5 text-right font-mono text-[10px] whitespace-nowrap" title={g.ownLoanInfo || ''}>
                                                 {g.hasOverdueOwnLoan ? (
-                                                    <span className="text-rose-700 font-bold bg-rose-50 px-1.5 py-0.5 rounded border border-rose-200">
-                                                        ⚠️ थकीत: {g.ownLoanInfo}
-                                                    </span>
+                                                    <span className="text-rose-700 font-bold">थकीत {fmtNum(g.ownLoansBalance)}</span>
                                                 ) : (g.ownLoansCount || 0) > 0 ? (
-                                                    <span className="text-slate-800 font-medium">
-                                                        {g.ownLoanInfo}
-                                                    </span>
+                                                    <span className="text-slate-800 font-medium">{fmtNum(g.ownLoansBalance)}</span>
                                                 ) : (
                                                     <span className="text-slate-400">-</span>
                                                 )}
                                             </td>
-                                            <td className="border border-slate-900 py-1.5 px-2 text-center">
-                                                <span className="text-[10px] bg-primary/10 text-primary border border-primary/20 px-2 py-0.5 rounded font-bold shadow-2xs">
+                                            <td className="border border-slate-300 py-0.5 px-1.5 text-center whitespace-nowrap">
+                                                <span className="text-[9.5px] bg-primary/10 text-primary px-1.5 py-0.2 rounded-xs font-bold">
                                                     {loans.length} खाती
                                                 </span>
                                             </td>
-                                            <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-bold text-slate-950">
-                                                ₹{g.totalGuaranteedSanctionedAmount.toLocaleString('en-IN')}
+                                            <td className="border border-slate-300 py-0.5 px-1.5 text-right font-mono font-bold text-slate-950 whitespace-nowrap">
+                                                {fmtNum(g.totalGuaranteedSanctionedAmount)}
                                             </td>
-                                            <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-emerald-800 bg-emerald-50/40">
-                                                ₹{g.totalGuaranteedCurrentBalance.toLocaleString('en-IN')}
+                                            <td className="border border-slate-300 py-0.5 px-1.5 text-right font-mono font-black text-emerald-900 bg-emerald-50/35 whitespace-nowrap">
+                                                {fmtNum(g.totalGuaranteedCurrentBalance)}
                                             </td>
-                                            <td className="border border-slate-900 py-1.5 px-2 text-center text-[10px]">
+                                            <td className="border border-slate-300 py-0.5 px-1.5 text-center text-[9.5px] whitespace-nowrap">
                                                 {g.auditAlertCode === 'EXCESS_GUARANTEE' ? (
-                                                    <span className="px-1.5 py-0.5 rounded text-amber-900 bg-amber-100 font-bold border border-amber-300">
-                                                        २+ जामीन
-                                                    </span>
+                                                    <span className="px-1 rounded-xs text-amber-900 bg-amber-100 font-bold">२+ जामीन</span>
                                                 ) : g.auditAlertCode === 'DEFAULTER_GUARANTOR' ? (
-                                                    <span className="px-1.5 py-0.5 rounded text-rose-900 bg-rose-100 font-bold border border-rose-300">
-                                                        थकीत कर्जदार
-                                                    </span>
+                                                    <span className="px-1 rounded-xs text-rose-800 bg-rose-100 font-bold">थकीत</span>
                                                 ) : (
-                                                    <span className="px-1.5 py-0.5 rounded text-emerald-900 bg-emerald-100 font-semibold">
-                                                        नियमित
-                                                    </span>
+                                                    <span className="text-emerald-800 font-semibold">नियमित</span>
                                                 )}
                                             </td>
                                         </tr>
 
-                                        {/* Collapsible Sub-Table for Guarantor's Loans */}
+                                        {/* Collapsible Compact Sub-Table for Guarantor's Loans */}
                                         {isExpanded && loans.length > 0 && (
                                             <tr>
-                                                <td colSpan={8} className="p-0 border border-slate-900 bg-slate-50/40">
-                                                    <div className="p-2 sm:px-6 py-2">
-                                                        <table className="w-full text-[10.5px] border-collapse border border-slate-300 bg-white">
+                                                <td colSpan={8} className="p-0 border border-slate-300 bg-slate-50/40">
+                                                    <div className="px-4 py-1">
+                                                        <table className="w-full text-[10px] leading-tight border-collapse border border-slate-300 bg-white">
                                                             <thead>
-                                                                <tr className="bg-slate-200/80 text-slate-900 font-bold text-center">
-                                                                    <th className="border border-slate-300 p-1 w-8">#</th>
-                                                                    <th className="border border-slate-300 p-1 w-24">कर्ज खाते नं.</th>
-                                                                    <th className="border border-slate-300 p-1 text-left">मुख्य कर्जदाराचे नाव</th>
-                                                                    <th className="border border-slate-300 p-1 text-left w-32">कर्ज योजना</th>
-                                                                    <th className="border border-slate-300 p-1 w-24 text-center">वाटप दिनांक</th>
-                                                                    <th className="border border-slate-300 p-1 w-24 text-right">मंजूर रक्कम (₹)</th>
-                                                                    <th className="border border-slate-300 p-1 w-24 text-right">मुद्दल बाकी (₹)</th>
-                                                                    <th className="border border-slate-300 p-1 w-24 text-right">व्याज बाकी (₹)</th>
-                                                                    <th className="border border-slate-300 p-1 w-28 text-right font-bold">चालू बाकी (₹)</th>
-                                                                    <th className="border border-slate-300 p-1 w-20 text-center">स्थान</th>
+                                                                <tr className="bg-slate-100 text-slate-900 font-bold text-center whitespace-nowrap">
+                                                                    <th className="border border-slate-300 py-0.5 px-1 w-6">#</th>
+                                                                    <th className="border border-slate-300 py-0.5 px-1.5">कर्ज खाते क्र.</th>
+                                                                    <th className="border border-slate-300 py-0.5 px-1.5 text-left">मुख्य कर्जदार</th>
+                                                                    <th className="border border-slate-300 py-0.5 px-1.5 text-left">कर्ज योजना</th>
+                                                                    <th className="border border-slate-300 py-0.5 px-1 text-center">दिनांक</th>
+                                                                    <th className="border border-slate-300 py-0.5 px-1.5 text-right">मंजूर (₹)</th>
+                                                                    <th className="border border-slate-300 py-0.5 px-1.5 text-right">मुद्दल (₹)</th>
+                                                                    <th className="border border-slate-300 py-0.5 px-1.5 text-right">व्याज (₹)</th>
+                                                                    <th className="border border-slate-300 py-0.5 px-1.5 text-right font-bold">एकूण बाकी (₹)</th>
+                                                                    <th className="border border-slate-300 py-0.5 px-1 text-center">स्थान</th>
                                                                 </tr>
                                                             </thead>
                                                             <tbody>
                                                                 {loans.map((l, lIdx) => (
-                                                                    <tr key={lIdx} className="hover:bg-amber-50/40 border-b border-slate-200">
-                                                                        <td className="border border-slate-300 p-1 text-center font-mono">{lIdx + 1}</td>
-                                                                        <td className="border border-slate-300 p-1 text-center font-mono font-bold text-primary">
+                                                                    <tr key={lIdx} className="hover:bg-amber-50/40 border-b border-slate-200 whitespace-nowrap">
+                                                                        <td className="border border-slate-300 py-0.5 px-1 text-center font-mono">{lIdx + 1}</td>
+                                                                        <td className="border border-slate-300 py-0.5 px-1.5 text-center font-mono font-bold text-primary">
                                                                             {l.loanAccountNo}
+                                                                            {l.legacyAccountNumber && <span className="ml-1 text-[9px] text-purple-800">({l.legacyAccountNumber})</span>}
                                                                         </td>
-                                                                        <td className="border border-slate-300 p-1 font-semibold text-slate-900">
-                                                                            {l.borrowerName} <span className="text-[10px] text-slate-500 font-mono">({l.borrowerCode})</span>
+                                                                        <td className="border border-slate-300 py-0.5 px-1.5 font-semibold text-slate-900">
+                                                                            {l.borrowerName} {l.borrowerCode && <span className="text-[9.5px] text-slate-500 font-mono">({l.borrowerCode})</span>}
                                                                         </td>
-                                                                        <td className="border border-slate-300 p-1 text-slate-800">{l.loanType}</td>
-                                                                        <td className="border border-slate-300 p-1 text-center font-mono">
+                                                                        <td className="border border-slate-300 py-0.5 px-1.5 text-slate-800">{l.loanType}</td>
+                                                                        <td className="border border-slate-300 py-0.5 px-1 text-center font-mono">
                                                                             {l.disbursementDateDisplay || formatDisplayDate(l.disbursementDate)}
                                                                         </td>
-                                                                        <td className="border border-slate-300 p-1 text-right font-mono">
-                                                                            {l.sanctionedAmount ? `₹${l.sanctionedAmount.toLocaleString('en-IN')}` : '-'}
-                                                                        </td>
-                                                                        <td className="border border-slate-300 p-1 text-right font-mono">
-                                                                            {l.principalBalance ? `₹${l.principalBalance.toLocaleString('en-IN')}` : '₹0'}
-                                                                        </td>
-                                                                        <td className="border border-slate-300 p-1 text-right font-mono">
-                                                                            {l.interestBalance ? `₹${l.interestBalance.toLocaleString('en-IN')}` : '₹0'}
-                                                                        </td>
-                                                                        <td className="border border-slate-300 p-1 text-right font-mono font-bold text-emerald-800 bg-emerald-50/20">
-                                                                            {l.currentBalance ? `₹${l.currentBalance.toLocaleString('en-IN')}` : '₹0'}
-                                                                        </td>
-                                                                        <td className="border border-slate-300 p-1 text-center">
-                                                                            <span className="text-[9.5px] font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-800 border border-slate-300">
-                                                                                {l.guarantorType}
-                                                                            </span>
+                                                                        <td className="border border-slate-300 py-0.5 px-1.5 text-right font-mono">{l.sanctionedAmount ? fmtNum(l.sanctionedAmount) : '-'}</td>
+                                                                        <td className="border border-slate-300 py-0.5 px-1.5 text-right font-mono">{fmtNum(l.principalBalance)}</td>
+                                                                        <td className="border border-slate-300 py-0.5 px-1.5 text-right font-mono">{fmtNum(l.interestBalance)}</td>
+                                                                        <td className="border border-slate-300 py-0.5 px-1.5 text-right font-mono font-bold text-emerald-900 bg-emerald-50/25">{fmtNum(l.currentBalance)}</td>
+                                                                        <td className="border border-slate-300 py-0.5 px-1 text-center text-[9.5px] font-semibold text-slate-700" title={l.guarantorType}>
+                                                                            {formatShortPosition(l.guarantorType)}
                                                                         </td>
                                                                     </tr>
                                                                 ))}
@@ -901,20 +918,20 @@ const GuarantorReport: React.FC = () => {
                             })}
                         </tbody>
                         <tfoot>
-                            <tr className="bg-slate-100 font-black text-slate-950 border-t-2 border-slate-900 text-xs">
-                                <td colSpan={4} className="border border-slate-900 py-2 px-2 text-right uppercase tracking-wider">
+                            <tr className="bg-slate-100 font-black text-slate-950 border-t-2 border-slate-800 text-[10.5px] whitespace-nowrap">
+                                <td colSpan={4} className="border border-slate-400 py-1 px-2 text-right">
                                     एकूण एकत्रित बाकी (Grand Total):
                                 </td>
-                                <td className="border border-slate-900 py-2 px-2 text-center text-primary font-bold">
+                                <td className="border border-slate-400 py-1 px-1.5 text-center text-primary print:text-slate-950 font-bold">
                                     {totalGuaranteedLoansCount} खाती
                                 </td>
-                                <td className="border border-slate-900 py-2 px-2 text-right font-mono text-slate-950 font-bold">
-                                    ₹{totalSanctionedAmtSum.toLocaleString('en-IN')}
+                                <td className="border border-slate-400 py-1 px-1.5 text-right font-mono font-bold">
+                                    ₹{fmtNum(totalSanctionedAmtSum)}
                                 </td>
-                                <td className="border border-slate-900 py-2 px-2 text-right font-mono text-emerald-900 font-black bg-emerald-100/50">
-                                    ₹{totalCurrentBalSum.toLocaleString('en-IN')}
+                                <td className="border border-slate-400 py-1 px-1.5 text-right font-mono text-emerald-900 font-black bg-emerald-100/50">
+                                    ₹{fmtNum(totalCurrentBalSum)}
                                 </td>
-                                <td className="border border-slate-900 py-2 px-2 text-center text-[10.5px] text-slate-600">
+                                <td className="border border-slate-400 py-1 px-1.5 text-center text-[10px] text-slate-600 font-semibold">
                                     {totalGuarantorsCount} जामीनदार
                                 </td>
                             </tr>
@@ -923,23 +940,16 @@ const GuarantorReport: React.FC = () => {
                 </div>
             )}
 
-            {/* 3. STATUTORY CO-OPERATIVE AUDIT NOTES & INSTRUCTIONS BOX */}
-            <div className="mt-4 p-3 bg-slate-50 border border-slate-300 rounded-xs text-[11px] text-slate-800 space-y-1">
-                <div className="font-bold text-slate-950 flex items-center gap-1.5 border-b border-slate-200 pb-1">
-                    <Shield size={13} className="text-primary" />
-                    <span>महाराष्ट्र सहकारी संस्था अधिनियम व वैधानिक लेखापरीक्षण नियमावली मार्गदर्शक सूचना:</span>
+            {/* 3. COMPACT STATUTORY CO-OPERATIVE AUDIT NOTES */}
+            <div className="mt-2.5 px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded-xs text-[10px] text-slate-700 leading-snug">
+                <div className="font-bold text-slate-900 flex items-center gap-1 mb-0.5">
+                    <Shield size={11} className="text-primary" />
+                    <span>वैधानिक लेखापरीक्षण मार्गदर्शक सूचना:</span>
                 </div>
-                <ul className="list-disc list-inside text-[10.5px] space-y-0.5 text-slate-700 pt-1">
-                    <li>
-                        <strong>जास्तीत जास्त जामीन मर्यादा:</strong> महाराष्ट्र सहकारी संस्था अधिनियम व संस्थेच्या मंजूर पोटनियमानुसार कोणत्याही एका सभासदास सर्वसाधारणपणे २ पेक्षा जास्त सभासदांच्या कर्जास जामीन राहता येत नाही. २ पेक्षा जास्त जामीन असणाऱ्या खात्यांवर लेखापरीक्षणात आक्षेप नोंदविला जातो.
-                    </li>
-                    <li>
-                        <strong>थकीत कर्जदारास जामीन प्रतिबंध:</strong> ज्या सभासदाचे स्वतःचे संस्थेकडील कोणतेही कर्ज थकीत (Overdue/NPA) आहे, अशा सभासदास इतर कोणाच्याही कर्जास जामीनदार म्हणून स्वीकारण्यास वैधानिक बंदी आहे.
-                    </li>
-                    <li>
-                        <strong>आर्थिक पत व भागभांडवल तपासणी:</strong> जामीनदाराचे संस्थेतील वसूल भागभांडवल (Shares), मुदत/बचत ठेवी आणि त्याची परतफेड क्षमता विचारात घेऊनच जामीनकीची कायदेशीर वैधता मान्य केली जाते.
-                    </li>
-                </ul>
+                <div className="flex flex-wrap gap-x-4 gap-y-0.5">
+                    <span>• <strong>जामीन मर्यादा:</strong> एका सभासदास सर्वसाधारणपणे कमाल २ कर्जास जामीन राहता येते (२+ जामीन आक्षेपार्ह).</span>
+                    <span>• <strong>थकीत प्रतिबंध:</strong> स्वतःचे कर्ज थकीत (Overdue/NPA) असल्यास जामीनदार म्हणून वैधानिक बंदी आहे.</span>
+                </div>
             </div>
         </CbsReportLayout>
     );

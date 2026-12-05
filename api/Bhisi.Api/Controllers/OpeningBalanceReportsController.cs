@@ -295,12 +295,14 @@ namespace Bhisi.Api.Controllers
                 decimal savingPrincipal = savingAgg?.Principal ?? 0m;
                 decimal savingGl = SumGlBySide(branchLedgerObs, savingLedgerIds, "Cr");
 
-                // 2. FD OB (Initial OB + Multi-Year / Custom As-Of Snapshot with GL Fallback & Payable Interest GL)
+                // 2. FD OB (Initial OB + Multi-Year / Custom As-Of Snapshot with Two-Head Interest Split & Dual GL Reconciliation)
                 var fdSnapshots = useAsOfSnapshot
                     ? await FdOpeningQueryHelper.GetAsOfSnapshotsAsync(_context, effBranchId, effectiveCutoffDate)
                     : await FdOpeningQueryHelper.GetInitialOpeningSnapshotsAsync(_context, effBranchId, initialCutoffDate);
                 int fdCount = fdSnapshots.Count;
                 decimal fdPrincipal = Math.Round(fdSnapshots.Sum(x => x.DepositAmount), 2, MidpointRounding.AwayFromZero);
+                decimal fdCapitalizedInt = Math.Round(fdSnapshots.Sum(x => x.CapitalizedInterest), 2, MidpointRounding.AwayFromZero);
+                decimal fdProvisionInt = Math.Round(fdSnapshots.Sum(x => x.ProvisionInterest), 2, MidpointRounding.AwayFromZero);
                 decimal fdAccrued = Math.Round(fdSnapshots.Sum(x => x.AccruedInterest), 2, MidpointRounding.AwayFromZero);
                 decimal fdCompareTarget = Math.Round(fdSnapshots.Sum(x => x.CapitalizedTotal), 2, MidpointRounding.AwayFromZero);
                 var fdSchemeLiabIds = await FdOpeningQueryHelper.ResolveFdLiabilityLedgerIdsAsync(_context);
@@ -497,9 +499,14 @@ namespace Bhisi.Api.Controllers
                     string secondaryLabel,
                     decimal compareTarget,
                     decimal glTotal,
-                    bool hasGlComparison = true)
+                    bool hasGlComparison = true,
+                    decimal? rawPrincipalTotal = null,
+                    decimal? capitalizedInterestTotal = null,
+                    decimal? totalAccruedInterest = null,
+                    decimal? interestGlTotal = null)
                 {
                     decimal diff = hasGlComparison ? Math.Round(compareTarget - glTotal, 2) : 0m;
+                    decimal intDiff = interestGlTotal.HasValue ? Math.Round(secondaryAmt - interestGlTotal.Value, 2) : 0m;
                     return new
                     {
                         moduleKey = key,
@@ -508,22 +515,33 @@ namespace Bhisi.Api.Controllers
                         balanceSide,
                         accountCount = count,
                         principalTotal = Math.Round(principal, 2),
+                        rawPrincipalTotal = rawPrincipalTotal.HasValue ? Math.Round(rawPrincipalTotal.Value, 2) : Math.Round(principal, 2),
+                        capitalizedInterestTotal = capitalizedInterestTotal.HasValue ? Math.Round(capitalizedInterestTotal.Value, 2) : 0m,
+                        totalAccruedInterest = totalAccruedInterest.HasValue ? Math.Round(totalAccruedInterest.Value, 2) : Math.Round(secondaryAmt, 2),
                         secondaryTotal = Math.Round(secondaryAmt, 2),
                         secondaryLabel,
                         combinedTotal = Math.Round(principal + secondaryAmt, 2),
                         glOpeningTotal = Math.Round(glTotal, 2),
                         difference = diff,
                         hasGlComparison,
-                        isMatched = !hasGlComparison || Math.Abs(diff) <= 0.50m
+                        isMatched = !hasGlComparison || Math.Abs(diff) <= 0.50m,
+                        interestGlTotal = interestGlTotal.HasValue ? Math.Round(interestGlTotal.Value, 2) : (decimal?)null,
+                        interestDifference = interestGlTotal.HasValue ? intDiff : (decimal?)null,
+                        isInterestMatched = !interestGlTotal.HasValue || Math.Abs(intDiff) <= 0.50m
                     };
                 }
 
                 var modules = new List<object>
                 {
                     BuildCard("saving", "बचत खाते शिल्लक", "Saving OB", "Cr", savingCount, savingPrincipal, 0m, "-", savingPrincipal, savingGl),
-                    BuildCard("fd", "मुदत ठेव शिल्लक (FD)", "FD OB", "Cr", fdCount, fdPrincipal, fdAccrued,
-                        fdInterestGl > 0m ? $"साचलेले व्याज (देणे व्याज GL: ₹{fdInterestGl:N2})" : "साचलेले व्याज",
-                        fdCompareTarget, fdGl),
+                    BuildCard("fd", "मुदत ठेव शिल्लक (FD)", "FD OB", "Cr", fdCount, fdCompareTarget, fdProvisionInt,
+                        fdInterestGl > 0m ? $"देणे व्याज तरतूद (देणे व्याज GL: ₹{fdInterestGl:N2})" : "देणे व्याज तरतूद",
+                        fdCompareTarget, fdGl,
+                        hasGlComparison: true,
+                        rawPrincipalTotal: fdPrincipal,
+                        capitalizedInterestTotal: fdCapitalizedInt,
+                        totalAccruedInterest: fdAccrued,
+                        interestGlTotal: fdInterestGl),
                     BuildCard("rd", "आवर्ती ठेव शिल्लक (RD)", "RD OB", "Cr", rdCount, rdPrincipal, rdAccrued,
                         rdInterestGl > 0m ? $"साचलेले व्याज (देणे व्याज GL: ₹{rdInterestGl:N2})" : "साचलेले व्याज",
                         rdPrincipal, rdGl),
@@ -782,6 +800,8 @@ namespace Bhisi.Api.Controllers
                             maturityDate = f.MaturityDate.ToString("yyyy-MM-dd"),
                             interestRate = f.InterestRate,
                             depositAmount = f.DepositAmount,
+                            capitalizedInterest = f.CapitalizedInterest,
+                            provisionInterest = f.ProvisionInterest,
                             legacyAccruedInt = f.AccruedInterest,
                             capitalizedTotal = f.CapitalizedTotal,
                             currentBalance = f.CurrentBalance,
@@ -790,6 +810,19 @@ namespace Bhisi.Api.Controllers
                             status = f.StatusAsOf,
                             currentStatus = f.CurrentStatus
                         }).ToList();
+
+                        var fdBranchLedgerObs = await LoadBranchLedgerObsLightAsync(
+                            effBranchId, targetFy?.FinancialYearID, effectiveCutoffDate, useAsOfSnapshot);
+                        var fdModLiabIds = await FdOpeningQueryHelper.ResolveFdLiabilityLedgerIdsAsync(_context);
+                        var fdModPayIds = await FdOpeningQueryHelper.ResolveFdPayableLedgerIdsAsync(_context);
+                        decimal fdModLiabilityGl = SumGlBySide(fdBranchLedgerObs, fdModLiabIds, "Cr");
+                        decimal fdModPayableGl = SumGlBySide(fdBranchLedgerObs, fdModPayIds, "Cr");
+
+                        decimal sumDeposit = Math.Round(rows.Sum(r => r.depositAmount), 2);
+                        decimal sumCapInt = Math.Round(rows.Sum(r => r.capitalizedInterest), 2);
+                        decimal sumProvInt = Math.Round(rows.Sum(r => r.provisionInterest), 2);
+                        decimal sumTotalInt = Math.Round(rows.Sum(r => r.legacyAccruedInt), 2);
+                        decimal sumCapTotal = Math.Round(rows.Sum(r => r.capitalizedTotal), 2);
 
                         return Ok(new
                         {
@@ -805,11 +838,17 @@ namespace Bhisi.Api.Controllers
                             totals = new
                             {
                                 count = rows.Count,
-                                depositAmount = Math.Round(rows.Sum(r => r.depositAmount), 2),
-                                legacyAccruedInt = Math.Round(rows.Sum(r => r.legacyAccruedInt), 2),
-                                capitalizedTotal = Math.Round(rows.Sum(r => r.capitalizedTotal), 2),
+                                depositAmount = sumDeposit,
+                                capitalizedInterest = sumCapInt,
+                                provisionInterest = sumProvInt,
+                                legacyAccruedInt = sumTotalInt,
+                                capitalizedTotal = sumCapTotal,
                                 currentBalance = Math.Round(rows.Sum(r => r.currentBalance), 2),
-                                maturityAmount = Math.Round(rows.Sum(r => r.maturityAmount), 2)
+                                maturityAmount = Math.Round(rows.Sum(r => r.maturityAmount), 2),
+                                fdLiabilityGl = fdModLiabilityGl,
+                                fdLiabilityDiff = Math.Round(sumCapTotal - fdModLiabilityGl, 2),
+                                fdPayableGl = fdModPayableGl,
+                                fdPayableDiff = Math.Round(sumProvInt - fdModPayableGl, 2)
                             },
                             rows
                         });

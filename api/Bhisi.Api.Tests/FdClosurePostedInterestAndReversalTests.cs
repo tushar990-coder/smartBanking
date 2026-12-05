@@ -397,15 +397,19 @@ namespace Bhisi.Api.Tests
             });
             Assert.IsType<OkObjectResult>(res);
 
-            var voucher = await db.Vouchers.Include(v => v.VoucherDetails)
-                .FirstAsync(v => v.VoucherNo == "JV-FD-PRECLOSE-0014010000011");
+            var payVoucher = await db.Vouchers.Include(v => v.VoucherDetails)
+                .FirstAsync(v => v.VoucherNo == "PAY-FD-PRECLOSE-0014010000011");
+            var revVoucher = await db.Vouchers.Include(v => v.VoucherDetails)
+                .FirstAsync(v => v.VoucherNo == "REC-FD-PRECLOSE-REV-0014010000011");
 
-            // Dr FD Liability = 61,252 + 4,000 = 65,252
-            Assert.Equal(65252m, voucher.VoucherDetails!.Where(d => d.LedgerID == 12 && d.DrCr == "Dr").Sum(d => d.Amount));
-            // Cr Cash = 61,252 + 3,163.29 = 64,415.29
-            Assert.Equal(64415.29m, voucher.VoucherDetails!.Where(d => d.LedgerID == 51 && d.DrCr == "Cr").Sum(d => d.Amount));
-            // Cr Reversal = 4,000 - 3,163.29 = 836.71
-            Assert.Equal(836.71m, voucher.VoucherDetails!.Where(d => d.LedgerID == 503 && d.DrCr == "Cr").Sum(d => d.Amount));
+            Assert.Equal(revVoucher.VoucherID, payVoucher.RelatedVoucherID);
+            Assert.Equal(payVoucher.VoucherID, revVoucher.RelatedVoucherID);
+            // Dr FD Liability = 61,252 + 4,000 = 65,252; Cr Cash = 65,252
+            Assert.Equal(65252m, payVoucher.VoucherDetails!.Where(d => d.LedgerID == 12 && d.DrCr == "Dr").Sum(d => d.Amount));
+            Assert.Equal(65252m, payVoucher.VoucherDetails!.Where(d => d.LedgerID == 51 && d.DrCr == "Cr").Sum(d => d.Amount));
+            // Receipt Voucher: Dr Cash = 836.71, Cr Reversal (503) = 836.71 -> Net Cash Cr = 64,415.29
+            Assert.Equal(836.71m, revVoucher.VoucherDetails!.Where(d => d.LedgerID == 51 && d.DrCr == "Dr").Sum(d => d.Amount));
+            Assert.Equal(836.71m, revVoucher.VoucherDetails!.Where(d => d.LedgerID == 503 && d.DrCr == "Cr").Sum(d => d.Amount));
         }
 
         [Fact]
@@ -436,19 +440,24 @@ namespace Bhisi.Api.Tests
             });
             Assert.IsType<OkObjectResult>(resA);
 
-            var vA = await db.Vouchers.Include(v => v.VoucherDetails)
-                .FirstAsync(v => v.VoucherNo == "JV-FD-PRECLOSE-0014010000011");
-            Assert.Equal(4000m, vA.VoucherDetails!.Where(d => d.LedgerID == 114 && d.DrCr == "Dr").Sum(d => d.Amount));
-            Assert.Equal(64415.29m, vA.VoucherDetails!.Where(d => d.LedgerID == 51 && d.DrCr == "Cr").Sum(d => d.Amount));
-            Assert.Equal(836.71m, vA.VoucherDetails!.Where(d => d.LedgerID == 503 && d.DrCr == "Cr").Sum(d => d.Amount));
+            var vAPay = await db.Vouchers.Include(v => v.VoucherDetails)
+                .FirstAsync(v => v.VoucherNo == "PAY-FD-PRECLOSE-0014010000011");
+            var vARev = await db.Vouchers.Include(v => v.VoucherDetails)
+                .FirstAsync(v => v.VoucherNo == "REC-FD-PRECLOSE-REV-0014010000011");
+            Assert.Equal(4000m, vAPay.VoucherDetails!.Where(d => d.LedgerID == 114 && d.DrCr == "Dr").Sum(d => d.Amount));
+            Assert.Equal(65252m, vAPay.VoucherDetails!.Where(d => d.LedgerID == 51 && d.DrCr == "Cr").Sum(d => d.Amount));
+            Assert.Equal(836.71m, vARev.VoucherDetails!.Where(d => d.LedgerID == 51 && d.DrCr == "Dr").Sum(d => d.Amount));
+            Assert.Equal(836.71m, vARev.VoucherDetails!.Where(d => d.LedgerID == 503 && d.DrCr == "Cr").Sum(d => d.Amount));
 
-            // Roll back voucher A
+            // Roll back voucher A atomically removes BOTH linked Cash vouchers
             var rollbackService = new VoucherRollbackAndDeleteService(db);
             var postingController = new VoucherPostingController(db, rollbackService);
             AttachAdmin(postingController, closureDate);
             Assert.IsType<OkObjectResult>(await postingController.RejectVoucher(
-                vA.VoucherID,
+                vAPay.VoucherID,
                 new VoucherPostingController.VoucherRejectDto { Reason = "Switch to 0 interest break" }));
+            Assert.Null(await db.Vouchers.FindAsync(vAPay.VoucherID));
+            Assert.Null(await db.Vouchers.FindAsync(vARev.VoucherID));
 
             // Case B: Break at ₹0 interest in Provision mode MUST reverse FULL 4,000
             var resB = await controller.PrematureClose(11, closureDate, new FdClosureRequest
@@ -462,12 +471,15 @@ namespace Bhisi.Api.Tests
             });
             Assert.IsType<OkObjectResult>(resB);
 
-            var vB = await db.Vouchers.Include(v => v.VoucherDetails)
-                .FirstAsync(v => v.VoucherNo == "JV-FD-PRECLOSE-0014010000011");
-            Assert.Equal(61252m, vB.VoucherDetails!.Where(d => d.LedgerID == 12 && d.DrCr == "Dr").Sum(d => d.Amount));
-            Assert.Equal(4000m, vB.VoucherDetails!.Where(d => d.LedgerID == 114 && d.DrCr == "Dr").Sum(d => d.Amount));
-            Assert.Equal(61252m, vB.VoucherDetails!.Where(d => d.LedgerID == 51 && d.DrCr == "Cr").Sum(d => d.Amount));
-            Assert.Equal(4000m, vB.VoucherDetails!.Where(d => d.LedgerID == 503 && d.DrCr == "Cr").Sum(d => d.Amount));
+            var vBPay = await db.Vouchers.Include(v => v.VoucherDetails)
+                .FirstAsync(v => v.VoucherNo == "PAY-FD-PRECLOSE-0014010000011");
+            var vBRev = await db.Vouchers.Include(v => v.VoucherDetails)
+                .FirstAsync(v => v.VoucherNo == "REC-FD-PRECLOSE-REV-0014010000011");
+            Assert.Equal(61252m, vBPay.VoucherDetails!.Where(d => d.LedgerID == 12 && d.DrCr == "Dr").Sum(d => d.Amount));
+            Assert.Equal(4000m, vBPay.VoucherDetails!.Where(d => d.LedgerID == 114 && d.DrCr == "Dr").Sum(d => d.Amount));
+            Assert.Equal(65252m, vBPay.VoucherDetails!.Where(d => d.LedgerID == 51 && d.DrCr == "Cr").Sum(d => d.Amount));
+            Assert.Equal(4000m, vBRev.VoucherDetails!.Where(d => d.LedgerID == 51 && d.DrCr == "Dr").Sum(d => d.Amount));
+            Assert.Equal(4000m, vBRev.VoucherDetails!.Where(d => d.LedgerID == 503 && d.DrCr == "Cr").Sum(d => d.Amount));
         }
 
         [Fact]
@@ -502,24 +514,28 @@ namespace Bhisi.Api.Tests
             });
             Assert.IsType<OkObjectResult>(res);
 
-            var voucher = await db.Vouchers.Include(v => v.VoucherDetails)
-                .FirstAsync(v => v.VoucherNo == "JV-FD-PRECLOSE-0014010000011");
+            var payVoucher = await db.Vouchers.Include(v => v.VoucherDetails)
+                .FirstAsync(v => v.VoucherNo == "PAY-FD-PRECLOSE-0014010000011");
+            var revVoucher = await db.Vouchers.Include(v => v.VoucherDetails)
+                .FirstAsync(v => v.VoucherNo == "REC-FD-PRECLOSE-REV-0014010000011");
 
-            Assert.Equal(61252m, voucher.VoucherDetails!.Where(d => d.LedgerID == 12 && d.DrCr == "Dr").Sum(d => d.Amount));
-            Assert.Equal(4000m, voucher.VoucherDetails!.Where(d => d.LedgerID == 501 && d.DrCr == "Dr").Sum(d => d.Amount));
-            Assert.Equal(3163.29m, voucher.VoucherDetails!.Where(d => d.LedgerID == 502 && d.DrCr == "Dr").Sum(d => d.Amount));
-            Assert.Equal(64415.29m, voucher.VoucherDetails!.Where(d => d.LedgerID == 51 && d.DrCr == "Cr").Sum(d => d.Amount));
-            Assert.Equal(4000m, voucher.VoucherDetails!.Where(d => d.LedgerID == 503 && d.DrCr == "Cr").Sum(d => d.Amount));
+            Assert.Equal(61252m, payVoucher.VoucherDetails!.Where(d => d.LedgerID == 12 && d.DrCr == "Dr").Sum(d => d.Amount));
+            Assert.Equal(4000m, payVoucher.VoucherDetails!.Where(d => d.LedgerID == 501 && d.DrCr == "Dr").Sum(d => d.Amount));
+            Assert.Equal(3163.29m, payVoucher.VoucherDetails!.Where(d => d.LedgerID == 502 && d.DrCr == "Dr").Sum(d => d.Amount));
+            Assert.Equal(68415.29m, payVoucher.VoucherDetails!.Where(d => d.LedgerID == 51 && d.DrCr == "Cr").Sum(d => d.Amount));
+            Assert.Equal(4000m, revVoucher.VoucherDetails!.Where(d => d.LedgerID == 51 && d.DrCr == "Dr").Sum(d => d.Amount));
+            Assert.Equal(4000m, revVoucher.VoucherDetails!.Where(d => d.LedgerID == 503 && d.DrCr == "Cr").Sum(d => d.Amount));
 
-            // Rollback cleanly removes voucher details and restores Active status
+            // Rollback cleanly removes BOTH linked voucher details and restores Active status
             var rollbackService = new VoucherRollbackAndDeleteService(db);
             var postingController = new VoucherPostingController(db, rollbackService);
             AttachAdmin(postingController, closureDate);
             Assert.IsType<OkObjectResult>(await postingController.RejectVoucher(
-                voucher.VoucherID,
+                payVoucher.VoucherID,
                 new VoucherPostingController.VoucherRejectDto { Reason = "Rollback test" }));
 
-            Assert.Null(await db.Vouchers.FindAsync(voucher.VoucherID));
+            Assert.Null(await db.Vouchers.FindAsync(payVoucher.VoucherID));
+            Assert.Null(await db.Vouchers.FindAsync(revVoucher.VoucherID));
             var fdAfter = await db.FdAccounts.FindAsync(11);
             Assert.Equal("Active", fdAfter!.Status);
         }

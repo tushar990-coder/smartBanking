@@ -1344,6 +1344,8 @@ namespace Bhisi.Api.Services
                     else if (vNo.StartsWith("JV-FD-", StringComparison.OrdinalIgnoreCase) && 
                              !vNo.StartsWith("JV-FD-CLOSE-", StringComparison.OrdinalIgnoreCase) &&
                              !vNo.StartsWith("JV-FD-PRECLOSE-", StringComparison.OrdinalIgnoreCase) &&
+                             !vNo.StartsWith("PAY-FD-PRECLOSE-", StringComparison.OrdinalIgnoreCase) &&
+                             !vNo.StartsWith("REC-FD-PRECLOSE-REV-", StringComparison.OrdinalIgnoreCase) &&
                              !vNo.StartsWith("JV-FD-REN-", StringComparison.OrdinalIgnoreCase) &&
                              !vNo.StartsWith("JV-FD-AUTOREN-", StringComparison.OrdinalIgnoreCase) &&
                              !vNo.StartsWith("JV-FD-INT-", StringComparison.OrdinalIgnoreCase) &&

@@ -37,6 +37,8 @@ namespace Bhisi.Api.Helpers
         public decimal? PostedInterestDebitAmount { get; init; }
         public decimal? ExpenseInterestDebitAmount { get; init; }
         public decimal? ReversePostedInterestAmount { get; init; }
+        public int? ExpenseLedgerID { get; init; }
+        public int? ReversalCreditLedgerID { get; init; }
     }
 
     public sealed class FdInterestAllocationResult
@@ -70,6 +72,18 @@ namespace Bhisi.Api.Helpers
                    v.Contains("-FD-PRECLOSE-", StringComparison.OrdinalIgnoreCase) ||
                    v.Contains("-FD-REN-", StringComparison.OrdinalIgnoreCase) ||
                    v.Contains("-FD-AUTOREN-", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool IsOpeningMigrationVoucherNo(string? voucherNo, string? voucherType = null)
+        {
+            if (string.Equals(voucherType?.Trim(), "Opening", StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (string.IsNullOrWhiteSpace(voucherNo)) return false;
+            string v = voucherNo.Trim();
+            return v.StartsWith("JV-FD-OP-", StringComparison.OrdinalIgnoreCase) ||
+                   v.StartsWith("REC-FD-OP-", StringComparison.OrdinalIgnoreCase) ||
+                   v.StartsWith("JV-OP-", StringComparison.OrdinalIgnoreCase) ||
+                   v.Contains("-FD-OP-", StringComparison.OrdinalIgnoreCase);
         }
 
         public static async Task<FdPostingBreakdown> ResolveVerifiedPostingBreakdownAsync(
@@ -115,24 +129,34 @@ namespace Bhisi.Api.Helpers
 
             var liveVoucherIds = new HashSet<int>();
             var nonClosureVoucherIds = new HashSet<int>();
+            var openingMigrationVoucherIds = new HashSet<int>();
             if (allVoucherIds.Count > 0)
             {
                 var liveVouchers = await context.Vouchers
                     .AsNoTracking()
                     .Where(v => allVoucherIds.Contains(v.VoucherID))
-                    .Select(v => new { v.VoucherID, v.VoucherNo })
+                    .Select(v => new { v.VoucherID, v.VoucherNo, v.VoucherType })
                     .ToListAsync();
 
                 liveVoucherIds = liveVouchers.Select(v => v.VoucherID).ToHashSet();
+                openingMigrationVoucherIds = liveVouchers
+                    .Where(v => IsOpeningMigrationVoucherNo(v.VoucherNo, v.VoucherType))
+                    .Select(v => v.VoucherID)
+                    .ToHashSet();
+                // Exclude both closure/renewal vouchers AND 31/03 Opening Migration vouchers (JV-FD-OP-*, REC-FD-OP-*)
+                // so Opening Balance provisions (already counted in BackedLegacyProvision) are NEVER double-counted!
                 nonClosureVoucherIds = liveVouchers
-                    .Where(v => !IsClosureOrRenewalVoucherNo(v.VoucherNo))
+                    .Where(v => !IsClosureOrRenewalVoucherNo(v.VoucherNo) &&
+                                !IsOpeningMigrationVoucherNo(v.VoucherNo, v.VoucherType))
                     .Select(v => v.VoucherID)
                     .ToHashSet();
             }
 
             // 1. Provisioned Interest ("Accrual" / PostingTarget != "Principal")
             var provAccruals = accruals
-                .Where(a => a.PostingTarget != "Principal" && liveVoucherIds.Contains(a.VoucherID))
+                .Where(a => a.PostingTarget != "Principal" &&
+                            liveVoucherIds.Contains(a.VoucherID) &&
+                            !openingMigrationVoucherIds.Contains(a.VoucherID))
                 .ToList();
             var provAccrualSums = provAccruals
                 .GroupBy(a => a.FdAccountID)
@@ -553,6 +577,7 @@ namespace Bhisi.Api.Helpers
                     decimal alreadyEffective = Round2(postedDr + cap);
                     decimal expenseDr = Round2(Math.Max(0m, safeTarget - alreadyEffective));
                     decimal revCr = Round2(Math.Max(0m, alreadyEffective - safeTarget));
+                    ApplySameLedgerNetting(ref expenseDr, ref revCr, req.ExpenseLedgerID, req.ReversalCreditLedgerID);
 
                     return new FdInterestAllocationResult
                     {
@@ -688,30 +713,50 @@ namespace Bhisi.Api.Helpers
                 else if (hasRev)
                 {
                     revCr = Round2(req.ReversePostedInterestAmount!.Value);
-                    expenseDr = hasExpense
-                        ? Round2(req.ExpenseInterestDebitAmount!.Value)
-                        : Round2(Math.Max(0m, safeTarget - clearedCap));
-                    decimal neededTotalDr = Round2(safeTarget + revCr);
-                    decimal candidatePosted = Round2(neededTotalDr - clearedCap - expenseDr);
-                    if (candidatePosted < -BalanceTolerance)
+                    // Preserve full booked POSTING_INTR (rawProv) when operator edits Reversal (Cr) without explicitly overriding POSTING_INTR
+                    if (rawProv > 0m)
                     {
-                        // Excess capitalized or expense covers part of reversal; reduce expense first if expense was auto-derived
-                        if (!hasExpense)
-                        {
-                            expenseDr = Round2(Math.Max(0m, neededTotalDr - clearedCap));
-                            candidatePosted = Round2(Math.Max(0m, neededTotalDr - clearedCap - expenseDr));
-                        }
-                        else
+                        postedDr = rawProv;
+                        expenseDr = hasExpense
+                            ? Round2(req.ExpenseInterestDebitAmount!.Value)
+                            : Round2(Math.Max(0m, safeTarget + revCr - clearedCap - postedDr));
+                        decimal derivedRev = Round2(Math.Max(0m, (clearedCap + postedDr + expenseDr) - safeTarget));
+                        if (Math.Abs(derivedRev - revCr) > BalanceTolerance)
                         {
                             return new FdInterestAllocationResult
                             {
                                 IsValid = false,
-                                ErrorMessage = $"रिव्हर्सल रक्कम (₹{revCr:N2}) आणि नफा-तोटा खर्च (₹{expenseDr:N2}) देय व्याजाशी संतुलित होत नाही."
+                                ErrorMessage = $"रिव्हर्सल रक्कम (₹{revCr:N2}) ही POSTING_INTR (₹{postedDr:N2}) व देय व्याजाशी (₹{safeTarget:N2}) संतुलित होत नाही (अपेक्षित रिव्हर्सल: ₹{derivedRev:N2})."
                             };
                         }
+                        revCr = derivedRev;
                     }
-                    postedDr = Math.Max(0m, candidatePosted);
-                    revCr = Round2(Math.Max(0m, (clearedCap + postedDr + expenseDr) - safeTarget));
+                    else
+                    {
+                        expenseDr = hasExpense
+                            ? Round2(req.ExpenseInterestDebitAmount!.Value)
+                            : Round2(Math.Max(0m, safeTarget - clearedCap));
+                        decimal neededTotalDr = Round2(safeTarget + revCr);
+                        decimal candidatePosted = Round2(neededTotalDr - clearedCap - expenseDr);
+                        if (candidatePosted < -BalanceTolerance)
+                        {
+                            if (!hasExpense)
+                            {
+                                expenseDr = Round2(Math.Max(0m, neededTotalDr - clearedCap));
+                                candidatePosted = Round2(Math.Max(0m, neededTotalDr - clearedCap - expenseDr));
+                            }
+                            else
+                            {
+                                return new FdInterestAllocationResult
+                                {
+                                    IsValid = false,
+                                    ErrorMessage = $"रिव्हर्सल रक्कम (₹{revCr:N2}) आणि नफा-तोटा खर्च (₹{expenseDr:N2}) देय व्याजाशी संतुलित होत नाही."
+                                };
+                            }
+                        }
+                        postedDr = Math.Max(0m, candidatePosted);
+                        revCr = Round2(Math.Max(0m, (clearedCap + postedDr + expenseDr) - safeTarget));
+                    }
                 }
                 else if (hasExpense)
                 {
@@ -726,6 +771,8 @@ namespace Bhisi.Api.Helpers
                     expenseDr = Round2(Math.Max(0m, safeTarget - clearedCap - postedDr));
                     revCr = Round2(Math.Max(0m, (clearedCap + postedDr) - safeTarget));
                 }
+
+                ApplySameLedgerNetting(ref expenseDr, ref revCr, req.ExpenseLedgerID, req.ReversalCreditLedgerID);
 
                 return new FdInterestAllocationResult
                 {
@@ -815,6 +862,32 @@ namespace Bhisi.Api.Helpers
                     CustomerID = customerId,
                     MemberID = memberId
                 });
+            }
+        }
+
+        private static void ApplySameLedgerNetting(
+            ref decimal expenseDr,
+            ref decimal revCr,
+            int? expenseLedgerId,
+            int? reversalCreditLedgerId)
+        {
+            if (expenseDr > 0m &&
+                revCr > 0m &&
+                expenseLedgerId.HasValue &&
+                reversalCreditLedgerId.HasValue &&
+                expenseLedgerId.Value > 0 &&
+                expenseLedgerId.Value == reversalCreditLedgerId.Value)
+            {
+                if (expenseDr >= revCr)
+                {
+                    expenseDr = Round2(expenseDr - revCr);
+                    revCr = 0m;
+                }
+                else
+                {
+                    revCr = Round2(revCr - expenseDr);
+                    expenseDr = 0m;
+                }
             }
         }
 

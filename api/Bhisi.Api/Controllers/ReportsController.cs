@@ -1860,12 +1860,16 @@ namespace Bhisi.Api.Controllers
 
             foreach (var v in vouchers)
             {
-                bool hasCash = v.VoucherDetails.Any(vd => cashLedgerIds.Contains(vd.LedgerID));
-                
-                foreach (var vd in v.VoucherDetails)
-                {
-                    if (cashLedgerIds.Contains(vd.LedgerID)) continue; // Skip cash ledger itself
+                var cashDetail = v.VoucherDetails.FirstOrDefault(vd => cashLedgerIds.Contains(vd.LedgerID));
+                decimal cashAmountInVoucher = v.VoucherDetails.Where(vd => cashLedgerIds.Contains(vd.LedgerID)).Sum(vd => vd.Amount);
+                string cashDrCr = cashDetail?.DrCr ?? "";
+                var nonCashDetails = v.VoucherDetails.Where(vd => !cashLedgerIds.Contains(vd.LedgerID)).ToList();
+                decimal totalNonCashDr = nonCashDetails.Where(vd => vd.DrCr == "Dr").Sum(vd => vd.Amount);
+                decimal totalNonCashCr = nonCashDetails.Where(vd => vd.DrCr == "Cr").Sum(vd => vd.Amount);
+                bool isPureCashPremature = IsPureCashPrematureReversalVoucher(v, cashLedgerIds);
 
+                foreach (var vd in nonCashDetails)
+                {
                     if (!ledgerSummaries.ContainsKey(vd.LedgerID))
                     {
                         var l = ledgers.FirstOrDefault(x => x.LedgerID == vd.LedgerID);
@@ -1913,15 +1917,18 @@ namespace Bhisi.Api.Controllers
                         }
                     }
 
+                    var (cashAmt, transferAmt) = SplitVoucherDetailCashVsTransfer(
+                        vd, cashDetail, cashDrCr, cashAmountInVoucher, totalNonCashDr, totalNonCashCr, isPureCashPremature);
+
                     if (vd.DrCr == "Cr") // Receipt (Jama)
                     {
-                        if (hasCash) summary.ReceiptCash += vd.Amount;
-                        else summary.ReceiptTransfer += vd.Amount;
+                        summary.ReceiptCash += cashAmt;
+                        summary.ReceiptTransfer += transferAmt;
                     }
                     else // Payment (Nave)
                     {
-                        if (hasCash) summary.PaymentCash += vd.Amount;
-                        else summary.PaymentTransfer += vd.Amount;
+                        summary.PaymentCash += cashAmt;
+                        summary.PaymentTransfer += transferAmt;
                     }
                 }
             }
@@ -2267,12 +2274,16 @@ namespace Bhisi.Api.Controllers
                 {
                     foreach (var v in dayVouchers)
                     {
-                        bool hasCash = v.VoucherDetails.Any(vd => cashLedgerIds.Contains(vd.LedgerID));
+                        var cashDetail = v.VoucherDetails.FirstOrDefault(vd => cashLedgerIds.Contains(vd.LedgerID));
+                        decimal cashAmountInVoucher = v.VoucherDetails.Where(vd => cashLedgerIds.Contains(vd.LedgerID)).Sum(vd => vd.Amount);
+                        string cashDrCr = cashDetail?.DrCr ?? "";
+                        var nonCashDetails = v.VoucherDetails.Where(vd => !cashLedgerIds.Contains(vd.LedgerID)).ToList();
+                        decimal totalNonCashDr = nonCashDetails.Where(vd => vd.DrCr == "Dr").Sum(vd => vd.Amount);
+                        decimal totalNonCashCr = nonCashDetails.Where(vd => vd.DrCr == "Cr").Sum(vd => vd.Amount);
+                        bool isPureCashPremature = IsPureCashPrematureReversalVoucher(v, cashLedgerIds);
 
-                        foreach (var vd in v.VoucherDetails)
+                        foreach (var vd in nonCashDetails)
                         {
-                            if (cashLedgerIds.Contains(vd.LedgerID)) continue;
-
                             if (!ledgerSummaries.ContainsKey(vd.LedgerID))
                             {
                                 var l = ledgers.FirstOrDefault(x => x.LedgerID == vd.LedgerID);
@@ -2319,15 +2330,18 @@ namespace Bhisi.Api.Controllers
                                 }
                             }
 
+                            var (cashAmt, transferAmt) = SplitVoucherDetailCashVsTransfer(
+                                vd, cashDetail, cashDrCr, cashAmountInVoucher, totalNonCashDr, totalNonCashCr, isPureCashPremature);
+
                             if (vd.DrCr == "Cr")
                             {
-                                if (hasCash) summary.ReceiptCash += vd.Amount;
-                                else summary.ReceiptTransfer += vd.Amount;
+                                summary.ReceiptCash += cashAmt;
+                                summary.ReceiptTransfer += transferAmt;
                             }
                             else
                             {
-                                if (hasCash) summary.PaymentCash += vd.Amount;
-                                else summary.PaymentTransfer += vd.Amount;
+                                summary.PaymentCash += cashAmt;
+                                summary.PaymentTransfer += transferAmt;
                             }
                         }
                     }
@@ -3918,6 +3932,51 @@ namespace Bhisi.Api.Controllers
 
             group.Entries.Add(entry);
             group.TotalAmount += entry.Amount;
+        }
+
+        private static (decimal CashAmt, decimal TransferAmt) SplitVoucherDetailCashVsTransfer(
+            VoucherDetail vd,
+            VoucherDetail? cashDetail,
+            string cashDrCr,
+            decimal cashAmountInVoucher,
+            decimal totalNonCashDr,
+            decimal totalNonCashCr,
+            bool isPureCashPremature)
+        {
+            if (isPureCashPremature)
+            {
+                return (vd.Amount, 0m);
+            }
+            if (cashDetail == null)
+            {
+                return (0m, vd.Amount);
+            }
+            if (cashDrCr == "Cr")
+            {
+                if (vd.DrCr == "Dr")
+                {
+                    if (totalNonCashDr <= 0m || cashAmountInVoucher >= totalNonCashDr)
+                    {
+                        return (vd.Amount, 0m);
+                    }
+                    decimal cashAmt = Math.Min(vd.Amount, Math.Round(cashAmountInVoucher * (vd.Amount / totalNonCashDr), 2, MidpointRounding.AwayFromZero));
+                    return (cashAmt, vd.Amount - cashAmt);
+                }
+                return (0m, vd.Amount);
+            }
+            else
+            {
+                if (vd.DrCr == "Cr")
+                {
+                    if (totalNonCashCr <= 0m || cashAmountInVoucher >= totalNonCashCr)
+                    {
+                        return (vd.Amount, 0m);
+                    }
+                    decimal cashAmt = Math.Min(vd.Amount, Math.Round(cashAmountInVoucher * (vd.Amount / totalNonCashCr), 2, MidpointRounding.AwayFromZero));
+                    return (cashAmt, vd.Amount - cashAmt);
+                }
+                return (0m, vd.Amount);
+            }
         }
 
         private static bool IsPureCashPrematureReversalVoucher(Voucher v, HashSet<int> cashLedgerIds)

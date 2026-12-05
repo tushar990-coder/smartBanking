@@ -174,6 +174,7 @@ namespace Bhisi.Api.Tests
                 .SingleAsync(v => v.VoucherNo == "JV-FD-PRECLOSE-001-401-0000103-5");
 
             Assert.Equal("Journal", voucher.VoucherType);
+            Assert.Equal(35767m, voucher.TotalAmount);
             Assert.Equal(4, voucher.VoucherDetails!.Count);
 
             // Dr 1: मुदत ठेव = 33,500
@@ -233,6 +234,9 @@ namespace Bhisi.Api.Tests
             var voucher = await db.Vouchers.Include(v => v.VoucherDetails)
                 .SingleAsync(v => v.VoucherNo == "JV-FD-PRECLOSE-001-403-0000138-9");
 
+            Assert.Equal(51064m, voucher.TotalAmount);
+            Assert.Contains("57", voucher.Narration ?? "");
+            Assert.DoesNotContain("1064", voucher.Narration ?? "");
             Assert.Equal(4, voucher.VoucherDetails!.Count);
             Assert.Equal(50000m, voucher.VoucherDetails.Where(d => d.LedgerID == 48 && d.DrCr == "Dr").Sum(d => d.Amount));
             Assert.Equal(1064m, voucher.VoucherDetails.Where(d => d.LedgerID == 114 && d.DrCr == "Dr").Sum(d => d.Amount));
@@ -261,10 +265,28 @@ namespace Bhisi.Api.Tests
             });
             Assert.IsType<OkObjectResult>(res);
 
-            // Approve voucher so Daybook & CashBook pick it up
-            var voucher = await db.Vouchers.Include(v => v.VoucherDetails)
-                .SingleAsync(v => v.VoucherNo == "JV-FD-PRECLOSE-001-401-0000103-5");
-            voucher.Status = "Approved";
+            // Verify CBS Dual Linked Cash Vouchers (PAY-FD-PRECLOSE + REC-FD-PRECLOSE-REV linked via RelatedVoucherID)
+            var payVoucher = await db.Vouchers.Include(v => v.VoucherDetails)
+                .SingleAsync(v => v.VoucherNo == "PAY-FD-PRECLOSE-001-401-0000103-5");
+            var revVoucher = await db.Vouchers.Include(v => v.VoucherDetails)
+                .SingleAsync(v => v.VoucherNo == "REC-FD-PRECLOSE-REV-001-401-0000103-5");
+
+            Assert.Equal("Payment", payVoucher.VoucherType);
+            Assert.Equal(35767m, payVoucher.TotalAmount);
+            Assert.Equal(revVoucher.VoucherID, payVoucher.RelatedVoucherID);
+            Assert.Equal(33500m, payVoucher.VoucherDetails!.Where(d => d.LedgerID == 48 && d.DrCr == "Dr").Sum(d => d.Amount));
+            Assert.Equal(2267m, payVoucher.VoucherDetails!.Where(d => d.LedgerID == 114 && d.DrCr == "Dr").Sum(d => d.Amount));
+            Assert.Equal(35767m, payVoucher.VoucherDetails!.Where(d => d.LedgerID == 158 && d.DrCr == "Cr").Sum(d => d.Amount));
+
+            Assert.Equal("Receipt", revVoucher.VoucherType);
+            Assert.Equal(204m, revVoucher.TotalAmount);
+            Assert.Equal(payVoucher.VoucherID, revVoucher.RelatedVoucherID);
+            Assert.Equal(204m, revVoucher.VoucherDetails!.Where(d => d.LedgerID == 158 && d.DrCr == "Dr").Sum(d => d.Amount));
+            Assert.Equal(204m, revVoucher.VoucherDetails!.Where(d => d.LedgerID == 333 && d.DrCr == "Cr").Sum(d => d.Amount));
+
+            // Approve both linked vouchers so Daybook, DaybookSummary & CashBook pick them up
+            payVoucher.Status = "Approved";
+            revVoucher.Status = "Approved";
             await db.SaveChangesAsync();
 
             var reportsCtrl = new ReportsController(db, new MemoryCache(new MemoryCacheOptions()));
@@ -289,7 +311,17 @@ namespace Bhisi.Api.Tests
             // Opening 1,00,000 + Cash Receipt 204 - Cash Payment (33,500 + 2,267) = 64,437 == 1,00,000 - 35,563!
             Assert.Equal(64437m, daybook.ClosingBalance);
 
-            // 2. Verify GetCashBook
+            // 2. Verify GetDaybookSummary matches GetDaybook 100%
+            var summaryRes = await reportsCtrl.GetDaybookSummary(closureDate, closureDate, branchId: 1);
+            var summary = Assert.IsType<DaybookSummaryResponseDto>(Assert.IsType<OkObjectResult>(summaryRes.Result).Value);
+            var summaryLedgers = summary.Groups.SelectMany(g => g.Ledgers).ToList();
+            Assert.Equal(33500m, summaryLedgers.Single(l => l.LedgerId == 48).PaymentCash);
+            Assert.Equal(0m, summaryLedgers.Single(l => l.LedgerId == 48).PaymentTransfer);
+            Assert.Equal(2267m, summaryLedgers.Single(l => l.LedgerId == 114).PaymentCash);
+            Assert.Equal(204m, summaryLedgers.Single(l => l.LedgerId == 333).ReceiptCash);
+            Assert.Equal(0m, summaryLedgers.Single(l => l.LedgerId == 333).ReceiptTransfer);
+
+            // 3. Verify GetCashBook
             var cashBookRes = await reportsCtrl.GetCashBook(closureDate, closureDate, branchId: 1);
             var cashBook = Assert.IsType<CashBookResponseDto>(Assert.IsType<OkObjectResult>(cashBookRes.Result).Value);
 
@@ -338,6 +370,130 @@ namespace Bhisi.Api.Tests
             Assert.Equal(0m, shareJama.TotalCash);
             Assert.Equal(2500m, shareJama.TotalTransfer);
             Assert.Equal(52500m, daybook.ClosingBalance);
+
+            // GetDaybookSummary must match GetDaybook's exact Cash vs Transfer split
+            var summaryRes = await reportsCtrl.GetDaybookSummary(txnDate, txnDate, branchId: 1);
+            var summary = Assert.IsType<DaybookSummaryResponseDto>(Assert.IsType<OkObjectResult>(summaryRes.Result).Value);
+            var summaryLedgers = summary.Groups.SelectMany(g => g.Ledgers).ToList();
+            Assert.Equal(47500m, summaryLedgers.Single(l => l.LedgerId == 201).PaymentCash);
+            Assert.Equal(2500m, summaryLedgers.Single(l => l.LedgerId == 201).PaymentTransfer);
+            Assert.Equal(0m, summaryLedgers.Single(l => l.LedgerId == 1).ReceiptCash);
+            Assert.Equal(2500m, summaryLedgers.Single(l => l.LedgerId == 1).ReceiptTransfer);
+        }
+
+        [Fact]
+        public async Task ResolveVerifiedPostingBreakdown_ExcludesOpeningMigrationVouchers_PreventsDoubleCount()
+        {
+            using var db = CreateDbContext(nameof(ResolveVerifiedPostingBreakdown_ExcludesOpeningMigrationVouchers_PreventsDoubleCount));
+            var closureDate = new DateTime(2026, 4, 22);
+            await SeedYadravStyleEnvironmentAsync(db, closureDate, penaltyLedgerId: null);
+
+            // Seed an Opening Migration voucher JV-FD-OP-499 that ALSO credits Ledger 114 for 2,267
+            // alongside CustomerOpeningBalances (Cr 114 = 2,267). Must NOT double-count to 4,534!
+            var opVoucher = new Voucher
+            {
+                BranchID = 1,
+                VoucherNo = "JV-FD-OP-499",
+                VoucherDate = new DateTime(2026, 3, 31),
+                VoucherType = "Opening",
+                Status = "Approved",
+                TotalAmount = 2267m,
+                Narration = "FD Opening Accrued Interest Migration",
+                VoucherDetails = new List<VoucherDetail>
+                {
+                    new VoucherDetail { LedgerID = 333, DrCr = "Dr", Amount = 2267m, CustomerID = 1120 },
+                    new VoucherDetail { LedgerID = 114, DrCr = "Cr", Amount = 2267m, CustomerID = 1120 }
+                }
+            };
+            db.Vouchers.Add(opVoucher);
+            await db.SaveChangesAsync();
+
+            db.FdTransactions.Add(new FdTransaction
+            {
+                BranchID = 1,
+                FdAccountID = 78,
+                VoucherID = opVoucher.VoucherID,
+                TransactionDate = new DateTime(2026, 3, 31),
+                TransactionType = "Accrual",
+                DebitCredit = "Cr",
+                Amount = 2267m
+            });
+            await db.SaveChangesAsync();
+
+            var breakdown = await Helpers.FdInterestSettlementHelper.ResolveVerifiedPostingBreakdownAsync(db, 78, 114);
+            Assert.Equal(0m, breakdown.VerifiedProvision);
+            Assert.Equal(2267m, breakdown.BackedLegacyProvision);
+            Assert.Equal(2267m, breakdown.EffectiveProvision);
+        }
+
+        [Fact]
+        public void ResolveClosureInterestAllocation_ManualReversalEdit_PreservesFullPostingIntrAndRejectsUnbalancedShrink()
+        {
+            // Valid manual reversal edit: POSTING_INTR stays 2,267, Reversal = 251, Target = 2,016 -> valid & balanced!
+            var validRes = Helpers.FdInterestSettlementHelper.ResolveClosureInterestAllocation(new Helpers.FdInterestAllocationRequest
+            {
+                TargetInterest = 2016m,
+                VerifiedProvision = 2267m,
+                IsPremature = true,
+                IsPeriodicPayout = false,
+                InterestDebitMode = "Split",
+                ReversePostedInterestAmount = 251m,
+                ExpenseLedgerID = 333,
+                ReversalCreditLedgerID = 333
+            });
+            Assert.True(validRes.IsValid);
+            Assert.Equal(2267m, validRes.PostedInterestDebitAmount);
+            Assert.Equal(0m, validRes.ExpenseInterestDebitAmount);
+            Assert.Equal(251m, validRes.ReversePostedInterestAmount);
+
+            // Unbalanced edit attempting to leave POSTING_INTR shrunk (Target = 2,016, Reversal = 204 when POSTING_INTR = 2,267) -> must NOT silently reduce POSTING_INTR to 2,220!
+            var invalidRes = Helpers.FdInterestSettlementHelper.ResolveClosureInterestAllocation(new Helpers.FdInterestAllocationRequest
+            {
+                TargetInterest = 2016m,
+                VerifiedProvision = 2267m,
+                IsPremature = true,
+                IsPeriodicPayout = false,
+                InterestDebitMode = "Split",
+                ReversePostedInterestAmount = 204m,
+                ExpenseLedgerID = 333,
+                ReversalCreditLedgerID = 333
+            });
+            Assert.False(invalidRes.IsValid);
+        }
+
+        [Fact]
+        public async Task PrematureClose_NonMisSchemeWithSeparatePenaltyIncomeLedger_DefaultsReversalToInterestExpense()
+        {
+            using var db = CreateDbContext(nameof(PrematureClose_NonMisSchemeWithSeparatePenaltyIncomeLedger_DefaultsReversalToInterestExpense));
+            var closureDate = new DateTime(2026, 4, 22);
+            await SeedYadravStyleEnvironmentAsync(db, closureDate, penaltyLedgerId: null);
+
+            // Configure a separate Penalty Income ledger (503) on the Non-MIS scheme
+            db.Ledgers.Add(new Ledger { LedgerID = 503, LedgerCode = "503", LedgerName = "मुदतपूर्व दंड उत्पन्न", AccountType = "Income", GroupID = 2, IsActive = true });
+            var scheme = await db.FdSchemes.SingleAsync(s => s.FdSchemeID == 1);
+            scheme.PrematurePenaltyLedgerID = 503;
+            await db.SaveChangesAsync();
+
+            var fdCtrl = new FdAccountsController(db);
+            AttachAdmin(fdCtrl, closureDate);
+
+            var res = await fdCtrl.PrematureClose(78, closureDate, new FdClosureRequest
+            {
+                ClosureDate = closureDate,
+                PaymentMode = "Transfer",
+                SavingAccountID = 500,
+                IsManualAmountOverride = true,
+                CustomAccruedInterest = 2063m,
+                InterestDebitMode = "Split"
+            });
+            Assert.IsType<OkObjectResult>(res);
+
+            var voucher = await db.Vouchers.Include(v => v.VoucherDetails)
+                .SingleAsync(v => v.VoucherNo == "JV-FD-PRECLOSE-001-401-0000103-5");
+
+            // Non-MIS excess posted interest reversal MUST credit Interest Expense (333), NOT Penalty Income (503)
+            Assert.Equal(204m, voucher.VoucherDetails!.Where(d => d.LedgerID == 333 && d.DrCr == "Cr").Sum(d => d.Amount));
+            Assert.Equal(0m, voucher.VoucherDetails!.Where(d => d.LedgerID == 503).Sum(d => d.Amount));
         }
     }
 }

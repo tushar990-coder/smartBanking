@@ -77,6 +77,8 @@ namespace Bhisi.Api.Controllers
                          !v.VoucherNo.StartsWith("JV-FD-INT-") &&
                          !v.VoucherNo.StartsWith("JV-FD-CLOSE-") &&
                          !v.VoucherNo.StartsWith("JV-FD-PRECLOSE-") &&
+                         !v.VoucherNo.StartsWith("PAY-FD-PRECLOSE-") &&
+                         !v.VoucherNo.StartsWith("REC-FD-PRECLOSE-REV-") &&
                          !v.VoucherNo.StartsWith("PAY-FD-CLOSE-") &&
                          !v.VoucherNo.StartsWith("PMT-FD-CLOSE-") &&
                          !v.VoucherNo.StartsWith("JV-RD-CLOSE-") &&

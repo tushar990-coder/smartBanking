@@ -4039,6 +4039,37 @@ namespace Bhisi.Api.Controllers
                         ? postingBreakdown.BackedLegacyProvision
                         : (isCompoundPremature ? 0m : account.LegacyAccruedInt);
 
+                    var fdLiabilityLedger = await ResolveFdLiabilityLedgerAsync(account.FdScheme);
+                    var (payableValid, payableLedger, payableErr) = await ResolveCustomOrDefaultLedgerAsync(
+                        req?.PostedInterestDebitLedgerID,
+                        () => ResolveInterestPayableLedgerAsync(account.FdScheme),
+                        "POSTING_INTR / देणे व्याज");
+                    if (!payableValid)
+                    {
+                        await transaction.RollbackAsync();
+                        return BadRequest(payableErr);
+                    }
+
+                    var (expenseValid, expenseLedger, expenseErr) = await ResolveCustomOrDefaultLedgerAsync(
+                        req?.ExpenseInterestDebitLedgerID,
+                        () => ResolveInterestExpenseLedgerAsync(account.FdScheme),
+                        "नफा-तोटा / व्याज खर्च");
+                    if (!expenseValid)
+                    {
+                        await transaction.RollbackAsync();
+                        return BadRequest(expenseErr);
+                    }
+
+                    var (clawbackValid, clawbackLedger, clawbackErr) = await ResolveCustomOrDefaultLedgerAsync(
+                        req?.ReversalCreditLedgerID,
+                        () => ResolveClawbackLedgerAsync(account.FdScheme, isPeriodicPayout),
+                        "रिव्हर्सल जमा / दंड");
+                    if (!clawbackValid)
+                    {
+                        await transaction.RollbackAsync();
+                        return BadRequest(clawbackErr);
+                    }
+
                     var allocation = Helpers.FdInterestSettlementHelper.ResolveClosureInterestAllocation(new Helpers.FdInterestAllocationRequest
                     {
                         TargetInterest = recalculatedInterest,
@@ -4053,7 +4084,9 @@ namespace Bhisi.Api.Controllers
                         InterestDebitMode = req?.InterestDebitMode,
                         PostedInterestDebitAmount = req?.PostedInterestDebitAmount,
                         ExpenseInterestDebitAmount = req?.ExpenseInterestDebitAmount,
-                        ReversePostedInterestAmount = req?.ReversePostedInterestAmount
+                        ReversePostedInterestAmount = req?.ReversePostedInterestAmount,
+                        ExpenseLedgerID = expenseLedger?.LedgerID,
+                        ReversalCreditLedgerID = clawbackLedger?.LedgerID
                     });
                     if (!allocation.IsValid)
                     {
@@ -4067,6 +4100,10 @@ namespace Bhisi.Api.Controllers
                     decimal penaltyClawback = allocation.ReversePostedInterestAmount;
                     decimal alreadyAccruedInt = allocation.AlreadyAccruedEffective;
                     decimal fdLiabilityDebitAmtPremature = account.DepositAmount + allocation.ClearedCapitalizedInterest;
+                    decimal voucherGrossTotal = Math.Round(
+                        fdLiabilityDebitAmtPremature + provisionedToClear + (isPeriodicPayout ? unpaidMisInterest : expenseInterestToDebit),
+                        2,
+                        MidpointRounding.AwayFromZero);
 
                     // 5. Final payable calculations
                     decimal misPrincipalClawback = isPeriodicPayout
@@ -4144,37 +4181,6 @@ namespace Bhisi.Api.Controllers
                             : $" | मुदतपूर्व बंद: {effectiveClosureDate:dd/MM/yyyy} [{rateResolutionNote}] ({paymentMode})")
                         + manualAuditNote, 1000);
                     await _context.SaveChangesAsync();
-
-                    var fdLiabilityLedger = await ResolveFdLiabilityLedgerAsync(account.FdScheme);
-                    var (payableValid, payableLedger, payableErr) = await ResolveCustomOrDefaultLedgerAsync(
-                        req?.PostedInterestDebitLedgerID,
-                        () => ResolveInterestPayableLedgerAsync(account.FdScheme),
-                        "POSTING_INTR / देणे व्याज");
-                    if (!payableValid)
-                    {
-                        await transaction.RollbackAsync();
-                        return BadRequest(payableErr);
-                    }
-
-                    var (expenseValid, expenseLedger, expenseErr) = await ResolveCustomOrDefaultLedgerAsync(
-                        req?.ExpenseInterestDebitLedgerID,
-                        () => ResolveInterestExpenseLedgerAsync(account.FdScheme),
-                        "नफा-तोटा / व्याज खर्च");
-                    if (!expenseValid)
-                    {
-                        await transaction.RollbackAsync();
-                        return BadRequest(expenseErr);
-                    }
-
-                    var (clawbackValid, clawbackLedger, clawbackErr) = await ResolveCustomOrDefaultLedgerAsync(
-                        req?.ReversalCreditLedgerID,
-                        () => ResolveClawbackLedgerAsync(account.FdScheme),
-                        "रिव्हर्सल जमा / दंड");
-                    if (!clawbackValid)
-                    {
-                        await transaction.RollbackAsync();
-                        return BadRequest(clawbackErr);
-                    }
 
                     if (provisionedToClear > 0 && payableLedger == null)
                     {
@@ -4296,7 +4302,7 @@ namespace Bhisi.Api.Controllers
                             VoucherNo = $"JV-FD-PRECLOSE-{account.AccountNo}",
                             VoucherDate = effectiveClosureDate,
                             VoucherType = "Journal",
-                            TotalAmount = netPayoutAmount,
+                            TotalAmount = voucherGrossTotal,
                             Narration = (string.IsNullOrWhiteSpace(req?.Narration)
                                 ? $"मुदतपूर्व बंद व कर्ज वजावट (FD Premature & Loan Set-Off): {account.AccountNo} -> कर्ज: {settledLoan.LoanAccountNo} (कर्ज जमा: ₹{loanAdjustAmount:N2}, शिल्लक परतावा: ₹{surplusPayoutAmount:N2} {surplusMode})"
                                 : req.Narration) + manualAuditNote,
@@ -4486,63 +4492,138 @@ namespace Bhisi.Api.Controllers
                         }
 
                         int finalVoucherId;
+                        int? linkedCashReversalVoucherId = null;
+                        bool isCashPaymentMode = string.Equals(paymentMode, "Cash", StringComparison.OrdinalIgnoreCase);
+                        bool misExpenseAlreadyPosted = false;
 
                         if (!isCrossBranchTxn)
                         {
-                            // Standard Single-Branch Voucher
-                            var voucher = new Voucher
+                            if (isCashPaymentMode && penaltyClawback > 0m && clawbackLedger != null)
                             {
-                                BranchID = account.BranchID,
-                                VoucherNo = $"JV-FD-PRECLOSE-{account.AccountNo}",
-                                VoucherDate = effectiveClosureDate,
-                                VoucherType = (string.Equals(paymentMode, "Cash", StringComparison.OrdinalIgnoreCase) || Helpers.BankLedgerHelper.IsBankPaymentMode(paymentMode)) ? "Payment" : "Journal",
-                                TotalAmount = netPayoutAmount,
-                                Narration = (string.IsNullOrWhiteSpace(req?.Narration)
-                                    ? $"मुदतपूर्व बंद (Premature Close - {paymentMode}) - कालावधी: {actualDays} दिवस{(effectiveClosureDate.Date < activeBusinessDate.Date ? $" ({effectiveClosureDate:dd/MM/yyyy} As-on)" : "")}, पुनर्हिशोब व्याज: ₹{recalculatedInterest}, दंड कपात: ₹{penaltyClawback}{(paymentMode == "Bank" && !string.IsNullOrEmpty(req?.ChequeNo) ? $" Cheque: {req.ChequeNo}" : "")}"
-                                    : req.Narration) + manualAuditNote,
-                                CreatedBy = 1,
-                                CreatedOn = DateTime.Now
-                            };
-                            _context.Vouchers.Add(voucher);
-                            await _context.SaveChangesAsync();
+                                // CBS Dual Linked Cash Vouchers for Cash Premature Close with Excess-Interest Reversal:
+                                // 1) PAY-FD-PRECLOSE-{AccNo} (Payment, Total = Gross Dr e.g. 35,767): Dr FD + Dr POSTING_INTR [+ Dr Expense], Cr Cash
+                                // 2) REC-FD-PRECLOSE-REV-{AccNo} (Receipt, Total = Reversal e.g. 204, RelatedVoucherID <-> Vch1): Dr Cash, Cr IntExpense/Reversal
+                                // Guarantees 100% alignment across Daybook, DaybookSummary, CashBook, Cash GL, Cashier Dashboard, Voucher Print & Atomic Passing/Delete.
+                                var paymentVoucher = new Voucher
+                                {
+                                    BranchID = account.BranchID,
+                                    VoucherNo = $"PAY-FD-PRECLOSE-{account.AccountNo}",
+                                    VoucherDate = effectiveClosureDate,
+                                    VoucherType = "Payment",
+                                    TotalAmount = voucherGrossTotal,
+                                    Narration = (string.IsNullOrWhiteSpace(req?.Narration)
+                                        ? $"मुदतपूर्व बंद रोख अदा (Premature Close - Cash) - कालावधी: {actualDays} दिवस{(effectiveClosureDate.Date < activeBusinessDate.Date ? $" ({effectiveClosureDate:dd/MM/yyyy} As-on)" : "")}, पुनर्हिशोब व्याज: ₹{recalculatedInterest}, व्याज रिव्हर्सल: ₹{penaltyClawback}"
+                                        : req.Narration) + manualAuditNote,
+                                    CreatedBy = 1,
+                                    CreatedOn = DateTime.Now
+                                };
+                                _context.Vouchers.Add(paymentVoucher);
+                                await _context.SaveChangesAsync();
 
-                            // Dr FD Liability (Principal + any capitalized interest)
-                            _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = fdLiabilityLedger.LedgerID, DrCr = "Dr", Amount = fdLiabilityDebitAmtPremature, CustomerID = account.CustomerID, MemberID = linkedMemberId });
-
-                            if (isPeriodicPayout)
-                            {
-                                // In MIS: Periodic cash payouts already took place, unless manual POSTING_INTR reversal is added.
+                                // Dr FD Liability (Principal + any capitalized interest)
+                                _context.VoucherDetails.Add(new VoucherDetail { VoucherID = paymentVoucher.VoucherID, LedgerID = fdLiabilityLedger.LedgerID, DrCr = "Dr", Amount = fdLiabilityDebitAmtPremature, CustomerID = account.CustomerID, MemberID = linkedMemberId });
                                 if (provisionedToClear > 0 && payableLedger != null)
                                 {
-                                    _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = payableLedger.LedgerID, DrCr = "Dr", Amount = provisionedToClear, CustomerID = account.CustomerID, MemberID = linkedMemberId });
+                                    _context.VoucherDetails.Add(new VoucherDetail { VoucherID = paymentVoucher.VoucherID, LedgerID = payableLedger.LedgerID, DrCr = "Dr", Amount = provisionedToClear, CustomerID = account.CustomerID, MemberID = linkedMemberId });
                                 }
-                                // Cr Payout Ledger (Net payout)
-                                _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = payoutLedger.LedgerID, DrCr = "Cr", Amount = netPayoutAmount, CustomerID = account.CustomerID, MemberID = linkedMemberId });
-
-                                // Cr Clawback Income / Recovery
-                                if (penaltyClawback > 0 && clawbackLedger != null)
+                                if (isPeriodicPayout)
                                 {
-                                    _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = clawbackLedger.LedgerID, DrCr = "Cr", Amount = penaltyClawback, CustomerID = account.CustomerID, MemberID = linkedMemberId });
+                                    if (unpaidMisInterest > 0 && expenseLedger != null)
+                                    {
+                                        _context.VoucherDetails.Add(new VoucherDetail { VoucherID = paymentVoucher.VoucherID, LedgerID = expenseLedger.LedgerID, DrCr = "Dr", Amount = unpaidMisInterest, CustomerID = account.CustomerID, MemberID = linkedMemberId });
+                                        misExpenseAlreadyPosted = true;
+                                    }
                                 }
+                                else if (expenseInterestToDebit > 0 && expenseLedger != null)
+                                {
+                                    _context.VoucherDetails.Add(new VoucherDetail { VoucherID = paymentVoucher.VoucherID, LedgerID = expenseLedger.LedgerID, DrCr = "Dr", Amount = expenseInterestToDebit, CustomerID = account.CustomerID, MemberID = linkedMemberId });
+                                }
+                                // Cr Cash (Gross Debit Total)
+                                _context.VoucherDetails.Add(new VoucherDetail { VoucherID = paymentVoucher.VoucherID, LedgerID = payoutLedger.LedgerID, DrCr = "Cr", Amount = voucherGrossTotal, CustomerID = account.CustomerID, MemberID = linkedMemberId });
+
+                                var reversalVoucher = new Voucher
+                                {
+                                    BranchID = account.BranchID,
+                                    VoucherNo = $"REC-FD-PRECLOSE-REV-{account.AccountNo}",
+                                    VoucherDate = effectiveClosureDate,
+                                    VoucherType = "Receipt",
+                                    TotalAmount = penaltyClawback,
+                                    Narration = $"मुदतपूर्व बंद व्याज रिव्हर्सल रोख जमा (FD Premature Interest Reversal - Cash) - खाते: {account.AccountNo}, रिव्हर्सल: ₹{penaltyClawback}" + manualAuditNote,
+                                    CreatedBy = 1,
+                                    CreatedOn = DateTime.Now,
+                                    RelatedVoucherID = paymentVoucher.VoucherID
+                                };
+                                _context.Vouchers.Add(reversalVoucher);
+                                await _context.SaveChangesAsync();
+
+                                paymentVoucher.RelatedVoucherID = reversalVoucher.VoucherID;
+                                // Dr Cash (Reversal Amount)
+                                _context.VoucherDetails.Add(new VoucherDetail { VoucherID = reversalVoucher.VoucherID, LedgerID = payoutLedger.LedgerID, DrCr = "Dr", Amount = penaltyClawback, CustomerID = account.CustomerID, MemberID = linkedMemberId });
+                                // Cr Reversal Ledger (Interest Expense / Penalty)
+                                _context.VoucherDetails.Add(new VoucherDetail { VoucherID = reversalVoucher.VoucherID, LedgerID = clawbackLedger.LedgerID, DrCr = "Cr", Amount = penaltyClawback, CustomerID = account.CustomerID, MemberID = linkedMemberId });
+
+                                finalVoucherId = paymentVoucher.VoucherID;
+                                linkedCashReversalVoucherId = reversalVoucher.VoucherID;
                             }
                             else
                             {
-                                // In Cumulative / Simple / On Interest FD:
-                                Helpers.FdInterestSettlementHelper.AppendInterestAllocationVoucherDetails(
-                                    _context,
-                                    voucher.VoucherID,
-                                    account.CustomerID,
-                                    linkedMemberId,
-                                    allocation,
-                                    payableLedger,
-                                    expenseLedger,
-                                    clawbackLedger);
+                                // Standard Single-Branch Voucher (Transfer / Bank / Cash without reversal)
+                                var voucher = new Voucher
+                                {
+                                    BranchID = account.BranchID,
+                                    VoucherNo = isCashPaymentMode
+                                        ? $"PAY-FD-PRECLOSE-{account.AccountNo}"
+                                        : $"JV-FD-PRECLOSE-{account.AccountNo}",
+                                    VoucherDate = effectiveClosureDate,
+                                    VoucherType = (isCashPaymentMode || Helpers.BankLedgerHelper.IsBankPaymentMode(paymentMode)) ? "Payment" : "Journal",
+                                    TotalAmount = voucherGrossTotal,
+                                    Narration = (string.IsNullOrWhiteSpace(req?.Narration)
+                                        ? $"मुदतपूर्व बंद (Premature Close - {paymentMode}) - कालावधी: {actualDays} दिवस{(effectiveClosureDate.Date < activeBusinessDate.Date ? $" ({effectiveClosureDate:dd/MM/yyyy} As-on)" : "")}, पुनर्हिशोब व्याज: ₹{recalculatedInterest}, व्याज रिव्हर्सल: ₹{penaltyClawback}{(paymentMode == "Bank" && !string.IsNullOrEmpty(req?.ChequeNo) ? $" Cheque: {req.ChequeNo}" : "")}"
+                                        : req.Narration) + manualAuditNote,
+                                    CreatedBy = 1,
+                                    CreatedOn = DateTime.Now
+                                };
+                                _context.Vouchers.Add(voucher);
+                                await _context.SaveChangesAsync();
 
-                                // Cr Payout Ledger (Net payout = Principal + recalculatedInterest)
-                                _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = payoutLedger.LedgerID, DrCr = "Cr", Amount = netPayoutAmount, CustomerID = account.CustomerID, MemberID = linkedMemberId });
+                                // Dr FD Liability (Principal + any capitalized interest)
+                                _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = fdLiabilityLedger.LedgerID, DrCr = "Dr", Amount = fdLiabilityDebitAmtPremature, CustomerID = account.CustomerID, MemberID = linkedMemberId });
+
+                                if (isPeriodicPayout)
+                                {
+                                    // In MIS: Periodic cash payouts already took place, unless manual POSTING_INTR reversal is added.
+                                    if (provisionedToClear > 0 && payableLedger != null)
+                                    {
+                                        _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = payableLedger.LedgerID, DrCr = "Dr", Amount = provisionedToClear, CustomerID = account.CustomerID, MemberID = linkedMemberId });
+                                    }
+                                    // Cr Payout Ledger (Net payout)
+                                    _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = payoutLedger.LedgerID, DrCr = "Cr", Amount = netPayoutAmount, CustomerID = account.CustomerID, MemberID = linkedMemberId });
+
+                                    // Cr Clawback Income / Recovery
+                                    if (penaltyClawback > 0 && clawbackLedger != null)
+                                    {
+                                        _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = clawbackLedger.LedgerID, DrCr = "Cr", Amount = penaltyClawback, CustomerID = account.CustomerID, MemberID = linkedMemberId });
+                                    }
+                                }
+                                else
+                                {
+                                    // In Cumulative / Simple / On Interest FD:
+                                    Helpers.FdInterestSettlementHelper.AppendInterestAllocationVoucherDetails(
+                                        _context,
+                                        voucher.VoucherID,
+                                        account.CustomerID,
+                                        linkedMemberId,
+                                        allocation,
+                                        payableLedger,
+                                        expenseLedger,
+                                        clawbackLedger);
+
+                                    // Cr Payout Ledger (Net payout = Principal + recalculatedInterest)
+                                    _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = payoutLedger.LedgerID, DrCr = "Cr", Amount = netPayoutAmount, CustomerID = account.CustomerID, MemberID = linkedMemberId });
+                                }
+
+                                finalVoucherId = voucher.VoucherID;
                             }
-
-                            finalVoucherId = voucher.VoucherID;
                         }
                         else
                         {
@@ -4582,7 +4663,7 @@ namespace Bhisi.Api.Controllers
                                 VoucherNo = $"JV-FD-PRECLOSE-{account.AccountNo}",
                                 VoucherDate = effectiveClosureDate,
                                 VoucherType = "Journal",
-                                TotalAmount = netPayoutAmount,
+                                TotalAmount = voucherGrossTotal,
                                 Narration = (string.IsNullOrWhiteSpace(req?.Narration)
                                     ? $"[आंतर-शाखा मुदत ठेव मुदतपूर्व बंद] काऊंटर शाखा #{counterBranchId} वरून परतावा अदा (खाते: {account.AccountNo})"
                                     : $"[आंतर-शाखा मुदत ठेव मुदतपूर्व बंद] {req.Narration}") + manualAuditNote,
@@ -4637,7 +4718,7 @@ namespace Bhisi.Api.Controllers
                         int targetMisExpenseVoucherId = isCrossBranchTxn
                             ? (_context.Vouchers.Local.FirstOrDefault(v => v.VoucherID == finalVoucherId)?.RelatedVoucherID ?? finalVoucherId)
                             : finalVoucherId;
-                        if (isPeriodicPayout && unpaidMisInterest > 0 && expenseLedger != null)
+                        if (isPeriodicPayout && !misExpenseAlreadyPosted && unpaidMisInterest > 0 && expenseLedger != null)
                         {
                             _context.VoucherDetails.Add(new VoucherDetail { VoucherID = targetMisExpenseVoucherId, LedgerID = expenseLedger.LedgerID, DrCr = "Dr", Amount = unpaidMisInterest, CustomerID = account.CustomerID, MemberID = linkedMemberId });
                         }
@@ -4645,6 +4726,10 @@ namespace Bhisi.Api.Controllers
                         if (isCrossBranchTxn && targetMisExpenseVoucherId != finalVoucherId)
                         {
                             await Helpers.VoucherBalanceHelper.EnsureBalancedInContextAsync(_context, targetMisExpenseVoucherId);
+                        }
+                        if (linkedCashReversalVoucherId.HasValue && linkedCashReversalVoucherId.Value > 0)
+                        {
+                            await Helpers.VoucherBalanceHelper.EnsureBalancedInContextAsync(_context, linkedCashReversalVoucherId.Value);
                         }
                         // Log Closure Interest (Cr) with distinct TransactionType = "Closure_Interest" (never "Accrual" provision)
                         if (recalculatedInterest > 0)
@@ -6708,8 +6793,17 @@ namespace Bhisi.Api.Controllers
             ));
         }
 
-        private async Task<Ledger?> ResolveClawbackLedgerAsync(FdScheme? scheme)
+        private async Task<Ledger?> ResolveClawbackLedgerAsync(FdScheme? scheme, bool isPeriodicPayout = false)
         {
+            // For Non-MIS (Cumulative / Simple / On Interest) premature close, reversing excess posted interest
+            // MUST credit Interest Expense (मुदत ठेवीवरील व्याज) by default so P&L Expense & Income are not inflated.
+            // Operator can still explicitly override via req.ReversalCreditLedgerID if a custom ledger is desired.
+            if (!isPeriodicPayout)
+            {
+                var expLedger = await ResolveInterestExpenseLedgerAsync(scheme);
+                if (expLedger != null) return expLedger;
+            }
+
             // Never allow misconfigured PrematurePenaltyLedgerID pointing to FD Liability or Interest Payable
             // (e.g. Scheme pointing Penalty to FD Liability Ledger 48 would corrupt FD GL on premature reversal).
             int fdLiabilityLedgerId = scheme?.FdLiabilityLedgerID ?? 0;

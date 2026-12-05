@@ -1587,9 +1587,12 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
     const schemeLiabId = Number(selectedAccount.fdLiabilityLedgerID || scheme?.fdLiabilityLedgerID || 0);
     const schemePayId = Number(selectedAccount.interestPayableLedgerID || scheme?.interestPayableLedgerID || 0);
     const schemePenId = Number(selectedAccount.prematurePenaltyLedgerID || scheme?.prematurePenaltyLedgerID || 0);
+    const isPeriodicScheme = scheme?.interestType === 'MIS' || scheme?.interestType === 'Monthly Interest';
     const isInvalidPenaltyMapping = schemePenId > 0 && (schemePenId === schemeLiabId || schemePenId === schemePayId);
 
-    const defaultPrematurePenalty = isInvalidPenaltyMapping
+    // For Non-MIS (Cumulative / Simple / On Interest), excess posted interest reversal credits Interest Expense
+    // (मुदत ठेवीवरील व्याज) by default so P&L Expense & Income are never artificially inflated.
+    const defaultPrematurePenalty = (!isPeriodicScheme || isInvalidPenaltyMapping)
       ? defaultInterestExpense
       : (selectedAccount.prematurePenaltyLedgerName 
           || scheme?.prematurePenaltyLedger?.ledgerName 
@@ -1835,14 +1838,20 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
       clawbackAmount = r2(Math.max(0, clearedCapitalized + payablePortion + expensePortion - safeInt));
     } else if (hasRevStr) {
       const targetRev = r2(Math.max(0, parseFloat(prematureReversalInput) || 0));
-      expensePortion = r2(Math.max(0, safeInt - clearedCapitalized));
-      const neededTotalDr = safeInt + targetRev;
-      let candPosted = r2(neededTotalDr - clearedCapitalized - expensePortion);
-      if (candPosted < 0) {
-        expensePortion = r2(Math.max(0, neededTotalDr - clearedCapitalized));
-        candPosted = r2(Math.max(0, neededTotalDr - clearedCapitalized - expensePortion));
+      if (effectiveProvision > 0) {
+        // Keep full booked POSTING_INTR locked; never reduce payablePortion when operator edits Reversal (Cr)
+        payablePortion = effectiveProvision;
+        expensePortion = r2(Math.max(0, safeInt + targetRev - clearedCapitalized - payablePortion));
+      } else {
+        expensePortion = r2(Math.max(0, safeInt - clearedCapitalized));
+        const neededTotalDr = safeInt + targetRev;
+        let candPosted = r2(neededTotalDr - clearedCapitalized - expensePortion);
+        if (candPosted < 0) {
+          expensePortion = r2(Math.max(0, neededTotalDr - clearedCapitalized));
+          candPosted = r2(Math.max(0, neededTotalDr - clearedCapitalized - expensePortion));
+        }
+        payablePortion = Math.max(0, candPosted);
       }
-      payablePortion = Math.max(0, candPosted);
       clawbackAmount = r2(Math.max(0, clearedCapitalized + payablePortion + expensePortion - safeInt));
     } else if (hasExpenseStr) {
       expensePortion = r2(Math.max(0, parseFloat(expenseIntrDebitInput) || 0));
@@ -2358,26 +2367,7 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
             : principal + Math.max(0, recalculatedInterest - misAlready))
         : (principal + recalculatedInterest);
 
-      entries.push({
-        drCr: 'Dr',
-        ledgerName: ledgers.fdLiability,
-        note: clearedCapitalized > 0
-          ? `मुद्दल ₹${principal.toLocaleString('en-IN')} + व्याजवर व्याज (On Interest) कॅपिटलाइझ्ड ₹${clearedCapitalized.toLocaleString('en-IN')} निरंक`
-          : 'मुदत ठेव मुद्दल खाते निरंक करणे (Principal Liability Cleared)',
-        amount: principal + clearedCapitalized,
-        isLockedPrincipal: true
-      });
-
-      if (payableAmount > 0) {
-        entries.push({
-          drCr: 'Dr',
-          ledgerName: ledgers.interestPayable,
-          note: 'आधी पोस्ट/तरतूद केलेले व्याज (POSTING_INTR) नावे करणे',
-          amount: payableAmount
-        });
-      }
-
-      // Same-Ledger Auto-Netting for preview (mirrors backend FdInterestSettlementHelper.AppendInterestAllocationVoucherDetails)
+      // Same-Ledger Auto-Netting for preview (mirrors backend FdInterestSettlementHelper.ResolveClosureInterestAllocation)
       let previewExpense = expenseAmount;
       let previewClawback = clawback;
       if (previewExpense > 0 && previewClawback > 0 && ledgers.interestExpense === ledgers.prematurePenalty) {
@@ -2390,6 +2380,32 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
         }
       }
 
+      const isCashDualPreview = paymentMode === 'Cash' && !adjustInLoan && previewClawback > 0;
+      const v1CashGroup = isCashDualPreview ? 'व्हाउचर १ (पेमेंट - PAY-FD-PRECLOSE): मुदतपूर्व ठेव रोख अदा' : undefined;
+      const v2CashGroup = isCashDualPreview ? 'व्हाउचर २ (पावती - REC-FD-PRECLOSE-REV): जादा व्याज रिव्हर्सल रोख जमा' : undefined;
+      const grossCashPayout = Math.round((principal + clearedCapitalized + payableAmount + previewExpense) * 100) / 100;
+
+      entries.push({
+        drCr: 'Dr',
+        ledgerName: ledgers.fdLiability,
+        note: clearedCapitalized > 0
+          ? `मुद्दल ₹${principal.toLocaleString('en-IN')} + व्याजवर व्याज (On Interest) कॅपिटलाइझ्ड ₹${clearedCapitalized.toLocaleString('en-IN')} निरंक`
+          : 'मुदत ठेव मुद्दल खाते निरंक करणे (Principal Liability Cleared)',
+        amount: principal + clearedCapitalized,
+        isLockedPrincipal: true,
+        voucherGroup: v1CashGroup
+      });
+
+      if (payableAmount > 0) {
+        entries.push({
+          drCr: 'Dr',
+          ledgerName: ledgers.interestPayable,
+          note: 'आधी पोस्ट/तरतूद केलेले व्याज (POSTING_INTR) नावे करणे',
+          amount: payableAmount,
+          voucherGroup: v1CashGroup
+        });
+      }
+
       if (previewExpense > 0) {
         entries.push({
           drCr: 'Dr',
@@ -2397,33 +2413,59 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
           note: 'चालू कालावधीचे / नफा-तोटा देय व्याज (NAFATOTA DEY VYAJ / Interest Expense)' + (isManualOverride && customPrematureInterest !== '' ? ' [✍️ मॅन्युअल संपादन]' : ''),
           amount: previewExpense,
           isEditable: isManualOverride,
-          editKey: 'premature'
+          editKey: 'premature',
+          voucherGroup: v1CashGroup
         });
       }
 
-      entries.push({
-        drCr: 'Cr',
-        ledgerName: ledgers.cashLedger,
-        note: paymentMode === 'Cash'
-          ? (previewClawback > 0
-              ? 'प्रत्यक्ष अंतिम रोख पेआउट रक्कम (Net Cash Paid — रोजकीर्द/रोख पुस्तकात सर्व ओळी रोख कॉलममध्ये येतील)'
-              : 'प्रत्यक्ष अंतिम रोख पेआउट रक्कम (Net Cash Paid)')
-          : (paymentMode === 'Bank' ? 'प्रत्यक्ष अंतिम बँक पेआउट (Net Bank Payout)' : 'बचत खात्यात वर्ग अंतिम पेआउट (Net SB Transfer)'),
-        amount: netPayout,
-        isBalancing: true
-      });
+      if (isCashDualPreview) {
+        entries.push({
+          drCr: 'Cr',
+          ledgerName: ledgers.cashLedger,
+          note: 'मुदतपूर्व ठेव व पोस्टिंग व्याज एकूण रोख अदा (Gross Cash Payment)',
+          amount: grossCashPayout,
+          isBalancing: true,
+          voucherGroup: v1CashGroup
+        });
 
-      if (previewClawback > 0) {
+        entries.push({
+          drCr: 'Dr',
+          ledgerName: ledgers.cashLedger,
+          note: 'जास्तीच्या पोस्टिंग व्याज रिव्हर्सल रोख जमा (Cash Receipt for Interest Reversal)',
+          amount: previewClawback,
+          voucherGroup: v2CashGroup
+        });
+
         entries.push({
           drCr: 'Cr',
           ledgerName: ledgers.prematurePenalty,
           note: isPeriodicPayout && misPrincipalClawback >= previewClawback
-            ? 'मासिक मिळालेल्या जास्तीच्या व्याजाची मुद्दलातून कपात (Clawback Deduction)'
-            : (paymentMode === 'Cash'
-                ? 'जास्तीच्या पोस्टिंग व्याजाची रिव्हर्सल जमा (रोख पुस्तकात जमा रोख बाजूला दिसेल)'
-                : 'जास्तीच्या पोस्टिंग व्याजाची रिव्हर्सल जमा (POSTING_INTR / Capitalized Reversal to Interest Expense)'),
-          amount: previewClawback
+            ? 'मासिक मिळालेल्या जास्तीच्या व्याजाची रोख कपात (Clawback Receipt)'
+            : 'जास्तीच्या पोस्टिंग व्याजाची रिव्हर्सल रोख जमा (Interest Expense Reversal)',
+          amount: previewClawback,
+          voucherGroup: v2CashGroup
         });
+      } else {
+        entries.push({
+          drCr: 'Cr',
+          ledgerName: ledgers.cashLedger,
+          note: paymentMode === 'Cash'
+            ? 'प्रत्यक्ष अंतिम रोख पेआउट रक्कम (Net Cash Paid)'
+            : (paymentMode === 'Bank' ? 'प्रत्यक्ष अंतिम बँक पेआउट (Net Bank Payout)' : 'बचत खात्यात वर्ग अंतिम पेआउट (Net SB Transfer)'),
+          amount: netPayout,
+          isBalancing: true
+        });
+
+        if (previewClawback > 0) {
+          entries.push({
+            drCr: 'Cr',
+            ledgerName: ledgers.prematurePenalty,
+            note: isPeriodicPayout && misPrincipalClawback >= previewClawback
+              ? 'मासिक मिळालेल्या जास्तीच्या व्याजाची मुद्दलातून कपात (Clawback Deduction)'
+              : 'जास्तीच्या पोस्टिंग व्याजाची रिव्हर्सल जमा (POSTING_INTR / Capitalized Reversal to Interest Expense)',
+            amount: previewClawback
+          });
+        }
       }
 
     } else if (actionType === 'Renewal') {
@@ -4141,8 +4183,10 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                             const isPeriodic = ledgersPreview?.scheme?.interestType === 'MIS' || ledgersPreview?.scheme?.interestType === 'Monthly Interest';
                             const ledgerOptions = settlementLedgerOptions;
                             const remainingAfterCapForSplit = Math.max(0, Number((currentInt - clearedCap).toFixed(2)));
-                            const activePremRev = actionType === 'PrematureClose' && enablePrematureReversal && prematureReversalInput !== ''
-                              ? Math.max(0, parseFloat(prematureReversalInput) || 0)
+                            const activePremRev = actionType === 'PrematureClose'
+                              ? (enablePrematureReversal && prematureReversalInput !== ''
+                                  ? Math.max(0, parseFloat(prematureReversalInput) || 0)
+                                  : split.clawbackAmount)
                               : 0;
 
                             const rowLabel = actionType === 'PrematureClose'
@@ -4166,6 +4210,7 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                                           setPostedIntrDebitInput('');
                                           setExpenseIntrDebitInput('');
                                           setPrematureReversalInput('');
+                                          setEnablePrematureReversal(false);
                                           if (customOverdueInterest === '') {
                                             setIsManualOverride(false);
                                             setManualOverrideReason('');
@@ -4196,6 +4241,7 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                                         setPostedIntrDebitInput('');
                                         setExpenseIntrDebitInput('');
                                         setPrematureReversalInput('');
+                                        setEnablePrematureReversal(false);
                                       }}
                                       className="w-28 h-7 text-right font-mono font-bold text-xs bg-amber-50/50 border border-amber-200 rounded-sm px-2 text-slate-700 focus:outline-none focus:border-amber-400 focus:bg-white"
                                       title="व्याज रक्कम थेट येथे बदला"
@@ -4299,9 +4345,16 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                                                 const autoPost = Math.max(0, Number((remainingAfterCapForSplit - num).toFixed(2)));
                                                 setPostedIntrDebitInput(autoPost.toFixed(2));
                                               } else {
-                                                const targetTotalDr = Number((currentInt + activePremRev - clearedCap).toFixed(2));
-                                                const autoPost = Math.max(0, Number((targetTotalDr - num).toFixed(2)));
-                                                setPostedIntrDebitInput(autoPost.toFixed(2));
+                                                // Preserve POSTING_INTR (Dr) locked when operator edits Expense (Dr); update Premature Interest instead
+                                                const fixedPosted = postedIntrDebitInput !== ''
+                                                  ? Math.max(0, parseFloat(postedIntrDebitInput) || 0)
+                                                  : payablePortion;
+                                                const updatedInt = Math.max(0, Number((clearedCap + fixedPosted + num - activePremRev).toFixed(2)));
+                                                setIsManualOverride(true);
+                                                setManualOverrideReason('थेट सेटलमेंट संपादन');
+                                                setPostedIntrDebitInput(fixedPosted.toFixed(2));
+                                                setCustomPrematureInterest(updatedInt.toFixed(2));
+                                                setCustomAccruedInterest(updatedInt.toFixed(2));
                                               }
                                             }
                                           }}
@@ -4360,11 +4413,19 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                                           setPrematureReversalInput('');
                                           setReversalCreditLedgerId('');
                                           if (!isPeriodic) {
-                                            const remAfterCap = Math.max(0, Number((currentIntPrem - premSplit.clearedCapitalized).toFixed(2)));
-                                            const keptPosted = Math.min(remAfterCap, premSplit.payablePortion);
-                                            const keptExpense = Math.max(0, Number((remAfterCap - keptPosted).toFixed(2)));
-                                            setPostedIntrDebitInput(keptPosted.toFixed(2));
-                                            setExpenseIntrDebitInput(keptExpense.toFixed(2));
+                                            const fixedPosted = postedIntrDebitInput !== ''
+                                              ? Math.max(0, parseFloat(postedIntrDebitInput) || 0)
+                                              : premSplit.payablePortion;
+                                            const fixedExpense = expenseIntrDebitInput !== ''
+                                              ? Math.max(0, parseFloat(expenseIntrDebitInput) || 0)
+                                              : premSplit.expensePortion;
+                                            const noRevInt = Math.max(0, Number((premSplit.clearedCapitalized + fixedPosted + fixedExpense).toFixed(2)));
+                                            setIsManualOverride(true);
+                                            setManualOverrideReason('थेट सेटलमेंट संपादन');
+                                            setPostedIntrDebitInput(fixedPosted.toFixed(2));
+                                            setExpenseIntrDebitInput(fixedExpense.toFixed(2));
+                                            setCustomPrematureInterest(noRevInt.toFixed(2));
+                                            setCustomAccruedInterest(noRevInt.toFixed(2));
                                           }
                                         }
                                       }}
@@ -4389,21 +4450,32 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                                           type="number"
                                           step="0.01"
                                           min="0"
-                                          value={enablePrematureReversal && prematureReversalInput !== '' ? prematureReversalInput : clawback.toFixed(2)}
+                                          value={enablePrematureReversal ? prematureReversalInput : clawback.toFixed(2)}
                                           onChange={(e) => {
                                             const v = e.target.value;
                                             setEnablePrematureReversal(true);
-                                            setPrematureReversalInput(v);
                                             if (!isPeriodic) {
-                                              const revNum = Math.max(0, parseFloat(v) || 0);
-                                              const neededTotalDr = Math.max(0, Number((currentIntPrem + revNum - premSplit.clearedCapitalized).toFixed(2)));
-                                              const currExp = expenseIntrDebitInput !== ''
+                                              // CRITICAL: NEVER alter POSTING_INTR (Dr) when operator manually edits Reversal (Cr)!
+                                              // Keep POSTING_INTR locked at its booked provision (e.g., ₹2,267.00) and derive Premature Interest = Cap + Posted + Exp - Reversal.
+                                              const fixedPosted = postedIntrDebitInput !== ''
+                                                ? Math.max(0, parseFloat(postedIntrDebitInput) || 0)
+                                                : premSplit.payablePortion;
+                                              const fixedExp = expenseIntrDebitInput !== ''
                                                 ? Math.max(0, parseFloat(expenseIntrDebitInput) || 0)
                                                 : premSplit.expensePortion;
-                                              const keptExp = Math.min(neededTotalDr, currExp);
-                                              const updatedPosted = Math.max(0, Number((neededTotalDr - keptExp).toFixed(2)));
-                                              setPostedIntrDebitInput(updatedPosted.toFixed(2));
-                                              setExpenseIntrDebitInput(keptExp.toFixed(2));
+                                              const maxAllowedRev = Math.max(0, Number((premSplit.clearedCapitalized + fixedPosted + fixedExp).toFixed(2)));
+                                              const rawNum = Math.max(0, parseFloat(v) || 0);
+                                              const clampedRev = maxAllowedRev > 0 && rawNum > maxAllowedRev ? maxAllowedRev : rawNum;
+                                              setPrematureReversalInput(v === '' ? '' : (rawNum > maxAllowedRev && maxAllowedRev > 0 ? maxAllowedRev.toFixed(2) : v));
+                                              const updatedPremInt = Math.max(0, Number((premSplit.clearedCapitalized + fixedPosted + fixedExp - clampedRev).toFixed(2)));
+                                              setIsManualOverride(true);
+                                              setManualOverrideReason('थेट सेटलमेंट संपादन');
+                                              setPostedIntrDebitInput(fixedPosted.toFixed(2));
+                                              setExpenseIntrDebitInput(fixedExp.toFixed(2));
+                                              setCustomPrematureInterest(updatedPremInt.toFixed(2));
+                                              setCustomAccruedInterest(updatedPremInt.toFixed(2));
+                                            } else {
+                                              setPrematureReversalInput(v);
                                             }
                                           }}
                                           className="w-28 h-7 text-right font-mono font-semibold text-xs bg-white border border-rose-200 rounded-sm px-2 text-rose-700 focus:outline-none focus:border-rose-400"

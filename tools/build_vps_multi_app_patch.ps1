@@ -217,6 +217,14 @@ if (Test-Path $shareObDiagSource) {
     Write-Host "  -> diagnose_share_opening_balance_mismatch.sql included in database package (UTF-8 BOM)." -ForegroundColor White
 }
 
+# 3.1.5c Auto-Heal Premature FD Schemes & Historical Premature Vouchers (v2.6.71 - All Sansthas)
+$fdPrematureHealSource = Join-Path $workspaceRoot "tools\heal_fd_premature_vouchers_and_schemes.sql"
+if (Test-Path $fdPrematureHealSource) {
+    $fdPrematureHealContent = [System.IO.File]::ReadAllText($fdPrematureHealSource, [System.Text.Encoding]::UTF8)
+    [System.IO.File]::WriteAllText((Join-Path $patchFolder "database\heal_fd_premature_vouchers_and_schemes.sql"), $fdPrematureHealContent, $utf8WithBom)
+    Write-Host "  -> heal_fd_premature_vouchers_and_schemes.sql included in database package (UTF-8 BOM)." -ForegroundColor White
+}
+
 # 3.1.6 Auto-Heal Universal Database Schema (SourceModule & Joint Holders)
 $univHealSource = Join-Path $workspaceRoot "tools\heal_all_databases_schema.sql"
 if (Test-Path $univHealSource) {
@@ -403,6 +411,7 @@ $fdOrphanHealSql = Join-Path $scriptDir "database\heal_orphaned_closed_fd_accoun
 $daybookOrphanHealSql = Join-Path $scriptDir "database\heal_orphan_loan_disbursements_and_collections.sql"
 $fdSbDebitHealSql = Join-Path $scriptDir "database\heal_orphan_fd_sb_debit_transactions.sql"
 $shareObHealSql = Join-Path $scriptDir "database\heal_share_opening_balance_discrepancy.sql"
+$fdPrematureHealSql = Join-Path $scriptDir "database\heal_fd_premature_vouchers_and_schemes.sql"
 $backendSource = Join-Path $scriptDir "backend"
 $frontendSource = Join-Path $scriptDir "frontend"
 
@@ -959,6 +968,7 @@ for ($i = 0; $i -lt $totalTargets; $i++) {
         Invoke-SqlPatchStep -StepLabel "[Step 2.7] Auto-Healing Daybook Orphan Loan Disbursements & Collections" -SqlPath $daybookOrphanHealSql -DatabaseName $target.TargetDatabase -Config $config | Out-Null
         Invoke-SqlPatchStep -StepLabel "[Step 2.8] Auto-Healing Verified Orphan FD SB Debit Transactions" -SqlPath $fdSbDebitHealSql -DatabaseName $target.TargetDatabase -Config $config | Out-Null
         $shareObHealStatus = Invoke-SqlPatchStep -StepLabel "[Step 2.9] Auto-Healing Share Opening Balances & GL Reconciliation" -SqlPath $shareObHealSql -DatabaseName $target.TargetDatabase -Config $config -TrackStatus
+        $fdPrematureHealStatus = Invoke-SqlPatchStep -StepLabel "[Step 2.10] Auto-Healing Premature FD Schemes & Voucher Totals" -SqlPath $fdPrematureHealSql -DatabaseName $target.TargetDatabase -Config $config -TrackStatus
 
         # 3. Stop IIS AppPools, Place app_offline.htm & Release Process Locks
         Write-Host " [Step 3] Placing app_offline.htm, stopping IIS AppPools ($($allAppPools -join ', ')) & releasing file locks..." -ForegroundColor Yellow
@@ -1106,6 +1116,9 @@ END;
         }
         if ($shareObHealStatus -eq "Failed") {
             $verifyIssues.Add("Step 2.9 heal_share_opening_balance_discrepancy.sql failed on $($target.TargetDatabase)")
+        }
+        if ($fdPrematureHealStatus -eq "Failed") {
+            $verifyIssues.Add("Step 2.10 heal_fd_premature_vouchers_and_schemes.sql failed on $($target.TargetDatabase)")
         }
 
         if ($verifyIssues.Count -eq 0 -and $statusObj.SqlSchema -eq "OK") {

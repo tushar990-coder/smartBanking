@@ -2949,8 +2949,7 @@ namespace Bhisi.Api.Controllers
                 {
                     liabilityLedger = allLedgers.FirstOrDefault(l =>
                         (l.LedgerName != null && l.LedgerName.Trim() == scheme.SchemeName.Trim()) ||
-                        (l.LedgerName != null && (l.LedgerName.Contains("आवर्ती ठेव") || l.LedgerName.Contains("रिकरींग ठेव") || l.LedgerName.Contains("रिकारींग ठेव") || l.LedgerName.Contains("Recurring"))) ||
-                        (l.AccountType == "RD" || l.AccountType == "RecurringDeposit"));
+                        Helpers.RdDepositQueryHelper.IsPureRdLiabilityFallbackLedger(l.AccountType, l.LedgerName));
 
                     if (liabilityLedger != null && (!scheme.RdLiabilityLedgerID.HasValue || scheme.RdLiabilityLedgerID == 0))
                     {

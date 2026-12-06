@@ -1773,6 +1773,8 @@ namespace Bhisi.Api.Controllers
             using var transaction = await _context.Database.BeginTransactionAsync();
             try
             {
+                var pigmyLedgerIds = await Helpers.PigmyOpeningQueryHelper.ResolvePigmyLiabilityLedgerIdsAsync(_context);
+
                 _context.PigmyCollections.RemoveRange(_context.PigmyCollections);
                 _context.PigmyTransactions.RemoveRange(_context.PigmyTransactions);
                 _context.PigmyInterestLogs.RemoveRange(_context.PigmyInterestLogs);
@@ -1788,11 +1790,7 @@ namespace Bhisi.Api.Controllers
                 await _context.SaveChangesAsync();
                 await transaction.CommitAsync();
 
-                // Reset all Pigmy Liability Ledgers in BranchLedgerOpeningBalances to 0
-                var pigmyLedgerIds = await _context.Ledgers
-                    .Where(l => l.LedgerName.Contains("पिग्मी") || l.LedgerName.Contains("Pigmy"))
-                    .Select(l => l.LedgerID)
-                    .ToListAsync();
+                // Reset only Pigmy Deposit Liability Ledgers in BranchLedgerOpeningBalances to 0 (never touch पिग्मी तारण कर्जे!)
                 if (pigmyLedgerIds.Count > 0)
                 {
                     var obRowsToReset = await _context.BranchLedgerOpeningBalances
@@ -1853,6 +1851,13 @@ namespace Bhisi.Api.Controllers
             var response = new PigmyGlReconciliationResponseDto();
             var obMap = await Helpers.BranchLedgerBalanceHelper.GetOpeningBalanceMapAsync(
                 _context, branchId > 0 ? branchId : null);
+            var reconAllGroups = await _context.AccountGroups.AsNoTracking().ToListAsync();
+            var reconAllLedgers = await _context.Ledgers.AsNoTracking().ToListAsync();
+            DateTime reconCutoffDate = await ResolveOpeningCutoffDateAsync();
+            var initialSnapshots = await Helpers.PigmyOpeningQueryHelper.GetInitialOpeningSnapshotsAsync(
+                _context,
+                branchId > 0 ? branchId : null,
+                reconCutoffDate);
 
             decimal grandTotalGl = 0;
             decimal grandTotalSl = 0;
@@ -1872,11 +1877,17 @@ namespace Bhisi.Api.Controllers
                 Ledger? ledger = null;
                 if (scheme.PigmyLiabilityLedgerID.HasValue && scheme.PigmyLiabilityLedgerID.Value > 0)
                 {
-                    ledger = await _context.Ledgers.FindAsync(scheme.PigmyLiabilityLedgerID.Value);
+                    ledger = reconAllLedgers.FirstOrDefault(l => l.LedgerID == scheme.PigmyLiabilityLedgerID.Value);
                 }
                 else
                 {
-                    ledger = await _context.Ledgers.FirstOrDefaultAsync(l => l.LedgerName.Contains("पिग्मी") || l.LedgerName.Contains("Pigmy"));
+                    ledger = reconAllLedgers.FirstOrDefault(l =>
+                    {
+                        string? rootNat = reconAllGroups.Count > 0
+                            ? Helpers.BranchLedgerBalanceHelper.ResolveGroupRootNature(l.GroupID, reconAllGroups)
+                            : null;
+                        return Helpers.PigmyOpeningQueryHelper.IsPigmyDepositLiabilityLedger(l.LedgerName, l.AccountType, rootNat);
+                    });
                 }
 
                 var processedLedgers = new HashSet<int>();
@@ -1904,41 +1915,37 @@ namespace Bhisi.Api.Controllers
                     item.StatusMessage = "योजनेला मुख्य खतावणी लिंक केलेली नाही.";
                 }
 
-                // Include ALL migrated accounts (honors per-account AsOfDate e.g. 30/06/2025 or 31/03/2026) — exclude only pre-cutoff closures
-                DateTime reconCutoffDate = await ResolveOpeningCutoffDateAsync();
-                var closureMapRecon = await GetLatestPigmyClosureDateMapAsync();
+                // Single Source of Truth (SSOT): use GetInitialOpeningSnapshotsAsync so transaction-backed 31/03 accounts
+                // (e.g. Bambavade ₹4,000) and pre-cutoff closures match OpeningBalanceReportsController & GL Sync 100%!
+                var schemeSnapshots = initialSnapshots
+                    .Where(s => s.PigmySchemeID == scheme.PigmySchemeID)
+                    .ToList();
 
-                var accounts = await _context.PigmyAccounts
-                    .AsNoTracking()
-                    .Where(a => a.PigmySchemeID == scheme.PigmySchemeID && (branchId <= 0 || a.BranchID == branchId))
-                    .Select(a => a.PigmyAccountID)
-                    .ToListAsync();
+                item.TotalAccountsCount = schemeSnapshots.Count;
 
-                item.TotalAccountsCount = accounts.Count;
-
-                decimal totalSl = await SumLatestPigmyOpeningBalancesAsync(accounts, reconCutoffDate, closureMapRecon);
+                decimal totalSl = Math.Round(schemeSnapshots.Sum(s => s.OpeningBalance), 2, MidpointRounding.AwayFromZero);
 
                 item.SlTotalMigratedBalance = totalSl;
 
                 if (ledger != null)
                 {
-                    var mappedSchemeIds = await _context.PigmySchemes
+                    var mappedSchemeIds = schemes
                         .Where(s => s.PigmyLiabilityLedgerID == ledger.LedgerID)
                         .Select(s => s.PigmySchemeID)
-                        .ToListAsync();
+                        .ToList();
 
                     if (!mappedSchemeIds.Contains(scheme.PigmySchemeID))
                     {
                         mappedSchemeIds.Add(scheme.PigmySchemeID);
                     }
 
-                    var allAccountsUnderLedger = await _context.PigmyAccounts
-                        .AsNoTracking()
-                        .Where(a => mappedSchemeIds.Contains(a.PigmySchemeID) && (branchId <= 0 || a.BranchID == branchId))
-                        .Select(a => a.PigmyAccountID)
-                        .ToListAsync();
-
-                    decimal totalSlForLedger = await SumLatestPigmyOpeningBalancesAsync(allAccountsUnderLedger, reconCutoffDate, closureMapRecon);
+                    var mappedSchemeSet = mappedSchemeIds.ToHashSet();
+                    decimal totalSlForLedger = Math.Round(
+                        initialSnapshots
+                            .Where(s => mappedSchemeSet.Contains(s.PigmySchemeID))
+                            .Sum(s => s.OpeningBalance),
+                        2,
+                        MidpointRounding.AwayFromZero);
 
                     item.Difference = item.GlLiabilityOpeningBalance - totalSlForLedger;
 
@@ -1961,26 +1968,9 @@ namespace Bhisi.Api.Controllers
                 grandTotalAccounts += item.TotalAccountsCount;
             }
 
-            var uniqueLiabilityLedgerIds = schemes
-                .Where(s => s.PigmyLiabilityLedgerID.HasValue && s.PigmyLiabilityLedgerID.Value > 0)
-                .Select(s => s.PigmyLiabilityLedgerID!.Value)
-                .Distinct()
-                .ToList();
-
-            if (uniqueLiabilityLedgerIds.Any())
-            {
-                grandTotalGl = uniqueLiabilityLedgerIds.Sum(id =>
-                    obMap.TryGetValue(id, out var glOb) ? Math.Max(0m, glOb.Cr - glOb.Dr) : 0m);
-            }
-            else
-            {
-                var pigmyFallbackIds = await _context.Ledgers
-                    .Where(l => l.LedgerName.Contains("पिग्मी") || l.LedgerName.Contains("Pigmy"))
-                    .Select(l => l.LedgerID)
-                    .ToListAsync();
-                grandTotalGl = pigmyFallbackIds.Sum(id =>
-                    obMap.TryGetValue(id, out var glOb) ? Math.Max(0m, glOb.Cr - glOb.Dr) : 0m);
-            }
+            var resolvedLiabilityIds = await Helpers.PigmyOpeningQueryHelper.ResolvePigmyLiabilityLedgerIdsAsync(_context);
+            grandTotalGl = resolvedLiabilityIds.Sum(id =>
+                obMap.TryGetValue(id, out var glOb) ? Math.Max(0m, glOb.Cr - glOb.Dr) : 0m);
 
             response.Summary = new PigmyGlReconciliationDto
             {

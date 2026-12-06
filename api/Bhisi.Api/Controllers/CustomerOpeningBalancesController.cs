@@ -76,7 +76,15 @@ namespace Bhisi.Api.Controllers
                 return NotFound();
             }
 
+            int oldLedgerId = existingRecord.LedgerID;
+            int resolvedBranchId = customerOpeningBalance.BranchID.HasValue && customerOpeningBalance.BranchID.Value > 0
+                ? customerOpeningBalance.BranchID.Value
+                : (existingRecord.BranchID.HasValue && existingRecord.BranchID.Value > 0
+                    ? existingRecord.BranchID.Value
+                    : await ResolveCustomerBranchIdAsync(customerOpeningBalance.CustomerID));
+
             existingRecord.CustomerID = customerOpeningBalance.CustomerID;
+            existingRecord.BranchID = resolvedBranchId;
             existingRecord.LedgerID = customerOpeningBalance.LedgerID;
             existingRecord.Amount = customerOpeningBalance.Amount;
             existingRecord.BalanceType = customerOpeningBalance.BalanceType;
@@ -86,7 +94,10 @@ namespace Bhisi.Api.Controllers
             try
             {
                 await _context.SaveChangesAsync();
-                await UpdateLedgerOpeningBalance(customerOpeningBalance.LedgerID);
+                var affectedLedgers = oldLedgerId != customerOpeningBalance.LedgerID
+                    ? new[] { oldLedgerId, customerOpeningBalance.LedgerID }
+                    : new[] { customerOpeningBalance.LedgerID };
+                await UpdateLedgerOpeningBalances(affectedLedgers);
             }
             catch (DbUpdateConcurrencyException)
             {
@@ -112,6 +123,10 @@ namespace Bhisi.Api.Controllers
             if (lockError != null) return Conflict(new { message = lockError });
 
             customerOpeningBalance.CreatedOn = DateTime.Now;
+            if (!customerOpeningBalance.BranchID.HasValue || customerOpeningBalance.BranchID.Value <= 0)
+            {
+                customerOpeningBalance.BranchID = await ResolveCustomerBranchIdAsync(customerOpeningBalance.CustomerID);
+            }
             if (string.IsNullOrWhiteSpace(customerOpeningBalance.SourceModule))
             {
                 customerOpeningBalance.SourceModule = "CustomerOpeningBalance";
@@ -119,7 +134,7 @@ namespace Bhisi.Api.Controllers
             _context.CustomerOpeningBalances.Add(customerOpeningBalance);
             await _context.SaveChangesAsync();
 
-            await UpdateLedgerOpeningBalance(customerOpeningBalance.LedgerID);
+            await UpdateLedgerOpeningBalances(new[] { customerOpeningBalance.LedgerID });
 
             return CreatedAtAction("GetCustomerOpeningBalance", new { id = customerOpeningBalance.CustomerOpeningBalanceID }, customerOpeningBalance);
         }
@@ -143,7 +158,7 @@ namespace Bhisi.Api.Controllers
             _context.CustomerOpeningBalances.Remove(customerOpeningBalance);
             await _context.SaveChangesAsync();
 
-            await UpdateLedgerOpeningBalance(ledgerId);
+            await UpdateLedgerOpeningBalances(new[] { ledgerId });
 
             return NoContent();
         }
@@ -153,10 +168,25 @@ namespace Bhisi.Api.Controllers
             return _context.CustomerOpeningBalances.Any(e => e.CustomerOpeningBalanceID == id);
         }
 
-        private async Task UpdateLedgerOpeningBalance(int ledgerId)
+        private async Task<int> ResolveCustomerBranchIdAsync(int customerId)
+        {
+            if (customerId > 0)
+            {
+                int? custBranch = await _context.Customers
+                    .AsNoTracking()
+                    .Where(c => c.CustomerID == customerId)
+                    .Select(c => (int?)c.BranchID)
+                    .FirstOrDefaultAsync();
+                if (custBranch.HasValue && custBranch.Value > 0)
+                    return custBranch.Value;
+            }
+            return 1;
+        }
+
+        private async Task UpdateLedgerOpeningBalances(IEnumerable<int> ledgerIds)
         {
             await Helpers.BranchLedgerBalanceHelper.SyncCustomerOpeningBalancesToBranchAsync(
-                _context, new[] { ledgerId }, "खातेदार सुरुवातीची शिल्लक सिंक");
+                _context, ledgerIds, "खातेदार सुरुवातीची शिल्लक सिंक");
             await _context.SaveChangesAsync();
         }
     }

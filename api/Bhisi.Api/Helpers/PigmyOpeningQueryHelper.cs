@@ -32,6 +32,7 @@ namespace Bhisi.Api.Helpers
         public bool IsPostedToLedger { get; set; }
         public string StatusAsOf { get; set; } = "Active";
         public string CurrentStatus { get; set; } = "Active";
+        public DateTime? ExitDate { get; set; }
     }
 
     /// <summary>
@@ -209,13 +210,17 @@ namespace Bhisi.Api.Helpers
 
             if (hasUnmappedScheme || ledgerIds.Count == 0)
             {
+                var allGroups = await db.AccountGroups.AsNoTracking().ToListAsync();
                 var candidates = await db.Ledgers.AsNoTracking()
-                    .Select(l => new { l.LedgerID, l.LedgerName, l.AccountType })
+                    .Select(l => new { l.LedgerID, l.LedgerName, l.AccountType, l.GroupID })
                     .ToListAsync();
 
                 foreach (var c in candidates)
                 {
-                    if (IsPigmyDepositLiabilityLedger(c.LedgerName, c.AccountType) && !ledgerIds.Contains(c.LedgerID))
+                    string? rootNat = allGroups.Count > 0
+                        ? BranchLedgerBalanceHelper.ResolveGroupRootNature(c.GroupID, allGroups)
+                        : null;
+                    if (IsPigmyDepositLiabilityLedger(c.LedgerName, c.AccountType, rootNat) && !ledgerIds.Contains(c.LedgerID))
                     {
                         ledgerIds.Add(c.LedgerID);
                     }
@@ -225,12 +230,89 @@ namespace Bhisi.Api.Helpers
             return ledgerIds;
         }
 
-        public static bool IsPigmyDepositLiabilityLedger(string? ledgerName, string? accountType)
+        public static async Task<List<int>> ResolvePigmyPayableLedgerIdsAsync(AppDbContext db)
         {
+            var schemes = await db.PigmySchemes.AsNoTracking()
+                .Select(s => s.InterestPayableLedgerID)
+                .ToListAsync();
+
+            var ids = schemes
+                .Where(id => id.HasValue && id.Value > 0)
+                .Select(id => id!.Value)
+                .Distinct()
+                .ToList();
+
+            if (schemes.Count == 0 || schemes.Any(id => !id.HasValue || id.Value <= 0))
+            {
+                var allGroups = await db.AccountGroups.AsNoTracking().ToListAsync();
+                var candidates = await db.Ledgers.AsNoTracking()
+                    .Select(l => new { l.LedgerID, l.LedgerName, l.GroupID })
+                    .ToListAsync();
+
+                foreach (var l in candidates)
+                {
+                    string name = (l.LedgerName ?? string.Empty).Trim();
+                    if (name.Length == 0) continue;
+
+                    string rootNat = allGroups.Count > 0
+                        ? BranchLedgerBalanceHelper.ResolveGroupRootNature(l.GroupID, allGroups)
+                        : "Liabilities";
+                    if (!string.Equals(rootNat, "Liabilities", StringComparison.OrdinalIgnoreCase)) continue;
+
+                    bool hasPayable = name.Contains("देणे") || name.Contains("देय") || name.Contains("तरतूद") ||
+                                      name.Contains("Payable", StringComparison.OrdinalIgnoreCase);
+                    bool hasPigmy = name.Contains("पिग्मी") || name.Contains("पिग्मि") ||
+                                    name.Contains("Pigmy", StringComparison.OrdinalIgnoreCase);
+                    bool hasInterest = name.Contains("व्याज") || name.Contains("Interest", StringComparison.OrdinalIgnoreCase);
+
+                    if (hasPayable && hasPigmy && hasInterest && !ids.Contains(l.LedgerID))
+                    {
+                        ids.Add(l.LedgerID);
+                    }
+                }
+            }
+
+            return ids;
+        }
+
+        public static bool IsPigmyDepositLiabilityLedger(string? ledgerName, string? accountType, string? rootNature = null)
+        {
+            if (!string.IsNullOrWhiteSpace(rootNature) &&
+                !string.Equals(rootNature, "Liabilities", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
             string accType = (accountType ?? string.Empty).Trim();
             if (accType.Equals("Expense", StringComparison.OrdinalIgnoreCase) ||
                 accType.Equals("Expenses", StringComparison.OrdinalIgnoreCase) ||
-                accType.Equals("Income", StringComparison.OrdinalIgnoreCase))
+                accType.Equals("Income", StringComparison.OrdinalIgnoreCase) ||
+                accType.Equals("Loan", StringComparison.OrdinalIgnoreCase) ||
+                accType.Equals("Asset", StringComparison.OrdinalIgnoreCase) ||
+                accType.Equals("Assets", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            string lname = (ledgerName ?? string.Empty).Trim();
+            if (lname.Contains("व्याज") ||
+                lname.Contains("देणे") ||
+                lname.Contains("देय") ||
+                lname.Contains("तरतूद") ||
+                lname.Contains("कमिशन") ||
+                lname.Contains("खर्च") ||
+                lname.Contains("एजंट") ||
+                lname.Contains("अनामत") ||
+                lname.Contains("कर्ज") ||
+                lname.Contains("तारण") ||
+                lname.Contains("दंड") ||
+                lname.Contains("Interest", StringComparison.OrdinalIgnoreCase) ||
+                lname.Contains("Commission", StringComparison.OrdinalIgnoreCase) ||
+                lname.Contains("Payable", StringComparison.OrdinalIgnoreCase) ||
+                lname.Contains("Expense", StringComparison.OrdinalIgnoreCase) ||
+                lname.Contains("Loan", StringComparison.OrdinalIgnoreCase) ||
+                lname.Contains("Penalty", StringComparison.OrdinalIgnoreCase) ||
+                lname.Contains("Receivable", StringComparison.OrdinalIgnoreCase))
             {
                 return false;
             }
@@ -241,24 +323,11 @@ namespace Bhisi.Api.Helpers
                 return true;
             }
 
-            string lname = (ledgerName ?? string.Empty).Trim();
             if (lname.Length == 0) return false;
 
-            if (lname.Contains("व्याज") ||
-                lname.Contains("देणे") ||
-                lname.Contains("कमिशन") ||
-                lname.Contains("खर्च") ||
-                lname.Contains("एजंट") ||
-                lname.Contains("अनामत") ||
-                lname.Contains("Interest", StringComparison.OrdinalIgnoreCase) ||
-                lname.Contains("Commission", StringComparison.OrdinalIgnoreCase) ||
-                lname.Contains("Payable", StringComparison.OrdinalIgnoreCase) ||
-                lname.Contains("Expense", StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-
-            return lname.Contains("पिग्मी") || lname.Contains("Pigmy", StringComparison.OrdinalIgnoreCase);
+            return lname.Contains("पिग्मी") ||
+                   lname.Contains("पिग्मि") ||
+                   lname.Contains("Pigmy", StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>
@@ -365,7 +434,8 @@ namespace Bhisi.Api.Helpers
                 if (obAmt <= 0.01m) continue;
 
                 DateTime accCutoff = p.AsOfDate.Date > initialCutoffDate.Date ? p.AsOfDate.Date : initialCutoffDate.Date;
-                if (approvedClosureMap.TryGetValue(p.PigmyAccountID, out var closeDt) && closeDt <= accCutoff)
+                bool hasPostCutoffClosure = approvedClosureMap.TryGetValue(p.PigmyAccountID, out var closeDt);
+                if (hasPostCutoffClosure && closeDt <= accCutoff)
                     continue;
 
                 if (preCutoffDrSettledIds.Contains(p.PigmyAccountID))
@@ -400,7 +470,8 @@ namespace Bhisi.Api.Helpers
                     CurrentBalance = currentBal,
                     IsPostedToLedger = p.IsPostedToLedger,
                     StatusAsOf = statusAsOf,
-                    CurrentStatus = currentStatus
+                    CurrentStatus = currentStatus,
+                    ExitDate = hasPostCutoffClosure ? closeDt : null
                 });
             }
 
@@ -467,7 +538,8 @@ namespace Bhisi.Api.Helpers
                     if (!fbNetMap.TryGetValue(acc.PigmyAccountID, out var netBal) || netBal <= 0.01m)
                         continue;
 
-                    if (approvedClosureMap.TryGetValue(acc.PigmyAccountID, out var closeDt) && closeDt <= initialCutoffDate.Date)
+                    bool hasFbClosure = approvedClosureMap.TryGetValue(acc.PigmyAccountID, out var closeDt);
+                    if (hasFbClosure && closeDt <= initialCutoffDate.Date)
                         continue;
 
                     string currentStatus = string.IsNullOrWhiteSpace(acc.Status) ? "Active" : acc.Status.Trim();
@@ -499,7 +571,8 @@ namespace Bhisi.Api.Helpers
                         CurrentBalance = currentBal,
                         IsPostedToLedger = true,
                         StatusAsOf = statusAsOf,
-                        CurrentStatus = currentStatus
+                        CurrentStatus = currentStatus,
+                        ExitDate = hasFbClosure ? closeDt : null
                     });
                 }
             }
@@ -690,7 +763,8 @@ namespace Bhisi.Api.Helpers
                     CurrentBalance = currentBal,
                     IsPostedToLedger = isPosted,
                     StatusAsOf = statusAsOf,
-                    CurrentStatus = currentStatus
+                    CurrentStatus = currentStatus,
+                    ExitDate = hasApprovedClosure ? closeDt : null
                 });
             }
 
@@ -720,33 +794,13 @@ namespace Bhisi.Api.Helpers
             Dictionary<int, DateTime> approvedClosureMap)
         {
             if (accountIds.Count == 0) return 0m;
-            var latestByAcc = new Dictionary<int, (int Id, decimal Amount, DateTime AsOfDate)>();
-            for (int i = 0; i < accountIds.Count; i += 1000)
-            {
-                var chunk = accountIds.Skip(i).Take(1000).ToList();
-                var rows = await db.PigmyOpeningBalances
-                    .AsNoTracking()
-                    .Where(o => chunk.Contains(o.PigmyAccountID))
-                    .Select(o => new { o.PigmyAccountID, o.PigmyOpeningBalanceID, o.MigratedBalanceAmount, AsOfDate = o.AsOfDate.Date })
-                    .ToListAsync();
-                foreach (var r in rows)
-                {
-                    if (!latestByAcc.TryGetValue(r.PigmyAccountID, out var cur) || r.PigmyOpeningBalanceID > cur.Id)
-                    {
-                        latestByAcc[r.PigmyAccountID] = (r.PigmyOpeningBalanceID, r.MigratedBalanceAmount, r.AsOfDate);
-                    }
-                }
-            }
+            var idSet = accountIds.Where(id => id > 0).ToHashSet();
+            if (idSet.Count == 0) return 0m;
 
-            decimal sum = 0m;
-            foreach (var kv in latestByAcc)
-            {
-                if (kv.Value.Amount <= 0.01m) continue;
-                DateTime accCutoff = kv.Value.AsOfDate > initialCutoffDate ? kv.Value.AsOfDate : initialCutoffDate;
-                if (approvedClosureMap.TryGetValue(kv.Key, out var closeDt) && closeDt <= accCutoff)
-                    continue;
-                sum += kv.Value.Amount;
-            }
+            var snapshots = await GetInitialOpeningSnapshotsAsync(db, null, initialCutoffDate);
+            decimal sum = snapshots
+                .Where(s => idSet.Contains(s.PigmyAccountID))
+                .Sum(s => s.OpeningBalance);
             return Math.Round(sum, 2, MidpointRounding.AwayFromZero);
         }
 
@@ -768,8 +822,15 @@ namespace Bhisi.Api.Helpers
                 }
                 else
                 {
+                    var allGroups = await db.AccountGroups.AsNoTracking().ToListAsync();
                     var allLedgers = await db.Ledgers.ToListAsync();
-                    var fallback = allLedgers.FirstOrDefault(l => IsPigmyDepositLiabilityLedger(l.LedgerName, l.AccountType));
+                    var fallback = allLedgers.FirstOrDefault(l =>
+                    {
+                        string? rootNat = allGroups.Count > 0
+                            ? BranchLedgerBalanceHelper.ResolveGroupRootNature(l.GroupID, allGroups)
+                            : null;
+                        return IsPigmyDepositLiabilityLedger(l.LedgerName, l.AccountType, rootNat);
+                    });
                     if (fallback != null)
                     {
                         liabilityLedgerId = fallback.LedgerID;

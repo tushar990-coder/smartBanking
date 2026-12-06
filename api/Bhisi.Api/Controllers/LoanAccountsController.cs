@@ -1991,16 +1991,27 @@ namespace Bhisi.Api.Controllers
         {
             try
             {
+                if (await _context.LoanAccounts.AsNoTracking().AnyAsync(l => l.IsOpeningBalance && l.OpeningPrincipalBalance == null))
+                {
+                    await Helpers.LoanOpeningQueryHelper.BackfillMissingOpeningSnapshotsAsync(_context);
+                }
+
                 int targetLoanRateId = loanRateId ?? 0;
+                int? effBranchId = branchId > 0 ? branchId : null;
                 var allRates = await _context.LoanRates.AsNoTracking().ToListAsync();
 
-                // Get all opening balance accounts for this branch
-                var allOpeningAccounts = await _context.LoanAccounts.AsNoTracking()
-                    .Where(l => l.BranchID == branchId && l.IsOpeningBalance)
-                    .ToListAsync();
+                // Get all opening balance accounts for this branch (or all branches when branchId <= 0)
+                IQueryable<LoanAccount> obQuery = _context.LoanAccounts.AsNoTracking().Where(l => l.IsOpeningBalance);
+                if (effBranchId.HasValue)
+                    obQuery = obQuery.Where(l => l.BranchID == effBranchId.Value);
+                var allOpeningAccounts = await obQuery.ToListAsync();
 
-                // Collect all ledger IDs needed
-                var ledgerIds = allRates.Select(r => r.LoanLedgerID).Where(id => id.HasValue).Select(id => id!.Value)
+                // Resolve all Principal & Receivable Interest ledger IDs via SSOT (including unmapped Asset Loan/Overdue-Interest ledgers)
+                var allPrinLedgerIds = await Helpers.LoanOpeningQueryHelper.ResolveLoanPrincipalLedgerIdsAsync(_context);
+                var allIntLedgerIds = await Helpers.LoanOpeningQueryHelper.ResolveLoanReceivableInterestLedgerIdsAsync(_context);
+                var ledgerIds = allPrinLedgerIds
+                    .Union(allIntLedgerIds)
+                    .Union(allRates.Select(r => r.LoanLedgerID).Where(id => id.HasValue).Select(id => id!.Value))
                     .Union(allRates.Select(r => r.ReceivableInterestLedgerID).Where(id => id.HasValue).Select(id => id!.Value))
                     .Distinct()
                     .ToList();
@@ -2009,7 +2020,7 @@ namespace Bhisi.Api.Controllers
                     .Where(l => ledgerIds.Contains(l.LedgerID))
                     .ToDictionaryAsync(l => l.LedgerID, l => l);
 
-                var obMap = await Helpers.BranchLedgerBalanceHelper.GetOpeningBalanceMapAsync(_context, branchId);
+                var obMap = await Helpers.BranchLedgerBalanceHelper.GetOpeningBalanceMapAsync(_context, effBranchId);
 
                 var schemeSummaries = new List<LoanGlReconciliationDto>();
 
@@ -2108,15 +2119,21 @@ namespace Bhisi.Api.Controllers
                 }
                 else
                 {
-                    // Overall branch aggregate across all distinct ledgers and accounts
-                    decimal totalGl = ledgers.Values
-                        .Where(l => allRates.Any(r => r.LoanLedgerID == l.LedgerID))
-                        .Sum(l => obMap.TryGetValue(l.LedgerID, out var lOb) ? (lOb.Dr - lOb.Cr) : 0m);
-                    decimal totalSl = schemeSummaries.Sum(s => s.SlTotalPrincipalBalance);
-                    decimal totalPure = schemeSummaries.Sum(s => s.SlTotalPurePrincipal);
-                    decimal totalCap = schemeSummaries.Sum(s => s.SlTotalCapitalizedInterest);
-                    int totalCount = schemeSummaries.Sum(s => s.TotalAccountsCount);
-                    decimal totalDiff = totalGl - totalSl;
+                    // Overall branch aggregate across all resolved Loan Principal & Receivable Interest ledgers (SSOT)
+                    decimal totalGl = Math.Round(
+                        allPrinLedgerIds.Sum(id => obMap.TryGetValue(id, out var lOb) ? (lOb.Dr - lOb.Cr) : 0m),
+                        2, MidpointRounding.AwayFromZero);
+                    decimal totalSl = Math.Round(
+                        allOpeningAccounts.Sum(a => Helpers.LoanOpeningQueryHelper.GetImmutableOpeningPrincipal(a)),
+                        2, MidpointRounding.AwayFromZero);
+                    decimal totalPure = Math.Round(
+                        allOpeningAccounts.Sum(a => Helpers.LoanOpeningQueryHelper.GetImmutableOpeningPurePrincipal(a)),
+                        2, MidpointRounding.AwayFromZero);
+                    decimal totalCap = Math.Round(
+                        allOpeningAccounts.Sum(a => Helpers.LoanOpeningQueryHelper.GetImmutableOpeningCapitalizedInterest(a)),
+                        2, MidpointRounding.AwayFromZero);
+                    int totalCount = allOpeningAccounts.Count;
+                    decimal totalDiff = Math.Round(totalGl - totalSl, 2, MidpointRounding.AwayFromZero);
 
                     string overallStatus = Math.Abs(totalDiff) < 0.01m ? "Reconciled" : (totalDiff > 0 ? "Pending" : "Excess");
                     string overallMsg = Math.Abs(totalDiff) < 0.01m
@@ -2125,11 +2142,15 @@ namespace Bhisi.Api.Controllers
                             ? $"संस्थेच्या खतावणीनुसार एकूण ₹ {totalDiff:N2} शिल्लक अजून नोंदवणे बाकी आहे."
                             : $"संस्थेच्या उप-खात्यांची बेरीज खतावणीपेक्षा ₹ {Math.Abs(totalDiff):N2} ने जास्त झाली आहे!");
 
-                    decimal totalGlInt = ledgers.Values
-                        .Where(l => allRates.Any(r => r.ReceivableInterestLedgerID == l.LedgerID))
-                        .Sum(l => obMap.TryGetValue(l.LedgerID, out var iOb) ? (iOb.Dr - iOb.Cr) : 0m);
-                    decimal totalSlInt = schemeSummaries.Sum(s => s.SlTotalInterestBalance);
-                    decimal totalIntDiff = totalGlInt - totalSlInt;
+                    decimal totalGlInt = Math.Round(
+                        allIntLedgerIds.Sum(id => obMap.TryGetValue(id, out var iOb) ? (iOb.Dr - iOb.Cr) : 0m),
+                        2, MidpointRounding.AwayFromZero);
+                    decimal totalSlInt = Math.Round(
+                        allOpeningAccounts.Sum(a =>
+                            Helpers.LoanOpeningQueryHelper.GetImmutableOpeningInterest(a) +
+                            Helpers.LoanOpeningQueryHelper.GetImmutableOpeningOverdueInterest(a)),
+                        2, MidpointRounding.AwayFromZero);
+                    decimal totalIntDiff = Math.Round(totalGlInt - totalSlInt, 2, MidpointRounding.AwayFromZero);
 
                     currentSummary = new LoanGlReconciliationDto
                     {

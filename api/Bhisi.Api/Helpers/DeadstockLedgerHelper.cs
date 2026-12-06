@@ -26,6 +26,7 @@ namespace Bhisi.Api.Helpers
         public string Custodian { get; set; } = "-";
         public string StatusAsOf { get; set; } = "Active";
         public string CurrentStatus { get; set; } = "Active";
+        public DateTime? ExitDate { get; set; }
     }
 
     public static class DeadstockLedgerHelper
@@ -50,6 +51,176 @@ namespace Bhisi.Api.Helpers
             if (a == null) return 0m;
             decimal obWdv = GetImmutableOpeningBookValue(a);
             return Math.Max(0m, Math.Round(a.OriginalCost - obWdv, 2, MidpointRounding.AwayFromZero));
+        }
+
+        public static async Task<int> BackfillMissingOpeningBookValuesAsync(AppDbContext context)
+        {
+            var missingAssets = await context.Assets
+                .Where(a => a.IsOpeningBalance && a.OpeningBookValue == null && a.Status != "Cancelled" && a.Status != "Deleted")
+                .ToListAsync();
+
+            if (missingAssets.Count == 0) return 0;
+
+            var firstFy = await context.FinancialYears
+                .AsNoTracking()
+                .OrderBy(fy => fy.StartDate)
+                .ThenBy(fy => fy.FinancialYearID)
+                .FirstOrDefaultAsync();
+            DateTime initCutoffDay = firstFy != null ? firstFy.StartDate.Date.AddDays(-1) : new DateTime(2026, 3, 31);
+
+            var assetIds = missingAssets.Select(a => a.AssetID).ToList();
+            var postDepsByAsset = new Dictionary<int, List<(DateTime CalcDate, int DepId, decimal Amount, decimal BookBefore)>>();
+
+            for (int i = 0; i < assetIds.Count; i += 500)
+            {
+                var chunk = assetIds.Skip(i).Take(500).ToList();
+                var depRows = await context.AssetDepreciations
+                    .AsNoTracking()
+                    .Where(d => chunk.Contains(d.AssetID) &&
+                                d.CalculationDate.Date > initCutoffDay &&
+                                (d.Voucher == null || (d.Voucher.Status != "Rejected" && d.Voucher.Status != "Cancelled" && d.Voucher.Status != "Pending")))
+                    .OrderBy(d => d.CalculationDate)
+                    .ThenBy(d => d.DepreciationID)
+                    .Select(d => new { d.AssetID, CalcDate = d.CalculationDate.Date, d.DepreciationID, d.DepreciationAmount, d.BookValueBefore })
+                    .ToListAsync();
+
+                foreach (var d in depRows)
+                {
+                    if (!postDepsByAsset.TryGetValue(d.AssetID, out var list))
+                        postDepsByAsset[d.AssetID] = list = new();
+                    list.Add((d.CalcDate, d.DepreciationID, d.DepreciationAmount, d.BookValueBefore));
+                }
+            }
+
+            foreach (var asset in missingAssets)
+            {
+                if (postDepsByAsset.TryGetValue(asset.AssetID, out var postDeps) && postDeps.Count > 0)
+                {
+                    decimal restored = postDeps[0].BookBefore > 0m
+                        ? postDeps[0].BookBefore
+                        : asset.CurrentBookValue + postDeps.Sum(x => x.Amount);
+                    asset.OpeningBookValue = Math.Round(Math.Max(0m, restored), 2, MidpointRounding.AwayFromZero);
+                }
+                else
+                {
+                    decimal calc = Math.Max(0m, asset.OriginalCost - asset.AccumulatedDepreciation);
+                    asset.OpeningBookValue = Math.Round(calc > 0m ? calc : asset.CurrentBookValue, 2, MidpointRounding.AwayFromZero);
+                }
+            }
+
+            await context.SaveChangesAsync();
+            return missingAssets.Count;
+        }
+
+        public static bool IsDeadstockFixedAssetLedger(
+            string? ledgerName,
+            string? ledgerNameEnglish,
+            string? accountType,
+            string? groupName,
+            string? rootNature)
+        {
+            if (!string.IsNullOrWhiteSpace(rootNature) &&
+                !string.Equals(rootNature, "Assets", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            string accType = (accountType ?? string.Empty).Trim();
+            if (accType.Equals("Cash", StringComparison.OrdinalIgnoreCase) ||
+                accType.Equals("Cash In Hand", StringComparison.OrdinalIgnoreCase) ||
+                accType.Contains("Bank", StringComparison.OrdinalIgnoreCase) ||
+                accType.Contains("Loan", StringComparison.OrdinalIgnoreCase) ||
+                accType.Contains("Investment", StringComparison.OrdinalIgnoreCase) ||
+                accType.Equals("Receivable", StringComparison.OrdinalIgnoreCase) ||
+                accType.Contains("Expense", StringComparison.OrdinalIgnoreCase) ||
+                accType.Contains("Income", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            string lname = (ledgerName ?? string.Empty).Trim();
+            string lnameEn = (ledgerNameEnglish ?? string.Empty).Trim();
+            string gname = (groupName ?? string.Empty).Trim();
+            if (lname.Length == 0) return false;
+
+            // Strictly exclude non-deadstock asset / contra / advance / fund / investment / deposit / expense names
+            bool isExcluded =
+                lname.Contains("घसारा") ||
+                lname.Contains("दुरुस्ती") ||
+                lname.Contains("देखभाल") ||
+                lname.Contains("निधी") ||
+                gname.Contains("निधी") ||
+                lname.Contains("अनामत") ||
+                lname.Contains("लॉकर डिपॉजिट") ||
+                lname.Contains("शेअर्स") ||
+                gname.Contains("शेअर्स") ||
+                lname.Contains("एडव्हान्स") ||
+                lname.Contains("अॅडव्हान्स") ||
+                lname.Contains("येणे") ||
+                gname.Contains("येणे") ||
+                lname.Contains("देणे") ||
+                gname.Contains("देणे") ||
+                lname.Contains("भाडे") ||
+                lname.Contains("व्याज") ||
+                lname.Contains("कर्ज") ||
+                gname.Contains("कर्ज") ||
+                lname.Contains("गुंतवण") ||
+                gname.Contains("गुंतवण") ||
+                lname.Contains("ठेव") ||
+                gname.Contains("ठेव") ||
+                lname.Contains("बँक") ||
+                gname.Contains("बँक") ||
+                gname.Contains("करंट खाते") ||
+                gname.Contains("बचत खाते") ||
+                lname.Contains("रोख") ||
+                lname.Contains("रोकड") ||
+                gname.Contains("रोख") ||
+                gname.Contains("रोकड") ||
+                lnameEn.Contains("Depreciation", StringComparison.OrdinalIgnoreCase) ||
+                lnameEn.Contains("Advance", StringComparison.OrdinalIgnoreCase) ||
+                lnameEn.Contains("Fund", StringComparison.OrdinalIgnoreCase) ||
+                lnameEn.Contains("Investment", StringComparison.OrdinalIgnoreCase) ||
+                lnameEn.Contains("Deposit", StringComparison.OrdinalIgnoreCase);
+
+            if (isExcluded) return false;
+
+            bool isFixedAssetGroup =
+                gname.Contains("स्थिर मालमत्ता") ||
+                gname.Contains("स्थावर मालमत्ता") ||
+                gname.Contains("अन्य मालमत्ता") ||
+                gname.Contains("अन्य  मालमत्ता") ||
+                gname.Contains("डेडस्टॉक") ||
+                gname.Contains("संगणक") ||
+                gname.Contains("फर्निचर") ||
+                gname.Contains("जमीन व इमारत") ||
+                gname.Contains("Fixed Asset", StringComparison.OrdinalIgnoreCase) ||
+                gname.Contains("Deadstock", StringComparison.OrdinalIgnoreCase);
+
+            bool isDeadstockLedgerName =
+                lname.Contains("डेडस्टॉक") ||
+                lname.Contains("फर्निचर") ||
+                lname.Contains("संगणक") ||
+                lname.Contains("सॉफ्टवेअर") ||
+                lname.Contains("इलेक्ट्रिक") ||
+                lname.Contains("विद्युत") ||
+                lname.Contains("इमारत") ||
+                lname.Contains("जमीन व इमारत") ||
+                lname.Contains("वाहन") ||
+                lname.Contains("मोटर") ||
+                lname.Contains("तिजोरी") ||
+                lname.Contains("सोलर") ||
+                lname.Contains("जनरेटर") ||
+                lname.Contains("सी.सी.टी.व्ही") ||
+                lname.Contains("प्रिंटर") ||
+                lnameEn.Contains("Deadstock", StringComparison.OrdinalIgnoreCase) ||
+                lnameEn.Contains("Furniture", StringComparison.OrdinalIgnoreCase) ||
+                lnameEn.Contains("Software", StringComparison.OrdinalIgnoreCase) ||
+                lnameEn.Contains("Computer", StringComparison.OrdinalIgnoreCase) ||
+                lnameEn.Contains("Electric", StringComparison.OrdinalIgnoreCase) ||
+                lnameEn.Contains("Vehicle", StringComparison.OrdinalIgnoreCase) ||
+                lnameEn.Contains("Equipment", StringComparison.OrdinalIgnoreCase);
+
+            return isFixedAssetGroup || isDeadstockLedgerName;
         }
 
         public static async Task<List<int>> ResolveAllDeadstockAssetLedgerIdsAsync(AppDbContext context)
@@ -85,55 +256,12 @@ namespace Bhisi.Api.Helpers
             {
                 if (ledgerIds.Contains(l.LedgerID)) continue;
 
-                string rootNature = BranchLedgerBalanceHelper.ResolveGroupRootNature(l.GroupID, allGroups);
-                if (!string.Equals(rootNature, "Assets", StringComparison.OrdinalIgnoreCase))
-                    continue;
+                string? rootNature = allGroups.Count > 0
+                    ? BranchLedgerBalanceHelper.ResolveGroupRootNature(l.GroupID, allGroups)
+                    : null;
+                string gname = groupMap.GetValueOrDefault(l.GroupID, string.Empty);
 
-                string lname = (l.LedgerName ?? string.Empty).Trim();
-                string lnameEn = (l.LedgerNameEnglish ?? string.Empty).Trim();
-                string gname = groupMap.GetValueOrDefault(l.GroupID, string.Empty).Trim();
-
-                // Exclude non-deadstock asset / contra / advance / fund / expense-like names
-                bool isExcluded =
-                    lname.Contains("घसारा") ||
-                    lname.Contains("दुरुस्ती") ||
-                    lname.Contains("देखभाल") ||
-                    lname.Contains("निधी") ||
-                    lname.Contains("अनामत") ||
-                    lname.Contains("एडव्हान्स") ||
-                    lname.Contains("अॅडव्हान्स") ||
-                    lname.Contains("येणे") ||
-                    lname.Contains("देणे") ||
-                    lname.Contains("भाडे") ||
-                    lname.Contains("व्याज") ||
-                    lname.Contains("कर्ज") ||
-                    lname.Contains("गुंतवणूक") ||
-                    lname.Contains("ठेव") ||
-                    lname.Contains("बँक") ||
-                    lname.Contains("रोख") ||
-                    lname.Contains("रोकड") ||
-                    lnameEn.Contains("Depreciation", StringComparison.OrdinalIgnoreCase) ||
-                    lnameEn.Contains("Advance", StringComparison.OrdinalIgnoreCase) ||
-                    lnameEn.Contains("Fund", StringComparison.OrdinalIgnoreCase);
-
-                if (isExcluded) continue;
-
-                bool isFixedAssetGroup =
-                    gname.Contains("स्थिर मालमत्ता") ||
-                    gname.Contains("डेडस्टॉक") ||
-                    gname.Contains("Fixed Asset", StringComparison.OrdinalIgnoreCase) ||
-                    gname.Contains("Deadstock", StringComparison.OrdinalIgnoreCase);
-
-                bool isDeadstockLedgerName =
-                    lname.Contains("डेडस्टॉक") ||
-                    lname.Contains("फर्निचर") ||
-                    lname.Contains("संगणक") ||
-                    lname.Contains("इमारत") ||
-                    lname.Contains("जमीन व इमारत") ||
-                    lnameEn.Contains("Deadstock", StringComparison.OrdinalIgnoreCase) ||
-                    lnameEn.Contains("Furniture", StringComparison.OrdinalIgnoreCase);
-
-                if (isFixedAssetGroup || isDeadstockLedgerName)
+                if (IsDeadstockFixedAssetLedger(l.LedgerName, l.LedgerNameEnglish, l.AccountType, gname, rootNature))
                 {
                     ledgerIds.Add(l.LedgerID);
                 }
@@ -149,6 +277,11 @@ namespace Bhisi.Api.Helpers
             DateTime initialCutoffDate,
             bool useAsOfSnapshot)
         {
+            if (await context.Assets.AsNoTracking().AnyAsync(a => a.IsOpeningBalance && a.OpeningBookValue == null && a.Status != "Cancelled" && a.Status != "Deleted"))
+            {
+                await BackfillMissingOpeningBookValuesAsync(context);
+            }
+
             DateTime cutoffDay = effectiveCutoffDate.Date;
             DateTime initCutoffDay = initialCutoffDate.Date;
 
@@ -263,10 +396,13 @@ namespace Bhisi.Api.Helpers
 
                 string currStatus = string.IsNullOrWhiteSpace(a.Status) ? "Active" : a.Status.Trim();
                 string statusAsOf = currStatus;
+                DateTime? exitDate = null;
                 if (string.Equals(currStatus, "Disposed", StringComparison.OrdinalIgnoreCase) &&
                     (!disposalDateMap.ContainsKey(a.AssetID) || disposalDateMap[a.AssetID] > checkCutoff))
                 {
                     statusAsOf = "Active";
+                    if (disposalDateMap.TryGetValue(a.AssetID, out var postDispDt) && postDispDt > checkCutoff)
+                        exitDate = postDispDt;
                 }
 
                 decimal wdv;
@@ -307,7 +443,8 @@ namespace Bhisi.Api.Helpers
                     Location = string.IsNullOrWhiteSpace(a.Location) ? "-" : a.Location,
                     Custodian = string.IsNullOrWhiteSpace(a.Custodian) ? "-" : a.Custodian,
                     StatusAsOf = statusAsOf,
-                    CurrentStatus = currStatus
+                    CurrentStatus = currStatus,
+                    ExitDate = exitDate
                 });
             }
 
@@ -334,7 +471,20 @@ namespace Bhisi.Api.Helpers
 
                 string catName = (category.CategoryName ?? "").ToLower().Trim();
 
-                if (catName.Contains("संगणक") || catName.Contains("computer") || catName.Contains("प्रिंटर"))
+                if (catName.Contains("सॉफ्टवेअर") || catName.Contains("software"))
+                {
+                    var match = candidateLedgers.FirstOrDefault(l => l.LedgerName.Contains("सॉफ्टवेअर"))
+                             ?? candidateLedgers.FirstOrDefault(l => l.LedgerID == 241 || l.LedgerID == 244)
+                             ?? candidateLedgers.FirstOrDefault(l => l.LedgerID == 240);
+                    if (match != null) return match.LedgerID;
+                }
+                else if (catName.Contains("इलेक्ट्रिक") || catName.Contains("विद्युत") || catName.Contains("electric") || catName.Contains("फिटिंग"))
+                {
+                    var match = candidateLedgers.FirstOrDefault(l => l.LedgerName.Contains("इलेक्ट्रिक") || l.LedgerName.Contains("विद्युत"))
+                             ?? candidateLedgers.FirstOrDefault(l => l.LedgerID == 243);
+                    if (match != null) return match.LedgerID;
+                }
+                else if (catName.Contains("संगणक") || catName.Contains("computer") || catName.Contains("प्रिंटर"))
                 {
                     var match = candidateLedgers.FirstOrDefault(l => l.LedgerID == 240)
                              ?? candidateLedgers.FirstOrDefault(l => l.LedgerName.Contains("संगणक"));
@@ -385,6 +535,11 @@ namespace Bhisi.Api.Helpers
             if (await BranchLedgerBalanceHelper.IsOpeningBalanceLockedAsync(context, activeFyId))
             {
                 return;
+            }
+
+            if (await context.Assets.AsNoTracking().AnyAsync(a => a.IsOpeningBalance && a.OpeningBookValue == null && a.Status != "Cancelled" && a.Status != "Deleted"))
+            {
+                await BackfillMissingOpeningBookValuesAsync(context);
             }
 
             // Remove any stray auto-synced Deadstock rows that were accidentally written to subsequent financial years

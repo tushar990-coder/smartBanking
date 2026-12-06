@@ -477,8 +477,12 @@ namespace Bhisi.Api.Tests
             Assert.True(fy2SavMod.GetProperty("isAsOfMode").GetBoolean());
             Assert.Equal(65000m, fy2SavMod.GetProperty("totals").GetProperty("openingBalance").GetDecimal());
 
-            // D. Verify Customer OB inner report returns baseline GL reconciliation & historical baseline flag when asOfDate is passed
-            var custMod = ParseJson(await ctrl.GetModuleReport("customer", 1, 1, asOf, schemeId: 46));
+            // D. Verify Customer OB inner report excludes auto-synced Saving rows by default and reconciles 31/03 baseline GL when INCLUDE_SYNCED is selected
+            var custStandaloneMod = ParseJson(await ctrl.GetModuleReport("customer", 1, 1, asOf));
+            Assert.True(custStandaloneMod.GetProperty("isHistoricalBaselineOnly").GetBoolean());
+            Assert.Equal(0, custStandaloneMod.GetProperty("totals").GetProperty("count").GetInt32());
+
+            var custMod = ParseJson(await ctrl.GetModuleReport("customer", 1, 1, asOf, schemeId: 46, status: "INCLUDE_SYNCED"));
             Assert.True(custMod.GetProperty("isHistoricalBaselineOnly").GetBoolean());
             Assert.Equal(55000m, custMod.GetProperty("totals").GetProperty("customerGl").GetDecimal());
             Assert.Equal(0m, custMod.GetProperty("totals").GetProperty("customerGlDiff").GetDecimal());

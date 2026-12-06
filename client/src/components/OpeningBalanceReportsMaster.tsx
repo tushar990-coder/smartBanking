@@ -69,6 +69,7 @@ interface SummaryModuleRow {
   interestGlTotal?: number | null;
   interestDifference?: number | null;
   isInterestMatched?: boolean;
+  isInterestInfoOnly?: boolean;
 }
 
 interface FinancialYearItem {
@@ -133,6 +134,7 @@ interface ModuleReportResponse {
   financialYearCode?: string;
   filterLabel: string;
   filterOptions: Array<{ id: number; name: string; count: number }>;
+  agentOptions?: Array<{ id: number; name: string; count: number }>;
   totals: Record<string, any>;
   rows: any[];
 }
@@ -151,7 +153,7 @@ const MODULE_META: Array<{ key: ModuleKey; dropdownLabel: string; shortMr: strin
   { key: 'cash', dropdownLabel: '११. रोख आरंभिक शिल्लक (Cash OB)', shortMr: 'रोख' },
   { key: 'bank', dropdownLabel: '१२. बँक आरंभिक शिल्लक (Bank OB)', shortMr: 'बँक' },
   { key: 'branch-ledger', dropdownLabel: '१३. शाखानिहाय व इतर लेजर शिल्लक (Branch & Ledger OB)', shortMr: 'शाखानिहाय लेजर', hasStatus: true },
-  { key: 'customer', dropdownLabel: '१४. खातेदारनिहाय आरंभिक शिल्लक (Customer OB)', shortMr: 'खातेदार OB' }
+  { key: 'customer', dropdownLabel: '१४. खातेदारनिहाय आरंभिक शिल्लक (Customer OB)', shortMr: 'खातेदार OB', hasStatus: true }
 ];
 
 const fmtCurrency = (n: number | null | undefined) =>
@@ -188,6 +190,7 @@ const OpeningBalanceReportsMaster: React.FC = () => {
   const [financialYears, setFinancialYears] = useState<FinancialYearItem[]>([]);
   const [metaLoaded, setMetaLoaded] = useState<boolean>(false);
   const [selectedFilterId, setSelectedFilterId] = useState<number>(0);
+  const [selectedAgentId, setSelectedAgentId] = useState<number>(0);
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [paperSize] = useState<CbsPaperSize>('a4-landscape');
@@ -276,7 +279,8 @@ const OpeningBalanceReportsMaster: React.FC = () => {
     modKey: DataModuleKey,
     forceRefresh = false
   ): Promise<ModuleReportResponse | null> => {
-    const cacheKey = `${modKey}|${branchId}|${financialYearId}|${asOfDate}|${selectedFilterId}|${statusFilter}`;
+    const effAgentId = modKey === 'pigmy' ? selectedAgentId : 0;
+    const cacheKey = `${modKey}|${branchId}|${financialYearId}|${asOfDate}|${selectedFilterId}|${effAgentId}|${statusFilter}`;
     if (!forceRefresh && moduleCacheRef.current[cacheKey]) {
       setModuleData(moduleCacheRef.current[cacheKey]);
       return moduleCacheRef.current[cacheKey];
@@ -290,7 +294,8 @@ const OpeningBalanceReportsMaster: React.FC = () => {
           branchId: branchId > 0 ? branchId : undefined,
           financialYearId: financialYearId > 0 ? financialYearId : undefined,
           asOfDate: asOfDate || undefined,
-          schemeId: selectedFilterId > 0 ? selectedFilterId : undefined,
+          schemeId: selectedFilterId !== 0 ? selectedFilterId : undefined,
+          agentId: effAgentId !== 0 ? effAgentId : undefined,
           status: statusFilter !== 'ALL' ? statusFilter : undefined
         }
       });
@@ -308,7 +313,7 @@ const OpeningBalanceReportsMaster: React.FC = () => {
     } finally {
       if (seq === requestSeqRef.current) setLoading(false);
     }
-  }, [branchId, financialYearId, asOfDate, selectedFilterId, statusFilter]);
+  }, [branchId, financialYearId, asOfDate, selectedFilterId, selectedAgentId, statusFilter]);
 
   // Trigger report load ONLY when user has selected a report AND lightweight meta has resolved
   useEffect(() => {
@@ -329,11 +334,12 @@ const OpeningBalanceReportsMaster: React.FC = () => {
       return;
     }
     fetchModuleReport(activeModule, false);
-  }, [metaLoaded, activeModule, branchId, financialYearId, asOfDate, selectedFilterId, statusFilter, fetchSummary, fetchModuleReport]);
+  }, [metaLoaded, activeModule, branchId, financialYearId, asOfDate, selectedFilterId, selectedAgentId, statusFilter, fetchSummary, fetchModuleReport]);
 
   const handleModuleSwitch = (next: SelectedReportKey, initialStatus = 'ALL') => {
     setActiveModule(next);
     setSelectedFilterId(0);
+    setSelectedAgentId(0);
     setStatusFilter(initialStatus);
     setSearchTerm('');
     if (!next || next === 'balance-sheet') {
@@ -352,7 +358,8 @@ const OpeningBalanceReportsMaster: React.FC = () => {
       delete summaryCacheRef.current[cacheKey];
       fetchSummary(true);
     } else {
-      const cacheKey = `${activeModule}|${branchId}|${financialYearId}|${asOfDate}|${selectedFilterId}|${statusFilter}`;
+      const effAgentId = activeModule === 'pigmy' ? selectedAgentId : 0;
+      const cacheKey = `${activeModule}|${branchId}|${financialYearId}|${asOfDate}|${selectedFilterId}|${effAgentId}|${statusFilter}`;
       delete moduleCacheRef.current[cacheKey];
       fetchModuleReport(activeModule, true);
     }
@@ -372,7 +379,7 @@ const OpeningBalanceReportsMaster: React.FC = () => {
     ? (branches.find((b) => Number(b.branchID) === branchId)?.branchName || summaryData?.branchName || 'शाखा')
     : 'सर्व शाखा (All Branches)';
 
-  const buildModuleExcelRows = (modKey: string, rows: any[]): any[] => {
+  const buildModuleExcelRows = (modKey: string, rows: any[], totals?: Record<string, any>): any[] => {
     switch (modKey) {
       case 'saving':
         return rows.map((r, i) => ({
@@ -413,8 +420,8 @@ const OpeningBalanceReportsMaster: React.FC = () => {
           'सध्याची स्थिती': r.currentStatus || r.status,
           'बंद / नूतनीकरण तारीख': r.exitDate ? fmtDateCell(r.exitDate) : '-'
         }));
-      case 'rd':
-        return rows.map((r, i) => ({
+      case 'rd': {
+        const mappedRdRows: Record<string, any>[] = rows.map((r, i) => ({
           'अ.क्र.': i + 1,
           'जुना खाते क्र.': r.legacyAccountNo || '-',
           'खाते क्र.': r.accountNo,
@@ -435,8 +442,94 @@ const OpeningBalanceReportsMaster: React.FC = () => {
           'सध्याची स्थिती': r.currentStatus || r.status,
           'बंद / नूतनीकरण तारीख': r.exitDate ? fmtDateCell(r.exitDate) : '-'
         }));
-      case 'pigmy':
-        return rows.map((r, i) => ({
+
+        const sumRdInst = Number(rows.reduce((s, r) => s + Number(r.installmentAmount || 0), 0).toFixed(2));
+        const sumRdDep = Number(rows.reduce((s, r) => s + Number(r.depositAmount || 0), 0).toFixed(2));
+        const sumRdCur = Number(rows.reduce((s, r) => s + Number(r.currentBalance ?? 0), 0).toFixed(2));
+        const sumRdInt = Number(rows.reduce((s, r) => s + Number(r.legacyAccruedInt || 0), 0).toFixed(2));
+        const sumRdMat = Number(rows.reduce((s, r) => s + Number(r.maturityAmount || 0), 0).toFixed(2));
+
+        mappedRdRows.push({
+          'अ.क्र.': '',
+          'जुना खाते क्र.': '',
+          'खाते क्र.': '',
+          'CIF क्र.': '',
+          'खातेदाराचे नाव': `एकूण RD आरंभिक शिल्लक (${rows.length} खाती)`,
+          'योजना': '',
+          'सुरुवात तारीख': '',
+          'आरंभिक दिनांक': '',
+          'मासिक हप्ता (₹)': sumRdInst,
+          'आरंभिक हप्ते': '',
+          'व्याज %': '',
+          'आरंभिक जमा मुद्दल (₹)': sumRdDep,
+          'सध्याची शिल्लक (₹)': sumRdCur,
+          'साचलेले व्याज (₹)': sumRdInt,
+          'मुदत तारीख': '',
+          'मुदतपूर्ती रक्कम (₹)': sumRdMat,
+          'स्थिती (दिनांक अखेर)': '',
+          'सध्याची स्थिती': '',
+          'बंद / नूतनीकरण तारीख': ''
+        });
+
+        if (totals && totals.rdLiabilityGl !== undefined) {
+          const effLiabGl =
+            totals.schemeRdGl !== undefined && totals.schemeRdGl !== null
+              ? Number(totals.schemeRdGl)
+              : Number(totals.rdLiabilityGl || 0);
+          const effLiabDiff =
+            totals.schemeRdDiff !== undefined && totals.schemeRdDiff !== null
+              ? Number(totals.schemeRdDiff)
+              : Number(totals.rdLiabilityDiff ?? sumRdDep - effLiabGl);
+          const hasPayGl = totals.rdPayableGl !== undefined && totals.rdPayableGl !== null;
+          const effPayGl =
+            totals.schemeRdPayableGl !== undefined && totals.schemeRdPayableGl !== null
+              ? Number(totals.schemeRdPayableGl)
+              : hasPayGl
+              ? Number(totals.rdPayableGl || 0)
+              : 0;
+          const effPayDiff = totals.isRdPayableShared
+            ? null
+            : totals.schemeRdPayableDiff !== undefined && totals.schemeRdPayableDiff !== null
+            ? Number(totals.schemeRdPayableDiff)
+            : totals.rdPayableDiff !== undefined && totals.rdPayableDiff !== null
+            ? Number(totals.rdPayableDiff)
+            : null;
+
+          mappedRdRows.push({
+            'अ.क्र.': '',
+            'जुना खाते क्र.': '',
+            'खाते क्र.': '',
+            'CIF क्र.': '',
+            'खातेदाराचे नाव':
+              totals.schemeRdGl !== undefined && totals.schemeRdGl !== null
+                ? 'योजना RD जी.एल. लेजर ओपनिंग (GL)'
+                : 'एकूण RD दायित्व जी.एल. ओपनिंग (GL)',
+            'योजना':
+              effPayDiff !== null
+                ? `देणे व्याज तफावत: ₹${fmtCurrency(effPayDiff)}`
+                : totals.isRdPayableShared
+                ? 'सामायिक देणे व्याज लेजर'
+                : '',
+            'सुरुवात तारीख': '',
+            'आरंभिक दिनांक': '',
+            'मासिक हप्ता (₹)': '',
+            'आरंभिक हप्ते': '',
+            'व्याज %': '',
+            'आरंभिक जमा मुद्दल (₹)': effLiabGl,
+            'सध्याची शिल्लक (₹)': '',
+            'साचलेले व्याज (₹)': hasPayGl ? effPayGl : '-',
+            'मुदत तारीख': '',
+            'मुदतपूर्ती रक्कम (₹)': '',
+            'स्थिती (दिनांक अखेर)': Math.abs(effLiabDiff) <= 0.5 ? 'जुळले (₹0.00)' : `तफावत: ₹${fmtCurrency(effLiabDiff)}`,
+            'सध्याची स्थिती': '',
+            'बंद / नूतनीकरण तारीख': ''
+          });
+        }
+
+        return mappedRdRows;
+      }
+      case 'pigmy': {
+        const mappedPigmyRows: Record<string, any>[] = rows.map((r, i) => ({
           'अ.क्र.': i + 1,
           'जुना खाते क्र.': r.legacyAccountNo || '-',
           'खाते क्र.': r.accountNo,
@@ -452,10 +545,70 @@ const OpeningBalanceReportsMaster: React.FC = () => {
           'सध्याची शिल्लक (₹)': Number(r.currentBalance ?? 0),
           'स्थिती (दिनांक अखेर)': r.status,
           'सध्याची स्थिती': r.currentStatus || r.status,
+          'बंद तारीख': r.exitDate ? fmtDateCell(r.exitDate) : '-',
           'GL पोस्टिंग': r.isPostedToLedger ? 'होय' : 'नाही'
         }));
-      case 'loan':
-        return rows.map((r, i) => {
+
+        const sumPigmyDaily = Number(rows.reduce((s, r) => s + Number(r.dailyDepositAmount || 0), 0).toFixed(2));
+        const sumPigmyOb = Number(rows.reduce((s, r) => s + Number(r.openingBalance || 0), 0).toFixed(2));
+        const sumPigmyCur = Number(rows.reduce((s, r) => s + Number(r.currentBalance ?? 0), 0).toFixed(2));
+
+        mappedPigmyRows.push({
+          'अ.क्र.': '',
+          'जुना खाते क्र.': '',
+          'खाते क्र.': '',
+          'CIF क्र.': '',
+          'खातेदाराचे नाव': `एकूण पिग्मी आरंभिक शिल्लक (${rows.length} खाती)`,
+          'एजंट नाव': '',
+          'योजना': '',
+          'उघडल्याची तारीख': '',
+          'मुदतपूर्ती तारीख': '',
+          'अखेर तारीख': '',
+          'दैनिक हप्ता (₹)': sumPigmyDaily,
+          'स्थलांतरित शिल्लक (₹)': sumPigmyOb,
+          'सध्याची शिल्लक (₹)': sumPigmyCur,
+          'स्थिती (दिनांक अखेर)': '',
+          'सध्याची स्थिती': '',
+          'बंद तारीख': '',
+          'GL पोस्टिंग': ''
+        });
+
+        if (totals && totals.pigmyLiabilityGl !== undefined) {
+          const isSchemeMode = totals.schemePigmyGl !== undefined && totals.schemePigmyGl !== null;
+          const effLiabGl = isSchemeMode ? Number(totals.schemePigmyGl) : Number(totals.pigmyLiabilityGl || 0);
+          const effLiabDiff =
+            totals.schemePigmyDiff !== undefined && totals.schemePigmyDiff !== null
+              ? Number(totals.schemePigmyDiff)
+              : Number(totals.pigmyLiabilityDiff ?? sumPigmyOb - effLiabGl);
+          const payGlAmt = Number(totals.pigmyPayableGl || 0);
+
+          mappedPigmyRows.push({
+            'अ.क्र.': '',
+            'जुना खाते क्र.': '',
+            'खाते क्र.': '',
+            'CIF क्र.': '',
+            'खातेदाराचे नाव': isSchemeMode
+              ? 'योजना पिग्मी जी.एल. लेजर ओपनिंग (GL)'
+              : 'एकूण पिग्मी दायित्व जी.एल. ओपनिंग (GL)',
+            'एजंट नाव': '',
+            'योजना': !isSchemeMode && payGlAmt > 0 ? `देणे पिग्मी व्याज GL: ₹${fmtCurrency(payGlAmt)}` : '',
+            'उघडल्याची तारीख': '',
+            'मुदतपूर्ती तारीख': '',
+            'अखेर तारीख': '',
+            'दैनिक हप्ता (₹)': '',
+            'स्थलांतरित शिल्लक (₹)': effLiabGl,
+            'सध्याची शिल्लक (₹)': '',
+            'स्थिती (दिनांक अखेर)': Math.abs(effLiabDiff) <= 0.5 ? 'जुळले (₹0.00)' : `तफावत: ₹${fmtCurrency(effLiabDiff)}`,
+            'सध्याची स्थिती': '',
+            'बंद तारीख': '',
+            'GL पोस्टिंग': ''
+          });
+        }
+
+        return mappedPigmyRows;
+      }
+      case 'loan': {
+        const mappedLoanRows: Record<string, any>[] = rows.map((r, i) => {
           const prin = Number(r.principalBalance || 0);
           const intr = Number(r.interestBalance || 0);
           const ov = Number(r.overdueBalance || 0);
@@ -482,11 +635,108 @@ const OpeningBalanceReportsMaster: React.FC = () => {
             'एकूण आरंभिक बाकी (₹)': Number((prin + totInt).toFixed(2)),
             'व्याज तरतूद / OIR (₹)': Number(r.interestProvision || 0),
             'NPA वर्गवारी': r.npaClassification || 'Standard',
-            'स्थिती': r.status
+            'स्थिती (दिनांक अखेर)': r.status,
+            'सध्याची स्थिती': r.currentStatus || r.status,
+            'बंद तारीख': r.exitDate ? fmtDateCell(r.exitDate) : '-'
           };
         });
-      case 'share':
-        return rows.map((r, i) => ({
+
+        const sumPure = Number(rows.reduce((s, r) => s + Number(r.purePrincipalBalance ?? r.principalBalance ?? 0), 0).toFixed(2));
+        const sumCap = Number(rows.reduce((s, r) => s + Number(r.capitalizedInterest || 0), 0).toFixed(2));
+        const sumLoanPrin = Number(rows.reduce((s, r) => s + Number(r.principalBalance || 0), 0).toFixed(2));
+        const sumCurPrin = Number(rows.reduce((s, r) => s + Number(r.currentPrincipalBalance ?? r.principalBalance ?? 0), 0).toFixed(2));
+        const sumInt = Number(rows.reduce((s, r) => s + Number(r.interestBalance || 0), 0).toFixed(2));
+        const sumOv = Number(rows.reduce((s, r) => s + Number(r.overdueBalance || 0), 0).toFixed(2));
+        const sumTotInt = Number((sumInt + sumOv).toFixed(2));
+        const sumTotOut = Number((sumLoanPrin + sumTotInt).toFixed(2));
+        const sumProv = Number(rows.reduce((s, r) => s + Number(r.interestProvision || 0), 0).toFixed(2));
+
+        mappedLoanRows.push({
+          'अ.क्र.': '',
+          'जुना खाते क्र.': '',
+          'कर्ज खाते क्र.': '',
+          'CIF क्र.': '',
+          'कर्जदाराचे नाव': `एकूण कर्ज आरंभिक शिल्लक (${rows.length} खाती)`,
+          'कर्ज योजना': '',
+          'कर्ज प्रकार': '',
+          'वाटप तारीख': '',
+          'आरंभिक तारीख': '',
+          'मुदत तारीख': '',
+          'व्याज %': '',
+          'शुद्ध मुद्दल (₹)': sumPure,
+          'समाविष्ट व्याज (₹)': sumCap,
+          'आरंभिक मुद्दल बाकी (₹)': sumLoanPrin,
+          'सध्याची मुद्दल बाकी (₹)': sumCurPrin,
+          'आरंभिक व्याज बाकी (₹)': sumInt,
+          'आरंभिक दंड/थकीत व्याज (₹)': sumOv,
+          'एकूण व्याज + दंड बाकी (₹)': sumTotInt,
+          'एकूण आरंभिक बाकी (₹)': sumTotOut,
+          'व्याज तरतूद / OIR (₹)': sumProv,
+          'NPA वर्गवारी': '',
+          'स्थिती (दिनांक अखेर)': '',
+          'सध्याची स्थिती': '',
+          'बंद तारीख': ''
+        });
+
+        if (totals && totals.loanPrincipalGl !== undefined) {
+          const isSchemeMode = totals.schemeLoanGl !== undefined && totals.schemeLoanGl !== null;
+          const effPrinGl = isSchemeMode ? Number(totals.schemeLoanGl) : Number(totals.loanPrincipalGl || 0);
+          const effPrinDiff =
+            totals.schemeLoanDiff !== undefined && totals.schemeLoanDiff !== null
+              ? Number(totals.schemeLoanDiff)
+              : Number(totals.loanPrincipalDiff ?? sumLoanPrin - effPrinGl);
+          const hasIntGl = isSchemeMode
+            ? totals.schemeLoanInterestGl !== undefined && totals.schemeLoanInterestGl !== null
+            : totals.loanInterestGl !== undefined && totals.loanInterestGl !== null;
+          const effIntGl = isSchemeMode ? Number(totals.schemeLoanInterestGl || 0) : Number(totals.loanInterestGl || 0);
+          const effIntDiff = isSchemeMode
+            ? totals.schemeLoanInterestDiff !== undefined && totals.schemeLoanInterestDiff !== null
+              ? Number(totals.schemeLoanInterestDiff)
+              : null
+            : totals.loanInterestDiff !== undefined && totals.loanInterestDiff !== null
+            ? Number(totals.loanInterestDiff)
+            : null;
+          const oirGlAmt = Number(totals.loanOirGl || 0);
+
+          mappedLoanRows.push({
+            'अ.क्र.': '',
+            'जुना खाते क्र.': '',
+            'कर्ज खाते क्र.': '',
+            'CIF क्र.': '',
+            'कर्जदाराचे नाव': isSchemeMode
+              ? 'योजना कर्ज मुद्दल जी.एल. लेजर ओपनिंग (GL Dr)'
+              : 'एकूण कर्ज मुद्दल व येणे व्याज जी.एल. ओपनिंग (GL Dr)',
+            'कर्ज योजना':
+              effIntDiff !== null
+                ? Math.abs(effIntDiff) <= 0.5
+                  ? 'येणे व्याज: जुळले (₹0.00)'
+                  : `येणे व्याज तफावत: ₹${fmtCurrency(effIntDiff)}`
+                : '',
+            'कर्ज प्रकार': !isSchemeMode && oirGlAmt > 0 ? `थकव्याज तरतूद (OIR Cr): ₹${fmtCurrency(oirGlAmt)}` : '',
+            'वाटप तारीख': '',
+            'आरंभिक तारीख': '',
+            'मुदत तारीख': '',
+            'व्याज %': '',
+            'शुद्ध मुद्दल (₹)': '',
+            'समाविष्ट व्याज (₹)': '',
+            'आरंभिक मुद्दल बाकी (₹)': effPrinGl,
+            'सध्याची मुद्दल बाकी (₹)': '',
+            'आरंभिक व्याज बाकी (₹)': '',
+            'आरंभिक दंड/थकीत व्याज (₹)': '',
+            'एकूण व्याज + दंड बाकी (₹)': hasIntGl ? effIntGl : '-',
+            'एकूण आरंभिक बाकी (₹)': hasIntGl ? Number((effPrinGl + effIntGl).toFixed(2)) : effPrinGl,
+            'व्याज तरतूद / OIR (₹)': !isSchemeMode && oirGlAmt > 0 ? oirGlAmt : '',
+            'NPA वर्गवारी': '',
+            'स्थिती (दिनांक अखेर)': Math.abs(effPrinDiff) <= 0.5 ? 'जुळले (₹0.00)' : `तफावत: ₹${fmtCurrency(effPrinDiff)}`,
+            'सध्याची स्थिती': '',
+            'बंद तारीख': ''
+          });
+        }
+
+        return mappedLoanRows;
+      }
+      case 'share': {
+        const mappedShareRows: Record<string, any>[] = rows.map((r, i) => ({
           'अ.क्र.': i + 1,
           'खाते क्र.': r.accountNo,
           'सभासद क्र.': r.memberCode || '-',
@@ -503,8 +753,83 @@ const OpeningBalanceReportsMaster: React.FC = () => {
           'आरंभिक देय लाभांश (₹)': Number(r.dividendPayable || 0),
           'दिनांक': fmtDateCell(r.openingDate),
           'स्थिती (दिनांक अखेर)': r.status || 'Active',
-          'सध्याची स्थिती': r.currentStatus || r.status || 'Active'
+          'सध्याची स्थिती': r.currentStatus || r.status || 'Active',
+          'बंद / परतावा तारीख': r.exitDate ? fmtDateCell(r.exitDate) : '-'
         }));
+
+        const sumShrCnt = rows.reduce((s, r) => s + Number(r.shareCount || 0), 0);
+        const sumShrAmt = Number(rows.reduce((s, r) => s + Number(r.shareAmount || 0), 0).toFixed(2));
+        const sumShrCur = Number(rows.reduce((s, r) => s + Number(r.currentShareAmount ?? r.shareAmount ?? 0), 0).toFixed(2));
+        const sumShrDiv = Number(rows.reduce((s, r) => s + Number(r.dividendPayable || 0), 0).toFixed(2));
+
+        mappedShareRows.push({
+          'अ.क्र.': '',
+          'खाते क्र.': '',
+          'सभासद क्र.': '',
+          'जुना सभासद क्र.': '',
+          'CIF क्र.': '',
+          'सभासद नाव': `एकूण भाग भांडवल (${rows.length} सभासद)`,
+          'सदस्यत्व प्रकार': '',
+          'प्रमाणपत्र क्र.': '',
+          'शेअर क्र.': '',
+          'आरंभिक शेअर संख्या': sumShrCnt,
+          'दर्शनी मूल्य (₹)': '',
+          'आरंभिक भाग भांडवल (₹)': sumShrAmt,
+          'सध्याचे भाग भांडवल (₹)': sumShrCur,
+          'आरंभिक देय लाभांश (₹)': sumShrDiv,
+          'दिनांक': '',
+          'स्थिती (दिनांक अखेर)': '',
+          'सध्याची स्थिती': '',
+          'बंद / परतावा तारीख': ''
+        });
+
+        if (totals && totals.shareCapitalGl !== undefined) {
+          const isSchemeMode = totals.schemeShareGl !== undefined && totals.schemeShareGl !== null;
+          const effCapGl = isSchemeMode ? Number(totals.schemeShareGl) : Number(totals.shareCapitalGl || 0);
+          const effCapDiff =
+            totals.schemeShareDiff !== undefined && totals.schemeShareDiff !== null
+              ? Number(totals.schemeShareDiff)
+              : Number(totals.shareCapitalDiff ?? sumShrAmt - effCapGl);
+          const hasDivGl = !isSchemeMode && totals.dividendPayableGl !== undefined && totals.dividendPayableGl !== null;
+          const effDivGl = hasDivGl ? Number(totals.dividendPayableGl || 0) : 0;
+          const effDivDiff =
+            hasDivGl && totals.dividendPayableDiff !== undefined && totals.dividendPayableDiff !== null
+              ? Number(totals.dividendPayableDiff)
+              : null;
+          const nomGl = Number(totals.nominalShareGl || 0);
+          const regGl = Number(totals.regularShareGl || 0);
+
+          mappedShareRows.push({
+            'अ.क्र.': '',
+            'खाते क्र.': '',
+            'सभासद क्र.': '',
+            'जुना सभासद क्र.': '',
+            'CIF क्र.': '',
+            'सभासद नाव': isSchemeMode
+              ? 'निवडलेले सदस्यत्व भाग भांडवल जी.एल. ओपनिंग (GL Cr)'
+              : 'एकूण भाग भांडवल व देय लाभांश जी.एल. ओपनिंग (GL Cr)',
+            'सदस्यत्व प्रकार': !isSchemeMode && nomGl > 0 ? `नियमित: ₹${fmtCurrency(regGl)} | नाममात्र: ₹${fmtCurrency(nomGl)}` : '',
+            'प्रमाणपत्र क्र.':
+              effDivDiff !== null
+                ? Math.abs(effDivDiff) <= 0.5
+                  ? 'लाभांश: जुळले (₹0.00)'
+                  : `लाभांश तफावत: ₹${fmtCurrency(effDivDiff)}`
+                : '',
+            'शेअर क्र.': '',
+            'आरंभिक शेअर संख्या': '',
+            'दर्शनी मूल्य (₹)': '',
+            'आरंभिक भाग भांडवल (₹)': effCapGl,
+            'सध्याचे भाग भांडवल (₹)': '',
+            'आरंभिक देय लाभांश (₹)': hasDivGl ? effDivGl : '-',
+            'दिनांक': '',
+            'स्थिती (दिनांक अखेर)': Math.abs(effCapDiff) <= 0.5 ? 'जुळले (₹0.00)' : `तफावत: ₹${fmtCurrency(effCapDiff)}`,
+            'सध्याची स्थिती': '',
+            'बंद / परतावा तारीख': ''
+          });
+        }
+
+        return mappedShareRows;
+      }
       case 'investment':
         return rows.map((r, i) => ({
           'अ.क्र.': i + 1,
@@ -522,8 +847,8 @@ const OpeningBalanceReportsMaster: React.FC = () => {
           'स्थिती (दिनांक अखेर)': r.status,
           'सध्याची स्थिती': r.currentStatus || r.status
         }));
-      case 'deadstock':
-        return rows.map((r, i) => ({
+      case 'deadstock': {
+        const mappedDsRows: Record<string, any>[] = rows.map((r, i) => ({
           'अ.क्र.': i + 1,
           'मालमत्ता कोड': r.assetCode,
           'मालमत्ता नाव': r.assetName,
@@ -536,12 +861,66 @@ const OpeningBalanceReportsMaster: React.FC = () => {
           'सध्याचे निव्वळ मूल्य (₹)': Number(r.liveBookValue ?? r.currentBookValue ?? 0),
           'ठिकाण': r.location || '-',
           'स्थिती (दिनांक अखेर)': r.status,
-          'सध्याची स्थिती': r.currentStatus || r.status
+          'सध्याची स्थिती': r.currentStatus || r.status,
+          'विल्हेवाट तारीख': r.exitDate ? fmtDateCell(r.exitDate) : '-'
         }));
+
+        const sumDsOrig = Number(rows.reduce((s, r) => s + Number(r.originalCost || 0), 0).toFixed(2));
+        const sumDsDep = Number(rows.reduce((s, r) => s + Number(r.accumulatedDepreciation || 0), 0).toFixed(2));
+        const sumDsWdv = Number(rows.reduce((s, r) => s + Number(r.openingBookValue ?? r.currentBookValue ?? 0), 0).toFixed(2));
+        const sumDsLive = Number(rows.reduce((s, r) => s + Number(r.liveBookValue ?? r.currentBookValue ?? 0), 0).toFixed(2));
+
+        mappedDsRows.push({
+          'अ.क्र.': '',
+          'मालमत्ता कोड': '',
+          'मालमत्ता नाव': `एकूण डेडस्टॉक आरंभिक शिल्लक (${rows.length} वस्तू)`,
+          'वर्गवारी': '',
+          'शाखा': '',
+          'खरेदी तारीख': '',
+          'मूळ किंमत (₹)': sumDsOrig,
+          'आरंभिक घसारा (₹)': sumDsDep,
+          'आरंभिक निव्वळ मूल्य / WDV (₹)': sumDsWdv,
+          'सध्याचे निव्वळ मूल्य (₹)': sumDsLive,
+          'ठिकाण': '',
+          'स्थिती (दिनांक अखेर)': '',
+          'सध्याची स्थिती': '',
+          'विल्हेवाट तारीख': ''
+        });
+
+        if (totals && totals.deadstockGl !== undefined) {
+          const isSchemeMode = totals.schemeDeadstockGl !== undefined && totals.schemeDeadstockGl !== null;
+          const effDsGl = isSchemeMode ? Number(totals.schemeDeadstockGl) : Number(totals.deadstockGl || 0);
+          const effDsDiff =
+            totals.schemeDeadstockDiff !== undefined && totals.schemeDeadstockDiff !== null
+              ? Number(totals.schemeDeadstockDiff)
+              : Number(totals.deadstockDiff ?? sumDsWdv - effDsGl);
+
+          mappedDsRows.push({
+            'अ.क्र.': '',
+            'मालमत्ता कोड': '',
+            'मालमत्ता नाव': isSchemeMode
+              ? 'वर्गवारी डेडस्टॉक जी.एल. लेजर ओपनिंग (GL Dr)'
+              : 'एकूण डेडस्टॉक / स्थिर मालमत्ता जी.एल. ओपनिंग (GL Dr)',
+            'वर्गवारी': '',
+            'शाखा': '',
+            'खरेदी तारीख': '',
+            'मूळ किंमत (₹)': '',
+            'आरंभिक घसारा (₹)': '',
+            'आरंभिक निव्वळ मूल्य / WDV (₹)': effDsGl,
+            'सध्याचे निव्वळ मूल्य (₹)': '',
+            'ठिकाण': '',
+            'स्थिती (दिनांक अखेर)': Math.abs(effDsDiff) <= 0.5 ? 'जुळले (₹0.00)' : `तफावत: ₹${fmtCurrency(effDsDiff)}`,
+            'सध्याची स्थिती': '',
+            'विल्हेवाट तारीख': ''
+          });
+        }
+
+        return mappedDsRows;
+      }
       case 'cash':
       case 'bank':
-      case 'branch-ledger':
-        return rows.map((r, i) => ({
+      case 'branch-ledger': {
+        const mappedLedgerRows: Record<string, any>[] = rows.map((r, i) => ({
           'अ.क्र.': i + 1,
           'शाखा': r.branchName,
           'आर्थिक वर्ष': r.yearCode,
@@ -559,8 +938,40 @@ const OpeningBalanceReportsMaster: React.FC = () => {
           'जमा (Cr ₹)': Number(r.creditAmount || 0),
           'शेरा': r.remarks || '-'
         }));
-      case 'customer':
-        return rows.map((r, i) => ({
+
+        if (rows.length > 0) {
+          const sumDr = Number(rows.reduce((s, r) => s + Number(r.debitAmount || 0), 0).toFixed(2));
+          const sumCr = Number(rows.reduce((s, r) => s + Number(r.creditAmount || 0), 0).toFixed(2));
+          const netDiff = Number((sumDr - sumCr).toFixed(2));
+          const netSide = netDiff < -0.005 ? 'Cr' : 'Dr';
+          const summaryRemark =
+            modKey === 'branch-ledger'
+              ? Math.abs(netDiff) <= 0.5
+                ? 'तेरीज संतुलित (₹0.00)'
+                : `तफावत: ₹${fmtCurrency(Math.abs(netDiff))} (${netSide})`
+              : modKey === 'bank'
+              ? `निव्वळ बँक शिल्लक: ₹${fmtCurrency(Math.abs(netDiff))} (${netSide === 'Cr' ? 'Cr - जमा / OD' : 'Dr'})`
+              : `निव्वळ रोख शिल्लक: ₹${fmtCurrency(Math.abs(netDiff))} (${netSide === 'Cr' ? 'Cr - विपरीत जमा!' : 'Dr'})`;
+
+          mappedLedgerRows.push({
+            'अ.क्र.': '',
+            'शाखा': '',
+            'आर्थिक वर्ष': '',
+            'खाते गट': '',
+            'लेजर नाव': `एकूण बेरीज (${rows.length} लेजर्स)`,
+            'स्वरूप': netSide,
+            'नोंद स्रोत': '',
+            'विपरीत (Contra)': '',
+            'नावे (Dr ₹)': sumDr,
+            'जमा (Cr ₹)': sumCr,
+            'शेरा': summaryRemark
+          });
+        }
+
+        return mappedLedgerRows;
+      }
+      case 'customer': {
+        const mappedCustRows: Record<string, any>[] = rows.map((r, i) => ({
           'अ.क्र.': i + 1,
           'CIF क्र.': r.cifNo || '-',
           'जुना ग्राहक क्र.': r.legacyCustomerNo || '-',
@@ -571,6 +982,44 @@ const OpeningBalanceReportsMaster: React.FC = () => {
           'नावे (Dr ₹)': Number(r.debitAmount || 0),
           'जमा (Cr ₹)': Number(r.creditAmount || 0)
         }));
+
+        if (rows.length > 0) {
+          const sumDr = Number(rows.reduce((s, r) => s + Number(r.debitAmount || 0), 0).toFixed(2));
+          const sumCr = Number(rows.reduce((s, r) => s + Number(r.creditAmount || 0), 0).toFixed(2));
+          const netCr = Number((sumCr - sumDr).toFixed(2));
+          mappedCustRows.push({
+            'अ.क्र.': '',
+            'CIF क्र.': '',
+            'जुना ग्राहक क्र.': '',
+            'खातेदाराचे नाव': `एकूण खातेदार ओपनिंग बेरीज (${rows.length} नोंदी)`,
+            'शाखा': '',
+            'जी.एल. लेजर': '',
+            'स्रोत मॉड्यूल': `निव्वळ: ₹${fmtCurrency(Math.abs(netCr))} (${netCr >= 0 ? 'Cr' : 'Dr'})`,
+            'नावे (Dr ₹)': sumDr,
+            'जमा (Cr ₹)': sumCr
+          });
+        }
+
+        if (totals && Array.isArray(totals.ledgerBreakdown) && totals.ledgerBreakdown.length > 0) {
+          for (const b of totals.ledgerBreakdown) {
+            mappedCustRows.push({
+              'अ.क्र.': '',
+              'CIF क्र.': 'GL ताळमेळ',
+              'जुना ग्राहक क्र.': `${b.accountCount || 0} नोंदी`,
+              'खातेदाराचे नाव': `लेजर GL ओपनिंग: ₹${fmtCurrency(Number(b.glOpeningAmount || 0))} (${b.glOpeningType || 'Cr'})`,
+              'शाखा': b.isSharedWithModule ? 'सामायिक मॉड्यूल लेजर' : '',
+              'जी.एल. लेजर': b.ledgerName,
+              'स्रोत मॉड्यूल': b.isMatched
+                ? '✓ जुळले (₹0.00)'
+                : `⚠ तफावत: ₹${fmtCurrency(Number(b.difference || 0))}`,
+              'नावे (Dr ₹)': Number(b.totalDebit || 0),
+              'जमा (Cr ₹)': Number(b.totalCredit || 0)
+            });
+          }
+        }
+
+        return mappedCustRows;
+      }
       default:
         return rows;
     }
@@ -588,8 +1037,13 @@ const OpeningBalanceReportsMaster: React.FC = () => {
   const activeFyCode = selectedFyObj?.yearCode || moduleData?.financialYearCode || '';
 
   const selectedFilterOptionName =
-    selectedFilterId > 0
+    selectedFilterId !== 0
       ? (moduleData?.filterOptions?.find((opt) => opt.id === selectedFilterId)?.name || '')
+      : '';
+
+  const selectedAgentOptionName =
+    activeModule === 'pigmy' && selectedAgentId !== 0
+      ? (moduleData?.agentOptions?.find((opt) => opt.id === selectedAgentId)?.name || '')
       : '';
 
   const buildTitledWorksheet = (
@@ -629,7 +1083,7 @@ const OpeningBalanceReportsMaster: React.FC = () => {
         'तफावत (₹)': m.hasGlComparison ? m.difference : 0,
         'साचलेले व्याज / लाभांश / घसारा (₹)': m.secondaryTotal,
         'दुय्यम / व्याज GL ओपनिंग (₹)': hasSecGl ? Number(m.interestGlTotal || 0) : '-',
-        'दुय्यम / व्याज तफावत (₹)': hasSecGl ? Number(m.interestDifference || 0) : '-',
+        'दुय्यम / व्याज तफावत (₹)': hasSecGl && !m.isInterestInfoOnly ? Number(m.interestDifference || 0) : '-',
         'स्थिती': !m.hasGlComparison
           ? 'थेट GL'
           : m.isMatched && (m.isInterestMatched ?? true)
@@ -715,10 +1169,18 @@ const OpeningBalanceReportsMaster: React.FC = () => {
       toast.error('एक्सपोर्ट करण्यासाठी डेटा उपलब्ध नाही.');
       return;
     }
-    const excelRows = buildModuleExcelRows(activeModule, filteredRows);
-    const filterInfoText = selectedFilterOptionName
-      ? `${moduleData?.filterLabel || 'योजना'}: ${selectedFilterOptionName}`
-      : '';
+    const excelRows = buildModuleExcelRows(
+      activeModule,
+      filteredRows,
+      !searchTerm.trim() && (!statusFilter || statusFilter === 'ALL' || (activeModule === 'customer' && (statusFilter === 'INCLUDE_SYNCED' || statusFilter === 'MISMATCH'))) && !(activeModule === 'pigmy' && selectedAgentId !== 0)
+        ? moduleData?.totals
+        : undefined
+    );
+    const filterInfoParts = [
+      selectedFilterOptionName ? `${moduleData?.filterLabel || 'योजना'}: ${selectedFilterOptionName}` : '',
+      selectedAgentOptionName ? `एजंट: ${selectedAgentOptionName}` : ''
+    ].filter(Boolean);
+    const filterInfoText = filterInfoParts.join(' | ');
     const ws = buildTitledWorksheet(
       moduleData?.titleMr || activeMeta?.shortMr || 'आरंभिक शिल्लक अहवाल',
       excelRows,
@@ -849,7 +1311,7 @@ const OpeningBalanceReportsMaster: React.FC = () => {
 
       results.forEach((item, idx) => {
         if (!item || !item.data?.rows?.length) return;
-        const sheetRows = buildModuleExcelRows(item.key, item.data.rows);
+        const sheetRows = buildModuleExcelRows(item.key, item.data.rows, item.data.totals);
         const sheetNum = idx + (bsRes ? 2 : 1);
         const safeSheetName = `${String(sheetNum).padStart(2, '0')}_${item.label.replace(/[\\/*?:[\]]/g, '')}`.slice(0, 31);
         const sheetCutoffIso = asOfDate || item.data.effectiveCutoffDate || wbCutoffIso;
@@ -1044,7 +1506,8 @@ const OpeningBalanceReportsMaster: React.FC = () => {
       const isBranchLedger = activeModule === 'branch-ledger';
       const isCustomer = activeModule === 'customer';
       const isLedgerStyle = isCashOrBank || isBranchLedger;
-      const isNoStatusOrSearch = (!statusFilter || statusFilter === 'ALL') && !searchTerm.trim();
+      const hasPigmyAgentFilter = isPigmy && selectedAgentId !== 0;
+      const isNoStatusOrSearch = (!statusFilter || statusFilter === 'ALL') && !searchTerm.trim() && !hasPigmyAgentFilter;
       const isUnfilteredModule = !selectedFilterId && isNoStatusOrSearch;
       const isUnfilteredFd = isFd && isUnfilteredModule;
       const fdPrincipalSum = isFd ? filteredRows.reduce((s, r) => s + Number(r.depositAmount || 0), 0) : 0;
@@ -1110,6 +1573,11 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                   {moduleData.filterLabel || 'योजना'}: {selectedFilterOptionName}
                 </span>
               )}
+              {selectedAgentOptionName && (
+                <span className="block text-[10px] font-bold text-amber-800 mt-0.5">
+                  एजंट: {selectedAgentOptionName}
+                </span>
+              )}
             </div>
             <div className="border-r border-slate-300 pr-2">
               <span className="text-slate-500 block text-[9.5px] uppercase font-bold">एकूण नोंदी</span>
@@ -1118,6 +1586,14 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                 <span className="block text-[9.5px] font-medium text-slate-600">
                   मॅन्युअल: {t.manualCount || 0} • सिंक: {t.autoSyncCount || 0}
                   {Number(t.contraCount || 0) > 0 ? ` • विपरीत: ${t.contraCount}` : ''}
+                </span>
+              )}
+              {isCustomer && t.standaloneCount !== undefined && (
+                <span className="block text-[9.5px] font-medium text-slate-600">
+                  स्वतंत्र: {t.standaloneCount || 0}
+                  {Number(t.autoSyncedCount || 0) > 0
+                    ? ` • Saving/FD/RD सिंक: ${t.autoSyncedCount}${t.isIncludeSyncedMode ? ' (समाविष्ट)' : ' (वगळले)'}`
+                    : ''}
                 </span>
               )}
               {moduleData.isAsOfMode && moduleData.effectiveCutoffDate && (
@@ -1210,18 +1686,34 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                   )}
                 </>
               )}
-              {isPigmy && isUnfilteredModule && t.pigmyLiabilityGl !== undefined && (
-                <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(Number(t.pigmyLiabilityDiff || 0)) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
-                  पिग्मी GL: ₹ {fmtCurrency(Number(t.pigmyLiabilityGl || 0))} {Math.abs(Number(t.pigmyLiabilityDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.pigmyLiabilityDiff || 0))})`}
-                </span>
+              {isPigmy && (
+                <>
+                  {isUnfilteredModule && t.pigmyLiabilityGl !== undefined && (
+                    <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(Number(t.pigmyLiabilityDiff || 0)) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                      पिग्मी GL: ₹ {fmtCurrency(Number(t.pigmyLiabilityGl || 0))} {Math.abs(Number(t.pigmyLiabilityDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.pigmyLiabilityDiff || 0))})`}
+                    </span>
+                  )}
+                  {!isUnfilteredModule && selectedFilterId && isNoStatusOrSearch && t.schemePigmyGl !== undefined && t.schemePigmyGl !== null && (
+                    <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(Number(t.schemePigmyDiff || 0)) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                      {t.isSchemeGlExclusive ? 'योजना पिग्मी GL' : 'सामायिक पिग्मी GL'}: ₹ {fmtCurrency(Number(t.schemePigmyGl || 0))} {Math.abs(Number(t.schemePigmyDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.schemePigmyDiff || 0))})`}
+                    </span>
+                  )}
+                </>
               )}
               {isShare && (
                 <>
                   <span className="block text-[9.5px] font-mono text-slate-600">एकूण शेअर्स: {shareCountSum.toLocaleString('en-IN')}</span>
                   {isUnfilteredModule && t.shareCapitalGl !== undefined && (
-                    <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(Number(t.shareCapitalDiff || 0)) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
-                      भाग भांडवल GL: ₹ {fmtCurrency(Number(t.shareCapitalGl || 0))} {Math.abs(Number(t.shareCapitalDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.shareCapitalDiff || 0))})`}
-                    </span>
+                    <>
+                      <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(Number(t.shareCapitalDiff || 0)) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                        भाग भांडवल GL: ₹ {fmtCurrency(Number(t.shareCapitalGl || 0))} {Math.abs(Number(t.shareCapitalDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.shareCapitalDiff || 0))})`}
+                      </span>
+                      {Number(t.nominalShareGl || 0) > 0 && (
+                        <span className="block text-[9px] font-mono text-slate-600">
+                          सभासद भाग GL: ₹ {fmtCurrency(Number(t.regularShareGl || 0))} | नाममात्र GL: ₹ {fmtCurrency(Number(t.nominalShareGl || 0))}
+                        </span>
+                      )}
+                    </>
                   )}
                   {!isUnfilteredModule && selectedFilterId && isNoStatusOrSearch && t.schemeShareGl !== undefined && t.schemeShareGl !== null && (
                     <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(Number(t.schemeShareDiff || 0)) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
@@ -1258,9 +1750,18 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                   )}
                 </>
               )}
-              {isCustomer && isNoStatusOrSearch && t.customerGl !== undefined && (
-                <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(Number(t.customerGlDiff || 0)) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
-                  {selectedFilterId ? 'निवडलेले लेजर GL' : 'संलग्न लेजर्स GL'}: ₹ {fmtCurrency(Number(t.customerGl || 0))} ({t.customerGlType || 'Cr'}) {Math.abs(Number(t.customerGlDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.customerGlDiff || 0))})`}
+              {isCustomer && !searchTerm.trim() && (!statusFilter || statusFilter === 'ALL' || statusFilter === 'INCLUDE_SYNCED' || statusFilter === 'MISMATCH') && t.customerGl !== undefined && (
+                <span className={`block text-[9.5px] font-mono font-bold ${
+                  Number(t.unmatchedLedgerCount || 0) === 0 && Math.abs(Number(t.customerGlDiff || 0)) <= 0.5
+                    ? 'text-emerald-700'
+                    : 'text-rose-700'
+                }`}>
+                  {selectedFilterId ? 'निवडलेले लेजर GL' : 'संलग्न लेजर्स निव्वळ GL'}: ₹ {fmtCurrency(Number(t.customerGl || 0))} ({t.customerGlType || 'Cr'}){' '}
+                  {Number(t.unmatchedLedgerCount || 0) === 0 && Math.abs(Number(t.customerGlDiff || 0)) <= 0.5
+                    ? '✓ जुळले'
+                    : Number(t.unmatchedLedgerCount || 0) > 0
+                    ? `⚠ (${t.unmatchedLedgerCount} लेजरवर तफावत: ₹ ${fmtCurrency(Number(t.customerGlDiff || 0))})`
+                    : `(तफावत: ₹ ${fmtCurrency(Number(t.customerGlDiff || 0))})`}
                 </span>
               )}
             </div>
@@ -1299,6 +1800,16 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                   येणे व्याज GL: ₹ {fmtCurrency(Number(t.loanInterestGl || 0))} {Math.abs(Number(t.loanInterestDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.loanInterestDiff || 0))})`}
                 </span>
               )}
+              {isLoan && !isUnfilteredModule && selectedFilterId && isNoStatusOrSearch && t.schemeLoanInterestGl !== undefined && t.schemeLoanInterestGl !== null && (
+                <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(Number(t.schemeLoanInterestDiff || 0)) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                  {t.isSchemeInterestGlExclusive ? 'योजना येणे व्याज GL' : 'सामायिक येणे व्याज GL'}: ₹ {fmtCurrency(Number(t.schemeLoanInterestGl || 0))} {Math.abs(Number(t.schemeLoanInterestDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.schemeLoanInterestDiff || 0))})`}
+                </span>
+              )}
+              {isLoan && isUnfilteredModule && t.loanOirGl !== undefined && t.loanOirGl !== null && Number(t.loanOirGl || 0) > 0 && (
+                <span className="block text-[9.5px] font-mono font-semibold text-amber-800">
+                  थकव्याज तरतूद (OIR GL): ₹ {fmtCurrency(Number(t.loanOirGl || 0))} Cr
+                </span>
+              )}
               {isFd && isUnfilteredFd && t.fdPayableGl !== undefined && (
                 <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(Number(t.fdPayableDiff || 0)) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
                   देणे व्याज GL: ₹ {fmtCurrency(Number(t.fdPayableGl || 0))} {Math.abs(Number(t.fdPayableDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.fdPayableDiff || 0))})`}
@@ -1314,6 +1825,11 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                     देणे व्याज GL: ₹ {fmtCurrency(Number(t.rdPayableGl || 0))} {Math.abs(Number(t.rdPayableDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.rdPayableDiff || 0))})`}
                   </span>
                 )
+              )}
+              {isRd && !isUnfilteredModule && selectedFilterId && isNoStatusOrSearch && t.schemeRdPayableGl !== undefined && t.schemeRdPayableGl !== null && (
+                <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(Number(t.schemeRdPayableDiff || 0)) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                  {t.isSchemePayableExclusive ? 'योजना देणे व्याज GL' : 'सामायिक योजना व्याज GL'}: ₹ {fmtCurrency(Number(t.schemeRdPayableGl || 0))} {Math.abs(Number(t.schemeRdPayableDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.schemeRdPayableDiff || 0))})`}
+                </span>
               )}
               {isPigmy && isUnfilteredModule && t.pigmyPayableGl !== undefined && Number(t.pigmyPayableGl || 0) > 0 && (
                 <span className="block text-[9.5px] font-mono font-semibold text-amber-800">
@@ -1336,9 +1852,24 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                 </span>
               )}
               {isCashOrBank && (
-                <span className="block text-[9.5px] font-mono font-bold text-emerald-700">
-                  निव्वळ GL शिल्लक: ₹ {fmtCurrency(Math.abs(ledgerNetDiff))} ({ledgerNetDiff >= 0 ? 'Dr' : 'Cr'}) ✓
-                </span>
+                <>
+                  <span className={`block text-[9.5px] font-mono font-bold ${
+                    ledgerNetDiff < -0.005
+                      ? activeModule === 'bank'
+                        ? 'text-amber-800'
+                        : 'text-rose-700'
+                      : 'text-emerald-700'
+                  }`}>
+                    {activeModule === 'bank' && ledgerNetDiff < -0.005
+                      ? `निव्वळ बँक ओव्हरड्राफ्ट / CC: ₹ ${fmtCurrency(Math.abs(ledgerNetDiff))} (Cr)`
+                      : `निव्वळ GL शिल्लक: ₹ ${fmtCurrency(Math.abs(ledgerNetDiff))} (${ledgerNetDiff < -0.005 ? 'Cr' : 'Dr'}) ${ledgerNetDiff >= -0.005 ? '✓' : ''}`}
+                  </span>
+                  {activeModule === 'cash' && secondaryAmount > 0 && (
+                    <span className="block text-[9px] font-semibold text-rose-700">
+                      ⚠ विपरीत रोख जमा (Cr) नोंद आढळली!
+                    </span>
+                  )}
+                </>
               )}
               {isBranchLedger && (
                 isUnfilteredModule ? (
@@ -1358,6 +1889,48 @@ const OpeningBalanceReportsMaster: React.FC = () => {
               )}
             </div>
           </div>
+          {isDeadstock && isUnfilteredModule && Math.abs(Number(t.deadstockDiff || 0)) > 0.5 && Array.isArray(t.glLedgerBreakdown) && t.glLedgerBreakdown.length > 0 && (
+            <div className="mt-2 pt-1.5 border-t border-amber-200 bg-amber-50/80 px-2.5 py-1 rounded text-[10.5px] text-amber-950 font-medium">
+              <strong>ताळेबंदातील स्थिर मालमत्ता लेजर्स (GL Dr):</strong>{' '}
+              {t.glLedgerBreakdown.map((g: any) => `${g.ledgerName}: ₹${fmtCurrency(Number(g.amount || 0))}`).join(' • ')}
+              {filteredRows.length === 0 && (
+                <span className="text-rose-800 font-semibold"> — (डेडस्टॉक रजिस्टरमध्ये वस्तूनिहाय यादी भरणे बाकी आहे)</span>
+              )}
+            </div>
+          )}
+          {isCustomer && Array.isArray(t.ledgerBreakdown) && t.ledgerBreakdown.length > 0 && (
+            <div className="mt-2 pt-1.5 border-t border-slate-200 bg-slate-50/90 px-2.5 py-1.5 rounded text-[10px]">
+              <div className="font-bold text-slate-800 mb-1">
+                संलग्न जी.एल. लेजरनिहाय ताळमेळ ({t.ledgerBreakdown.length} लेजर्स):
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {t.ledgerBreakdown.map((b: any) => (
+                  <button
+                    key={b.ledgerId}
+                    type="button"
+                    onClick={() => setSelectedFilterId(selectedFilterId === b.ledgerId ? 0 : b.ledgerId)}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border font-mono text-[9.5px] transition-colors cursor-pointer ${
+                      b.isMatched
+                        ? 'bg-emerald-50/80 border-emerald-300 text-emerald-900 hover:bg-emerald-100'
+                        : 'bg-rose-50 border-rose-300 text-rose-900 font-bold hover:bg-rose-100'
+                    }`}
+                    title="हे लेजर फिल्टर करण्यासाठी क्लिक करा"
+                  >
+                    <span className="font-sans font-semibold">{b.ledgerName} ({b.accountCount}):</span>
+                    <span>खातेदार ₹{fmtCurrency(Number(b.subLedgerNetAmount || 0))} {b.subLedgerNetType}</span>
+                    <span className="text-slate-500">वि.</span>
+                    <span>GL ₹{fmtCurrency(Number(b.glOpeningAmount || 0))} {b.glOpeningType}</span>
+                    {b.isSharedWithModule && (
+                      <span className="text-amber-800 font-sans">(सामायिक)</span>
+                    )}
+                    <span>
+                      {b.isMatched ? '✓' : `⚠ तफावत: ₹${fmtCurrency(Number(b.difference || 0))}`}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           {isCustomer && moduleData.isHistoricalBaselineOnly && (
             <div className="mt-2 pt-1.5 border-t border-amber-200 bg-amber-50/80 px-2.5 py-1 rounded text-[10.5px] text-amber-900 font-medium print:hidden">
               ℹ️ हा अहवाल ३१/०३ मूळ खातेदार आरंभिक नोंदी (`CustomerOpeningBalances`) दर्शवतो. निवडलेल्या अखेर तारखेच्या ({formatDisplayDate(moduleData.requestedCutoffDate)}) चालू खातेनिहाय शिलकेसाठी संबंधित बचत / मुदत ठेव / कर्ज मॉड्यूल अहवाल निवडा.
@@ -1423,11 +1996,20 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                     {m.moduleKey === 'branch-ledger' && (
                       <div className="text-[9px] font-normal text-rose-700">एकूण नावे (Total Dr)</div>
                     )}
+                    {m.moduleKey === 'bank' && m.balanceSide === 'Cr' && (
+                      <div className="text-[9px] font-semibold text-amber-800">बँक ओव्हरड्राफ्ट / CC (Cr)</div>
+                    )}
+                    {m.moduleKey === 'cash' && m.balanceSide === 'Cr' && (
+                      <div className="text-[9px] font-semibold text-rose-700">⚠ विपरीत रोख जमा (Cr)</div>
+                    )}
                   </td>
                   <td className="border border-slate-900 py-1 px-2 text-right font-mono text-[#7C2418]">
                     {m.secondaryTotal > 0 ? (
                       <div title={m.secondaryLabel}>
                         <span>₹ {fmtCurrency(m.secondaryTotal)}</span>
+                        {(m.moduleKey === 'bank' || m.moduleKey === 'cash' || m.moduleKey === 'customer') && m.secondaryLabel && m.secondaryLabel !== '-' && (
+                          <div className="text-[9px] font-normal text-slate-600">{m.secondaryLabel}</div>
+                        )}
                         {m.interestGlTotal !== undefined && m.interestGlTotal !== null && (
                           <div className={`text-[9px] font-bold ${m.isInterestMatched ? 'text-emerald-700' : 'text-rose-700'}`}>
                             GL ₹{fmtCurrency(m.interestGlTotal)} {m.isInterestMatched ? '✓' : `(±₹${fmtCurrency(Math.abs(Number(m.interestDifference || 0)))})`}
@@ -1435,9 +2017,15 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                         )}
                       </div>
                     ) : m.interestGlTotal !== undefined && m.interestGlTotal !== null && Math.abs(Number(m.interestGlTotal || 0)) > 0 ? (
-                      <div className="text-rose-700 text-[9.5px] font-bold" title={m.secondaryLabel}>
-                        ₹ 0.00 (GL: ₹{fmtCurrency(Number(m.interestGlTotal || 0))})
-                      </div>
+                      m.isInterestInfoOnly ? (
+                        <div className="text-amber-800 text-[9.5px] font-semibold" title={m.secondaryLabel}>
+                          देणे व्याज GL: ₹{fmtCurrency(Number(m.interestGlTotal || 0))}
+                        </div>
+                      ) : (
+                        <div className="text-rose-700 text-[9.5px] font-bold" title={m.secondaryLabel}>
+                          ₹ 0.00 (GL: ₹{fmtCurrency(Number(m.interestGlTotal || 0))})
+                        </div>
+                      )
                     ) : (
                       <span className="text-slate-400">-</span>
                     )}
@@ -1673,7 +2261,11 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                     <td className="border border-slate-900 py-1 px-1 text-center text-[10px] font-bold">
                       <div>{r.status}</div>
                       {r.currentStatus && r.currentStatus !== r.status && (
-                        <div className="text-[8.5px] text-slate-500 font-normal">सध्या: {r.currentStatus}</div>
+                        <div className="text-[8.5px] font-semibold text-rose-700">
+                          {r.exitDate
+                            ? `नंतर ${r.currentStatus === 'Renewed' ? 'नूतनीकरण' : 'बंद'}: ${fmtDateCell(r.exitDate)}`
+                            : `सध्या: ${r.currentStatus}`}
+                        </div>
                       )}
                     </td>
                   </tr>
@@ -1748,6 +2340,9 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                       <div>{r.status}</div>
                       {r.currentStatus && r.currentStatus !== r.status && (
                         <div className="text-[9px] font-semibold text-rose-700">सध्या: {r.currentStatus}</div>
+                      )}
+                      {r.exitDate && (
+                        <div className="text-[8.5px] font-mono text-slate-600">नंतर बंद: {fmtDateCell(r.exitDate)}</div>
                       )}
                     </td>
                   </tr>
@@ -1851,6 +2446,9 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                         {r.currentStatus && r.currentStatus !== r.status && (
                           <div className="text-[8.5px] text-slate-500 font-normal">सध्या: {r.currentStatus}</div>
                         )}
+                        {r.exitDate && (
+                          <div className="text-[8.5px] font-mono text-slate-600 font-normal">नंतर बंद: {fmtDateCell(r.exitDate)}</div>
+                        )}
                       </td>
                     </tr>
                   );
@@ -1931,6 +2529,9 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                       {r.currentStatus && r.currentStatus !== r.status && (
                         <div className="text-[8.5px] text-slate-500 font-normal">सध्या: {r.currentStatus}</div>
                       )}
+                      {r.exitDate && (
+                        <div className="text-[8.5px] font-mono text-slate-600 font-normal">नंतर बंद: {fmtDateCell(r.exitDate)}</div>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -2003,6 +2604,9 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                         {r.currentStatus && r.currentStatus !== r.status && (
                           <div className="text-[8.5px] text-slate-500 font-normal">सध्या: {r.currentStatus}</div>
                         )}
+                        {r.exitDate && (
+                          <div className="text-[8.5px] font-mono text-slate-600 font-normal">नंतर विल्हेवाट: {fmtDateCell(r.exitDate)}</div>
+                        )}
                       </td>
                     </tr>
                   );
@@ -2069,6 +2673,9 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                         <div>{r.status}</div>
                         {r.currentStatus && r.currentStatus !== r.status && (
                           <div className="text-[8.5px] text-slate-500 font-normal">सध्या: {r.currentStatus}</div>
+                        )}
+                        {r.exitDate && (
+                          <div className="text-[8.5px] font-mono text-slate-600 font-normal">नंतर विल्हेवाट: {fmtDateCell(r.exitDate)}</div>
                         )}
                       </td>
                     </tr>
@@ -2160,7 +2767,11 @@ const OpeningBalanceReportsMaster: React.FC = () => {
               <tfoot>
                 <tr className="bg-slate-100 font-bold border-t-2 border-slate-900">
                   <td colSpan={6} className="border border-slate-900 py-1.5 px-2 text-right">
-                    एकूण बेरीज ({filteredRows.length} लेजर्स){activeModule === 'branch-ledger' ? ` • तफावत: ₹ ${fmtCurrency(Math.abs(diff))}` : ''}:
+                    एकूण बेरीज ({filteredRows.length} लेजर्स)
+                    {activeModule === 'branch-ledger'
+                      ? ` • तफावत: ₹ ${fmtCurrency(Math.abs(diff))}`
+                      : ` • निव्वळ शिल्लक: ₹ ${fmtCurrency(Math.abs(diff))} (${diff < -0.005 ? (activeModule === 'bank' ? 'Cr — जमा / OD' : 'Cr — विपरीत जमा') : 'Dr'})`}
+                    :
                   </td>
                   <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-rose-900 bg-rose-100/60">₹ {fmtCurrency(sumDr)}</td>
                   <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-emerald-900 bg-emerald-100/60">₹ {fmtCurrency(sumCr)}</td>
@@ -2174,6 +2785,7 @@ const OpeningBalanceReportsMaster: React.FC = () => {
       case 'customer': {
         const sumDr = filteredRows.reduce((s, r) => s + Number(r.debitAmount || 0), 0);
         const sumCr = filteredRows.reduce((s, r) => s + Number(r.creditAmount || 0), 0);
+        const netCr = sumCr - sumDr;
         return (
           <div className="overflow-x-auto">
             <table className="cbs-table w-full border-collapse border border-slate-900 text-[11px]">
@@ -2191,7 +2803,7 @@ const OpeningBalanceReportsMaster: React.FC = () => {
               </thead>
               <tbody>
                 {filteredRows.map((r, i) => (
-                  <tr key={r.id || i} className="hover:bg-slate-50">
+                  <tr key={r.id || i} className={r.isLedgerMatched === false ? 'bg-rose-50/30 hover:bg-rose-50/60' : 'hover:bg-slate-50'}>
                     <td className="border border-slate-900 py-1 px-1 text-center font-mono">{i + 1}</td>
                     <td className="border border-slate-900 py-1 px-2 text-center font-mono">
                       <span className="font-bold text-[#5A1A14]">{r.cifNo || '-'}</span>
@@ -2199,8 +2811,17 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                     </td>
                     <td className="border border-slate-900 py-1 px-2 font-semibold">{r.customerName}</td>
                     <td className="border border-slate-900 py-1 px-2">{r.branchName}</td>
-                    <td className="border border-slate-900 py-1 px-2">{r.ledgerName}</td>
-                    <td className="border border-slate-900 py-1 px-2 text-center text-[10px] font-mono">{r.sourceModule}</td>
+                    <td className="border border-slate-900 py-1 px-2">
+                      <span>{r.ledgerName}</span>
+                      {r.isLedgerMatched === false && (
+                        <span className="ml-1 inline-block px-1 py-0.2 rounded bg-rose-100 text-rose-800 border border-rose-300 text-[8.5px] font-bold">
+                          GL तफावत
+                        </span>
+                      )}
+                    </td>
+                    <td className="border border-slate-900 py-1 px-2 text-center text-[10px] font-mono">
+                      {r.sourceModule === 'CustomerOpeningBalance' ? 'स्वतंत्र ओपनिंग' : r.sourceModule}
+                    </td>
                     <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-rose-800 bg-rose-50/20">
                       {r.debitAmount > 0 ? fmtCurrency(r.debitAmount) : '-'}
                     </td>
@@ -2212,7 +2833,9 @@ const OpeningBalanceReportsMaster: React.FC = () => {
               </tbody>
               <tfoot>
                 <tr className="bg-slate-100 font-bold border-t-2 border-slate-900">
-                  <td colSpan={6} className="border border-slate-900 py-1.5 px-2 text-right">एकूण खातेदार आरंभिक शिल्लक ({filteredRows.length} नोंदी):</td>
+                  <td colSpan={6} className="border border-slate-900 py-1.5 px-2 text-right">
+                    एकूण खातेदार आरंभिक शिल्लक ({filteredRows.length} नोंदी) • निव्वळ: ₹ {fmtCurrency(Math.abs(netCr))} ({netCr >= 0 ? 'Cr' : 'Dr'}):
+                  </td>
                   <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-rose-900 bg-rose-100/60">₹ {fmtCurrency(sumDr)}</td>
                   <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-emerald-900 bg-emerald-100/60">₹ {fmtCurrency(sumCr)}</td>
                 </tr>
@@ -2341,11 +2964,34 @@ const OpeningBalanceReportsMaster: React.FC = () => {
             </div>
           )}
 
+          {/* Secondary Agent Filter for Pigmy OB */}
+          {activeModule === 'pigmy' && moduleData && moduleData.agentOptions && moduleData.agentOptions.length > 0 && (
+            <div className="flex items-center gap-1 bg-slate-50 border border-slate-300 rounded-md px-2 py-1">
+              <label className="text-[10.5px] text-slate-600 font-semibold whitespace-nowrap">एजंट:</label>
+              <select
+                value={selectedAgentId}
+                onChange={(e) => setSelectedAgentId(parseInt(e.target.value, 10))}
+                className="h-5 text-[11px] border-none bg-transparent focus:ring-0 p-0 text-slate-900 font-bold cursor-pointer min-w-[130px] max-w-[220px]"
+              >
+                <option value={0}>सर्व ({moduleData.agentOptions.reduce((s, o) => s + o.count, 0)})</option>
+                {moduleData.agentOptions.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.name} ({opt.count})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           {/* Status Filter */}
           {activeMeta?.hasStatus && (
             <div className="flex items-center gap-1 bg-slate-50 border border-slate-300 rounded-md px-2 py-1">
               <label className="text-[10.5px] text-slate-600 font-semibold whitespace-nowrap">
-                {activeModule === 'branch-ledger' ? 'लेजर प्रकार:' : 'स्थिती:'}
+                {activeModule === 'branch-ledger'
+                  ? 'लेजर प्रकार:'
+                  : activeModule === 'customer'
+                  ? 'स्रोत / स्थिती:'
+                  : 'स्थिती:'}
               </label>
               <select
                 value={statusFilter}
@@ -2358,6 +3004,14 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                     <option value="Manual">फक्त मॅन्युअल / ताळेबंद</option>
                     <option value="AutoSync">फक्त सिंक (Sub-Ledger)</option>
                     <option value="Contra">विपरीत / उत्पन्न-खर्च (Contra)</option>
+                  </>
+                ) : activeModule === 'customer' ? (
+                  <>
+                    <option value="ALL">स्वतंत्र खातेदार ओपनिंग (डीफॉल्ट)</option>
+                    <option value="CR">फक्त जमा / देणे (Cr)</option>
+                    <option value="DR">फक्त नावे / येणे (Dr)</option>
+                    <option value="MISMATCH">GL तफावत असलेले लेजर्स</option>
+                    <option value="INCLUDE_SYNCED">सर्व स्रोत (Saving/FD/RD सह)</option>
                   </>
                 ) : (
                   <>

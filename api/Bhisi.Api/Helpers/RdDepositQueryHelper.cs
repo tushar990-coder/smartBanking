@@ -39,7 +39,8 @@ namespace Bhisi.Api.Helpers
         int OpeningPaidInstallments,
         DateTime OpeningAsOfDate,
         decimal LegacyAccruedInt,
-        string StatusAsOf = "Active"
+        string StatusAsOf = "Active",
+        DateTime? ExitDate = null
     );
 
     /// <summary>
@@ -69,6 +70,155 @@ namespace Bhisi.Api.Helpers
             "Deposit"
         };
 
+        public static bool IsPureRdLiabilityFallbackLedger(string? accountType, string? ledgerName, string? rootNature = null)
+        {
+            if (!string.IsNullOrWhiteSpace(rootNature) &&
+                !string.Equals(rootNature, "Liabilities", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            string name = (ledgerName ?? string.Empty).Trim();
+            if (name.Contains("व्याज") ||
+                name.Contains("देणे") ||
+                name.Contains("देय") ||
+                name.Contains("तरतूद") ||
+                name.Contains("कर्ज") ||
+                name.Contains("दंड") ||
+                name.Contains("कमिशन") ||
+                name.Contains("Interest", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Payable", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Expense", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Loan", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Penalty", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Receivable", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            string accType = (accountType ?? string.Empty).Trim();
+            if (accType.Equals("RD", StringComparison.OrdinalIgnoreCase) ||
+                accType.Equals("RecurringDeposit", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            return name.Contains("आवर्ती ठेव") ||
+                   name.Contains("रिकरींग ठेव") ||
+                   name.Contains("रिकारींग ठेव") ||
+                   name.Contains("आरडी ठेव") ||
+                   name.Contains("लक्षाधीश ठेव") ||
+                   name.Contains("लखपती ठेव") ||
+                   name.Contains("Recurring", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static async Task<List<int>> ResolveRdLiabilityLedgerIdsAsync(AppDbContext context)
+        {
+            var schemes = await context.RdSchemes.AsNoTracking()
+                .Select(s => s.RdLiabilityLedgerID)
+                .ToListAsync();
+
+            var ids = schemes
+                .Where(id => id.HasValue && id.Value > 0)
+                .Select(id => id!.Value)
+                .Distinct()
+                .ToList();
+
+            if (schemes.Count == 0 || schemes.Any(id => !id.HasValue || id.Value <= 0))
+            {
+                var allGroups = await context.AccountGroups.AsNoTracking().ToListAsync();
+                var candidateLedgers = await context.Ledgers.AsNoTracking()
+                    .Select(l => new { l.LedgerID, l.AccountType, l.LedgerName, l.GroupID })
+                    .ToListAsync();
+
+                foreach (var l in candidateLedgers)
+                {
+                    string rootNat = allGroups.Count > 0
+                        ? BranchLedgerBalanceHelper.ResolveGroupRootNature(l.GroupID, allGroups)
+                        : "Liabilities";
+                    if (IsPureRdLiabilityFallbackLedger(l.AccountType, l.LedgerName, rootNat) && !ids.Contains(l.LedgerID))
+                    {
+                        ids.Add(l.LedgerID);
+                    }
+                }
+            }
+
+            return ids;
+        }
+
+        public static async Task<List<int>> ResolveRdPayableLedgerIdsAsync(AppDbContext context)
+        {
+            var schemes = await context.RdSchemes.AsNoTracking()
+                .Select(s => s.InterestPayableLedgerID)
+                .ToListAsync();
+
+            var ids = schemes
+                .Where(id => id.HasValue && id.Value > 0)
+                .Select(id => id!.Value)
+                .Distinct()
+                .ToList();
+
+            if (schemes.Count == 0 || schemes.Any(id => !id.HasValue || id.Value <= 0))
+            {
+                var allGroups = await context.AccountGroups.AsNoTracking().ToListAsync();
+                var candidateLedgers = await context.Ledgers.AsNoTracking()
+                    .Select(l => new { l.LedgerID, l.LedgerName, l.GroupID })
+                    .ToListAsync();
+
+                foreach (var l in candidateLedgers)
+                {
+                    string name = (l.LedgerName ?? string.Empty).Trim();
+                    if (string.IsNullOrEmpty(name)) continue;
+
+                    string rootNat = allGroups.Count > 0
+                        ? BranchLedgerBalanceHelper.ResolveGroupRootNature(l.GroupID, allGroups)
+                        : "Liabilities";
+                    if (!string.Equals(rootNat, "Liabilities", StringComparison.OrdinalIgnoreCase)) continue;
+
+                    bool hasPayableWord = name.Contains("देणे") || name.Contains("देय") || name.Contains("तरतूद") ||
+                                          name.Contains("Payable", StringComparison.OrdinalIgnoreCase);
+                    bool hasRdWord = name.Contains("आवर्ती") || name.Contains("रिकरींग") || name.Contains("रिकारींग") ||
+                                     name.Contains("आरडी") || name.Contains("RD", StringComparison.OrdinalIgnoreCase) ||
+                                     name.Contains("Recurring", StringComparison.OrdinalIgnoreCase);
+                    bool hasIntWord = name.Contains("व्याज") || name.Contains("Interest", StringComparison.OrdinalIgnoreCase);
+
+                    if (hasPayableWord && hasRdWord && hasIntWord && !ids.Contains(l.LedgerID))
+                    {
+                        ids.Add(l.LedgerID);
+                    }
+                }
+            }
+
+            return ids;
+        }
+
+        public static async Task<bool> IsRdPayableLedgerSharedAsync(AppDbContext context, IEnumerable<int> rdPayableLedgerIds)
+        {
+            var rdPaySet = rdPayableLedgerIds?.Where(id => id > 0).ToHashSet() ?? new HashSet<int>();
+            if (rdPaySet.Count == 0) return false;
+
+            var explicitFdPayIds = await context.FdSchemes.AsNoTracking()
+                .Where(f => f.InterestPayableLedgerID.HasValue && f.InterestPayableLedgerID.Value > 0)
+                .Select(f => f.InterestPayableLedgerID!.Value)
+                .Distinct()
+                .ToListAsync();
+            if (explicitFdPayIds.Any(id => rdPaySet.Contains(id))) return true;
+
+            var pigmyPayIds = await context.PigmySchemes.AsNoTracking()
+                .Where(p => p.InterestPayableLedgerID.HasValue && p.InterestPayableLedgerID.Value > 0)
+                .Select(p => p.InterestPayableLedgerID!.Value)
+                .Distinct()
+                .ToListAsync();
+            if (pigmyPayIds.Any(id => rdPaySet.Contains(id))) return true;
+
+            bool sharedInCustOb = await context.CustomerOpeningBalances.AsNoTracking()
+                .AnyAsync(c => rdPaySet.Contains(c.LedgerID) &&
+                               c.Amount > 0 &&
+                               c.SourceModule != null &&
+                               (c.SourceModule == "FD" || c.SourceModule == "Pigmy"));
+            return sharedInCustOb;
+        }
+
         public static async Task<decimal> GetLiveRdTotalAsOfAsync(
             AppDbContext context,
             DateTime asOnDate,
@@ -83,7 +233,8 @@ namespace Bhisi.Api.Helpers
             AppDbContext context,
             DateTime asOnDate,
             int? branchId = null,
-            int? schemeId = null)
+            int? schemeId = null,
+            bool keepPendingClosuresLiveForGlParity = false)
         {
             DateTime targetDate = asOnDate.Date;
 
@@ -134,13 +285,18 @@ namespace Bhisi.Api.Helpers
                 return new List<RdSnapshotItem>();
             }
 
-            // 1. Resolve exit dates for non-live accounts (Closed / Renewed)
+            // 1. Resolve exit dates & closure principal for non-live accounts (Closed / Renewed),
+            //    while keeping accounts with Pending/Draft/Unpassed closure vouchers live so GL & RD sub-ledger match 100%.
             var nonLiveIds = candidates
                 .Where(c => !FdDepositQueryHelper.IsLiveDepositStatus(c.Status))
                 .Select(c => c.RdAccountID)
                 .ToList();
 
             var exitDateMap = new Dictionary<int, DateTime>();
+            var pendingExitDateMap = new Dictionary<int, DateTime>();
+            var pendingClosureOnlyIds = new HashSet<int>();
+            var closurePrincipalFallbackMap = new Dictionary<int, decimal>();
+
             if (nonLiveIds.Count > 0)
             {
                 var closeTxs = await context.RdTransactions
@@ -148,18 +304,34 @@ namespace Bhisi.Api.Helpers
                     .Where(t => nonLiveIds.Contains(t.RdAccountID) &&
                                 t.TransactionType != null &&
                                 ClosureOrRenewalTxTypes.Contains(t.TransactionType) &&
-                                (t.Voucher == null || (
-                                    (t.Voucher.Status == "Approved" || t.Voucher.Status == "Posted" || t.Voucher.Status == null || t.Voucher.Status == "") &&
-                                    t.Voucher.Status != "Pending" &&
-                                    t.Voucher.Status != "Draft" &&
-                                    t.Voucher.Status != "Rejected" &&
-                                    t.Voucher.Status != "Cancelled")))
-                    .Select(t => new { t.RdAccountID, TxDate = t.TransactionDate.Date })
+                                (t.Voucher == null || (t.Voucher.Status != "Rejected" && t.Voucher.Status != "Cancelled")))
+                    .Select(t => new
+                    {
+                        t.RdAccountID,
+                        TxDate = t.TransactionDate.Date,
+                        RecoveredPrincipal = t.PrincipalAmount + t.PenaltyAmount,
+                        VoucherStatus = t.Voucher != null ? t.Voucher.Status : null
+                    })
                     .ToListAsync();
 
                 foreach (var grp in closeTxs.GroupBy(x => x.RdAccountID))
                 {
-                    exitDateMap[grp.Key] = grp.Max(x => x.TxDate);
+                    decimal maxRecPrin = grp.Max(x => x.RecoveredPrincipal);
+                    if (maxRecPrin > 0m)
+                    {
+                        closurePrincipalFallbackMap[grp.Key] = maxRecPrin;
+                    }
+
+                    var approvedList = grp.Where(x => BranchLedgerBalanceHelper.IsPostedGlVoucherStatus(x.VoucherStatus)).ToList();
+                    if (approvedList.Count > 0)
+                    {
+                        exitDateMap[grp.Key] = approvedList.Max(x => x.TxDate);
+                    }
+                    else
+                    {
+                        pendingClosureOnlyIds.Add(grp.Key);
+                        pendingExitDateMap[grp.Key] = grp.Max(x => x.TxDate);
+                    }
                 }
             }
 
@@ -175,8 +347,20 @@ namespace Bhisi.Api.Helpers
                     continue;
                 }
 
+                if (keepPendingClosuresLiveForGlParity && pendingClosureOnlyIds.Contains(c.RdAccountID))
+                {
+                    DateTime? pendDt = pendingExitDateMap.TryGetValue(c.RdAccountID, out var pDt) ? pDt : c.ClosureDate;
+                    liveCandidateIds.Add(c.RdAccountID);
+                    isClosedLaterMap[c.RdAccountID] = pendDt.HasValue && pendDt.Value > targetDate
+                        ? (true, pendDt.Value)
+                        : (false, null);
+                    continue;
+                }
+
                 DateTime? exitDate = c.ClosureDate
-                    ?? (exitDateMap.TryGetValue(c.RdAccountID, out var txExitDt) ? txExitDt : c.ModifiedDate);
+                    ?? (exitDateMap.TryGetValue(c.RdAccountID, out var txExitDt)
+                        ? txExitDt
+                        : (pendingExitDateMap.TryGetValue(c.RdAccountID, out var pendExitDt) ? pendExitDt : c.ModifiedDate));
 
                 if (exitDate.HasValue && exitDate.Value > targetDate)
                 {
@@ -283,10 +467,14 @@ namespace Bhisi.Api.Helpers
 
                 // Safe Backward Reconstruction:
                 // - Standard accounts: use forward approved txUpTo when tx history exists (so Pending opening/installment vouchers stay excluded!).
-                // - Legacy accounts: subtract post-cutoff and Pending deposits from live TotalDepositedAmount.
+                // - Legacy accounts: subtract post-cutoff and Pending deposits from live TotalDepositedAmount (or recovered closure principal when closed & zeroed).
+                decimal effectiveLegacyDeposited = c.TotalDepositedAmount > 0m
+                    ? c.TotalDepositedAmount
+                    : closurePrincipalFallbackMap.GetValueOrDefault(c.RdAccountID, 0m);
+
                 decimal depositedAsOf = !c.IsLegacyAccount && hasAnyTxSet.Contains(c.RdAccountID)
                     ? Math.Max(0m, txUpTo)
-                    : Math.Max(0m, Math.Round(c.TotalDepositedAmount - txAfter, 2, MidpointRounding.AwayFromZero));
+                    : Math.Max(0m, Math.Round(effectiveLegacyDeposited - txAfter, 2, MidpointRounding.AwayFromZero));
 
                 if (!c.IsLegacyAccount && depositedAsOf <= 0m)
                 {
@@ -417,8 +605,10 @@ namespace Bhisi.Api.Helpers
             DateTime initialFyCutoff = initialFyStart != default ? initialFyStart.AddDays(-1) : new DateTime(2026, 3, 31);
 
             var accIds = accounts.Select(a => a.RdAccountID).ToList();
-            var txByAcc = new Dictionary<int, List<(DateTime TxDate, int? InstNo, decimal Principal, string? Narration, string? VoucherNo)>>();
+            var txByAcc = new Dictionary<int, List<(DateTime TxDate, int? InstNo, decimal Principal, string? Narration, string? VoucherNo, string? VoucherStatus)>>();
             var nonLiveExitDateMap = new Dictionary<int, DateTime>();
+            var pendingClosureLegacyIds = new HashSet<int>();
+            var closurePrincipalLegacyMap = new Dictionary<int, decimal>();
 
             var nonLiveLegacyIds = accounts
                 .Where(a => !FdDepositQueryHelper.IsLiveDepositStatus(a.Status))
@@ -435,10 +625,32 @@ namespace Bhisi.Api.Helpers
                                     t.TransactionType != null &&
                                     ClosureOrRenewalTxTypes.Contains(t.TransactionType) &&
                                     (t.Voucher == null || (t.Voucher.Status != "Rejected" && t.Voucher.Status != "Cancelled")))
-                        .Select(t => new { t.RdAccountID, TxDate = t.TransactionDate.Date })
+                        .Select(t => new
+                        {
+                            t.RdAccountID,
+                            TxDate = t.TransactionDate.Date,
+                            RecoveredPrincipal = t.PrincipalAmount + t.PenaltyAmount,
+                            VoucherStatus = t.Voucher != null ? t.Voucher.Status : null
+                        })
                         .ToListAsync();
                     foreach (var grp in closeTxs.GroupBy(x => x.RdAccountID))
-                        nonLiveExitDateMap[grp.Key] = grp.Max(x => x.TxDate);
+                    {
+                        decimal maxPrin = grp.Max(x => x.RecoveredPrincipal);
+                        if (maxPrin > 0m)
+                        {
+                            closurePrincipalLegacyMap[grp.Key] = maxPrin;
+                        }
+
+                        var approvedClose = grp.Where(x => BranchLedgerBalanceHelper.IsPostedGlVoucherStatus(x.VoucherStatus)).ToList();
+                        if (approvedClose.Count > 0)
+                        {
+                            nonLiveExitDateMap[grp.Key] = approvedClose.Max(x => x.TxDate);
+                        }
+                        else
+                        {
+                            pendingClosureLegacyIds.Add(grp.Key);
+                        }
+                    }
                 }
             }
 
@@ -460,7 +672,8 @@ namespace Bhisi.Api.Helpers
                         t.InstallmentNo,
                         t.PrincipalAmount,
                         t.Narration,
-                        VoucherNo = t.Voucher != null ? t.Voucher.VoucherNo : null
+                        VoucherNo = t.Voucher != null ? t.Voucher.VoucherNo : null,
+                        VoucherStatus = t.Voucher != null ? t.Voucher.Status : null
                     })
                     .ToListAsync();
 
@@ -468,10 +681,10 @@ namespace Bhisi.Api.Helpers
                 {
                     if (!txByAcc.TryGetValue(tx.RdAccountID, out var list))
                     {
-                        list = new List<(DateTime, int?, decimal, string?, string?)>();
+                        list = new List<(DateTime, int?, decimal, string?, string?, string?)>();
                         txByAcc[tx.RdAccountID] = list;
                     }
-                    list.Add((tx.TxDate, tx.InstallmentNo, tx.PrincipalAmount, tx.Narration, tx.VoucherNo));
+                    list.Add((tx.TxDate, tx.InstallmentNo, tx.PrincipalAmount, tx.Narration, tx.VoucherNo, tx.VoucherStatus));
                 }
             }
 
@@ -480,8 +693,9 @@ namespace Bhisi.Api.Helpers
                 txByAcc.TryGetValue(acc.RdAccountID, out var accTxs);
                 var opTxs = accTxs?
                     .Where(t =>
-                        (!string.IsNullOrEmpty(t.VoucherNo) && t.VoucherNo.StartsWith("JV-RD-OP-", StringComparison.OrdinalIgnoreCase)) ||
-                        (!string.IsNullOrEmpty(t.Narration) && t.Narration.Contains("मायग्रेटेड आरडी खाते सुरुवाती शिल्लक", StringComparison.OrdinalIgnoreCase)))
+                        BranchLedgerBalanceHelper.IsPostedGlVoucherStatus(t.VoucherStatus) &&
+                        ((!string.IsNullOrEmpty(t.VoucherNo) && t.VoucherNo.StartsWith("JV-RD-OP-", StringComparison.OrdinalIgnoreCase)) ||
+                         (!string.IsNullOrEmpty(t.Narration) && t.Narration.Contains("मायग्रेटेड आरडी खाते सुरुवाती शिल्लक", StringComparison.OrdinalIgnoreCase))))
                     .ToList();
 
                 decimal openingBal;
@@ -500,14 +714,22 @@ namespace Bhisi.Api.Helpers
                 }
                 else
                 {
-                    // Legacy account without explicit JV-RD-OP-* voucher: honor mid-year OpeningDate if later than initialFyCutoff
+                    // Legacy account without explicit JV-RD-OP-* voucher:
+                    // 1) Honor mid-year OpeningDate if later than initialFyCutoff,
+                    // 2) Recover pre-closure principal from closure transaction when TotalDepositedAmount was zeroed upon closure,
+                    // 3) Subtract both post-cutoff AND unapproved (Pending/Draft) installment credits.
                     DateTime effectiveCutoff = acc.OpeningDate > initialFyCutoff ? acc.OpeningDate : initialFyCutoff;
+                    decimal baseDeposited = acc.TotalDepositedAmount > 0m
+                        ? acc.TotalDepositedAmount
+                        : closurePrincipalLegacyMap.GetValueOrDefault(acc.RdAccountID, 0m);
                     decimal txAfter = accTxs != null
-                        ? Math.Round(accTxs.Where(t => t.TxDate > effectiveCutoff).Sum(t => t.Principal), 2, MidpointRounding.AwayFromZero)
+                        ? Math.Round(accTxs
+                            .Where(t => t.TxDate > effectiveCutoff || !BranchLedgerBalanceHelper.IsPostedGlVoucherStatus(t.VoucherStatus))
+                            .Sum(t => t.Principal), 2, MidpointRounding.AwayFromZero)
                         : 0m;
-                    openingBal = Math.Max(0m, Math.Round(acc.TotalDepositedAmount - txAfter, 2, MidpointRounding.AwayFromZero));
+                    openingBal = Math.Max(0m, Math.Round(baseDeposited - txAfter, 2, MidpointRounding.AwayFromZero));
                     openingAsOfDate = effectiveCutoff;
-                    openingPaidInst = txAfter <= 0m
+                    openingPaidInst = (txAfter <= 0m && acc.TotalDepositedAmount > 0m)
                         ? acc.TotalPaidInstallments
                         : (acc.InstallmentAmount > 0m
                             ? Math.Max(0, (int)Math.Floor((double)(openingBal / acc.InstallmentAmount) + 1e-6))
@@ -515,21 +737,26 @@ namespace Bhisi.Api.Helpers
                 }
 
                 string statusAsOf;
-                if (!FdDepositQueryHelper.IsLiveDepositStatus(acc.Status))
+                DateTime? resolvedExitDate = null;
+                if (!FdDepositQueryHelper.IsLiveDepositStatus(acc.Status) && !pendingClosureLegacyIds.Contains(acc.RdAccountID))
                 {
-                    DateTime? exitDate = acc.ClosureDate
-                        ?? (nonLiveExitDateMap.TryGetValue(acc.RdAccountID, out var txExitDt) ? txExitDt : acc.ModifiedDate);
+                    DateTime? exitDate = nonLiveExitDateMap.TryGetValue(acc.RdAccountID, out var txExitDt)
+                        ? txExitDt
+                        : (acc.ClosureDate ?? acc.ModifiedDate);
                     DateTime effectiveCheckCutoff = openingAsOfDate > initialFyCutoff ? openingAsOfDate : initialFyCutoff;
                     if (exitDate.HasValue && exitDate.Value <= effectiveCheckCutoff)
                     {
                         // Account was already closed on or before its opening cutoff — exclude from opening balances
                         continue;
                     }
+                    resolvedExitDate = exitDate;
                     statusAsOf = acc.MaturityDate <= effectiveCheckCutoff ? "Matured" : "Active";
                 }
                 else
                 {
-                    statusAsOf = string.IsNullOrWhiteSpace(acc.Status) ? "Active" : acc.Status.Trim();
+                    statusAsOf = pendingClosureLegacyIds.Contains(acc.RdAccountID)
+                        ? (acc.MaturityDate <= initialFyCutoff ? "Matured" : "Active")
+                        : (string.IsNullOrWhiteSpace(acc.Status) ? "Active" : acc.Status.Trim());
                 }
 
                 result[acc.RdAccountID] = new RdLegacyOpeningItem(
@@ -541,7 +768,8 @@ namespace Bhisi.Api.Helpers
                     OpeningPaidInstallments: openingPaidInst,
                     OpeningAsOfDate: openingAsOfDate,
                     LegacyAccruedInt: acc.LegacyAccruedInt,
-                    StatusAsOf: statusAsOf
+                    StatusAsOf: statusAsOf,
+                    ExitDate: resolvedExitDate
                 );
             }
 

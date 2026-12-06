@@ -36,6 +36,7 @@ namespace Bhisi.Api.Helpers
         public decimal CurrentDividendPayable { get; set; }
         public string StatusAsOf { get; set; } = "Active";
         public string CurrentStatus { get; set; } = "Active";
+        public DateTime? ExitDate { get; set; }
         public bool IsDeletedMember { get; set; }
     }
 
@@ -186,6 +187,55 @@ namespace Bhisi.Api.Helpers
             }
 
             return ids;
+        }
+
+        public static bool IsNominalShareLedgerName(string? ledgerName)
+        {
+            if (string.IsNullOrWhiteSpace(ledgerName)) return false;
+            return ledgerName.Contains("नाममात्र") ||
+                   ledgerName.Contains("Nominal", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static async Task<(List<int> AllIds, List<int> RegularIds, List<int> NominalIds)> ResolveShareCapitalLedgerSplitAsync(AppDbContext context)
+        {
+            var allIds = await ResolveShareCapitalLedgerIdsAsync(context);
+            if (allIds.Count == 0)
+                return (allIds, new List<int>(), new List<int>());
+
+            var nominalSchemeIds = await context.ShareSchemes
+                .AsNoTracking()
+                .Where(s => s.ShareCapitalLedgerID.HasValue && s.ShareCapitalLedgerID.Value > 0 &&
+                            s.MemberType != null && (s.MemberType.ToLower().Contains("nominal") || s.MemberType.Contains("नाममात्र")))
+                .Select(s => s.ShareCapitalLedgerID!.Value)
+                .ToHashSetAsync();
+
+            var nominalMapIds = await context.VoucherMappings
+                .AsNoTracking()
+                .Where(m => m.TransactionType == "Nominal Share Capital" && m.CreditLedgerID.HasValue && m.CreditLedgerID.Value > 0)
+                .Select(m => m.CreditLedgerID!.Value)
+                .ToHashSetAsync();
+
+            var ledgersMeta = await context.Ledgers
+                .AsNoTracking()
+                .Where(l => allIds.Contains(l.LedgerID))
+                .Select(l => new { l.LedgerID, l.LedgerName })
+                .ToListAsync();
+
+            var regularIds = new List<int>();
+            var nominalIds = new List<int>();
+
+            foreach (var l in ledgersMeta)
+            {
+                bool isNom = nominalSchemeIds.Contains(l.LedgerID) ||
+                             nominalMapIds.Contains(l.LedgerID) ||
+                             IsNominalShareLedgerName(l.LedgerName);
+                if (isNom)
+                    nominalIds.Add(l.LedgerID);
+                else
+                    regularIds.Add(l.LedgerID);
+            }
+
+            return (allIds, regularIds, nominalIds);
         }
 
         public static async Task<List<int>> ResolveDividendPayableLedgerIdsAsync(AppDbContext context)
@@ -522,6 +572,25 @@ namespace Bhisi.Api.Helpers
                     ? (string.IsNullOrWhiteSpace(a.Status) ? "Active" : a.Status)
                     : "Closed";
 
+                DateTime refCutoff = useAsOfSnapshot ? cutoffDay : initCutoffDay;
+                DateTime? exitDate = null;
+                if (string.Equals(statusAsOf, "Active", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(currentStatus, "Active", StringComparison.OrdinalIgnoreCase) &&
+                    accTxns != null && accTxns.Count > 0)
+                {
+                    var postDebitDates = accTxns
+                        .Where(t => IsDebitShareTxn(t.TransactionType) &&
+                                    t.TransactionDate.Date > refCutoff &&
+                                    (!t.VoucherId.HasValue || t.VoucherId.Value <= 0 ||
+                                     (voucherStatusMap.TryGetValue(t.VoucherId.Value, out var vs) &&
+                                      (string.Equals(vs, "Approved", StringComparison.OrdinalIgnoreCase) ||
+                                       string.Equals(vs, "Posted", StringComparison.OrdinalIgnoreCase)))))
+                        .Select(t => t.TransactionDate.Date)
+                        .ToList();
+                    if (postDebitDates.Count > 0)
+                        exitDate = postDebitDates.Max();
+                }
+
                 results.Add(new ShareOpeningSnapshot
                 {
                     ShareAccountId = a.ShareAccountId,
@@ -549,6 +618,7 @@ namespace Bhisi.Api.Helpers
                     CurrentDividendPayable = Math.Round(a.DividendPayableBalance, 2, MidpointRounding.AwayFromZero),
                     StatusAsOf = statusAsOf,
                     CurrentStatus = currentStatus,
+                    ExitDate = exitDate,
                     IsDeletedMember = a.IsDeletedMember
                 });
             }

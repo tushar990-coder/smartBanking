@@ -40,6 +40,7 @@ namespace Bhisi.Api.Helpers
         public string InitialNpaClassification { get; set; } = "Standard";
         public string StatusAsOf { get; set; } = "Active";
         public string CurrentStatus { get; set; } = "Active";
+        public DateTime? ExitDate { get; set; }
         public bool IsOpeningBalance { get; set; }
     }
 
@@ -444,6 +445,11 @@ namespace Bhisi.Api.Helpers
             DateTime effectiveCutoffDate,
             bool useAsOfSnapshot)
         {
+            if (await context.LoanAccounts.AsNoTracking().AnyAsync(l => l.IsOpeningBalance && l.OpeningPrincipalBalance == null))
+            {
+                await BackfillMissingOpeningSnapshotsAsync(context);
+            }
+
             DateTime cutoffDate = effectiveCutoffDate.Date;
             DateTime cutoffEnd = cutoffDate.AddDays(1);
 
@@ -551,14 +557,20 @@ namespace Bhisi.Api.Helpers
 
                     string currStatus = string.IsNullOrWhiteSpace(l.Status) ? "Active" : l.Status.Trim();
                     string statusAsOf = currStatus;
+                    DateTime? exitDate = null;
                     if (currStatus.StartsWith("Closed", StringComparison.OrdinalIgnoreCase))
                     {
                         DateTime accRefCutoff = l.OpeningDate.Date > cutoffDate ? l.OpeningDate.Date : cutoffDate;
+                        bool hasLastCol = maxCollDateMap.TryGetValue(l.LoanAccountID, out var lastColDt);
                         bool closedAfterCutoff =
-                            (maxCollDateMap.TryGetValue(l.LoanAccountID, out var lastColDt) && lastColDt > accRefCutoff) ||
+                            (hasLastCol && lastColDt > accRefCutoff) ||
                             obPrin > 0.01m;
                         if (closedAfterCutoff)
+                        {
                             statusAsOf = "Active";
+                            if (hasLastCol && lastColDt > accRefCutoff)
+                                exitDate = lastColDt;
+                        }
                     }
 
                     string resolvedSchemeName = !string.IsNullOrWhiteSpace(l.LoanShortName)
@@ -599,6 +611,7 @@ namespace Bhisi.Api.Helpers
                         InitialNpaClassification = string.IsNullOrWhiteSpace(l.InitialNpaClassification) ? "Standard" : l.InitialNpaClassification,
                         StatusAsOf = statusAsOf,
                         CurrentStatus = currStatus,
+                        ExitDate = exitDate,
                         IsOpeningBalance = l.IsOpeningBalance
                     };
                 })
@@ -697,6 +710,34 @@ namespace Bhisi.Api.Helpers
                     if (!chargesByAcc.TryGetValue(chg.LoanAccountID, out var list))
                         chargesByAcc[chg.LoanAccountID] = list = new();
                     list.Add((chg.Date, chg.Amount));
+                }
+            }
+
+            var closedLiveIds = rawAccounts
+                .Where(a => !string.IsNullOrWhiteSpace(a.Status) && a.Status.Trim().StartsWith("Closed", StringComparison.OrdinalIgnoreCase))
+                .Select(a => a.LoanAccountID)
+                .ToList();
+            var postCutoffExitDateMap = new Dictionary<int, DateTime>();
+            if (closedLiveIds.Count > 0)
+            {
+                for (int i = 0; i < closedLiveIds.Count; i += 500)
+                {
+                    var chunk = closedLiveIds.Skip(i).Take(500).ToList();
+                    var postCols = await context.LoanCollections.AsNoTracking()
+                        .Where(c => chunk.Contains(c.LoanAccountID) &&
+                                    c.CollectionDate >= cutoffEnd &&
+                                    (c.Voucher == null || (
+                                        (c.Voucher.Status == "Approved" || c.Voucher.Status == "Posted" || c.Voucher.Status == null || c.Voucher.Status == "") &&
+                                        c.Voucher.Status != "Pending" &&
+                                        c.Voucher.Status != "Draft" &&
+                                        c.Voucher.Status != "Unpassed" &&
+                                        c.Voucher.Status != "Rejected" &&
+                                        c.Voucher.Status != "Cancelled")))
+                        .GroupBy(c => c.LoanAccountID)
+                        .Select(g => new { LoanAccountID = g.Key, MaxDate = g.Max(x => x.CollectionDate) })
+                        .ToListAsync();
+                    foreach (var row in postCols)
+                        postCutoffExitDateMap[row.LoanAccountID] = row.MaxDate.Date;
                 }
             }
 
@@ -838,6 +879,10 @@ namespace Bhisi.Api.Helpers
                     InitialNpaClassification = string.IsNullOrWhiteSpace(l.InitialNpaClassification) ? "Standard" : l.InitialNpaClassification,
                     StatusAsOf = "Active",
                     CurrentStatus = currStatus,
+                    ExitDate = currStatus.StartsWith("Closed", StringComparison.OrdinalIgnoreCase) &&
+                               postCutoffExitDateMap.TryGetValue(l.LoanAccountID, out var postExitDt)
+                        ? postExitDt
+                        : null,
                     IsOpeningBalance = l.IsOpeningBalance
                 });
             }
@@ -850,60 +895,210 @@ namespace Bhisi.Api.Helpers
                 .ToList();
         }
 
+        public static bool IsLoanPrincipalAssetLedger(
+            string? ledgerName,
+            string? accountType,
+            string? groupName,
+            string? rootNature)
+        {
+            if (!string.IsNullOrWhiteSpace(rootNature) &&
+                !string.Equals(rootNature, "Assets", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            string accType = (accountType ?? string.Empty).Trim();
+            if (accType.Contains("Investment", StringComparison.OrdinalIgnoreCase) ||
+                accType.Contains("Expense", StringComparison.OrdinalIgnoreCase) ||
+                accType.Contains("Income", StringComparison.OrdinalIgnoreCase) ||
+                accType.Equals("Receivable", StringComparison.OrdinalIgnoreCase) ||
+                accType.Equals("Loan Interest", StringComparison.OrdinalIgnoreCase) ||
+                accType.Equals("Cash", StringComparison.OrdinalIgnoreCase) ||
+                accType.Contains("Bank", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            string lname = (ledgerName ?? string.Empty).Trim();
+            string gname = (groupName ?? string.Empty).Trim();
+            if (lname.Length == 0) return false;
+
+            bool isExcluded =
+                lname.Contains("व्याज") ||
+                lname.Contains("थकव्याज") ||
+                gname.Contains("येणे थकव्याज") ||
+                gname.Contains("येणे व्याज") ||
+                gname.Contains("येणे  व्याज") ||
+                lname.Contains("देणे") ||
+                lname.Contains("तरतूद") ||
+                lname.Contains("निधी") ||
+                lname.Contains("बँक") ||
+                lname.Contains("गुंतवण") ||
+                lname.Contains("एडव्हान्स") ||
+                lname.Contains("अॅडव्हान्स") ||
+                lname.Contains("दंड") ||
+                lname.Contains("फी") ||
+                lname.Contains("कमिशन") ||
+                lname.Contains("सरचार्ज") ||
+                lname.Contains("रोकड") ||
+                lname.Contains("खर्च") ||
+                lname.Contains("Interest", StringComparison.OrdinalIgnoreCase) ||
+                lname.Contains("Investment", StringComparison.OrdinalIgnoreCase) ||
+                lname.Contains("Receivable", StringComparison.OrdinalIgnoreCase) ||
+                lname.Contains("Bank", StringComparison.OrdinalIgnoreCase) ||
+                lname.Contains("Fee", StringComparison.OrdinalIgnoreCase) ||
+                lname.Contains("Penalty", StringComparison.OrdinalIgnoreCase);
+
+            if (isExcluded) return false;
+
+            return accType.Equals("Loan", StringComparison.OrdinalIgnoreCase) ||
+                   accType.Equals("Loan Account", StringComparison.OrdinalIgnoreCase) ||
+                   accType.StartsWith("Loan", StringComparison.OrdinalIgnoreCase) ||
+                   (lname.Contains("कर्ज") && (
+                       gname.Contains("कर्ज") ||
+                       gname.Contains("येणी") ||
+                       gname.Contains("येणे") ||
+                       gname.Contains("Loan", StringComparison.OrdinalIgnoreCase)));
+        }
+
+        public static bool IsLoanReceivableInterestAssetLedger(
+            string? ledgerName,
+            string? accountType,
+            string? groupName,
+            string? rootNature)
+        {
+            if (!string.IsNullOrWhiteSpace(rootNature) &&
+                !string.Equals(rootNature, "Assets", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            string accType = (accountType ?? string.Empty).Trim();
+            if (accType.Contains("Investment", StringComparison.OrdinalIgnoreCase) ||
+                accType.Contains("Expense", StringComparison.OrdinalIgnoreCase) ||
+                accType.Contains("Income", StringComparison.OrdinalIgnoreCase) ||
+                accType.Contains("Bank", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            string lname = (ledgerName ?? string.Empty).Trim();
+            string gname = (groupName ?? string.Empty).Trim();
+            if (lname.Length == 0) return false;
+
+            bool isNonLoanOrLiability =
+                lname.Contains("गुंतवण") ||
+                gname.Contains("गुंतवण") ||
+                lname.Contains("बँक") ||
+                gname.Contains("बँक") ||
+                lname.Contains("ठेव") ||
+                lname.Contains("देणे") ||
+                lname.Contains("तरतूद") ||
+                lname.Contains("निधी") ||
+                lname.Contains("मुद्दल") ||
+                lname.Contains("खर्च") ||
+                lname.Contains("टी.डी.एस") ||
+                lname.Contains("TDS", StringComparison.OrdinalIgnoreCase) ||
+                lname.Contains("Investment", StringComparison.OrdinalIgnoreCase) ||
+                lname.Contains("Deposit", StringComparison.OrdinalIgnoreCase) ||
+                lname.Contains("Payable", StringComparison.OrdinalIgnoreCase);
+
+            if (isNonLoanOrLiability) return false;
+
+            bool hasReceivable =
+                lname.Contains("येणे") ||
+                gname.Contains("येणे") ||
+                lname.Contains("Receivable", StringComparison.OrdinalIgnoreCase) ||
+                accType.Equals("Receivable", StringComparison.OrdinalIgnoreCase) ||
+                accType.Equals("Loan Interest", StringComparison.OrdinalIgnoreCase);
+
+            bool hasInterest =
+                lname.Contains("व्याज") ||
+                lname.Contains("थकव्याज") ||
+                gname.Contains("थकव्याज") ||
+                lname.Contains("Interest", StringComparison.OrdinalIgnoreCase);
+
+            bool hasLoanContext =
+                lname.Contains("कर्ज") ||
+                gname.Contains("कर्ज") ||
+                lname.Contains("थकीत") ||
+                lname.Contains("थकव्याज") ||
+                gname.Contains("थकव्याज") ||
+                lname.Contains("दंड") ||
+                accType.StartsWith("Loan", StringComparison.OrdinalIgnoreCase) ||
+                lname.Contains("Loan", StringComparison.OrdinalIgnoreCase);
+
+            return hasReceivable && hasInterest && hasLoanContext;
+        }
+
+        public static bool IsLoanOverdueInterestReserveLedger(
+            string? ledgerName,
+            string? groupName,
+            string? rootNature)
+        {
+            if (!string.IsNullOrWhiteSpace(rootNature) &&
+                !string.Equals(rootNature, "Liabilities", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            string lname = (ledgerName ?? string.Empty).Trim();
+            string gname = (groupName ?? string.Empty).Trim();
+            if (lname.Length == 0) return false;
+
+            // Exclude statutory reserve funds ("थकव्याज कर्ज निधी") and deposit interest provisions ("देणे ... ठेव व्याज तरतूद")
+            if (lname.Contains("निधी") ||
+                gname.Contains("निधी") ||
+                lname.Contains("ठेव") ||
+                lname.Contains("देणे") ||
+                lname.Contains("गुंतवण") ||
+                lname.Contains("Fund", StringComparison.OrdinalIgnoreCase) ||
+                lname.Contains("Deposit", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            bool hasProvisionWord =
+                lname.Contains("तरतूद") ||
+                gname.Contains("तरतूद") ||
+                lname.Contains("OIR", StringComparison.OrdinalIgnoreCase) ||
+                lname.Contains("Overdue Interest Reserve", StringComparison.OrdinalIgnoreCase);
+
+            bool hasOverdueLoanInterestWord =
+                lname.Contains("थकव्याज") ||
+                gname.Contains("थकव्याज") ||
+                (lname.Contains("थकीत") && lname.Contains("व्याज")) ||
+                (lname.Contains("कर्ज") && lname.Contains("व्याज"));
+
+            return hasProvisionWord && hasOverdueLoanInterestWord;
+        }
+
         public static async Task<List<int>> ResolveLoanPrincipalLedgerIdsAsync(AppDbContext context)
         {
-            var rates = await context.LoanRates
+            var ids = await context.LoanRates
                 .AsNoTracking()
-                .Select(r => new { r.LoanRateID, r.LoanLedgerID })
-                .ToListAsync();
-
-            var ids = rates
                 .Where(r => r.LoanLedgerID.HasValue && r.LoanLedgerID.Value > 0)
                 .Select(r => r.LoanLedgerID!.Value)
                 .Distinct()
-                .ToList();
+                .ToListAsync();
 
-            bool hasUnmapped = rates.Count == 0 || rates.Any(r => !r.LoanLedgerID.HasValue || r.LoanLedgerID.Value <= 0);
-            if (hasUnmapped || ids.Count == 0)
+            var allGroups = await context.AccountGroups.AsNoTracking().ToListAsync();
+            var groupMap = allGroups.ToDictionary(g => g.GroupID, g => g.GroupName ?? string.Empty);
+            var ledgers = await context.Ledgers
+                .AsNoTracking()
+                .Select(l => new { l.LedgerID, l.LedgerName, l.AccountType, l.GroupID })
+                .ToListAsync();
+
+            foreach (var l in ledgers)
             {
-                var allGroups = await context.AccountGroups.AsNoTracking().ToListAsync();
-                var groupMap = allGroups.ToDictionary(g => g.GroupID, g => g.GroupName ?? string.Empty);
-                var ledgers = await context.Ledgers
-                    .AsNoTracking()
-                    .Select(l => new { l.LedgerID, l.LedgerName, l.AccountType, l.GroupID })
-                    .ToListAsync();
-
-                foreach (var l in ledgers)
+                if (ids.Contains(l.LedgerID)) continue;
+                string? rootNature = allGroups.Count > 0
+                    ? BranchLedgerBalanceHelper.ResolveGroupRootNature(l.GroupID, allGroups)
+                    : null;
+                string gname = groupMap.GetValueOrDefault(l.GroupID, string.Empty);
+                if (IsLoanPrincipalAssetLedger(l.LedgerName, l.AccountType, gname, rootNature))
                 {
-                    if (ids.Contains(l.LedgerID)) continue;
-                    string rootNature = BranchLedgerBalanceHelper.ResolveGroupRootNature(l.GroupID, allGroups);
-                    if (!string.Equals(rootNature, "Assets", StringComparison.OrdinalIgnoreCase))
-                        continue;
-
-                    string lname = (l.LedgerName ?? string.Empty).Trim();
-                    string gname = groupMap.GetValueOrDefault(l.GroupID, string.Empty).Trim();
-
-                    bool isExcluded =
-                        lname.Contains("व्याज") ||
-                        lname.Contains("बँक") ||
-                        lname.Contains("एडव्हान्स") ||
-                        lname.Contains("अॅडव्हान्स") ||
-                        lname.Contains("येणे") ||
-                        lname.Contains("देणे") ||
-                        lname.Contains("तरतूद") ||
-                        lname.Contains("निधी") ||
-                        lname.Contains("Interest", StringComparison.OrdinalIgnoreCase);
-
-                    if (isExcluded) continue;
-
-                    bool isLoan =
-                        string.Equals(l.AccountType, "Loan", StringComparison.OrdinalIgnoreCase) ||
-                        (lname.Contains("कर्ज") && (gname.Contains("कर्ज") || gname.Contains("Loan", StringComparison.OrdinalIgnoreCase)));
-
-                    if (isLoan)
-                    {
-                        ids.Add(l.LedgerID);
-                    }
+                    ids.Add(l.LedgerID);
                 }
             }
 
@@ -912,12 +1107,59 @@ namespace Bhisi.Api.Helpers
 
         public static async Task<List<int>> ResolveLoanReceivableInterestLedgerIdsAsync(AppDbContext context)
         {
-            return await context.LoanRates
+            var ids = await context.LoanRates
                 .AsNoTracking()
                 .Where(r => r.ReceivableInterestLedgerID.HasValue && r.ReceivableInterestLedgerID.Value > 0)
                 .Select(r => r.ReceivableInterestLedgerID!.Value)
                 .Distinct()
                 .ToListAsync();
+
+            var allGroups = await context.AccountGroups.AsNoTracking().ToListAsync();
+            var groupMap = allGroups.ToDictionary(g => g.GroupID, g => g.GroupName ?? string.Empty);
+            var ledgers = await context.Ledgers
+                .AsNoTracking()
+                .Select(l => new { l.LedgerID, l.LedgerName, l.AccountType, l.GroupID })
+                .ToListAsync();
+
+            foreach (var l in ledgers)
+            {
+                if (ids.Contains(l.LedgerID)) continue;
+                string? rootNature = allGroups.Count > 0
+                    ? BranchLedgerBalanceHelper.ResolveGroupRootNature(l.GroupID, allGroups)
+                    : null;
+                string gname = groupMap.GetValueOrDefault(l.GroupID, string.Empty);
+                if (IsLoanReceivableInterestAssetLedger(l.LedgerName, l.AccountType, gname, rootNature))
+                {
+                    ids.Add(l.LedgerID);
+                }
+            }
+
+            return ids;
+        }
+
+        public static async Task<List<int>> ResolveLoanOverdueInterestReserveLedgerIdsAsync(AppDbContext context)
+        {
+            var ids = new List<int>();
+            var allGroups = await context.AccountGroups.AsNoTracking().ToListAsync();
+            var groupMap = allGroups.ToDictionary(g => g.GroupID, g => g.GroupName ?? string.Empty);
+            var ledgers = await context.Ledgers
+                .AsNoTracking()
+                .Select(l => new { l.LedgerID, l.LedgerName, l.GroupID })
+                .ToListAsync();
+
+            foreach (var l in ledgers)
+            {
+                string? rootNature = allGroups.Count > 0
+                    ? BranchLedgerBalanceHelper.ResolveGroupRootNature(l.GroupID, allGroups)
+                    : null;
+                string gname = groupMap.GetValueOrDefault(l.GroupID, string.Empty);
+                if (IsLoanOverdueInterestReserveLedger(l.LedgerName, gname, rootNature) && !ids.Contains(l.LedgerID))
+                {
+                    ids.Add(l.LedgerID);
+                }
+            }
+
+            return ids;
         }
     }
 }

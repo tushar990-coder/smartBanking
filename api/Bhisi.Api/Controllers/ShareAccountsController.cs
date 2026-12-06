@@ -2600,9 +2600,20 @@ namespace Bhisi.Api.Controllers
 
                 // Reconcile each account's immutable 31/03 Opening Balance (never mixing post-01/04 purchases/surrenders
                 // and NEVER dropping DataImportController legacy accounts that lack OpeningBalance txns - RC-7 fix!)
+                // Also separate Regular vs Nominal share accounts when a dedicated Nominal Share GL ledger exists!
+                var (_, _, nominalCapIds) = await Helpers.ShareOpeningQueryHelper.ResolveShareCapitalLedgerSplitAsync(_context);
+                int nominalLedgerId = nominalCapIds.FirstOrDefault(id => id > 0 && id != request.LedgerId);
+
                 DateTime syncInitialCutoff = await Helpers.ShareOpeningQueryHelper.GetInitialCutoffDateAsync(_context);
                 int reconciledCount = 0;
-                var membersWithOpeningShares = new HashSet<int>();
+                var membersByTargetLedger = new Dictionary<int, HashSet<int>>
+                {
+                    [request.LedgerId] = new HashSet<int>()
+                };
+                if (nominalLedgerId > 0)
+                {
+                    membersByTargetLedger[nominalLedgerId] = new HashSet<int>();
+                }
                 foreach (var acc in shareAccounts)
                 {
                     var allTxns = acc.Transactions?.ToList() ?? new List<ShareTransaction>();
@@ -2666,7 +2677,12 @@ namespace Bhisi.Api.Controllers
 
                     if (trueOpAmount <= 0) continue;
 
-                    membersWithOpeningShares.Add(acc.MemberId);
+                    string rawMemType = (acc.Member?.MembershipType ?? string.Empty).Trim();
+                    bool isNominalMember = rawMemType.Equals("Nominal", StringComparison.OrdinalIgnoreCase) ||
+                                           rawMemType.Contains("नाममात्र");
+                    int targetShareLedgerId = (isNominalMember && nominalLedgerId > 0) ? nominalLedgerId : request.LedgerId;
+                    membersByTargetLedger[targetShareLedgerId].Add(acc.MemberId);
+
                     int accBranchId = (acc.Member != null && acc.Member.BranchID > 0) ? acc.Member.BranchID : 1;
 
                     // Only repair acc.TotalShareAmount when no post-opening transactions exist (protect live post-01/04 total)
@@ -2677,9 +2693,20 @@ namespace Bhisi.Api.Controllers
                         _context.ShareAccounts.Update(acc);
                     }
 
-                    // Reconcile MemberOpeningBalances for Share Capital Ledger
+                    // Remove stale cross-ledger MemberOpeningBalances if member switched between Regular & Nominal ledger
+                    if (nominalLedgerId > 0)
+                    {
+                        int otherShareLedgerId = targetShareLedgerId == request.LedgerId ? nominalLedgerId : request.LedgerId;
+                        var staleCrossMobs = await _context.MemberOpeningBalances
+                            .Where(m => m.MemberID == acc.MemberId && m.LedgerID == otherShareLedgerId)
+                            .ToListAsync();
+                        if (staleCrossMobs.Count > 0)
+                            _context.MemberOpeningBalances.RemoveRange(staleCrossMobs);
+                    }
+
+                    // Reconcile MemberOpeningBalances for target Share Capital Ledger (Regular or Nominal)
                     var existingMobs = await _context.MemberOpeningBalances
-                        .Where(m => m.MemberID == acc.MemberId && m.LedgerID == request.LedgerId)
+                        .Where(m => m.MemberID == acc.MemberId && m.LedgerID == targetShareLedgerId)
                         .ToListAsync();
 
                     if (!existingMobs.Any())
@@ -2688,7 +2715,7 @@ namespace Bhisi.Api.Controllers
                         {
                             MemberID = acc.MemberId,
                             CustomerID = acc.CustomerID > 0 ? acc.CustomerID : acc.Member?.CustomerID,
-                            LedgerID = request.LedgerId,
+                            LedgerID = targetShareLedgerId,
                             BranchID = accBranchId,
                             Amount = trueOpAmount,
                             BalanceType = "Cr",
@@ -2713,21 +2740,26 @@ namespace Bhisi.Api.Controllers
                     reconciledCount++;
                 }
 
-                // Remove orphan MemberOpeningBalances for Share Capital ledger where member has no 31/03 opening share account
-                var orphanMobs = await _context.MemberOpeningBalances
-                    .Where(m => m.LedgerID == request.LedgerId && !membersWithOpeningShares.Contains(m.MemberID))
-                    .ToListAsync();
-                if (orphanMobs.Any())
+                // Remove orphan MemberOpeningBalances per Share Capital ledger where member has no 31/03 opening share account
+                foreach (var kvp in membersByTargetLedger)
                 {
-                    _context.MemberOpeningBalances.RemoveRange(orphanMobs);
+                    int ledId = kvp.Key;
+                    var validMembers = kvp.Value;
+                    var orphanMobs = await _context.MemberOpeningBalances
+                        .Where(m => m.LedgerID == ledId && !validMembers.Contains(m.MemberID))
+                        .ToListAsync();
+                    if (orphanMobs.Any())
+                    {
+                        _context.MemberOpeningBalances.RemoveRange(orphanMobs);
+                    }
                 }
 
                 await _context.SaveChangesAsync();
 
-                // Sync Share Capital Ledger Opening Balance to BranchLedgerOpeningBalances
+                // Sync Share Capital Ledger Opening Balance(s) to BranchLedgerOpeningBalances
                 await Helpers.BranchLedgerBalanceHelper.SyncMemberOpeningBalancesToBranchAsync(
                     _context,
-                    new[] { request.LedgerId },
+                    membersByTargetLedger.Keys,
                     "शेअर्स रिकन्सायलेशन सिंक");
 
                 // Reconcile Dividend Payable Ledger using immutable OpeningDividendPayable snapshot

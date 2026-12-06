@@ -12784,49 +12784,74 @@ namespace Bhisi.Api.Controllers
 
                 var accounts = await query.ToListAsync();
 
+                DateTime initialCutoffDate = new DateTime(2026, 3, 31);
+                if (targetDate < DateTime.Today)
+                {
+                    int initialFyId = await BranchLedgerBalanceHelper.GetInitialFinancialYearIdAsync(_context);
+                    DateTime initialFyStart = initialFyId > 0
+                        ? await _context.FinancialYears.AsNoTracking()
+                            .Where(fy => fy.FinancialYearID == initialFyId)
+                            .Select(fy => fy.StartDate.Date)
+                            .FirstOrDefaultAsync()
+                        : default;
+                    if (initialFyStart != default)
+                        initialCutoffDate = initialFyStart.AddDays(-1);
+                }
+
                 // Filter out loans that were disbursed / opened AFTER the targetDate
                 accounts = accounts.Where(la =>
                 {
+                    if (targetDate < DateTime.Today && targetDate == initialCutoffDate.Date && la.IsOpeningBalance)
+                        return true;
                     var dDate = la.LoanDisbursementDate ?? la.OpeningDate;
                     return dDate.Date <= targetDate;
                 }).ToList();
 
                 var accountIds = accounts.Select(la => la.LoanAccountID).ToList();
 
-                // 2. Fetch post-targetDate collections and disbursements if targetDate is in the past
-                Dictionary<int, decimal> postCutoffCollections = new();
-                Dictionary<int, decimal> postCutoffDisbursements = new();
-
+                // 2. Single Source of Truth (SSOT) for historical dates (e.g. 31/03/2026 or any past asOnDate):
+                //    Delegates to LoanOpeningQueryHelper.GetLoanSnapshotsAsync so OpeningPrincipalBalance, Sec101 bulk charges,
+                //    capitalized interest batches, OTS closures, and Pending/Rejected voucher exclusions match Loan OB & Loan GL 100%!
+                Dictionary<int, LoanOpeningSnapshotRow>? historicalSnapshotMap = null;
                 if (targetDate < DateTime.Today)
                 {
-                    var postCollections = await _context.LoanCollections
-                        .Where(c => accountIds.Contains(c.LoanAccountID) && c.CollectionDate > targetDateEnd)
-                        .GroupBy(c => c.LoanAccountID)
-                        .Select(g => new { LoanAccountID = g.Key, TotalPrincipal = g.Sum(x => x.PrincipalCollected) })
-                        .ToListAsync();
+                    bool useAsOfSnapshot = targetDate != initialCutoffDate.Date;
 
-                    postCutoffCollections = postCollections.ToDictionary(x => x.LoanAccountID, x => x.TotalPrincipal);
-
-                    var postDisbursements = await _context.LoanDisbursements
-                        .Where(d => accountIds.Contains(d.LoanAccountID) && d.DisbursementDate > targetDateEnd)
-                        .GroupBy(d => d.LoanAccountID)
-                        .Select(g => new { LoanAccountID = g.Key, TotalDisb = g.Sum(x => x.DisbursementAmount) })
-                        .ToListAsync();
-
-                    postCutoffDisbursements = postDisbursements.ToDictionary(x => x.LoanAccountID, x => x.TotalDisb);
+                    var historicalSnapshots = await LoanOpeningQueryHelper.GetLoanSnapshotsAsync(
+                        _context,
+                        branchId,
+                        targetDate,
+                        useAsOfSnapshot);
+                    historicalSnapshotMap = historicalSnapshots.ToDictionary(s => s.LoanAccountID, s => s);
                 }
 
                 var allDisbursements = await _context.LoanDisbursements
-                    .Where(d => accountIds.Contains(d.LoanAccountID) && d.DisbursementDate <= targetDateEnd)
+                    .AsNoTracking()
+                    .Where(d => accountIds.Contains(d.LoanAccountID) &&
+                                d.DisbursementDate <= targetDateEnd &&
+                                (d.Voucher == null || (
+                                    d.Voucher.Status != "Pending" &&
+                                    d.Voucher.Status != "Draft" &&
+                                    d.Voucher.Status != "Unpassed" &&
+                                    d.Voucher.Status != "Rejected" &&
+                                    d.Voucher.Status != "Cancelled")))
                     .ToListAsync();
 
                 var disbursementsByAccount = allDisbursements
                     .GroupBy(d => d.LoanAccountID)
                     .ToDictionary(g => g.Key, g => g.ToList());
 
-                // Fetch collections up to targetDateEnd for Principal, Interest and Penalty breakdowns
+                // Fetch approved collections up to targetDateEnd for Principal, Interest and Penalty breakdowns
                 var collectionsTillCutoff = await _context.LoanCollections
-                    .Where(c => accountIds.Contains(c.LoanAccountID) && c.CollectionDate <= targetDateEnd)
+                    .AsNoTracking()
+                    .Where(c => accountIds.Contains(c.LoanAccountID) &&
+                                c.CollectionDate <= targetDateEnd &&
+                                (c.Voucher == null || (
+                                    c.Voucher.Status != "Pending" &&
+                                    c.Voucher.Status != "Draft" &&
+                                    c.Voucher.Status != "Unpassed" &&
+                                    c.Voucher.Status != "Rejected" &&
+                                    c.Voucher.Status != "Cancelled")))
                     .GroupBy(c => c.LoanAccountID)
                     .Select(g => new
                     {
@@ -12844,13 +12869,30 @@ namespace Bhisi.Api.Controllers
 
                 foreach (var la in accounts)
                 {
-                    // Calculate As-On-Date Outstanding Balance
-                    decimal outstanding = la.PrincipalBalance;
-                    if (targetDate < DateTime.Today)
+                    // Calculate As-On-Date Outstanding Balance & Status
+                    decimal outstanding;
+                    string effectiveStatus = la.Status ?? "Active";
+                    if (historicalSnapshotMap != null)
                     {
-                        decimal postColl = postCutoffCollections.GetValueOrDefault(la.LoanAccountID, 0m);
-                        decimal postDisb = postCutoffDisbursements.GetValueOrDefault(la.LoanAccountID, 0m);
-                        outstanding = la.PrincipalBalance + postColl - postDisb;
+                        if (historicalSnapshotMap.TryGetValue(la.LoanAccountID, out var snap))
+                        {
+                            outstanding = snap.OpeningPrincipalBalance;
+                            effectiveStatus = snap.StatusAsOf;
+                        }
+                        else
+                        {
+                            outstanding = 0m;
+                        }
+                    }
+                    else
+                    {
+                        if (string.Equals(la.Status, "Pending", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(la.Status, "Rejected", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(la.Status, "Cancelled", StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+                        outstanding = la.PrincipalBalance;
                     }
 
                     if (!includeZeroBalance && outstanding <= 0)
@@ -12923,7 +12965,7 @@ namespace Bhisi.Api.Controllers
                         InterestPaid = collInterest,
                         PenaltyInterestPaid = collPenalty,
                         InterestRate = la.InterestRate,
-                        Status = la.Status
+                        Status = effectiveStatus
                     });
                 }
 

@@ -159,6 +159,16 @@ namespace Bhisi.Api.Tests
             });
 
             // Post-cutoff interest accrual for FD #2 on 2026-09-30 (must NOT appear as of 2026-04-01, MUST appear as of 2026-10-15)
+            db.Vouchers.Add(new Voucher
+            {
+                VoucherID = 500,
+                BranchID = 1,
+                VoucherNo = "JV-FD-INT-500",
+                VoucherDate = new DateTime(2026, 9, 30),
+                VoucherType = "Journal",
+                Status = "Approved",
+                TotalAmount = 2000m
+            });
             db.FdInterestAccruals.Add(new FdInterestAccrual
             {
                 AccrualID = 1,

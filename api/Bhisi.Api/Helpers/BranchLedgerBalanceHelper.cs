@@ -49,16 +49,23 @@ namespace Bhisi.Api.Helpers
             }
 
             string nat = (current.NatureOfGroup ?? string.Empty).Trim();
-            if (nat.Equals("Asset", StringComparison.OrdinalIgnoreCase) || nat.Equals("Assets", StringComparison.OrdinalIgnoreCase))
-                return "Assets";
-            if (nat.Equals("Liability", StringComparison.OrdinalIgnoreCase) || nat.Equals("Liabilities", StringComparison.OrdinalIgnoreCase))
-                return "Liabilities";
-            if (nat.Equals("Income", StringComparison.OrdinalIgnoreCase))
-                return "Income";
-            if (nat.Equals("Expense", StringComparison.OrdinalIgnoreCase) || nat.Equals("Expenses", StringComparison.OrdinalIgnoreCase))
-                return "Expenses";
+            return NormalizeNatureName(nat);
+        }
 
-            return string.IsNullOrEmpty(nat) ? "Assets" : nat;
+        public static string NormalizeNatureName(string? nature, string defaultWhenEmpty = "Assets")
+        {
+            if (string.IsNullOrWhiteSpace(nature)) return defaultWhenEmpty;
+            string s = nature.Trim();
+            string lower = s.ToLowerInvariant();
+            if (lower.StartsWith("liab") || s.Contains("देय") || s.Contains("भांडवल"))
+                return "Liabilities";
+            if (lower.StartsWith("asset") || s.Contains("मालमत्ता") || s.Contains("येणी") || s.Contains("संपत्ती") || s.Contains("जिंदगी"))
+                return "Assets";
+            if (lower.StartsWith("inc") || s.Contains("उत्पन्न") || s.Contains("जमा"))
+                return "Income";
+            if (lower.StartsWith("exp") || s.Contains("खर्च") || s.Contains("नावे"))
+                return "Expenses";
+            return s;
         }
 
         public static async Task<int> GetInitialFinancialYearIdAsync(AppDbContext context)

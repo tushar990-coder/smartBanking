@@ -783,13 +783,32 @@ namespace Bhisi.Api.Tests
                 Assert.False(fy1Json.GetProperty("isAsOfMode").GetBoolean());
 
                 var customJson = ParseJson(await ctrl.GetModuleReport(mod, branchId: 1, financialYearId: 1, asOfDate: new DateTime(2025, 6, 30)));
-                Assert.Equal("2025-06-30", customJson.GetProperty("effectiveCutoffDate").GetString());
-                Assert.True(customJson.GetProperty("isAsOfMode").GetBoolean());
+                if (mod == "customer")
+                {
+                    Assert.Equal("2026-03-31", customJson.GetProperty("effectiveCutoffDate").GetString());
+                    Assert.Equal("2025-06-30", customJson.GetProperty("requestedCutoffDate").GetString());
+                    Assert.True(customJson.GetProperty("isHistoricalBaselineOnly").GetBoolean());
+                }
+                else
+                {
+                    Assert.Equal("2025-06-30", customJson.GetProperty("effectiveCutoffDate").GetString());
+                    Assert.True(customJson.GetProperty("isAsOfMode").GetBoolean());
+                }
 
                 var fy2Json = ParseJson(await ctrl.GetModuleReport(mod, branchId: 1, financialYearId: 2));
-                Assert.Equal("2027-03-31", fy2Json.GetProperty("effectiveCutoffDate").GetString());
-                Assert.Equal("2027-28", fy2Json.GetProperty("financialYearCode").GetString());
-                Assert.True(fy2Json.GetProperty("isAsOfMode").GetBoolean());
+                if (mod == "customer")
+                {
+                    Assert.Equal("2026-03-31", fy2Json.GetProperty("effectiveCutoffDate").GetString());
+                    Assert.Equal("2027-03-31", fy2Json.GetProperty("requestedCutoffDate").GetString());
+                    Assert.Equal("2027-28", fy2Json.GetProperty("financialYearCode").GetString());
+                    Assert.True(fy2Json.GetProperty("isHistoricalBaselineOnly").GetBoolean());
+                }
+                else
+                {
+                    Assert.Equal("2027-03-31", fy2Json.GetProperty("effectiveCutoffDate").GetString());
+                    Assert.Equal("2027-28", fy2Json.GetProperty("financialYearCode").GetString());
+                    Assert.True(fy2Json.GetProperty("isAsOfMode").GetBoolean());
+                }
             }
         }
 

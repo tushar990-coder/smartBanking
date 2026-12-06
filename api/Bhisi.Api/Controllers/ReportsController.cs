@@ -2627,6 +2627,9 @@ namespace Bhisi.Api.Controllers
                     .AsNoTracking()
                     .Where(vd => vd.Voucher != null
                               && (vd.Voucher.Status == "Approved" || string.IsNullOrEmpty(vd.Voucher.Status) || vd.Voucher.Status == "Posted")
+                              && vd.Voucher.Status != "Pending"
+                              && vd.Voucher.Status != "Draft"
+                              && vd.Voucher.Status != "Unpassed"
                               && vd.Voucher.Status != "Rejected"
                               && vd.Voucher.Status != "Cancelled"
                               && vd.Voucher.VoucherDate >= priorStart
@@ -2653,6 +2656,9 @@ namespace Bhisi.Api.Controllers
                     .AsNoTracking()
                     .Where(vd => vd.Voucher != null
                               && (vd.Voucher.Status == "Approved" || string.IsNullOrEmpty(vd.Voucher.Status) || vd.Voucher.Status == "Posted")
+                              && vd.Voucher.Status != "Pending"
+                              && vd.Voucher.Status != "Draft"
+                              && vd.Voucher.Status != "Unpassed"
                               && vd.Voucher.Status != "Rejected"
                               && vd.Voucher.Status != "Cancelled");
                 if (baselineStart.HasValue)
@@ -3224,14 +3230,49 @@ namespace Bhisi.Api.Controllers
 
             var dto = new BalanceSheetDto();
 
+            int? effectiveFinancialYearId = financialYearId;
+            if (openingOnly && toDate.HasValue && toDate.Value != default)
+            {
+                var orderedFys = await _context.FinancialYears
+                    .AsNoTracking()
+                    .OrderBy(f => f.StartDate)
+                    .ThenBy(f => f.FinancialYearID)
+                    .ToListAsync();
+                if (orderedFys.Count > 0)
+                {
+                    var earliestFy = orderedFys.First();
+                    DateTime earliestCutoff = earliestFy.StartDate.Date.AddDays(-1);
+                    if (toDate.Value.Date <= earliestCutoff)
+                    {
+                        effectiveFinancialYearId = earliestFy.FinancialYearID;
+                    }
+                    else
+                    {
+                        var selectedTargetFy = effectiveFinancialYearId.HasValue && effectiveFinancialYearId.Value > 0
+                            ? orderedFys.FirstOrDefault(f => f.FinancialYearID == effectiveFinancialYearId.Value)
+                            : null;
+                        if (selectedTargetFy == null || toDate.Value.Date != selectedTargetFy.StartDate.Date.AddDays(-1))
+                        {
+                            var matchingAsOfFy = orderedFys.FirstOrDefault(f =>
+                                toDate.Value.Date >= f.StartDate.Date && toDate.Value.Date <= f.EndDate.Date);
+                            if (matchingAsOfFy != null)
+                            {
+                                effectiveFinancialYearId = matchingAsOfFy.FinancialYearID;
+                            }
+                        }
+                    }
+                }
+            }
+
             DateTime? bsRefDate = (toDate.HasValue && fromDate.HasValue && fromDate.Value.Date < toDate.Value.Date && fromDate.Value.Month == 3 && fromDate.Value.Day == 31)
                 ? toDate
                 : (fromDate ?? toDate);
             var bsBaseline = await Helpers.FinancialYearBaselineHelper.ResolveBaselineAsync(
                 _context,
                 bsRefDate,
-                explicitFinancialYearId: financialYearId,
+                explicitFinancialYearId: effectiveFinancialYearId,
                 branchId: branchId);
+            int? resolvedBsFyId = bsBaseline.TargetFinancialYearId > 0 ? bsBaseline.TargetFinancialYearId : effectiveFinancialYearId;
 
             if (bsBaseline.BaselineFinancialYearId > 0)
             {
@@ -3260,8 +3301,8 @@ namespace Bhisi.Api.Controllers
                 : fromDate;
             bool effectiveOpeningOnly = openingOnly && !isCustomAsOfOpening;
 
-            dto.Liabilities = await BuildReportNodes("Liabilities", effectiveFromDate, toDate, branchId, openingOnly: effectiveOpeningOnly, financialYearId: financialYearId);
-            dto.Assets = await BuildReportNodes("Assets", effectiveFromDate, toDate, branchId, openingOnly: effectiveOpeningOnly, financialYearId: financialYearId);
+            dto.Liabilities = await BuildReportNodes("Liabilities", effectiveFromDate, toDate, branchId, openingOnly: effectiveOpeningOnly, financialYearId: resolvedBsFyId);
+            dto.Assets = await BuildReportNodes("Assets", effectiveFromDate, toDate, branchId, openingOnly: effectiveOpeningOnly, financialYearId: resolvedBsFyId);
 
             dto.TotalLiabilities = dto.Liabilities.Sum(l => l.Amount);
             dto.TotalAssets = dto.Assets.Sum(a => a.Amount);
@@ -3300,6 +3341,9 @@ namespace Bhisi.Api.Controllers
                             .Where(vd => incomeExpenseLedgerIds.Contains(vd.LedgerID)
                                       && vd.Voucher != null
                                       && (vd.Voucher.Status == "Approved" || string.IsNullOrEmpty(vd.Voucher.Status) || vd.Voucher.Status == "Posted")
+                                      && vd.Voucher.Status != "Pending"
+                                      && vd.Voucher.Status != "Draft"
+                                      && vd.Voucher.Status != "Unpassed"
                                       && vd.Voucher.Status != "Rejected"
                                       && vd.Voucher.Status != "Cancelled"
                                       && vd.Voucher.VoucherDate >= priorStart
@@ -3356,7 +3400,7 @@ namespace Bhisi.Api.Controllers
                 if (isCustomAsOfOpening)
                 {
                     // Include Net Profit/Loss from TargetFyStartDate through custom as-of toDate so mid-year snapshot tallies 100%
-                    var pnlDto = await GetProfitAndLoss(effectiveFromDate, toDate, branchId);
+                    var pnlDto = await GetProfitAndLoss(effectiveFromDate, toDate, branchId, financialYearId: resolvedBsFyId);
                     var pnl = pnlDto.Value;
                     if (pnl != null)
                     {
@@ -3414,7 +3458,7 @@ namespace Bhisi.Api.Controllers
             else
             {
                 // Add Net Profit/Loss (cumulative from baseline FY start through toDate so Balance Sheet always tallies)
-                var pnlDto = await GetProfitAndLoss(fromDate, toDate, branchId);
+                var pnlDto = await GetProfitAndLoss(fromDate, toDate, branchId, financialYearId: resolvedBsFyId);
                 var pnl = pnlDto.Value;
                 if (pnl != null)
                 {

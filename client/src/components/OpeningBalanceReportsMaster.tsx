@@ -95,6 +95,28 @@ interface SummaryResponse {
     totalLedgers: number;
     shortfallSummary?: string | null;
     missingBalanceSheetHints?: string[];
+    netBalanceSheetAssets?: number;
+    netBalanceSheetLiabilities?: number;
+    contraLedgerCount?: number;
+    contraTotalAmount?: number;
+    contraLedgers?: Array<{
+      ledgerId: number;
+      ledgerName: string;
+      groupName: string;
+      rootNature: string;
+      amount: number;
+      balanceType: string;
+    }>;
+    excludedIncomeExpenseCount?: number;
+    excludedIncomeExpenseNetDifference?: number;
+    excludedIncomeExpenseLedgers?: Array<{
+      ledgerId: number;
+      ledgerName: string;
+      groupName: string;
+      rootNature: string;
+      amount: number;
+      balanceType: string;
+    }>;
   };
   modules: SummaryModuleRow[];
 }
@@ -128,7 +150,7 @@ const MODULE_META: Array<{ key: ModuleKey; dropdownLabel: string; shortMr: strin
   { key: 'deadstock', dropdownLabel: '१०. डेडस्टॉक / मालमत्ता आरंभिक शिल्लक (Deadstock OB)', shortMr: 'डेडस्टॉक', hasStatus: true },
   { key: 'cash', dropdownLabel: '११. रोख आरंभिक शिल्लक (Cash OB)', shortMr: 'रोख' },
   { key: 'bank', dropdownLabel: '१२. बँक आरंभिक शिल्लक (Bank OB)', shortMr: 'बँक' },
-  { key: 'branch-ledger', dropdownLabel: '१३. शाखानिहाय व इतर लेजर शिल्लक (Branch & Ledger OB)', shortMr: 'शाखानिहाय लेजर' },
+  { key: 'branch-ledger', dropdownLabel: '१३. शाखानिहाय व इतर लेजर शिल्लक (Branch & Ledger OB)', shortMr: 'शाखानिहाय लेजर', hasStatus: true },
   { key: 'customer', dropdownLabel: '१४. खातेदारनिहाय आरंभिक शिल्लक (Customer OB)', shortMr: 'खातेदार OB' }
 ];
 
@@ -309,10 +331,10 @@ const OpeningBalanceReportsMaster: React.FC = () => {
     fetchModuleReport(activeModule, false);
   }, [metaLoaded, activeModule, branchId, financialYearId, asOfDate, selectedFilterId, statusFilter, fetchSummary, fetchModuleReport]);
 
-  const handleModuleSwitch = (next: SelectedReportKey) => {
+  const handleModuleSwitch = (next: SelectedReportKey, initialStatus = 'ALL') => {
     setActiveModule(next);
     setSelectedFilterId(0);
-    setStatusFilter('ALL');
+    setStatusFilter(initialStatus);
     setSearchTerm('');
     if (!next || next === 'balance-sheet') {
       setModuleData(null);
@@ -526,6 +548,13 @@ const OpeningBalanceReportsMaster: React.FC = () => {
           'खाते गट': r.groupName,
           'लेजर नाव': r.ledgerName,
           'स्वरूप': r.nature,
+          'नोंद स्रोत':
+            r.entrySource === 'AsOfPnl'
+              ? 'चालू नफा-तोटा (As-Of P&L)'
+              : r.isAutoSynced
+              ? 'सिंक (Sub-Ledger)'
+              : 'मॅन्युअल / ताळेबंद',
+          'विपरीत (Contra)': r.isContra ? 'होय' : 'नाही',
           'नावे (Dr ₹)': Number(r.debitAmount || 0),
           'जमा (Cr ₹)': Number(r.creditAmount || 0),
           'शेरा': r.remarks || '-'
@@ -587,6 +616,80 @@ const OpeningBalanceReportsMaster: React.FC = () => {
     return ws;
   };
 
+  const buildSummaryExcelRows = (summary: SummaryResponse) => {
+    const rows: Record<string, any>[] = summary.modules.map((m, i) => {
+      const hasSecGl = m.interestGlTotal !== undefined && m.interestGlTotal !== null;
+      return {
+        'अ.क्र.': i + 1,
+        'मॉड्यूल': m.titleMr,
+        'बाजू': m.balanceSide,
+        'एकूण खाती': m.accountCount,
+        'मॉड्यूल मुद्दल / शिल्लक (₹)': m.principalTotal,
+        'GL लेजर ओपनिंग (₹)': m.glOpeningTotal,
+        'तफावत (₹)': m.hasGlComparison ? m.difference : 0,
+        'साचलेले व्याज / लाभांश / घसारा (₹)': m.secondaryTotal,
+        'दुय्यम / व्याज GL ओपनिंग (₹)': hasSecGl ? Number(m.interestGlTotal || 0) : '-',
+        'दुय्यम / व्याज तफावत (₹)': hasSecGl ? Number(m.interestDifference || 0) : '-',
+        'स्थिती': !m.hasGlComparison
+          ? 'थेट GL'
+          : m.isMatched && (m.isInterestMatched ?? true)
+          ? 'जुळले'
+          : 'तफावत'
+      };
+    });
+
+    const tb = summary.trialBalanceCheck;
+    if (tb) {
+      rows.push({
+        'अ.क्र.': '',
+        'मॉड्यूल': '--- आरंभिक तेरीज व ताळेबंद सारांश (Trial Balance Footer) ---',
+        'बाजू': 'Dr/Cr',
+        'एकूण खाती': tb.totalLedgers,
+        'मॉड्यूल मुद्दल / शिल्लक (₹)': tb.totalDebit,
+        'GL लेजर ओपनिंग (₹)': tb.totalCredit,
+        'तफावत (₹)': tb.difference,
+        'साचलेले व्याज / लाभांश / घसारा (₹)': Number(tb.contraTotalAmount || 0),
+        'दुय्यम / व्याज GL ओपनिंग (₹)': tb.netBalanceSheetAssets ?? tb.totalDebit,
+        'दुय्यम / व्याज तफावत (₹)': tb.netBalanceSheetLiabilities ?? tb.totalCredit,
+        'स्थिती': tb.isBalanced ? 'संतुलित (₹0.00)' : tb.shortfallSummary || 'असंतुलित'
+      });
+
+      if (Number(tb.contraTotalAmount || 0) > 0) {
+        rows.push({
+          'अ.क्र.': '',
+          'मॉड्यूल': `ताळेबंद निव्वळ मालमत्ता: ₹${fmtCurrency(tb.netBalanceSheetAssets)} | निव्वळ देयता: ₹${fmtCurrency(tb.netBalanceSheetLiabilities)} (विपरीत शिल्लक ₹${fmtCurrency(tb.contraTotalAmount)} समायोजित)`,
+          'बाजू': 'Contra',
+          'एकूण खाती': Number(tb.contraLedgerCount || 0),
+          'मॉड्यूल मुद्दल / शिल्लक (₹)': Number(tb.netBalanceSheetAssets || 0),
+          'GL लेजर ओपनिंग (₹)': Number(tb.netBalanceSheetLiabilities || 0),
+          'तफावत (₹)': Number((Number(tb.netBalanceSheetAssets || 0) - Number(tb.netBalanceSheetLiabilities || 0)).toFixed(2)),
+          'साचलेले व्याज / लाभांश / घसारा (₹)': Number(tb.contraTotalAmount || 0),
+          'दुय्यम / व्याज GL ओपनिंग (₹)': '-',
+          'दुय्यम / व्याज तफावत (₹)': '-',
+          'स्थिती': 'विपरीत समायोजन'
+        });
+      }
+
+      if (!tb.isBalanced && tb.missingBalanceSheetHints && tb.missingBalanceSheetHints.length > 0) {
+        rows.push({
+          'अ.क्र.': '',
+          'मॉड्यूल': `तपासावयाची अपूर्ण सदरे: ${tb.missingBalanceSheetHints.join(' | ')}`,
+          'बाजू': '-',
+          'एकूण खाती': tb.missingBalanceSheetHints.length,
+          'मॉड्यूल मुद्दल / शिल्लक (₹)': 0,
+          'GL लेजर ओपनिंग (₹)': 0,
+          'तफावत (₹)': tb.difference,
+          'साचलेले व्याज / लाभांश / घसारा (₹)': 0,
+          'दुय्यम / व्याज GL ओपनिंग (₹)': '-',
+          'दुय्यम / व्याज तफावत (₹)': '-',
+          'स्थिती': 'तपासणी आवश्यक'
+        });
+      }
+    }
+
+    return rows;
+  };
+
   const handleExportCurrentExcel = () => {
     if (!activeModule) {
       toast.error('कृपया प्रथम अहवाल प्रकार निवडा.');
@@ -600,17 +703,7 @@ const OpeningBalanceReportsMaster: React.FC = () => {
         toast.error('एक्सपोर्ट करण्यासाठी डेटा उपलब्ध नाही.');
         return;
       }
-      const rows = summaryData.modules.map((m, i) => ({
-        'अ.क्र.': i + 1,
-        'मॉड्यूल': m.titleMr,
-        'बाजू': m.balanceSide,
-        'एकूण खाती': m.accountCount,
-        'मॉड्यूल मुद्दल / शिल्लक (₹)': m.principalTotal,
-        'साचलेले व्याज / लाभांश / घसारा (₹)': m.secondaryTotal,
-        'GL लेजर ओपनिंग (₹)': m.glOpeningTotal,
-        'तफावत (₹)': m.hasGlComparison ? m.difference : 0,
-        'स्थिती': !m.hasGlComparison ? 'थेट GL' : m.isMatched ? 'जुळले' : 'तफावत'
-      }));
+      const rows = buildSummaryExcelRows(summaryData);
       const ws = buildTitledWorksheet('एकत्रित आरंभिक शिल्लक ताळमेळ अहवाल', rows, cutoffIso, activeFyCode);
       const wb = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb, ws, 'Opening Balance Summary');
@@ -661,17 +754,7 @@ const OpeningBalanceReportsMaster: React.FC = () => {
 
       const wbCutoffIso = asOfDate || activeSummary.effectiveCutoffDate || activeCutoffDateStr || new Date().toISOString().split('T')[0];
       const wb = XLSX.utils.book_new();
-      const summaryRows = activeSummary.modules.map((m, i) => ({
-        'अ.क्र.': i + 1,
-        'मॉड्यूल': m.titleMr,
-        'बाजू': m.balanceSide,
-        'एकूण खाती': m.accountCount,
-        'मॉड्यूल मुद्दल / शिल्लक (₹)': m.principalTotal,
-        'व्याज / लाभांश / घसारा (₹)': m.secondaryTotal,
-        'GL लेजर ओपनिंग (₹)': m.glOpeningTotal,
-        'तफावत (₹)': m.hasGlComparison ? m.difference : 0,
-        'स्थिती': !m.hasGlComparison ? 'थेट GL' : m.isMatched ? 'जुळले' : 'तफावत'
-      }));
+      const summaryRows = buildSummaryExcelRows(activeSummary);
       XLSX.utils.book_append_sheet(
         wb,
         buildTitledWorksheet('एकत्रित आरंभिक शिल्लक ताळमेळ अहवाल', summaryRows, wbCutoffIso, activeFyCode),
@@ -682,7 +765,7 @@ const OpeningBalanceReportsMaster: React.FC = () => {
       const bsParams: Record<string, any> = { openingOnly: true };
       if (branchId > 0) bsParams.branchId = branchId;
       if (financialYearId > 0) bsParams.financialYearId = financialYearId;
-      if (wbCutoffIso) bsParams.toDate = wbCutoffIso;
+      if (asOfDate) bsParams.toDate = asOfDate;
 
       const [bsRes, results] = await Promise.all([
         axios.get('/api/Reports/BalanceSheet', { params: bsParams }).then((r) => r.data).catch(() => null),
@@ -832,10 +915,20 @@ const OpeningBalanceReportsMaster: React.FC = () => {
             <div className="border-r border-slate-300 pr-2">
               <span className="text-slate-500 block text-[9.5px] uppercase font-bold">एकूण GL नावे शिल्लक (Total Dr)</span>
               <strong className="text-rose-800 font-mono text-xs">₹ {fmtCurrency(tb.totalDebit)}</strong>
+              {Number(tb.contraTotalAmount || 0) > 0 && tb.netBalanceSheetAssets !== undefined && (
+                <span className="block text-[9.5px] font-mono text-slate-600">
+                  ताळेबंद निव्वळ मालमत्ता: ₹ {fmtCurrency(tb.netBalanceSheetAssets)}
+                </span>
+              )}
             </div>
             <div className="border-r border-slate-300 pr-2">
               <span className="text-slate-500 block text-[9.5px] uppercase font-bold">एकूण GL जमा शिल्लक (Total Cr)</span>
               <strong className="text-emerald-800 font-mono text-xs">₹ {fmtCurrency(tb.totalCredit)}</strong>
+              {Number(tb.contraTotalAmount || 0) > 0 && tb.netBalanceSheetLiabilities !== undefined && (
+                <span className="block text-[9.5px] font-mono text-slate-600">
+                  ताळेबंद निव्वळ देयता: ₹ {fmtCurrency(tb.netBalanceSheetLiabilities)}
+                </span>
+              )}
             </div>
             <div>
               <span className="text-slate-500 block text-[9.5px] uppercase font-bold">ताळेबंद संतुलन (Dr vs Cr)</span>
@@ -850,6 +943,50 @@ const OpeningBalanceReportsMaster: React.FC = () => {
               )}
             </div>
           </div>
+          {Number(tb.contraTotalAmount || 0) > 0 && (
+            <div className="mt-2 pt-1.5 border-t border-indigo-200 bg-indigo-50/70 px-2.5 py-1.5 rounded flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[10.5px] font-medium text-indigo-950">
+                <strong>विपरीत (Contra) लेजर समायोजन:</strong> {tb.contraLedgerCount || 1} लेजरवर गटाच्या विरुद्ध बाजूची{' '}
+                <strong className="font-mono">₹ {fmtCurrency(tb.contraTotalAmount)}</strong> शिल्लक असल्याने आरंभिक ताळेबंदात निव्वळ बेरीज{' '}
+                <strong className="font-mono">₹ {fmtCurrency(tb.netBalanceSheetAssets)} (मालमत्ता)</strong> वि.{' '}
+                <strong className="font-mono">₹ {fmtCurrency(tb.netBalanceSheetLiabilities)} (देयता)</strong> अशी दिसते
+                {tb.contraLedgers && tb.contraLedgers.length > 0 && (
+                  <span className="text-indigo-800">
+                    {' '}— [{tb.contraLedgers.map((c) => `${c.ledgerName}: ₹${fmtCurrency(c.amount)} ${c.balanceType}`).join(', ')}]
+                  </span>
+                )}
+              </span>
+              <button
+                type="button"
+                onClick={() => handleModuleSwitch('branch-ledger', 'Contra')}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-700 hover:bg-indigo-800 text-white text-[10px] font-semibold transition-colors print:hidden"
+              >
+                विपरीत लेजर पहा <ChevronRight size={11} />
+              </button>
+            </div>
+          )}
+          {Number(tb.excludedIncomeExpenseCount || 0) > 0 && (
+            <div className="mt-2 pt-1.5 border-t border-rose-200 bg-rose-50/80 px-2.5 py-1.5 rounded flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[10.5px] font-semibold text-rose-900 flex items-center gap-1">
+                <AlertTriangle size={12} className="text-rose-700 shrink-0" />
+                <span>
+                  सावधान: {tb.excludedIncomeExpenseCount} उत्पन्न/खर्च (Income/Expense) लेजरवर आरंभिक शिल्लक आढळली — ही रक्कम आरंभिक ताळेबंदातून वगळली जाते!
+                  {tb.excludedIncomeExpenseLedgers && tb.excludedIncomeExpenseLedgers.length > 0 && (
+                    <span className="font-normal">
+                      {' '}({tb.excludedIncomeExpenseLedgers.map((x) => `${x.ledgerName}: ₹${fmtCurrency(x.amount)} ${x.balanceType}`).join(', ')})
+                    </span>
+                  )}
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={() => handleModuleSwitch('branch-ledger', 'Contra')}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-700 hover:bg-rose-800 text-white text-[10px] font-semibold transition-colors print:hidden"
+              >
+                लेजर तपासा <ChevronRight size={11} />
+              </button>
+            </div>
+          )}
           {!tb.isBalanced && (
             <div className="mt-2 pt-1.5 border-t border-amber-200 bg-amber-50/80 px-2.5 py-1.5 rounded flex flex-col gap-1 print:hidden">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -857,13 +994,22 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                   <AlertTriangle size={12} className="text-amber-700 shrink-0" />
                   {tb.shortfallSummary || 'आरंभिक तेरीज पत्रकातील काही ताळेबंद सदरांची शिल्लक भरणे बाकी आहे:'}
                 </span>
-                <button
-                  type="button"
-                  onClick={() => handleModuleSwitch('branch-ledger')}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-700 hover:bg-amber-800 text-white text-[10.5px] font-semibold transition-colors"
-                >
-                  शाखानिहाय व इतर लेजर OB तपासा <ChevronRight size={11} />
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleModuleSwitch('branch-ledger', 'Manual')}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white hover:bg-amber-100 text-amber-950 border border-amber-400 text-[10.5px] font-semibold transition-colors"
+                  >
+                    फक्त मॅन्युअल लेजर्स पहा
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleModuleSwitch('branch-ledger')}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-700 hover:bg-amber-800 text-white text-[10.5px] font-semibold transition-colors"
+                  >
+                    सर्व लेजर OB तपासा <ChevronRight size={11} />
+                  </button>
+                </div>
               </div>
               {tb.missingBalanceSheetHints && tb.missingBalanceSheetHints.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
@@ -968,6 +1114,12 @@ const OpeningBalanceReportsMaster: React.FC = () => {
             <div className="border-r border-slate-300 pr-2">
               <span className="text-slate-500 block text-[9.5px] uppercase font-bold">एकूण नोंदी</span>
               <strong className="text-primary font-mono text-xs">{filteredRows.length.toLocaleString('en-IN')}</strong>
+              {isBranchLedger && t.manualCount !== undefined && (
+                <span className="block text-[9.5px] font-medium text-slate-600">
+                  मॅन्युअल: {t.manualCount || 0} • सिंक: {t.autoSyncCount || 0}
+                  {Number(t.contraCount || 0) > 0 ? ` • विपरीत: ${t.contraCount}` : ''}
+                </span>
+              )}
               {moduleData.isAsOfMode && moduleData.effectiveCutoffDate && (
                 <span className="block text-[9.5px] font-medium text-amber-800">
                   {formatDisplayDate(moduleData.effectiveCutoffDate)} अखेर (As-Of)
@@ -1268,6 +1420,9 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                         मुद्दल ₹{fmtCurrency(Number(m.rawPrincipalTotal || 0))} + व्याज ₹{fmtCurrency(Number(m.capitalizedInterestTotal || 0))}
                       </div>
                     )}
+                    {m.moduleKey === 'branch-ledger' && (
+                      <div className="text-[9px] font-normal text-rose-700">एकूण नावे (Total Dr)</div>
+                    )}
                   </td>
                   <td className="border border-slate-900 py-1 px-2 text-right font-mono text-[#7C2418]">
                     {m.secondaryTotal > 0 ? (
@@ -1288,7 +1443,10 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                     )}
                   </td>
                   <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-amber-950 bg-amber-50/40">
-                    ₹ {fmtCurrency(m.glOpeningTotal)}
+                    <div>₹ {fmtCurrency(m.glOpeningTotal)}</div>
+                    {m.moduleKey === 'branch-ledger' && (
+                      <div className="text-[9px] font-normal text-emerald-800">एकूण जमा (Total Cr)</div>
+                    )}
                   </td>
                   <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold">
                     {!m.hasGlComparison ? (
@@ -1959,7 +2117,36 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                     <td className="border border-slate-900 py-1 px-2">{r.branchName}</td>
                     <td className="border border-slate-900 py-1 px-2 text-center font-mono">{r.yearCode}</td>
                     <td className="border border-slate-900 py-1 px-2 text-slate-700">{r.groupName}</td>
-                    <td className="border border-slate-900 py-1 px-2 font-semibold">{r.ledgerName}</td>
+                    <td className="border border-slate-900 py-1 px-2 font-semibold">
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span>{r.ledgerName}</span>
+                        {activeModule === 'branch-ledger' && r.entrySource === 'AutoSync' && (
+                          <span className="inline-block px-1.5 py-0.2 rounded bg-blue-50 text-blue-800 border border-blue-200 text-[9px] font-bold print:hidden">
+                            सिंक (Sub-Ledger)
+                          </span>
+                        )}
+                        {activeModule === 'branch-ledger' && r.entrySource === 'Manual' && (
+                          <span className="inline-block px-1.5 py-0.2 rounded bg-amber-50 text-amber-900 border border-amber-300 text-[9px] font-bold print:hidden">
+                            मॅन्युअल / ताळेबंद
+                          </span>
+                        )}
+                        {activeModule === 'branch-ledger' && r.entrySource === 'AsOfPnl' && (
+                          <span className="inline-block px-1.5 py-0.2 rounded bg-purple-50 text-purple-800 border border-purple-200 text-[9px] font-bold print:hidden">
+                            नफा-तोटा समायोजन
+                          </span>
+                        )}
+                        {r.isContra && (
+                          <span className="inline-block px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-800 border border-indigo-300 text-[9px] font-bold">
+                            विपरीत (Contra)
+                          </span>
+                        )}
+                        {r.isExcludedIncomeExpense && (
+                          <span className="inline-block px-1.5 py-0.2 rounded bg-rose-50 text-rose-800 border border-rose-300 text-[9px] font-bold">
+                            ताळेबंदातून वगळले ({r.rootNature})
+                          </span>
+                        )}
+                      </div>
+                    </td>
                     <td className="border border-slate-900 py-1 px-2 text-center text-[10px]">{r.nature}</td>
                     <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-rose-800 bg-rose-50/20">
                       {r.debitAmount > 0 ? fmtCurrency(r.debitAmount) : '-'}
@@ -2157,16 +2344,29 @@ const OpeningBalanceReportsMaster: React.FC = () => {
           {/* Status Filter */}
           {activeMeta?.hasStatus && (
             <div className="flex items-center gap-1 bg-slate-50 border border-slate-300 rounded-md px-2 py-1">
-              <label className="text-[10.5px] text-slate-600 font-semibold whitespace-nowrap">स्थिती:</label>
+              <label className="text-[10.5px] text-slate-600 font-semibold whitespace-nowrap">
+                {activeModule === 'branch-ledger' ? 'लेजर प्रकार:' : 'स्थिती:'}
+              </label>
               <select
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value)}
                 className="h-5 text-[11px] border-none bg-transparent focus:ring-0 p-0 text-slate-800 font-semibold cursor-pointer"
               >
-                <option value="ALL">सर्व</option>
-                <option value="Active">Active</option>
-                {activeModule !== 'loan' && activeModule !== 'share' && <option value="Matured">Matured</option>}
-                <option value="Closed">{activeModule === 'loan' ? 'Closed / OTS' : 'Closed'}</option>
+                {activeModule === 'branch-ledger' ? (
+                  <>
+                    <option value="ALL">सर्व लेजर्स</option>
+                    <option value="Manual">फक्त मॅन्युअल / ताळेबंद</option>
+                    <option value="AutoSync">फक्त सिंक (Sub-Ledger)</option>
+                    <option value="Contra">विपरीत / उत्पन्न-खर्च (Contra)</option>
+                  </>
+                ) : (
+                  <>
+                    <option value="ALL">सर्व</option>
+                    <option value="Active">Active</option>
+                    {activeModule !== 'loan' && activeModule !== 'share' && <option value="Matured">Matured</option>}
+                    <option value="Closed">{activeModule === 'loan' ? 'Closed / OTS' : 'Closed'}</option>
+                  </>
+                )}
               </select>
             </div>
           )}
@@ -2245,7 +2445,7 @@ const OpeningBalanceReportsMaster: React.FC = () => {
           embedded={true}
           branchIdOverride={branchId}
           financialYearIdOverride={financialYearId > 0 ? financialYearId : undefined}
-          asOfDateOverride={activeCutoffDateStr || undefined}
+          asOfDateOverride={asOfDate || undefined}
           signatureTierOverride={signatureTier === '4-tier' ? '4-tier' : '3-tier'}
           refreshToken={bsRefreshToken}
           sansthaDetailOverride={sansthaDetail}

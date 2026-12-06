@@ -156,11 +156,30 @@ namespace Bhisi.Api.Controllers
             public decimal PendingAmount => Math.Max(0m, TotalAmount - RemittedAmount);
         }
 
+        /// <summary>
+        /// Returns cash PigmyCollections that belong to the Agent's doorstep remittance cycle
+        /// (excludes OPENING_IMPORT and direct branch counter/bulk sheet entries that already generated their own REC-PG-* voucher).
+        /// </summary>
+        private IQueryable<PigmyCollection> BuildAgentRemittableCashPigmyQuery(int agentId)
+        {
+            var depositVoucherIdsQuery = _context.PigmyAgentCashDeposits
+                .Where(d => d.AgentId == agentId && d.VoucherId.HasValue)
+                .Select(d => d.VoucherId!.Value);
+
+            return _context.PigmyCollections
+                .Where(c => c.AgentId == agentId &&
+                            c.CollectionAmount > 0 &&
+                            c.CollectionSource != "OPENING_IMPORT" &&
+                            (c.PaymentMode == null || c.PaymentMode == "" || c.PaymentMode.ToUpper() == "CASH") &&
+                            (c.RemittanceDepositId != null ||
+                             !c.IsVoucherGenerated ||
+                             c.VoucherId == null ||
+                             depositVoucherIdsQuery.Contains(c.VoucherId.Value)));
+        }
+
         private async Task<List<DayAllocationItem>> ComputeAgentDayAllocations(int agentId)
         {
-            var pigmyDaily = await _context.PigmyCollections
-                .Where(c => c.AgentId == agentId && c.CollectionAmount > 0 &&
-                            (c.PaymentMode == null || c.PaymentMode == "" || c.PaymentMode.ToUpper() == "CASH"))
+            var pigmyDaily = await BuildAgentRemittableCashPigmyQuery(agentId)
                 .GroupBy(c => c.CollectionDate.Date)
                 .Select(g => new { Date = g.Key, Count = g.Count(), Amount = g.Sum(x => x.CollectionAmount) })
                 .ToListAsync();
@@ -273,16 +292,13 @@ namespace Bhisi.Api.Controllers
                 .Where(s => s.Status == "Active")
                 .ToListAsync();
 
-            var rangePigmyCols = await _context.PigmyCollections
+            var rangePigmyCols = await BuildAgentRemittableCashPigmyQuery(agentId)
                 .AsNoTracking()
                 .Include(c => c.PigmyAccount)
                     .ThenInclude(a => a!.PigmyScheme)
                         .ThenInclude(s => s!.PigmyLiabilityLedger)
-                .Where(c => c.AgentId == agentId &&
-                            c.CollectionDate.Date >= effectiveFromDate &&
-                            c.CollectionDate.Date <= effectiveToDate &&
-                            c.CollectionAmount > 0 &&
-                            (c.PaymentMode == null || c.PaymentMode == "" || c.PaymentMode.ToUpper() == "CASH"))
+                .Where(c => c.CollectionDate.Date >= effectiveFromDate &&
+                            c.CollectionDate.Date <= effectiveToDate)
                 .ToListAsync();
 
             if (!rangePigmyCols.Any())
@@ -418,9 +434,8 @@ namespace Bhisi.Api.Controllers
             var effectiveToDate = (toDate ?? date ?? DateTime.Today).Date;
 
             // Total Historical Cash Collections across all products (Before deposit date)
-            var historicalPigmy = await _context.PigmyCollections
-                .Where(c => c.AgentId == agentId && c.CollectionDate.Date < effectiveDepositDate &&
-                            (c.PaymentMode == null || c.PaymentMode == "" || c.PaymentMode.ToUpper() == "CASH"))
+            var historicalPigmy = await BuildAgentRemittableCashPigmyQuery(agentId)
+                .Where(c => c.CollectionDate.Date < effectiveDepositDate)
                 .SumAsync(c => (decimal?)c.CollectionAmount) ?? 0m;
             var historicalLoan = await _context.LoanCollections
                 .Where(c => c.AgentID == agentId && c.CollectionSource == "AGENT_MOBILE" && c.CollectionDate.Date < effectiveDepositDate &&
@@ -442,9 +457,8 @@ namespace Bhisi.Api.Controllers
                 .SumAsync(d => (decimal?)d.Amount) ?? 0m;
 
             // Today's Cash Collection on deposit date across all products
-            var todaysPigmy = await _context.PigmyCollections
-                .Where(c => c.AgentId == agentId && c.CollectionDate.Date == effectiveDepositDate &&
-                            (c.PaymentMode == null || c.PaymentMode == "" || c.PaymentMode.ToUpper() == "CASH"))
+            var todaysPigmy = await BuildAgentRemittableCashPigmyQuery(agentId)
+                .Where(c => c.CollectionDate.Date == effectiveDepositDate)
                 .SumAsync(c => (decimal?)c.CollectionAmount) ?? 0m;
             var todaysLoan = await _context.LoanCollections
                 .Where(c => c.AgentID == agentId && c.CollectionSource == "AGENT_MOBILE" && c.CollectionDate.Date == effectiveDepositDate &&
@@ -468,9 +482,8 @@ namespace Bhisi.Api.Controllers
             var openingBalance = historicalCollections - historicalDeposits;
             var closingBalance = openingBalance + todaysCollection - todaysDeposit;
 
-            var pigmyRangeAmount = await _context.PigmyCollections
-                .Where(c => c.AgentId == agentId && c.CollectionDate.Date >= effectiveFromDate && c.CollectionDate.Date <= effectiveToDate &&
-                            (c.PaymentMode == null || c.PaymentMode == "" || c.PaymentMode.ToUpper() == "CASH"))
+            var pigmyRangeAmount = await BuildAgentRemittableCashPigmyQuery(agentId)
+                .Where(c => c.CollectionDate.Date >= effectiveFromDate && c.CollectionDate.Date <= effectiveToDate)
                 .SumAsync(c => (decimal?)c.CollectionAmount) ?? 0m;
             var loanRangeAmount = await _context.LoanCollections
                 .Where(c => c.AgentID == agentId && c.CollectionSource == "AGENT_MOBILE" && c.CollectionDate.Date >= effectiveFromDate && c.CollectionDate.Date <= effectiveToDate &&
@@ -513,9 +526,8 @@ namespace Bhisi.Api.Controllers
             bool isFullyRemitted = (rangeTotalCollected > 0 && totalPendingRangeAmount == 0);
 
             // Total Pending Cash up to deposit date across all time (all products)
-            var allPigmyUpToDeposit = await _context.PigmyCollections
-                .Where(c => c.AgentId == agentId && c.CollectionDate.Date <= effectiveDepositDate &&
-                            (c.PaymentMode == null || c.PaymentMode == "" || c.PaymentMode.ToUpper() == "CASH"))
+            var allPigmyUpToDeposit = await BuildAgentRemittableCashPigmyQuery(agentId)
+                .Where(c => c.CollectionDate.Date <= effectiveDepositDate)
                 .SumAsync(c => (decimal?)c.CollectionAmount) ?? 0m;
             var allLoanUpToDeposit = await _context.LoanCollections
                 .Where(c => c.AgentID == agentId && c.CollectionSource == "AGENT_MOBILE" && c.CollectionDate.Date <= effectiveDepositDate &&
@@ -660,9 +672,8 @@ namespace Bhisi.Api.Controllers
             }
 
             // Calculate current holding for validation across ALL doorstep cash products (Pigmy + Loan + Saving + RD)
-            var historicalPigmyHold = await _context.PigmyCollections
-                .Where(c => c.AgentId == request.AgentId && c.CollectionDate.Date <= request.DepositDate.Date &&
-                            (c.PaymentMode == null || c.PaymentMode == "" || c.PaymentMode.ToUpper() == "CASH"))
+            var historicalPigmyHold = await BuildAgentRemittableCashPigmyQuery(request.AgentId)
+                .Where(c => c.CollectionDate.Date <= request.DepositDate.Date)
                 .SumAsync(c => (decimal?)c.CollectionAmount) ?? 0m;
             var historicalLoanHold = await _context.LoanCollections
                 .Where(c => c.AgentID == request.AgentId && c.CollectionSource == "AGENT_MOBILE" && c.CollectionDate.Date <= request.DepositDate.Date &&
@@ -918,16 +929,12 @@ namespace Bhisi.Api.Controllers
                         .ToListAsync();
                     var schemeById = allPigmySchemes.ToDictionary(s => s.PigmySchemeID, s => s);
 
-                    var allAgentPigmyColsUpToDeposit = await _context.PigmyCollections
+                    var allAgentPigmyColsUpToDeposit = await BuildAgentRemittableCashPigmyQuery(request.AgentId)
                         .Include(c => c.PigmyAccount)
                             .ThenInclude(a => a!.PigmyScheme)
                                 .ThenInclude(s => s!.PigmyLiabilityLedger)
-                        .Where(c => c.AgentId == request.AgentId &&
-                                    c.CollectionAmount > 0 &&
-                                    c.CollectionDate.Date <= request.DepositDate.Date &&
-                                    c.CollectionDate.Date > new DateTime(2026, 3, 31) &&
-                                    c.CollectionSource != "OPENING_IMPORT" &&
-                                    (c.PaymentMode == null || c.PaymentMode == "" || c.PaymentMode.ToUpper() == "CASH"))
+                        .Where(c => c.CollectionDate.Date <= request.DepositDate.Date &&
+                                    c.CollectionDate.Date > new DateTime(2026, 3, 31))
                         .OrderBy(c => c.CollectionDate)
                         .ThenBy(c => c.CollectionId)
                         .ToListAsync();
@@ -1328,7 +1335,9 @@ namespace Bhisi.Api.Controllers
                     var oldVouchers = await _context.Vouchers
                         .Include(v => v.VoucherDetails)
                         .Where(v => supersededVoucherIds.Contains(v.VoucherID) &&
+                                    v.Status != "Approved" &&
                                     v.VoucherNo != null &&
+                                    !v.VoucherNo.StartsWith("REC-PG-") &&
                                     !v.VoucherNo.Contains("-AGT-") &&
                                     !v.VoucherNo.Contains("-OP-"))
                         .ToListAsync();

@@ -564,6 +564,7 @@ const VoucherPosting: React.FC<VoucherPostingProps> = ({ onNavigate }) => {
     const isPigmyCollection =
       vNo.startsWith('REC-PG-') ||
       v.narration?.includes('पिग्मी वसुली') ||
+      v.narration?.includes('पिग्मी दैनिक बल्क') ||
       narr.includes('pigmy collection');
 
     // 9. Share Capital & Members

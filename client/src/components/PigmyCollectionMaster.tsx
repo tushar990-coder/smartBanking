@@ -81,6 +81,11 @@ interface CollectionHistory {
   collectionDate: string;
   collectionAmount: number;
   collectionSource: string;
+  paymentMode?: string;
+  isVoucherGenerated?: boolean;
+  voucherId?: number | null;
+  voucherNo?: string | null;
+  voucherStatus?: string | null;
   pigmyAccountNo: string;
   customerName?: string;
   agentName: string;
@@ -98,6 +103,12 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
   const isPassingMode = propIsPassingMode ?? (queryParams.get('passingMode') === 'true');
 
   const [passingVoucherData, setPassingVoucherData] = useState<any>(null);
+  const [passingCollections, setPassingCollections] = useState<any[]>([]);
+  const [isBulkPassingVoucher, setIsBulkPassingVoucher] = useState<boolean>(false);
+  const [lastVoucherSuccessBanner, setLastVoucherSuccessBanner] = useState<{
+    message: string;
+    voucherNo?: string;
+  } | null>(null);
   const [passingLoading, setPassingLoading] = useState<boolean>(false);
   const [passingActionLoading, setPassingActionLoading] = useState<boolean>(false);
   const [rejectModalOpen, setRejectModalOpen] = useState<boolean>(false);
@@ -133,9 +144,13 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
     setPassingLoading(true);
     try {
       const res = await api.get(`/api/PigmyCollections/by-voucher/${vId}`);
-      const { collection, account, agent, voucher } = res.data;
+      const { collection, collections, isBulkVoucher, account, agent, voucher } = res.data;
       setPassingVoucherData(voucher);
-      setActiveTab('manual');
+      const colList = Array.isArray(collections) ? collections : (collection ? [collection] : []);
+      setPassingCollections(colList);
+      const bulkFlag = Boolean(isBulkVoucher) || colList.length > 1;
+      setIsBulkPassingVoucher(bulkFlag);
+      setActiveTab(bulkFlag ? 'bulk' : 'manual');
 
       if (account) {
         setManualForm({
@@ -169,7 +184,7 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
     if (!window.confirm('आपण खात्रीपूर्वक हे पिग्मी कलेक्शन व्हाउचर मंजूर व पास करू इच्छिता?')) return;
     setPassingActionLoading(true);
     try {
-      await api.post('/api/VoucherPosting/Post', [voucherId]);
+      await api.post('/api/VoucherPosting/Post', { voucherIds: [voucherId] });
       toast.success('व्हाउचर यशस्वीरीत्या मंजूर व पास करण्यात आले!');
       if (onNavigate) {
         onNavigate('voucher-posting');
@@ -926,7 +941,12 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
       };
 
       const res = await api.post('/api/PigmyCollections/BulkManual', payload);
-      toast.success(res.data.message || 'कलेक्शन यशस्वीरीत्या जमा झाले!');
+      const successText = res.data?.message || 'कलेक्शन यशस्वीरीत्या जमा झाले!';
+      toast.success(successText, { duration: 6000 });
+      setLastVoucherSuccessBanner({
+        message: successText,
+        voucherNo: res.data?.voucherNo
+      });
       
       // Reset sheet entries & refresh data
       setBulkAmounts({});
@@ -1800,7 +1820,13 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
       };
 
       const res = await api.post('/api/PigmyCollections/Manual', payload);
-      toast.success(`कलेक्शन सेव्ह झाले! पावती क्र.: ${res.data.receiptNo}`);
+      const vNo = res.data?.voucherNo;
+      const msg = res.data?.message || `कलेक्शन सेव्ह झाले! पावती क्र.: ${res.data?.receiptNo}${vNo ? ` | व्हाउचर क्र.: ${vNo}` : ''}`;
+      toast.success(msg, { duration: 6000 });
+      setLastVoucherSuccessBanner({
+        message: msg,
+        voucherNo: vNo
+      });
       setManualForm({ ...manualForm, collectionAmount: '', pigmyAccountId: '' });
       fetchHistory();
       fetchAccounts();
@@ -1946,6 +1972,79 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
         </div>
       )}
       
+      {/* Bulk Voucher Account Breakdown in Passing Mode */}
+      {isPassingMode && isBulkPassingVoucher && passingCollections.length > 0 && (
+        <div className="bg-white border-2 border-amber-400 rounded-xl p-3 shadow-xs space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-amber-200">
+            <div className="font-bold text-[#5A1A14] text-xs">
+              📋 दैनिक बल्क व्हाउचर खातेनिहाय तपशील ({passingCollections.length} खाती)
+            </div>
+            <div className="font-mono font-extrabold text-emerald-800 text-xs">
+              एकूण रक्कम: ₹ {passingCollections.reduce((s, c) => s + Number(c.collectionAmount || 0), 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+            </div>
+          </div>
+          <div className="overflow-x-auto max-h-80 border border-gray-200 rounded-sm">
+            <table className="w-full text-[11px] text-left border-collapse leading-tight">
+              <thead className="bg-[#5A1A14] text-amber-50 font-bold">
+                <tr>
+                  <th className="py-1.5 px-2 text-center w-10">#</th>
+                  <th className="py-1.5 px-2">पावती क्र.</th>
+                  <th className="py-1.5 px-2">खाते क्रमांक</th>
+                  <th className="py-1.5 px-2">खातेदाराचे नाव</th>
+                  <th className="py-1.5 px-2">पिग्मी योजना</th>
+                  <th className="py-1.5 px-2 text-center">माध्यम</th>
+                  <th className="py-1.5 px-2 text-right">जमा रक्कम (₹)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-amber-100">
+                {passingCollections.map((c, idx) => (
+                  <tr key={c.collectionId || idx} className="hover:bg-amber-50/40">
+                    <td className="py-1 px-2 text-center font-mono">{idx + 1}</td>
+                    <td className="py-1 px-2 font-mono font-semibold text-gray-800">{c.receiptNo}</td>
+                    <td className="py-1 px-2 font-mono font-bold text-primary">
+                      {c.accountNo}
+                      {c.legacyAccountNumber ? <span className="text-[10px] text-amber-800 ml-1">(जुना: {c.legacyAccountNumber})</span> : null}
+                    </td>
+                    <td className="py-1 px-2 font-semibold text-gray-900">{c.customerName || '-'}</td>
+                    <td className="py-1 px-2 text-gray-700">{c.schemeName || '-'}</td>
+                    <td className="py-1 px-2 text-center font-mono text-[10px]">{c.paymentMode || 'CASH'}</td>
+                    <td className="py-1 px-2 text-right font-mono font-bold text-emerald-700">
+                      ₹ {Number(c.collectionAmount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Last Generated Voucher Banner with Quick Link to Voucher Passing */}
+      {!isPassingMode && lastVoucherSuccessBanner && (activeTab === 'bulk' || activeTab === 'manual') && (
+        <div className="bg-emerald-50 border-2 border-emerald-500 rounded-xl px-3.5 py-2.5 text-emerald-950 flex flex-wrap items-center justify-between gap-2 shadow-2xs">
+          <div className="flex items-center gap-2 font-bold text-xs">
+            <CheckCircleIcon className="w-5 h-5 text-emerald-600 shrink-0" />
+            <span>{lastVoucherSuccessBanner.message}</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onNavigate ? onNavigate('voucher-posting') : (window.location.href = '/voucher/posting')}
+              className="text-[11px] bg-emerald-700 hover:bg-emerald-800 text-white px-3 py-1 rounded-sm font-bold cursor-pointer transition-colors shadow-xs"
+            >
+              🧾 व्हाउचर पासिंगवर जा ➔
+            </button>
+            <button
+              type="button"
+              onClick={() => setLastVoucherSuccessBanner(null)}
+              className="text-xs font-bold text-emerald-800 hover:text-black px-1 cursor-pointer"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Outer Aurora Container */}
       <div className="bg-white/95 backdrop-blur-md rounded-2xl shadow-[0_8px_28px_rgba(124,36,24,0.09)] border border-amber-200/75 overflow-hidden flex flex-col">
         
@@ -3871,6 +3970,7 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
           if (!q) return true;
           return (
             (item.receiptNo || '').toLowerCase().includes(q) ||
+            (item.voucherNo || '').toLowerCase().includes(q) ||
             (item.pigmyAccountNo || '').toLowerCase().includes(q) ||
             (item.customerName || '').toLowerCase().includes(q) ||
             (item.agentName || '').toLowerCase().includes(q)
@@ -3932,13 +4032,14 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
                   <th className="py-1.5 px-2.5 whitespace-nowrap">ग्राहक (Customer)</th>
                   <th className="py-1.5 px-2.5 whitespace-nowrap">एजंट (Agent)</th>
                   <th className="py-1.5 px-2.5 text-right whitespace-nowrap">जमा रक्कम (Amount ₹)</th>
+                  <th className="py-1.5 px-2.5 text-center whitespace-nowrap">व्हाउचर क्र. / स्थिती</th>
                   <th className="py-1.5 px-2.5 text-center whitespace-nowrap">माध्यम (Source)</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-amber-100 text-xs">
                 {paginatedHistory.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="py-8 text-center text-gray-500 font-medium">
+                    <td colSpan={8} className="py-8 text-center text-gray-500 font-medium">
                       कोणताही इतिहास सापडला नाही.
                     </td>
                   </tr>
@@ -3952,6 +4053,22 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
                       <td className="py-1 px-2.5 font-semibold text-gray-700 align-middle">{item.agentName}</td>
                       <td className="py-1 px-2.5 text-right font-mono font-bold text-emerald-700 align-middle">
                         ₹ {item.collectionAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                      </td>
+                      <td className="py-1 px-2.5 text-center align-middle">
+                        {item.voucherNo ? (
+                          <div className="inline-flex flex-col items-center gap-0.5">
+                            <span className="font-mono font-bold text-[10px] text-slate-800">{item.voucherNo}</span>
+                            <span className={`px-1.5 py-0.2 rounded text-[9px] font-bold ${
+                              item.voucherStatus === 'Approved'
+                                ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                                : 'bg-amber-100 text-amber-800 border border-amber-200'
+                            }`}>
+                              {item.voucherStatus === 'Approved' ? 'पास झाले (Daybook)' : 'पासिंग प्रलंबित'}
+                            </span>
+                          </div>
+                        ) : (
+                          <span className="text-[10px] text-gray-400">एजंट डे-बुक प्रलंबित</span>
+                        )}
                       </td>
                       <td className="py-1 px-2.5 text-center align-middle">
                         <span className={`px-2 py-0.5 rounded-sm text-[10px] font-bold ${

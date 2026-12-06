@@ -45,9 +45,19 @@ namespace Bhisi.Api.Services
 
             decimal maxLimit = agent.MaxCashLimit > 0 ? agent.MaxCashLimit : 20000.00m;
 
-            // 1. Total CASH collections by Agent across ALL products (Pigmy, Loan, Saving, RD)
+            // 1. Total CASH collections by Agent across ALL doorstep products (excluding direct branch counter/bulk vouchered rows & opening imports)
+            var depositVoucherIdsQuery = _context.PigmyAgentCashDeposits
+                .Where(d => d.AgentId == agentId && d.VoucherId.HasValue)
+                .Select(d => d.VoucherId!.Value);
+
             var totalPigmyCash = await _context.PigmyCollections
-                .Where(c => c.AgentId == agentId && (c.PaymentMode == null || c.PaymentMode == "" || c.PaymentMode.ToUpper() == "CASH"))
+                .Where(c => c.AgentId == agentId &&
+                            c.CollectionSource != "OPENING_IMPORT" &&
+                            (c.PaymentMode == null || c.PaymentMode == "" || c.PaymentMode.ToUpper() == "CASH") &&
+                            (c.RemittanceDepositId != null ||
+                             !c.IsVoucherGenerated ||
+                             c.VoucherId == null ||
+                             depositVoucherIdsQuery.Contains(c.VoucherId.Value)))
                 .SumAsync(c => (decimal?)c.CollectionAmount) ?? 0m;
 
             var totalLoanCash = await _context.LoanCollections

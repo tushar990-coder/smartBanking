@@ -30,7 +30,9 @@ namespace Bhisi.Api.Controllers
             public decimal OpeningBalance { get; set; }
             public string OpeningBalanceType { get; set; } = string.Empty;
             public string? AccountType { get; set; }
+            public int GroupID { get; set; }
             public string? GroupName { get; set; }
+            public string? NatureOfGroup { get; set; }
             public string? LedgerName { get; set; }
         }
 
@@ -147,7 +149,9 @@ namespace Bhisi.Api.Controllers
                         l.LedgerID,
                         l.LedgerName,
                         l.AccountType,
-                        GroupName = l.AccountGroup != null ? l.AccountGroup.GroupName : null
+                        l.GroupID,
+                        GroupName = l.AccountGroup != null ? l.AccountGroup.GroupName : null,
+                        NatureOfGroup = l.AccountGroup != null ? l.AccountGroup.NatureOfGroup : null
                     })
                     .ToListAsync();
 
@@ -172,7 +176,9 @@ namespace Bhisi.Api.Controllers
                         OpeningBalance = absAmt,
                         OpeningBalanceType = netDr >= 0m ? "Dr" : "Cr",
                         AccountType = l.AccountType,
+                        GroupID = l.GroupID,
                         GroupName = l.GroupName,
+                        NatureOfGroup = l.NatureOfGroup,
                         LedgerName = l.LedgerName
                     });
                 }
@@ -194,7 +200,9 @@ namespace Bhisi.Api.Controllers
                     OpeningBalance = b.OpeningBalance,
                     OpeningBalanceType = b.OpeningBalanceType ?? string.Empty,
                     AccountType = b.Ledger != null ? b.Ledger.AccountType : null,
+                    GroupID = b.Ledger != null ? b.Ledger.GroupID : 0,
                     GroupName = b.Ledger != null && b.Ledger.AccountGroup != null ? b.Ledger.AccountGroup.GroupName : null,
+                    NatureOfGroup = b.Ledger != null && b.Ledger.AccountGroup != null ? b.Ledger.AccountGroup.NatureOfGroup : null,
                     LedgerName = b.Ledger != null ? b.Ledger.LedgerName : null
                 })
                 .ToListAsync();
@@ -273,30 +281,12 @@ namespace Bhisi.Api.Controllers
                     effectiveCutoffDate,
                     useAsOfSnapshot);
 
-                // 1. Saving OB (SQL COUNT + SUM)
-                var savingQuery = _context.SavingAccountMasters.AsNoTracking().Where(s => s.IsLegacyAccount);
-                if (effBranchId.HasValue) savingQuery = savingQuery.Where(s => s.BranchID == effBranchId.Value);
-                var savingAgg = await savingQuery
-                    .GroupBy(_ => 1)
-                    .Select(g => new
-                    {
-                        Count = g.Count(),
-                        Principal = g.Sum(s => s.OpeningBalance)
-                    })
-                    .FirstOrDefaultAsync();
-                var savingDistinctLedgers = await savingQuery
-                    .Where(s => s.LedgerID > 0)
-                    .Select(s => s.LedgerID)
-                    .Distinct()
-                    .ToListAsync();
-                var savingLedgerIds = await _context.SavingInterestSettings.AsNoTracking()
-                    .Select(s => s.SavingLiabilityLedgerID ?? s.LedgerID ?? 0)
-                    .Where(id => id > 0)
-                    .Distinct()
-                    .ToListAsync();
-                savingLedgerIds.AddRange(savingDistinctLedgers);
-                int savingCount = savingAgg?.Count ?? 0;
-                decimal savingPrincipal = savingAgg?.Principal ?? 0m;
+                // 1. Saving OB (Initial 31/03 Snapshot + Custom As-Of / Multi-Year Snapshot)
+                var savingSnapshots = await SavingOpeningQueryHelper.GetSnapshotsAsync(
+                    _context, effBranchId, effectiveCutoffDate, initialCutoffDate, useAsOfSnapshot);
+                var savingLedgerIds = await SavingOpeningQueryHelper.ResolveSavingLiabilityLedgerIdsAsync(_context);
+                int savingCount = savingSnapshots.Count;
+                decimal savingPrincipal = Math.Round(savingSnapshots.Sum(s => s.OpeningBalance), 2, MidpointRounding.AwayFromZero);
                 decimal savingGl = SumGlBySide(branchLedgerObs, savingLedgerIds, "Cr");
 
                 // 2. FD OB (Initial OB + Multi-Year / Custom As-Of Snapshot with Two-Head Interest Split & Dual GL Reconciliation)
@@ -440,10 +430,16 @@ namespace Bhisi.Api.Controllers
                 decimal totalGlCr = Math.Round(activeLedgerObs.Where(b => string.Equals(b.OpeningBalanceType, "Cr", StringComparison.OrdinalIgnoreCase)).Sum(b => b.OpeningBalance), 2);
                 decimal glTrialDiff = Math.Round(totalGlDr - totalGlCr, 2);
 
-                // 12. Customer OB (SQL COUNT + SUM)
+                // 12. Customer OB (SQL COUNT + SUM using Account BranchID ?? Customer.BranchID)
                 var custObQuery = _context.CustomerOpeningBalances.AsNoTracking().Where(c => c.Amount > 0);
                 if (effBranchId.HasValue)
-                    custObQuery = custObQuery.Where(c => c.Customer != null && c.Customer.BranchID == effBranchId.Value);
+                {
+                    int targetBranch = effBranchId.Value;
+                    custObQuery = custObQuery.Where(c =>
+                        (c.BranchID.HasValue && c.BranchID.Value > 0
+                            ? c.BranchID.Value
+                            : (c.Customer != null && c.Customer.BranchID > 0 ? c.Customer.BranchID : 1)) == targetBranch);
+                }
                 var custObAgg = await custObQuery
                     .GroupBy(_ => 1)
                     .Select(g => new
@@ -653,65 +649,50 @@ namespace Bhisi.Api.Controllers
                 {
                     case "saving":
                     {
-                        var baseQ = _context.SavingAccountMasters.AsNoTracking().Where(s => s.IsLegacyAccount);
-                        if (effBranchId.HasValue) baseQ = baseQ.Where(s => s.BranchID == effBranchId.Value);
+                        var allSavingSnapshots = await SavingOpeningQueryHelper.GetSnapshotsAsync(
+                            _context, effBranchId, effectiveCutoffDate, initialCutoffDate, useAsOfSnapshot);
 
-                        var filterOptions = await baseQ
-                            .GroupBy(s => new
-                            {
-                                Id = s.SavingSchemeID ?? s.LedgerID,
-                                Name = s.SavingScheme != null
-                                    ? s.SavingScheme.SchemeName
-                                    : (s.Ledger != null ? s.Ledger.LedgerName : "बचत खाते")
-                            })
+                        var filterOptions = allSavingSnapshots
+                            .GroupBy(s => new { Id = s.SchemeOrLedgerID, Name = s.SchemeName })
                             .Select(g => new { id = g.Key.Id, name = g.Key.Name ?? "बचत खाते", count = g.Count() })
                             .OrderBy(x => x.name)
-                            .ToListAsync();
+                            .ToList();
 
-                        var q = baseQ;
+                        IEnumerable<SavingOpeningSnapshotRow> filtered = allSavingSnapshots;
                         if (schemeId.HasValue && schemeId.Value > 0)
-                            q = q.Where(s => (s.SavingSchemeID ?? s.LedgerID) == schemeId.Value);
+                            filtered = filtered.Where(s => s.SchemeOrLedgerID == schemeId.Value);
+
                         if (hasStatusFilter)
                         {
-                            q = statusLower == "active"
-                                ? q.Where(s => s.Status == null || s.Status == "" || s.Status.ToLower() == "active")
-                                : q.Where(s => s.Status != null && s.Status.ToLower() == statusLower);
+                            if (statusLower == "closed")
+                            {
+                                filtered = filtered.Where(s =>
+                                    string.Equals(s.StatusAsOf, "Closed", StringComparison.OrdinalIgnoreCase) ||
+                                    string.Equals(s.CurrentStatus, "Closed", StringComparison.OrdinalIgnoreCase));
+                            }
+                            else if (statusLower == "active")
+                            {
+                                filtered = filtered.Where(s =>
+                                    string.IsNullOrWhiteSpace(s.StatusAsOf) ||
+                                    string.Equals(s.StatusAsOf, "Active", StringComparison.OrdinalIgnoreCase));
+                            }
+                            else
+                            {
+                                filtered = filtered.Where(s =>
+                                    string.Equals(s.StatusAsOf, statusNorm, StringComparison.OrdinalIgnoreCase) ||
+                                    string.Equals(s.CurrentStatus, statusNorm, StringComparison.OrdinalIgnoreCase));
+                            }
                         }
 
-                        var raw = await q
-                            .OrderBy(s => s.AccountNo)
-                            .ThenBy(s => s.SavingAccountID)
-                            .Select(s => new
-                            {
-                                s.SavingAccountID,
-                                s.AccountNo,
-                                s.LegacyAccountNumber,
-                                s.OldAccountNo,
-                                CifNo = s.Customer != null ? s.Customer.CIFNo : "",
-                                FirstName = s.Customer != null ? s.Customer.FirstName : "",
-                                MiddleName = s.Customer != null ? s.Customer.MiddleName : "",
-                                LastName = s.Customer != null ? s.Customer.LastName : "",
-                                BranchName = s.Branch != null ? s.Branch.BranchName : "मुख्य शाखा",
-                                SchemeName = s.SavingScheme != null
-                                    ? s.SavingScheme.SchemeName
-                                    : (s.Ledger != null ? s.Ledger.LedgerName : "बचत खाते"),
-                                s.OpeningDate,
-                                s.InterestRate,
-                                s.OpeningBalance,
-                                s.CurrentBalance,
-                                s.Status
-                            })
-                            .ToListAsync();
-
-                        var filtered = raw.AsEnumerable();
                         if (!string.IsNullOrEmpty(searchNorm))
                         {
                             filtered = filtered.Where(s =>
                                 (s.AccountNo ?? "").ToLowerInvariant().Contains(searchNorm) ||
-                                (s.LegacyAccountNumber ?? "").ToLowerInvariant().Contains(searchNorm) ||
+                                (s.LegacyAccountNo ?? "").ToLowerInvariant().Contains(searchNorm) ||
                                 (s.OldAccountNo ?? "").ToLowerInvariant().Contains(searchNorm) ||
                                 (s.CifNo ?? "").ToLowerInvariant().Contains(searchNorm) ||
-                                FormatName(s.FirstName, s.MiddleName, s.LastName).ToLowerInvariant().Contains(searchNorm));
+                                (s.SchemeName ?? "").ToLowerInvariant().Contains(searchNorm) ||
+                                (s.CustomerName ?? "").ToLowerInvariant().Contains(searchNorm));
                         }
 
                         var rows = filtered.Select((s, idx) => new
@@ -719,17 +700,59 @@ namespace Bhisi.Api.Controllers
                             srNo = idx + 1,
                             id = s.SavingAccountID,
                             accountNo = s.AccountNo,
-                            legacyAccountNo = s.LegacyAccountNumber ?? s.OldAccountNo ?? "",
-                            cifNo = s.CifNo ?? "",
-                            customerName = FormatName(s.FirstName, s.MiddleName, s.LastName),
-                            branchName = s.BranchName ?? "मुख्य शाखा",
-                            schemeName = s.SchemeName ?? "बचत खाते",
+                            legacyAccountNo = s.LegacyAccountNo,
+                            cifNo = s.CifNo,
+                            customerName = s.CustomerName,
+                            branchName = s.BranchName,
+                            schemeName = s.SchemeName,
                             openingDate = s.OpeningDate.ToString("yyyy-MM-dd"),
                             interestRate = s.InterestRate,
                             openingBalance = s.OpeningBalance,
                             currentBalance = s.CurrentBalance,
-                            status = string.IsNullOrWhiteSpace(s.Status) ? "Active" : s.Status
+                            status = s.StatusAsOf,
+                            currentStatus = s.CurrentStatus,
+                            exitDate = s.ExitDate.HasValue ? s.ExitDate.Value.ToString("yyyy-MM-dd") : ""
                         }).ToList();
+
+                        var savingBranchLedgerObs = await LoadBranchLedgerObsLightAsync(
+                            effBranchId, targetFy?.FinancialYearID, effectiveCutoffDate, useAsOfSnapshot);
+                        var savingModLiabIds = await SavingOpeningQueryHelper.ResolveSavingLiabilityLedgerIdsAsync(_context);
+                        decimal savingModLiabilityGl = SumGlBySide(savingBranchLedgerObs, savingModLiabIds, "Cr");
+                        decimal sumSavingOb = Math.Round(rows.Sum(r => r.openingBalance), 2);
+
+                        decimal? schemeSavingGl = null;
+                        decimal? schemeSavingDiff = null;
+                        bool isSchemeGlExclusive = false;
+                        if (schemeId.HasValue && schemeId.Value > 0)
+                        {
+                            var selLedgers = allSavingSnapshots
+                                .Where(s => s.SchemeOrLedgerID == schemeId.Value && s.LedgerID > 0)
+                                .Select(s => s.LedgerID)
+                                .Distinct()
+                                .ToList();
+                            if (selLedgers.Count == 0)
+                            {
+                                var settingLedId = await _context.SavingInterestSettings.AsNoTracking()
+                                    .Where(st => st.SettingID == schemeId.Value)
+                                    .Select(st => st.SavingLiabilityLedgerID ?? st.LedgerID ?? 0)
+                                    .FirstOrDefaultAsync();
+                                if (settingLedId > 0) selLedgers.Add(settingLedId);
+                                else if (await _context.Ledgers.AsNoTracking().AnyAsync(l => l.LedgerID == schemeId.Value))
+                                    selLedgers.Add(schemeId.Value);
+                            }
+
+                            if (selLedgers.Count > 0)
+                            {
+                                var selSet = selLedgers.ToHashSet();
+                                schemeSavingGl = SumGlBySide(savingBranchLedgerObs, selSet, "Cr");
+                                bool sharedWithOtherScheme = allSavingSnapshots.Any(x => x.SchemeOrLedgerID != schemeId.Value && selSet.Contains(x.LedgerID));
+                                isSchemeGlExclusive = !sharedWithOtherScheme;
+                                decimal targetSubTotal = isSchemeGlExclusive
+                                    ? sumSavingOb
+                                    : Math.Round(allSavingSnapshots.Where(x => selSet.Contains(x.LedgerID)).Sum(x => x.OpeningBalance), 2);
+                                schemeSavingDiff = Math.Round(targetSubTotal - schemeSavingGl.Value, 2);
+                            }
+                        }
 
                         return Ok(new
                         {
@@ -745,8 +768,13 @@ namespace Bhisi.Api.Controllers
                             totals = new
                             {
                                 count = rows.Count,
-                                openingBalance = Math.Round(rows.Sum(r => r.openingBalance), 2),
-                                currentBalance = Math.Round(rows.Sum(r => r.currentBalance), 2)
+                                openingBalance = sumSavingOb,
+                                currentBalance = Math.Round(rows.Sum(r => r.currentBalance), 2),
+                                savingLiabilityGl = savingModLiabilityGl,
+                                savingLiabilityDiff = Math.Round(sumSavingOb - savingModLiabilityGl, 2),
+                                schemeSavingGl,
+                                schemeSavingDiff,
+                                isSchemeGlExclusive
                             },
                             rows
                         });
@@ -1096,6 +1124,76 @@ namespace Bhisi.Api.Controllers
                             currentStatus = r.CurrentStatus
                         }).ToList();
 
+                        var rdBranchLedgerObs = await LoadBranchLedgerObsLightAsync(
+                            effBranchId, targetFy?.FinancialYearID, effectiveCutoffDate, useAsOfSnapshot);
+                        var rdSchemesMetaMod = await _context.RdSchemes.AsNoTracking()
+                            .Select(s => new { s.RdSchemeID, s.RdLiabilityLedgerID, s.InterestPayableLedgerID })
+                            .ToListAsync();
+                        var rdModLiabIds = rdSchemesMetaMod
+                            .Where(s => s.RdLiabilityLedgerID.HasValue && s.RdLiabilityLedgerID.Value > 0)
+                            .Select(s => s.RdLiabilityLedgerID!.Value)
+                            .Distinct()
+                            .ToList();
+                        if (rdSchemesMetaMod.Count == 0 || rdSchemesMetaMod.Any(s => !s.RdLiabilityLedgerID.HasValue || s.RdLiabilityLedgerID.Value <= 0))
+                        {
+                            var fbRdIds = await _context.Ledgers.AsNoTracking()
+                                .Where(l =>
+                                    l.AccountType == "RD" ||
+                                    l.AccountType == "RecurringDeposit" ||
+                                    (l.LedgerName != null && (
+                                        l.LedgerName.Contains("आवर्ती ठेव") ||
+                                        l.LedgerName.Contains("रिकरींग ठेव") ||
+                                        l.LedgerName.Contains("रिकारींग ठेव") ||
+                                        l.LedgerName.Contains("आरडी ठेव") ||
+                                        l.LedgerName.Contains("Recurring"))))
+                                .Select(l => l.LedgerID)
+                                .ToListAsync();
+                            foreach (var fid in fbRdIds)
+                            {
+                                if (!rdModLiabIds.Contains(fid)) rdModLiabIds.Add(fid);
+                            }
+                        }
+                        var rdModPayIds = rdSchemesMetaMod
+                            .Where(s => s.InterestPayableLedgerID.HasValue && s.InterestPayableLedgerID.Value > 0)
+                            .Select(s => s.InterestPayableLedgerID!.Value)
+                            .Distinct()
+                            .ToList();
+                        var fdPayIdsForCheck = await FdOpeningQueryHelper.ResolveFdPayableLedgerIdsAsync(_context);
+                        bool isRdPayableShared = rdModPayIds.Any(id => fdPayIdsForCheck.Contains(id));
+
+                        decimal rdModLiabilityGl = SumGlBySide(rdBranchLedgerObs, rdModLiabIds, "Cr");
+                        decimal rdModPayableGl = SumGlBySide(rdBranchLedgerObs, rdModPayIds, "Cr");
+                        decimal sumRdDeposit = Math.Round(rows.Sum(r => r.depositAmount), 2);
+                        decimal sumRdAccrued = Math.Round(rows.Sum(r => r.legacyAccruedInt), 2);
+
+                        decimal? schemeRdGl = null;
+                        decimal? schemeRdDiff = null;
+                        bool isSchemeGlExclusive = false;
+                        if (schemeId.HasValue && schemeId.Value > 0)
+                        {
+                            var selRd = rdSchemesMetaMod.FirstOrDefault(s => s.RdSchemeID == schemeId.Value);
+                            if (selRd?.RdLiabilityLedgerID is int selRdLiabId && selRdLiabId > 0)
+                            {
+                                schemeRdGl = SumGlBySide(rdBranchLedgerObs, new[] { selRdLiabId }, "Cr");
+                                var siblingRdSchemeIds = rdSchemesMetaMod
+                                    .Where(s => s.RdLiabilityLedgerID == selRdLiabId)
+                                    .Select(s => s.RdSchemeID)
+                                    .ToHashSet();
+                                var allRdSchemeMap = await _context.RdAccounts.AsNoTracking()
+                                    .Where(a => targetRdIds.Contains(a.RdAccountID))
+                                    .Select(a => new { a.RdAccountID, a.RdSchemeID })
+                                    .ToListAsync();
+                                bool otherSchemeHasAccounts = allRdSchemeMap.Any(x => x.RdSchemeID != schemeId.Value && siblingRdSchemeIds.Contains(x.RdSchemeID));
+                                isSchemeGlExclusive = !otherSchemeHasAccounts;
+                                decimal targetSubTotal = isSchemeGlExclusive
+                                    ? sumRdDeposit
+                                    : Math.Round(allRdSchemeMap
+                                        .Where(x => siblingRdSchemeIds.Contains(x.RdSchemeID) && rdComputed.ContainsKey(x.RdAccountID))
+                                        .Sum(x => rdComputed[x.RdAccountID].ObPrincipal), 2);
+                                schemeRdDiff = Math.Round(targetSubTotal - schemeRdGl.Value, 2);
+                            }
+                        }
+
                         return Ok(new
                         {
                             moduleKey = key,
@@ -1111,10 +1209,20 @@ namespace Bhisi.Api.Controllers
                             {
                                 count = rows.Count,
                                 installmentAmount = Math.Round(rows.Sum(r => r.installmentAmount), 2),
-                                depositAmount = Math.Round(rows.Sum(r => r.depositAmount), 2),
+                                depositAmount = sumRdDeposit,
                                 currentBalance = Math.Round(rows.Sum(r => r.currentBalance), 2),
-                                legacyAccruedInt = Math.Round(rows.Sum(r => r.legacyAccruedInt), 2),
-                                maturityAmount = Math.Round(rows.Sum(r => r.maturityAmount), 2)
+                                legacyAccruedInt = sumRdAccrued,
+                                maturityAmount = Math.Round(rows.Sum(r => r.maturityAmount), 2),
+                                rdLiabilityGl = rdModLiabilityGl,
+                                rdLiabilityDiff = Math.Round(sumRdDeposit - rdModLiabilityGl, 2),
+                                rdPayableGl = (rdModPayIds.Count > 0 || Math.Abs(rdModPayableGl) > 0m) ? rdModPayableGl : (decimal?)null,
+                                rdPayableDiff = (!isRdPayableShared && (rdModPayIds.Count > 0 || Math.Abs(rdModPayableGl) > 0m))
+                                    ? Math.Round(sumRdAccrued - rdModPayableGl, 2)
+                                    : (decimal?)null,
+                                isRdPayableShared,
+                                schemeRdGl,
+                                schemeRdDiff,
+                                isSchemeGlExclusive
                             },
                             rows
                         });
@@ -1482,6 +1590,28 @@ namespace Bhisi.Api.Controllers
                         decimal sumShareAmt = Math.Round(rows.Sum(r => r.shareAmount), 2);
                         decimal sumShareDiv = Math.Round(rows.Sum(r => r.dividendPayable), 2);
 
+                        decimal? schemeShareGl = null;
+                        decimal? schemeShareDiff = null;
+                        bool isSchemeGlExclusive = false;
+                        if (schemeId.HasValue && schemeId.Value > 0 && shareModCapIds.Count > 1)
+                        {
+                            var capLedgersMeta = await _context.Ledgers.AsNoTracking()
+                                .Where(l => shareModCapIds.Contains(l.LedgerID))
+                                .Select(l => new { l.LedgerID, Name = l.LedgerName ?? "" })
+                                .ToListAsync();
+                            var matchedLedgers = schemeId.Value == 2
+                                ? capLedgersMeta.Where(l => l.Name.Contains("नाममात्र") || l.Name.Contains("Nominal", StringComparison.OrdinalIgnoreCase)).Select(l => l.LedgerID).ToList()
+                                : schemeId.Value == 1
+                                    ? capLedgersMeta.Where(l => !l.Name.Contains("नाममात्र") && !l.Name.Contains("Nominal", StringComparison.OrdinalIgnoreCase)).Select(l => l.LedgerID).ToList()
+                                    : new List<int>();
+                            if (matchedLedgers.Count > 0)
+                            {
+                                schemeShareGl = SumGlBySide(shareBranchLedgerObs, matchedLedgers, "Cr");
+                                isSchemeGlExclusive = true;
+                                schemeShareDiff = Math.Round(sumShareAmt - schemeShareGl.Value, 2);
+                            }
+                        }
+
                         return Ok(new
                         {
                             moduleKey = key,
@@ -1505,7 +1635,10 @@ namespace Bhisi.Api.Controllers
                                 dividendPayableGl = (shareModDivIds.Count > 0 || Math.Abs(shareModDivGl) > 0m) ? shareModDivGl : (decimal?)null,
                                 dividendPayableDiff = (shareModDivIds.Count > 0 || Math.Abs(shareModDivGl) > 0m)
                                     ? Math.Round(sumShareDiv - shareModDivGl, 2)
-                                    : (decimal?)null
+                                    : (decimal?)null,
+                                schemeShareGl,
+                                schemeShareDiff,
+                                isSchemeGlExclusive
                             },
                             rows
                         });
@@ -1590,6 +1723,31 @@ namespace Bhisi.Api.Controllers
                         decimal sumInvBook = Math.Round(rows.Sum(r => r.bookValue), 2);
                         decimal sumInvAccr = Math.Round(rows.Sum(r => r.accruedInterest), 2);
 
+                        decimal? schemeInvestmentGl = null;
+                        decimal? schemeInvestmentDiff = null;
+                        bool isSchemeGlExclusive = false;
+                        if (schemeId.HasValue && schemeId.Value > 0)
+                        {
+                            var allInvSchemesMeta = await _context.InvestmentSchemes.AsNoTracking()
+                                .Select(s => new { s.SchemeID, s.InvestmentAssetLedgerID })
+                                .ToListAsync();
+                            var selInvScheme = allInvSchemesMeta.FirstOrDefault(s => s.SchemeID == schemeId.Value);
+                            if (selInvScheme?.InvestmentAssetLedgerID is int selAssetLedgerId && selAssetLedgerId > 0)
+                            {
+                                schemeInvestmentGl = SumGlBySide(invBranchLedgerObs, new[] { selAssetLedgerId }, "Dr");
+                                var siblingInvSchemeIds = allInvSchemesMeta
+                                    .Where(s => s.InvestmentAssetLedgerID == selAssetLedgerId)
+                                    .Select(s => s.SchemeID)
+                                    .ToHashSet();
+                                bool otherSchemeHasInv = allInvSnapshots.Any(x => x.SchemeID != schemeId.Value && siblingInvSchemeIds.Contains(x.SchemeID));
+                                isSchemeGlExclusive = !otherSchemeHasInv;
+                                decimal targetSubTotal = isSchemeGlExclusive
+                                    ? sumInvPrin
+                                    : Math.Round(allInvSnapshots.Where(x => siblingInvSchemeIds.Contains(x.SchemeID)).Sum(x => x.PrincipalAmount), 2);
+                                schemeInvestmentDiff = Math.Round(targetSubTotal - schemeInvestmentGl.Value, 2);
+                            }
+                        }
+
                         return Ok(new
                         {
                             moduleKey = key,
@@ -1613,7 +1771,10 @@ namespace Bhisi.Api.Controllers
                                 interestGl = (invModIntIds.Count > 0 || Math.Abs(invModIntGl) > 0m) ? invModIntGl : (decimal?)null,
                                 interestDiff = (invModIntIds.Count > 0 || Math.Abs(invModIntGl) > 0m)
                                     ? Math.Round(sumInvAccr - invModIntGl, 2)
-                                    : (decimal?)null
+                                    : (decimal?)null,
+                                schemeInvestmentGl,
+                                schemeInvestmentDiff,
+                                isSchemeGlExclusive
                             },
                             rows
                         });
@@ -1692,6 +1853,35 @@ namespace Bhisi.Api.Controllers
                         decimal dsModGl = SumGlBySide(dsBranchLedgerObs, dsModLedgerIds, "Dr");
                         decimal sumDsWdv = Math.Round(rows.Sum(r => r.openingBookValue), 2);
 
+                        decimal? schemeDeadstockGl = null;
+                        decimal? schemeDeadstockDiff = null;
+                        bool isSchemeGlExclusive = false;
+                        if (schemeId.HasValue && schemeId.Value > 0)
+                        {
+                            var allCategories = await _context.AssetCategories.AsNoTracking().ToListAsync();
+                            var selCat = allCategories.FirstOrDefault(c => c.CategoryID == schemeId.Value);
+                            if (selCat != null)
+                            {
+                                int selCatLedgerId = await DeadstockLedgerHelper.ResolveLedgerIdForCategoryAsync(_context, selCat);
+                                if (selCatLedgerId > 0)
+                                {
+                                    schemeDeadstockGl = SumGlBySide(dsBranchLedgerObs, new[] { selCatLedgerId }, "Dr");
+                                    var siblingCatIds = new HashSet<int> { selCat.CategoryID };
+                                    foreach (var otherCat in allCategories.Where(c => c.CategoryID != selCat.CategoryID))
+                                    {
+                                        int otherLedgerId = await DeadstockLedgerHelper.ResolveLedgerIdForCategoryAsync(_context, otherCat);
+                                        if (otherLedgerId == selCatLedgerId) siblingCatIds.Add(otherCat.CategoryID);
+                                    }
+                                    bool otherCatHasAssets = allAssetSnapshots.Any(x => x.CategoryID != schemeId.Value && siblingCatIds.Contains(x.CategoryID));
+                                    isSchemeGlExclusive = !otherCatHasAssets;
+                                    decimal targetSubTotal = isSchemeGlExclusive
+                                        ? sumDsWdv
+                                        : Math.Round(allAssetSnapshots.Where(x => siblingCatIds.Contains(x.CategoryID)).Sum(x => x.OpeningBookValue), 2);
+                                    schemeDeadstockDiff = Math.Round(targetSubTotal - schemeDeadstockGl.Value, 2);
+                                }
+                            }
+                        }
+
                         return Ok(new
                         {
                             moduleKey = key,
@@ -1712,7 +1902,10 @@ namespace Bhisi.Api.Controllers
                                 currentBookValue = sumDsWdv,
                                 liveBookValue = Math.Round(rows.Sum(r => r.liveBookValue), 2),
                                 deadstockGl = dsModGl,
-                                deadstockDiff = Math.Round(sumDsWdv - dsModGl, 2)
+                                deadstockDiff = Math.Round(sumDsWdv - dsModGl, 2),
+                                schemeDeadstockGl,
+                                schemeDeadstockDiff,
+                                isSchemeGlExclusive
                             },
                             rows
                         });
@@ -1724,28 +1917,78 @@ namespace Bhisi.Api.Controllers
                     {
                         int fyId = targetFy?.FinancialYearID ?? 0;
 
-                        var q = _context.BranchLedgerOpeningBalances.AsNoTracking()
-                            .Where(b => b.OpeningBalance > 0);
-                        if (effBranchId.HasValue) q = q.Where(b => b.BranchID == effBranchId.Value);
-                        if (fyId > 0) q = q.Where(b => b.FinancialYearID == fyId);
+                        List<(int RowId, int LedgerID, string? LedgerName, string? AccountType, int GroupID, string? GroupName, string? NatureOfGroup, string BranchName, string YearCode, decimal OpeningBalance, string OpeningBalanceType, string? Remarks)> allObs;
 
-                        var allObs = await q
-                            .Select(b => new
-                            {
-                                b.BranchLedgerOpeningBalanceID,
+                        if (useAsOfSnapshot)
+                        {
+                            var asOfLight = await LoadBranchLedgerObsLightAsync(
+                                effBranchId,
+                                fyId > 0 ? fyId : null,
+                                effectiveCutoffDate,
+                                useAsOfSnapshot: true);
+
+                            string asOfBranchLabel = effBranchId.HasValue ? branchName : "सर्व शाखा (एकत्रित)";
+                            string asOfYearLabel = string.IsNullOrWhiteSpace(financialYearCode) ? "-" : financialYearCode;
+                            string asOfRemark = $"दि. {effectiveCutoffDate:dd/MM/yyyy} अखेर निव्वळ शिल्लक (As-Of GL)";
+
+                            allObs = asOfLight
+                                .Where(b => b.OpeningBalance > 0)
+                                .Select(b => (
+                                    RowId: b.LedgerID,
+                                    b.LedgerID,
+                                    b.LedgerName,
+                                    b.AccountType,
+                                    b.GroupID,
+                                    b.GroupName,
+                                    b.NatureOfGroup,
+                                    BranchName: asOfBranchLabel,
+                                    YearCode: asOfYearLabel,
+                                    b.OpeningBalance,
+                                    b.OpeningBalanceType,
+                                    Remarks: (string?)asOfRemark
+                                ))
+                                .ToList();
+                        }
+                        else
+                        {
+                            var q = _context.BranchLedgerOpeningBalances.AsNoTracking()
+                                .Where(b => b.OpeningBalance > 0);
+                            if (effBranchId.HasValue) q = q.Where(b => b.BranchID == effBranchId.Value);
+                            if (fyId > 0) q = q.Where(b => b.FinancialYearID == fyId);
+
+                            var dbObs = await q
+                                .Select(b => new
+                                {
+                                    b.BranchLedgerOpeningBalanceID,
+                                    b.LedgerID,
+                                    LedgerName = b.Ledger != null ? b.Ledger.LedgerName : null,
+                                    AccountType = b.Ledger != null ? b.Ledger.AccountType : null,
+                                    GroupID = b.Ledger != null ? b.Ledger.GroupID : 0,
+                                    GroupName = b.Ledger != null && b.Ledger.AccountGroup != null ? b.Ledger.AccountGroup.GroupName : null,
+                                    NatureOfGroup = b.Ledger != null && b.Ledger.AccountGroup != null ? b.Ledger.AccountGroup.NatureOfGroup : null,
+                                    BranchName = b.Branch != null ? b.Branch.BranchName : "मुख्य शाखा",
+                                    YearCode = b.FinancialYear != null ? b.FinancialYear.YearCode : "-",
+                                    b.OpeningBalance,
+                                    b.OpeningBalanceType,
+                                    b.Remarks
+                                })
+                                .ToListAsync();
+
+                            allObs = dbObs.Select(b => (
+                                RowId: b.BranchLedgerOpeningBalanceID,
                                 b.LedgerID,
-                                LedgerName = b.Ledger != null ? b.Ledger.LedgerName : null,
-                                AccountType = b.Ledger != null ? b.Ledger.AccountType : null,
-                                GroupID = b.Ledger != null ? b.Ledger.GroupID : 0,
-                                GroupName = b.Ledger != null && b.Ledger.AccountGroup != null ? b.Ledger.AccountGroup.GroupName : null,
-                                NatureOfGroup = b.Ledger != null && b.Ledger.AccountGroup != null ? b.Ledger.AccountGroup.NatureOfGroup : null,
-                                BranchName = b.Branch != null ? b.Branch.BranchName : "मुख्य शाखा",
-                                YearCode = b.FinancialYear != null ? b.FinancialYear.YearCode : "-",
+                                b.LedgerName,
+                                b.AccountType,
+                                b.GroupID,
+                                b.GroupName,
+                                b.NatureOfGroup,
+                                BranchName: b.BranchName ?? "मुख्य शाखा",
+                                YearCode: b.YearCode ?? "-",
                                 b.OpeningBalance,
-                                b.OpeningBalanceType,
+                                OpeningBalanceType: b.OpeningBalanceType ?? "Dr",
                                 b.Remarks
-                            })
-                            .ToListAsync();
+                            )).ToList();
+                        }
 
                         var scoped = allObs.AsEnumerable();
                         if (key == "cash") scoped = scoped.Where(b => IsCashLedger(b.AccountType, b.GroupName));
@@ -1784,7 +2027,7 @@ namespace Bhisi.Api.Controllers
                             return new
                             {
                                 srNo = idx + 1,
-                                id = b.BranchLedgerOpeningBalanceID,
+                                id = b.RowId,
                                 ledgerId = b.LedgerID,
                                 ledgerName = b.LedgerName ?? $"Ledger #{b.LedgerID}",
                                 groupName = b.GroupName ?? "-",
@@ -1801,6 +2044,7 @@ namespace Bhisi.Api.Controllers
 
                         decimal sumDr = Math.Round(rows.Sum(r => r.debitAmount), 2);
                         decimal sumCr = Math.Round(rows.Sum(r => r.creditAmount), 2);
+                        decimal netSignedDr = Math.Round(sumDr - sumCr, 2);
 
                         string tMr = key == "cash"
                             ? "रोख आरंभिक शिल्लक अहवाल"
@@ -1829,7 +2073,10 @@ namespace Bhisi.Api.Controllers
                                 count = rows.Count,
                                 totalDebit = sumDr,
                                 totalCredit = sumCr,
-                                difference = Math.Round(sumDr - sumCr, 2)
+                                difference = netSignedDr,
+                                netBalance = Math.Abs(netSignedDr),
+                                netBalanceType = netSignedDr >= 0m ? "Dr" : "Cr",
+                                isBalanced = Math.Abs(netSignedDr) <= 0.50m
                             },
                             rows
                         });
@@ -1839,7 +2086,13 @@ namespace Bhisi.Api.Controllers
                     {
                         var baseQ = _context.CustomerOpeningBalances.AsNoTracking().Where(c => c.Amount > 0);
                         if (effBranchId.HasValue)
-                            baseQ = baseQ.Where(c => c.Customer != null && c.Customer.BranchID == effBranchId.Value);
+                        {
+                            int targetBranch = effBranchId.Value;
+                            baseQ = baseQ.Where(c =>
+                                (c.BranchID.HasValue && c.BranchID.Value > 0
+                                    ? c.BranchID.Value
+                                    : (c.Customer != null && c.Customer.BranchID > 0 ? c.Customer.BranchID : 1)) == targetBranch);
+                        }
 
                         var filterOptions = await baseQ
                             .GroupBy(c => new
@@ -1851,11 +2104,16 @@ namespace Bhisi.Api.Controllers
                             .OrderBy(x => x.name)
                             .ToListAsync();
 
+                        int? selectedCustLedgerId = (schemeId.HasValue && schemeId.Value > 0)
+                            ? schemeId.Value
+                            : ((ledgerId.HasValue && ledgerId.Value > 0) ? ledgerId.Value : null);
+
                         var q = baseQ;
-                        if (schemeId.HasValue && schemeId.Value > 0)
-                            q = q.Where(c => c.LedgerID == schemeId.Value);
-                        if (ledgerId.HasValue && ledgerId.Value > 0)
-                            q = q.Where(c => c.LedgerID == ledgerId.Value);
+                        if (selectedCustLedgerId.HasValue)
+                            q = q.Where(c => c.LedgerID == selectedCustLedgerId.Value);
+
+                        var allBranchNameMap = await _context.Branches.AsNoTracking()
+                            .ToDictionaryAsync(b => b.BranchID, b => b.BranchName ?? "मुख्य शाखा");
 
                         var raw = await q
                             .OrderBy(c => c.Ledger != null ? c.Ledger.LedgerName : "")
@@ -1864,12 +2122,15 @@ namespace Bhisi.Api.Controllers
                             {
                                 c.CustomerOpeningBalanceID,
                                 c.LedgerID,
+                                EffBranchId = c.BranchID.HasValue && c.BranchID.Value > 0
+                                    ? c.BranchID.Value
+                                    : (c.Customer != null && c.Customer.BranchID > 0 ? c.Customer.BranchID : 1),
                                 CifNo = c.Customer != null ? c.Customer.CIFNo : "",
                                 LegacyCustomerNo = c.Customer != null ? c.Customer.LegacyCustomerNo : "",
                                 FirstName = c.Customer != null ? c.Customer.FirstName : "",
                                 MiddleName = c.Customer != null ? c.Customer.MiddleName : "",
                                 LastName = c.Customer != null ? c.Customer.LastName : "",
-                                BranchName = c.Customer != null && c.Customer.Branch != null ? c.Customer.Branch.BranchName : "मुख्य शाखा",
+                                CustBranchName = c.Customer != null && c.Customer.Branch != null ? c.Customer.Branch.BranchName : null,
                                 LedgerName = c.Ledger != null ? c.Ledger.LedgerName : null,
                                 c.SourceModule,
                                 c.BalanceType,
@@ -1892,14 +2153,18 @@ namespace Bhisi.Api.Controllers
                         var rows = filtered.Select((c, idx) =>
                         {
                             bool isDr = string.Equals(c.BalanceType, "Dr", StringComparison.OrdinalIgnoreCase);
+                            string resolvedBranchName = allBranchNameMap.TryGetValue(c.EffBranchId, out var bn)
+                                ? bn
+                                : (c.CustBranchName ?? "मुख्य शाखा");
                             return new
                             {
                                 srNo = idx + 1,
                                 id = c.CustomerOpeningBalanceID,
+                                ledgerId = c.LedgerID,
                                 cifNo = c.CifNo ?? "",
                                 legacyCustomerNo = c.LegacyCustomerNo ?? "",
                                 customerName = FormatName(c.FirstName, c.MiddleName, c.LastName),
-                                branchName = c.BranchName ?? "मुख्य शाखा",
+                                branchName = resolvedBranchName,
                                 ledgerName = c.LedgerName ?? $"Ledger #{c.LedgerID}",
                                 sourceModule = c.SourceModule ?? "CustomerOpeningBalance",
                                 balanceType = c.BalanceType,
@@ -1911,6 +2176,19 @@ namespace Bhisi.Api.Controllers
 
                         decimal sumDr = Math.Round(rows.Sum(r => r.debitAmount), 2);
                         decimal sumCr = Math.Round(rows.Sum(r => r.creditAmount), 2);
+                        decimal subNetCr = Math.Round(sumCr - sumDr, 2);
+
+                        // Reconcile against initial 31/03 BranchLedgerOpeningBalances for the distinct LedgerIDs in scope
+                        int? initialFyId = allFys.FirstOrDefault()?.FinancialYearID ?? targetFy?.FinancialYearID;
+                        var custBaselineGlObs = await LoadBranchLedgerObsLightAsync(
+                            effBranchId, initialFyId, initialCutoffDate, useAsOfSnapshot: false);
+                        var compareLedgerIds = selectedCustLedgerId.HasValue
+                            ? new List<int> { selectedCustLedgerId.Value }
+                            : raw.Select(x => x.LedgerID).Distinct().ToList();
+                        decimal customerGlNetCr = SumGlBySide(custBaselineGlObs, compareLedgerIds, "Cr");
+                        decimal customerGlAbs = Math.Abs(customerGlNetCr);
+                        string customerGlType = customerGlNetCr >= 0m ? "Cr" : "Dr";
+                        decimal customerGlDiff = Math.Round(subNetCr - customerGlNetCr, 2);
 
                         return Ok(new
                         {
@@ -1918,8 +2196,10 @@ namespace Bhisi.Api.Controllers
                             titleMr = "खातेदारनिहाय आरंभिक शिल्लक अहवाल",
                             titleEn = "Customer-wise Opening Balance Report",
                             branchName,
-                            effectiveCutoffDate = effectiveCutoffDateStr,
-                            isAsOfMode = useAsOfSnapshot,
+                            effectiveCutoffDate = initialCutoffDate.ToString("yyyy-MM-dd"),
+                            isAsOfMode = false,
+                            isHistoricalBaselineOnly = useAsOfSnapshot,
+                            requestedCutoffDate = effectiveCutoffDateStr,
                             financialYearCode,
                             filterLabel = "जी.एल. लेजर",
                             filterOptions,
@@ -1928,8 +2208,11 @@ namespace Bhisi.Api.Controllers
                                 count = rows.Count,
                                 totalDebit = sumDr,
                                 totalCredit = sumCr,
-                                netBalance = Math.Round(Math.Abs(sumCr - sumDr), 2),
-                                netBalanceType = sumCr >= sumDr ? "Cr" : "Dr"
+                                netBalance = Math.Abs(subNetCr),
+                                netBalanceType = subNetCr >= 0m ? "Cr" : "Dr",
+                                customerGl = customerGlAbs,
+                                customerGlType,
+                                customerGlDiff
                             },
                             rows
                         });

@@ -15,6 +15,22 @@ namespace Bhisi.Api.Helpers
     /// </summary>
     public static class BranchLedgerBalanceHelper
     {
+        public static bool IsPostedGlVoucherStatus(string? status)
+        {
+            if (string.IsNullOrWhiteSpace(status)) return true;
+            string s = status.Trim();
+            if (s.Equals("Pending", StringComparison.OrdinalIgnoreCase) ||
+                s.Equals("Draft", StringComparison.OrdinalIgnoreCase) ||
+                s.Equals("Rejected", StringComparison.OrdinalIgnoreCase) ||
+                s.Equals("Cancelled", StringComparison.OrdinalIgnoreCase) ||
+                s.Equals("Unpassed", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+            return s.Equals("Approved", StringComparison.OrdinalIgnoreCase) ||
+                   s.Equals("Posted", StringComparison.OrdinalIgnoreCase);
+        }
+
         public static string ResolveGroupRootNature(int groupId, IReadOnlyList<AccountGroup> allGroups)
         {
             var groupMap = allGroups.ToDictionary(g => g.GroupID, g => g);
@@ -161,6 +177,9 @@ namespace Bhisi.Api.Helpers
                             .Where(vd => incomeExpenseLedgerIds.Contains(vd.LedgerID) &&
                                          vd.Voucher != null &&
                                          (vd.Voucher.Status == "Approved" || string.IsNullOrEmpty(vd.Voucher.Status) || vd.Voucher.Status == "Posted") &&
+                                         vd.Voucher.Status != "Pending" &&
+                                         vd.Voucher.Status != "Draft" &&
+                                         vd.Voucher.Status != "Unpassed" &&
                                          vd.Voucher.Status != "Rejected" &&
                                          vd.Voucher.Status != "Cancelled" &&
                                          vd.Voucher.VoucherDate >= baseline.BaselineStartDate.Value &&
@@ -246,6 +265,9 @@ namespace Bhisi.Api.Helpers
             {
                 vdQuery = vdQuery.Where(vd =>
                     (vd.Voucher!.Status == "Approved" || string.IsNullOrEmpty(vd.Voucher.Status) || vd.Voucher.Status == "Posted") &&
+                    vd.Voucher.Status != "Pending" &&
+                    vd.Voucher.Status != "Draft" &&
+                    vd.Voucher.Status != "Unpassed" &&
                     vd.Voucher.Status != "Rejected" &&
                     vd.Voucher.Status != "Cancelled");
             }

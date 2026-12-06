@@ -148,7 +148,12 @@ namespace Bhisi.Api.Helpers
                     .Where(t => nonLiveIds.Contains(t.RdAccountID) &&
                                 t.TransactionType != null &&
                                 ClosureOrRenewalTxTypes.Contains(t.TransactionType) &&
-                                (t.Voucher == null || (t.Voucher.Status != "Rejected" && t.Voucher.Status != "Cancelled")))
+                                (t.Voucher == null || (
+                                    (t.Voucher.Status == "Approved" || t.Voucher.Status == "Posted" || t.Voucher.Status == null || t.Voucher.Status == "") &&
+                                    t.Voucher.Status != "Pending" &&
+                                    t.Voucher.Status != "Draft" &&
+                                    t.Voucher.Status != "Rejected" &&
+                                    t.Voucher.Status != "Cancelled")))
                     .Select(t => new { t.RdAccountID, TxDate = t.TransactionDate.Date })
                     .ToListAsync();
 
@@ -185,10 +190,11 @@ namespace Bhisi.Api.Helpers
                 return new List<RdSnapshotItem>();
             }
 
-            // 2. Aggregate post-cutoff installment credits, approved up-to-cutoff credits & accruals in chunks
-            var txAfterMap = new Dictionary<int, decimal>();
+            // 2. Aggregate post-cutoff / unapproved installment credits, approved up-to-cutoff credits & accruals in chunks
+            var txAfterOrPendingMap = new Dictionary<int, decimal>();
             var txUpToMap = new Dictionary<int, decimal>();
             var txAllMap = new Dictionary<int, decimal>();
+            var hasAnyTxSet = new HashSet<int>();
             var accrualNonMigCrMap = new Dictionary<int, decimal>();
             var accrualAllCrMap = new Dictionary<int, decimal>();
             var accrualAllDrMap = new Dictionary<int, decimal>();
@@ -215,18 +221,18 @@ namespace Bhisi.Api.Helpers
 
                 foreach (var tx in txRows)
                 {
-                    bool isApprovedOrNoVoucher = tx.VoucherStatus == null ||
-                                                 string.Equals(tx.VoucherStatus, "Approved", StringComparison.OrdinalIgnoreCase);
+                    hasAnyTxSet.Add(tx.RdAccountID);
+                    bool isApprovedOrNoVoucher = BranchLedgerBalanceHelper.IsPostedGlVoucherStatus(tx.VoucherStatus);
                     if (isApprovedOrNoVoucher)
                     {
                         txAllMap[tx.RdAccountID] = txAllMap.GetValueOrDefault(tx.RdAccountID) + tx.PrincipalAmount;
                     }
 
-                    if (tx.TxDate > targetDate)
+                    if (tx.TxDate > targetDate || !isApprovedOrNoVoucher)
                     {
-                        txAfterMap[tx.RdAccountID] = txAfterMap.GetValueOrDefault(tx.RdAccountID) + tx.PrincipalAmount;
+                        txAfterOrPendingMap[tx.RdAccountID] = txAfterOrPendingMap.GetValueOrDefault(tx.RdAccountID) + tx.PrincipalAmount;
                     }
-                    else if (isApprovedOrNoVoucher)
+                    else
                     {
                         txUpToMap[tx.RdAccountID] = txUpToMap.GetValueOrDefault(tx.RdAccountID) + tx.PrincipalAmount;
                     }
@@ -237,7 +243,7 @@ namespace Bhisi.Api.Helpers
                     .Where(t => chunk.Contains(t.RdAccountID) &&
                                 t.TransactionType == "Accrual" &&
                                 t.TransactionDate <= targetDate &&
-                                (t.Voucher == null || t.Voucher.Status == "Approved"))
+                                (t.Voucher == null || t.Voucher.Status == "Approved" || t.Voucher.Status == "Posted"))
                     .Select(t => new
                     {
                         t.RdAccountID,
@@ -272,17 +278,20 @@ namespace Bhisi.Api.Helpers
                     continue;
                 }
 
-                decimal txAfter = Math.Round(txAfterMap.GetValueOrDefault(c.RdAccountID), 2, MidpointRounding.AwayFromZero);
+                decimal txAfter = Math.Round(txAfterOrPendingMap.GetValueOrDefault(c.RdAccountID), 2, MidpointRounding.AwayFromZero);
                 decimal txUpTo = Math.Round(txUpToMap.GetValueOrDefault(c.RdAccountID), 2, MidpointRounding.AwayFromZero);
-                decimal txAll = Math.Round(txAllMap.GetValueOrDefault(c.RdAccountID), 2, MidpointRounding.AwayFromZero);
 
                 // Safe Backward Reconstruction:
-                // - Standard accounts: use forward txUpTo when tx history exists, else live minus txAfter.
-                // - Legacy accounts: subtract post-cutoff deposits from live TotalDepositedAmount rather than
-                //   using Math.Max(Live, txAll) so inflated/corrupted legacy migration transactions never overstate balances.
-                decimal depositedAsOf = !c.IsLegacyAccount && txAll > 0m
+                // - Standard accounts: use forward approved txUpTo when tx history exists (so Pending opening/installment vouchers stay excluded!).
+                // - Legacy accounts: subtract post-cutoff and Pending deposits from live TotalDepositedAmount.
+                decimal depositedAsOf = !c.IsLegacyAccount && hasAnyTxSet.Contains(c.RdAccountID)
                     ? Math.Max(0m, txUpTo)
                     : Math.Max(0m, Math.Round(c.TotalDepositedAmount - txAfter, 2, MidpointRounding.AwayFromZero));
+
+                if (!c.IsLegacyAccount && depositedAsOf <= 0m)
+                {
+                    continue;
+                }
 
                 int paidInstAsOf;
                 if (txAfter <= 0m)

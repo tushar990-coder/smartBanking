@@ -106,6 +106,8 @@ interface ModuleReportResponse {
   branchName: string;
   effectiveCutoffDate?: string;
   isAsOfMode?: boolean;
+  isHistoricalBaselineOnly?: boolean;
+  requestedCutoffDate?: string;
   financialYearCode?: string;
   filterLabel: string;
   filterOptions: Array<{ id: number; name: string; count: number }>;
@@ -884,6 +886,7 @@ const OpeningBalanceReportsMaster: React.FC = () => {
 
     if (activeModule !== 'summary' && moduleData) {
       const t = moduleData.totals || {};
+      const isSaving = activeModule === 'saving';
       const isLoan = activeModule === 'loan';
       const isFd = activeModule === 'fd';
       const isRd = activeModule === 'rd';
@@ -891,6 +894,10 @@ const OpeningBalanceReportsMaster: React.FC = () => {
       const isShare = activeModule === 'share';
       const isInvestment = activeModule === 'investment';
       const isDeadstock = activeModule === 'deadstock';
+      const isCashOrBank = activeModule === 'cash' || activeModule === 'bank';
+      const isBranchLedger = activeModule === 'branch-ledger';
+      const isCustomer = activeModule === 'customer';
+      const isLedgerStyle = isCashOrBank || isBranchLedger;
       const isNoStatusOrSearch = (!statusFilter || statusFilter === 'ALL') && !searchTerm.trim();
       const isUnfilteredModule = !selectedFilterId && isNoStatusOrSearch;
       const isUnfilteredFd = isFd && isUnfilteredModule;
@@ -901,7 +908,9 @@ const OpeningBalanceReportsMaster: React.FC = () => {
       const loanOverdueSum = isLoan ? filteredRows.reduce((s, r) => s + Number(r.overdueBalance || 0), 0) : 0;
       const shareCountSum = isShare ? filteredRows.reduce((s, r) => s + Number(r.shareCount || 0), 0) : 0;
       const shareCurrentSum = isShare ? filteredRows.reduce((s, r) => s + Number(r.currentShareAmount ?? 0), 0) : 0;
-      const primaryAmount = isLoan
+      const primaryAmount = isSaving
+        ? filteredRows.reduce((s, r) => s + Number(r.openingBalance || 0), 0)
+        : isLoan
         ? filteredRows.reduce((s, r) => s + Number(r.principalBalance || 0), 0)
         : isFd
         ? filteredRows.reduce((s, r) => s + Number(r.capitalizedTotal || r.depositAmount || 0), 0)
@@ -915,8 +924,14 @@ const OpeningBalanceReportsMaster: React.FC = () => {
         ? filteredRows.reduce((s, r) => s + Number(r.principalAmount || 0), 0)
         : isDeadstock
         ? filteredRows.reduce((s, r) => s + Number(r.openingBookValue ?? r.currentBookValue ?? 0), 0)
+        : isCustomer
+        ? filteredRows.reduce((s, r) => s + Number(r.creditAmount || 0), 0)
+        : isLedgerStyle
+        ? filteredRows.reduce((s, r) => s + Number(r.debitAmount || 0), 0)
         : (t.openingBalance ?? t.depositAmount ?? t.principalAmount ?? t.principalBalance ?? t.shareAmount ?? t.openingBookValue ?? t.currentBookValue ?? t.totalDebit ?? 0);
-      const secondaryAmount = isLoan
+      const secondaryAmount = isSaving
+        ? filteredRows.reduce((s, r) => s + Number(r.currentBalance ?? 0), 0)
+        : isLoan
         ? loanRegIntSum + loanOverdueSum
         : isFd
         ? fdProvIntSum
@@ -930,7 +945,13 @@ const OpeningBalanceReportsMaster: React.FC = () => {
         ? filteredRows.reduce((s, r) => s + Number(r.accruedInterest || 0), 0)
         : isDeadstock
         ? filteredRows.reduce((s, r) => s + Number(r.accumulatedDepreciation || 0), 0)
+        : isCustomer
+        ? filteredRows.reduce((s, r) => s + Number(r.debitAmount || 0), 0)
+        : isLedgerStyle
+        ? filteredRows.reduce((s, r) => s + Number(r.creditAmount || 0), 0)
         : (t.legacyAccruedInt ?? t.totalInterestAndOverdue ?? t.interestBalance ?? t.dividendPayable ?? t.accruedInterest ?? t.accumulatedDepreciation ?? t.totalCredit ?? t.currentBalance ?? 0);
+
+      const ledgerNetDiff = primaryAmount - secondaryAmount;
 
       return (
         <div className="border border-slate-900 bg-white p-2 my-1 text-xs">
@@ -947,10 +968,17 @@ const OpeningBalanceReportsMaster: React.FC = () => {
             <div className="border-r border-slate-300 pr-2">
               <span className="text-slate-500 block text-[9.5px] uppercase font-bold">एकूण नोंदी</span>
               <strong className="text-primary font-mono text-xs">{filteredRows.length.toLocaleString('en-IN')}</strong>
+              {moduleData.isAsOfMode && moduleData.effectiveCutoffDate && (
+                <span className="block text-[9.5px] font-medium text-amber-800">
+                  {formatDisplayDate(moduleData.effectiveCutoffDate)} अखेर (As-Of)
+                </span>
+              )}
             </div>
             <div className="border-r border-slate-300 pr-2">
               <span className="text-slate-500 block text-[9.5px] uppercase font-bold">
-                {isLoan
+                {isSaving
+                  ? 'आरंभिक बचत शिल्लक (Cr)'
+                  : isLoan
                   ? 'आरंभिक मुद्दल बाकी (Dr)'
                   : isFd
                   ? 'ठेव एकूण / FD GL (Cr)'
@@ -964,9 +992,27 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                   ? 'आरंभिक गुंतवणूक मुद्दल (Dr)'
                   : isDeadstock
                   ? 'आरंभिक निव्वळ मूल्य / WDV (Dr)'
+                  : isCustomer
+                  ? 'एकूण जमा शिल्लक (Cr)'
+                  : isLedgerStyle
+                  ? 'एकूण नावे शिल्लक (Dr)'
                   : 'मुख्य आरंभिक शिल्लक / नावे'}
               </span>
               <strong className="text-emerald-800 font-mono text-xs">₹ {fmtCurrency(primaryAmount)}</strong>
+              {isSaving && (
+                <>
+                  {isUnfilteredModule && t.savingLiabilityGl !== undefined && (
+                    <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(Number(t.savingLiabilityDiff || 0)) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                      बचत GL: ₹ {fmtCurrency(Number(t.savingLiabilityGl || 0))} {Math.abs(Number(t.savingLiabilityDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.savingLiabilityDiff || 0))})`}
+                    </span>
+                  )}
+                  {!isUnfilteredModule && selectedFilterId && isNoStatusOrSearch && t.schemeSavingGl !== undefined && t.schemeSavingGl !== null && (
+                    <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(Number(t.schemeSavingDiff || 0)) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                      {t.isSchemeGlExclusive ? 'योजना बचत GL' : 'सामायिक बचत GL'}: ₹ {fmtCurrency(Number(t.schemeSavingGl || 0))} {Math.abs(Number(t.schemeSavingDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.schemeSavingDiff || 0))})`}
+                    </span>
+                  )}
+                </>
+              )}
               {isFd && (
                 <>
                   <span className="block text-[9.5px] font-mono text-slate-600">
@@ -980,6 +1026,20 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                   {!isUnfilteredFd && selectedFilterId && isNoStatusOrSearch && t.schemeLiabilityGl !== undefined && t.schemeLiabilityGl !== null && (
                     <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(Number(t.schemeLiabilityDiff || 0)) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
                       {t.isSchemeGlExclusive ? 'योजना FD GL' : 'सामायिक लेजर GL'}: ₹ {fmtCurrency(Number(t.schemeLiabilityGl || 0))} {Math.abs(Number(t.schemeLiabilityDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.schemeLiabilityDiff || 0))})`}
+                    </span>
+                  )}
+                </>
+              )}
+              {isRd && (
+                <>
+                  {isUnfilteredModule && t.rdLiabilityGl !== undefined && (
+                    <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(Number(t.rdLiabilityDiff || 0)) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                      आवर्ती ठेव GL: ₹ {fmtCurrency(Number(t.rdLiabilityGl || 0))} {Math.abs(Number(t.rdLiabilityDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.rdLiabilityDiff || 0))})`}
+                    </span>
+                  )}
+                  {!isUnfilteredModule && selectedFilterId && isNoStatusOrSearch && t.schemeRdGl !== undefined && t.schemeRdGl !== null && (
+                    <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(Number(t.schemeRdDiff || 0)) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                      {t.isSchemeGlExclusive ? 'योजना RD GL' : 'सामायिक RD GL'}: ₹ {fmtCurrency(Number(t.schemeRdGl || 0))} {Math.abs(Number(t.schemeRdDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.schemeRdDiff || 0))})`}
                     </span>
                   )}
                 </>
@@ -1011,22 +1071,52 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                       भाग भांडवल GL: ₹ {fmtCurrency(Number(t.shareCapitalGl || 0))} {Math.abs(Number(t.shareCapitalDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.shareCapitalDiff || 0))})`}
                     </span>
                   )}
+                  {!isUnfilteredModule && selectedFilterId && isNoStatusOrSearch && t.schemeShareGl !== undefined && t.schemeShareGl !== null && (
+                    <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(Number(t.schemeShareDiff || 0)) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                      सदस्यत्व GL: ₹ {fmtCurrency(Number(t.schemeShareGl || 0))} {Math.abs(Number(t.schemeShareDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.schemeShareDiff || 0))})`}
+                    </span>
+                  )}
                 </>
               )}
-              {isInvestment && isUnfilteredModule && t.investmentGl !== undefined && (
-                <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(Number(t.investmentDiff || 0)) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
-                  गुंतवणूक GL: ₹ {fmtCurrency(Number(t.investmentGl || 0))} {Math.abs(Number(t.investmentDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.investmentDiff || 0))})`}
-                </span>
+              {isInvestment && (
+                <>
+                  {isUnfilteredModule && t.investmentGl !== undefined && (
+                    <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(Number(t.investmentDiff || 0)) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                      गुंतवणूक GL: ₹ {fmtCurrency(Number(t.investmentGl || 0))} {Math.abs(Number(t.investmentDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.investmentDiff || 0))})`}
+                    </span>
+                  )}
+                  {!isUnfilteredModule && selectedFilterId && isNoStatusOrSearch && t.schemeInvestmentGl !== undefined && t.schemeInvestmentGl !== null && (
+                    <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(Number(t.schemeInvestmentDiff || 0)) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                      {t.isSchemeGlExclusive ? 'योजना गुंतवणूक GL' : 'सामायिक गुंतवणूक GL'}: ₹ {fmtCurrency(Number(t.schemeInvestmentGl || 0))} {Math.abs(Number(t.schemeInvestmentDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.schemeInvestmentDiff || 0))})`}
+                    </span>
+                  )}
+                </>
               )}
-              {isDeadstock && isUnfilteredModule && t.deadstockGl !== undefined && (
-                <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(Number(t.deadstockDiff || 0)) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
-                  डेडस्टॉक GL: ₹ {fmtCurrency(Number(t.deadstockGl || 0))} {Math.abs(Number(t.deadstockDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.deadstockDiff || 0))})`}
+              {isDeadstock && (
+                <>
+                  {isUnfilteredModule && t.deadstockGl !== undefined && (
+                    <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(Number(t.deadstockDiff || 0)) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                      डेडस्टॉक GL: ₹ {fmtCurrency(Number(t.deadstockGl || 0))} {Math.abs(Number(t.deadstockDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.deadstockDiff || 0))})`}
+                    </span>
+                  )}
+                  {!isUnfilteredModule && selectedFilterId && isNoStatusOrSearch && t.schemeDeadstockGl !== undefined && t.schemeDeadstockGl !== null && (
+                    <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(Number(t.schemeDeadstockDiff || 0)) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                      {t.isSchemeGlExclusive ? 'वर्गवारी GL' : 'सामायिक डेडस्टॉक GL'}: ₹ {fmtCurrency(Number(t.schemeDeadstockGl || 0))} {Math.abs(Number(t.schemeDeadstockDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.schemeDeadstockDiff || 0))})`}
+                    </span>
+                  )}
+                </>
+              )}
+              {isCustomer && isNoStatusOrSearch && t.customerGl !== undefined && (
+                <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(Number(t.customerGlDiff || 0)) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                  {selectedFilterId ? 'निवडलेले लेजर GL' : 'संलग्न लेजर्स GL'}: ₹ {fmtCurrency(Number(t.customerGl || 0))} ({t.customerGlType || 'Cr'}) {Math.abs(Number(t.customerGlDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.customerGlDiff || 0))})`}
                 </span>
               )}
             </div>
             <div>
               <span className="text-slate-500 block text-[9.5px] uppercase font-bold">
-                {isLoan
+                {isSaving
+                  ? 'सध्याची बचत शिल्लक'
+                  : isLoan
                   ? 'आरंभिक व्याज + दंड बाकी'
                   : isFd
                   ? 'देणे व्याज तरतूद (Provision Cr)'
@@ -1040,6 +1130,10 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                   ? 'साचलेले गुंतवणूक व्याज'
                   : isDeadstock
                   ? 'आरंभिक साचलेला घसारा'
+                  : isCustomer
+                  ? 'एकूण नावे शिल्लक (Dr)'
+                  : isLedgerStyle
+                  ? 'एकूण जमा शिल्लक (Cr)'
                   : 'व्याज / जमा / सध्याची शिल्लक'}
               </span>
               <strong className="text-[#9A3412] font-mono text-xs">₹ {fmtCurrency(secondaryAmount)}</strong>
@@ -1058,6 +1152,22 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                   देणे व्याज GL: ₹ {fmtCurrency(Number(t.fdPayableGl || 0))} {Math.abs(Number(t.fdPayableDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.fdPayableDiff || 0))})`}
                 </span>
               )}
+              {isRd && isUnfilteredModule && t.rdPayableGl !== undefined && t.rdPayableGl !== null && (
+                t.isRdPayableShared ? (
+                  <span className="block text-[9.5px] font-mono font-semibold text-amber-800">
+                    सामायिक देणे व्याज GL: ₹ {fmtCurrency(Number(t.rdPayableGl || 0))}
+                  </span>
+                ) : (
+                  <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(Number(t.rdPayableDiff || 0)) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                    देणे व्याज GL: ₹ {fmtCurrency(Number(t.rdPayableGl || 0))} {Math.abs(Number(t.rdPayableDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.rdPayableDiff || 0))})`}
+                  </span>
+                )
+              )}
+              {isPigmy && isUnfilteredModule && t.pigmyPayableGl !== undefined && Number(t.pigmyPayableGl || 0) > 0 && (
+                <span className="block text-[9.5px] font-mono font-semibold text-amber-800">
+                  देणे पिग्मी व्याज GL: ₹ {fmtCurrency(Number(t.pigmyPayableGl || 0))}
+                </span>
+              )}
               {isShare && (
                 <>
                   <span className="block text-[9.5px] font-mono text-slate-600">सध्याचे भाग भांडवल: ₹ {fmtCurrency(shareCurrentSum)}</span>
@@ -1073,8 +1183,34 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                   येणे व्याज GL: ₹ {fmtCurrency(Number(t.interestGl || 0))} {Math.abs(Number(t.interestDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.interestDiff || 0))})`}
                 </span>
               )}
+              {isCashOrBank && (
+                <span className="block text-[9.5px] font-mono font-bold text-emerald-700">
+                  निव्वळ GL शिल्लक: ₹ {fmtCurrency(Math.abs(ledgerNetDiff))} ({ledgerNetDiff >= 0 ? 'Dr' : 'Cr'}) ✓
+                </span>
+              )}
+              {isBranchLedger && (
+                isUnfilteredModule ? (
+                  <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(ledgerNetDiff) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                    {Math.abs(ledgerNetDiff) <= 0.5 ? '✓ तेरीज संतुलित (₹ 0.00)' : `⚠ तफावत: ₹ ${fmtCurrency(Math.abs(ledgerNetDiff))}`}
+                  </span>
+                ) : (
+                  <span className="block text-[9.5px] font-mono font-semibold text-slate-700">
+                    निव्वळ गट शिल्लक: ₹ {fmtCurrency(Math.abs(ledgerNetDiff))} ({ledgerNetDiff >= 0 ? 'Dr' : 'Cr'})
+                  </span>
+                )
+              )}
+              {isCustomer && (
+                <span className="block text-[9.5px] font-mono text-slate-600">
+                  निव्वळ: ₹ {fmtCurrency(Math.abs(primaryAmount - secondaryAmount))} ({primaryAmount >= secondaryAmount ? 'Cr' : 'Dr'})
+                </span>
+              )}
             </div>
           </div>
+          {isCustomer && moduleData.isHistoricalBaselineOnly && (
+            <div className="mt-2 pt-1.5 border-t border-amber-200 bg-amber-50/80 px-2.5 py-1 rounded text-[10.5px] text-amber-900 font-medium print:hidden">
+              ℹ️ हा अहवाल ३१/०३ मूळ खातेदार आरंभिक नोंदी (`CustomerOpeningBalances`) दर्शवतो. निवडलेल्या अखेर तारखेच्या ({formatDisplayDate(moduleData.requestedCutoffDate)}) चालू खातेनिहाय शिलकेसाठी संबंधित बचत / मुदत ठेव / कर्ज मॉड्यूल अहवाल निवडा.
+            </div>
+          )}
         </div>
       );
     }

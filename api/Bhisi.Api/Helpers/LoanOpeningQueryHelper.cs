@@ -523,7 +523,12 @@ namespace Bhisi.Api.Helpers
                     var chunk = accIds.Skip(i).Take(1000).ToList();
                     var colDates = await context.LoanCollections.AsNoTracking()
                         .Where(c => chunk.Contains(c.LoanAccountID) &&
-                                    (c.Voucher == null || (c.Voucher.Status != "Rejected" && c.Voucher.Status != "Cancelled")))
+                                    (c.Voucher == null || (
+                                        (c.Voucher.Status == "Approved" || c.Voucher.Status == "Posted" || c.Voucher.Status == null || c.Voucher.Status == "") &&
+                                        c.Voucher.Status != "Pending" &&
+                                        c.Voucher.Status != "Draft" &&
+                                        c.Voucher.Status != "Rejected" &&
+                                        c.Voucher.Status != "Cancelled")))
                         .GroupBy(c => c.LoanAccountID)
                         .Select(g => new { LoanAccountID = g.Key, MaxDate = g.Max(x => x.CollectionDate) })
                         .ToListAsync();
@@ -607,9 +612,11 @@ namespace Bhisi.Api.Helpers
             }
 
             // As-Of / Multi-Year Mode: compute exact balances on effectiveCutoffDate across both Opening & New Loans
+            // Strictly excludes Pending / Draft / Rejected / Cancelled vouchers so Loan Sub-Ledger matches Loan GL 100%.
             var accIdSet = accIds.ToHashSet();
             var collectionsByAcc = new Dictionary<int, List<(DateTime Date, decimal Prin, decimal RecInt, decimal IntWaiv, decimal BookedPen, decimal PenWaiv, bool IsOts)>>();
             var disbByAcc = new Dictionary<int, List<(DateTime Date, decimal Amt, bool IsOb)>>();
+            var hasAnyDisbRowSet = new HashSet<int>();
             var chargesByAcc = new Dictionary<int, List<(DateTime Date, decimal Amt)>>();
 
             for (int i = 0; i < accIds.Count; i += 1000)
@@ -618,7 +625,13 @@ namespace Bhisi.Api.Helpers
                 var colRows = await context.LoanCollections.AsNoTracking()
                     .Where(c => chunk.Contains(c.LoanAccountID) &&
                                 c.CollectionDate < cutoffEnd &&
-                                (c.Voucher == null || (c.Voucher.Status != "Rejected" && c.Voucher.Status != "Cancelled")))
+                                (c.Voucher == null || (
+                                    (c.Voucher.Status == "Approved" || c.Voucher.Status == "Posted" || c.Voucher.Status == null || c.Voucher.Status == "") &&
+                                    c.Voucher.Status != "Pending" &&
+                                    c.Voucher.Status != "Draft" &&
+                                    c.Voucher.Status != "Unpassed" &&
+                                    c.Voucher.Status != "Rejected" &&
+                                    c.Voucher.Status != "Cancelled")))
                     .Select(c => new
                     {
                         c.LoanAccountID,
@@ -638,10 +651,23 @@ namespace Bhisi.Api.Helpers
                     list.Add((c.Date, c.PrincipalCollected, c.ReceivableInterestCollected, c.InterestWaived, c.BookedPen, c.PenaltyWaived, c.IsOTS));
                 }
 
+                var allDisbAccIds = await context.LoanDisbursements.AsNoTracking()
+                    .Where(d => chunk.Contains(d.LoanAccountID))
+                    .Select(d => d.LoanAccountID)
+                    .Distinct()
+                    .ToListAsync();
+                foreach (var id in allDisbAccIds) hasAnyDisbRowSet.Add(id);
+
                 var disbRows = await context.LoanDisbursements.AsNoTracking()
                     .Where(d => chunk.Contains(d.LoanAccountID) &&
                                 d.DisbursementDate < cutoffEnd &&
-                                (d.Voucher == null || (d.Voucher.Status != "Rejected" && d.Voucher.Status != "Cancelled")))
+                                (d.Voucher == null || (
+                                    (d.Voucher.Status == "Approved" || d.Voucher.Status == "Posted" || d.Voucher.Status == null || d.Voucher.Status == "") &&
+                                    d.Voucher.Status != "Pending" &&
+                                    d.Voucher.Status != "Draft" &&
+                                    d.Voucher.Status != "Unpassed" &&
+                                    d.Voucher.Status != "Rejected" &&
+                                    d.Voucher.Status != "Cancelled")))
                     .Select(d => new
                     {
                         d.LoanAccountID,
@@ -702,7 +728,18 @@ namespace Bhisi.Api.Helpers
                     decimal disbSum = disbByAcc.TryGetValue(l.LoanAccountID, out var dList)
                         ? dList.Sum(d => d.Amt)
                         : 0m;
-                    if (disbSum <= 0m) disbSum = l.SanctionedAmount;
+                    if (disbSum <= 0m)
+                    {
+                        // If a LoanDisbursement row exists in DB (e.g. Pending / Rejected / post-cutoff), do NOT include this loan!
+                        if (hasAnyDisbRowSet.Contains(l.LoanAccountID) ||
+                            string.Equals(l.Status, "Pending", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(l.Status, "Rejected", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(l.Status, "Cancelled", StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+                        disbSum = l.SanctionedAmount;
+                    }
                     basePrin = Math.Round(disbSum, 2, MidpointRounding.AwayFromZero);
                     basePure = basePrin;
                     baseCap = 0m;

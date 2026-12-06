@@ -184,6 +184,38 @@ namespace Bhisi.Api.Helpers
             var assetIds = rawAssets.Select(x => x.Asset.AssetID).ToList();
             var disposalDateMap = new Dictionary<int, DateTime>();
             var postDepByAsset = new Dictionary<int, List<(DateTime Date, decimal Amount)>>();
+            var unapprovedOrFuturePurchaseAssetIds = new HashSet<int>();
+
+            if (useAsOfSnapshot && rawAssets.Any(x => !x.Asset.IsOpeningBalance))
+            {
+                var purchases = await context.AssetPurchases
+                    .AsNoTracking()
+                    .Where(p => p.AssetIdsJson != null && p.AssetIdsJson != "")
+                    .Select(p => new
+                    {
+                        p.AssetIdsJson,
+                        Date = p.Voucher != null ? p.Voucher.VoucherDate.Date : p.InvoiceDate.Date,
+                        Status = p.Voucher != null ? p.Voucher.Status : null
+                    })
+                    .ToListAsync();
+
+                foreach (var p in purchases)
+                {
+                    if (BranchLedgerBalanceHelper.IsPostedGlVoucherStatus(p.Status) && p.Date <= cutoffDay)
+                        continue;
+
+                    try
+                    {
+                        var parsedIds = System.Text.Json.JsonSerializer.Deserialize<List<int>>(p.AssetIdsJson!);
+                        if (parsedIds != null)
+                        {
+                            foreach (var aid in parsedIds)
+                                unapprovedOrFuturePurchaseAssetIds.Add(aid);
+                        }
+                    }
+                    catch { }
+                }
+            }
 
             for (int i = 0; i < assetIds.Count; i += 1000)
             {
@@ -221,6 +253,9 @@ namespace Bhisi.Api.Helpers
             foreach (var item in rawAssets)
             {
                 var a = item.Asset;
+                if (useAsOfSnapshot && !a.IsOpeningBalance && unapprovedOrFuturePurchaseAssetIds.Contains(a.AssetID))
+                    continue;
+
                 DateTime checkCutoff = useAsOfSnapshot ? cutoffDay : initCutoffDay;
 
                 if (disposalDateMap.TryGetValue(a.AssetID, out var dispDt) && dispDt <= checkCutoff)

@@ -416,9 +416,11 @@ namespace Bhisi.Api.Controllers
                 custObs.Add(new CustomerOpeningBalance
                 {
                     CustomerID = acc.CustomerID,
+                    BranchID = acc.BranchID > 0 ? acc.BranchID : (branchId > 0 ? branchId : 1),
                     LedgerID = acc.LedgerID,
                     Amount = acc.OpeningBalance,
                     BalanceType = "Cr", // Savings deposits are usually Cr
+                    SourceModule = "Saving",
                     CreatedBy = 1,
                     CreatedOn = DateTime.Now
                 });

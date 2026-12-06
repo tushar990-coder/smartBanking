@@ -2173,11 +2173,14 @@ namespace Bhisi.Api.Controllers
 
             try
             {
+                await Helpers.LoanOpeningQueryHelper.BackfillMissingOpeningSnapshotsAsync(_context);
+
                 var rates = await _context.LoanRates.AsNoTracking().ToListAsync();
                 int syncedCount = 0;
                 foreach (var rate in rates)
                 {
-                    if (rate.LoanLedgerID.HasValue && rate.LoanLedgerID.Value > 0)
+                    if ((rate.LoanLedgerID.HasValue && rate.LoanLedgerID.Value > 0) ||
+                        (rate.ReceivableInterestLedgerID.HasValue && rate.ReceivableInterestLedgerID.Value > 0))
                     {
                         await SyncLoanSchemeGlOpeningBalanceAsync(rate.LoanRateID);
                         syncedCount++;
@@ -2197,6 +2200,8 @@ namespace Bhisi.Api.Controllers
             {
                 var loanRate = await _context.LoanRates.FindAsync(loanRateId);
                 if (loanRate == null) return;
+
+                await Helpers.LoanOpeningQueryHelper.BackfillMissingOpeningSnapshotsAsync(_context);
 
                 var allBranchIds = await _context.Branches.AsNoTracking().Select(b => b.BranchID).ToListAsync();
                 if (allBranchIds.Count == 0) allBranchIds.Add(1);
@@ -2218,7 +2223,8 @@ namespace Bhisi.Api.Controllers
                             .SumAsync(a => a.OpeningPrincipalBalance ?? a.PrincipalBalance);
 
                         await Helpers.BranchLedgerBalanceHelper.SetBranchLedgerOpeningBalanceAsync(
-                            _context, bId, loanLedgerId, totalPrincipal, "Dr", "कर्ज सुरुवातीची शिल्लक सिंक", initialFyId);
+                            _context, bId, loanLedgerId, totalPrincipal, "Dr", "कर्ज सुरुवातीची शिल्लक सिंक",
+                            initialFyId, preserveManualWhenZero: totalPrincipal == 0m);
                     }
                 }
 
@@ -2238,7 +2244,8 @@ namespace Bhisi.Api.Controllers
                             .SumAsync(a => (a.OpeningInterestBalance ?? a.InterestBalance) + (a.OpeningOverdueInterestBalance ?? a.OverdueInterestBalance));
 
                         await Helpers.BranchLedgerBalanceHelper.SetBranchLedgerOpeningBalanceAsync(
-                            _context, bId, intLedgerId, totalInterest, "Dr", "कर्ज येणे व्याज सुरुवातीची शिल्लक सिंक", initialFyId);
+                            _context, bId, intLedgerId, totalInterest, "Dr", "कर्ज येणे व्याज सुरुवातीची शिल्लक सिंक",
+                            initialFyId, preserveManualWhenZero: totalInterest == 0m);
                     }
                 }
 

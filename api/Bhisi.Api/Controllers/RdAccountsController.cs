@@ -2993,29 +2993,93 @@ namespace Bhisi.Api.Controllers
                 }
             }
 
+            // Identify non-RD deposit ledgers & customers so dedicated RD ledgers safely claim & deduplicate
+            // legacy pre-v2.6 'CustomerOpeningBalance' default-tagged rows without touching FD/Saving/Pigmy rows.
+            var nonRdMappedLedgerIds = new HashSet<int>();
+            var savingSettingLedgers = await _context.SavingInterestSettings.AsNoTracking()
+                .Select(s => s.SavingLiabilityLedgerID ?? s.LedgerID ?? 0)
+                .Where(id => id > 0)
+                .Distinct()
+                .ToListAsync();
+            foreach (var id in savingSettingLedgers) nonRdMappedLedgerIds.Add(id);
+
+            var savingAccountLedgers = await _context.SavingAccountMasters.AsNoTracking()
+                .Where(s => s.IsLegacyAccount && s.LedgerID > 0)
+                .Select(s => s.LedgerID)
+                .Distinct()
+                .ToListAsync();
+            foreach (var id in savingAccountLedgers) nonRdMappedLedgerIds.Add(id);
+
+            var fdSchemeLedgers = await _context.FdSchemes.AsNoTracking()
+                .Select(f => new { f.FdLiabilityLedgerID, f.InterestPayableLedgerID })
+                .ToListAsync();
+            foreach (var f in fdSchemeLedgers)
+            {
+                if (f.FdLiabilityLedgerID.HasValue && f.FdLiabilityLedgerID.Value > 0) nonRdMappedLedgerIds.Add(f.FdLiabilityLedgerID.Value);
+                if (f.InterestPayableLedgerID.HasValue && f.InterestPayableLedgerID.Value > 0) nonRdMappedLedgerIds.Add(f.InterestPayableLedgerID.Value);
+            }
+
+            var pigmySchemeLedgers = await _context.PigmySchemes.AsNoTracking()
+                .Select(p => new { p.PigmyLiabilityLedgerID, p.InterestPayableLedgerID })
+                .ToListAsync();
+            foreach (var p in pigmySchemeLedgers)
+            {
+                if (p.PigmyLiabilityLedgerID.HasValue && p.PigmyLiabilityLedgerID.Value > 0) nonRdMappedLedgerIds.Add(p.PigmyLiabilityLedgerID.Value);
+                if (p.InterestPayableLedgerID.HasValue && p.InterestPayableLedgerID.Value > 0) nonRdMappedLedgerIds.Add(p.InterestPayableLedgerID.Value);
+            }
+
+            var allRdCustomerIds = legacyEntries.Select(x => x.Account.CustomerID).ToHashSet();
+            var nonRdLegacyCustomerIds = new HashSet<int>();
+            var fdCustIds = await _context.FdAccounts.AsNoTracking().Where(f => f.IsLegacyAccount).Select(f => f.CustomerID).Distinct().ToListAsync();
+            foreach (var cid in fdCustIds) nonRdLegacyCustomerIds.Add(cid);
+            var savCustIds = await _context.SavingAccountMasters.AsNoTracking().Where(s => s.IsLegacyAccount).Select(s => s.CustomerID).Distinct().ToListAsync();
+            foreach (var cid in savCustIds) nonRdLegacyCustomerIds.Add(cid);
+
+            bool IsClaimableByRd(CustomerOpeningBalance c, int lId)
+            {
+                if (string.IsNullOrWhiteSpace(c.SourceModule) ||
+                    string.Equals(c.SourceModule, "RD", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+
+                if (string.Equals(c.SourceModule, "CustomerOpeningBalance", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!nonRdMappedLedgerIds.Contains(lId))
+                    {
+                        return true;
+                    }
+
+                    if (allRdCustomerIds.Contains(c.CustomerID) && !nonRdLegacyCustomerIds.Contains(c.CustomerID))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+
             // Group legacy accounts by resolved Liability Ledger and Customer
             var accountsWithLiabilityLedger = legacyEntries
                 .Where(x => schemeLiabilityMap.ContainsKey(x.Account.RdSchemeID))
                 .Select(x => new { x.Account, x.PreFyDeposit, Ledger = schemeLiabilityMap[x.Account.RdSchemeID] })
                 .ToList();
 
-            var liabilityLedgerGroups = accountsWithLiabilityLedger
-                .GroupBy(x => x.Ledger.LedgerID)
-                .ToList();
+            var allMappedLiabilityLedgerIds = schemeLiabilityMap.Values.Select(l => l.LedgerID).Distinct().ToList();
 
-            foreach (var lGrp in liabilityLedgerGroups)
+            foreach (int ledgerId in allMappedLiabilityLedgerIds)
             {
-                int ledgerId = lGrp.Key;
+                var lGrp = accountsWithLiabilityLedger.Where(x => x.Ledger.LedgerID == ledgerId).ToList();
                 var custBranchGroups = lGrp
                     .GroupBy(x => (CustomerId: x.Account.CustomerID, BranchId: x.Account.BranchID > 0 ? x.Account.BranchID : 1))
                     .ToList();
                 var activeCustBranchKeys = custBranchGroups.Select(g => g.Key).ToHashSet();
                 var activeCustIds = custBranchGroups.Select(g => g.Key.CustomerId).ToHashSet();
 
-                // 1. Purge orphan RD CustomerOpeningBalances for this Liability Ledger (preserving FD/Saving/Pigmy rows if shared)
+                // 1. Purge orphan RD (and legacy default-tagged RD) CustomerOpeningBalances for this Liability Ledger
                 var orphanCustObs = allCustObs
                     .Where(c => c.LedgerID == ledgerId &&
-                                c.SourceModule == "RD" &&
+                                IsClaimableByRd(c, ledgerId) &&
                                 !activeCustBranchKeys.Contains((c.CustomerID, c.BranchID ?? 1)))
                     .ToList();
                 if (orphanCustObs.Any())
@@ -3026,7 +3090,7 @@ namespace Bhisi.Api.Controllers
 
                 // 2. Purge orphan MemberOpeningBalances for this Liability Ledger (only when no non-RD CustomerOpeningBalance remains)
                 var remainingNonRdCustIds = allCustObs
-                    .Where(c => c.LedgerID == ledgerId && !string.IsNullOrWhiteSpace(c.SourceModule) && c.SourceModule != "RD")
+                    .Where(c => c.LedgerID == ledgerId && !IsClaimableByRd(c, ledgerId))
                     .Select(c => c.CustomerID)
                     .ToHashSet();
                 var orphanMemObs = allMemObs
@@ -3047,20 +3111,32 @@ namespace Bhisi.Api.Controllers
                     decimal custDepositTotal = Math.Round(cbGrp.Sum(x => x.PreFyDeposit), 2, MidpointRounding.AwayFromZero);
                     totalDepositsSynced += custDepositTotal;
 
-                    // Sync CustomerOpeningBalances strictly scoped to SourceModule == "RD" & Account BranchID
-                    var custOb = allCustObs.FirstOrDefault(c =>
-                        c.CustomerID == custId &&
-                        c.LedgerID == ledgerId &&
-                        (string.IsNullOrWhiteSpace(c.SourceModule) || c.SourceModule == "RD") &&
-                        (!c.BranchID.HasValue || c.BranchID.Value == branchId));
-                    if (custOb != null)
+                    // Sync CustomerOpeningBalances strictly scoped to SourceModule == "RD" & deduplicate legacy 'CustomerOpeningBalance' rows
+                    var matchingCustObs = allCustObs
+                        .Where(c => c.CustomerID == custId &&
+                                    c.LedgerID == ledgerId &&
+                                    IsClaimableByRd(c, ledgerId) &&
+                                    (!c.BranchID.HasValue || c.BranchID.Value == branchId))
+                        .OrderByDescending(c => string.Equals(c.SourceModule, "RD", StringComparison.OrdinalIgnoreCase))
+                        .ThenBy(c => c.CustomerOpeningBalanceID)
+                        .ToList();
+
+                    if (matchingCustObs.Count > 0)
                     {
+                        var custOb = matchingCustObs[0];
                         custOb.Amount = custDepositTotal;
                         custOb.BalanceType = "Cr";
                         custOb.SourceModule = "RD";
                         custOb.BranchID = branchId;
                         custOb.UpdatedOn = DateTime.Now;
                         _context.Entry(custOb).State = EntityState.Modified;
+
+                        if (matchingCustObs.Count > 1)
+                        {
+                            var duplicates = matchingCustObs.Skip(1).ToList();
+                            _context.CustomerOpeningBalances.RemoveRange(duplicates);
+                            foreach (var dup in duplicates) allCustObs.Remove(dup);
+                        }
                     }
                     else if (custDepositTotal > 0)
                     {
@@ -3125,22 +3201,20 @@ namespace Bhisi.Api.Controllers
                 .Select(x => new { x.Account, Ledger = schemePayableMap[x.Account.RdSchemeID] })
                 .ToList();
 
-            var payableLedgerGroups = accountsWithPayableLedger
-                .GroupBy(x => x.Ledger.LedgerID)
-                .ToList();
+            var allMappedPayableLedgerIds = schemePayableMap.Values.Select(l => l.LedgerID).Distinct().ToList();
 
-            foreach (var pGrp in payableLedgerGroups)
+            foreach (int ledgerId in allMappedPayableLedgerIds)
             {
-                int ledgerId = pGrp.Key;
+                var pGrp = accountsWithPayableLedger.Where(x => x.Ledger.LedgerID == ledgerId).ToList();
                 var custBranchGroups = pGrp
                     .GroupBy(x => (CustomerId: x.Account.CustomerID, BranchId: x.Account.BranchID > 0 ? x.Account.BranchID : 1))
                     .ToList();
                 var activeCustBranchKeys = custBranchGroups.Select(g => g.Key).ToHashSet();
 
-                // Only remove orphan RD rows; NEVER touch FD/Saving/Pigmy rows sharing the same Interest Payable ledger!
+                // Only remove orphan RD (and dedicated RD default-tagged) rows; NEVER touch FD/Saving/Pigmy rows sharing the same Interest Payable ledger!
                 var orphanCustObs = allCustObs
                     .Where(c => c.LedgerID == ledgerId &&
-                                c.SourceModule == "RD" &&
+                                IsClaimableByRd(c, ledgerId) &&
                                 !activeCustBranchKeys.Contains((c.CustomerID, c.BranchID ?? 1)))
                     .ToList();
                 if (orphanCustObs.Any())
@@ -3156,20 +3230,31 @@ namespace Bhisi.Api.Controllers
                     decimal custAccruedTotal = Math.Round(cbGrp.Sum(x => x.Account.LegacyAccruedInt), 2, MidpointRounding.AwayFromZero);
                     totalAccruedSynced += custAccruedTotal;
 
-                    // Strictly match SourceModule == "RD" & Account BranchID so FD accrued interest on shared ledger is never overwritten!
-                    var custOb = allCustObs.FirstOrDefault(c =>
-                        c.CustomerID == custId &&
-                        c.LedgerID == ledgerId &&
-                        c.SourceModule == "RD" &&
-                        (!c.BranchID.HasValue || c.BranchID.Value == branchId));
-                    if (custOb != null)
+                    var matchingCustObs = allCustObs
+                        .Where(c => c.CustomerID == custId &&
+                                    c.LedgerID == ledgerId &&
+                                    IsClaimableByRd(c, ledgerId) &&
+                                    (!c.BranchID.HasValue || c.BranchID.Value == branchId))
+                        .OrderByDescending(c => string.Equals(c.SourceModule, "RD", StringComparison.OrdinalIgnoreCase))
+                        .ThenBy(c => c.CustomerOpeningBalanceID)
+                        .ToList();
+
+                    if (matchingCustObs.Count > 0)
                     {
+                        var custOb = matchingCustObs[0];
                         custOb.Amount = custAccruedTotal;
                         custOb.BalanceType = "Cr";
                         custOb.SourceModule = "RD";
                         custOb.BranchID = branchId;
                         custOb.UpdatedOn = DateTime.Now;
                         _context.Entry(custOb).State = EntityState.Modified;
+
+                        if (matchingCustObs.Count > 1)
+                        {
+                            var duplicates = matchingCustObs.Skip(1).ToList();
+                            _context.CustomerOpeningBalances.RemoveRange(duplicates);
+                            foreach (var dup in duplicates) allCustObs.Remove(dup);
+                        }
                     }
                     else if (custAccruedTotal > 0)
                     {

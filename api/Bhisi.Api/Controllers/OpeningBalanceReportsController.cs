@@ -31,6 +31,7 @@ namespace Bhisi.Api.Controllers
             public string OpeningBalanceType { get; set; } = string.Empty;
             public string? AccountType { get; set; }
             public string? GroupName { get; set; }
+            public string? LedgerName { get; set; }
         }
 
         private static string FormatName(string? first, string? middle, string? last)
@@ -144,6 +145,7 @@ namespace Bhisi.Api.Controllers
                     .Select(l => new
                     {
                         l.LedgerID,
+                        l.LedgerName,
                         l.AccountType,
                         GroupName = l.AccountGroup != null ? l.AccountGroup.GroupName : null
                     })
@@ -170,7 +172,8 @@ namespace Bhisi.Api.Controllers
                         OpeningBalance = absAmt,
                         OpeningBalanceType = netDr >= 0m ? "Dr" : "Cr",
                         AccountType = l.AccountType,
-                        GroupName = l.GroupName
+                        GroupName = l.GroupName,
+                        LedgerName = l.LedgerName
                     });
                 }
                 return snapshotList;
@@ -191,7 +194,8 @@ namespace Bhisi.Api.Controllers
                     OpeningBalance = b.OpeningBalance,
                     OpeningBalanceType = b.OpeningBalanceType ?? string.Empty,
                     AccountType = b.Ledger != null ? b.Ledger.AccountType : null,
-                    GroupName = b.Ledger != null && b.Ledger.AccountGroup != null ? b.Ledger.AccountGroup.GroupName : null
+                    GroupName = b.Ledger != null && b.Ledger.AccountGroup != null ? b.Ledger.AccountGroup.GroupName : null,
+                    LedgerName = b.Ledger != null ? b.Ledger.LedgerName : null
                 })
                 .ToListAsync();
         }
@@ -537,6 +541,52 @@ namespace Bhisi.Api.Controllers
                     BuildCard("customer", "खातेदार शिल्लक", "Customer OB", "Dr/Cr", custObCount, custObTotal, 0m, "-", custObTotal, custObTotal, hasGlComparison: false)
                 };
 
+                bool isTrialBalanced = Math.Abs(glTrialDiff) <= 0.50m;
+                string? shortfallSummary = null;
+                var missingBalanceSheetHints = new List<string>();
+
+                if (!isTrialBalanced)
+                {
+                    shortfallSummary = glTrialDiff < -0.50m
+                        ? $"नावे (Dr / मालमत्ता) बाजू ₹{Math.Abs(glTrialDiff):N2} ने कमी आहे"
+                        : $"जमा (Cr / देयता व निधी) बाजू ₹{Math.Abs(glTrialDiff):N2} ने कमी आहे";
+
+                    decimal totalDepositsAndSharesCr = savingGl + fdGl + rdGl + pigmyGl + shareGl;
+
+                    if (Math.Abs(cashTotal) < 0.01m)
+                        missingBalanceSheetHints.Add("रोख शिल्लक (Cash in Hand) ₹0.00 आहे");
+                    if (Math.Abs(bankTotal) < 0.01m)
+                        missingBalanceSheetHints.Add("बँक शिल्लक (Bank Accounts) ₹0.00 आहे");
+                    if (loanGl < 0.01m && loanCount == 0 && totalDepositsAndSharesCr > 0m)
+                        missingBalanceSheetHints.Add("कर्ज येणे बाकी (Loans) ₹0.00 आहे");
+                    if (invGl < 0.01m && invCount == 0 && totalDepositsAndSharesCr > 0m)
+                        missingBalanceSheetHints.Add("गुंतवणूक (Investments) ₹0.00 आहे");
+                    if (assetGl < 0.01m && assetCount == 0 && totalDepositsAndSharesCr > 0m)
+                        missingBalanceSheetHints.Add("डेडस्टॉक / स्थिर मालमत्ता ₹0.00 आहे");
+                    if (savingGl < 0.01m && savingCount == 0 && (loanGl > 0m || fdGl > 0m))
+                        missingBalanceSheetHints.Add("बचत ठेव शिल्लक (Saving OB) ₹0.00 आहे");
+                    if (fdGl < 0.01m && fdCount == 0 && (loanGl > 0m || savingGl > 0m))
+                        missingBalanceSheetHints.Add("मुदत ठेव शिल्लक (FD OB) ₹0.00 आहे");
+
+                    bool hasReserveOrPnl = activeLedgerObs.Any(b =>
+                        (b.GroupName != null && (
+                            b.GroupName.Contains("निधी") ||
+                            b.GroupName.Contains("राखीव") ||
+                            b.GroupName.Contains("Reserve", StringComparison.OrdinalIgnoreCase) ||
+                            b.GroupName.Contains("Fund", StringComparison.OrdinalIgnoreCase) ||
+                            b.GroupName.Contains("नफा"))) ||
+                        (b.LedgerName != null && (
+                            b.LedgerName.Contains("निधी") ||
+                            b.LedgerName.Contains("राखीव") ||
+                            b.LedgerName.Contains("Reserve", StringComparison.OrdinalIgnoreCase) ||
+                            b.LedgerName.Contains("Fund", StringComparison.OrdinalIgnoreCase) ||
+                            b.LedgerName.Contains("नफा") ||
+                            b.LedgerName.Contains("तोटा"))));
+
+                    if (!hasReserveOrPnl && (totalGlDr > 0m || totalGlCr > 0m))
+                        missingBalanceSheetHints.Add("राखीव निधी व संचित नफा-तोटा ₹0.00 आहेत");
+                }
+
                 return Ok(new
                 {
                     branchId = effBranchId ?? 0,
@@ -560,8 +610,10 @@ namespace Bhisi.Api.Controllers
                         totalDebit = totalGlDr,
                         totalCredit = totalGlCr,
                         difference = glTrialDiff,
-                        isBalanced = Math.Abs(glTrialDiff) <= 0.50m,
-                        totalLedgers = activeLedgerObs.Count
+                        isBalanced = isTrialBalanced,
+                        totalLedgers = activeLedgerObs.Count,
+                        shortfallSummary,
+                        missingBalanceSheetHints
                     },
                     modules
                 });

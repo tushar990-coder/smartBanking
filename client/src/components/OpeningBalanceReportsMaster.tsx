@@ -93,6 +93,8 @@ interface SummaryResponse {
     difference: number;
     isBalanced: boolean;
     totalLedgers: number;
+    shortfallSummary?: string | null;
+    missingBalanceSheetHints?: string[];
   };
   modules: SummaryModuleRow[];
 }
@@ -846,6 +848,36 @@ const OpeningBalanceReportsMaster: React.FC = () => {
               )}
             </div>
           </div>
+          {!tb.isBalanced && (
+            <div className="mt-2 pt-1.5 border-t border-amber-200 bg-amber-50/80 px-2.5 py-1.5 rounded flex flex-col gap-1 print:hidden">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-amber-900 flex items-center gap-1">
+                  <AlertTriangle size={12} className="text-amber-700 shrink-0" />
+                  {tb.shortfallSummary || 'आरंभिक तेरीज पत्रकातील काही ताळेबंद सदरांची शिल्लक भरणे बाकी आहे:'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleModuleSwitch('branch-ledger')}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-700 hover:bg-amber-800 text-white text-[10.5px] font-semibold transition-colors"
+                >
+                  शाखानिहाय व इतर लेजर OB तपासा <ChevronRight size={11} />
+                </button>
+              </div>
+              {tb.missingBalanceSheetHints && tb.missingBalanceSheetHints.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                  <span className="text-[10px] font-medium text-amber-800">तपासावयाची सदरे:</span>
+                  {tb.missingBalanceSheetHints.map((hint, idx) => (
+                    <span
+                      key={idx}
+                      className="inline-block px-1.5 py-0.5 rounded border border-amber-300 bg-white text-amber-950 text-[10px] font-medium"
+                    >
+                      • {hint}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       );
     }

@@ -28,6 +28,32 @@ BEGIN
         ');
         PRINT '  -> Synchronized existing Saving Account opening balances to SourceModule = ''Saving''';
     END
+
+    -- Normalize existing dedicated FD & RD CustomerOpeningBalances away from default 'CustomerOpeningBalance' when no duplicate exists
+    IF EXISTS (SELECT * FROM sys.tables WHERE name = 'FdSchemes') AND EXISTS (SELECT * FROM sys.tables WHERE name = 'FdAccounts')
+    BEGIN
+        EXEC('
+            UPDATE cob
+            SET cob.[SourceModule] = ''FD''
+            FROM [CustomerOpeningBalances] cob
+            INNER JOIN (
+                SELECT DISTINCT v.LedgerID
+                FROM [FdSchemes] f
+                CROSS APPLY (VALUES (f.FdLiabilityLedgerID), (f.InterestPayableLedgerID)) v(LedgerID)
+                WHERE v.LedgerID IS NOT NULL AND v.LedgerID > 0
+            ) fdLed ON fdLed.LedgerID = cob.LedgerID
+            WHERE cob.[SourceModule] = ''CustomerOpeningBalance''
+              AND EXISTS (SELECT 1 FROM [FdAccounts] a WHERE a.CustomerID = cob.CustomerID AND a.IsLegacyAccount = 1)
+              AND NOT EXISTS (
+                  SELECT 1 FROM [CustomerOpeningBalances] c2
+                  WHERE c2.CustomerID = cob.CustomerID
+                    AND c2.LedgerID = cob.LedgerID
+                    AND ISNULL(c2.BranchID, 1) = ISNULL(cob.BranchID, 1)
+                    AND c2.SourceModule = ''FD''
+                    AND c2.CustomerOpeningBalanceID <> cob.CustomerOpeningBalanceID
+              );
+        ');
+    END
 END
 
 -- 2. [SavingAccountJointHolders].[MemberID]

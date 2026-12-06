@@ -425,6 +425,74 @@ namespace Bhisi.Api.Helpers
                 }
             }
 
+            // Identify non-FD deposit ledgers & customers so dedicated FD ledgers safely claim & deduplicate
+            // legacy pre-v2.6 'CustomerOpeningBalance' default-tagged rows without touching Saving/RD/Pigmy rows.
+            var nonFdMappedLedgerIds = new HashSet<int>();
+            var savingSettingLedgers = await context.SavingInterestSettings.AsNoTracking()
+                .Select(s => s.SavingLiabilityLedgerID ?? s.LedgerID ?? 0)
+                .Where(id => id > 0)
+                .Distinct()
+                .ToListAsync();
+            foreach (var id in savingSettingLedgers) nonFdMappedLedgerIds.Add(id);
+
+            var savingAccountLedgers = await context.SavingAccountMasters.AsNoTracking()
+                .Where(s => s.IsLegacyAccount && s.LedgerID > 0)
+                .Select(s => s.LedgerID)
+                .Distinct()
+                .ToListAsync();
+            foreach (var id in savingAccountLedgers) nonFdMappedLedgerIds.Add(id);
+
+            var rdSchemeLedgers = await context.RdSchemes.AsNoTracking()
+                .Select(s => new { s.RdLiabilityLedgerID, s.InterestPayableLedgerID })
+                .ToListAsync();
+            foreach (var r in rdSchemeLedgers)
+            {
+                if (r.RdLiabilityLedgerID.HasValue && r.RdLiabilityLedgerID.Value > 0) nonFdMappedLedgerIds.Add(r.RdLiabilityLedgerID.Value);
+                if (r.InterestPayableLedgerID.HasValue && r.InterestPayableLedgerID.Value > 0) nonFdMappedLedgerIds.Add(r.InterestPayableLedgerID.Value);
+            }
+
+            var pigmySchemeLedgers = await context.PigmySchemes.AsNoTracking()
+                .Select(p => new { p.PigmyLiabilityLedgerID, p.InterestPayableLedgerID })
+                .ToListAsync();
+            foreach (var p in pigmySchemeLedgers)
+            {
+                if (p.PigmyLiabilityLedgerID.HasValue && p.PigmyLiabilityLedgerID.Value > 0) nonFdMappedLedgerIds.Add(p.PigmyLiabilityLedgerID.Value);
+                if (p.InterestPayableLedgerID.HasValue && p.InterestPayableLedgerID.Value > 0) nonFdMappedLedgerIds.Add(p.InterestPayableLedgerID.Value);
+            }
+
+            var allFdCustomerIds = allLegacyCandidates.Select(a => a.CustomerID).ToHashSet();
+            var nonFdLegacyCustomerIds = new HashSet<int>();
+            var rdCustIds = await context.RdAccounts.AsNoTracking().Where(r => r.IsLegacyAccount).Select(r => r.CustomerID).Distinct().ToListAsync();
+            foreach (var cid in rdCustIds) nonFdLegacyCustomerIds.Add(cid);
+            var savCustIds = await context.SavingAccountMasters.AsNoTracking().Where(s => s.IsLegacyAccount).Select(s => s.CustomerID).Distinct().ToListAsync();
+            foreach (var cid in savCustIds) nonFdLegacyCustomerIds.Add(cid);
+
+            bool IsClaimableByFd(CustomerOpeningBalance c, int lId)
+            {
+                if (string.IsNullOrWhiteSpace(c.SourceModule) ||
+                    string.Equals(c.SourceModule, "FD", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+
+                if (string.Equals(c.SourceModule, "CustomerOpeningBalance", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!nonFdMappedLedgerIds.Contains(lId))
+                    {
+                        return true;
+                    }
+
+                    if (allFdCustomerIds.Contains(c.CustomerID) && !nonFdLegacyCustomerIds.Contains(c.CustomerID))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+
+            var zeroedLedgersFromStalePurge = new HashSet<int>();
+
             // Reconcile CustomerOpeningBalances & MemberOpeningBalances for every affected FD Liability & Payable Ledger
             foreach (int ledgerId in affectedLedgerIds)
             {
@@ -437,21 +505,25 @@ namespace Bhisi.Api.Helpers
                 var activeCustBranchKeysForLedger = desiredForLedger.Keys.ToHashSet();
                 var activeCustIdsForLedger = desiredForLedger.Keys.Select(k => k.CustomerId).ToHashSet();
 
-                // 1. Purge stale/orphan FD CustomerOpeningBalances for this Ledger (preserving RD/SAVING/PIGMY rows if shared ledger)
+                // 1. Purge stale/orphan FD (and legacy default-tagged FD) CustomerOpeningBalances for this Ledger
                 var staleCustObs = allCustObs
                     .Where(c => c.LedgerID == ledgerId &&
-                                (string.IsNullOrWhiteSpace(c.SourceModule) || c.SourceModule == "FD") &&
+                                IsClaimableByFd(c, ledgerId) &&
                                 !activeCustBranchKeysForLedger.Contains((c.CustomerID, c.BranchID ?? 1)))
                     .ToList();
                 if (staleCustObs.Count > 0)
                 {
                     context.CustomerOpeningBalances.RemoveRange(staleCustObs);
                     foreach (var o in staleCustObs) allCustObs.Remove(o);
+                    if (desiredForLedger.Count == 0 && !allCustObs.Any(c => c.LedgerID == ledgerId))
+                    {
+                        zeroedLedgersFromStalePurge.Add(ledgerId);
+                    }
                 }
 
                 // 2. Purge stale/orphan MemberOpeningBalances for this Ledger (only when no non-FD CustomerOpeningBalance remains)
                 var remainingNonFdCustIds = allCustObs
-                    .Where(c => c.LedgerID == ledgerId && !string.IsNullOrWhiteSpace(c.SourceModule) && c.SourceModule != "FD")
+                    .Where(c => c.LedgerID == ledgerId && !IsClaimableByFd(c, ledgerId))
                     .Select(c => c.CustomerID)
                     .ToHashSet();
 
@@ -467,23 +539,36 @@ namespace Bhisi.Api.Helpers
                 }
 
                 // 3. Upsert exact CustomerOpeningBalances per (CustomerID, BranchID) scoped to SourceModule == "FD"
+                //    and collapse any co-existing legacy 'CustomerOpeningBalance' + 'FD' duplicate pairs.
                 foreach (var (key, targetCrAmount) in desiredForLedger)
                 {
                     int custId = key.CustomerId;
                     int branchId = key.BranchId;
-                    var custOb = allCustObs.FirstOrDefault(c =>
-                        c.CustomerID == custId &&
-                        c.LedgerID == ledgerId &&
-                        (string.IsNullOrWhiteSpace(c.SourceModule) || c.SourceModule == "FD") &&
-                        (!c.BranchID.HasValue || c.BranchID.Value == branchId));
-                    if (custOb != null)
+                    var matchingCustObs = allCustObs
+                        .Where(c => c.CustomerID == custId &&
+                                    c.LedgerID == ledgerId &&
+                                    IsClaimableByFd(c, ledgerId) &&
+                                    (!c.BranchID.HasValue || c.BranchID.Value == branchId))
+                        .OrderByDescending(c => string.Equals(c.SourceModule, "FD", StringComparison.OrdinalIgnoreCase))
+                        .ThenBy(c => c.CustomerOpeningBalanceID)
+                        .ToList();
+
+                    if (matchingCustObs.Count > 0)
                     {
+                        var custOb = matchingCustObs[0];
                         custOb.Amount = targetCrAmount;
                         custOb.BalanceType = "Cr";
                         custOb.SourceModule = "FD";
                         custOb.BranchID = branchId;
                         custOb.UpdatedOn = DateTime.Now;
                         context.Entry(custOb).State = EntityState.Modified;
+
+                        if (matchingCustObs.Count > 1)
+                        {
+                            var duplicates = matchingCustObs.Skip(1).ToList();
+                            context.CustomerOpeningBalances.RemoveRange(duplicates);
+                            foreach (var dup in duplicates) allCustObs.Remove(dup);
+                        }
                     }
                     else
                     {
@@ -547,6 +632,27 @@ namespace Bhisi.Api.Helpers
             // 4. Sync BranchLedgerOpeningBalances for all affected FD Liability & Payable ledgers
             await BranchLedgerBalanceHelper.SyncCustomerOpeningBalancesToBranchAsync(
                 context, affectedLedgerIds, "मुदत ठेव सुरुवातीची शिल्लक व साचलेले व्याज सिंक");
+
+            // If dedicated FD ledgers had stale CustomerOpeningBalances purged down to 0 (e.g. scheme switched to On Interest),
+            // explicitly zero their BranchLedgerOpeningBalances even if their old Remarks lacked an auto-sync tag.
+            if (zeroedLedgersFromStalePurge.Count > 0)
+            {
+                int fyIdForZero = await BranchLedgerBalanceHelper.GetInitialFinancialYearIdAsync(context);
+                if (fyIdForZero > 0 && !await BranchLedgerBalanceHelper.IsOpeningBalanceLockedAsync(context, fyIdForZero))
+                {
+                    var bIds = await context.Branches.AsNoTracking().Select(b => b.BranchID).ToListAsync();
+                    if (bIds.Count == 0) bIds.Add(1);
+                    foreach (int zId in zeroedLedgersFromStalePurge.Where(id => !nonFdMappedLedgerIds.Contains(id)))
+                    {
+                        foreach (int bId in bIds)
+                        {
+                            await BranchLedgerBalanceHelper.SetBranchLedgerOpeningBalanceAsync(
+                                context, bId, zId, 0m, "Cr", "मुदत ठेव सुरुवातीची शिल्लक व साचलेले व्याज सिंक",
+                                fyIdForZero, preserveManualWhenZero: false);
+                        }
+                    }
+                }
+            }
 
             await context.SaveChangesAsync();
 

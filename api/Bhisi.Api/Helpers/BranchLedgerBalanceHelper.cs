@@ -346,10 +346,17 @@ namespace Bhisi.Api.Helpers
         public static bool IsAutoSyncRemark(string? remarks)
         {
             if (string.IsNullOrWhiteSpace(remarks)) return false;
+            if (remarks.Contains("Auto-migrated", StringComparison.OrdinalIgnoreCase) ||
+                remarks.Contains("स्वयंचलित स्थलांतर", StringComparison.OrdinalIgnoreCase))
+            {
+                // Legacy Ledgers.OpeningBalance rows migrated into BranchLedgerOpeningBalances are manual Balance Sheet entries!
+                return false;
+            }
             return remarks.Contains("सिंक", StringComparison.OrdinalIgnoreCase)
                 || remarks.Contains("Sync", StringComparison.OrdinalIgnoreCase)
                 || remarks.Contains("Auto", StringComparison.OrdinalIgnoreCase)
                 || remarks.Contains("Backfill", StringComparison.OrdinalIgnoreCase)
+                || remarks.Contains("आयात सुरुवातीची शिल्लक", StringComparison.OrdinalIgnoreCase)
                 || remarks.Contains("डेडस्टॉक सुरुवातीची शिल्लक", StringComparison.OrdinalIgnoreCase);
         }
 

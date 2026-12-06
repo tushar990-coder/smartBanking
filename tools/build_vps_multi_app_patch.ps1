@@ -233,6 +233,14 @@ if (Test-Path $fdHijackHealSource) {
     Write-Host "  -> heal_hijacked_fd_transaction_vouchers.sql included in database package (UTF-8 BOM)." -ForegroundColor White
 }
 
+# 3.1.5e Auto-Heal OB Sync Duplicates, Loan GL Drift & Template Ghosts (v2.6.74 - All Sansthas)
+$obSyncDriftHealSource = Join-Path $workspaceRoot "tools\heal_ob_sync_duplicates_and_drift.sql"
+if (Test-Path $obSyncDriftHealSource) {
+    $obSyncDriftHealContent = [System.IO.File]::ReadAllText($obSyncDriftHealSource, [System.Text.Encoding]::UTF8)
+    [System.IO.File]::WriteAllText((Join-Path $patchFolder "database\heal_ob_sync_duplicates_and_drift.sql"), $obSyncDriftHealContent, $utf8WithBom)
+    Write-Host "  -> heal_ob_sync_duplicates_and_drift.sql included in database package (UTF-8 BOM)." -ForegroundColor White
+}
+
 # 3.1.6 Auto-Heal Universal Database Schema (SourceModule & Joint Holders)
 $univHealSource = Join-Path $workspaceRoot "tools\heal_all_databases_schema.sql"
 if (Test-Path $univHealSource) {
@@ -421,6 +429,7 @@ $fdSbDebitHealSql = Join-Path $scriptDir "database\heal_orphan_fd_sb_debit_trans
 $shareObHealSql = Join-Path $scriptDir "database\heal_share_opening_balance_discrepancy.sql"
 $fdPrematureHealSql = Join-Path $scriptDir "database\heal_fd_premature_vouchers_and_schemes.sql"
 $fdHijackHealSql = Join-Path $scriptDir "database\heal_hijacked_fd_transaction_vouchers.sql"
+$obSyncDriftHealSql = Join-Path $scriptDir "database\heal_ob_sync_duplicates_and_drift.sql"
 $backendSource = Join-Path $scriptDir "backend"
 $frontendSource = Join-Path $scriptDir "frontend"
 
@@ -979,6 +988,7 @@ for ($i = 0; $i -lt $totalTargets; $i++) {
         $shareObHealStatus = Invoke-SqlPatchStep -StepLabel "[Step 2.9] Auto-Healing Share Opening Balances & GL Reconciliation" -SqlPath $shareObHealSql -DatabaseName $target.TargetDatabase -Config $config -TrackStatus
         $fdPrematureHealStatus = Invoke-SqlPatchStep -StepLabel "[Step 2.10] Auto-Healing Premature FD Schemes & Voucher Totals" -SqlPath $fdPrematureHealSql -DatabaseName $target.TargetDatabase -Config $config -TrackStatus
         $fdHijackHealStatus = Invoke-SqlPatchStep -StepLabel "[Step 2.11] Auto-Healing Hijacked FD Transaction VoucherIDs" -SqlPath $fdHijackHealSql -DatabaseName $target.TargetDatabase -Config $config -TrackStatus
+        $obSyncDriftHealStatus = Invoke-SqlPatchStep -StepLabel "[Step 2.12] Auto-Healing OB Sync Duplicates, Loan GL Drift & Template Ghosts" -SqlPath $obSyncDriftHealSql -DatabaseName $target.TargetDatabase -Config $config -TrackStatus
 
         # 3. Stop IIS AppPools, Place app_offline.htm & Release Process Locks
         Write-Host " [Step 3] Placing app_offline.htm, stopping IIS AppPools ($($allAppPools -join ', ')) & releasing file locks..." -ForegroundColor Yellow
@@ -1132,6 +1142,9 @@ END;
         }
         if ($fdHijackHealStatus -eq "Failed") {
             $verifyIssues.Add("Step 2.11 heal_hijacked_fd_transaction_vouchers.sql failed on $($target.TargetDatabase)")
+        }
+        if ($obSyncDriftHealStatus -eq "Failed") {
+            $verifyIssues.Add("Step 2.12 heal_ob_sync_duplicates_and_drift.sql failed on $($target.TargetDatabase)")
         }
 
         if ($verifyIssues.Count -eq 0 -and $statusObj.SqlSchema -eq "OK") {

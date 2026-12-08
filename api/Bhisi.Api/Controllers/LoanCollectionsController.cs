@@ -674,8 +674,10 @@ namespace Bhisi.Api.Controllers
                     }
                     // When the user manually overrides interest (IsManualInterestOverride) or collects principal (principalPaid > 0),
                     // the current period's interest is settled at regularInterestPaid; do NOT push (currentPeriodInterest - regularInterestPaid) into InterestBalance (येणे व्याज).
-                    // Only carry forward unpaid current-period interest when PrincipalCollected == 0 and interest was not manually overridden (genuine partial interest-only payment).
-                    decimal unpaidCurrentPeriodInterest = (!collection.IsManualInterestOverride && principalPaid <= 0m)
+                    // Only carry forward unpaid current-period interest when TotalAmountReceived > 0 (so LastInstallmentPaidDate advances),
+                    // PrincipalCollected == 0, and interest was not manually overridden (genuine partial interest-only payment).
+                    // Pure fee/charge-only receipts (TotalAmountReceived == 0, Fees > 0) must NOT book currentPeriodInterest into InterestBalance!
+                    decimal unpaidCurrentPeriodInterest = (collection.TotalAmountReceived > 0m && !collection.IsManualInterestOverride && principalPaid <= 0m)
                         ? Math.Max(0m, currentPeriodInterest - regularInterestPaid)
                         : 0m;
                     loanAccount.InterestBalance = Math.Max(0m, (existingReceivableInterest - receivablePaid) + unpaidCurrentPeriodInterest);
@@ -1173,21 +1175,7 @@ namespace Bhisi.Api.Controllers
                     if (waiverLedger != null && totalWaiverAmount > 0)
                         _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = waiverLedger.LedgerID, DrCr = "Dr", Amount = totalWaiverAmount, CustomerID = custId, MemberID = memId });
 
-                    if (loanLedgerId > 0 && collection.PrincipalCollected > 0)
-                        _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = loanLedgerId, DrCr = "Cr", Amount = collection.PrincipalCollected, CustomerID = custId, MemberID = memId });
-
-                    if (receivableInterestLedgerId > 0 && collection.ReceivableInterestCollected > 0)
-                        _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = receivableInterestLedgerId, DrCr = "Cr", Amount = collection.ReceivableInterestCollected, CustomerID = custId, MemberID = memId });
-
-                    if (interestLedgerId > 0 && collection.InterestCollected > 0)
-                        _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = interestLedgerId, DrCr = "Cr", Amount = collection.InterestCollected, CustomerID = custId, MemberID = memId });
-
-                    if (overdueInterestLedgerId > 0 && collection.PenaltyInterestCollected > 0)
-                        _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = overdueInterestLedgerId, DrCr = "Cr", Amount = collection.PenaltyInterestCollected, CustomerID = custId, MemberID = memId });
-
-                    if (surchargeLedgerId > 0 && collection.SurchargeCollected > 0)
-                        _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = surchargeLedgerId, DrCr = "Cr", Amount = collection.SurchargeCollected, CustomerID = custId, MemberID = memId });
-
+                    // Credit Lines in Recovery Waterfall Order: 1) Scheme/Other Fee Ledgers -> 2) Penal -> 3) Receivable Int -> 4) Current Int -> 5) Surcharge -> 6) Principal
                     if (collection.Fees != null)
                     {
                         foreach(var fee in collection.Fees)
@@ -1198,6 +1186,21 @@ namespace Bhisi.Api.Controllers
                             }
                         }
                     }
+
+                    if (overdueInterestLedgerId > 0 && collection.PenaltyInterestCollected > 0)
+                        _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = overdueInterestLedgerId, DrCr = "Cr", Amount = collection.PenaltyInterestCollected, CustomerID = custId, MemberID = memId });
+
+                    if (receivableInterestLedgerId > 0 && collection.ReceivableInterestCollected > 0)
+                        _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = receivableInterestLedgerId, DrCr = "Cr", Amount = collection.ReceivableInterestCollected, CustomerID = custId, MemberID = memId });
+
+                    if (interestLedgerId > 0 && collection.InterestCollected > 0)
+                        _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = interestLedgerId, DrCr = "Cr", Amount = collection.InterestCollected, CustomerID = custId, MemberID = memId });
+
+                    if (surchargeLedgerId > 0 && collection.SurchargeCollected > 0)
+                        _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = surchargeLedgerId, DrCr = "Cr", Amount = collection.SurchargeCollected, CustomerID = custId, MemberID = memId });
+
+                    if (loanLedgerId > 0 && collection.PrincipalCollected > 0)
+                        _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = loanLedgerId, DrCr = "Cr", Amount = collection.PrincipalCollected, CustomerID = custId, MemberID = memId });
 
                     if (isNpa)
                     {
@@ -1288,21 +1291,6 @@ namespace Bhisi.Api.Controllers
                     if (waiverLedger != null && totalWaiverAmount > 0)
                         _context.VoucherDetails.Add(new VoucherDetail { VoucherID = homeVoucher.VoucherID, LedgerID = waiverLedger.LedgerID, DrCr = "Dr", Amount = totalWaiverAmount, CustomerID = custId, MemberID = memId });
 
-                    if (loanLedgerId > 0 && collection.PrincipalCollected > 0)
-                        _context.VoucherDetails.Add(new VoucherDetail { VoucherID = homeVoucher.VoucherID, LedgerID = loanLedgerId, DrCr = "Cr", Amount = collection.PrincipalCollected, CustomerID = custId, MemberID = memId });
-
-                    if (receivableInterestLedgerId > 0 && collection.ReceivableInterestCollected > 0)
-                        _context.VoucherDetails.Add(new VoucherDetail { VoucherID = homeVoucher.VoucherID, LedgerID = receivableInterestLedgerId, DrCr = "Cr", Amount = collection.ReceivableInterestCollected, CustomerID = custId, MemberID = memId });
-
-                    if (interestLedgerId > 0 && collection.InterestCollected > 0)
-                        _context.VoucherDetails.Add(new VoucherDetail { VoucherID = homeVoucher.VoucherID, LedgerID = interestLedgerId, DrCr = "Cr", Amount = collection.InterestCollected, CustomerID = custId, MemberID = memId });
-
-                    if (overdueInterestLedgerId > 0 && collection.PenaltyInterestCollected > 0)
-                        _context.VoucherDetails.Add(new VoucherDetail { VoucherID = homeVoucher.VoucherID, LedgerID = overdueInterestLedgerId, DrCr = "Cr", Amount = collection.PenaltyInterestCollected, CustomerID = custId, MemberID = memId });
-
-                    if (surchargeLedgerId > 0 && collection.SurchargeCollected > 0)
-                        _context.VoucherDetails.Add(new VoucherDetail { VoucherID = homeVoucher.VoucherID, LedgerID = surchargeLedgerId, DrCr = "Cr", Amount = collection.SurchargeCollected, CustomerID = custId, MemberID = memId });
-
                     if (collection.Fees != null)
                     {
                         foreach(var fee in collection.Fees)
@@ -1311,6 +1299,21 @@ namespace Bhisi.Api.Controllers
                                 _context.VoucherDetails.Add(new VoucherDetail { VoucherID = homeVoucher.VoucherID, LedgerID = fee.LedgerID, DrCr = "Cr", Amount = fee.Amount, CustomerID = custId, MemberID = memId });
                         }
                     }
+
+                    if (overdueInterestLedgerId > 0 && collection.PenaltyInterestCollected > 0)
+                        _context.VoucherDetails.Add(new VoucherDetail { VoucherID = homeVoucher.VoucherID, LedgerID = overdueInterestLedgerId, DrCr = "Cr", Amount = collection.PenaltyInterestCollected, CustomerID = custId, MemberID = memId });
+
+                    if (receivableInterestLedgerId > 0 && collection.ReceivableInterestCollected > 0)
+                        _context.VoucherDetails.Add(new VoucherDetail { VoucherID = homeVoucher.VoucherID, LedgerID = receivableInterestLedgerId, DrCr = "Cr", Amount = collection.ReceivableInterestCollected, CustomerID = custId, MemberID = memId });
+
+                    if (interestLedgerId > 0 && collection.InterestCollected > 0)
+                        _context.VoucherDetails.Add(new VoucherDetail { VoucherID = homeVoucher.VoucherID, LedgerID = interestLedgerId, DrCr = "Cr", Amount = collection.InterestCollected, CustomerID = custId, MemberID = memId });
+
+                    if (surchargeLedgerId > 0 && collection.SurchargeCollected > 0)
+                        _context.VoucherDetails.Add(new VoucherDetail { VoucherID = homeVoucher.VoucherID, LedgerID = surchargeLedgerId, DrCr = "Cr", Amount = collection.SurchargeCollected, CustomerID = custId, MemberID = memId });
+
+                    if (loanLedgerId > 0 && collection.PrincipalCollected > 0)
+                        _context.VoucherDetails.Add(new VoucherDetail { VoucherID = homeVoucher.VoucherID, LedgerID = loanLedgerId, DrCr = "Cr", Amount = collection.PrincipalCollected, CustomerID = custId, MemberID = memId });
 
                     if (isNpa)
                     {

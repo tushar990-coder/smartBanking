@@ -2954,7 +2954,7 @@ namespace Bhisi.Api.Services
                     .ThenByDescending(c => c.LoanCollectionID)
                     .ToListAsync();
 
-                loanAccount.LastInstallmentPaidDate = remainingCols.FirstOrDefault()?.CollectionDate;
+                loanAccount.LastInstallmentPaidDate = remainingCols.FirstOrDefault(c => c.TotalAmountReceived > 0m)?.CollectionDate;
                 _context.Entry(loanAccount).State = EntityState.Modified;
 
                 var allSchedules = await _context.LoanInstallmentSchedules

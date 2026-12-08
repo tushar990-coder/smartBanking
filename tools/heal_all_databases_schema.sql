@@ -178,4 +178,55 @@ BEGIN
         ALTER TABLE [dbo].[LoanRates] ADD [OtherIncomeBasis] NVARCHAR(30) NOT NULL CONSTRAINT [DF_Heal_LoanRates_OtherIncBasis] DEFAULT N'AnnualDays';
     IF COL_LENGTH('LoanRates', 'OtherIncomeLedgerID') IS NULL
         ALTER TABLE [dbo].[LoanRates] ADD [OtherIncomeLedgerID] INT NULL;
+    IF COL_LENGTH('LoanRates', 'IsGoldCharge1Applicable') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [IsGoldCharge1Applicable] BIT NOT NULL CONSTRAINT [DF_Heal_LoanRates_IsGoldChg1] DEFAULT 0;
+    IF COL_LENGTH('LoanRates', 'GoldCharge1LedgerID') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [GoldCharge1LedgerID] INT NULL;
+    IF COL_LENGTH('LoanRates', 'GoldCharge1Rate') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [GoldCharge1Rate] DECIMAL(9,4) NOT NULL CONSTRAINT [DF_Heal_LoanRates_GoldChg1Rate] DEFAULT 0;
+    IF COL_LENGTH('LoanRates', 'GoldCharge1Basis') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [GoldCharge1Basis] NVARCHAR(30) NOT NULL CONSTRAINT [DF_Heal_LoanRates_GoldChg1Basis] DEFAULT N'AnnualDays';
+    IF COL_LENGTH('LoanRates', 'IsGoldCharge2Applicable') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [IsGoldCharge2Applicable] BIT NOT NULL CONSTRAINT [DF_Heal_LoanRates_IsGoldChg2] DEFAULT 0;
+    IF COL_LENGTH('LoanRates', 'GoldCharge2LedgerID') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [GoldCharge2LedgerID] INT NULL;
+    IF COL_LENGTH('LoanRates', 'GoldCharge2Rate') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [GoldCharge2Rate] DECIMAL(9,4) NOT NULL CONSTRAINT [DF_Heal_LoanRates_GoldChg2Rate] DEFAULT 0;
+    IF COL_LENGTH('LoanRates', 'GoldCharge2Basis') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [GoldCharge2Basis] NVARCHAR(30) NOT NULL CONSTRAINT [DF_Heal_LoanRates_GoldChg2Basis] DEFAULT N'AnnualDays';
+    IF COL_LENGTH('LoanRates', 'IsGoldCharge3Applicable') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [IsGoldCharge3Applicable] BIT NOT NULL CONSTRAINT [DF_Heal_LoanRates_IsGoldChg3] DEFAULT 0;
+    IF COL_LENGTH('LoanRates', 'GoldCharge3LedgerID') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [GoldCharge3LedgerID] INT NULL;
+    IF COL_LENGTH('LoanRates', 'GoldCharge3Rate') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [GoldCharge3Rate] DECIMAL(9,4) NOT NULL CONSTRAINT [DF_Heal_LoanRates_GoldChg3Rate] DEFAULT 0;
+    IF COL_LENGTH('LoanRates', 'GoldCharge3Basis') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [GoldCharge3Basis] NVARCHAR(30) NOT NULL CONSTRAINT [DF_Heal_LoanRates_GoldChg3Basis] DEFAULT N'AnnualDays';
+    IF COL_LENGTH('LoanRates', 'IsGoldCharge4Applicable') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [IsGoldCharge4Applicable] BIT NOT NULL CONSTRAINT [DF_Heal_LoanRates_IsGoldChg4] DEFAULT 0;
+    IF COL_LENGTH('LoanRates', 'GoldCharge4LedgerID') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [GoldCharge4LedgerID] INT NULL;
+    IF COL_LENGTH('LoanRates', 'GoldCharge4Rate') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [GoldCharge4Rate] DECIMAL(9,4) NOT NULL CONSTRAINT [DF_Heal_LoanRates_GoldChg4Rate] DEFAULT 0;
+    IF COL_LENGTH('LoanRates', 'GoldCharge4Basis') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [GoldCharge4Basis] NVARCHAR(30) NOT NULL CONSTRAINT [DF_Heal_LoanRates_GoldChg4Basis] DEFAULT N'AnnualDays';
+    EXEC(N'UPDATE [dbo].[LoanRates]
+           SET [IsGoldCharge1Applicable] = [IsLockerRentApplicable],
+               [GoldCharge1LedgerID] = [LockerRentLedgerID],
+               [GoldCharge1Rate] = [LockerRentRate],
+               [GoldCharge1Basis] = ISNULL(NULLIF([LockerRentBasis], N''''), N''AnnualDays''),
+               [IsGoldCharge3Applicable] = [IsNoticeFeeApplicable],
+               [GoldCharge3LedgerID] = ISNULL([NoticeFeeLedgerID], [RecoveryFeeLedgerID]),
+               [GoldCharge3Rate] = [NoticeFeeRate],
+               [GoldCharge3Basis] = CASE WHEN [NoticeFeeBasis] = N''AnnualDays'' THEN N''OverdueAnnualDays'' ELSE N''OverdueFlatPrincipal'' END,
+               [IsGoldCharge4Applicable] = [IsOtherIncomeApplicable],
+               [GoldCharge4LedgerID] = [OtherIncomeLedgerID],
+               [GoldCharge4Rate] = [OtherIncomeRate],
+               [GoldCharge4Basis] = ISNULL(NULLIF([OtherIncomeBasis], N''''), N''AnnualDays''),
+               [IsLockerRentApplicable] = 0,
+               [IsNoticeFeeApplicable] = 0,
+               [IsOtherIncomeApplicable] = 0
+           WHERE [IsGoldCharge1Applicable] = 0 AND [IsGoldCharge2Applicable] = 0
+             AND [IsGoldCharge3Applicable] = 0 AND [IsGoldCharge4Applicable] = 0
+             AND ([IsLockerRentApplicable] = 1 OR [IsNoticeFeeApplicable] = 1 OR [IsOtherIncomeApplicable] = 1);');
 END

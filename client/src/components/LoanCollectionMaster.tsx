@@ -185,6 +185,8 @@ interface LoanCollectionFee {
     _autoDays?: number;
     _autoGross?: number;
     _autoAlreadyPaid?: number;
+    _autoNetDue?: number;
+    _isManualFeeOverride?: boolean;
 }
 
 interface LoanCollection {
@@ -1829,6 +1831,16 @@ const LoanCollectionMaster: React.FC<LoanCollectionMasterProps> = ({ onNavigate 
     const getFeesSum = (fees?: LoanCollectionFee[]) =>
         Math.round(((fees || []).reduce((acc, f) => acc + (Number(f.amount) || 0), 0)) * 100) / 100;
 
+    const getTargetFeesDueSum = (fees?: LoanCollectionFee[], resetAutoOverrides: boolean = false) =>
+        Math.round(
+            ((fees || []).reduce((acc, f) => {
+                if (f._autoFeeType && (resetAutoOverrides || !f._isManualFeeOverride)) {
+                    return acc + (Number(f._autoNetDue ?? f.amount) || 0);
+                }
+                return acc + (Number(f.amount) || 0);
+            }, 0)) * 100
+        ) / 100;
+
     const calculateInterest = (acc: any, dateStr: string, feesOverride?: LoanCollectionFee[]) => {
         if (!acc) return;
         const loanRate = acc.loanRate;
@@ -1880,9 +1892,11 @@ const LoanCollectionMaster: React.FC<LoanCollectionMasterProps> = ({ onNavigate 
             }
         }
 
-        // Auto-select 1 Installment (१ हप्ता): 1 Installment principal + old receivable interest + current days/schedule interest + penalty + fees
-        const effectiveFees = feesOverride !== undefined ? feesOverride : (formData.fees || []);
-        const currentFeesSum = getFeesSum(effectiveFees);
+        // Auto-select 1 Installment (१ हप्ता): Gold/Scheme Charges FIRST + 1 Installment principal + old receivable interest + current days/schedule interest + penalty
+        const effectiveFees = (feesOverride !== undefined ? feesOverride : (formData.fees || [])).map(f =>
+            f._autoFeeType ? { ...f, _isManualFeeOverride: false } : f
+        );
+        const currentFeesSum = getTargetFeesDueSum(effectiveFees, true);
         const totalDue = Math.round((installment + yeneVyaj + currentInterestDue + penal + currentFeesSum) * 100) / 100;
         setIsManualInterestOverride(false);
         autoApportion(totalDue, effectiveFees, acc, dateStr, false);
@@ -1898,17 +1912,22 @@ const LoanCollectionMaster: React.FC<LoanCollectionMasterProps> = ({ onNavigate 
                 const autoGoldFees: LoanCollectionFee[] = (accountDetails.isGoldLoanScheme && Array.isArray(accountDetails.autoSchemeCharges))
                     ? accountDetails.autoSchemeCharges
                         .filter(c => (Number(c.netDueAmount) || 0) > 0 && (Number(c.ledgerID) || 0) > 0)
-                        .map(c => ({
-                            ledgerID: Number(c.ledgerID),
-                            amount: Math.round((Number(c.netDueAmount) || 0) * 100) / 100,
-                            _autoFeeType: c.feeType,
-                            _autoLabel: c.labelMarathi,
-                            _autoRate: c.ratePercent,
-                            _autoBasis: c.basis,
-                            _autoDays: c.days,
-                            _autoGross: c.grossCalculatedAmount,
-                            _autoAlreadyPaid: c.alreadyPaidAmount
-                        }))
+                        .map(c => {
+                            const netDueRounded = Math.round((Number(c.netDueAmount) || 0) * 100) / 100;
+                            return {
+                                ledgerID: Number(c.ledgerID),
+                                amount: netDueRounded,
+                                _autoFeeType: c.feeType,
+                                _autoLabel: c.labelMarathi,
+                                _autoRate: c.ratePercent,
+                                _autoBasis: c.basis,
+                                _autoDays: c.days,
+                                _autoGross: c.grossCalculatedAmount,
+                                _autoAlreadyPaid: c.alreadyPaidAmount,
+                                _autoNetDue: netDueRounded,
+                                _isManualFeeOverride: false
+                            };
+                        })
                     : [];
                 const mergedFees = [...autoGoldFees, ...manualFees];
                 if (autoGoldFees.length > 0) {
@@ -1977,22 +1996,23 @@ const LoanCollectionMaster: React.FC<LoanCollectionMasterProps> = ({ onNavigate 
             }
         }
 
-        const currentFeesSum = getFeesSum(formData.fees);
+        const resetFees = (formData.fees || []).map(f => (f._autoFeeType ? { ...f, _isManualFeeOverride: false } : f));
+        const currentFeesSum = getTargetFeesDueSum(resetFees, true);
         const unpaidRecoveryExp = Math.max(0, accountDetails?.unpaidRecoveryExpenses || 0);
         if (type === 'INTEREST_ONLY') {
             const total = Math.round((unpaidRecoveryExp + penal + yeneVyaj + currentInterestDue + currentFeesSum) * 100) / 100;
-            autoApportion(total, formData.fees || [], undefined, undefined, false);
+            autoApportion(total, resetFees, undefined, undefined, false);
         } else if (type === 'OVERDUE_ONLY') {
             const overduePrin = paikiThakbaki > 0 ? paikiThakbaki : vasulpatra;
             const total = Math.round((unpaidRecoveryExp + overduePrin + penal + yeneVyaj + currentInterestDue + currentFeesSum) * 100) / 100;
-            autoApportion(total, formData.fees || [], undefined, undefined, false);
+            autoApportion(total, resetFees, undefined, undefined, false);
         } else if (type === '1_INST') {
             const total = Math.round((unpaidRecoveryExp + oneInstallmentPrincipal + penal + yeneVyaj + currentInterestDue + currentFeesSum) * 100) / 100;
-            autoApportion(total, formData.fees || [], undefined, undefined, false);
+            autoApportion(total, resetFees, undefined, undefined, false);
         } else if (type === 'FULL_DUE') {
             const maxPrincipal = accountDetails?.currentPrincipalBalance !== undefined ? accountDetails.currentPrincipalBalance : (account.principalBalance || 0);
             const total = Math.round((unpaidRecoveryExp + maxPrincipal + penal + yeneVyaj + currentInterestDue + currentFeesSum) * 100) / 100;
-            autoApportion(total, formData.fees || [], undefined, undefined, false);
+            autoApportion(total, resetFees, undefined, undefined, false);
         }
     };
 
@@ -2012,9 +2032,24 @@ const LoanCollectionMaster: React.FC<LoanCollectionMasterProps> = ({ onNavigate 
         if (!account) return;
         
         const dateStr = dateOverride || formData.collectionDate || new Date().toISOString().split('T')[0];
-        const feesSum = getFeesSum(currentFees);
-        let remaining = Math.max(0, Math.round((totalAmt - feesSum) * 100) / 100);
+        let remaining = Math.max(0, Math.round(totalAmt * 100) / 100);
 
+        // STAGE 1: Deduct Gold Loan Scheme Charges (1 -> 2 -> 3 -> 4) & Fee rows FIRST before default recovery components
+        const apportionedFees: LoanCollectionFee[] = (currentFees || []).map((f: LoanCollectionFee) => {
+            const targetRowDue = f._autoFeeType
+                ? (f._isManualFeeOverride
+                    ? Math.max(0, Number(f.amount) || 0)
+                    : Math.max(0, Number(f._autoNetDue ?? f.amount) || 0))
+                : Math.max(0, Number(f.amount) || 0);
+            const allocated = Math.round(Math.min(remaining, targetRowDue) * 100) / 100;
+            remaining = Math.max(0, Math.round((remaining - allocated) * 100) / 100);
+            return {
+                ...f,
+                amount: allocated
+            };
+        });
+
+        // STAGE 2: Default CBS Recovery Waterfall on remaining amount
         // 0. Separate Unpaid Recovery Expenses (OverdueRecoveryLedgers) deducted first on server
         const unpaidRecoveryExp = Math.max(0, accountDetails?.unpaidRecoveryExpenses || 0);
         const expensesCollected = Math.min(remaining, unpaidRecoveryExp);
@@ -2105,7 +2140,7 @@ const LoanCollectionMaster: React.FC<LoanCollectionMasterProps> = ({ onNavigate 
             interestCollected: currentInterestCollected,
             principalCollected: actualPrincipalCol,
             surchargeCollected: surchargeCol,
-            fees: currentFees
+            fees: apportionedFees
         }));
     };
 
@@ -2145,10 +2180,39 @@ const LoanCollectionMaster: React.FC<LoanCollectionMasterProps> = ({ onNavigate 
     };
 
     const handleFeeChange = (index: number, field: string, val: any) => {
-        setFormData(p => {
-            const prevFees = p.fees || [];
+        const prevFees = formData.fees || [];
+        const targetFee = prevFees[index];
+
+        if (field === 'amount' && targetFee?._autoFeeType) {
+            const manualAmt = Math.max(0, parseFloat(val) || 0);
+            const updatedFees = prevFees.map((f, idx) =>
+                idx === index
+                    ? { ...f, amount: manualAmt, _isManualFeeOverride: true }
+                    : f
+            );
             const oldFeesSum = getFeesSum(prevFees);
-            const newFees = [...prevFees];
+            const newFeesSum = getFeesSum(updatedFees);
+            const feeDelta = Math.round((newFeesSum - oldFeesSum) * 100) / 100;
+            const currentTotal = Number(formData.totalAmountReceived) || 0;
+            const maxPrincipal = accountDetails?.currentPrincipalBalance !== undefined
+                ? accountDetails.currentPrincipalBalance
+                : (selectedAccount?.principalBalance || 0);
+            const curPrincipal = Number(formData.principalCollected) || 0;
+
+            // If at full principal settlement (or increasing charge above total), adjust total; otherwise keep total fixed and flow freed balance into default waterfall!
+            const shouldAdjustTotal = curPrincipal >= maxPrincipal - 0.01 || currentTotal < newFeesSum;
+            const effectiveTotal = shouldAdjustTotal
+                ? Math.max(newFeesSum, Math.round((currentTotal + feeDelta) * 100) / 100)
+                : currentTotal;
+
+            autoApportion(effectiveTotal, updatedFees, undefined, undefined, isManualInterestOverride);
+            return;
+        }
+
+        setFormData(p => {
+            const curFees = p.fees || [];
+            const oldFeesSum = getFeesSum(curFees);
+            const newFees = [...curFees];
             newFees[index] = {
                 ...newFees[index],
                 [field]: field === 'amount' ? Math.max(0, parseFloat(val) || 0) : (parseInt(val, 10) || 0)
@@ -2165,6 +2229,30 @@ const LoanCollectionMaster: React.FC<LoanCollectionMasterProps> = ({ onNavigate 
                 fees: newFees
             };
         });
+    };
+
+    const handleResetAutoFeeRow = (index: number) => {
+        const prevFees = formData.fees || [];
+        const target = prevFees[index];
+        if (!target?._autoFeeType) return;
+        const restoredAmt = Math.max(0, Number(target._autoNetDue ?? 0));
+        const updatedFees = prevFees.map((f, idx) =>
+            idx === index
+                ? { ...f, amount: restoredAmt, _isManualFeeOverride: false }
+                : f
+        );
+        const oldFeesSum = getFeesSum(prevFees);
+        const newFeesSum = getFeesSum(updatedFees);
+        const feeDelta = Math.round((newFeesSum - oldFeesSum) * 100) / 100;
+        const currentTotal = Number(formData.totalAmountReceived) || 0;
+        const maxPrincipal = accountDetails?.currentPrincipalBalance !== undefined
+            ? accountDetails.currentPrincipalBalance
+            : (selectedAccount?.principalBalance || 0);
+        const curPrincipal = Number(formData.principalCollected) || 0;
+        const effectiveTotal = curPrincipal >= maxPrincipal - 0.01 || currentTotal < newFeesSum
+            ? Math.max(newFeesSum, Math.round((currentTotal + feeDelta) * 100) / 100)
+            : currentTotal;
+        autoApportion(effectiveTotal, updatedFees, undefined, undefined, isManualInterestOverride);
     };
 
     const addFeeRow = () => {
@@ -2484,9 +2572,9 @@ const LoanCollectionMaster: React.FC<LoanCollectionMasterProps> = ({ onNavigate 
 📊 *कर्ज प्रकार:* ${c.loanAccount?.loanRate?.shortName || c.loanAccount?.loanRate?.loanType || '-'}
 
 💵 *जमा रक्कम तपशील:*
-• मुद्दल जमा: ₹ ${c.principalCollected?.toLocaleString('en-IN') || '0.00'}
-${(c.receivableInterestCollected || 0) > 0 ? `• थकीत येणे व्याज: ₹ ${(c.receivableInterestCollected || 0).toLocaleString('en-IN')}\n` : ''}• चालू व्याज जमा: ₹ ${c.interestCollected?.toLocaleString('en-IN') || '0.00'}
-${c.penaltyInterestCollected > 0 ? `• जादा व्याज: ₹ ${c.penaltyInterestCollected?.toLocaleString('en-IN')}\n` : ''}${c.surchargeCollected > 0 ? `• सरचार्ज: ₹ ${c.surchargeCollected?.toLocaleString('en-IN')}\n` : ''}${feesTextBlock}💰 *एकूण जमा रक्कम:* ₹ ${totalAmount?.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+${feesTextBlock}${c.penaltyInterestCollected > 0 ? `• जादा व्याज: ₹ ${c.penaltyInterestCollected?.toLocaleString('en-IN')}\n` : ''}${(c.receivableInterestCollected || 0) > 0 ? `• थकीत येणे व्याज: ₹ ${(c.receivableInterestCollected || 0).toLocaleString('en-IN')}\n` : ''}• चालू व्याज जमा: ₹ ${c.interestCollected?.toLocaleString('en-IN') || '0.00'}
+${c.surchargeCollected > 0 ? `• सरचार्ज: ₹ ${c.surchargeCollected?.toLocaleString('en-IN')}\n` : ''}• मुद्दल जमा: ₹ ${c.principalCollected?.toLocaleString('en-IN') || '0.00'}
+💰 *एकूण जमा रक्कम:* ₹ ${totalAmount?.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
 💳 *पेमेंट पद्धत:* ${c.paymentMode}
 
 सदर पावती संगणक प्रणालीद्वारे तयार करण्यात आली आहे.
@@ -3743,8 +3831,146 @@ ${c.penaltyInterestCollected > 0 ? `• जादा व्याज: ₹ ${c.pe
                                     )}
                                 </div>
 
+                                {/* Gold Loan Priority Banner & Stage-1 Charges-First Panel */}
+                                {accountDetails?.isGoldLoanScheme && (formData.fees || []).some(f => Boolean(f._autoFeeType)) && (
+                                    <div className="p-2.5 bg-white rounded-sm border-2 border-amber-400 space-y-2 shadow-2xs">
+                                        <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-amber-200">
+                                            <div className="flex items-center gap-1.5 text-[11px] font-bold text-amber-950">
+                                                <span>🏅 १. सोने तारण इतर आकारणी — प्रथम वसुली (Charges Deducted First)</span>
+                                                <span className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-300 font-mono text-[10px]">
+                                                    एकूण आकारणी: ₹{totalFeesAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                                                </span>
+                                            </div>
+                                            <span className="text-[10px] font-bold text-amber-800 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
+                                                ⚡ क्रम: १) इतर आकारणी ➔ २) दंड व्याज ➔ ३) येणे व्याज ➔ ४) मेंबर व्याज ➔ ५) मुद्दल
+                                            </span>
+                                        </div>
+
+                                        <div className="grid grid-cols-1 md:grid-cols-12 gap-2 items-end">
+                                            <div className="md:col-span-4 p-2 rounded-sm bg-amber-50/90 border border-amber-300">
+                                                <div className="flex items-center justify-between mb-0.5">
+                                                    <label className="block text-[11px] font-bold text-[#4A1410]">
+                                                        एकूण जमा रक्कम (Total ₹) <span className="text-rose-600">*</span>
+                                                    </label>
+                                                    {totalFeesAmount > 0 && (
+                                                        <span className="text-[9.5px] font-mono font-bold text-emerald-700">
+                                                            आधी आकारणी: ₹{totalFeesAmount.toLocaleString('en-IN')}
+                                                        </span>
+                                                    )}
+                                                </div>
+                                                <input
+                                                    type="number"
+                                                    name="totalAmountReceived"
+                                                    value={formData.totalAmountReceived || ''}
+                                                    onChange={handleTotalAmountChange}
+                                                    min="0"
+                                                    disabled={isPassingMode}
+                                                    placeholder="0.00"
+                                                    className={`w-full border border-amber-400 px-2 py-1 rounded-sm font-mono font-bold text-xs text-right h-[30px] focus:outline-none focus:ring-1 focus:ring-[#B44814] ${
+                                                        isPassingMode ? 'bg-slate-100 text-gray-700 cursor-not-allowed' : 'bg-white text-[#4A1410]'
+                                                    }`}
+                                                />
+                                            </div>
+
+                                            <div className="md:col-span-8 space-y-1.5">
+                                                {formData.fees?.map((fee, index) => (
+                                                    <div key={index} className="p-1.5 rounded-sm bg-amber-50/40 border border-amber-200 space-y-1">
+                                                        {fee._autoFeeType && (
+                                                            <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-amber-900 font-semibold">
+                                                                <span>
+                                                                    🏅 {index + 1}) <b>{fee._autoLabel}</b>: {Number(fee._autoRate || 0).toFixed(2)}%{' '}
+                                                                    {fee._autoBasis === 'FlatPrincipal'
+                                                                        ? '(Flat %)'
+                                                                        : fee._autoBasis === 'OverdueFlatPrincipal'
+                                                                            ? '(मुदतीनंतर Flat %)'
+                                                                            : fee._autoBasis === 'OverdueAnnualDays'
+                                                                                ? `(मुदतीनंतर ${fee._autoDays || 0} दिवस)`
+                                                                                : `(${fee._autoDays || 0} दिवस)`} = देय ₹
+                                                                    {Number(fee._autoNetDue ?? fee.amount ?? 0).toLocaleString('en-IN')}
+                                                                    {(fee._autoAlreadyPaid || 0) > 0 && (
+                                                                        <span className="text-emerald-800">
+                                                                            {' '}(एकूण ₹{Number(fee._autoGross || 0).toLocaleString('en-IN')} − आधी वसूल ₹{Number(fee._autoAlreadyPaid).toLocaleString('en-IN')})
+                                                                        </span>
+                                                                    )}
+                                                                </span>
+                                                                <div className="flex items-center gap-1">
+                                                                    {fee._isManualFeeOverride && !isPassingMode && (
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => handleResetAutoFeeRow(index)}
+                                                                            className="px-1.5 py-0.2 text-[9px] font-bold bg-amber-200 hover:bg-amber-300 text-amber-950 rounded-xs border border-amber-400 cursor-pointer"
+                                                                            title="सिस्टीमने मोजलेली देय आकारणी पुन्हा लागू करा"
+                                                                        >
+                                                                            Auto
+                                                                        </button>
+                                                                    )}
+                                                                    {!isPassingMode && (
+                                                                        <span className="text-[9.5px] text-amber-700 italic">एडिटेबल</span>
+                                                                    )}
+                                                                </div>
+                                                            </div>
+                                                        )}
+                                                        <div className="grid grid-cols-12 gap-2 items-center">
+                                                            <div className="col-span-7">
+                                                                <SearchableSelect
+                                                                    options={feeLedgerOptions}
+                                                                    value={fee.ledgerID ? String(fee.ledgerID) : ''}
+                                                                    onChange={(e) => handleFeeChange(index, 'ledgerID', e.target.value)}
+                                                                    disabled={isPassingMode}
+                                                                    placeholder="-- उत्पन्न खाते निवडा --"
+                                                                    searchPlaceholder="लेजर नंबर, कोड किंवा उत्पन्नाचे नाव टाइप करा..."
+                                                                    countLabel="उत्पन्न खाती"
+                                                                    minMenuWidth={360}
+                                                                />
+                                                            </div>
+                                                            <div className="col-span-4">
+                                                                <input
+                                                                    type="number"
+                                                                    value={fee.amount === 0 ? 0 : (fee.amount || '')}
+                                                                    onChange={(e) => handleFeeChange(index, 'amount', e.target.value)}
+                                                                    min="0"
+                                                                    placeholder="रक्कम ₹"
+                                                                    disabled={isPassingMode}
+                                                                    className={`${inputClass} text-right font-mono font-bold border-amber-300`}
+                                                                />
+                                                            </div>
+                                                            <div className="col-span-1 text-center">
+                                                                {!isPassingMode && (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => {
+                                                                            removeFeeRow(index);
+                                                                            if ((formData.fees?.length || 0) <= 1) {
+                                                                                setShowFeesPanel(false);
+                                                                            }
+                                                                        }}
+                                                                        className="text-rose-500 hover:text-rose-700 p-1 cursor-pointer"
+                                                                        title="हटवा"
+                                                                    >
+                                                                        <Trash2 className="w-3.5 h-3.5" />
+                                                                    </button>
+                                                                )}
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        </div>
+                                    </div>
+                                )}
+
+                                {accountDetails?.isGoldLoanScheme && (formData.fees || []).some(f => Boolean(f._autoFeeType)) && (
+                                    <div className="text-[11px] font-bold text-slate-700 pt-0.5 flex items-center justify-between">
+                                        <span>२. डिफॉल्ट कर्ज वसुली विभागणी (उरलेल्या रकमेतून: दंड व्याज ➔ येणे व्याज ➔ मेंबर व्याज ➔ मुद्दल)</span>
+                                        <span className="font-mono text-[10.5px] text-primary">
+                                            उरलेली कर्ज वसुली: ₹{Math.max(0, Math.round((enteredTotalAmount - totalFeesAmount) * 100) / 100).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                                        </span>
+                                    </div>
+                                )}
+
                                 {/* Total Amount + 5 Split Inputs Grid */}
-                                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2.5 items-end">
+                                <div className={`grid grid-cols-2 sm:grid-cols-3 ${accountDetails?.isGoldLoanScheme && (formData.fees || []).some(f => Boolean(f._autoFeeType)) ? 'md:grid-cols-5' : 'md:grid-cols-6'} gap-2.5 items-end`}>
+                                    {!(accountDetails?.isGoldLoanScheme && (formData.fees || []).some(f => Boolean(f._autoFeeType))) && (
                                     <div className="p-1.5 rounded-sm bg-amber-50/90 border border-amber-200">
                                         <div className="flex items-center justify-between mb-0.5">
                                             <label className="block text-[11px] font-bold text-[#4A1410]">
@@ -3769,6 +3995,7 @@ ${c.penaltyInterestCollected > 0 ? `• जादा व्याज: ₹ ${c.pe
                                             }`}
                                         />
                                     </div>
+                                    )}
 
                                     <div className="p-1.5 rounded-sm bg-orange-50/70 border border-amber-200">
                                         <div className="flex items-center justify-between mb-0.5">
@@ -3939,8 +4166,9 @@ ${c.penaltyInterestCollected > 0 ? `• जादा व्याज: ₹ ${c.pe
                                     </label>
                                 </div>
 
-                                {/* Expanded Dynamic Fee Rows (Only when fees exist or toggled) */}
-                                {(showFeesPanel || (formData.fees && formData.fees.length > 0)) && (
+                                {/* Expanded Dynamic Fee Rows (For Non-Gold or Manual-only Fees when Gold Top Panel is not active) */}
+                                {!(accountDetails?.isGoldLoanScheme && (formData.fees || []).some(f => Boolean(f._autoFeeType))) &&
+                                    (showFeesPanel || (formData.fees && formData.fees.length > 0)) && (
                                     <div className="p-2 bg-white rounded-sm border border-gray-200 space-y-1.5">
                                         <div className="flex flex-wrap items-center justify-between gap-1 text-[10.5px] font-bold text-gray-600">
                                             <span>इतर वसूल खाते तपशील (Other Fee Ledgers — फक्त उत्पन्न खाती)</span>
@@ -3965,7 +4193,13 @@ ${c.penaltyInterestCollected > 0 ? `• जादा व्याज: ₹ ${c.pe
                                                     <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-amber-900 bg-amber-50/90 border border-amber-200 rounded px-2 py-0.5 font-semibold">
                                                         <span>
                                                             🏅 {fee._autoLabel}: {Number(fee._autoRate || 0).toFixed(2)}%{' '}
-                                                            {fee._autoBasis === 'FlatPrincipal' ? '(Flat %)' : `(${fee._autoDays || 0} दिवस)`} = ₹
+                                                            {fee._autoBasis === 'FlatPrincipal'
+                                                                ? '(Flat %)'
+                                                                : fee._autoBasis === 'OverdueFlatPrincipal'
+                                                                    ? '(मुदतीनंतर Flat %)'
+                                                                    : fee._autoBasis === 'OverdueAnnualDays'
+                                                                        ? `(मुदतीनंतर ${fee._autoDays || 0} दिवस)`
+                                                                        : `(${fee._autoDays || 0} दिवस)`} = ₹
                                                             {Number(fee._autoGross ?? fee.amount ?? 0).toLocaleString('en-IN')}
                                                             {(fee._autoAlreadyPaid || 0) > 0 && (
                                                                 <span>

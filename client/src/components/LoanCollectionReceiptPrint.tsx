@@ -85,9 +85,9 @@ ${collection.isCrossBranch && homeBranchName ? `📌 *कर्ज मूळ श
 📊 *कर्ज प्रकार:* ${collection.loanAccount?.loanRate?.shortName || collection.loanAccount?.loanRate?.loanType || '-'}
 
 💵 *जमा रक्कम तपशील:*
-• मुद्दल जमा: ₹ ${collection.principalCollected?.toLocaleString('en-IN') || '0.00'}
-${(collection.receivableInterestCollected || 0) > 0 ? `• थकीत येणे व्याज: ₹ ${(collection.receivableInterestCollected || 0).toLocaleString('en-IN')}\n` : ''}• चालू व्याज जमा: ₹ ${collection.interestCollected?.toLocaleString('en-IN') || '0.00'}
-${collection.penaltyInterestCollected > 0 ? `• जादा व्याज: ₹ ${collection.penaltyInterestCollected?.toLocaleString('en-IN')}\n` : ''}${collection.surchargeCollected > 0 ? `• सरचार्ज: ₹ ${collection.surchargeCollected?.toLocaleString('en-IN')}\n` : ''}${feesTextBlock}💰 *एकूण जमा रक्कम:* ₹ ${totalCollected?.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+${feesTextBlock}${collection.penaltyInterestCollected > 0 ? `• जादा व्याज: ₹ ${collection.penaltyInterestCollected?.toLocaleString('en-IN')}\n` : ''}${(collection.receivableInterestCollected || 0) > 0 ? `• थकीत येणे व्याज: ₹ ${(collection.receivableInterestCollected || 0).toLocaleString('en-IN')}\n` : ''}• चालू व्याज जमा: ₹ ${collection.interestCollected?.toLocaleString('en-IN') || '0.00'}
+${collection.surchargeCollected > 0 ? `• सरचार्ज: ₹ ${collection.surchargeCollected?.toLocaleString('en-IN')}\n` : ''}• मुद्दल जमा: ₹ ${collection.principalCollected?.toLocaleString('en-IN') || '0.00'}
+💰 *एकूण जमा रक्कम:* ₹ ${totalCollected?.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
 💳 *पेमेंट पद्धत:* ${collection.paymentMode === 'Pigmy Transfer' ? `पिग्मी ठेव वर्ग (${collection.transferFromPigmyAccountNo || ''})` : collection.paymentMode === 'Saving Transfer' ? `बचत ठेव वर्ग (${collection.transferFromSavingAccountNo || ''}${collection.savingCustomerName ? ` - ${collection.savingCustomerName}` : ''})` : collection.paymentMode}
 
 सदर पावती संगणक प्रणालीद्वारे तयार करण्यात आली आहे.
@@ -242,10 +242,16 @@ ${collection.penaltyInterestCollected > 0 ? `• जादा व्याज: �
             </tr>
           </thead>
           <tbody>
-            {collection.principalCollected > 0 && (
+            {collection.fees?.filter((f: any) => (Number(f.amount) || 0) > 0).map((fee: any, idx: number) => (
+              <tr key={idx} className="border-b border-slate-700 hover:bg-slate-50/50">
+                <td className="border-r border-slate-700 p-2 text-slate-700">{fee.ledger?.ledgerName || 'इतर वसूल'}</td>
+                <td className="p-2 text-right font-semibold font-mono text-slate-900">{Number(fee.amount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+              </tr>
+            ))}
+            {collection.penaltyInterestCollected > 0 && (
               <tr className="border-b border-slate-700 hover:bg-slate-50/50">
-                <td className="border-r border-slate-700 p-2 text-slate-700">कर्ज मुद्दल जमा (Principal Recovery)</td>
-                <td className="p-2 text-right font-semibold font-mono text-slate-900">{collection.principalCollected.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                <td className="border-r border-slate-700 p-2 text-slate-700">जादा व्याज जमा (Penal Interest Recovery)</td>
+                <td className="p-2 text-right font-semibold font-mono text-slate-900">{collection.penaltyInterestCollected.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
               </tr>
             )}
             {(collection.receivableInterestCollected || 0) > 0 && (
@@ -260,24 +266,18 @@ ${collection.penaltyInterestCollected > 0 ? `• जादा व्याज: �
                 <td className="p-2 text-right font-semibold font-mono text-slate-900">{collection.interestCollected.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
               </tr>
             )}
-            {collection.penaltyInterestCollected > 0 && (
-              <tr className="border-b border-slate-700 hover:bg-slate-50/50">
-                <td className="border-r border-slate-700 p-2 text-slate-700">जादा व्याज जमा (Penal Interest Recovery)</td>
-                <td className="p-2 text-right font-semibold font-mono text-slate-900">{collection.penaltyInterestCollected.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
-              </tr>
-            )}
             {collection.surchargeCollected > 0 && (
               <tr className="border-b border-slate-700 hover:bg-slate-50/50">
                 <td className="border-r border-slate-700 p-2 text-slate-700">सरचार्ज जमा (Surcharge Recovery)</td>
                 <td className="p-2 text-right font-semibold font-mono text-slate-900">{collection.surchargeCollected.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
               </tr>
             )}
-            {collection.fees?.map((fee: any, idx: number) => (
-              <tr key={idx} className="border-b border-slate-700 hover:bg-slate-50/50">
-                <td className="border-r border-slate-700 p-2 text-slate-700">{fee.ledger?.ledgerName || 'इतर वसूल'}</td>
-                <td className="p-2 text-right font-semibold font-mono text-slate-900">{fee.amount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+            {collection.principalCollected > 0 && (
+              <tr className="border-b border-slate-700 hover:bg-slate-50/50">
+                <td className="border-r border-slate-700 p-2 text-slate-700">कर्ज मुद्दल जमा (Principal Recovery)</td>
+                <td className="p-2 text-right font-semibold font-mono text-slate-900">{collection.principalCollected.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
               </tr>
-            ))}
+            )}
           </tbody>
           <tfoot>
             <tr className="font-bold bg-slate-100 border-t border-slate-700">

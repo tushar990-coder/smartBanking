@@ -567,17 +567,22 @@ namespace Bhisi.Api.Controllers
                 .ThenBy(c => c.LoanCollectionID)
                 .ToListAsync();
 
-            // Self-healing: Ensure LastInstallmentPaidDate matches actual collections in DB
-            // Preserve historical LastInstallmentPaidDate on Opening Balance accounts when no post-migration collections exist yet
-            if (!collections.Any() && account.LastInstallmentPaidDate.HasValue &&
+            // Self-healing: Ensure LastInstallmentPaidDate matches actual loan-bearing collections (TotalAmountReceived > 0) in DB
+            // Pure fee/charge-only collections (TotalAmountReceived == 0) must NOT advance LastInstallmentPaidDate or wipe accrued interest!
+            var loanBearingCollections = collections
+                .Where(c => c.TotalAmountReceived > 0m &&
+                            (c.Voucher == null || (c.Voucher.Status != "Rejected" && c.Voucher.Status != "Cancelled")))
+                .ToList();
+
+            if (!loanBearingCollections.Any() && account.LastInstallmentPaidDate.HasValue &&
                 !(account.IsOpeningBalance && account.LastInstallmentPaidDate.Value.Date <= account.OpeningDate.Date))
             {
                 account.LastInstallmentPaidDate = null;
                 await _context.SaveChangesAsync();
             }
-            else if (collections.Any() && account.LastInstallmentPaidDate != collections.Last().CollectionDate)
+            else if (loanBearingCollections.Any() && account.LastInstallmentPaidDate != loanBearingCollections.Last().CollectionDate)
             {
-                account.LastInstallmentPaidDate = collections.Last().CollectionDate;
+                account.LastInstallmentPaidDate = loanBearingCollections.Last().CollectionDate;
                 await _context.SaveChangesAsync();
             }
 

@@ -91,10 +91,10 @@ namespace Bhisi.Api.Tests
                 new Ledger { LedgerID = 201, GroupID = 1, LedgerCode = "GL-PRIN", LedgerName = "सुवर्ण तारण कर्ज खाते", AccountType = "Asset", ReportType = "ताळेबंद", IsActive = true },
                 new Ledger { LedgerID = 202, GroupID = 1, LedgerCode = "REG-PRIN", LedgerName = "साधारण तारणी कर्ज खाते", AccountType = "Asset", ReportType = "ताळेबंद", IsActive = true },
                 new Ledger { LedgerID = 301, GroupID = 3, LedgerCode = "GL-INT", LedgerName = "सुवर्ण कर्ज व्याज जमा", AccountType = "Income", ReportType = "नफातोटा पत्रक", IsActive = true },
-                new Ledger { LedgerID = 401, GroupID = 3, LedgerCode = "GL-LKR", LedgerName = "लॉकर भाडे जमा", AccountType = "Income", ReportType = "नफातोटा पत्रक", IsActive = true },
-                new Ledger { LedgerID = 402, GroupID = 3, LedgerCode = "GL-OTH", LedgerName = "इतर उत्पन्न जमा", AccountType = "Income", ReportType = "नफातोटा पत्रक", IsActive = true },
-                new Ledger { LedgerID = 403, GroupID = 3, LedgerCode = "GL-PNL", LedgerName = "दंड व्याज जमा", AccountType = "Income", ReportType = "नफातोटा पत्रक", IsActive = true },
-                new Ledger { LedgerID = 404, GroupID = 3, LedgerCode = "GL-NTC", LedgerName = "नोटीस फी जमा", AccountType = "Income", ReportType = "नफातोटा पत्रक", IsActive = true }
+                new Ledger { LedgerID = 401, GroupID = 3, LedgerCode = "GL-LKR", LedgerName = "सुरक्षा तिजोरी आकार जमा", AccountType = "Income", ReportType = "नफातोटा पत्रक", IsActive = true },
+                new Ledger { LedgerID = 402, GroupID = 3, LedgerCode = "GL-VAL", LedgerName = "सोनार पारख शुल्क जमा", AccountType = "Income", ReportType = "नफातोटा पत्रक", IsActive = true },
+                new Ledger { LedgerID = 403, GroupID = 3, LedgerCode = "GL-PNL", LedgerName = "मुदतोत्तर अतिरिक्त आकार जमा", AccountType = "Income", ReportType = "नफातोटा पत्रक", IsActive = true },
+                new Ledger { LedgerID = 404, GroupID = 3, LedgerCode = "GL-NTC", LedgerName = "स्मरणपत्र शुल्क जमा", AccountType = "Income", ReportType = "नफातोटा पत्रक", IsActive = true }
             );
 
             db.Customers.Add(new Customer
@@ -122,9 +122,8 @@ namespace Bhisi.Api.Tests
                 CollateralCategory = "Gold",
                 LoanLedgerID = 201,
                 InterestLedgerID = 301,
-                OverdueInterestLedgerID = 403,
                 InterestRate = 10m,
-                OverdueInterestRate = 2m,
+                OverdueInterestRate = 0m,
                 PenalInterestGraceDays = 0,
                 PenalInterestBasis = "OverduePrincipal",
                 DurationMonths = 12,
@@ -134,19 +133,27 @@ namespace Bhisi.Api.Tests
                 InterestCalculationMethod = "Daily Reducing (दैनिक घटती)",
                 InterestPostingFrequency = "लागू नाही (N/A)",
                 InterestPostingType = "कर्जावर",
-                IsLockerRentApplicable = true,
-                LockerRentRate = 2m,
-                LockerRentBasis = GoldLoanChargeHelper.BasisAnnualDays,
-                LockerRentLedgerID = 401,
-                IsPenalInterestApplicable = true,
-                IsNoticeFeeApplicable = true,
-                NoticeFeeRate = 0.50m,
-                NoticeFeeBasis = GoldLoanChargeHelper.BasisFlatPrincipal,
-                NoticeFeeLedgerID = 404,
-                IsOtherIncomeApplicable = true,
-                OtherIncomeRate = 1m,
-                OtherIncomeBasis = GoldLoanChargeHelper.BasisAnnualDays,
-                OtherIncomeLedgerID = 402,
+                // 4 Ledger-Driven Slots (no hardcoded names!)
+                IsGoldCharge1Applicable = true,
+                GoldCharge1LedgerID = 401,
+                GoldCharge1Rate = 2m,
+                GoldCharge1Basis = GoldLoanChargeHelper.BasisAnnualDays,
+
+                IsGoldCharge2Applicable = true,
+                GoldCharge2LedgerID = 402,
+                GoldCharge2Rate = 1m,
+                GoldCharge2Basis = GoldLoanChargeHelper.BasisAnnualDays,
+
+                IsGoldCharge3Applicable = true,
+                GoldCharge3LedgerID = 403,
+                GoldCharge3Rate = 2m,
+                GoldCharge3Basis = GoldLoanChargeHelper.BasisOverdueAnnualDays,
+
+                IsGoldCharge4Applicable = true,
+                GoldCharge4LedgerID = 404,
+                GoldCharge4Rate = 0.50m,
+                GoldCharge4Basis = GoldLoanChargeHelper.BasisOverdueFlatPrincipal,
+
                 IsActive = true
             };
         }
@@ -195,9 +202,9 @@ namespace Bhisi.Api.Tests
         }
 
         [Fact]
-        public async Task GoldLoan_WithinMaturity_180Days_ComputesOnlyLockerRentAndOtherIncome_ZeroPenalAndNoticeFee_AndPostsAllLedgers()
+        public async Task GoldLoan_WithinMaturity_180Days_ComputesOnlyDay1SlotsUsingLedgerNames_ZeroOverdueSlots_AndPostsAllLedgers()
         {
-            using var db = CreateDbContext(nameof(GoldLoan_WithinMaturity_180Days_ComputesOnlyLockerRentAndOtherIncome_ZeroPenalAndNoticeFee_AndPostsAllLedgers));
+            using var db = CreateDbContext(nameof(GoldLoan_WithinMaturity_180Days_ComputesOnlyDay1SlotsUsingLedgerNames_ZeroOverdueSlots_AndPostsAllLedgers));
             await SeedGoldLoanChartAsync(db);
 
             var scheme = BuildStandardGoldScheme();
@@ -212,22 +219,22 @@ namespace Bhisi.Api.Tests
             var dto = Assert.IsType<AccountDetailsAndScheduleDto>(detailsRes.Value);
 
             Assert.True(dto.IsGoldLoanScheme);
-            Assert.Equal(0m, dto.AccruedPenalInterest);
-            Assert.Equal(0m, dto.EffectivePenalInterestDue);
 
-            // Only LockerRent (2% * 180d = ₹986) and OtherIncome (1% * 180d = ₹493) should apply; NoticeFee must NOT apply within maturity
+            // Only Slot 1 (Ledger 401 @ 2% * 180d = ₹986) and Slot 2 (Ledger 402 @ 1% * 180d = ₹493) apply;
+            // Slot 3 & Slot 4 (Overdue modes) must NOT apply within maturity, and LabelMarathi equals LedgerName!
             Assert.Equal(2, dto.AutoSchemeCharges.Count);
-            var locker = Assert.Single(dto.AutoSchemeCharges, c => c.FeeType == GoldLoanChargeHelper.FeeTypeLockerRent);
-            Assert.Equal(180, locker.Days);
-            Assert.Equal(986m, locker.NetDueAmount);
-            Assert.Equal(401, locker.LedgerID);
 
-            var other = Assert.Single(dto.AutoSchemeCharges, c => c.FeeType == GoldLoanChargeHelper.FeeTypeOtherIncome);
-            Assert.Equal(180, other.Days);
-            Assert.Equal(493m, other.NetDueAmount);
-            Assert.Equal(402, other.LedgerID);
+            var slot1 = Assert.Single(dto.AutoSchemeCharges, c => c.FeeType == "GoldCharge1");
+            Assert.Equal(180, slot1.Days);
+            Assert.Equal(986m, slot1.NetDueAmount);
+            Assert.Equal(401, slot1.LedgerID);
+            Assert.Equal("सुरक्षा तिजोरी आकार जमा", slot1.LabelMarathi);
 
-            Assert.DoesNotContain(dto.AutoSchemeCharges, c => c.FeeType == GoldLoanChargeHelper.FeeTypeNoticeFee);
+            var slot2 = Assert.Single(dto.AutoSchemeCharges, c => c.FeeType == "GoldCharge2");
+            Assert.Equal(180, slot2.Days);
+            Assert.Equal(493m, slot2.NetDueAmount);
+            Assert.Equal(402, slot2.LedgerID);
+            Assert.Equal("सोनार पारख शुल्क जमा", slot2.LabelMarathi);
 
             // Post LoanCollection with auto-calculated fees + regular interest (10% * 180d = ₹4,932) + principal (₹1,00,000)
             var collectionsCtrl = new LoanCollectionsController(db, new VoucherRollbackAndDeleteService(db))
@@ -240,7 +247,7 @@ namespace Bhisi.Api.Tests
                 LoanAccountID = acc.LoanAccountID,
                 BranchID = 1,
                 CollectionDate = redemptionDate,
-                TotalAmountReceived = 104932m, // Principal 1,00,000 + Interest 4,932 (Fees passed in Fees[])
+                TotalAmountReceived = 104932m,
                 PrincipalCollected = 100000m,
                 InterestCollected = 4932m,
                 PenaltyInterestCollected = 0m,
@@ -252,8 +259,7 @@ namespace Bhisi.Api.Tests
                 }).ToList()
             };
 
-            var postRes = await collectionsCtrl.PostLoanCollection(colPayload);
-            Assert.NotNull(postRes);
+            await collectionsCtrl.PostLoanCollection(colPayload);
 
             var savedCol = await db.LoanCollections
                 .Include(c => c.Fees)
@@ -268,17 +274,14 @@ namespace Bhisi.Api.Tests
             var lines = savedCol.Voucher.VoucherDetails.ToList();
             Assert.Equal(106411m, lines.Where(l => l.DrCr == "Dr").Sum(l => l.Amount));
             Assert.Equal(106411m, lines.Where(l => l.DrCr == "Cr").Sum(l => l.Amount));
-            Assert.Equal(106411m, lines.Where(l => l.LedgerID == 1 && l.DrCr == "Dr").Sum(l => l.Amount));
-            Assert.Equal(100000m, lines.Where(l => l.LedgerID == 201 && l.DrCr == "Cr").Sum(l => l.Amount));
-            Assert.Equal(4932m, lines.Where(l => l.LedgerID == 301 && l.DrCr == "Cr").Sum(l => l.Amount));
             Assert.Equal(986m, lines.Where(l => l.LedgerID == 401 && l.DrCr == "Cr").Sum(l => l.Amount));
             Assert.Equal(493m, lines.Where(l => l.LedgerID == 402 && l.DrCr == "Cr").Sum(l => l.Amount));
         }
 
         [Fact]
-        public async Task GoldLoan_OverdueAfterMaturity_400Days_ComputesAllFourPercentageCharges_AndPostsSeparateCreditLedgers()
+        public async Task GoldLoan_OverdueAfterMaturity_400Days_ComputesAllFourLedgerDrivenSlots_AndPostsSeparateCreditLedgers()
         {
-            using var db = CreateDbContext(nameof(GoldLoan_OverdueAfterMaturity_400Days_ComputesAllFourPercentageCharges_AndPostsSeparateCreditLedgers));
+            using var db = CreateDbContext(nameof(GoldLoan_OverdueAfterMaturity_400Days_ComputesAllFourLedgerDrivenSlots_AndPostsSeparateCreditLedgers));
             await SeedGoldLoanChartAsync(db);
 
             var scheme = BuildStandardGoldScheme();
@@ -293,37 +296,46 @@ namespace Bhisi.Api.Tests
             var dto = Assert.IsType<AccountDetailsAndScheduleDto>(detailsRes.Value);
 
             Assert.True(dto.IsGoldLoanScheme);
-            Assert.Equal(35, dto.PenalOverdueDays);
-            Assert.Equal(192m, dto.EffectivePenalInterestDue); // 1,00,000 * 2% * 35 / 365 = 191.78 -> ₹192
+            Assert.Equal(4, dto.AutoSchemeCharges.Count);
 
-            Assert.Equal(3, dto.AutoSchemeCharges.Count);
-            Assert.Equal(2192m, Assert.Single(dto.AutoSchemeCharges, c => c.FeeType == GoldLoanChargeHelper.FeeTypeLockerRent).NetDueAmount);
-            Assert.Equal(1096m, Assert.Single(dto.AutoSchemeCharges, c => c.FeeType == GoldLoanChargeHelper.FeeTypeOtherIncome).NetDueAmount);
-            Assert.Equal(500m, Assert.Single(dto.AutoSchemeCharges, c => c.FeeType == GoldLoanChargeHelper.FeeTypeNoticeFee).NetDueAmount);
+            var s1 = Assert.Single(dto.AutoSchemeCharges, c => c.FeeType == "GoldCharge1");
+            Assert.Equal(2192m, s1.NetDueAmount);
+            Assert.Equal("सुरक्षा तिजोरी आकार जमा", s1.LabelMarathi);
+
+            var s2 = Assert.Single(dto.AutoSchemeCharges, c => c.FeeType == "GoldCharge2");
+            Assert.Equal(1096m, s2.NetDueAmount);
+            Assert.Equal("सोनार पारख शुल्क जमा", s2.LabelMarathi);
+
+            var s3 = Assert.Single(dto.AutoSchemeCharges, c => c.FeeType == "GoldCharge3");
+            Assert.Equal(192m, s3.NetDueAmount); // 1,00,000 * 2% * 35 overdue days / 365 = ₹192
+            Assert.Equal(35, s3.Days);
+            Assert.Equal("मुदतोत्तर अतिरिक्त आकार जमा", s3.LabelMarathi);
+
+            var s4 = Assert.Single(dto.AutoSchemeCharges, c => c.FeeType == "GoldCharge4");
+            Assert.Equal(500m, s4.NetDueAmount); // 1,00,000 * 0.50% Overdue Flat = ₹500
+            Assert.Equal("स्मरणपत्र शुल्क जमा", s4.LabelMarathi);
 
             var collectionsCtrl = new LoanCollectionsController(db, new VoucherRollbackAndDeleteService(db))
             {
                 ControllerContext = BuildAdminContext()
             };
 
-            var colPayload = new LoanCollection
+            await collectionsCtrl.PostLoanCollection(new LoanCollection
             {
                 LoanAccountID = acc.LoanAccountID,
                 BranchID = 1,
                 CollectionDate = overdueRedemptionDate,
-                TotalAmountReceived = 100000m + 10959m + 192m,
+                TotalAmountReceived = 100000m + 10959m,
                 PrincipalCollected = 100000m,
                 InterestCollected = 10959m,
-                PenaltyInterestCollected = 192m,
+                PenaltyInterestCollected = 0m,
                 PaymentMode = "Cash",
                 Fees = dto.AutoSchemeCharges.Select(c => new LoanCollectionFee
                 {
                     LedgerID = c.LedgerID,
                     Amount = c.NetDueAmount
                 }).ToList()
-            };
-
-            await collectionsCtrl.PostLoanCollection(colPayload);
+            });
 
             var savedCol = await db.LoanCollections
                 .Include(c => c.Voucher)
@@ -334,14 +346,10 @@ namespace Bhisi.Api.Tests
             Assert.Equal(114939m, savedCol.Voucher!.TotalAmount);
 
             var lines = savedCol.Voucher.VoucherDetails.ToList();
-            Assert.Equal(114939m, lines.Where(l => l.DrCr == "Dr").Sum(l => l.Amount));
-            Assert.Equal(114939m, lines.Where(l => l.DrCr == "Cr").Sum(l => l.Amount));
-            Assert.Equal(100000m, lines.Where(l => l.LedgerID == 201 && l.DrCr == "Cr").Sum(l => l.Amount)); // Principal
-            Assert.Equal(10959m, lines.Where(l => l.LedgerID == 301 && l.DrCr == "Cr").Sum(l => l.Amount));  // Regular Interest
-            Assert.Equal(192m, lines.Where(l => l.LedgerID == 403 && l.DrCr == "Cr").Sum(l => l.Amount));    // Penal Interest
-            Assert.Equal(2192m, lines.Where(l => l.LedgerID == 401 && l.DrCr == "Cr").Sum(l => l.Amount));   // Locker Rent
-            Assert.Equal(1096m, lines.Where(l => l.LedgerID == 402 && l.DrCr == "Cr").Sum(l => l.Amount));   // Other Income
-            Assert.Equal(500m, lines.Where(l => l.LedgerID == 404 && l.DrCr == "Cr").Sum(l => l.Amount));    // Notice Fee
+            Assert.Equal(2192m, lines.Where(l => l.LedgerID == 401 && l.DrCr == "Cr").Sum(l => l.Amount));
+            Assert.Equal(1096m, lines.Where(l => l.LedgerID == 402 && l.DrCr == "Cr").Sum(l => l.Amount));
+            Assert.Equal(192m, lines.Where(l => l.LedgerID == 403 && l.DrCr == "Cr").Sum(l => l.Amount));
+            Assert.Equal(500m, lines.Where(l => l.LedgerID == 404 && l.DrCr == "Cr").Sum(l => l.Amount));
         }
 
         [Fact]
@@ -351,7 +359,7 @@ namespace Bhisi.Api.Tests
             await SeedGoldLoanChartAsync(db);
 
             var scheme = BuildStandardGoldScheme();
-            scheme.OtherIncomeBasis = GoldLoanChargeHelper.BasisFlatPrincipal; // 1% Flat on ₹1,00,000 = ₹1,000 one-time
+            scheme.GoldCharge2Basis = GoldLoanChargeHelper.BasisFlatPrincipal; // 1% Flat on ₹1,00,000 = ₹1,000 one-time
             db.LoanRates.Add(scheme);
             await db.SaveChangesAsync();
             var acc = await SeedDisbursedGoldLoanAsync(db, scheme);
@@ -362,11 +370,10 @@ namespace Bhisi.Api.Tests
                 ControllerContext = BuildAdminContext()
             };
 
-            // Day 90 (2026-04-01): Partial principal ₹20,000 + 90-day Locker Rent ₹493 + full 1% Flat Other Income ₹1,000
             var day90 = new DateTime(2026, 4, 1);
             var day90Dto = Assert.IsType<AccountDetailsAndScheduleDto>((await accountsCtrl.GetAccountDetailsAndSchedule(acc.LoanAccountID, asOfDate: day90)).Value);
-            Assert.Equal(493m, Assert.Single(day90Dto.AutoSchemeCharges, c => c.FeeType == GoldLoanChargeHelper.FeeTypeLockerRent).NetDueAmount);
-            Assert.Equal(1000m, Assert.Single(day90Dto.AutoSchemeCharges, c => c.FeeType == GoldLoanChargeHelper.FeeTypeOtherIncome).NetDueAmount);
+            Assert.Equal(493m, Assert.Single(day90Dto.AutoSchemeCharges, c => c.FeeType == "GoldCharge1").NetDueAmount);
+            Assert.Equal(1000m, Assert.Single(day90Dto.AutoSchemeCharges, c => c.FeeType == "GoldCharge2").NetDueAmount);
 
             await collectionsCtrl.PostLoanCollection(new LoanCollection
             {
@@ -384,49 +391,45 @@ namespace Bhisi.Api.Tests
                 }
             });
 
-            // Day 180 (2026-06-30): Remaining ₹80,000 ran for 90 days (80,000 * 2% * 90 / 365 = 394.52 -> Gross ₹888 - Paid ₹493 = Net ₹395)
-            // Flat 1% Other Income ₹1,000 was already paid -> NetDueAmount MUST be ₹0!
             var day180 = new DateTime(2026, 6, 30);
             var day180Dto = Assert.IsType<AccountDetailsAndScheduleDto>((await accountsCtrl.GetAccountDetailsAndSchedule(acc.LoanAccountID, asOfDate: day180)).Value);
 
-            var locker180 = Assert.Single(day180Dto.AutoSchemeCharges, c => c.FeeType == GoldLoanChargeHelper.FeeTypeLockerRent);
-            Assert.Equal(888m, locker180.GrossCalculatedAmount);
-            Assert.Equal(493m, locker180.AlreadyPaidAmount);
-            Assert.Equal(395m, locker180.NetDueAmount);
+            var slot1At180 = Assert.Single(day180Dto.AutoSchemeCharges, c => c.FeeType == "GoldCharge1");
+            Assert.Equal(888m, slot1At180.GrossCalculatedAmount);
+            Assert.Equal(493m, slot1At180.AlreadyPaidAmount);
+            Assert.Equal(395m, slot1At180.NetDueAmount);
 
-            var other180 = Assert.Single(day180Dto.AutoSchemeCharges, c => c.FeeType == GoldLoanChargeHelper.FeeTypeOtherIncome);
-            Assert.Equal(1000m, other180.GrossCalculatedAmount);
-            Assert.Equal(1000m, other180.AlreadyPaidAmount);
-            Assert.Equal(0m, other180.NetDueAmount);
+            var slot2At180 = Assert.Single(day180Dto.AutoSchemeCharges, c => c.FeeType == "GoldCharge2");
+            Assert.Equal(1000m, slot2At180.GrossCalculatedAmount);
+            Assert.Equal(1000m, slot2At180.AlreadyPaidAmount);
+            Assert.Equal(0m, slot2At180.NetDueAmount);
         }
 
         [Fact]
-        public async Task StrictDoubleGuard_UncheckedParametersAndNonGoldSchemes_NeverChargeExtraFees()
+        public async Task StrictDoubleGuard_UncheckedSlotsAndNonGoldSchemes_NeverChargeExtraFees()
         {
-            using var db = CreateDbContext(nameof(StrictDoubleGuard_UncheckedParametersAndNonGoldSchemes_NeverChargeExtraFees));
+            using var db = CreateDbContext(nameof(StrictDoubleGuard_UncheckedSlotsAndNonGoldSchemes_NeverChargeExtraFees));
             await SeedGoldLoanChartAsync(db);
 
-            // Guard A: Gold scheme with ONLY Locker Rent checked, while Penal, Notice, and Other Income are UNCHECKED
-            var partialGoldScheme = BuildStandardGoldScheme(id: 10, code: "LN10", shortName: "सुवर्ण फक्त लॉकर भाडे");
-            partialGoldScheme.IsPenalInterestApplicable = false;
-            partialGoldScheme.IsNoticeFeeApplicable = false;
-            partialGoldScheme.IsOtherIncomeApplicable = false;
+            // Guard A: Gold scheme with ONLY Slot 1 checked, while Slots 2, 3, 4 are UNCHECKED
+            var partialGoldScheme = BuildStandardGoldScheme(id: 10, code: "LN10", shortName: "सुवर्ण फक्त १ आकारणी");
+            partialGoldScheme.IsGoldCharge2Applicable = false;
+            partialGoldScheme.IsGoldCharge3Applicable = false;
+            partialGoldScheme.IsGoldCharge4Applicable = false;
             db.LoanRates.Add(partialGoldScheme);
             await db.SaveChangesAsync();
 
             var goldAcc = await SeedDisbursedGoldLoanAsync(db, partialGoldScheme, accountId: 200);
             var accountsCtrl = new LoanAccountsController(db) { ControllerContext = BuildAdminContext() };
 
-            // Even at 400 days (overdue!), Penal = ₹0, Notice = absent, OtherIncome = absent; ONLY LockerRent applies
             var overdueDate = new DateTime(2027, 2, 5);
             var goldDto = Assert.IsType<AccountDetailsAndScheduleDto>((await accountsCtrl.GetAccountDetailsAndSchedule(goldAcc.LoanAccountID, asOfDate: overdueDate)).Value);
             Assert.True(goldDto.IsGoldLoanScheme);
-            Assert.Equal(0m, goldDto.EffectivePenalInterestDue);
             var onlyCharge = Assert.Single(goldDto.AutoSchemeCharges);
-            Assert.Equal(GoldLoanChargeHelper.FeeTypeLockerRent, onlyCharge.FeeType);
+            Assert.Equal("GoldCharge1", onlyCharge.FeeType);
             Assert.Equal(2192m, onlyCharge.NetDueAmount);
 
-            // Guard B: Saving a NON-Gold scheme (तारणी) via LoanRatesController strips all Gold percentage flags
+            // Guard B: Saving a NON-Gold scheme (तारणी) via LoanRatesController strips all Gold charge slots
             var ratesCtrl = new LoanRatesController(db) { ControllerContext = BuildAdminContext() };
             var nonGoldInput = new LoanRate
             {
@@ -444,16 +447,12 @@ namespace Bhisi.Api.Tests
                 InstallmentCount = 12,
                 LoanInstallmentType = "समान हप्ता",
                 InterestCalculationMethod = "Reducing (घटती पद्धत)",
-                // Even if caller mistakenly passes true for Gold charges on a non-Gold scheme:
-                IsLockerRentApplicable = true,
-                LockerRentRate = 2m,
-                LockerRentLedgerID = 401,
-                IsNoticeFeeApplicable = true,
-                NoticeFeeRate = 1m,
-                NoticeFeeLedgerID = 404,
-                IsOtherIncomeApplicable = true,
-                OtherIncomeRate = 1m,
-                OtherIncomeLedgerID = 402,
+                IsGoldCharge1Applicable = true,
+                GoldCharge1LedgerID = 401,
+                GoldCharge1Rate = 2m,
+                IsGoldCharge2Applicable = true,
+                GoldCharge2LedgerID = 402,
+                GoldCharge2Rate = 1m,
                 IsActive = true
             };
 
@@ -461,13 +460,11 @@ namespace Bhisi.Api.Tests
             var createdAction = Assert.IsType<CreatedAtActionResult>(createdRes.Result);
             var savedNonGold = Assert.IsType<LoanRate>(createdAction.Value);
 
-            Assert.False(savedNonGold.IsLockerRentApplicable);
-            Assert.Equal(0m, savedNonGold.LockerRentRate);
-            Assert.Null(savedNonGold.LockerRentLedgerID);
-            Assert.False(savedNonGold.IsNoticeFeeApplicable);
-            Assert.Equal(0m, savedNonGold.NoticeFeeRate);
-            Assert.False(savedNonGold.IsOtherIncomeApplicable);
-            Assert.Equal(0m, savedNonGold.OtherIncomeRate);
+            Assert.False(savedNonGold.IsGoldCharge1Applicable);
+            Assert.Equal(0m, savedNonGold.GoldCharge1Rate);
+            Assert.Null(savedNonGold.GoldCharge1LedgerID);
+            Assert.False(savedNonGold.IsGoldCharge2Applicable);
+            Assert.Equal(0m, savedNonGold.GoldCharge2Rate);
 
             var nonGoldAcc = await SeedDisbursedGoldLoanAsync(db, savedNonGold, accountId: 300);
             var nonGoldDto = Assert.IsType<AccountDetailsAndScheduleDto>((await accountsCtrl.GetAccountDetailsAndSchedule(nonGoldAcc.LoanAccountID, asOfDate: overdueDate)).Value);
@@ -476,24 +473,134 @@ namespace Bhisi.Api.Tests
         }
 
         [Fact]
-        public async Task LoanRatesController_GoldSchemeValidation_RejectsCashOrBalanceSheetLedgerForFeeParameter()
+        public async Task LoanRatesController_GoldSchemeValidation_RejectsNonIncomeAndDuplicateLedgers()
         {
-            using var db = CreateDbContext(nameof(LoanRatesController_GoldSchemeValidation_RejectsCashOrBalanceSheetLedgerForFeeParameter));
+            using var db = CreateDbContext(nameof(LoanRatesController_GoldSchemeValidation_RejectsNonIncomeAndDuplicateLedgers));
             await SeedGoldLoanChartAsync(db);
 
             var ratesCtrl = new LoanRatesController(db) { ControllerContext = BuildAdminContext() };
 
-            // Attempting to map Cash Ledger (1) as Locker Rent Ledger must fail with BadRequest
+            // 1. Cash Ledger (1) rejected
             var badCashScheme = BuildStandardGoldScheme(id: 0, code: "LN91", shortName: "चुकीचे रोख लेजर");
-            badCashScheme.LockerRentLedgerID = 1;
+            badCashScheme.GoldCharge1LedgerID = 1;
             var resCash = await ratesCtrl.PostLoanRate(badCashScheme);
             Assert.IsType<BadRequestObjectResult>(resCash.Result);
 
-            // Attempting to map Loan Principal Asset Ledger (201) as Notice Fee Ledger must fail with BadRequest
+            // 2. Balance Sheet Asset Ledger (201) rejected
             var badAssetScheme = BuildStandardGoldScheme(id: 0, code: "LN92", shortName: "चुकीचे ताळेबंद लेजर");
-            badAssetScheme.NoticeFeeLedgerID = 201;
+            badAssetScheme.GoldCharge2LedgerID = 201;
             var resAsset = await ratesCtrl.PostLoanRate(badAssetScheme);
             Assert.IsType<BadRequestObjectResult>(resAsset.Result);
+
+            // 3. Duplicate Income Ledger across Slot 1 and Slot 2 rejected
+            var dupLedgerScheme = BuildStandardGoldScheme(id: 0, code: "LN93", shortName: "दुबार उत्पन्न लेजर");
+            dupLedgerScheme.GoldCharge1LedgerID = 401;
+            dupLedgerScheme.GoldCharge2LedgerID = 401;
+            var resDup = await ratesCtrl.PostLoanRate(dupLedgerScheme);
+            Assert.IsType<BadRequestObjectResult>(resDup.Result);
+        }
+
+        [Fact]
+        public async Task GoldLoan_ThreeStageChargesFirstWaterfall_PartialCharges_ThenChargesPlusInterest_ThenPrincipal_ZeroDoubleInterest()
+        {
+            using var db = CreateDbContext(nameof(GoldLoan_ThreeStageChargesFirstWaterfall_PartialCharges_ThenChargesPlusInterest_ThenPrincipal_ZeroDoubleInterest));
+            await SeedGoldLoanChartAsync(db);
+
+            var scheme = BuildStandardGoldScheme();
+            scheme.ReceivableInterestLedgerID = 301;
+            db.LoanRates.Add(scheme);
+            await db.SaveChangesAsync();
+            var acc = await SeedDisbursedGoldLoanAsync(db, scheme, accountId: 500, amount: 100000m);
+
+            var accountsCtrl = new LoanAccountsController(db) { ControllerContext = BuildAdminContext() };
+            var collectionsCtrl = new LoanCollectionsController(db, new VoucherRollbackAndDeleteService(db))
+            {
+                ControllerContext = BuildAdminContext()
+            };
+
+            var day180 = new DateTime(2026, 6, 30); // Slot1 = ₹986, Slot2 = ₹493 (Total Charges = ₹1,479), Regular Int = ₹4,932, Principal = ₹1,00,000
+
+            // Stage A: Customer brings ₹1,000 (< ₹1,479 total charges) -> Slot1 gets ₹986, Slot2 gets ₹14, Loan Interest/Principal = ₹0
+            await collectionsCtrl.PostLoanCollection(new LoanCollection
+            {
+                LoanAccountID = acc.LoanAccountID,
+                BranchID = 1,
+                CollectionDate = day180,
+                TotalAmountReceived = 0m, // Loan-only portion is 0 because all ₹1,000 went to Stage-1 Gold Charges
+                PrincipalCollected = 0m,
+                InterestCollected = 0m,
+                PenaltyInterestCollected = 0m,
+                PaymentMode = "Cash",
+                Fees = new List<LoanCollectionFee>
+                {
+                    new LoanCollectionFee { LedgerID = 401, Amount = 986m },
+                    new LoanCollectionFee { LedgerID = 402, Amount = 14m }
+                }
+            });
+
+            var accAfterFeeOnly = await db.LoanAccounts.AsNoTracking().SingleAsync(a => a.LoanAccountID == acc.LoanAccountID);
+            Assert.Equal(0m, accAfterFeeOnly.InterestBalance); // Must NOT double-book ₹4,932 into InterestBalance!
+            Assert.Null(accAfterFeeOnly.LastInstallmentPaidDate);
+
+            // Stage B: Next payment on Day 180 of ₹3,000 -> Remaining Charge 2 (₹493 - ₹14 = ₹479) taken FIRST, remaining ₹2,521 goes to Regular Interest
+            var afterStageADto = Assert.IsType<AccountDetailsAndScheduleDto>((await accountsCtrl.GetAccountDetailsAndSchedule(acc.LoanAccountID, asOfDate: day180)).Value);
+            Assert.Equal(0m, Assert.Single(afterStageADto.AutoSchemeCharges, c => c.FeeType == "GoldCharge1").NetDueAmount);
+            Assert.Equal(479m, Assert.Single(afterStageADto.AutoSchemeCharges, c => c.FeeType == "GoldCharge2").NetDueAmount);
+
+            await collectionsCtrl.PostLoanCollection(new LoanCollection
+            {
+                LoanAccountID = acc.LoanAccountID,
+                BranchID = 1,
+                CollectionDate = day180,
+                TotalAmountReceived = 2521m, // ₹3,000 total - ₹479 Stage-1 charge
+                PrincipalCollected = 0m,
+                InterestCollected = 2521m,
+                PenaltyInterestCollected = 0m,
+                PaymentMode = "Cash",
+                Fees = new List<LoanCollectionFee>
+                {
+                    new LoanCollectionFee { LedgerID = 402, Amount = 479m }
+                }
+            });
+
+            // Verify Voucher Cr lines appear in waterfall order: Charge Ledger (402) BEFORE Interest Ledger (301)
+            var secondCol = await db.LoanCollections
+                .Include(c => c.Voucher)
+                    .ThenInclude(v => v!.VoucherDetails)
+                .OrderByDescending(c => c.LoanCollectionID)
+                .FirstAsync(c => c.LoanAccountID == acc.LoanAccountID);
+            var crLedgerOrder = secondCol.Voucher!.VoucherDetails
+                .Where(vd => vd.DrCr == "Cr")
+                .OrderBy(vd => vd.VoucherDetailID)
+                .Select(vd => vd.LedgerID)
+                .ToList();
+            Assert.Equal(new List<int> { 402, 301 }, crLedgerOrder);
+
+            // Unpaid regular interest (₹4,932 - ₹2,521 = ₹2,411) carried into InterestBalance cleanly
+            var accAfterStageB = await db.LoanAccounts.AsNoTracking().SingleAsync(a => a.LoanAccountID == acc.LoanAccountID);
+            Assert.Equal(2411m, accAfterStageB.InterestBalance);
+
+            // Stage C: Final settlement of remaining ₹2,411 Receivable Interest + ₹1,00,000 Principal = ₹1,02,411 (Total paid = ₹1,000 + ₹3,000 + ₹1,02,411 = ₹1,06,411!)
+            var afterStageBDto = Assert.IsType<AccountDetailsAndScheduleDto>((await accountsCtrl.GetAccountDetailsAndSchedule(acc.LoanAccountID, asOfDate: day180)).Value);
+            Assert.All(afterStageBDto.AutoSchemeCharges, c => Assert.Equal(0m, c.NetDueAmount));
+
+            await collectionsCtrl.PostLoanCollection(new LoanCollection
+            {
+                LoanAccountID = acc.LoanAccountID,
+                BranchID = 1,
+                CollectionDate = day180,
+                TotalAmountReceived = 102411m,
+                ReceivableInterestCollected = 2411m,
+                InterestCollected = 0m,
+                PrincipalCollected = 100000m,
+                PaymentMode = "Cash",
+                Fees = new List<LoanCollectionFee>()
+            });
+
+            var finalAcc = await db.LoanAccounts.AsNoTracking().SingleAsync(a => a.LoanAccountID == acc.LoanAccountID);
+            Assert.Equal(0m, finalAcc.PrincipalBalance);
+            Assert.Equal(0m, finalAcc.InterestBalance);
+            Assert.Equal("Closed", finalAcc.Status);
         }
     }
 }

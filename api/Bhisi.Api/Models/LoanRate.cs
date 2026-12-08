@@ -97,6 +97,35 @@ namespace Bhisi.Api.Models
         public string OtherIncomeBasis { get; set; } = "AnnualDays"; // AnnualDays | FlatPrincipal
         public int? OtherIncomeLedgerID { get; set; } // इतर उत्पन्न खाते
 
+        // 4 Uniform Ledger-Driven Gold Loan Percentage Charge Slots (सोने तारण इतर आकारणी १ ते ४)
+        public bool IsGoldCharge1Applicable { get; set; } = false;
+        public int? GoldCharge1LedgerID { get; set; }
+        [Column(TypeName = "decimal(9, 4)")]
+        public decimal GoldCharge1Rate { get; set; } = 0m;
+        [StringLength(30)]
+        public string GoldCharge1Basis { get; set; } = "AnnualDays"; // AnnualDays | FlatPrincipal | OverdueAnnualDays | OverdueFlatPrincipal
+
+        public bool IsGoldCharge2Applicable { get; set; } = false;
+        public int? GoldCharge2LedgerID { get; set; }
+        [Column(TypeName = "decimal(9, 4)")]
+        public decimal GoldCharge2Rate { get; set; } = 0m;
+        [StringLength(30)]
+        public string GoldCharge2Basis { get; set; } = "AnnualDays";
+
+        public bool IsGoldCharge3Applicable { get; set; } = false;
+        public int? GoldCharge3LedgerID { get; set; }
+        [Column(TypeName = "decimal(9, 4)")]
+        public decimal GoldCharge3Rate { get; set; } = 0m;
+        [StringLength(30)]
+        public string GoldCharge3Basis { get; set; } = "AnnualDays";
+
+        public bool IsGoldCharge4Applicable { get; set; } = false;
+        public int? GoldCharge4LedgerID { get; set; }
+        [Column(TypeName = "decimal(9, 4)")]
+        public decimal GoldCharge4Rate { get; set; } = 0m;
+        [StringLength(30)]
+        public string GoldCharge4Basis { get; set; } = "AnnualDays";
+
         public bool IsCcOrOd { get; set; } = false;
 
         public bool IsActive { get; set; } = true;

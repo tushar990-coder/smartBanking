@@ -12,6 +12,8 @@ namespace Bhisi.Api.Helpers
     {
         public const string BasisAnnualDays = "AnnualDays";
         public const string BasisFlatPrincipal = "FlatPrincipal";
+        public const string BasisOverdueAnnualDays = "OverdueAnnualDays";
+        public const string BasisOverdueFlatPrincipal = "OverdueFlatPrincipal";
 
         public const string FeeTypeLockerRent = "LockerRent";
         public const string FeeTypeNoticeFee = "NoticeFee";
@@ -35,22 +37,71 @@ namespace Bhisi.Api.Helpers
         {
             if (string.IsNullOrWhiteSpace(basis)) return defaultBasis;
             string trimmed = basis.Trim();
-            if (string.Equals(trimmed, BasisFlatPrincipal, StringComparison.OrdinalIgnoreCase)
-                || trimmed.IndexOf("Flat", StringComparison.OrdinalIgnoreCase) >= 0
-                || trimmed.Contains("थेट")
-                || trimmed.Contains("एकरकमी"))
+
+            bool isOverdue =
+                trimmed.StartsWith("Overdue", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.Contains("मुदतीनंतर") ||
+                trimmed.Contains("थकीत");
+
+            bool isFlat =
+                string.Equals(trimmed, BasisFlatPrincipal, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(trimmed, BasisOverdueFlatPrincipal, StringComparison.OrdinalIgnoreCase) ||
+                trimmed.IndexOf("Flat", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                trimmed.Contains("थेट") ||
+                trimmed.Contains("एकरकमी");
+
+            bool isAnnualDays =
+                string.Equals(trimmed, BasisAnnualDays, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(trimmed, BasisOverdueAnnualDays, StringComparison.OrdinalIgnoreCase) ||
+                trimmed.IndexOf("Annual", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                trimmed.Contains("दिवस");
+
+            if (isOverdue)
             {
-                return BasisFlatPrincipal;
+                return isFlat && !isAnnualDays ? BasisOverdueFlatPrincipal : (isAnnualDays ? BasisOverdueAnnualDays : BasisOverdueFlatPrincipal);
             }
 
-            if (string.Equals(trimmed, BasisAnnualDays, StringComparison.OrdinalIgnoreCase)
-                || trimmed.IndexOf("Annual", StringComparison.OrdinalIgnoreCase) >= 0
-                || trimmed.Contains("दिवस"))
-            {
-                return BasisAnnualDays;
-            }
-
+            if (isFlat) return BasisFlatPrincipal;
+            if (isAnnualDays) return BasisAnnualDays;
             return defaultBasis;
+        }
+
+        public static List<(int SlotNo, bool IsApplicable, int? LedgerID, decimal Rate, string Basis)> ExtractEffectiveGoldChargeSlots(LoanRate rate)
+        {
+            bool anyNewSlotConfigured =
+                rate.IsGoldCharge1Applicable || rate.IsGoldCharge2Applicable ||
+                rate.IsGoldCharge3Applicable || rate.IsGoldCharge4Applicable ||
+                (rate.GoldCharge1LedgerID ?? 0) > 0 || (rate.GoldCharge2LedgerID ?? 0) > 0 ||
+                (rate.GoldCharge3LedgerID ?? 0) > 0 || (rate.GoldCharge4LedgerID ?? 0) > 0 ||
+                rate.GoldCharge1Rate > 0m || rate.GoldCharge2Rate > 0m ||
+                rate.GoldCharge3Rate > 0m || rate.GoldCharge4Rate > 0m;
+
+            if (anyNewSlotConfigured)
+            {
+                return new List<(int, bool, int?, decimal, string)>
+                {
+                    (1, rate.IsGoldCharge1Applicable, rate.GoldCharge1LedgerID, rate.GoldCharge1Rate, NormalizeChargeBasis(rate.GoldCharge1Basis, BasisAnnualDays)),
+                    (2, rate.IsGoldCharge2Applicable, rate.GoldCharge2LedgerID, rate.GoldCharge2Rate, NormalizeChargeBasis(rate.GoldCharge2Basis, BasisAnnualDays)),
+                    (3, rate.IsGoldCharge3Applicable, rate.GoldCharge3LedgerID, rate.GoldCharge3Rate, NormalizeChargeBasis(rate.GoldCharge3Basis, BasisAnnualDays)),
+                    (4, rate.IsGoldCharge4Applicable, rate.GoldCharge4LedgerID, rate.GoldCharge4Rate, NormalizeChargeBasis(rate.GoldCharge4Basis, BasisAnnualDays))
+                };
+            }
+
+            // Backward-compatible fallback for any un-migrated v2.6.79 rows
+            int? legacyNoticeLedger = (rate.NoticeFeeLedgerID.HasValue && rate.NoticeFeeLedgerID.Value > 0)
+                ? rate.NoticeFeeLedgerID
+                : ((rate.RecoveryFeeLedgerID.HasValue && rate.RecoveryFeeLedgerID.Value > 0) ? rate.RecoveryFeeLedgerID : null);
+            string legacyNoticeBasis = string.Equals(rate.NoticeFeeBasis?.Trim(), BasisAnnualDays, StringComparison.OrdinalIgnoreCase)
+                ? BasisOverdueAnnualDays
+                : BasisOverdueFlatPrincipal;
+
+            return new List<(int, bool, int?, decimal, string)>
+            {
+                (1, rate.IsLockerRentApplicable, rate.LockerRentLedgerID, rate.LockerRentRate, NormalizeChargeBasis(rate.LockerRentBasis, BasisAnnualDays)),
+                (2, false, null, 0m, BasisAnnualDays),
+                (3, rate.IsNoticeFeeApplicable, legacyNoticeLedger, rate.NoticeFeeRate, legacyNoticeBasis),
+                (4, rate.IsOtherIncomeApplicable, rate.OtherIncomeLedgerID, rate.OtherIncomeRate, NormalizeChargeBasis(rate.OtherIncomeBasis, BasisAnnualDays))
+            };
         }
 
         /// <summary>
@@ -132,15 +183,12 @@ namespace Bhisi.Api.Helpers
                 return results;
             }
 
-            bool hasLocker = rate.IsLockerRentApplicable && rate.LockerRentRate > 0m && (rate.LockerRentLedgerID ?? 0) > 0;
-            bool hasOther = rate.IsOtherIncomeApplicable && rate.OtherIncomeRate > 0m && (rate.OtherIncomeLedgerID ?? 0) > 0;
-            int? resolvedNoticeLedgerId = (rate.NoticeFeeLedgerID.HasValue && rate.NoticeFeeLedgerID.Value > 0)
-                ? rate.NoticeFeeLedgerID
-                : ((rate.RecoveryFeeLedgerID.HasValue && rate.RecoveryFeeLedgerID.Value > 0) ? rate.RecoveryFeeLedgerID : null);
-            bool hasNotice = rate.IsNoticeFeeApplicable && rate.NoticeFeeRate > 0m && (resolvedNoticeLedgerId ?? 0) > 0;
+            var activeSlots = ExtractEffectiveGoldChargeSlots(rate)
+                .Where(s => s.IsApplicable && s.Rate > 0m && (s.LedgerID ?? 0) > 0)
+                .ToList();
 
-            // Strict Double-Guard 2: If none of the fee toggles are enabled, return immediately
-            if (!hasLocker && !hasOther && !hasNotice)
+            // Strict Double-Guard 2: If none of the 4 charge slots are enabled, return immediately
+            if (activeSlots.Count == 0)
             {
                 return results;
             }
@@ -322,10 +370,10 @@ namespace Bhisi.Api.Helpers
                 .GroupBy(f => f.LedgerID)
                 .ToDictionary(g => g.Key, g => g.Sum(x => x.Amount));
 
-            var targetLedgerIds = new HashSet<int>();
-            if (hasLocker && rate.LockerRentLedgerID.HasValue) targetLedgerIds.Add(rate.LockerRentLedgerID.Value);
-            if (hasOther && rate.OtherIncomeLedgerID.HasValue) targetLedgerIds.Add(rate.OtherIncomeLedgerID.Value);
-            if (hasNotice && resolvedNoticeLedgerId.HasValue) targetLedgerIds.Add(resolvedNoticeLedgerId.Value);
+            var targetLedgerIds = activeSlots
+                .Select(s => s.LedgerID!.Value)
+                .Distinct()
+                .ToHashSet();
 
             var ledgerNames = targetLedgerIds.Count > 0
                 ? await context.Ledgers
@@ -371,65 +419,23 @@ namespace Bhisi.Api.Helpers
                 });
             }
 
-            // 1. लॉकर भाडे (Locker Rent %) — Applicable from Day 1 when checked
-            if (hasLocker)
+            foreach (var slot in activeSlots)
             {
-                string basis = NormalizeChargeBasis(rate.LockerRentBasis, BasisAnnualDays);
-                int ledgerId = rate.LockerRentLedgerID!.Value;
-                decimal gross = basis == BasisFlatPrincipal
-                    ? Math.Round((flatBasePrincipal * rate.LockerRentRate) / 100m, 0, MidpointRounding.AwayFromZero)
-                    : Math.Round((principalDayProduct * rate.LockerRentRate) / 36500m, 0, MidpointRounding.AwayFromZero);
+                int ledgerId = slot.LedgerID!.Value;
+                string ledgerDisplayLabel = ledgerNames.TryGetValue(ledgerId, out var lName) && !string.IsNullOrWhiteSpace(lName)
+                    ? lName
+                    : $"सोने तारण आकारणी #{slot.SlotNo}";
+                string basis = slot.Basis;
+                string feeType = $"GoldCharge{slot.SlotNo}";
 
-                decimal displayBase = basis == BasisFlatPrincipal
-                    ? flatBasePrincipal
-                    : (totalElapsedDays > 0 ? Math.Round(principalDayProduct / totalElapsedDays, 2, MidpointRounding.AwayFromZero) : loan.PrincipalBalance);
-
-                AddChargeRow(
-                    FeeTypeLockerRent,
-                    "लॉकर भाडे (Locker Rent)",
-                    rate.LockerRentRate,
-                    basis,
-                    basis == BasisFlatPrincipal ? 0 : totalElapsedDays,
-                    displayBase,
-                    gross,
-                    ledgerId);
-            }
-
-            // 2. इतर उत्पन्न (Other Income %) — Applicable from Day 1 when checked
-            if (hasOther)
-            {
-                string basis = NormalizeChargeBasis(rate.OtherIncomeBasis, BasisAnnualDays);
-                int ledgerId = rate.OtherIncomeLedgerID!.Value;
-                decimal gross = basis == BasisFlatPrincipal
-                    ? Math.Round((flatBasePrincipal * rate.OtherIncomeRate) / 100m, 0, MidpointRounding.AwayFromZero)
-                    : Math.Round((principalDayProduct * rate.OtherIncomeRate) / 36500m, 0, MidpointRounding.AwayFromZero);
-
-                decimal displayBase = basis == BasisFlatPrincipal
-                    ? flatBasePrincipal
-                    : (totalElapsedDays > 0 ? Math.Round(principalDayProduct / totalElapsedDays, 2, MidpointRounding.AwayFromZero) : loan.PrincipalBalance);
-
-                AddChargeRow(
-                    FeeTypeOtherIncome,
-                    "इतर उत्पन्न (Other Income)",
-                    rate.OtherIncomeRate,
-                    basis,
-                    basis == BasisFlatPrincipal ? 0 : totalElapsedDays,
-                    displayBase,
-                    gross,
-                    ledgerId);
-            }
-
-            // 3. नोटीस फी (Notice Fee %) — Applicable ONLY after maturity / overdue (> Grace Days) when checked
-            if (hasNotice && penalSnapshot != null)
-            {
-                int graceDays = Math.Max(0, rate.PenalInterestGraceDays);
-                bool isOverdue = loan.PrincipalBalance > 0m &&
-                                 (penalSnapshot.EffectivePenalDays > 0 || penalSnapshot.OverdueDays > graceDays);
-
-                if (isOverdue)
+                if (basis == BasisOverdueAnnualDays || basis == BasisOverdueFlatPrincipal)
                 {
-                    string basis = NormalizeChargeBasis(rate.NoticeFeeBasis, BasisFlatPrincipal);
-                    int ledgerId = resolvedNoticeLedgerId!.Value;
+                    if (penalSnapshot == null) continue;
+                    int graceDays = Math.Max(0, rate.PenalInterestGraceDays);
+                    bool isOverdue = loan.PrincipalBalance > 0m &&
+                                     (penalSnapshot.EffectivePenalDays > 0 || penalSnapshot.OverdueDays > graceDays);
+                    if (!isOverdue) continue;
+
                     decimal overdueBase = penalSnapshot.OverduePrincipal > 0m
                         ? penalSnapshot.OverduePrincipal
                         : loan.PrincipalBalance;
@@ -437,17 +443,37 @@ namespace Bhisi.Api.Helpers
                         ? penalSnapshot.EffectivePenalDays
                         : Math.Max(1, penalSnapshot.OverdueDays - graceDays));
 
-                    decimal gross = basis == BasisAnnualDays
-                        ? Math.Round((overdueBase * rate.NoticeFeeRate * overdueDays) / 36500m, 0, MidpointRounding.AwayFromZero)
-                        : Math.Round((overdueBase * rate.NoticeFeeRate) / 100m, 0, MidpointRounding.AwayFromZero);
+                    decimal overdueGross = basis == BasisOverdueAnnualDays
+                        ? Math.Round((overdueBase * slot.Rate * overdueDays) / 36500m, 0, MidpointRounding.AwayFromZero)
+                        : Math.Round((overdueBase * slot.Rate) / 100m, 0, MidpointRounding.AwayFromZero);
 
                     AddChargeRow(
-                        FeeTypeNoticeFee,
-                        "नोटीस फी (Notice Fee)",
-                        rate.NoticeFeeRate,
+                        feeType,
+                        ledgerDisplayLabel,
+                        slot.Rate,
                         basis,
-                        basis == BasisAnnualDays ? overdueDays : overdueDays,
+                        basis == BasisOverdueAnnualDays ? overdueDays : 0,
                         overdueBase,
+                        overdueGross,
+                        ledgerId);
+                }
+                else
+                {
+                    decimal gross = basis == BasisFlatPrincipal
+                        ? Math.Round((flatBasePrincipal * slot.Rate) / 100m, 0, MidpointRounding.AwayFromZero)
+                        : Math.Round((principalDayProduct * slot.Rate) / 36500m, 0, MidpointRounding.AwayFromZero);
+
+                    decimal displayBase = basis == BasisFlatPrincipal
+                        ? flatBasePrincipal
+                        : (totalElapsedDays > 0 ? Math.Round(principalDayProduct / totalElapsedDays, 2, MidpointRounding.AwayFromZero) : loan.PrincipalBalance);
+
+                    AddChargeRow(
+                        feeType,
+                        ledgerDisplayLabel,
+                        slot.Rate,
+                        basis,
+                        basis == BasisFlatPrincipal ? 0 : totalElapsedDays,
+                        displayBase,
                         gross,
                         ledgerId);
                 }

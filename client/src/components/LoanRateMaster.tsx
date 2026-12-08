@@ -69,6 +69,22 @@ interface LoanRate {
   otherIncomeRate?: number;
   otherIncomeBasis?: string;
   otherIncomeLedgerID?: number | null;
+  isGoldCharge1Applicable?: boolean;
+  goldCharge1LedgerID?: number | null;
+  goldCharge1Rate?: number;
+  goldCharge1Basis?: string;
+  isGoldCharge2Applicable?: boolean;
+  goldCharge2LedgerID?: number | null;
+  goldCharge2Rate?: number;
+  goldCharge2Basis?: string;
+  isGoldCharge3Applicable?: boolean;
+  goldCharge3LedgerID?: number | null;
+  goldCharge3Rate?: number;
+  goldCharge3Basis?: string;
+  isGoldCharge4Applicable?: boolean;
+  goldCharge4LedgerID?: number | null;
+  goldCharge4Rate?: number;
+  goldCharge4Basis?: string;
   interestPostingType: string;
   interestPostingFrequency?: string;
   interestCalculationMethod: string;
@@ -130,19 +146,23 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
     penalInterestGraceDays: '0',
     penalInterestBasis: 'OverduePrincipal',
     allowManualPenalInRecovery: true,
-    isLockerRentApplicable: false,
-    lockerRentRate: '',
-    lockerRentBasis: 'AnnualDays',
-    lockerRentLedgerID: '',
     isPenalInterestApplicable: true,
-    isNoticeFeeApplicable: false,
-    noticeFeeRate: '',
-    noticeFeeBasis: 'FlatPrincipal',
-    noticeFeeLedgerID: '',
-    isOtherIncomeApplicable: false,
-    otherIncomeRate: '',
-    otherIncomeBasis: 'AnnualDays',
-    otherIncomeLedgerID: '',
+    isGoldCharge1Applicable: false,
+    goldCharge1LedgerID: '',
+    goldCharge1Rate: '',
+    goldCharge1Basis: 'AnnualDays',
+    isGoldCharge2Applicable: false,
+    goldCharge2LedgerID: '',
+    goldCharge2Rate: '',
+    goldCharge2Basis: 'AnnualDays',
+    isGoldCharge3Applicable: false,
+    goldCharge3LedgerID: '',
+    goldCharge3Rate: '',
+    goldCharge3Basis: 'AnnualDays',
+    isGoldCharge4Applicable: false,
+    goldCharge4LedgerID: '',
+    goldCharge4Rate: '',
+    goldCharge4Basis: 'AnnualDays',
     interestPostingType: 'कर्जावर',
     interestPostingFrequency: 'मासिक (Monthly)',
     interestCalculationMethod: 'Reducing (घटती पद्धत)',
@@ -277,7 +297,7 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
             loanInstallmentType: !isEditing ? 'व्याजवरती' : prev.loanInstallmentType,
             interestCalculationMethod: !isEditing ? 'Daily Reducing (दैनिक घटती)' : prev.interestCalculationMethod,
             interestPostingFrequency: !isEditing ? 'लागू नाही (N/A)' : prev.interestPostingFrequency,
-            isPenalInterestApplicable: !isEditing ? Boolean(parseFloat(prev.overdueInterestRate || '0') > 0) : prev.isPenalInterestApplicable
+            isPenalInterestApplicable: true
           };
         }
         if (prev.collateralCategory === 'Gold' || prev.securityType === 'सोने तारण') {
@@ -364,19 +384,23 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
       penalInterestGraceDays: '0',
       penalInterestBasis: 'OverduePrincipal',
       allowManualPenalInRecovery: true,
-      isLockerRentApplicable: false,
-      lockerRentRate: '',
-      lockerRentBasis: 'AnnualDays',
-      lockerRentLedgerID: '',
       isPenalInterestApplicable: true,
-      isNoticeFeeApplicable: false,
-      noticeFeeRate: '',
-      noticeFeeBasis: 'FlatPrincipal',
-      noticeFeeLedgerID: '',
-      isOtherIncomeApplicable: false,
-      otherIncomeRate: '',
-      otherIncomeBasis: 'AnnualDays',
-      otherIncomeLedgerID: '',
+      isGoldCharge1Applicable: false,
+      goldCharge1LedgerID: '',
+      goldCharge1Rate: '',
+      goldCharge1Basis: 'AnnualDays',
+      isGoldCharge2Applicable: false,
+      goldCharge2LedgerID: '',
+      goldCharge2Rate: '',
+      goldCharge2Basis: 'AnnualDays',
+      isGoldCharge3Applicable: false,
+      goldCharge3LedgerID: '',
+      goldCharge3Rate: '',
+      goldCharge3Basis: 'AnnualDays',
+      isGoldCharge4Applicable: false,
+      goldCharge4LedgerID: '',
+      goldCharge4Rate: '',
+      goldCharge4Basis: 'AnnualDays',
       interestPostingType: 'कर्जावर',
       interestPostingFrequency: 'मासिक (Monthly)',
       interestCalculationMethod: 'Reducing (घटती पद्धत)',
@@ -457,46 +481,30 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
     }
 
     if (isGoldScheme) {
-      if (formData.isLockerRentApplicable) {
-        const lrRate = parseFloat(formData.lockerRentRate || '0');
-        if (!(lrRate > 0 && lrRate <= 100)) {
-          alert("लॉकर भाडे 'लागू' केले असल्यास लॉकर भाडे दर (%) ०.०१ ते १००% दरम्यान प्रविष्ट करा.");
+      const slotConfigs = [
+        { no: 1, enabled: formData.isGoldCharge1Applicable, ledgerId: formData.goldCharge1LedgerID, rateStr: formData.goldCharge1Rate },
+        { no: 2, enabled: formData.isGoldCharge2Applicable, ledgerId: formData.goldCharge2LedgerID, rateStr: formData.goldCharge2Rate },
+        { no: 3, enabled: formData.isGoldCharge3Applicable, ledgerId: formData.goldCharge3LedgerID, rateStr: formData.goldCharge3Rate },
+        { no: 4, enabled: formData.isGoldCharge4Applicable, ledgerId: formData.goldCharge4LedgerID, rateStr: formData.goldCharge4Rate }
+      ];
+      const usedLedgerIds = new Set<number>();
+      for (const s of slotConfigs) {
+        if (!s.enabled) continue;
+        const lid = parseInt(s.ledgerId || '0', 10);
+        if (!(lid > 0)) {
+          alert(`सोने तारण इतर आकारणी क्र. ${s.no}) टिक (☑️) केली असल्यास कृपया उत्पन्न लेजर खाते निवडा.`);
           return;
         }
-        if (!formData.lockerRentLedgerID || parseInt(formData.lockerRentLedgerID) <= 0) {
-          alert("लॉकर भाडे 'लागू' केले असल्यास 'लॉकर भाडे उत्पन्न खाते (Income Ledger)' निवडा.");
+        const rVal = parseFloat(s.rateStr || '0');
+        if (!(rVal > 0 && rVal <= 100)) {
+          alert(`सोने तारण इतर आकारणी क्र. ${s.no}) टिक (☑️) केली असल्यास दर (%) ०.०१ ते १००% दरम्यान प्रविष्ट करा.`);
           return;
         }
-      }
-      if (formData.isPenalInterestApplicable) {
-        const ovdRate = parseFloat(formData.overdueInterestRate || '0');
-        if (!(ovdRate > 0 && ovdRate <= 100)) {
-          alert("दंड व्याज 'लागू' केले असल्यास दंड व्याजदर (%) ०.०१ ते १००% दरम्यान प्रविष्ट करा (किंवा दंड व्याज अनचेक करा).");
+        if (usedLedgerIds.has(lid)) {
+          alert('सोने तारण इतर आकारणीमध्ये एकाच उत्पन्न लेजर खात्याची निवड दोन ओळींत करता येणार नाही. कृपया प्रत्येक ओळीसाठी वेगळे उत्पन्न खाते निवडा.');
           return;
         }
-      }
-      if (formData.isNoticeFeeApplicable) {
-        const nfRate = parseFloat(formData.noticeFeeRate || '0');
-        if (!(nfRate > 0 && nfRate <= 100)) {
-          alert("नोटीस फी 'लागू' केली असल्यास नोटीस फी दर (%) ०.०१ ते १००% दरम्यान प्रविष्ट करा.");
-          return;
-        }
-        const nfLedger = formData.noticeFeeLedgerID || formData.recoveryFeeLedgerID;
-        if (!nfLedger || parseInt(nfLedger) <= 0) {
-          alert("नोटीस फी 'लागू' केली असल्यास 'नोटीस फी उत्पन्न खाते (Income Ledger)' निवडा.");
-          return;
-        }
-      }
-      if (formData.isOtherIncomeApplicable) {
-        const oiRate = parseFloat(formData.otherIncomeRate || '0');
-        if (!(oiRate > 0 && oiRate <= 100)) {
-          alert("इतर उत्पन्न 'लागू' केले असल्यास इतर उत्पन्न दर (%) ०.०१ ते १००% दरम्यान प्रविष्ट करा.");
-          return;
-        }
-        if (!formData.otherIncomeLedgerID || parseInt(formData.otherIncomeLedgerID) <= 0) {
-          alert("इतर उत्पन्न 'लागू' केले असल्यास 'इतर उत्पन्न खाते (Income Ledger)' निवडा.");
-          return;
-        }
+        usedLedgerIds.add(lid);
       }
     }
 
@@ -528,27 +536,27 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
       recoveryFeeLedgerID: formData.recoveryFeeLedgerID ? parseInt(formData.recoveryFeeLedgerID) : null,
       processingFeeLedgerID: formData.processingFeeLedgerID ? parseInt(formData.processingFeeLedgerID) : null,
       interestRate: formData.interestRate ? parseFloat(formData.interestRate) : 0,
-      overdueInterestRate: isGoldScheme && !formData.isPenalInterestApplicable
-        ? 0
-        : (formData.overdueInterestRate ? parseFloat(formData.overdueInterestRate) : 0),
+      overdueInterestRate: formData.overdueInterestRate ? parseFloat(formData.overdueInterestRate) : 0,
       penalInterestGraceDays: formData.penalInterestGraceDays ? Math.max(0, parseInt(formData.penalInterestGraceDays, 10) || 0) : 0,
       penalInterestBasis: formData.penalInterestBasis || 'OverduePrincipal',
       allowManualPenalInRecovery: Boolean(formData.allowManualPenalInRecovery),
-      isLockerRentApplicable: isGoldScheme ? Boolean(formData.isLockerRentApplicable) : false,
-      lockerRentRate: isGoldScheme && formData.isLockerRentApplicable ? (parseFloat(formData.lockerRentRate) || 0) : 0,
-      lockerRentBasis: isGoldScheme ? (formData.lockerRentBasis || 'AnnualDays') : 'AnnualDays',
-      lockerRentLedgerID: isGoldScheme && formData.lockerRentLedgerID ? parseInt(formData.lockerRentLedgerID) : null,
-      isPenalInterestApplicable: isGoldScheme ? Boolean(formData.isPenalInterestApplicable) : true,
-      isNoticeFeeApplicable: isGoldScheme ? Boolean(formData.isNoticeFeeApplicable) : false,
-      noticeFeeRate: isGoldScheme && formData.isNoticeFeeApplicable ? (parseFloat(formData.noticeFeeRate) || 0) : 0,
-      noticeFeeBasis: isGoldScheme ? (formData.noticeFeeBasis || 'FlatPrincipal') : 'FlatPrincipal',
-      noticeFeeLedgerID: isGoldScheme && (formData.noticeFeeLedgerID || formData.recoveryFeeLedgerID)
-        ? parseInt(formData.noticeFeeLedgerID || formData.recoveryFeeLedgerID)
-        : null,
-      isOtherIncomeApplicable: isGoldScheme ? Boolean(formData.isOtherIncomeApplicable) : false,
-      otherIncomeRate: isGoldScheme && formData.isOtherIncomeApplicable ? (parseFloat(formData.otherIncomeRate) || 0) : 0,
-      otherIncomeBasis: isGoldScheme ? (formData.otherIncomeBasis || 'AnnualDays') : 'AnnualDays',
-      otherIncomeLedgerID: isGoldScheme && formData.otherIncomeLedgerID ? parseInt(formData.otherIncomeLedgerID) : null,
+      isPenalInterestApplicable: true,
+      isGoldCharge1Applicable: isGoldScheme ? Boolean(formData.isGoldCharge1Applicable) : false,
+      goldCharge1LedgerID: isGoldScheme && formData.goldCharge1LedgerID ? parseInt(formData.goldCharge1LedgerID, 10) : null,
+      goldCharge1Rate: isGoldScheme && formData.isGoldCharge1Applicable ? (parseFloat(formData.goldCharge1Rate) || 0) : 0,
+      goldCharge1Basis: isGoldScheme ? (formData.goldCharge1Basis || 'AnnualDays') : 'AnnualDays',
+      isGoldCharge2Applicable: isGoldScheme ? Boolean(formData.isGoldCharge2Applicable) : false,
+      goldCharge2LedgerID: isGoldScheme && formData.goldCharge2LedgerID ? parseInt(formData.goldCharge2LedgerID, 10) : null,
+      goldCharge2Rate: isGoldScheme && formData.isGoldCharge2Applicable ? (parseFloat(formData.goldCharge2Rate) || 0) : 0,
+      goldCharge2Basis: isGoldScheme ? (formData.goldCharge2Basis || 'AnnualDays') : 'AnnualDays',
+      isGoldCharge3Applicable: isGoldScheme ? Boolean(formData.isGoldCharge3Applicable) : false,
+      goldCharge3LedgerID: isGoldScheme && formData.goldCharge3LedgerID ? parseInt(formData.goldCharge3LedgerID, 10) : null,
+      goldCharge3Rate: isGoldScheme && formData.isGoldCharge3Applicable ? (parseFloat(formData.goldCharge3Rate) || 0) : 0,
+      goldCharge3Basis: isGoldScheme ? (formData.goldCharge3Basis || 'AnnualDays') : 'AnnualDays',
+      isGoldCharge4Applicable: isGoldScheme ? Boolean(formData.isGoldCharge4Applicable) : false,
+      goldCharge4LedgerID: isGoldScheme && formData.goldCharge4LedgerID ? parseInt(formData.goldCharge4LedgerID, 10) : null,
+      goldCharge4Rate: isGoldScheme && formData.isGoldCharge4Applicable ? (parseFloat(formData.goldCharge4Rate) || 0) : 0,
+      goldCharge4Basis: isGoldScheme ? (formData.goldCharge4Basis || 'AnnualDays') : 'AnnualDays',
       interestPostingType: formData.interestPostingType,
       interestPostingFrequency: formData.interestPostingFrequency,
       interestCalculationMethod: formData.interestCalculationMethod,
@@ -600,6 +608,12 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
   };
 
   const handleEdit = (rate: LoanRate) => {
+    const hasNewSlots = Boolean(
+      rate.isGoldCharge1Applicable || rate.isGoldCharge2Applicable ||
+      rate.isGoldCharge3Applicable || rate.isGoldCharge4Applicable ||
+      rate.goldCharge1LedgerID || rate.goldCharge2LedgerID ||
+      rate.goldCharge3LedgerID || rate.goldCharge4LedgerID
+    );
     setFormData({
       loanRateID: rate.loanRateID,
       loanType: rate.loanType || 'तारणी',
@@ -616,21 +630,25 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
       penalInterestGraceDays: (rate.penalInterestGraceDays ?? 0).toString(),
       penalInterestBasis: rate.penalInterestBasis || 'OverduePrincipal',
       allowManualPenalInRecovery: rate.allowManualPenalInRecovery !== undefined ? rate.allowManualPenalInRecovery : true,
-      isLockerRentApplicable: Boolean(rate.isLockerRentApplicable),
-      lockerRentRate: rate.lockerRentRate ? rate.lockerRentRate.toString() : '',
-      lockerRentBasis: rate.lockerRentBasis || 'AnnualDays',
-      lockerRentLedgerID: rate.lockerRentLedgerID?.toString() || '',
-      isPenalInterestApplicable: isGoldSchemeRate(rate.loanType, rate.collateralCategory, rate.securityType)
-        ? Boolean(rate.isPenalInterestApplicable !== false && (rate.overdueInterestRate || 0) > 0)
-        : (rate.isPenalInterestApplicable !== false),
-      isNoticeFeeApplicable: Boolean(rate.isNoticeFeeApplicable),
-      noticeFeeRate: rate.noticeFeeRate ? rate.noticeFeeRate.toString() : '',
-      noticeFeeBasis: rate.noticeFeeBasis || 'FlatPrincipal',
-      noticeFeeLedgerID: (rate.noticeFeeLedgerID ?? rate.recoveryFeeLedgerID)?.toString() || '',
-      isOtherIncomeApplicable: Boolean(rate.isOtherIncomeApplicable),
-      otherIncomeRate: rate.otherIncomeRate ? rate.otherIncomeRate.toString() : '',
-      otherIncomeBasis: rate.otherIncomeBasis || 'AnnualDays',
-      otherIncomeLedgerID: rate.otherIncomeLedgerID?.toString() || '',
+      isPenalInterestApplicable: rate.isPenalInterestApplicable !== false,
+      isGoldCharge1Applicable: hasNewSlots ? Boolean(rate.isGoldCharge1Applicable) : Boolean(rate.isLockerRentApplicable),
+      goldCharge1LedgerID: hasNewSlots ? (rate.goldCharge1LedgerID?.toString() || '') : (rate.lockerRentLedgerID?.toString() || ''),
+      goldCharge1Rate: hasNewSlots ? (rate.goldCharge1Rate ? rate.goldCharge1Rate.toString() : '') : (rate.lockerRentRate ? rate.lockerRentRate.toString() : ''),
+      goldCharge1Basis: hasNewSlots ? (rate.goldCharge1Basis || 'AnnualDays') : (rate.lockerRentBasis || 'AnnualDays'),
+      isGoldCharge2Applicable: hasNewSlots ? Boolean(rate.isGoldCharge2Applicable) : false,
+      goldCharge2LedgerID: hasNewSlots ? (rate.goldCharge2LedgerID?.toString() || '') : '',
+      goldCharge2Rate: hasNewSlots ? (rate.goldCharge2Rate ? rate.goldCharge2Rate.toString() : '') : '',
+      goldCharge2Basis: hasNewSlots ? (rate.goldCharge2Basis || 'AnnualDays') : 'AnnualDays',
+      isGoldCharge3Applicable: hasNewSlots ? Boolean(rate.isGoldCharge3Applicable) : Boolean(rate.isNoticeFeeApplicable),
+      goldCharge3LedgerID: hasNewSlots ? (rate.goldCharge3LedgerID?.toString() || '') : ((rate.noticeFeeLedgerID ?? rate.recoveryFeeLedgerID)?.toString() || ''),
+      goldCharge3Rate: hasNewSlots ? (rate.goldCharge3Rate ? rate.goldCharge3Rate.toString() : '') : (rate.noticeFeeRate ? rate.noticeFeeRate.toString() : ''),
+      goldCharge3Basis: hasNewSlots
+        ? (rate.goldCharge3Basis || 'AnnualDays')
+        : (rate.noticeFeeBasis === 'AnnualDays' ? 'OverdueAnnualDays' : 'OverdueFlatPrincipal'),
+      isGoldCharge4Applicable: hasNewSlots ? Boolean(rate.isGoldCharge4Applicable) : Boolean(rate.isOtherIncomeApplicable),
+      goldCharge4LedgerID: hasNewSlots ? (rate.goldCharge4LedgerID?.toString() || '') : (rate.otherIncomeLedgerID?.toString() || ''),
+      goldCharge4Rate: hasNewSlots ? (rate.goldCharge4Rate ? rate.goldCharge4Rate.toString() : '') : (rate.otherIncomeRate ? rate.otherIncomeRate.toString() : ''),
+      goldCharge4Basis: hasNewSlots ? (rate.goldCharge4Basis || 'AnnualDays') : (rate.otherIncomeBasis || 'AnnualDays'),
       interestPostingType: rate.interestPostingType && !rate.interestPostingType.includes('?') && !rate.interestPostingType.includes('à') 
         ? (rate.interestPostingType.startsWith('कर्ज') ? 'कर्जावर' : rate.interestPostingType.includes('येणे') ? 'येणे व्याजावर' : rate.interestPostingType) 
         : 'कर्जावर',
@@ -787,17 +805,42 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
     }))
   ];
 
+  const formatGoldBasisShort = (basis?: string) => {
+    if (basis === 'FlatPrincipal') return 'Flat %';
+    if (basis === 'OverdueAnnualDays') return 'मुदतीनंतर दिवसांनुसार';
+    if (basis === 'OverdueFlatPrincipal') return 'मुदतीनंतर Flat %';
+    return 'दिवसानुसार';
+  };
+
+  const extractRateGoldSlots = (rate: LoanRate) => {
+    const hasNew = Boolean(
+      rate.isGoldCharge1Applicable || rate.isGoldCharge2Applicable ||
+      rate.isGoldCharge3Applicable || rate.isGoldCharge4Applicable
+    );
+    if (hasNew) {
+      return [
+        { enabled: rate.isGoldCharge1Applicable, ledgerId: rate.goldCharge1LedgerID ?? null, pct: rate.goldCharge1Rate || 0, basis: rate.goldCharge1Basis },
+        { enabled: rate.isGoldCharge2Applicable, ledgerId: rate.goldCharge2LedgerID ?? null, pct: rate.goldCharge2Rate || 0, basis: rate.goldCharge2Basis },
+        { enabled: rate.isGoldCharge3Applicable, ledgerId: rate.goldCharge3LedgerID ?? null, pct: rate.goldCharge3Rate || 0, basis: rate.goldCharge3Basis },
+        { enabled: rate.isGoldCharge4Applicable, ledgerId: rate.goldCharge4LedgerID ?? null, pct: rate.goldCharge4Rate || 0, basis: rate.goldCharge4Basis }
+      ];
+    }
+    return [
+      { enabled: rate.isLockerRentApplicable, ledgerId: rate.lockerRentLedgerID ?? null, pct: rate.lockerRentRate || 0, basis: rate.lockerRentBasis },
+      { enabled: false, ledgerId: null, pct: 0, basis: 'AnnualDays' },
+      { enabled: rate.isNoticeFeeApplicable, ledgerId: (rate.noticeFeeLedgerID ?? rate.recoveryFeeLedgerID) ?? null, pct: rate.noticeFeeRate || 0, basis: rate.noticeFeeBasis === 'AnnualDays' ? 'OverdueAnnualDays' : 'OverdueFlatPrincipal' },
+      { enabled: rate.isOtherIncomeApplicable, ledgerId: rate.otherIncomeLedgerID ?? null, pct: rate.otherIncomeRate || 0, basis: rate.otherIncomeBasis }
+    ];
+  };
+
   const renderGoldChargeBadges = (rate: LoanRate) => {
     if (!isGoldSchemeRate(rate.loanType, rate.collateralCategory, rate.securityType)) return null;
     const pills: string[] = [];
-    if (rate.isLockerRentApplicable && (rate.lockerRentRate || 0) > 0) {
-      pills.push(`लॉकर: ${Number(rate.lockerRentRate).toFixed(2)}% (${rate.lockerRentBasis === 'FlatPrincipal' ? 'Flat' : 'p.a.'})`);
-    }
-    if (rate.isNoticeFeeApplicable && (rate.noticeFeeRate || 0) > 0) {
-      pills.push(`नोटीस: ${Number(rate.noticeFeeRate).toFixed(2)}% (${rate.noticeFeeBasis === 'AnnualDays' ? 'p.a.' : 'Flat'})`);
-    }
-    if (rate.isOtherIncomeApplicable && (rate.otherIncomeRate || 0) > 0) {
-      pills.push(`इतर: ${Number(rate.otherIncomeRate).toFixed(2)}% (${rate.otherIncomeBasis === 'FlatPrincipal' ? 'Flat' : 'p.a.'})`);
+    for (const s of extractRateGoldSlots(rate)) {
+      if (s.enabled && s.pct > 0) {
+        const lName = getLedgerName(s.ledgerId);
+        pills.push(`${lName !== '-' ? lName : 'आकारणी'}: ${Number(s.pct).toFixed(2)}% (${formatGoldBasisShort(s.basis)})`);
+      }
     }
     if (pills.length === 0) return null;
     return (
@@ -835,14 +878,11 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
       "थकीत / दंड दर (%)": (rate.isPenalInterestApplicable !== false && rate.overdueInterestRate) ? `${rate.overdueInterestRate.toFixed(2)}%` : '0.00%',
       "दंड सवलत दिवस": rate.penalInterestGraceDays ?? 0,
       "दंड व्याज आधार": rate.penalInterestBasis || 'OverduePrincipal',
-      "सुवर्ण लॉकर भाडे (%)": isGoldSchemeRate(rate.loanType, rate.collateralCategory, rate.securityType) && rate.isLockerRentApplicable
-        ? `${Number(rate.lockerRentRate || 0).toFixed(2)}% (${rate.lockerRentBasis === 'FlatPrincipal' ? 'Flat' : 'AnnualDays'})`
-        : '-',
-      "सुवर्ण नोटीस फी (%)": isGoldSchemeRate(rate.loanType, rate.collateralCategory, rate.securityType) && rate.isNoticeFeeApplicable
-        ? `${Number(rate.noticeFeeRate || 0).toFixed(2)}% (${rate.noticeFeeBasis === 'AnnualDays' ? 'AnnualDays' : 'Flat'})`
-        : '-',
-      "सुवर्ण इतर उत्पन्न (%)": isGoldSchemeRate(rate.loanType, rate.collateralCategory, rate.securityType) && rate.isOtherIncomeApplicable
-        ? `${Number(rate.otherIncomeRate || 0).toFixed(2)}% (${rate.otherIncomeBasis === 'FlatPrincipal' ? 'Flat' : 'AnnualDays'})`
+      "सोने तारण इतर आकारणी": isGoldSchemeRate(rate.loanType, rate.collateralCategory, rate.securityType)
+        ? (extractRateGoldSlots(rate)
+            .filter(s => s.enabled && s.pct > 0)
+            .map(s => `${getLedgerName(s.ledgerId)}: ${Number(s.pct).toFixed(2)}% (${formatGoldBasisShort(s.basis)})`)
+            .join(' | ') || '-')
         : '-',
       "मुदत (महिने)": rate.durationMonths || 0,
       "हप्ता प्रकार": rate.installmentType || '-',
@@ -1326,18 +1366,16 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
               )}
             </div>
 
-            <div className={`grid grid-cols-1 ${isGoldScheme ? 'sm:grid-cols-2' : 'sm:grid-cols-3'} gap-2.5 pt-1.5 border-t border-gray-200`}>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1.5 border-t border-gray-200">
               <div>
                 <label className={labelClass}>नियमित व्याजदर (% p.a.) <span className="text-red-500">*</span></label>
                 <input type="number" step="0.01" name="interestRate" value={formData.interestRate} onChange={handleChange} className={`${inputClass} font-bold text-emerald-700 font-mono`} placeholder="उदा. 12.00" required />
               </div>
 
-              {!isGoldScheme && (
-                <div>
-                  <label className={labelClass}>थकीत / दंड व्याजदर (% p.a. Penal Interest)</label>
-                  <input type="number" step="0.01" name="overdueInterestRate" value={formData.overdueInterestRate} onChange={handleChange} className={`${inputClass} font-bold text-rose-700 font-mono`} placeholder="उदा. 2.00" />
-                </div>
-              )}
+              <div>
+                <label className={labelClass}>थकीत / दंड व्याजदर (% p.a. Penal Interest)</label>
+                <input type="number" step="0.01" name="overdueInterestRate" value={formData.overdueInterestRate} onChange={handleChange} className={`${inputClass} font-bold text-rose-700 font-mono`} placeholder="उदा. 2.00" />
+              </div>
 
               <div className="flex items-center pt-3">
                 <label className="flex items-center space-x-2 cursor-pointer bg-slate-50 p-1.5 rounded-sm border border-slate-200 w-full hover:bg-primary/5 transition-colors">
@@ -1353,49 +1391,47 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
               </div>
             </div>
 
-            {!isGoldScheme && (
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1.5 border-t border-dashed border-rose-200 bg-rose-50/40 p-2 rounded-sm">
-                <div>
-                  <label className={labelClass}>दंड व्याज सवलत दिवस (Grace Days)</label>
-                  <input
-                    type="number"
-                    min="0"
-                    name="penalInterestGraceDays"
-                    value={formData.penalInterestGraceDays}
-                    onChange={handleChange}
-                    className={`${inputClass} font-mono font-bold text-rose-900`}
-                    placeholder="0"
-                  />
-                </div>
-
-                <div>
-                  <label className={labelClass}>दंड व्याज आकारणी आधार (Penal Basis)</label>
-                  <select
-                    name="penalInterestBasis"
-                    value={formData.penalInterestBasis}
-                    onChange={handleChange}
-                    className={inputClass}
-                  >
-                    <option value="OverduePrincipal">थकीत मुद्दल (Overdue Principal)</option>
-                    <option value="TotalPrincipal">संपूर्ण चालू मुद्दल (Total Principal)</option>
-                    <option value="OverdueEmi">थकीत हप्ता (Overdue EMI Amount)</option>
-                  </select>
-                </div>
-
-                <div className="flex items-center pt-3">
-                  <label className="flex items-center space-x-2 cursor-pointer bg-white p-1.5 rounded-sm border border-rose-200 w-full hover:bg-rose-50 transition-colors">
-                    <input
-                      type="checkbox"
-                      name="allowManualPenalInRecovery"
-                      checked={formData.allowManualPenalInRecovery}
-                      onChange={handleCheckboxChange}
-                      className="h-4 w-4 text-rose-600 focus:ring-rose-500 border-gray-300 rounded cursor-pointer"
-                    />
-                    <span className="text-[11px] font-bold text-rose-950">वसुलीत मॅन्युअल जादा/दंड व्याजास परवानगी</span>
-                  </label>
-                </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1.5 border-t border-dashed border-rose-200 bg-rose-50/40 p-2 rounded-sm">
+              <div>
+                <label className={labelClass}>दंड व्याज सवलत दिवस (Grace Days)</label>
+                <input
+                  type="number"
+                  min="0"
+                  name="penalInterestGraceDays"
+                  value={formData.penalInterestGraceDays}
+                  onChange={handleChange}
+                  className={`${inputClass} font-mono font-bold text-rose-900`}
+                  placeholder="0"
+                />
               </div>
-            )}
+
+              <div>
+                <label className={labelClass}>दंड व्याज आकारणी आधार (Penal Basis)</label>
+                <select
+                  name="penalInterestBasis"
+                  value={formData.penalInterestBasis}
+                  onChange={handleChange}
+                  className={inputClass}
+                >
+                  <option value="OverduePrincipal">थकीत मुद्दल (Overdue Principal)</option>
+                  <option value="TotalPrincipal">संपूर्ण चालू मुद्दल (Total Principal)</option>
+                  <option value="OverdueEmi">थकीत हप्ता (Overdue EMI Amount)</option>
+                </select>
+              </div>
+
+              <div className="flex items-center pt-3">
+                <label className="flex items-center space-x-2 cursor-pointer bg-white p-1.5 rounded-sm border border-rose-200 w-full hover:bg-rose-50 transition-colors">
+                  <input
+                    type="checkbox"
+                    name="allowManualPenalInRecovery"
+                    checked={formData.allowManualPenalInRecovery}
+                    onChange={handleCheckboxChange}
+                    className="h-4 w-4 text-rose-600 focus:ring-rose-500 border-gray-300 rounded cursor-pointer"
+                  />
+                  <span className="text-[11px] font-bold text-rose-950">वसुलीत मॅन्युअल जादा/दंड व्याजास परवानगी</span>
+                </label>
+              </div>
+            </div>
 
             {/* Board Resolution & Revision Notice Card (दोष क्र. ७) */}
             {isRateChanged && (
@@ -1483,249 +1519,102 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
             )}
           </div>
 
-          {/* Strict Gold-Only Percentage Charge Parameters Card */}
+          {/* Strict Gold-Only Ledger-Driven Percentage Charge Slots (1..4) */}
           {isGoldScheme && (
             <div className="bg-amber-50/50 p-3.5 rounded-sm border-2 border-amber-400 shadow-2xs space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-300 pb-2">
                 <div className="flex items-center gap-1.5">
                   <Coins className="w-4 h-4 text-amber-700" />
                   <h2 className="text-xs font-bold text-amber-950">
-                    🏅 सुवर्ण तारण टक्केवारी शुल्क पॅरामीटर्स (लॉकर भाडे, दंड व्याज, नोटीस फी व इतर उत्पन्न)
+                    🏅 सोने तारण इतर आकारणी (☑️ टिक असेल तरच लागू होईल)
                   </h2>
                 </div>
                 <span className="text-[10px] font-bold bg-amber-200 text-amber-950 px-2 py-0.5 rounded-full border border-amber-400">
-                  🔒 फक्त 'सोने तारण' साठी • ☑️ टिक केलेलेच वसुलीत लागू होतील
+                  🔒 फक्त 'सोने तारण' साठी
                 </span>
               </div>
 
-              <p className="text-[10px] text-amber-900 font-medium bg-white/80 px-2.5 py-1.5 rounded border border-amber-200">
-                ℹ️ <b>नियम:</b> १) <b>लॉकर भाडे</b> व <b>इतर उत्पन्न</b> टिक (☑️) असल्यास पहिल्या दिवसापासून कर्ज वसुलीत आपोआप मोजले जातील. २) <b>दंड व्याज</b> व <b>नोटीस फी</b> टिक (☑️) असल्यास फक्त कर्ज मुदत संपल्यावर / थकीत झाल्यावरच आपोआप लागू होतील (मुदतीच्या आत ₹0). वसुली स्क्रीनवर ऑपरेटरला रकमेत मॅन्युअल बदल करण्याची मुभा राहील.
-              </p>
-
               <div className="space-y-2">
-                {/* 1. Locker Rent */}
-                <div className={`grid grid-cols-1 md:grid-cols-12 gap-2 items-end p-2 rounded-sm border ${formData.isLockerRentApplicable ? 'bg-white border-amber-400' : 'bg-slate-50/80 border-slate-200 opacity-85'}`}>
-                  <div className="md:col-span-3 flex items-center h-[28px]">
-                    <label className="flex items-center gap-2 cursor-pointer select-none">
-                      <input
-                        type="checkbox"
-                        name="isLockerRentApplicable"
-                        checked={formData.isLockerRentApplicable}
-                        onChange={handleCheckboxChange}
-                        className="h-4 w-4 text-amber-600 focus:ring-amber-500 border-gray-300 rounded cursor-pointer"
-                      />
-                      <span className="text-xs font-bold text-gray-900">१. लॉकर भाडे (%)</span>
-                      <span className="text-[9px] px-1 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold">Day 1</span>
-                    </label>
-                  </div>
-                  <div className="md:col-span-2">
-                    <label className={labelClass}>लॉकर भाडे दर (%) {formData.isLockerRentApplicable && <span className="text-red-500">*</span>}</label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      max="100"
-                      name="lockerRentRate"
-                      value={formData.lockerRentRate}
-                      onChange={handleChange}
-                      disabled={!formData.isLockerRentApplicable}
-                      placeholder={formData.isLockerRentApplicable ? 'उदा. 2.00' : 'लागू नाही'}
-                      className={`${inputClass} font-mono font-bold text-amber-900 disabled:bg-slate-100 disabled:text-gray-400`}
-                    />
-                  </div>
-                  <div className="md:col-span-3">
-                    <label className={labelClass}>गणना प्रकार (Basis)</label>
-                    <select
-                      name="lockerRentBasis"
-                      value={formData.lockerRentBasis}
-                      onChange={handleChange}
-                      disabled={!formData.isLockerRentApplicable}
-                      className={`${inputClass} disabled:bg-slate-100 disabled:text-gray-400`}
-                    >
-                      <option value="AnnualDays">वार्षिक दिवसांनुसार (% p.a. × दिवस / 365)</option>
-                      <option value="FlatPrincipal">थेट मुद्दलावर एकरकमी (Flat %)</option>
-                    </select>
-                  </div>
-                  <div className="md:col-span-4">
-                    <label className={labelClass}>लॉकर भाडे उत्पन्न खाते (Income GL) {formData.isLockerRentApplicable && <span className="text-red-500">*</span>}</label>
-                    <div className={!formData.isLockerRentApplicable ? 'pointer-events-none opacity-60' : ''}>
-                      <SearchableSelect name="lockerRentLedgerID" value={formData.lockerRentLedgerID} onChange={handleChange} options={incomeLedgerOptions} />
-                    </div>
-                  </div>
-                </div>
+                {([1, 2, 3, 4] as const).map((slotNo) => {
+                  const enabledKey = `isGoldCharge${slotNo}Applicable` as const;
+                  const ledgerKey = `goldCharge${slotNo}LedgerID` as const;
+                  const rateKey = `goldCharge${slotNo}Rate` as const;
+                  const basisKey = `goldCharge${slotNo}Basis` as const;
+                  const isEnabled = Boolean((formData as any)[enabledKey]);
 
-                {/* 2. Penal Interest */}
-                <div className={`grid grid-cols-1 md:grid-cols-12 gap-2 items-end p-2 rounded-sm border ${formData.isPenalInterestApplicable ? 'bg-white border-rose-300' : 'bg-slate-50/80 border-slate-200 opacity-85'}`}>
-                  <div className="md:col-span-3 flex items-center h-[28px]">
-                    <label className="flex items-center gap-2 cursor-pointer select-none">
-                      <input
-                        type="checkbox"
-                        name="isPenalInterestApplicable"
-                        checked={formData.isPenalInterestApplicable}
-                        onChange={(e) => {
-                          const checked = e.target.checked;
-                          setFormData(prev => ({
-                            ...prev,
-                            isPenalInterestApplicable: checked,
-                            overdueInterestRate: checked ? prev.overdueInterestRate : '0'
-                          }));
-                        }}
-                        className="h-4 w-4 text-rose-600 focus:ring-rose-500 border-gray-300 rounded cursor-pointer"
-                      />
-                      <span className="text-xs font-bold text-gray-900">२. दंड व्याज (%)</span>
-                      <span className="text-[9px] px-1 py-0.5 rounded bg-rose-50 text-rose-800 border border-rose-200 font-bold">मुदतीनंतर</span>
-                    </label>
-                  </div>
-                  <div className="md:col-span-2">
-                    <label className={labelClass}>दंड व्याजदर (% p.a.) {formData.isPenalInterestApplicable && <span className="text-red-500">*</span>}</label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      max="100"
-                      name="overdueInterestRate"
-                      value={formData.overdueInterestRate}
-                      onChange={handleChange}
-                      disabled={!formData.isPenalInterestApplicable}
-                      placeholder={formData.isPenalInterestApplicable ? 'उदा. 2.00' : 'लागू नाही'}
-                      className={`${inputClass} font-mono font-bold text-rose-800 disabled:bg-slate-100 disabled:text-gray-400`}
-                    />
-                  </div>
-                  <div className="md:col-span-1">
-                    <label className={labelClass}>सवलत दिवस</label>
-                    <input
-                      type="number"
-                      min="0"
-                      name="penalInterestGraceDays"
-                      value={formData.penalInterestGraceDays}
-                      onChange={handleChange}
-                      disabled={!formData.isPenalInterestApplicable}
-                      className={`${inputClass} font-mono font-bold disabled:bg-slate-100 disabled:text-gray-400`}
-                    />
-                  </div>
-                  <div className="md:col-span-2">
-                    <label className={labelClass}>दंड आधार</label>
-                    <select
-                      name="penalInterestBasis"
-                      value={formData.penalInterestBasis}
-                      onChange={handleChange}
-                      disabled={!formData.isPenalInterestApplicable}
-                      className={`${inputClass} disabled:bg-slate-100 disabled:text-gray-400`}
+                  return (
+                    <div
+                      key={slotNo}
+                      className={`grid grid-cols-1 md:grid-cols-12 gap-2 items-end p-2 rounded-sm border ${
+                        isEnabled ? 'bg-white border-amber-400 shadow-2xs' : 'bg-slate-50/80 border-slate-200 opacity-85'
+                      }`}
                     >
-                      <option value="OverduePrincipal">थकीत मुद्दल</option>
-                      <option value="TotalPrincipal">संपूर्ण मुद्दल</option>
-                      <option value="OverdueEmi">थकीत हप्ता</option>
-                    </select>
-                  </div>
-                  <div className="md:col-span-4">
-                    <label className={labelClass}>दंड व्याज उत्पन्न खाते (Income GL)</label>
-                    <div className={!formData.isPenalInterestApplicable ? 'pointer-events-none opacity-60' : ''}>
-                      <SearchableSelect name="overdueInterestLedgerID" value={formData.overdueInterestLedgerID} onChange={handleChange} options={incomeLedgerOptions} />
-                    </div>
-                  </div>
-                </div>
+                      <div className="md:col-span-1 flex items-center h-[30px]">
+                        <label className="flex items-center gap-2 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            name={enabledKey}
+                            checked={isEnabled}
+                            onChange={handleCheckboxChange}
+                            className="h-4 w-4 text-amber-600 focus:ring-amber-500 border-gray-300 rounded cursor-pointer"
+                          />
+                          <span className="text-xs font-black text-gray-900 font-mono">{slotNo})</span>
+                        </label>
+                      </div>
 
-                {/* 3. Notice Fee */}
-                <div className={`grid grid-cols-1 md:grid-cols-12 gap-2 items-end p-2 rounded-sm border ${formData.isNoticeFeeApplicable ? 'bg-white border-amber-400' : 'bg-slate-50/80 border-slate-200 opacity-85'}`}>
-                  <div className="md:col-span-3 flex items-center h-[28px]">
-                    <label className="flex items-center gap-2 cursor-pointer select-none">
-                      <input
-                        type="checkbox"
-                        name="isNoticeFeeApplicable"
-                        checked={formData.isNoticeFeeApplicable}
-                        onChange={handleCheckboxChange}
-                        className="h-4 w-4 text-amber-600 focus:ring-amber-500 border-gray-300 rounded cursor-pointer"
-                      />
-                      <span className="text-xs font-bold text-gray-900">३. नोटीस फी (%)</span>
-                      <span className="text-[9px] px-1 py-0.5 rounded bg-rose-50 text-rose-800 border border-rose-200 font-bold">मुदतीनंतर</span>
-                    </label>
-                  </div>
-                  <div className="md:col-span-2">
-                    <label className={labelClass}>नोटीस फी दर (%) {formData.isNoticeFeeApplicable && <span className="text-red-500">*</span>}</label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      max="100"
-                      name="noticeFeeRate"
-                      value={formData.noticeFeeRate}
-                      onChange={handleChange}
-                      disabled={!formData.isNoticeFeeApplicable}
-                      placeholder={formData.isNoticeFeeApplicable ? 'उदा. 0.50' : 'लागू नाही'}
-                      className={`${inputClass} font-mono font-bold text-amber-900 disabled:bg-slate-100 disabled:text-gray-400`}
-                    />
-                  </div>
-                  <div className="md:col-span-3">
-                    <label className={labelClass}>गणना प्रकार (Basis)</label>
-                    <select
-                      name="noticeFeeBasis"
-                      value={formData.noticeFeeBasis}
-                      onChange={handleChange}
-                      disabled={!formData.isNoticeFeeApplicable}
-                      className={`${inputClass} disabled:bg-slate-100 disabled:text-gray-400`}
-                    >
-                      <option value="FlatPrincipal">थेट थकीत मुद्दलावर एकरकमी (Flat %)</option>
-                      <option value="AnnualDays">थकीत दिवसांनुसार (% p.a. × दिवस / 365)</option>
-                    </select>
-                  </div>
-                  <div className="md:col-span-4">
-                    <label className={labelClass}>नोटीस फी उत्पन्न खाते (Income GL) {formData.isNoticeFeeApplicable && <span className="text-red-500">*</span>}</label>
-                    <div className={!formData.isNoticeFeeApplicable ? 'pointer-events-none opacity-60' : ''}>
-                      <SearchableSelect name="noticeFeeLedgerID" value={formData.noticeFeeLedgerID} onChange={handleChange} options={incomeLedgerOptions} />
-                    </div>
-                  </div>
-                </div>
+                      <div className="md:col-span-5">
+                        {slotNo === 1 && (
+                          <label className={labelClass}>उत्पन्न लेजर खाते निवडा (Select Income Ledger)</label>
+                        )}
+                        <div className={!isEnabled ? 'pointer-events-none opacity-60' : ''}>
+                          <SearchableSelect
+                            name={ledgerKey}
+                            value={(formData as any)[ledgerKey]}
+                            onChange={handleChange}
+                            options={incomeLedgerOptions}
+                            placeholder="-- उत्पन्न लेजर खाते निवडा --"
+                          />
+                        </div>
+                      </div>
 
-                {/* 4. Other Income */}
-                <div className={`grid grid-cols-1 md:grid-cols-12 gap-2 items-end p-2 rounded-sm border ${formData.isOtherIncomeApplicable ? 'bg-white border-amber-400' : 'bg-slate-50/80 border-slate-200 opacity-85'}`}>
-                  <div className="md:col-span-3 flex items-center h-[28px]">
-                    <label className="flex items-center gap-2 cursor-pointer select-none">
-                      <input
-                        type="checkbox"
-                        name="isOtherIncomeApplicable"
-                        checked={formData.isOtherIncomeApplicable}
-                        onChange={handleCheckboxChange}
-                        className="h-4 w-4 text-amber-600 focus:ring-amber-500 border-gray-300 rounded cursor-pointer"
-                      />
-                      <span className="text-xs font-bold text-gray-900">४. इतर उत्पन्न (%)</span>
-                      <span className="text-[9px] px-1 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold">Day 1</span>
-                    </label>
-                  </div>
-                  <div className="md:col-span-2">
-                    <label className={labelClass}>इतर उत्पन्न दर (%) {formData.isOtherIncomeApplicable && <span className="text-red-500">*</span>}</label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      max="100"
-                      name="otherIncomeRate"
-                      value={formData.otherIncomeRate}
-                      onChange={handleChange}
-                      disabled={!formData.isOtherIncomeApplicable}
-                      placeholder={formData.isOtherIncomeApplicable ? 'उदा. 1.00' : 'लागू नाही'}
-                      className={`${inputClass} font-mono font-bold text-amber-900 disabled:bg-slate-100 disabled:text-gray-400`}
-                    />
-                  </div>
-                  <div className="md:col-span-3">
-                    <label className={labelClass}>गणना प्रकार (Basis)</label>
-                    <select
-                      name="otherIncomeBasis"
-                      value={formData.otherIncomeBasis}
-                      onChange={handleChange}
-                      disabled={!formData.isOtherIncomeApplicable}
-                      className={`${inputClass} disabled:bg-slate-100 disabled:text-gray-400`}
-                    >
-                      <option value="AnnualDays">वार्षिक दिवसांनुसार (% p.a. × दिवस / 365)</option>
-                      <option value="FlatPrincipal">थेट मुद्दलावर एकरकमी (Flat %)</option>
-                    </select>
-                  </div>
-                  <div className="md:col-span-4">
-                    <label className={labelClass}>इतर उत्पन्न खाते (Income GL) {formData.isOtherIncomeApplicable && <span className="text-red-500">*</span>}</label>
-                    <div className={!formData.isOtherIncomeApplicable ? 'pointer-events-none opacity-60' : ''}>
-                      <SearchableSelect name="otherIncomeLedgerID" value={formData.otherIncomeLedgerID} onChange={handleChange} options={incomeLedgerOptions} />
+                      <div className="md:col-span-2">
+                        {slotNo === 1 && (
+                          <label className={labelClass}>दर (%) (Percentage)</label>
+                        )}
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          max="100"
+                          name={rateKey}
+                          value={(formData as any)[rateKey]}
+                          onChange={handleChange}
+                          disabled={!isEnabled}
+                          placeholder={isEnabled ? 'उदा. 2.00' : '0.00'}
+                          className={`${inputClass} font-mono font-bold text-amber-900 disabled:bg-slate-100 disabled:text-gray-400`}
+                        />
+                      </div>
+
+                      <div className="md:col-span-4">
+                        {slotNo === 1 && (
+                          <label className={labelClass}>व्याज / आकारणी प्रकार (Interest Type)</label>
+                        )}
+                        <select
+                          name={basisKey}
+                          value={(formData as any)[basisKey]}
+                          onChange={handleChange}
+                          disabled={!isEnabled}
+                          className={`${inputClass} font-semibold disabled:bg-slate-100 disabled:text-gray-400`}
+                        >
+                          <option value="AnnualDays">दिवसानुसार (% p.a. × दिवस / 365)</option>
+                          <option value="FlatPrincipal">थेट मुद्दलावर एकरकमी (Flat %)</option>
+                          <option value="OverdueAnnualDays">मुदतीनंतर — थकीत दिवसांनुसार (% p.a. × दिवस / 365)</option>
+                          <option value="OverdueFlatPrincipal">मुदतीनंतर — थेट थकीत मुद्दलावर (Overdue Flat %)</option>
+                        </select>
+                      </div>
                     </div>
-                  </div>
-                </div>
+                  );
+                })}
               </div>
             </div>
           )}

@@ -439,12 +439,14 @@ namespace Bhisi.Api.Controllers
             if (existing.PenalInterestBasis != loanRate.PenalInterestBasis) changes.Add($"दंड व्याज आधार: '{existing.PenalInterestBasis}' -> '{loanRate.PenalInterestBasis}'");
             if (existing.AllowManualPenalInRecovery != loanRate.AllowManualPenalInRecovery) changes.Add($"वसुली मॅन्युअल दंड परवानगी: {existing.AllowManualPenalInRecovery} -> {loanRate.AllowManualPenalInRecovery}");
             if (existing.IsPenalInterestApplicable != loanRate.IsPenalInterestApplicable) changes.Add($"दंड व्याज लागू: {existing.IsPenalInterestApplicable} -> {loanRate.IsPenalInterestApplicable}");
-            if (existing.IsLockerRentApplicable != loanRate.IsLockerRentApplicable || existing.LockerRentRate != loanRate.LockerRentRate)
-                changes.Add($"लॉकर भाडे: ({existing.IsLockerRentApplicable}, {existing.LockerRentRate}%) -> ({loanRate.IsLockerRentApplicable}, {loanRate.LockerRentRate}%)");
-            if (existing.IsNoticeFeeApplicable != loanRate.IsNoticeFeeApplicable || existing.NoticeFeeRate != loanRate.NoticeFeeRate)
-                changes.Add($"नोटीस फी: ({existing.IsNoticeFeeApplicable}, {existing.NoticeFeeRate}%) -> ({loanRate.IsNoticeFeeApplicable}, {loanRate.NoticeFeeRate}%)");
-            if (existing.IsOtherIncomeApplicable != loanRate.IsOtherIncomeApplicable || existing.OtherIncomeRate != loanRate.OtherIncomeRate)
-                changes.Add($"इतर उत्पन्न: ({existing.IsOtherIncomeApplicable}, {existing.OtherIncomeRate}%) -> ({loanRate.IsOtherIncomeApplicable}, {loanRate.OtherIncomeRate}%)");
+            if (existing.IsGoldCharge1Applicable != loanRate.IsGoldCharge1Applicable || existing.GoldCharge1Rate != loanRate.GoldCharge1Rate || existing.GoldCharge1LedgerID != loanRate.GoldCharge1LedgerID)
+                changes.Add($"सोने तारण आकारणी #1: ({existing.IsGoldCharge1Applicable}, Ledger:{existing.GoldCharge1LedgerID}, {existing.GoldCharge1Rate}%) -> ({loanRate.IsGoldCharge1Applicable}, Ledger:{loanRate.GoldCharge1LedgerID}, {loanRate.GoldCharge1Rate}%)");
+            if (existing.IsGoldCharge2Applicable != loanRate.IsGoldCharge2Applicable || existing.GoldCharge2Rate != loanRate.GoldCharge2Rate || existing.GoldCharge2LedgerID != loanRate.GoldCharge2LedgerID)
+                changes.Add($"सोने तारण आकारणी #2: ({existing.IsGoldCharge2Applicable}, Ledger:{existing.GoldCharge2LedgerID}, {existing.GoldCharge2Rate}%) -> ({loanRate.IsGoldCharge2Applicable}, Ledger:{loanRate.GoldCharge2LedgerID}, {loanRate.GoldCharge2Rate}%)");
+            if (existing.IsGoldCharge3Applicable != loanRate.IsGoldCharge3Applicable || existing.GoldCharge3Rate != loanRate.GoldCharge3Rate || existing.GoldCharge3LedgerID != loanRate.GoldCharge3LedgerID)
+                changes.Add($"सोने तारण आकारणी #3: ({existing.IsGoldCharge3Applicable}, Ledger:{existing.GoldCharge3LedgerID}, {existing.GoldCharge3Rate}%) -> ({loanRate.IsGoldCharge3Applicable}, Ledger:{loanRate.GoldCharge3LedgerID}, {loanRate.GoldCharge3Rate}%)");
+            if (existing.IsGoldCharge4Applicable != loanRate.IsGoldCharge4Applicable || existing.GoldCharge4Rate != loanRate.GoldCharge4Rate || existing.GoldCharge4LedgerID != loanRate.GoldCharge4LedgerID)
+                changes.Add($"सोने तारण आकारणी #4: ({existing.IsGoldCharge4Applicable}, Ledger:{existing.GoldCharge4LedgerID}, {existing.GoldCharge4Rate}%) -> ({loanRate.IsGoldCharge4Applicable}, Ledger:{loanRate.GoldCharge4LedgerID}, {loanRate.GoldCharge4Rate}%)");
             if (existing.IsActive != loanRate.IsActive) changes.Add($"स्थिती (Active): {existing.IsActive} -> {loanRate.IsActive}");
 
             // Track Interest Rate and/or Overdue Interest Rate Revisions into LoanRateHistories
@@ -899,8 +901,7 @@ namespace Bhisi.Api.Controllers
         {
             bool isGold = Helpers.GoldLoanChargeHelper.IsGoldLoanScheme(loanRate);
 
-            // Strict Double-Guard 1: Non-Gold schemes can NEVER carry Gold percentage charges
-            if (!isGold)
+            void ClearLegacyGoldFields()
             {
                 loanRate.IsLockerRentApplicable = false;
                 loanRate.LockerRentRate = 0m;
@@ -916,6 +917,31 @@ namespace Bhisi.Api.Controllers
                 loanRate.OtherIncomeRate = 0m;
                 loanRate.OtherIncomeBasis = Helpers.GoldLoanChargeHelper.BasisAnnualDays;
                 loanRate.OtherIncomeLedgerID = null;
+            }
+
+            // Strict Double-Guard 1: Non-Gold schemes can NEVER carry Gold percentage charges
+            if (!isGold)
+            {
+                ClearLegacyGoldFields();
+                loanRate.IsGoldCharge1Applicable = false;
+                loanRate.GoldCharge1LedgerID = null;
+                loanRate.GoldCharge1Rate = 0m;
+                loanRate.GoldCharge1Basis = Helpers.GoldLoanChargeHelper.BasisAnnualDays;
+
+                loanRate.IsGoldCharge2Applicable = false;
+                loanRate.GoldCharge2LedgerID = null;
+                loanRate.GoldCharge2Rate = 0m;
+                loanRate.GoldCharge2Basis = Helpers.GoldLoanChargeHelper.BasisAnnualDays;
+
+                loanRate.IsGoldCharge3Applicable = false;
+                loanRate.GoldCharge3LedgerID = null;
+                loanRate.GoldCharge3Rate = 0m;
+                loanRate.GoldCharge3Basis = Helpers.GoldLoanChargeHelper.BasisAnnualDays;
+
+                loanRate.IsGoldCharge4Applicable = false;
+                loanRate.GoldCharge4LedgerID = null;
+                loanRate.GoldCharge4Rate = 0m;
+                loanRate.GoldCharge4Basis = Helpers.GoldLoanChargeHelper.BasisAnnualDays;
 
                 loanRate.IsPenalInterestApplicable = true;
                 return null;
@@ -927,65 +953,96 @@ namespace Bhisi.Api.Controllers
                 loanRate.CollateralCategory = "Gold";
             }
 
-            if (loanRate.LockerRentLedgerID.HasValue && loanRate.LockerRentLedgerID.Value <= 0) loanRate.LockerRentLedgerID = null;
-            if (loanRate.NoticeFeeLedgerID.HasValue && loanRate.NoticeFeeLedgerID.Value <= 0) loanRate.NoticeFeeLedgerID = null;
-            if (loanRate.OtherIncomeLedgerID.HasValue && loanRate.OtherIncomeLedgerID.Value <= 0) loanRate.OtherIncomeLedgerID = null;
+            // Auto-promote legacy v2.6.79 fields if caller sent them without GoldCharge1..4
+            bool anyNewSlotSet =
+                loanRate.IsGoldCharge1Applicable || loanRate.IsGoldCharge2Applicable ||
+                loanRate.IsGoldCharge3Applicable || loanRate.IsGoldCharge4Applicable ||
+                (loanRate.GoldCharge1LedgerID ?? 0) > 0 || (loanRate.GoldCharge2LedgerID ?? 0) > 0 ||
+                (loanRate.GoldCharge3LedgerID ?? 0) > 0 || (loanRate.GoldCharge4LedgerID ?? 0) > 0 ||
+                loanRate.GoldCharge1Rate > 0m || loanRate.GoldCharge2Rate > 0m ||
+                loanRate.GoldCharge3Rate > 0m || loanRate.GoldCharge4Rate > 0m;
 
-            loanRate.LockerRentBasis = Helpers.GoldLoanChargeHelper.NormalizeChargeBasis(loanRate.LockerRentBasis, Helpers.GoldLoanChargeHelper.BasisAnnualDays);
-            loanRate.NoticeFeeBasis = Helpers.GoldLoanChargeHelper.NormalizeChargeBasis(loanRate.NoticeFeeBasis, Helpers.GoldLoanChargeHelper.BasisFlatPrincipal);
-            loanRate.OtherIncomeBasis = Helpers.GoldLoanChargeHelper.NormalizeChargeBasis(loanRate.OtherIncomeBasis, Helpers.GoldLoanChargeHelper.BasisAnnualDays);
-
-            if (loanRate.LockerRentRate < 0m || loanRate.NoticeFeeRate < 0m || loanRate.OtherIncomeRate < 0m)
+            if (!anyNewSlotSet && (loanRate.IsLockerRentApplicable || loanRate.IsNoticeFeeApplicable || loanRate.IsOtherIncomeApplicable))
             {
-                return "लॉकर भाडे, नोटीस फी किंवा इतर उत्पन्न दर ऋण (Negative) असू शकत नाही.";
+                loanRate.IsGoldCharge1Applicable = loanRate.IsLockerRentApplicable;
+                loanRate.GoldCharge1LedgerID = loanRate.LockerRentLedgerID;
+                loanRate.GoldCharge1Rate = loanRate.LockerRentRate;
+                loanRate.GoldCharge1Basis = loanRate.LockerRentBasis;
+
+                loanRate.IsGoldCharge3Applicable = loanRate.IsNoticeFeeApplicable;
+                loanRate.GoldCharge3LedgerID = (loanRate.NoticeFeeLedgerID.HasValue && loanRate.NoticeFeeLedgerID.Value > 0)
+                    ? loanRate.NoticeFeeLedgerID
+                    : loanRate.RecoveryFeeLedgerID;
+                loanRate.GoldCharge3Rate = loanRate.NoticeFeeRate;
+                loanRate.GoldCharge3Basis = string.Equals(loanRate.NoticeFeeBasis?.Trim(), Helpers.GoldLoanChargeHelper.BasisAnnualDays, StringComparison.OrdinalIgnoreCase)
+                    ? Helpers.GoldLoanChargeHelper.BasisOverdueAnnualDays
+                    : Helpers.GoldLoanChargeHelper.BasisOverdueFlatPrincipal;
+
+                loanRate.IsGoldCharge4Applicable = loanRate.IsOtherIncomeApplicable;
+                loanRate.GoldCharge4LedgerID = loanRate.OtherIncomeLedgerID;
+                loanRate.GoldCharge4Rate = loanRate.OtherIncomeRate;
+                loanRate.GoldCharge4Basis = loanRate.OtherIncomeBasis;
+            }
+
+            ClearLegacyGoldFields();
+
+            if (loanRate.GoldCharge1LedgerID.HasValue && loanRate.GoldCharge1LedgerID.Value <= 0) loanRate.GoldCharge1LedgerID = null;
+            if (loanRate.GoldCharge2LedgerID.HasValue && loanRate.GoldCharge2LedgerID.Value <= 0) loanRate.GoldCharge2LedgerID = null;
+            if (loanRate.GoldCharge3LedgerID.HasValue && loanRate.GoldCharge3LedgerID.Value <= 0) loanRate.GoldCharge3LedgerID = null;
+            if (loanRate.GoldCharge4LedgerID.HasValue && loanRate.GoldCharge4LedgerID.Value <= 0) loanRate.GoldCharge4LedgerID = null;
+
+            loanRate.GoldCharge1Basis = Helpers.GoldLoanChargeHelper.NormalizeChargeBasis(loanRate.GoldCharge1Basis, Helpers.GoldLoanChargeHelper.BasisAnnualDays);
+            loanRate.GoldCharge2Basis = Helpers.GoldLoanChargeHelper.NormalizeChargeBasis(loanRate.GoldCharge2Basis, Helpers.GoldLoanChargeHelper.BasisAnnualDays);
+            loanRate.GoldCharge3Basis = Helpers.GoldLoanChargeHelper.NormalizeChargeBasis(loanRate.GoldCharge3Basis, Helpers.GoldLoanChargeHelper.BasisAnnualDays);
+            loanRate.GoldCharge4Basis = Helpers.GoldLoanChargeHelper.NormalizeChargeBasis(loanRate.GoldCharge4Basis, Helpers.GoldLoanChargeHelper.BasisAnnualDays);
+
+            if (loanRate.GoldCharge1Rate < 0m || loanRate.GoldCharge2Rate < 0m || loanRate.GoldCharge3Rate < 0m || loanRate.GoldCharge4Rate < 0m)
+            {
+                return "सोने तारण इतर आकारणीचा दर (%) ऋण (Negative) असू शकत नाही.";
             }
 
             if (!loanRate.IsPenalInterestApplicable)
             {
                 loanRate.OverdueInterestRate = 0m;
             }
-            else if (loanRate.OverdueInterestRate <= 0m)
-            {
-                loanRate.IsPenalInterestApplicable = false;
-            }
 
-            if (!loanRate.IsLockerRentApplicable) loanRate.LockerRentRate = 0m;
-            if (!loanRate.IsNoticeFeeApplicable) loanRate.NoticeFeeRate = 0m;
-            if (!loanRate.IsOtherIncomeApplicable) loanRate.OtherIncomeRate = 0m;
+            if (!loanRate.IsGoldCharge1Applicable) loanRate.GoldCharge1Rate = 0m;
+            if (!loanRate.IsGoldCharge2Applicable) loanRate.GoldCharge2Rate = 0m;
+            if (!loanRate.IsGoldCharge3Applicable) loanRate.GoldCharge3Rate = 0m;
+            if (!loanRate.IsGoldCharge4Applicable) loanRate.GoldCharge4Rate = 0m;
 
-            if (loanRate.IsNoticeFeeApplicable && !loanRate.NoticeFeeLedgerID.HasValue &&
-                loanRate.RecoveryFeeLedgerID.HasValue && loanRate.RecoveryFeeLedgerID.Value > 0)
+            var slotsToCheck = new (int SlotNo, bool IsApplicable, int? LedgerId, decimal Rate)[]
             {
-                loanRate.NoticeFeeLedgerID = loanRate.RecoveryFeeLedgerID;
-            }
+                (1, loanRate.IsGoldCharge1Applicable, loanRate.GoldCharge1LedgerID, loanRate.GoldCharge1Rate),
+                (2, loanRate.IsGoldCharge2Applicable, loanRate.GoldCharge2LedgerID, loanRate.GoldCharge2Rate),
+                (3, loanRate.IsGoldCharge3Applicable, loanRate.GoldCharge3LedgerID, loanRate.GoldCharge3Rate),
+                (4, loanRate.IsGoldCharge4Applicable, loanRate.GoldCharge4LedgerID, loanRate.GoldCharge4Rate)
+            };
 
             var ledgersToValidate = new List<(int ledgerId, string label)>();
+            var usedActiveSlotLedgers = new HashSet<int>();
 
-            if (loanRate.IsLockerRentApplicable)
+            foreach (var slot in slotsToCheck)
             {
-                if (loanRate.LockerRentRate <= 0m || loanRate.LockerRentRate > 100m)
-                    return "लॉकर भाडे 'लागू' केले असल्यास लॉकर भाडे दर (%) ०.०१ ते १००% दरम्यान असणे अनिवार्य आहे.";
-                if (!loanRate.LockerRentLedgerID.HasValue || loanRate.LockerRentLedgerID.Value <= 0)
-                    return "लॉकर भाडे 'लागू' केले असल्यास 'लॉकर भाडे उत्पन्न खाते (Income Ledger)' निवडणे अनिवार्य आहे.";
-                ledgersToValidate.Add((loanRate.LockerRentLedgerID.Value, "लॉकर भाडे"));
-            }
+                if (!slot.IsApplicable) continue;
+                string label = $"सोने तारण इतर आकारणी क्र. {slot.SlotNo}";
 
-            if (loanRate.IsNoticeFeeApplicable)
-            {
-                if (loanRate.NoticeFeeRate <= 0m || loanRate.NoticeFeeRate > 100m)
-                    return "नोटीस फी 'लागू' केली असल्यास नोटीस फी दर (%) ०.०१ ते १००% दरम्यान असणे अनिवार्य आहे.";
-                if (!loanRate.NoticeFeeLedgerID.HasValue || loanRate.NoticeFeeLedgerID.Value <= 0)
-                    return "नोटीस फी 'लागू' केली असल्यास 'नोटीस फी उत्पन्न खाते (Income Ledger)' निवडणे अनिवार्य आहे.";
-                ledgersToValidate.Add((loanRate.NoticeFeeLedgerID.Value, "नोटीस फी"));
-            }
+                if (!slot.LedgerId.HasValue || slot.LedgerId.Value <= 0)
+                {
+                    return $"{label} लागू (☑️) केली असल्यास कृपया उत्पन्न लेजर खाते निवडणे अनिवार्य आहे.";
+                }
 
-            if (loanRate.IsOtherIncomeApplicable)
-            {
-                if (loanRate.OtherIncomeRate <= 0m || loanRate.OtherIncomeRate > 100m)
-                    return "इतर उत्पन्न 'लागू' केले असल्यास इतर उत्पन्न दर (%) ०.०१ ते १००% दरम्यान असणे अनिवार्य आहे.";
-                if (!loanRate.OtherIncomeLedgerID.HasValue || loanRate.OtherIncomeLedgerID.Value <= 0)
-                    return "इतर उत्पन्न 'लागू' केले असल्यास 'इतर उत्पन्न खाते (Income Ledger)' निवडणे अनिवार्य आहे.";
-                ledgersToValidate.Add((loanRate.OtherIncomeLedgerID.Value, "इतर उत्पन्न"));
+                if (slot.Rate <= 0m || slot.Rate > 100m)
+                {
+                    return $"{label} लागू (☑️) केली असल्यास दर (%) ०.०१ ते १००% दरम्यान असणे अनिवार्य आहे.";
+                }
+
+                if (!usedActiveSlotLedgers.Add(slot.LedgerId.Value))
+                {
+                    return "सोने तारण इतर आकारणीमध्ये एकाच उत्पन्न लेजर खात्याची निवड दोन ओळींत करता येणार नाही. कृपया प्रत्येक आकारणीसाठी वेगळे उत्पन्न खाते निवडा.";
+                }
+
+                ledgersToValidate.Add((slot.LedgerId.Value, label));
             }
 
             if (loanRate.IsPenalInterestApplicable && loanRate.OverdueInterestRate > 0m &&

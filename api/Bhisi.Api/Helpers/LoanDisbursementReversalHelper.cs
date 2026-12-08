@@ -370,8 +370,12 @@ namespace Bhisi.Api.Helpers
             if (loanAcc != null)
             {
                 loanAcc.PrincipalBalance = Math.Max(0, loanAcc.PrincipalBalance - disbursement.DisbursementAmount);
+                if (loanAcc.PurePrincipalBalance > 0m)
+                {
+                    loanAcc.PurePrincipalBalance = Math.Max(0, loanAcc.PurePrincipalBalance - disbursement.DisbursementAmount);
+                }
 
-                if (!remainingDisbursements.Any())
+                if (!remainingDisbursements.Any() && !loanAcc.IsOpeningBalance)
                 {
                     var allPendingSchedules = await context.LoanInstallmentSchedules
                         .Where(s => s.LoanAccountID == loanAcc.LoanAccountID)

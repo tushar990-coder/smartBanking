@@ -779,6 +779,32 @@ try
                 ALTER TABLE [dbo].[LoanRates] ADD [PenalInterestBasis] nvarchar(40) NOT NULL DEFAULT 'OverduePrincipal';
             IF COL_LENGTH('LoanRates', 'AllowManualPenalInRecovery') IS NULL
                 ALTER TABLE [dbo].[LoanRates] ADD [AllowManualPenalInRecovery] bit NOT NULL DEFAULT 1;
+            IF COL_LENGTH('LoanRates', 'IsLockerRentApplicable') IS NULL
+                ALTER TABLE [dbo].[LoanRates] ADD [IsLockerRentApplicable] bit NOT NULL DEFAULT 0;
+            IF COL_LENGTH('LoanRates', 'LockerRentRate') IS NULL
+                ALTER TABLE [dbo].[LoanRates] ADD [LockerRentRate] decimal(9,4) NOT NULL DEFAULT 0;
+            IF COL_LENGTH('LoanRates', 'LockerRentBasis') IS NULL
+                ALTER TABLE [dbo].[LoanRates] ADD [LockerRentBasis] nvarchar(30) NOT NULL DEFAULT 'AnnualDays';
+            IF COL_LENGTH('LoanRates', 'LockerRentLedgerID') IS NULL
+                ALTER TABLE [dbo].[LoanRates] ADD [LockerRentLedgerID] int NULL;
+            IF COL_LENGTH('LoanRates', 'IsPenalInterestApplicable') IS NULL
+                ALTER TABLE [dbo].[LoanRates] ADD [IsPenalInterestApplicable] bit NOT NULL DEFAULT 1;
+            IF COL_LENGTH('LoanRates', 'IsNoticeFeeApplicable') IS NULL
+                ALTER TABLE [dbo].[LoanRates] ADD [IsNoticeFeeApplicable] bit NOT NULL DEFAULT 0;
+            IF COL_LENGTH('LoanRates', 'NoticeFeeRate') IS NULL
+                ALTER TABLE [dbo].[LoanRates] ADD [NoticeFeeRate] decimal(9,4) NOT NULL DEFAULT 0;
+            IF COL_LENGTH('LoanRates', 'NoticeFeeBasis') IS NULL
+                ALTER TABLE [dbo].[LoanRates] ADD [NoticeFeeBasis] nvarchar(30) NOT NULL DEFAULT 'FlatPrincipal';
+            IF COL_LENGTH('LoanRates', 'NoticeFeeLedgerID') IS NULL
+                ALTER TABLE [dbo].[LoanRates] ADD [NoticeFeeLedgerID] int NULL;
+            IF COL_LENGTH('LoanRates', 'IsOtherIncomeApplicable') IS NULL
+                ALTER TABLE [dbo].[LoanRates] ADD [IsOtherIncomeApplicable] bit NOT NULL DEFAULT 0;
+            IF COL_LENGTH('LoanRates', 'OtherIncomeRate') IS NULL
+                ALTER TABLE [dbo].[LoanRates] ADD [OtherIncomeRate] decimal(9,4) NOT NULL DEFAULT 0;
+            IF COL_LENGTH('LoanRates', 'OtherIncomeBasis') IS NULL
+                ALTER TABLE [dbo].[LoanRates] ADD [OtherIncomeBasis] nvarchar(30) NOT NULL DEFAULT 'AnnualDays';
+            IF COL_LENGTH('LoanRates', 'OtherIncomeLedgerID') IS NULL
+                ALTER TABLE [dbo].[LoanRates] ADD [OtherIncomeLedgerID] int NULL;
 
             -- Gold Loan Collateral & Valuer Tracking Migration Checks
             IF COL_LENGTH('GoldLoanDetails', 'LoanApplicationID') IS NULL

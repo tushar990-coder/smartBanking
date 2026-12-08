@@ -373,9 +373,27 @@ namespace Bhisi.Api.Models
         public int PenalGraceDays { get; set; }
         public string PenalInterestBasis { get; set; } = "OverduePrincipal";
         public bool AllowManualPenalInRecovery { get; set; } = true;
+        public bool IsGoldLoanScheme { get; set; } = false;
+        public bool IsPenalInterestApplicable { get; set; } = true;
+        public List<GoldLoanAutoChargeDto> AutoSchemeCharges { get; set; } = new();
         public List<LoanRecoveryExpenseBreakdownDto> RecoveryExpenseBreakdown { get; set; } = new();
         public List<LoanTrancheDetailDto> Tranches { get; set; } = new();
         public List<LoanInstallmentScheduleDto> Schedule { get; set; } = new();
+    }
+
+    public class GoldLoanAutoChargeDto
+    {
+        public string FeeType { get; set; } = string.Empty; // LockerRent | NoticeFee | OtherIncome
+        public string LabelMarathi { get; set; } = string.Empty;
+        public decimal RatePercent { get; set; }
+        public string Basis { get; set; } = "AnnualDays"; // AnnualDays | FlatPrincipal
+        public int Days { get; set; }
+        public decimal BasePrincipal { get; set; }
+        public decimal GrossCalculatedAmount { get; set; }
+        public decimal AlreadyPaidAmount { get; set; }
+        public decimal NetDueAmount { get; set; }
+        public int LedgerID { get; set; }
+        public string LedgerName { get; set; } = string.Empty;
     }
 
     public class LoanInstallmentScheduleDto

@@ -73,6 +73,30 @@ namespace Bhisi.Api.Models
 
         public bool IsCollateralMandatoryForOpeningBalance { get; set; } = false; // आरंभिक शिल्लक नोंदणीत तारण अनिवार्य आहे का (Default: false - ऐच्छिक)
 
+        // Gold Loan (सोने तारण) Specific Percentage Charges Configuration
+        public bool IsLockerRentApplicable { get; set; } = false; // लॉकर भाडे लागू आहे का?
+        [Column(TypeName = "decimal(9, 4)")]
+        public decimal LockerRentRate { get; set; } = 0m; // लॉकर भाडे दर (%)
+        [StringLength(30)]
+        public string LockerRentBasis { get; set; } = "AnnualDays"; // AnnualDays (% p.a. * days / 365) | FlatPrincipal (Flat %)
+        public int? LockerRentLedgerID { get; set; } // लॉकर भाडे उत्पन्न खाते
+
+        public bool IsPenalInterestApplicable { get; set; } = true; // दंड व्याज लागू आहे का?
+
+        public bool IsNoticeFeeApplicable { get; set; } = false; // नोटीस फी लागू आहे का?
+        [Column(TypeName = "decimal(9, 4)")]
+        public decimal NoticeFeeRate { get; set; } = 0m; // नोटीस फी दर (%)
+        [StringLength(30)]
+        public string NoticeFeeBasis { get; set; } = "FlatPrincipal"; // FlatPrincipal | AnnualDays
+        public int? NoticeFeeLedgerID { get; set; } // नोटीस फी उत्पन्न खाते (फॉलबॅक: RecoveryFeeLedgerID)
+
+        public bool IsOtherIncomeApplicable { get; set; } = false; // इतर उत्पन्न लागू आहे का?
+        [Column(TypeName = "decimal(9, 4)")]
+        public decimal OtherIncomeRate { get; set; } = 0m; // इतर उत्पन्न दर (%)
+        [StringLength(30)]
+        public string OtherIncomeBasis { get; set; } = "AnnualDays"; // AnnualDays | FlatPrincipal
+        public int? OtherIncomeLedgerID { get; set; } // इतर उत्पन्न खाते
+
         public bool IsCcOrOd { get; set; } = false;
 
         public bool IsActive { get; set; } = true;

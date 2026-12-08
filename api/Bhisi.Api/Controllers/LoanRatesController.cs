@@ -226,6 +226,12 @@ namespace Bhisi.Api.Controllers
                 }
             }
 
+            var goldChargeError = await ValidateAndNormalizeGoldLoanChargesAsync(loanRate);
+            if (!string.IsNullOrEmpty(goldChargeError))
+            {
+                return BadRequest(new { message = goldChargeError });
+            }
+
             if (string.IsNullOrWhiteSpace(loanRate.LoanCode))
             {
                 var rates = await _context.LoanRates.AsNoTracking().ToListAsync();
@@ -404,6 +410,12 @@ namespace Bhisi.Api.Controllers
                 }
             }
 
+            var goldChargeError = await ValidateAndNormalizeGoldLoanChargesAsync(loanRate);
+            if (!string.IsNullOrEmpty(goldChargeError))
+            {
+                return BadRequest(new { message = goldChargeError });
+            }
+
             // Fetch existing to compute change audit diff
             var existing = await _context.LoanRates.AsNoTracking().FirstOrDefaultAsync(r => r.LoanRateID == id);
             if (existing == null)
@@ -426,6 +438,13 @@ namespace Bhisi.Api.Controllers
             if (existing.PenalInterestGraceDays != loanRate.PenalInterestGraceDays) changes.Add($"दंड व्याज सवलत दिवस: {existing.PenalInterestGraceDays} -> {loanRate.PenalInterestGraceDays}");
             if (existing.PenalInterestBasis != loanRate.PenalInterestBasis) changes.Add($"दंड व्याज आधार: '{existing.PenalInterestBasis}' -> '{loanRate.PenalInterestBasis}'");
             if (existing.AllowManualPenalInRecovery != loanRate.AllowManualPenalInRecovery) changes.Add($"वसुली मॅन्युअल दंड परवानगी: {existing.AllowManualPenalInRecovery} -> {loanRate.AllowManualPenalInRecovery}");
+            if (existing.IsPenalInterestApplicable != loanRate.IsPenalInterestApplicable) changes.Add($"दंड व्याज लागू: {existing.IsPenalInterestApplicable} -> {loanRate.IsPenalInterestApplicable}");
+            if (existing.IsLockerRentApplicable != loanRate.IsLockerRentApplicable || existing.LockerRentRate != loanRate.LockerRentRate)
+                changes.Add($"लॉकर भाडे: ({existing.IsLockerRentApplicable}, {existing.LockerRentRate}%) -> ({loanRate.IsLockerRentApplicable}, {loanRate.LockerRentRate}%)");
+            if (existing.IsNoticeFeeApplicable != loanRate.IsNoticeFeeApplicable || existing.NoticeFeeRate != loanRate.NoticeFeeRate)
+                changes.Add($"नोटीस फी: ({existing.IsNoticeFeeApplicable}, {existing.NoticeFeeRate}%) -> ({loanRate.IsNoticeFeeApplicable}, {loanRate.NoticeFeeRate}%)");
+            if (existing.IsOtherIncomeApplicable != loanRate.IsOtherIncomeApplicable || existing.OtherIncomeRate != loanRate.OtherIncomeRate)
+                changes.Add($"इतर उत्पन्न: ({existing.IsOtherIncomeApplicable}, {existing.OtherIncomeRate}%) -> ({loanRate.IsOtherIncomeApplicable}, {loanRate.OtherIncomeRate}%)");
             if (existing.IsActive != loanRate.IsActive) changes.Add($"स्थिती (Active): {existing.IsActive} -> {loanRate.IsActive}");
 
             // Track Interest Rate and/or Overdue Interest Rate Revisions into LoanRateHistories
@@ -836,6 +855,168 @@ namespace Bhisi.Api.Controllers
             );
 
             return NoContent();
+        }
+
+        private async Task<HashSet<int>> GetBlockedControlLedgerIdsAsync()
+        {
+            var blocked = new HashSet<int>();
+
+            void AddIds(IEnumerable<int?> ids)
+            {
+                foreach (var id in ids)
+                {
+                    if (id.HasValue && id.Value > 0) blocked.Add(id.Value);
+                }
+            }
+
+            AddIds(await _context.LoanRates.AsNoTracking().Select(r => r.LoanLedgerID).ToListAsync());
+            AddIds(await _context.LoanRates.AsNoTracking().Select(r => r.ReceivableInterestLedgerID).ToListAsync());
+            AddIds(await _context.FdSchemes.AsNoTracking().Select(f => f.FdLiabilityLedgerID).ToListAsync());
+            AddIds(await _context.FdSchemes.AsNoTracking().Select(f => f.InterestPayableLedgerID).ToListAsync());
+            AddIds(await _context.RdSchemes.AsNoTracking().Select(r => r.RdLiabilityLedgerID).ToListAsync());
+            AddIds(await _context.RdSchemes.AsNoTracking().Select(r => r.InterestPayableLedgerID).ToListAsync());
+            AddIds(await _context.PigmySchemes.AsNoTracking().Select(p => p.PigmyLiabilityLedgerID).ToListAsync());
+            AddIds(await _context.PigmySchemes.AsNoTracking().Select(p => p.InterestPayableLedgerID).ToListAsync());
+            AddIds(await _context.SavingInterestSettings.AsNoTracking().Select(s => s.LedgerID).ToListAsync());
+            AddIds(await _context.SavingInterestSettings.AsNoTracking().Select(s => s.SavingLiabilityLedgerID).ToListAsync());
+            AddIds(await _context.SavingInterestSettings.AsNoTracking().Select(s => s.InterestPayableLedgerID).ToListAsync());
+            AddIds(await _context.ShareSchemes.AsNoTracking().Select(s => s.ShareCapitalLedgerID).ToListAsync());
+            AddIds(await _context.ShareSchemes.AsNoTracking().Select(s => s.DividendPayableLedgerID).ToListAsync());
+            AddIds(await _context.LockerTypes.AsNoTracking().Select(l => l.DepositLiabilityLedgerID).ToListAsync());
+            AddIds(await _context.InvestmentSchemes.AsNoTracking().Select(i => i.InvestmentAssetLedgerID).ToListAsync());
+            AddIds(await _context.InvestmentSchemes.AsNoTracking().Select(i => i.InterestReceivableLedgerID).ToListAsync());
+
+            if (loanRateBeingValidatedLoanLedgerId > 0) blocked.Add(loanRateBeingValidatedLoanLedgerId);
+            if (loanRateBeingValidatedReceivableId > 0) blocked.Add(loanRateBeingValidatedReceivableId);
+
+            return blocked;
+        }
+
+        private int loanRateBeingValidatedLoanLedgerId = 0;
+        private int loanRateBeingValidatedReceivableId = 0;
+
+        private async Task<string?> ValidateAndNormalizeGoldLoanChargesAsync(LoanRate loanRate)
+        {
+            bool isGold = Helpers.GoldLoanChargeHelper.IsGoldLoanScheme(loanRate);
+
+            // Strict Double-Guard 1: Non-Gold schemes can NEVER carry Gold percentage charges
+            if (!isGold)
+            {
+                loanRate.IsLockerRentApplicable = false;
+                loanRate.LockerRentRate = 0m;
+                loanRate.LockerRentBasis = Helpers.GoldLoanChargeHelper.BasisAnnualDays;
+                loanRate.LockerRentLedgerID = null;
+
+                loanRate.IsNoticeFeeApplicable = false;
+                loanRate.NoticeFeeRate = 0m;
+                loanRate.NoticeFeeBasis = Helpers.GoldLoanChargeHelper.BasisFlatPrincipal;
+                loanRate.NoticeFeeLedgerID = null;
+
+                loanRate.IsOtherIncomeApplicable = false;
+                loanRate.OtherIncomeRate = 0m;
+                loanRate.OtherIncomeBasis = Helpers.GoldLoanChargeHelper.BasisAnnualDays;
+                loanRate.OtherIncomeLedgerID = null;
+
+                loanRate.IsPenalInterestApplicable = true;
+                return null;
+            }
+
+            if (string.IsNullOrWhiteSpace(loanRate.CollateralCategory) ||
+                string.Equals(loanRate.CollateralCategory, "None", StringComparison.OrdinalIgnoreCase))
+            {
+                loanRate.CollateralCategory = "Gold";
+            }
+
+            if (loanRate.LockerRentLedgerID.HasValue && loanRate.LockerRentLedgerID.Value <= 0) loanRate.LockerRentLedgerID = null;
+            if (loanRate.NoticeFeeLedgerID.HasValue && loanRate.NoticeFeeLedgerID.Value <= 0) loanRate.NoticeFeeLedgerID = null;
+            if (loanRate.OtherIncomeLedgerID.HasValue && loanRate.OtherIncomeLedgerID.Value <= 0) loanRate.OtherIncomeLedgerID = null;
+
+            loanRate.LockerRentBasis = Helpers.GoldLoanChargeHelper.NormalizeChargeBasis(loanRate.LockerRentBasis, Helpers.GoldLoanChargeHelper.BasisAnnualDays);
+            loanRate.NoticeFeeBasis = Helpers.GoldLoanChargeHelper.NormalizeChargeBasis(loanRate.NoticeFeeBasis, Helpers.GoldLoanChargeHelper.BasisFlatPrincipal);
+            loanRate.OtherIncomeBasis = Helpers.GoldLoanChargeHelper.NormalizeChargeBasis(loanRate.OtherIncomeBasis, Helpers.GoldLoanChargeHelper.BasisAnnualDays);
+
+            if (loanRate.LockerRentRate < 0m || loanRate.NoticeFeeRate < 0m || loanRate.OtherIncomeRate < 0m)
+            {
+                return "लॉकर भाडे, नोटीस फी किंवा इतर उत्पन्न दर ऋण (Negative) असू शकत नाही.";
+            }
+
+            if (!loanRate.IsPenalInterestApplicable)
+            {
+                loanRate.OverdueInterestRate = 0m;
+            }
+            else if (loanRate.OverdueInterestRate <= 0m)
+            {
+                loanRate.IsPenalInterestApplicable = false;
+            }
+
+            if (!loanRate.IsLockerRentApplicable) loanRate.LockerRentRate = 0m;
+            if (!loanRate.IsNoticeFeeApplicable) loanRate.NoticeFeeRate = 0m;
+            if (!loanRate.IsOtherIncomeApplicable) loanRate.OtherIncomeRate = 0m;
+
+            if (loanRate.IsNoticeFeeApplicable && !loanRate.NoticeFeeLedgerID.HasValue &&
+                loanRate.RecoveryFeeLedgerID.HasValue && loanRate.RecoveryFeeLedgerID.Value > 0)
+            {
+                loanRate.NoticeFeeLedgerID = loanRate.RecoveryFeeLedgerID;
+            }
+
+            var ledgersToValidate = new List<(int ledgerId, string label)>();
+
+            if (loanRate.IsLockerRentApplicable)
+            {
+                if (loanRate.LockerRentRate <= 0m || loanRate.LockerRentRate > 100m)
+                    return "लॉकर भाडे 'लागू' केले असल्यास लॉकर भाडे दर (%) ०.०१ ते १००% दरम्यान असणे अनिवार्य आहे.";
+                if (!loanRate.LockerRentLedgerID.HasValue || loanRate.LockerRentLedgerID.Value <= 0)
+                    return "लॉकर भाडे 'लागू' केले असल्यास 'लॉकर भाडे उत्पन्न खाते (Income Ledger)' निवडणे अनिवार्य आहे.";
+                ledgersToValidate.Add((loanRate.LockerRentLedgerID.Value, "लॉकर भाडे"));
+            }
+
+            if (loanRate.IsNoticeFeeApplicable)
+            {
+                if (loanRate.NoticeFeeRate <= 0m || loanRate.NoticeFeeRate > 100m)
+                    return "नोटीस फी 'लागू' केली असल्यास नोटीस फी दर (%) ०.०१ ते १००% दरम्यान असणे अनिवार्य आहे.";
+                if (!loanRate.NoticeFeeLedgerID.HasValue || loanRate.NoticeFeeLedgerID.Value <= 0)
+                    return "नोटीस फी 'लागू' केली असल्यास 'नोटीस फी उत्पन्न खाते (Income Ledger)' निवडणे अनिवार्य आहे.";
+                ledgersToValidate.Add((loanRate.NoticeFeeLedgerID.Value, "नोटीस फी"));
+            }
+
+            if (loanRate.IsOtherIncomeApplicable)
+            {
+                if (loanRate.OtherIncomeRate <= 0m || loanRate.OtherIncomeRate > 100m)
+                    return "इतर उत्पन्न 'लागू' केले असल्यास इतर उत्पन्न दर (%) ०.०१ ते १००% दरम्यान असणे अनिवार्य आहे.";
+                if (!loanRate.OtherIncomeLedgerID.HasValue || loanRate.OtherIncomeLedgerID.Value <= 0)
+                    return "इतर उत्पन्न 'लागू' केले असल्यास 'इतर उत्पन्न खाते (Income Ledger)' निवडणे अनिवार्य आहे.";
+                ledgersToValidate.Add((loanRate.OtherIncomeLedgerID.Value, "इतर उत्पन्न"));
+            }
+
+            if (loanRate.IsPenalInterestApplicable && loanRate.OverdueInterestRate > 0m &&
+                loanRate.OverdueInterestLedgerID.HasValue && loanRate.OverdueInterestLedgerID.Value > 0)
+            {
+                ledgersToValidate.Add((loanRate.OverdueInterestLedgerID.Value, "थकीत / दंड व्याज"));
+            }
+
+            if (ledgersToValidate.Count > 0)
+            {
+                loanRateBeingValidatedLoanLedgerId = loanRate.LoanLedgerID ?? 0;
+                loanRateBeingValidatedReceivableId = loanRate.ReceivableInterestLedgerID ?? 0;
+                var blockedIds = await GetBlockedControlLedgerIdsAsync();
+                var distinctIds = ledgersToValidate.Select(x => x.ledgerId).Distinct().ToList();
+                var ledgerMap = await _context.Ledgers
+                    .AsNoTracking()
+                    .Include(l => l.AccountGroup)
+                    .Where(l => distinctIds.Contains(l.LedgerID))
+                    .ToDictionaryAsync(l => l.LedgerID);
+
+                foreach (var (lid, label) in ledgersToValidate)
+                {
+                    ledgerMap.TryGetValue(lid, out var ledger);
+                    if (!Helpers.GoldLoanChargeHelper.IsValidIncomeFeeLedger(ledger, blockedIds, label, out string err))
+                    {
+                        return err;
+                    }
+                }
+            }
+
+            return null;
         }
 
         private bool LoanRateExists(int id)

@@ -107,6 +107,20 @@ interface LoanTrancheDetail {
     netAmountPaid: number;
 }
 
+interface GoldLoanAutoCharge {
+    feeType: string;
+    labelMarathi: string;
+    ratePercent: number;
+    basis: string;
+    days: number;
+    basePrincipal: number;
+    grossCalculatedAmount: number;
+    alreadyPaidAmount: number;
+    netDueAmount: number;
+    ledgerID: number;
+    ledgerName: string;
+}
+
 interface AccountDetailsAndSchedule {
     sanctionedAmount: number;
     disbursementDate: string;
@@ -134,6 +148,9 @@ interface AccountDetailsAndSchedule {
     penalGraceDays?: number;
     penalInterestBasis?: string;
     allowManualPenalInRecovery?: boolean;
+    isGoldLoanScheme?: boolean;
+    isPenalInterestApplicable?: boolean;
+    autoSchemeCharges?: GoldLoanAutoCharge[];
     tranches?: LoanTrancheDetail[];
     schedule: LoanInstallmentScheduleDto[];
 }
@@ -161,6 +178,13 @@ interface LoanCollectionFee {
     ledgerID: number;
     amount: number;
     ledger?: Ledger;
+    _autoFeeType?: string;
+    _autoLabel?: string;
+    _autoRate?: number;
+    _autoBasis?: string;
+    _autoDays?: number;
+    _autoGross?: number;
+    _autoAlreadyPaid?: number;
 }
 
 interface LoanCollection {
@@ -1274,7 +1298,8 @@ const LoanCollectionMaster: React.FC<LoanCollectionMasterProps> = ({ onNavigate 
         (window as any).selectedLoanCustomerId = custId;
         (window as any).selectedLoanAccountId = acc.loanAccountID;
         (window as any).selectedLoanMemberId = acc.memberID;
-        setFormData(p => ({ ...p, loanAccountID: acc.loanAccountID }));
+        setFormData(p => ({ ...p, loanAccountID: acc.loanAccountID, fees: [] }));
+        setShowFeesPanel(false);
         setAccountDetails(null);
         setNpaStatus(null);
 
@@ -1289,7 +1314,7 @@ const LoanCollectionMaster: React.FC<LoanCollectionMasterProps> = ({ onNavigate 
 
         fetchNextReceiptNo(selectedBranchId, acc.loanAccountID);
         if (acc.loanRate) {
-            calculateInterest(acc, formData.collectionDate || new Date().toISOString().split('T')[0]);
+            calculateInterest(acc, formData.collectionDate || new Date().toISOString().split('T')[0], []);
         }
 
         try {
@@ -1804,7 +1829,7 @@ const LoanCollectionMaster: React.FC<LoanCollectionMasterProps> = ({ onNavigate 
     const getFeesSum = (fees?: LoanCollectionFee[]) =>
         Math.round(((fees || []).reduce((acc, f) => acc + (Number(f.amount) || 0), 0)) * 100) / 100;
 
-    const calculateInterest = (acc: any, dateStr: string) => {
+    const calculateInterest = (acc: any, dateStr: string, feesOverride?: LoanCollectionFee[]) => {
         if (!acc) return;
         const loanRate = acc.loanRate;
         const isFlatMethod = Boolean(
@@ -1856,17 +1881,43 @@ const LoanCollectionMaster: React.FC<LoanCollectionMasterProps> = ({ onNavigate 
         }
 
         // Auto-select 1 Installment (१ हप्ता): 1 Installment principal + old receivable interest + current days/schedule interest + penalty + fees
-        const currentFeesSum = getFeesSum(formData.fees);
+        const effectiveFees = feesOverride !== undefined ? feesOverride : (formData.fees || []);
+        const currentFeesSum = getFeesSum(effectiveFees);
         const totalDue = Math.round((installment + yeneVyaj + currentInterestDue + penal + currentFeesSum) * 100) / 100;
         setIsManualInterestOverride(false);
-        autoApportion(totalDue, formData.fees || [], acc, dateStr, false);
+        autoApportion(totalDue, effectiveFees, acc, dateStr, false);
     };
 
-    // Watch for collectionDate and accountDetails changes to recalculate interest and due amount (default: १ हप्ता)
+    // Watch for collectionDate and accountDetails changes to recalculate interest, penal dues, and Gold Loan auto-scheme charges
     useEffect(() => {
         if (isPassingMode) return;
         if (selectedAccount) {
-            calculateInterest(selectedAccount, formData.collectionDate || new Date().toISOString().split('T')[0]);
+            const targetDate = formData.collectionDate || new Date().toISOString().split('T')[0];
+            if (accountDetails) {
+                const manualFees = (formData.fees || []).filter(f => !f._autoFeeType);
+                const autoGoldFees: LoanCollectionFee[] = (accountDetails.isGoldLoanScheme && Array.isArray(accountDetails.autoSchemeCharges))
+                    ? accountDetails.autoSchemeCharges
+                        .filter(c => (Number(c.netDueAmount) || 0) > 0 && (Number(c.ledgerID) || 0) > 0)
+                        .map(c => ({
+                            ledgerID: Number(c.ledgerID),
+                            amount: Math.round((Number(c.netDueAmount) || 0) * 100) / 100,
+                            _autoFeeType: c.feeType,
+                            _autoLabel: c.labelMarathi,
+                            _autoRate: c.ratePercent,
+                            _autoBasis: c.basis,
+                            _autoDays: c.days,
+                            _autoGross: c.grossCalculatedAmount,
+                            _autoAlreadyPaid: c.alreadyPaidAmount
+                        }))
+                    : [];
+                const mergedFees = [...autoGoldFees, ...manualFees];
+                if (autoGoldFees.length > 0) {
+                    setShowFeesPanel(true);
+                }
+                calculateInterest(selectedAccount, targetDate, mergedFees);
+            } else {
+                calculateInterest(selectedAccount, targetDate);
+            }
         }
     }, [formData.collectionDate, accountDetails, selectedAccount]);
 
@@ -3891,8 +3942,13 @@ ${c.penaltyInterestCollected > 0 ? `• जादा व्याज: ₹ ${c.pe
                                 {/* Expanded Dynamic Fee Rows (Only when fees exist or toggled) */}
                                 {(showFeesPanel || (formData.fees && formData.fees.length > 0)) && (
                                     <div className="p-2 bg-white rounded-sm border border-gray-200 space-y-1.5">
-                                        <div className="flex items-center justify-between text-[10.5px] font-bold text-gray-600">
+                                        <div className="flex flex-wrap items-center justify-between gap-1 text-[10.5px] font-bold text-gray-600">
                                             <span>इतर वसूल खाते तपशील (Other Fee Ledgers — फक्त उत्पन्न खाती)</span>
+                                            {accountDetails?.isGoldLoanScheme && (formData.fees || []).some(f => Boolean(f._autoFeeType)) && (
+                                                <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[9.5px] font-bold">
+                                                    🏅 सुवर्ण योजना शुल्क ऑटो-भरले आहे (रक्कम बदलता येईल)
+                                                </span>
+                                            )}
                                             {(!formData.fees || formData.fees.length === 0) && (
                                                 <button
                                                     type="button"
@@ -3904,46 +3960,66 @@ ${c.penaltyInterestCollected > 0 ? `• जादा व्याज: ₹ ${c.pe
                                             )}
                                         </div>
                                         {formData.fees?.map((fee, index) => (
-                                            <div key={index} className="grid grid-cols-12 gap-2 items-center">
-                                                <div className="col-span-8">
-                                                    <SearchableSelect
-                                                        options={feeLedgerOptions}
-                                                        value={fee.ledgerID ? String(fee.ledgerID) : ''}
-                                                        onChange={(e) => handleFeeChange(index, 'ledgerID', e.target.value)}
-                                                        disabled={isPassingMode}
-                                                        placeholder="-- लेजर क्र. / उत्पन्नाचे खाते शोधा --"
-                                                        searchPlaceholder="लेजर नंबर, कोड किंवा उत्पन्नाचे नाव टाइप करा..."
-                                                        countLabel="उत्पन्न खाती"
-                                                        minMenuWidth={380}
-                                                    />
-                                                </div>
-                                                <div className="col-span-3">
-                                                    <input
-                                                        type="number"
-                                                        value={fee.amount || ''}
-                                                        onChange={(e) => handleFeeChange(index, 'amount', e.target.value)}
-                                                        min="0"
-                                                        placeholder="रक्कम ₹"
-                                                        disabled={isPassingMode}
-                                                        className={`${inputClass} text-right font-mono font-bold`}
-                                                    />
-                                                </div>
-                                                <div className="col-span-1 text-center">
-                                                    {!isPassingMode && (
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => {
-                                                                removeFeeRow(index);
-                                                                if ((formData.fees?.length || 0) <= 1) {
-                                                                    setShowFeesPanel(false);
-                                                                }
-                                                            }}
-                                                            className="text-rose-500 hover:text-rose-700 p-1 cursor-pointer"
-                                                            title="हटवा"
-                                                        >
-                                                            <Trash2 className="w-3.5 h-3.5" />
-                                                        </button>
-                                                    )}
+                                            <div key={index} className="space-y-0.5">
+                                                {fee._autoFeeType && (
+                                                    <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-amber-900 bg-amber-50/90 border border-amber-200 rounded px-2 py-0.5 font-semibold">
+                                                        <span>
+                                                            🏅 {fee._autoLabel}: {Number(fee._autoRate || 0).toFixed(2)}%{' '}
+                                                            {fee._autoBasis === 'FlatPrincipal' ? '(Flat %)' : `(${fee._autoDays || 0} दिवस)`} = ₹
+                                                            {Number(fee._autoGross ?? fee.amount ?? 0).toLocaleString('en-IN')}
+                                                            {(fee._autoAlreadyPaid || 0) > 0 && (
+                                                                <span>
+                                                                    {' '}− आधी वसूल ₹{Number(fee._autoAlreadyPaid).toLocaleString('en-IN')} = निव्वळ देय ₹
+                                                                    {Math.max(0, Number(fee._autoGross || 0) - Number(fee._autoAlreadyPaid || 0)).toLocaleString('en-IN')}
+                                                                </span>
+                                                            )}
+                                                        </span>
+                                                        {!isPassingMode && (
+                                                            <span className="text-[9.5px] text-amber-700 italic">एडिटेबल</span>
+                                                        )}
+                                                    </div>
+                                                )}
+                                                <div className="grid grid-cols-12 gap-2 items-center">
+                                                    <div className="col-span-8">
+                                                        <SearchableSelect
+                                                            options={feeLedgerOptions}
+                                                            value={fee.ledgerID ? String(fee.ledgerID) : ''}
+                                                            onChange={(e) => handleFeeChange(index, 'ledgerID', e.target.value)}
+                                                            disabled={isPassingMode}
+                                                            placeholder="-- लेजर क्र. / उत्पन्नाचे खाते शोधा --"
+                                                            searchPlaceholder="लेजर नंबर, कोड किंवा उत्पन्नाचे नाव टाइप करा..."
+                                                            countLabel="उत्पन्न खाती"
+                                                            minMenuWidth={380}
+                                                        />
+                                                    </div>
+                                                    <div className="col-span-3">
+                                                        <input
+                                                            type="number"
+                                                            value={fee.amount === 0 ? 0 : (fee.amount || '')}
+                                                            onChange={(e) => handleFeeChange(index, 'amount', e.target.value)}
+                                                            min="0"
+                                                            placeholder="रक्कम ₹"
+                                                            disabled={isPassingMode}
+                                                            className={`${inputClass} text-right font-mono font-bold`}
+                                                        />
+                                                    </div>
+                                                    <div className="col-span-1 text-center">
+                                                        {!isPassingMode && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => {
+                                                                    removeFeeRow(index);
+                                                                    if ((formData.fees?.length || 0) <= 1) {
+                                                                        setShowFeesPanel(false);
+                                                                    }
+                                                                }}
+                                                                className="text-rose-500 hover:text-rose-700 p-1 cursor-pointer"
+                                                                title="हटवा"
+                                                            >
+                                                                <Trash2 className="w-3.5 h-3.5" />
+                                                            </button>
+                                                        )}
+                                                    </div>
                                                 </div>
                                             </div>
                                         ))}

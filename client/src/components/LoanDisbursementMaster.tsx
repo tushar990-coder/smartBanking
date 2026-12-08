@@ -108,6 +108,13 @@ interface LoanAccount {
     firstInstallmentDate?: string;
     maturityDate?: string;
     status?: string;
+    isOpeningBalance?: boolean;
+    alreadyDisbursedAmount?: number;
+    pendingSanctionedAmount?: number;
+    existingTrancheCount?: number;
+    nextTrancheNo?: number;
+    customerName?: string;
+    cifNo?: string;
     loanDisbursements?: any[];
     loanRate?: {
         loanRateID: number;
@@ -215,9 +222,16 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
         goldPacketNumber?: string;
     } | null>(null);
     const [rejectionReason, setRejectionReason] = useState('');
-    const [disbursements, setDisbursements] = useState<LoanDisbursement[]>([]);
     const [applications, setApplications] = useState<LoanApplication[]>([]);
     const [accounts, setAccounts] = useState<LoanAccount[]>([]);
+    const [loadingTrancheAccounts, setLoadingTrancheAccounts] = useState<boolean>(false);
+    const [trancheLoadedForBranchId, setTrancheLoadedForBranchId] = useState<number | null>(null);
+    const [schemeLegacyAccounts, setSchemeLegacyAccounts] = useState<{
+        loanAccountID: number;
+        loanAccountNo: string;
+        legacyAccountNumber: string;
+        customerName?: string;
+    }[]>([]);
     const [bankLedgers, setBankLedgers] = useState<any[]>(() => filterBankAccountLedgers(getCachedMasterData<any[]>('/api/Ledgers') || []));
     const [allLedgers, setAllLedgers] = useState<any[]>(() => getCachedMasterData<any[]>('/api/Ledgers') || []);
     const [branches, setBranches] = useState<any[]>(() => getCachedMasterData<any[]>('/api/Branches') || []);
@@ -288,18 +302,27 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                 // Auto-suggest next legacy account number from the highest old account in this scheme
                 const nextLegacy = res.data.nextLegacyAccountNo ? String(res.data.nextLegacyAccountNo) : '1';
                 setLegacyLoanAccountNo(nextLegacy);
+                setSchemeLegacyAccounts(Array.isArray(res.data.existingLegacyAccounts) ? res.data.existingLegacyAccounts : []);
             }
         } catch (e) {
             console.error(e);
         }
     };
 
-    // Real-time duplicate detection of Old Loan Account No under the selected Loan Scheme
+    // Real-time duplicate detection of Old Loan Account No under the selected Loan Scheme (includes both new & 31/03 OB loans without loading all accounts)
     const duplicateLegacyAccount = useMemo(() => {
         if (!legacyLoanAccountNo || !legacyLoanAccountNo.trim() || !newAccountData.loanRateID) {
             return null;
         }
         const cleanLegacy = legacyLoanAccountNo.trim().toLowerCase();
+        const fromSchemeList = schemeLegacyAccounts.find(
+            (acc) =>
+                (acc.legacyAccountNumber || '').trim().toLowerCase() === cleanLegacy &&
+                (!newAccountData.loanAccountID || acc.loanAccountID !== newAccountData.loanAccountID)
+        );
+        if (fromSchemeList) {
+            return fromSchemeList as any;
+        }
         const currentRateId = Number(newAccountData.loanRateID);
         return (
             accounts.find(
@@ -309,7 +332,7 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                     (!newAccountData.loanAccountID || acc.loanAccountID !== newAccountData.loanAccountID)
             ) || null
         );
-    }, [legacyLoanAccountNo, newAccountData.loanRateID, newAccountData.loanAccountID, accounts]);
+    }, [legacyLoanAccountNo, newAccountData.loanRateID, newAccountData.loanAccountID, schemeLegacyAccounts, accounts]);
 
     const activeBusinessDate = user?.businessDate ? user.businessDate.split('T')[0] : new Date().toISOString().split('T')[0];
     const isHOUser = user?.role === 'Admin' || user?.role === 'SuperAdmin' || user?.role === 'Super Admin' || user?.role === 'HeadOffice' || user?.role === 'HO_Manager';
@@ -435,10 +458,6 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
 
         fetchNextShareConfig();
         fetchDropdowns(initialBranchId);
-        const timer = setTimeout(() => {
-            fetchData(initialBranchId);
-        }, 40);
-        return () => clearTimeout(timer);
     }, [draftApplication, editingDisbursement]);
 
     // Load Loan Disbursement in Passing Mode
@@ -594,76 +613,67 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
         }
     };
 
-    const fetchData = async (targetBranchId?: number) => {
-        setLoading(true);
+    const fetchPendingTrancheAccounts = async (targetBranchId?: number, forceRefresh = false) => {
+        const bId = targetBranchId ?? selectedBranchId;
+        if (!forceRefresh && trancheLoadedForBranchId === (bId || 0)) {
+            return accounts;
+        }
+
+        setLoadingTrancheAccounts(true);
         try {
-            const bId = targetBranchId ?? selectedBranchId;
-            const url = bId ? `/api/LoanDisbursements?branchId=${bId}&pageSize=0` : '/api/LoanDisbursements?pageSize=0';
+            const url = bId ? `/api/LoanAccounts/pending-tranches?branchId=${bId}` : '/api/LoanAccounts/pending-tranches';
             const res = await axios.get(url);
-            setDisbursements(Array.isArray(res.data) ? res.data : []);
+            const list: LoanAccount[] = Array.isArray(res.data) ? res.data : [];
+            setAccounts(list);
+            setTrancheLoadedForBranchId(bId || 0);
+            return list;
         } catch (err) {
-            console.error(err);
-            setDisbursements([]);
+            console.error('Failed to load pending tranche loan accounts:', err);
+            setAccounts([]);
+            return [];
         } finally {
-            setLoading(false);
+            setLoadingTrancheAccounts(false);
         }
     };
 
     const fetchDropdowns = async (targetBranchId?: number) => {
+        setLoading(true);
         try {
             const bId = targetBranchId ?? selectedBranchId;
-            axios.get('/api/Branches')
-                .then(res => setBranches(res.data || []))
-                .catch(err => console.error(err));
+            if (branches.length === 0) {
+                axios.get('/api/Branches')
+                    .then(res => setBranches(res.data || []))
+                    .catch(err => console.error(err));
+            }
 
-            axios.get('/api/Ledgers')
-                .then(res => {
-                    const data = res.data || [];
-                    setBankLedgers(filterBankAccountLedgers(data));
-                    setAllLedgers(data);
-                })
-                .catch(err => console.error(err));
+            if (allLedgers.length === 0) {
+                axios.get('/api/Ledgers')
+                    .then(res => {
+                        const data = res.data || [];
+                        setBankLedgers(filterBankAccountLedgers(data));
+                        setAllLedgers(data);
+                    })
+                    .catch(err => console.error(err));
+            }
 
-            const [appRes, accRes] = await Promise.all([
-                axios.get(bId ? `/api/LoanApplications/pending-disbursements?branchId=${bId}` : '/api/LoanApplications/pending-disbursements'),
-                axios.get(bId ? `/api/LoanAccounts?branchId=${bId}&lightweight=true` : '/api/LoanAccounts?lightweight=true')
-            ]);
+            const appRes = await axios.get(
+                bId ? `/api/LoanApplications/pending-disbursements?branchId=${bId}` : '/api/LoanApplications/pending-disbursements'
+            );
 
             // Pending applications are pre-filtered and enriched directly by the server
             const appsList = Array.isArray(appRes.data) ? appRes.data : [];
-            const accsList = Array.isArray(accRes.data) ? accRes.data : [];
-            const appsWithStatus: LoanApplication[] = appsList.map((a: any) => {
-                const linkedAcc = accsList.find((acc: any) => 
-                    (acc.loanApplicationID && acc.loanApplicationID === a.loanApplicationID) ||
-                    (acc.loanAccountNo && a.loanAccountNo && acc.loanAccountNo === a.loanAccountNo)
-                );
-                const accDisbursements = (linkedAcc && Array.isArray(linkedAcc.loanDisbursements)) ? linkedAcc.loanDisbursements : [];
-                const totalDisb = a.totalDisbursedAmount !== undefined 
-                    ? a.totalDisbursedAmount 
-                    : (accDisbursements.reduce((s: number, d: any) => s + (d.disbursementAmount || 0), 0));
-                
-                const pendingLimit = a.pendingSanctionedAmount !== undefined
+            const availableApps = appsList.filter((a: any) => {
+                const pending = a.pendingSanctionedAmount !== undefined
                     ? a.pendingSanctionedAmount
-                    : Math.max(0, (a.requestedAmount || 0) - totalDisb);
-
-                return {
-                    ...a,
-                    totalDisbursedAmount: totalDisb,
-                    pendingSanctionedAmount: pendingLimit,
-                    disbursementCount: a.disbursementCount !== undefined ? a.disbursementCount : accDisbursements.length,
-                    linkedLoanAccountID: a.linkedLoanAccountID || linkedAcc?.loanAccountID,
-                    loanAccountNo: a.loanAccountNo || linkedAcc?.loanAccountNo
-                };
+                    : Math.max(0, (a.requestedAmount || 0) - (a.totalDisbursedAmount || 0));
+                return pending > 0;
             });
-
-            // Filter applications that have pending sanctioned limit > 0
-            const availableApps = appsWithStatus.filter((a: any) => (a.pendingSanctionedAmount || 0) > 0);
             setApplications(availableApps);
-            const filteredAccs = (accRes.data || []).filter((a: any) => !a.isOpeningBalance && (!bId || a.branchID === bId));
-            setAccounts(filteredAccs);
             return availableApps;
         } catch (err) {
             console.error(err);
+        } finally {
+            setLoading(false);
         }
     };
 
@@ -889,13 +899,25 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                 memberId = acc.memberID || 0;
                 customerId = acc.customerID || acc.customer?.customerID || 0;
                 
-                const disbList = (Array.isArray(acc.loanDisbursements) && acc.loanDisbursements.length > 0)
-                    ? acc.loanDisbursements
-                    : (Array.isArray(disbursements) ? disbursements.filter(d => d.loanAccountID === acc.loanAccountID) : []);
-                alreadyDisb = disbList
-                    .reduce((sum: number, d: any) => sum + (d.disbursementAmount || 0), 0);
-                pendingLimit = Math.max(0, sancAmount - alreadyDisb);
-                trancheNo = disbList.length + 1;
+                if (acc.alreadyDisbursedAmount !== undefined && acc.pendingSanctionedAmount !== undefined) {
+                    alreadyDisb = acc.alreadyDisbursedAmount;
+                    pendingLimit = acc.pendingSanctionedAmount;
+                    trancheNo = acc.nextTrancheNo || ((acc.existingTrancheCount || 1) + 1);
+                } else {
+                    const disbList = Array.isArray(acc.loanDisbursements) ? acc.loanDisbursements : [];
+                    alreadyDisb = disbList.reduce((sum: number, d: any) => sum + (d.disbursementAmount || 0), 0);
+                    pendingLimit = Math.max(0, sancAmount - alreadyDisb);
+                    trancheNo = disbList.length + 1;
+                }
+
+                // Ensure FirstInstallmentDate defaults cleanly when opening a new tranche in a new financial year
+                const currentDisbDate = formData.disbursementDate || activeBusinessDate || new Date().toISOString().split('T')[0];
+                let effectiveFirstInstDate = acc.firstInstallmentDate;
+                if (!effectiveFirstInstDate) {
+                    const dDate = new Date(currentDisbDate);
+                    dDate.setMonth(dDate.getMonth() + 1);
+                    effectiveFirstInstDate = dDate.toISOString().split('T')[0];
+                }
 
                 setAlreadyDisbursedAmount(alreadyDisb);
                 setPendingSanctionedLimit(pendingLimit);
@@ -919,7 +941,7 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                     installmentAmount: acc.installmentAmount || 0,
                     installmentFrequency: acc.installmentFrequency || 'मासिक',
                     openingDate: acc.openingDate,
-                    firstInstallmentDate: acc.firstInstallmentDate,
+                    firstInstallmentDate: effectiveFirstInstDate,
                     maturityDate: acc.maturityDate,
                     status: "Active",
                     loanAccountNo: acc.loanAccountNo
@@ -1160,6 +1182,10 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
         setEditingId(d.loanDisbursementID);
         setSourceType('ExistingAccount');
         setSelectedSourceId(d.loanAccountID);
+        if (d.loanAccount) {
+            setAccounts(prev => prev.some(a => a.loanAccountID === d.loanAccountID) ? prev : [d.loanAccount!, ...prev]);
+        }
+        fetchPendingTrancheAccounts(d.branchID || selectedBranchId);
         setFormData({
             loanDisbursementID: d.loanDisbursementID,
             disbursementDate: new Date(d.disbursementDate).toISOString().split('T')[0],
@@ -1386,8 +1412,11 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                 }
             }
             
-            fetchData();
-            fetchDropdowns();
+            setTrancheLoadedForBranchId(null);
+            fetchDropdowns(effectiveBranchId || selectedBranchId);
+            if (sourceType === 'ExistingAccount') {
+                fetchPendingTrancheAccounts(effectiveBranchId || selectedBranchId, true);
+            }
             handleResetForm();
             setSuccessMessage(sMsg);
             if (shouldAlertPending) {
@@ -1518,14 +1547,63 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
         return [...appOptions, ...otherOptions];
     }, [applicantSavingAccounts, otherSavingAccounts]);
 
+    const applicationSelectOptions: SearchableSelectOption[] = useMemo(() => {
+        return applications
+            .filter(a => {
+                const pending = a.pendingSanctionedAmount !== undefined
+                    ? a.pendingSanctionedAmount
+                    : ((a.requestedAmount || 0) - (a.totalDisbursedAmount || 0));
+                return pending > 0;
+            })
+            .map(a => {
+                const borrower = a.customer;
+                const name = borrower ? `${borrower.firstName || ''} ${borrower.lastName || ''}`.trim() : (a.customerID ? `ग्राहक #${a.customerID}` : 'अर्जदार');
+                const cif = a.customer?.cifNo ? ` [CIF: ${a.customer.cifNo}]` : '';
+                const schemeName = a.loanRate?.shortName || a.loanRate?.loanType ? ` - ${a.loanRate.shortName ? `${a.loanRate.shortName} (${a.loanRate.loanType})` : a.loanRate.loanType}` : '';
+                const trancheTag = (a.disbursementCount || 0) > 0
+                    ? ` [टप्पा ${(a.disbursementCount || 0) + 1} | शिल्लक: ₹${(a.pendingSanctionedAmount || 0).toLocaleString('en-IN')}]`
+                    : ` - मंजूर: ₹${(a.requestedAmount || 0).toLocaleString('en-IN')}`;
+                return {
+                    value: a.loanApplicationID.toString(),
+                    label: `${name} (${a.applicationNo || a.loanApplicationID})${schemeName}${trancheTag}${cif}`
+                };
+            });
+    }, [applications]);
+
+    const existingAccountSelectOptions: SearchableSelectOption[] = useMemo(() => {
+        return accounts
+            .filter(a => {
+                if (editingId && selectedSourceId === a.loanAccountID) return true;
+                if (a.status === 'Closed') return false;
+                const pending = a.pendingSanctionedAmount !== undefined
+                    ? a.pendingSanctionedAmount
+                    : Math.max(0, (a.sanctionedAmount || 0) - (Array.isArray(a.loanDisbursements) ? a.loanDisbursements.reduce((s: number, d: any) => s + (d.disbursementAmount || 0), 0) : 0));
+                return pending > 0.01;
+            })
+            .map(a => {
+                const borrower = a.customer;
+                const name = (a.customerName || (borrower ? `${borrower.firstName || ''} ${borrower.lastName || ''}`.trim() : '') || (a.customerID ? `ग्राहक #${a.customerID}` : 'खातेदार')).trim();
+                const resolvedCif = a.cifNo || a.customer?.cifNo || '';
+                const cif = resolvedCif ? ` [CIF: ${resolvedCif}]` : '';
+                const legPart = a.legacyAccountNumber ? ` [जुने कर्ज: ${a.legacyAccountNumber}]` : '';
+                const obTag = a.isOpeningBalance ? ' [३१/०३ आरंभिक टप्पा]' : '';
+                const accDisbursed = a.alreadyDisbursedAmount !== undefined
+                    ? a.alreadyDisbursedAmount
+                    : (Array.isArray(a.loanDisbursements) ? a.loanDisbursements.reduce((s: number, d: any) => s + (d.disbursementAmount || 0), 0) : 0);
+                const pending = a.pendingSanctionedAmount !== undefined
+                    ? a.pendingSanctionedAmount
+                    : Math.max(0, (a.sanctionedAmount || 0) - accDisbursed);
+                return {
+                    value: a.loanAccountID.toString(),
+                    label: `${name} (${format14DigitDisplay(a.loanAccountNo)})${legPart}${obTag} - ${a.loanRate?.shortName || a.loanRate?.loanType || ''} - मंजूर: ₹${(a.sanctionedAmount || 0).toLocaleString('en-IN')} | यापूर्वी: ₹${accDisbursed.toLocaleString('en-IN')} | शिल्लक: ₹${pending.toLocaleString('en-IN')}${cif}`,
+                    badge: a.isOpeningBalance ? '३१/०३ OB' : undefined,
+                    badgeColor: a.isOpeningBalance ? 'amber' : undefined
+                };
+            });
+    }, [accounts, editingId, selectedSourceId]);
+
     const totalDeductionsAmount = Array.isArray(deductions) ? deductions.reduce((sum, d) => sum + (parseFloat(d.amount as any) || 0), 0) : 0;
     const isExceedingPendingLimit = Boolean((formData.disbursementAmount || 0) > (pendingSanctionedLimit > 0 ? pendingSanctionedLimit : (formData.sanctionedAmount || 0)));
-
-    // KPI Metrics calculation
-    const totalDisbursementsCount = Array.isArray(disbursements) ? disbursements.length : 0;
-    const totalSanctionedSum = Array.isArray(disbursements) ? disbursements.reduce((s, d) => s + (d.sanctionedAmount || 0), 0) : 0;
-    const totalDisbursedSum = Array.isArray(disbursements) ? disbursements.reduce((s, d) => s + (d.disbursementAmount || 0), 0) : 0;
-    const totalNetPaidSum = Array.isArray(disbursements) ? disbursements.reduce((s, d) => s + (d.netAmountPaid || 0), 0) : 0;
 
     return (
         <div ref={formContainerRef} className="p-3 max-w-7xl mx-auto space-y-3 font-sans text-xs">
@@ -1621,24 +1699,26 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
 
                     <button
                         type="button"
-                        onClick={() => {
-                            fetchData();
-                            setShowListModal(true);
-                        }}
+                        onClick={() => setShowListModal(true)}
                         className="px-3.5 py-1.5 bg-primary hover:opacity-90 text-white rounded-sm text-xs font-bold flex items-center gap-1.5 transition-all shadow-xs cursor-pointer"
                         title="सर्व नोंदवलेली कर्ज वाटप यादी पॉप-अप मध्ये पहा"
                     >
                         <Layers className="w-4 h-4" />
-                        <span>📋 नोंदवलेले वाटप पहा ({disbursements.length})</span>
+                        <span>📋 नोंदवलेले वाटप पहा</span>
                     </button>
 
                     <button
                         type="button"
-                        onClick={() => { fetchData(); fetchDropdowns(); }}
+                        onClick={() => {
+                            fetchDropdowns(selectedBranchId);
+                            if (sourceType === 'ExistingAccount' || trancheLoadedForBranchId !== null) {
+                                fetchPendingTrancheAccounts(selectedBranchId, true);
+                            }
+                        }}
                         className="p-1.5 bg-slate-50 hover:bg-slate-100 text-slate-600 border border-slate-300 rounded-sm cursor-pointer transition"
                         title="रिफ्रेश करा"
                     >
-                        <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+                        <RefreshCw className={`w-3.5 h-3.5 ${(loading || loadingTrancheAccounts) ? "animate-spin" : ""}`} />
                     </button>
                 </div>
             </div>
@@ -1711,51 +1791,6 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
             )}
 
             {/* ========================================================================= */}
-            {/* SUMMARY KPI CARDS (Matching LoanApplicationMaster.tsx)                     */}
-            {/* ========================================================================= */}
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
-                <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-                    <div className="p-2 bg-primary/10 text-primary border border-primary/20 rounded">
-                        <Landmark className="w-4 h-4" />
-                    </div>
-                    <div>
-                        <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">एकूण कर्ज वाटप</div>
-                        <div className="text-sm font-black text-gray-900">{totalDisbursementsCount}</div>
-                    </div>
-                </div>
-
-                <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-                    <div className="p-2 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded">
-                        <IndianRupee className="w-4 h-4" />
-                    </div>
-                    <div>
-                        <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">एकूण मंजूर मर्यादा</div>
-                        <div className="text-sm font-black text-emerald-800">₹{totalSanctionedSum.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
-                    </div>
-                </div>
-
-                <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-                    <div className="p-2 bg-orange-50 text-[#9A3412] border border-amber-200 rounded">
-                        <Banknote className="w-4 h-4" />
-                    </div>
-                    <div>
-                        <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">एकूण प्रत्यक्ष वाटप</div>
-                        <div className="text-sm font-black text-[#4A1410]">₹{totalDisbursedSum.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
-                    </div>
-                </div>
-
-                <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-                    <div className="p-2 bg-amber-50 text-amber-700 border border-amber-200 rounded">
-                        <Wallet className="w-4 h-4" />
-                    </div>
-                    <div>
-                        <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">एकूण निव्वळ प्रदान</div>
-                        <div className="text-sm font-black text-amber-800">₹{totalNetPaidSum.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
-                    </div>
-                </div>
-            </div>
-
-            {/* ========================================================================= */}
             {/* MAIN WORKSPACE: 2-COLUMN BALANCED FORM LAYOUT                             */}
             {/* ========================================================================= */}
             <div className="w-full bg-white p-2.5 sm:p-3 rounded-sm shadow-xs border border-gray-200">
@@ -1813,8 +1848,11 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                                             onChange={(e) => {
                                                 const newBid = parseInt(e.target.value, 10);
                                                 setSelectedBranchId(newBid);
-                                                fetchData(newBid);
+                                                setTrancheLoadedForBranchId(null);
                                                 fetchDropdowns(newBid);
+                                                if (sourceType === 'ExistingAccount') {
+                                                    fetchPendingTrancheAccounts(newBid, true);
+                                                }
                                                 if (sourceType === 'Application' || sourceType === 'Draft') {
                                                     fetchNextLoanAccountNo(newBid, newAccountData.loanRateID);
                                                 }
@@ -1851,6 +1889,9 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                                                         setAlreadyDisbursedAmount(0);
                                                         setPendingSanctionedLimit(0);
                                                         setCurrentTrancheNo(1);
+                                                        if (isExisting) {
+                                                            fetchPendingTrancheAccounts(selectedBranchId);
+                                                        }
                                                     }}
                                                     className="rounded-sm border-gray-300 text-primary focus:ring-primary w-3.5 h-3.5 cursor-pointer"
                                                 />
@@ -1869,56 +1910,18 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                                         />
                                     ) : (
                                         <SearchableSelect 
-                                            options={sourceType === 'Application' 
-                                                ? applications
-                                                    .filter(a => {
-                                                        const pending = a.pendingSanctionedAmount !== undefined 
-                                                            ? a.pendingSanctionedAmount 
-                                                            : ((a.requestedAmount || 0) - (a.totalDisbursedAmount || 0));
-                                                        return pending > 0;
-                                                    })
-                                                    .map(a => {
-                                                        const borrower = a.customer;
-                                                        const name = borrower ? `${borrower.firstName || ''} ${borrower.lastName || ''}`.trim() : (a.customerID ? `ग्राहक #${a.customerID}` : 'अर्जदार');
-                                                        const cif = a.customer?.cifNo ? ` [CIF: ${a.customer.cifNo}]` : '';
-                                                        const schemeName = a.loanRate?.shortName || a.loanRate?.loanType ? ` - ${a.loanRate.shortName ? `${a.loanRate.shortName} (${a.loanRate.loanType})` : a.loanRate.loanType}` : '';
-                                                        const trancheTag = (a.disbursementCount || 0) > 0 
-                                                            ? ` [टप्पा ${(a.disbursementCount || 0) + 1} | शिल्लक: ₹${(a.pendingSanctionedAmount || 0).toLocaleString('en-IN')}]` 
-                                                            : ` - मंजूर: ₹${(a.requestedAmount || 0).toLocaleString('en-IN')}`;
-                                                        return { 
-                                                            value: a.loanApplicationID.toString(), 
-                                                            label: `${name} (${a.applicationNo || a.loanApplicationID})${schemeName}${trancheTag}${cif}` 
-                                                        };
-                                                    })
-                                                : accounts
-                                                    .filter(a => {
-                                                        if (a.status === 'Closed') return false;
-                                                        const disbList = (Array.isArray(a.loanDisbursements) && a.loanDisbursements.length > 0)
-                                                            ? a.loanDisbursements
-                                                            : (Array.isArray(disbursements) ? disbursements.filter(d => d.loanAccountID === a.loanAccountID) : []);
-                                                        const accDisbursed = disbList.reduce((s: number, d: any) => s + (d.disbursementAmount || 0), 0);
-                                                        const pending = Math.max(0, (a.sanctionedAmount || 0) - accDisbursed);
-                                                        return pending > 0;
-                                                    })
-                                                    .map(a => {
-                                                        const borrower = a.customer;
-                                                        const name = borrower ? `${borrower.firstName || ''} ${borrower.lastName || ''}`.trim() : (a.customerID ? `ग्राहक #${a.customerID}` : 'खातेदार');
-                                                        const cif = a.customer?.cifNo ? ` [CIF: ${a.customer.cifNo}]` : '';
-                                                        const legPart = a.legacyAccountNumber ? ` [जुने कर्ज: ${a.legacyAccountNumber}]` : '';
-                                                        const disbList = (Array.isArray(a.loanDisbursements) && a.loanDisbursements.length > 0)
-                                                            ? a.loanDisbursements
-                                                            : (Array.isArray(disbursements) ? disbursements.filter(d => d.loanAccountID === a.loanAccountID) : []);
-                                                        const accDisbursed = disbList.reduce((s: number, d: any) => s + (d.disbursementAmount || 0), 0);
-                                                        const pending = Math.max(0, (a.sanctionedAmount || 0) - accDisbursed);
-                                                        return { 
-                                                            value: a.loanAccountID.toString(), 
-                                                            label: `${name} (${format14DigitDisplay(a.loanAccountNo)})${legPart} - ${a.loanRate?.shortName || a.loanRate?.loanType || ''} - मंजूर: ₹${(a.sanctionedAmount || 0).toLocaleString('en-IN')} | शिल्लक: ₹${pending.toLocaleString('en-IN')}${cif}` 
-                                                        };
-                                                    })
-                                            }
+                                            options={sourceType === 'Application' ? applicationSelectOptions : existingAccountSelectOptions}
                                             value={selectedSourceId.toString()} 
                                             onChange={handleSourceSelection} 
-                                            placeholder="-- अर्ज किंवा खाते निवडा --" 
+                                            placeholder={
+                                                sourceType === 'ExistingAccount' && loadingTrancheAccounts
+                                                    ? '⏳ पुढील टप्पा पात्र खाती लोड होत आहेत...'
+                                                    : (sourceType === 'ExistingAccount'
+                                                        ? (existingAccountSelectOptions.length === 0 && trancheLoadedForBranchId !== null
+                                                            ? '-- या शाखेत पुढील टप्पा बाकी असलेले खाते नाही --'
+                                                            : '-- विद्यमान कर्ज खाते निवडा (पुढील टप्पा) --')
+                                                        : '-- मंजूर कर्ज अर्ज निवडा --')
+                                            }
                                             className={`${inputClass} flex justify-between items-center text-left cursor-pointer`}
                                         />
                                     )}
@@ -2018,7 +2021,7 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                                                 <p className="text-[10px] text-red-600 font-bold mt-1 leading-tight flex items-start gap-1">
                                                     <span>⚠️</span>
                                                     <span>
-                                                        हा जुना क्र. '{duplicateLegacyAccount.legacyAccountNumber}' या योजनेत आधीच खाते {duplicateLegacyAccount.loanAccountNo} {duplicateLegacyAccount.customer ? `(${duplicateLegacyAccount.customer.firstName || ''} ${duplicateLegacyAccount.customer.lastName || ''})` : ''} साठी नोंदवला आहे!
+                                                        हा जुना क्र. '{duplicateLegacyAccount.legacyAccountNumber}' या योजनेत आधीच खाते {duplicateLegacyAccount.loanAccountNo} {duplicateLegacyAccount.customerName ? `(${duplicateLegacyAccount.customerName})` : (duplicateLegacyAccount.customer ? `(${duplicateLegacyAccount.customer.firstName || ''} ${duplicateLegacyAccount.customer.lastName || ''})` : '')} साठी नोंदवला आहे!
                                                     </span>
                                                 </p>
                                             )}
@@ -2521,14 +2524,11 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                         <div className="flex items-center gap-2">
                             <button
                                 type="button"
-                                onClick={() => {
-                                    fetchData();
-                                    setShowListModal(true);
-                                }}
+                                onClick={() => setShowListModal(true)}
                                 className="px-3 py-1.5 bg-white hover:bg-slate-100 text-slate-700 font-bold rounded-sm text-xs border border-slate-300 cursor-pointer shadow-2xs flex items-center gap-1.5 transition-all"
                             >
                                 <Layers className="w-3.5 h-3.5 text-slate-600" />
-                                <span>कर्ज वाटप यादी ({disbursements.length})</span>
+                                <span>कर्ज वाटप यादी</span>
                             </button>
 
                             <button
@@ -2912,7 +2912,13 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                 <LoanDistributionListModal 
                     onClose={() => setShowListModal(false)} 
                     onEdit={handleEdit} 
-                    onDelete={() => { fetchData(selectedBranchId); fetchDropdowns(selectedBranchId); }} 
+                    onDelete={() => {
+                        setTrancheLoadedForBranchId(null);
+                        fetchDropdowns(selectedBranchId);
+                        if (sourceType === 'ExistingAccount') {
+                            fetchPendingTrancheAccounts(selectedBranchId, true);
+                        }
+                    }} 
                 />
             )}
 

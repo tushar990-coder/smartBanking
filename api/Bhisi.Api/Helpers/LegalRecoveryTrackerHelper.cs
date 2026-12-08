@@ -93,7 +93,9 @@ namespace Bhisi.Api.Helpers
                     ? loan.LoanApplication.InterestRate
                     : (loan.LoanRate?.InterestRate ?? 0m));
 
-            decimal penalRate = loan.LoanRate?.OverdueInterestRate ?? 0m;
+            decimal penalRate = (loan.LoanRate != null && !loan.LoanRate.IsPenalInterestApplicable)
+                ? 0m
+                : Math.Max(0m, loan.LoanRate?.OverdueInterestRate ?? 0m);
 
             return new LoanMetadataSnapshot
             {

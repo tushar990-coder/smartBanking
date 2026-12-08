@@ -148,3 +148,34 @@ BEGIN
     );
     PRINT '  + Created table [FdClosureApprovals]';
 END
+
+-- 7. [LoanRates] Gold Loan Percentage Charge Parameters
+IF EXISTS (SELECT * FROM sys.tables WHERE name = 'LoanRates')
+BEGIN
+    IF COL_LENGTH('LoanRates', 'IsLockerRentApplicable') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [IsLockerRentApplicable] BIT NOT NULL CONSTRAINT [DF_Heal_LoanRates_IsLockerRent] DEFAULT 0;
+    IF COL_LENGTH('LoanRates', 'LockerRentRate') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [LockerRentRate] DECIMAL(9,4) NOT NULL CONSTRAINT [DF_Heal_LoanRates_LockerRentRate] DEFAULT 0;
+    IF COL_LENGTH('LoanRates', 'LockerRentBasis') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [LockerRentBasis] NVARCHAR(30) NOT NULL CONSTRAINT [DF_Heal_LoanRates_LockerRentBasis] DEFAULT N'AnnualDays';
+    IF COL_LENGTH('LoanRates', 'LockerRentLedgerID') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [LockerRentLedgerID] INT NULL;
+    IF COL_LENGTH('LoanRates', 'IsPenalInterestApplicable') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [IsPenalInterestApplicable] BIT NOT NULL CONSTRAINT [DF_Heal_LoanRates_IsPenalAppl] DEFAULT 1;
+    IF COL_LENGTH('LoanRates', 'IsNoticeFeeApplicable') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [IsNoticeFeeApplicable] BIT NOT NULL CONSTRAINT [DF_Heal_LoanRates_IsNoticeFee] DEFAULT 0;
+    IF COL_LENGTH('LoanRates', 'NoticeFeeRate') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [NoticeFeeRate] DECIMAL(9,4) NOT NULL CONSTRAINT [DF_Heal_LoanRates_NoticeFeeRate] DEFAULT 0;
+    IF COL_LENGTH('LoanRates', 'NoticeFeeBasis') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [NoticeFeeBasis] NVARCHAR(30) NOT NULL CONSTRAINT [DF_Heal_LoanRates_NoticeFeeBasis] DEFAULT N'FlatPrincipal';
+    IF COL_LENGTH('LoanRates', 'NoticeFeeLedgerID') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [NoticeFeeLedgerID] INT NULL;
+    IF COL_LENGTH('LoanRates', 'IsOtherIncomeApplicable') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [IsOtherIncomeApplicable] BIT NOT NULL CONSTRAINT [DF_Heal_LoanRates_IsOtherInc] DEFAULT 0;
+    IF COL_LENGTH('LoanRates', 'OtherIncomeRate') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [OtherIncomeRate] DECIMAL(9,4) NOT NULL CONSTRAINT [DF_Heal_LoanRates_OtherIncRate] DEFAULT 0;
+    IF COL_LENGTH('LoanRates', 'OtherIncomeBasis') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [OtherIncomeBasis] NVARCHAR(30) NOT NULL CONSTRAINT [DF_Heal_LoanRates_OtherIncBasis] DEFAULT N'AnnualDays';
+    IF COL_LENGTH('LoanRates', 'OtherIncomeLedgerID') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [OtherIncomeLedgerID] INT NULL;
+END

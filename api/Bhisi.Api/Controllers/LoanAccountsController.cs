@@ -83,20 +83,30 @@ namespace Bhisi.Api.Controllers
 
             // 2. Determine Next Legacy (Old) Account Number for the selected Loan Scheme
             string nextLegacyAccountNo = "1";
+            var existingLegacyAccounts = new List<object>();
             if (loanRateId.HasValue && loanRateId.Value > 0)
             {
-                var existingLegacyList = await _context.LoanAccounts
+                var rawLegacyRows = await _context.LoanAccounts
+                    .AsNoTracking()
                     .Where(a => a.BranchID == targetBranchId &&
                                 a.LoanRateID == loanRateId.Value &&
                                 a.LegacyAccountNumber != null &&
                                 a.LegacyAccountNumber != "")
-                    .Select(a => a.LegacyAccountNumber!)
+                    .Select(a => new
+                    {
+                        loanAccountID = a.LoanAccountID,
+                        loanAccountNo = a.LoanAccountNo ?? "",
+                        legacyAccountNumber = a.LegacyAccountNumber!,
+                        firstName = a.Customer != null ? a.Customer.FirstName : null,
+                        middleName = a.Customer != null ? a.Customer.MiddleName : null,
+                        lastName = a.Customer != null ? a.Customer.LastName : null
+                    })
                     .ToListAsync();
 
                 int maxLegacySeq = 0;
-                foreach (var legacyStr in existingLegacyList)
+                foreach (var row in rawLegacyRows)
                 {
-                    var trimmed = legacyStr.Trim();
+                    var trimmed = row.legacyAccountNumber.Trim();
                     if (int.TryParse(trimmed, out int numVal))
                     {
                         if (numVal > maxLegacySeq) maxLegacySeq = numVal;
@@ -109,6 +119,16 @@ namespace Bhisi.Api.Controllers
                             if (extractedVal > maxLegacySeq) maxLegacySeq = extractedVal;
                         }
                     }
+
+                    string custName = string.Join(" ", new[] { row.firstName, row.middleName, row.lastName }
+                        .Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
+                    existingLegacyAccounts.Add(new
+                    {
+                        row.loanAccountID,
+                        row.loanAccountNo,
+                        legacyAccountNumber = trimmed,
+                        customerName = custName
+                    });
                 }
 
                 if (maxLegacySeq > 0)
@@ -132,8 +152,245 @@ namespace Bhisi.Api.Controllers
                 formattedAccountNo = formattedNo,
                 displayAccountNo = formattedNo,
                 lastLegacyAccountNo = lastLegacyAccountNo,
-                nextLegacyAccountNo = nextLegacyAccountNo
+                nextLegacyAccountNo = nextLegacyAccountNo,
+                existingLegacyAccounts = existingLegacyAccounts
             });
+        }
+
+        public static (decimal AlreadyDisbursed, decimal PendingLimit, int ExistingTrancheCount) ComputeAccountTrancheProgress(
+            bool isOpeningBalance,
+            decimal sanctionedAmount,
+            decimal? openingPurePrincipalBalance,
+            decimal? openingPrincipalBalance,
+            decimal currentPrincipalBalance,
+            IEnumerable<(decimal Amount, bool IsObRow)> validDisbursements)
+        {
+            var list = validDisbursements?.ToList() ?? new List<(decimal Amount, bool IsObRow)>();
+            decimal disbTableSum = list.Sum(d => d.Amount);
+            int trancheCount = list.Count;
+            bool hasObRow = list.Any(d => d.IsObRow);
+
+            decimal alreadyDisbursed = disbTableSum;
+            if (isOpeningBalance && !hasObRow)
+            {
+                decimal fallbackObDisbursed = openingPurePrincipalBalance
+                    ?? openingPrincipalBalance
+                    ?? Math.Max(0m, currentPrincipalBalance - disbTableSum);
+                alreadyDisbursed = Math.Max(0m, fallbackObDisbursed) + disbTableSum;
+                trancheCount += 1;
+            }
+
+            decimal pendingLimit = Math.Max(0m, Math.Round(sanctionedAmount - alreadyDisbursed, 2, MidpointRounding.AwayFromZero));
+            return (
+                Math.Round(alreadyDisbursed, 2, MidpointRounding.AwayFromZero),
+                pendingLimit,
+                Math.Max(1, trancheCount)
+            );
+        }
+
+        // GET: api/LoanAccounts/pending-tranches?branchId=1
+        [HttpGet("pending-tranches")]
+        public async Task<ActionResult<IEnumerable<object>>> GetPendingTrancheAccounts([FromQuery] int? branchId = null)
+        {
+            string? branchClaim = User?.FindFirst("BranchID")?.Value ?? User?.FindFirst("branchId")?.Value;
+            int.TryParse(branchClaim, out int userBranchId);
+            bool isHO = User.IsHeadOfficeAdmin();
+
+            int? effectiveBranchId = User != null ? User.ResolveOptionalBranchId(branchId) : branchId;
+            if (!isHO && User?.Identity?.IsAuthenticated == true)
+            {
+                effectiveBranchId = userBranchId > 0 ? userBranchId : User.GetOperatingBranchId();
+            }
+
+            // Step 1: Ultra-fast numeric scan without heavy Customer/Guarantor joins
+            var baseQuery = _context.LoanAccounts
+                .AsNoTracking()
+                .Where(l => l.Status == "Active" && l.SanctionedAmount > 0);
+
+            if (effectiveBranchId.HasValue && effectiveBranchId.Value > 0)
+            {
+                baseQuery = baseQuery.Where(l => l.BranchID == effectiveBranchId.Value);
+            }
+
+            var candidateRows = await baseQuery
+                .Select(l => new
+                {
+                    l.LoanAccountID,
+                    l.SanctionedAmount,
+                    l.IsOpeningBalance,
+                    l.OpeningPurePrincipalBalance,
+                    l.OpeningPrincipalBalance,
+                    l.PrincipalBalance
+                })
+                .ToListAsync();
+
+            if (candidateRows.Count == 0)
+            {
+                return Ok(Array.Empty<object>());
+            }
+
+            var candidateIds = candidateRows.Select(c => c.LoanAccountID).ToList();
+            var disbMap = new Dictionary<int, List<(decimal Amount, bool IsObRow)>>();
+            for (int i = 0; i < candidateIds.Count; i += 1000)
+            {
+                var chunk = candidateIds.Skip(i).Take(1000).ToList();
+                var disbs = await _context.LoanDisbursements
+                    .AsNoTracking()
+                    .Where(d => chunk.Contains(d.LoanAccountID) &&
+                                (d.Voucher == null || (d.Voucher.Status != "Rejected" && d.Voucher.Status != "Cancelled")))
+                    .Select(d => new
+                    {
+                        d.LoanAccountID,
+                        d.DisbursementAmount,
+                        IsObRow = d.PaymentMode == "Opening Balance" || (d.Remarks != null && d.Remarks.Contains("Opening Balance"))
+                    })
+                    .ToListAsync();
+
+                foreach (var d in disbs)
+                {
+                    if (!disbMap.TryGetValue(d.LoanAccountID, out var list))
+                        disbMap[d.LoanAccountID] = list = new List<(decimal Amount, bool IsObRow)>();
+                    list.Add((d.DisbursementAmount, d.IsObRow));
+                }
+            }
+
+            var progressByAccountId = new Dictionary<int, (decimal AlreadyDisbursed, decimal PendingLimit, int ExistingTrancheCount)>();
+            foreach (var c in candidateRows)
+            {
+                disbMap.TryGetValue(c.LoanAccountID, out var validDisbs);
+                var progress = ComputeAccountTrancheProgress(
+                    c.IsOpeningBalance,
+                    c.SanctionedAmount,
+                    c.OpeningPurePrincipalBalance,
+                    c.OpeningPrincipalBalance,
+                    c.PrincipalBalance,
+                    validDisbs ?? Enumerable.Empty<(decimal Amount, bool IsObRow)>());
+
+                if (progress.PendingLimit > 0.01m)
+                {
+                    progressByAccountId[c.LoanAccountID] = progress;
+                }
+            }
+
+            if (progressByAccountId.Count == 0)
+            {
+                return Ok(Array.Empty<object>());
+            }
+
+            // Step 2: Fetch rich display details ONLY for the 1..N accounts that actually have pending tranche limit > 0
+            var eligibleIds = progressByAccountId.Keys.ToList();
+            var details = await _context.LoanAccounts
+                .AsNoTracking()
+                .Where(l => eligibleIds.Contains(l.LoanAccountID))
+                .Select(l => new
+                {
+                    l.LoanAccountID,
+                    l.LoanAccountNo,
+                    l.LegacyAccountNumber,
+                    l.BranchID,
+                    l.IsOpeningBalance,
+                    l.OpeningDate,
+                    l.FirstInstallmentDate,
+                    l.MaturityDate,
+                    l.CustomerID,
+                    l.MemberID,
+                    l.CoCustomerID,
+                    l.CoCustomer2ID,
+                    l.Guarantor1CustomerID,
+                    l.Guarantor2CustomerID,
+                    l.SecurityDetails,
+                    l.SecurityValue,
+                    l.SanctionedAmount,
+                    l.PrincipalBalance,
+                    l.InterestRate,
+                    l.DurationMonths,
+                    l.NoOfInstallments,
+                    l.InstallmentAmount,
+                    l.InstallmentFrequency,
+                    l.LoanRateID,
+                    l.Status,
+                    CustFirst = l.Customer != null ? l.Customer.FirstName : null,
+                    CustMiddle = l.Customer != null ? l.Customer.MiddleName : null,
+                    CustLast = l.Customer != null ? l.Customer.LastName : null,
+                    CustCif = l.Customer != null ? l.Customer.CIFNo : null,
+                    G1First = l.Guarantor1Customer != null ? l.Guarantor1Customer.FirstName : null,
+                    G1Last = l.Guarantor1Customer != null ? l.Guarantor1Customer.LastName : null,
+                    G2First = l.Guarantor2Customer != null ? l.Guarantor2Customer.FirstName : null,
+                    G2Last = l.Guarantor2Customer != null ? l.Guarantor2Customer.LastName : null,
+                    RateLoanType = l.LoanRate != null ? l.LoanRate.LoanType : null,
+                    RateShortName = l.LoanRate != null ? l.LoanRate.ShortName : null,
+                    RateMethod = l.LoanRate != null ? l.LoanRate.InterestCalculationMethod : null,
+                    RateInstType = l.LoanRate != null ? l.LoanRate.LoanInstallmentType : null
+                })
+                .OrderByDescending(l => l.OpeningDate)
+                .ThenByDescending(l => l.LoanAccountID)
+                .ToListAsync();
+
+            var response = details.Select(l =>
+            {
+                var prog = progressByAccountId[l.LoanAccountID];
+                string custName = string.Join(" ", new[] { l.CustFirst, l.CustMiddle, l.CustLast }
+                    .Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
+                string g1Name = string.Join(" ", new[] { l.G1First, l.G1Last }
+                    .Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
+                string g2Name = string.Join(" ", new[] { l.G2First, l.G2Last }
+                    .Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
+
+                return (object)new
+                {
+                    loanAccountID = l.LoanAccountID,
+                    loanAccountNo = l.LoanAccountNo ?? "",
+                    legacyAccountNumber = l.LegacyAccountNumber ?? "",
+                    branchID = l.BranchID,
+                    isOpeningBalance = l.IsOpeningBalance,
+                    openingDate = l.OpeningDate,
+                    firstInstallmentDate = l.FirstInstallmentDate,
+                    maturityDate = l.MaturityDate,
+                    customerID = l.CustomerID,
+                    memberID = l.MemberID,
+                    coCustomerID = l.CoCustomerID,
+                    coCustomer2ID = l.CoCustomer2ID,
+                    guarantor1CustomerID = l.Guarantor1CustomerID,
+                    guarantor2CustomerID = l.Guarantor2CustomerID,
+                    securityDetails = l.SecurityDetails,
+                    securityValue = l.SecurityValue,
+                    sanctionedAmount = l.SanctionedAmount,
+                    principalBalance = l.PrincipalBalance,
+                    alreadyDisbursedAmount = prog.AlreadyDisbursed,
+                    pendingSanctionedAmount = prog.PendingLimit,
+                    existingTrancheCount = prog.ExistingTrancheCount,
+                    nextTrancheNo = prog.ExistingTrancheCount + 1,
+                    interestRate = l.InterestRate,
+                    durationMonths = l.DurationMonths,
+                    noOfInstallments = l.NoOfInstallments,
+                    installmentAmount = l.InstallmentAmount,
+                    installmentFrequency = l.InstallmentFrequency,
+                    loanRateID = l.LoanRateID,
+                    status = l.Status,
+                    customerName = custName,
+                    cifNo = l.CustCif ?? "",
+                    customer = new
+                    {
+                        customerID = l.CustomerID,
+                        firstName = l.CustFirst ?? "",
+                        middleName = l.CustMiddle ?? "",
+                        lastName = l.CustLast ?? "",
+                        cifNo = l.CustCif ?? ""
+                    },
+                    guarantor1Customer = string.IsNullOrEmpty(g1Name) ? null : new { firstName = l.G1First ?? "", lastName = l.G1Last ?? "" },
+                    guarantor2Customer = string.IsNullOrEmpty(g2Name) ? null : new { firstName = l.G2First ?? "", lastName = l.G2Last ?? "" },
+                    loanRate = new
+                    {
+                        loanRateID = l.LoanRateID,
+                        loanType = l.RateLoanType ?? "",
+                        shortName = l.RateShortName ?? "",
+                        interestCalculationMethod = l.RateMethod ?? "",
+                        loanInstallmentType = l.RateInstType ?? ""
+                    }
+                };
+            }).ToList();
+
+            return Ok(response);
         }
 
         // GET: api/LoanAccounts
@@ -283,6 +540,7 @@ namespace Bhisi.Api.Controllers
             var march31Date = new DateTime(march31Year, 3, 31);
 
             var allDisbursements = await _context.LoanDisbursements
+                .Include(d => d.Voucher)
                 .Where(d => d.LoanAccountID == id)
                 .OrderBy(d => d.DisbursementDate)
                 .ThenBy(d => d.LoanDisbursementID)
@@ -303,6 +561,7 @@ namespace Bhisi.Api.Controllers
 
             // Retrieve all collections for this loan account for live schedule tracking
             var collections = await _context.LoanCollections
+                .Include(c => c.Voucher)
                 .Where(c => c.LoanAccountID == id)
                 .OrderBy(c => c.CollectionDate)
                 .ThenBy(c => c.LoanCollectionID)
@@ -488,6 +747,18 @@ namespace Bhisi.Api.Controllers
                 effectiveSchedules,
                 effectiveAsOfDate);
 
+            bool isGoldScheme = Helpers.GoldLoanChargeHelper.IsGoldLoanScheme(account.LoanRate);
+            var autoSchemeCharges = isGoldScheme
+                ? await Helpers.GoldLoanChargeHelper.ComputeAutoSchemeChargesAsync(
+                    _context,
+                    account,
+                    account.LoanRate,
+                    penalSnapshot,
+                    allDisbursements,
+                    collections,
+                    effectiveAsOfDate)
+                : new List<GoldLoanAutoChargeDto>();
+
             var dto = new AccountDetailsAndScheduleDto
             {
                 SanctionedAmount = account.SanctionedAmount,
@@ -516,6 +787,9 @@ namespace Bhisi.Api.Controllers
                 PenalGraceDays = penalSnapshot.GraceDays,
                 PenalInterestBasis = penalSnapshot.PenalBasis,
                 AllowManualPenalInRecovery = account.LoanRate?.AllowManualPenalInRecovery ?? true,
+                IsGoldLoanScheme = isGoldScheme,
+                IsPenalInterestApplicable = account.LoanRate?.IsPenalInterestApplicable ?? true,
+                AutoSchemeCharges = autoSchemeCharges,
                 RecoveryExpenseBreakdown = allRecoveryExpenses
                     .Where(e => e.Voucher == null || (e.Voucher.Status != "Rejected" && e.Voucher.Status != "Cancelled"))
                     .Select(e => new LoanRecoveryExpenseBreakdownDto
@@ -2887,6 +3161,7 @@ namespace Bhisi.Api.Controllers
                     var loanAccount = new LoanAccount
                     {
                         BranchID = 1, // Default branch
+                        CustomerID = customer?.CustomerID,
                         MemberID = member.MemberID,
                         LoanRateID = loanRate.LoanRateID,
                         LoanAccountNo = row.LoanAccountNo,
@@ -2895,6 +3170,11 @@ namespace Bhisi.Api.Controllers
                         FirstInstallmentDate = row.FirstInstallmentDate,
                         SanctionedAmount = row.SanctionedAmount,
                         PrincipalBalance = row.PrincipalBalance,
+                        PurePrincipalBalance = row.PrincipalBalance,
+                        OpeningPrincipalBalance = row.PrincipalBalance,
+                        OpeningPurePrincipalBalance = row.PrincipalBalance,
+                        OpeningInterestBalance = row.InterestBalance,
+                        OpeningOverdueInterestBalance = row.OverdueInterestBalance,
                         InterestBalance = row.InterestBalance,
                         OverdueInterestBalance = row.OverdueInterestBalance,
                         DurationMonths = row.DurationMonths,
@@ -2909,14 +3189,18 @@ namespace Bhisi.Api.Controllers
                     _context.LoanAccounts.Add(loanAccount);
                     await _context.SaveChangesAsync(); // To get the ID
 
-                    // 5. Create Dummy Disbursement (No voucher)
+                    // 5. Create Dummy Disbursement (No voucher) — preserve partial Tranche 1 DisbursedAmount if supplied
+                    decimal importedDisbAmount = (row.DisbursedAmount.HasValue && row.DisbursedAmount.Value > 0)
+                        ? row.DisbursedAmount.Value
+                        : loanAccount.SanctionedAmount;
+
                     var disbursement = new LoanDisbursement
                     {
                         LoanAccountID = loanAccount.LoanAccountID,
                         DisbursementDate = loanAccount.OpeningDate,
                         SanctionedAmount = loanAccount.SanctionedAmount,
-                        DisbursementAmount = loanAccount.SanctionedAmount,
-                        NetAmountPaid = loanAccount.SanctionedAmount,
+                        DisbursementAmount = importedDisbAmount,
+                        NetAmountPaid = importedDisbAmount,
                         PaymentMode = "Opening Balance",
                         Remarks = "Imported Opening Balance",
                         LoanInstallmentType = loanRate.LoanInstallmentType
@@ -3028,7 +3312,9 @@ namespace Bhisi.Api.Controllers
                 var currentRate = acc.LoanRate ?? (schemeRates.TryGetValue(acc.LoanRateID, out var sr) ? sr : null);
                 decimal calculatedPenalInterest = 0m;
                 int penalDaysAccrued = 0;
-                decimal penalRate = Math.Max(0m, currentRate?.OverdueInterestRate ?? 0m);
+                decimal penalRate = (currentRate != null && !currentRate.IsPenalInterestApplicable)
+                    ? 0m
+                    : Math.Max(0m, currentRate?.OverdueInterestRate ?? 0m);
                 if (request.IncludePenalInterest)
                 {
                     var accScheds = schedulesByAccount.TryGetValue(acc.LoanAccountID, out var foundScheds) && foundScheds.Any()
@@ -3414,6 +3700,7 @@ namespace Bhisi.Api.Controllers
         public DateTime OpeningDate { get; set; }
         public DateTime? FirstInstallmentDate { get; set; }
         public decimal SanctionedAmount { get; set; }
+        public decimal? DisbursedAmount { get; set; }
         public decimal PrincipalBalance { get; set; }
         public decimal InterestBalance { get; set; }
         public decimal OverdueInterestBalance { get; set; }

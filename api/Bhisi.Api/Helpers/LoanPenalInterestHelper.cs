@@ -106,7 +106,9 @@ namespace Bhisi.Api.Helpers
 
             int overdueDays = overdueSinceDate.HasValue ? Math.Max(0, (target - overdueSinceDate.Value).Days) : 0;
 
-            decimal penalRate = Math.Max(0m, loanRate?.OverdueInterestRate ?? 0m);
+            decimal penalRate = (loanRate != null && !loanRate.IsPenalInterestApplicable)
+                ? 0m
+                : Math.Max(0m, loanRate?.OverdueInterestRate ?? 0m);
             int graceDays = Math.Max(0, loanRate?.PenalInterestGraceDays ?? 0);
             string penalBasis = NormalizePenalInterestBasis(loanRate?.PenalInterestBasis);
             decimal postedPenal = Math.Max(0m, loan.OverdueInterestBalance);

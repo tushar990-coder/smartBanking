@@ -1995,7 +1995,10 @@ export default function LoanOpeningBalanceMaster() {
               </div>
               <div>
                 <label className={labelClass}>कर्ज वाटप रक्कम (₹) *</label>
-                <input type="number" step="0.01" name="disbursedAmount" value={formData.disbursedAmount} onChange={handleChange} onFocus={(e) => e.target.select()} className={`${inputClass} font-bold text-[#4A1410] bg-orange-50/40 border-amber-300`} placeholder="0.00" title="प्रत्यक्ष वाटप केलेली रक्कम (व्याज व हप्ता गणनेचा आधार)" />
+                <input type="number" step="0.01" name="disbursedAmount" value={formData.disbursedAmount} onChange={handleChange} onFocus={(e) => e.target.select()} className={`${inputClass} font-bold text-[#4A1410] bg-orange-50/40 border-amber-300`} placeholder="0.00" title="प्रत्यक्ष वाटप केलेली रक्कम (पहिलाच टप्पा वाटप झाला असल्यास ३१/०३ पर्यंतची प्रत्यक्ष वाटप रक्कम भरा, म्हणजे उर्वरित टप्पा नवीन वर्षात वाटप करता येईल)" />
+                <span className="block text-[9.5px] text-[#7A5045] mt-0.5 leading-tight">
+                  टप्प्याचे कर्ज असल्यास ३१/०३ पर्यंत झालेले प्रत्यक्ष वाटप भरा (पुढील टप्पा नवीन वर्षात वाटप करता येईल)
+                </span>
               </div>
               <div>
                 <label className={labelClass}>कर्ज वाटप दिनांक *</label>

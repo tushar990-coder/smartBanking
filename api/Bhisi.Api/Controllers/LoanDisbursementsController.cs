@@ -218,13 +218,30 @@ namespace Bhisi.Api.Controllers
                 }
                 disbursement.SanctionedAmount = sanctionedLimit;
 
-                // Check already disbursed amount
+                // Check already disbursed amount (SSOT across both current-year & 31/03 Opening Balance multi-tranche loans)
                 decimal alreadyDisbursed = 0;
                 if (existingLoanAcc != null)
                 {
-                    alreadyDisbursed = await _context.LoanDisbursements
-                        .Where(d => d.LoanAccountID == existingLoanAcc.LoanAccountID)
-                        .SumAsync(d => d.DisbursementAmount);
+                    var existingValidDisbs = await _context.LoanDisbursements
+                        .AsNoTracking()
+                        .Where(d => d.LoanAccountID == existingLoanAcc.LoanAccountID &&
+                                    (d.Voucher == null || (d.Voucher.Status != "Rejected" && d.Voucher.Status != "Cancelled")))
+                        .Select(d => new
+                        {
+                            d.DisbursementAmount,
+                            IsObRow = d.PaymentMode == "Opening Balance" || (d.Remarks != null && d.Remarks.Contains("Opening Balance"))
+                        })
+                        .ToListAsync();
+
+                    var trancheProgress = LoanAccountsController.ComputeAccountTrancheProgress(
+                        existingLoanAcc.IsOpeningBalance,
+                        sanctionedLimit,
+                        existingLoanAcc.OpeningPurePrincipalBalance,
+                        existingLoanAcc.OpeningPrincipalBalance,
+                        existingLoanAcc.PrincipalBalance,
+                        existingValidDisbs.Select(x => (x.DisbursementAmount, x.IsObRow)));
+
+                    alreadyDisbursed = trancheProgress.AlreadyDisbursed;
                 }
 
                 decimal pendingLimit = Math.Max(0, sanctionedLimit - alreadyDisbursed);
@@ -330,9 +347,50 @@ namespace Bhisi.Api.Controllers
                             gold.LoanAccountID = existingLoanAcc.LoanAccountID;
                         }
                     }
+                    // Lock immutable 31/03 Opening Balance snapshot columns BEFORE adding a subsequent post-opening tranche
+                    if (existingLoanAcc.IsOpeningBalance)
+                    {
+                        if (!existingLoanAcc.OpeningPrincipalBalance.HasValue)
+                        {
+                            existingLoanAcc.OpeningPrincipalBalance = existingLoanAcc.PrincipalBalance;
+                        }
+                        if (!existingLoanAcc.OpeningPurePrincipalBalance.HasValue)
+                        {
+                            existingLoanAcc.OpeningPurePrincipalBalance = existingLoanAcc.PurePrincipalBalance > 0m
+                                ? existingLoanAcc.PurePrincipalBalance
+                                : Math.Max(0m, existingLoanAcc.PrincipalBalance - existingLoanAcc.CapitalizedInterestAmount);
+                        }
+                        if (!existingLoanAcc.OpeningCapitalizedInterestAmount.HasValue)
+                        {
+                            existingLoanAcc.OpeningCapitalizedInterestAmount = existingLoanAcc.CapitalizedInterestAmount;
+                        }
+                        if (!existingLoanAcc.OpeningInterestBalance.HasValue)
+                        {
+                            existingLoanAcc.OpeningInterestBalance = existingLoanAcc.InterestBalance;
+                        }
+                        if (!existingLoanAcc.OpeningOverdueInterestBalance.HasValue)
+                        {
+                            existingLoanAcc.OpeningOverdueInterestBalance = existingLoanAcc.OverdueInterestBalance;
+                        }
+                        if (!existingLoanAcc.OpeningInterestProvisionBalance.HasValue)
+                        {
+                            existingLoanAcc.OpeningInterestProvisionBalance = existingLoanAcc.InterestProvisionBalance;
+                        }
+                    }
+
+                    decimal currentPureBeforeTranche = existingLoanAcc.PurePrincipalBalance > 0m
+                        ? existingLoanAcc.PurePrincipalBalance
+                        : Math.Max(0m, existingLoanAcc.PrincipalBalance - existingLoanAcc.CapitalizedInterestAmount - existingLoanAcc.CapitalizedRecoveryCharges);
+
+                    existingLoanAcc.PurePrincipalBalance = currentPureBeforeTranche + disbursement.DisbursementAmount;
                     existingLoanAcc.PrincipalBalance += disbursement.DisbursementAmount;
-                    existingLoanAcc.OpeningDate = cleanDate; // Update last active disbursement date
-                    existingLoanAcc.LoanDisbursementDate = cleanDate;
+
+                    // CRITICAL: Never overwrite existingLoanAcc.OpeningDate on subsequent tranche disbursement!
+                    // Overwriting OpeningDate corrupts 31/03 Opening Balance & As-Of snapshots and schedule due-date guards.
+                    if (!existingLoanAcc.IsOpeningBalance && !existingLoanAcc.LoanDisbursementDate.HasValue)
+                    {
+                        existingLoanAcc.LoanDisbursementDate = cleanDate;
+                    }
                     
                     if (existingLoanAcc.SanctionedAmount <= 0)
                     {
@@ -505,6 +563,7 @@ namespace Bhisi.Api.Controllers
 
                     disbursement.LoanAccount.SanctionedAmount = sanctionedLimit;
                     disbursement.LoanAccount.PrincipalBalance = disbursement.DisbursementAmount;
+                    disbursement.LoanAccount.PurePrincipalBalance = disbursement.DisbursementAmount;
 
                     _context.LoanAccounts.Add(disbursement.LoanAccount);
                     await _context.SaveChangesAsync();

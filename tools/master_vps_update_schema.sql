@@ -8209,6 +8209,38 @@ BEGIN
 END
 GO
 
+IF OBJECT_ID(N'[dbo].[LoanRates]', N'U') IS NOT NULL
+BEGIN
+    IF COL_LENGTH(N'[dbo].[LoanRates]', N'IsLockerRentApplicable') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [IsLockerRentApplicable] BIT NOT NULL CONSTRAINT [DF_LoanRates_IsLockerRentApplicable] DEFAULT 0;
+    IF COL_LENGTH(N'[dbo].[LoanRates]', N'LockerRentRate') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [LockerRentRate] DECIMAL(9,4) NOT NULL CONSTRAINT [DF_LoanRates_LockerRentRate] DEFAULT 0;
+    IF COL_LENGTH(N'[dbo].[LoanRates]', N'LockerRentBasis') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [LockerRentBasis] NVARCHAR(30) NOT NULL CONSTRAINT [DF_LoanRates_LockerRentBasis] DEFAULT N'AnnualDays';
+    IF COL_LENGTH(N'[dbo].[LoanRates]', N'LockerRentLedgerID') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [LockerRentLedgerID] INT NULL;
+    IF COL_LENGTH(N'[dbo].[LoanRates]', N'IsPenalInterestApplicable') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [IsPenalInterestApplicable] BIT NOT NULL CONSTRAINT [DF_LoanRates_IsPenalInterestApplicable] DEFAULT 1;
+    IF COL_LENGTH(N'[dbo].[LoanRates]', N'IsNoticeFeeApplicable') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [IsNoticeFeeApplicable] BIT NOT NULL CONSTRAINT [DF_LoanRates_IsNoticeFeeApplicable] DEFAULT 0;
+    IF COL_LENGTH(N'[dbo].[LoanRates]', N'NoticeFeeRate') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [NoticeFeeRate] DECIMAL(9,4) NOT NULL CONSTRAINT [DF_LoanRates_NoticeFeeRate] DEFAULT 0;
+    IF COL_LENGTH(N'[dbo].[LoanRates]', N'NoticeFeeBasis') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [NoticeFeeBasis] NVARCHAR(30) NOT NULL CONSTRAINT [DF_LoanRates_NoticeFeeBasis] DEFAULT N'FlatPrincipal';
+    IF COL_LENGTH(N'[dbo].[LoanRates]', N'NoticeFeeLedgerID') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [NoticeFeeLedgerID] INT NULL;
+    IF COL_LENGTH(N'[dbo].[LoanRates]', N'IsOtherIncomeApplicable') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [IsOtherIncomeApplicable] BIT NOT NULL CONSTRAINT [DF_LoanRates_IsOtherIncomeApplicable] DEFAULT 0;
+    IF COL_LENGTH(N'[dbo].[LoanRates]', N'OtherIncomeRate') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [OtherIncomeRate] DECIMAL(9,4) NOT NULL CONSTRAINT [DF_LoanRates_OtherIncomeRate] DEFAULT 0;
+    IF COL_LENGTH(N'[dbo].[LoanRates]', N'OtherIncomeBasis') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [OtherIncomeBasis] NVARCHAR(30) NOT NULL CONSTRAINT [DF_LoanRates_OtherIncomeBasis] DEFAULT N'AnnualDays';
+    IF COL_LENGTH(N'[dbo].[LoanRates]', N'OtherIncomeLedgerID') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [OtherIncomeLedgerID] INT NULL;
+    PRINT '-> Verified Gold Loan percentage charge parameters on [dbo].[LoanRates].';
+END
+GO
+
 PRINT '  [SUCCESS] SMARTBANKING VPS DATABASE UPDATE COMPLETED WITH ZERO LOSS!  ';
 PRINT '========================================================================';
 GO

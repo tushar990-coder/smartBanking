@@ -79,7 +79,18 @@ interface SavingAccountOption {
   status: string;
 }
 
+interface CustomerAllocation {
+  id: string;
+  customerID: number | '';
+  amount: number;
+}
+
+let voucherRowUidCounter = 1;
+const createVoucherRowId = () => `vrow-${Date.now()}-${voucherRowUidCounter++}`;
+const createCustomerAllocId = () => `calloc-${Date.now()}-${voucherRowUidCounter++}`;
+
 interface VoucherDetail {
+  _rowId?: string;
   ledgerID: number;
   drCr: 'Dr' | 'Cr';
   amount: number;
@@ -89,6 +100,7 @@ interface VoucherDetail {
   ledgerPath?: string;
   isLocked?: boolean;
   customerID?: number | '';
+  customerAllocations?: CustomerAllocation[];
   savingAccountID?: number | '';
   savingAccount?: SavingAccountSummary | null;
   chargeLoanAccountID?: number | '';
@@ -617,9 +629,12 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
     const sel = primaryLId > 0 ? ledgersList.find(l => l.ledgerID === primaryLId) : undefined;
 
     if (type === 'Receipt') {
+      const r0 = createVoucherRowId();
+      const r1 = createVoucherRowId();
       setDetails([
-        { ledgerID: 0, drCr: 'Cr', amount: 0, searchQuery: '' },
+        { _rowId: r0, ledgerID: 0, drCr: 'Cr', amount: 0, searchQuery: '', customerAllocations: [] },
         {
+          _rowId: r1,
           ledgerID: primaryLId,
           drCr: 'Dr',
           amount: 0,
@@ -629,11 +644,14 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
         }
       ]);
       if (primaryLId > 0) {
-        fetchLedgerBalanceAndPath(primaryLId, 1);
+        fetchLedgerBalanceAndPath(primaryLId, 1, r1);
       }
     } else if (type === 'Payment') {
+      const r0 = createVoucherRowId();
+      const r1 = createVoucherRowId();
       setDetails([
         {
+          _rowId: r0,
           ledgerID: primaryLId,
           drCr: 'Cr',
           amount: 0,
@@ -641,15 +659,15 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
           searchQuery: sel?.ledgerName || '',
           accountType: sel?.accountType || ''
         },
-        { ledgerID: 0, drCr: 'Dr', amount: 0, searchQuery: '' }
+        { _rowId: r1, ledgerID: 0, drCr: 'Dr', amount: 0, searchQuery: '', customerAllocations: [] }
       ]);
       if (primaryLId > 0) {
-        fetchLedgerBalanceAndPath(primaryLId, 0);
+        fetchLedgerBalanceAndPath(primaryLId, 0, r0);
       }
     } else {
       setDetails([
-        { ledgerID: 0, drCr: 'Cr', amount: 0, searchQuery: '' },
-        { ledgerID: 0, drCr: 'Dr', amount: 0, searchQuery: '' }
+        { _rowId: createVoucherRowId(), ledgerID: 0, drCr: 'Cr', amount: 0, searchQuery: '', customerAllocations: [] },
+        { _rowId: createVoucherRowId(), ledgerID: 0, drCr: 'Dr', amount: 0, searchQuery: '', customerAllocations: [] }
       ]);
     }
   };
@@ -662,10 +680,10 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
     fetchSavingAccounts(newBranchId);
     fetchLoanAccountsForCharges(newBranchId);
 
-    // शाखा बदलल्यावर मागील शाखेची बचत व कर्ज खाते लिंक काढून टाका (Same-Branch सुरक्षा)
+    // शाखा बदलल्यावर मागील शाखेची बचत, कर्ज व खातेदार लिंक काढून टाका (Same-Branch सुरक्षा)
     setDetails(prev =>
-      prev.map(d => (d.savingAccountID || d.chargeLoanAccountID
-        ? { ...d, savingAccountID: '', savingAccount: null, chargeLoanAccountID: '', chargeExpenseType: '', chargeLoanAccount: null, customerID: '', showCustomerSelect: false }
+      prev.map(d => (d.savingAccountID || d.chargeLoanAccountID || d.customerID || (d.customerAllocations && d.customerAllocations.length > 0)
+        ? { ...d, savingAccountID: '', savingAccount: null, chargeLoanAccountID: '', chargeExpenseType: '', chargeLoanAccount: null, customerID: '', customerAllocations: [], showCustomerSelect: false }
         : d))
     );
 
@@ -945,7 +963,14 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
       }
     }
 
-    const newRow: VoucherDetail = { ledgerID: 0, drCr: defaultDrCr, amount: defaultAmount, searchQuery: '' };
+    const newRow: VoucherDetail = {
+      _rowId: createVoucherRowId(),
+      ledgerID: 0,
+      drCr: defaultDrCr,
+      amount: defaultAmount,
+      searchQuery: '',
+      customerAllocations: []
+    };
     setDetails(prev => {
       if (voucherType === 'Receipt') {
         const lockedDrIdx = prev.findIndex(d => d.isLocked && d.drCr === 'Dr');
@@ -959,21 +984,26 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
     });
   };
 
+  const syncLockedPrimaryRowAmount = (rows: VoucherDetail[], activeType: string = voucherType): VoucherDetail[] => {
+    if (activeType !== 'Receipt' && activeType !== 'Payment') return rows;
+    const targetDrCr = activeType === 'Receipt' ? 'Cr' : 'Dr';
+    const totalOther = Number(
+      rows
+        .filter(d => !d.isLocked && d.drCr === targetDrCr)
+        .reduce((sum, d) => sum + (Number(d.amount) || 0), 0)
+        .toFixed(2)
+    );
+    return rows.map(d => (d.isLocked ? { ...d, amount: totalOther } : d));
+  };
+
   const handleRemoveRow = (index: number) => {
     setDetails(prev => {
       const next = prev.filter((_, i) => i !== index);
-      if (voucherType === 'Receipt' || voucherType === 'Payment') {
-        const targetDrCr = voucherType === 'Receipt' ? 'Cr' : 'Dr';
-        const totalOther = next
-          .filter(d => !d.isLocked && d.drCr === targetDrCr)
-          .reduce((sum, d) => sum + (Number(d.amount) || 0), 0);
-        return next.map(d => (d.isLocked ? { ...d, amount: totalOther } : d));
-      }
-      return next;
+      return syncLockedPrimaryRowAmount(next);
     });
   };
 
-  const fetchLedgerBalanceAndPath = async (ledgerId: number, index: number) => {
+  const fetchLedgerBalanceAndPath = async (ledgerId: number, index: number, rowId?: string) => {
     if (!ledgerId || ledgerId <= 0) return;
     try {
       const [infoSettled, ledgerSettled] = await Promise.allSettled([
@@ -994,12 +1024,15 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
       if (!infoData && !ledgerData) return;
 
       setDetails(prev => {
-        if (!prev[index] || prev[index].ledgerID !== ledgerId) {
+        const targetIdx = rowId
+          ? prev.findIndex(r => r._rowId === rowId && r.ledgerID === ledgerId)
+          : (prev[index] && prev[index].ledgerID === ledgerId ? index : -1);
+        if (targetIdx === -1) {
           return prev;
         }
         const updated = [...prev];
-        const current = updated[index];
-        updated[index] = {
+        const current = updated[targetIdx];
+        updated[targetIdx] = {
           ...current,
           ledgerBalance: infoData
             ? Number(infoData.balance ?? infoData.Balance ?? infoData.currentBalance ?? 0)
@@ -1029,16 +1062,21 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
   const handleLedgerSelect = (index: number, rawValue: string | number) => {
     const lId = parseInt(String(rawValue), 10) || 0;
     const sel = lId > 0 ? ledgers.find(l => l.ledgerID === lId) : undefined;
+    let targetRowId: string | undefined;
 
     setDetails(prev => {
       if (!prev[index] || prev[index].isLocked) return prev;
       const updated = [...prev];
+      const existingRowId = updated[index]._rowId || createVoucherRowId();
+      targetRowId = existingRowId;
       updated[index] = {
         ...updated[index],
+        _rowId: existingRowId,
         ledgerID: lId,
         searchQuery: sel?.ledgerName || '',
         accountType: sel?.accountType || '',
         customerID: '',
+        customerAllocations: [],
         savingAccountID: '',
         savingAccount: null,
         chargeLoanAccountID: '',
@@ -1053,8 +1091,98 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
     });
 
     if (lId > 0) {
-      fetchLedgerBalanceAndPath(lId, index);
+      fetchLedgerBalanceAndPath(lId, index, targetRowId);
     }
+  };
+
+  const handleAddCustomerAllocation = (rowIndex: number) => {
+    setDetails(prev => {
+      const row = prev[rowIndex];
+      if (!row || row.isLocked) return prev;
+      const existingAllocs = row.customerAllocations && row.customerAllocations.length > 0
+        ? [...row.customerAllocations]
+        : (row.customerID
+            ? [{ id: createCustomerAllocId(), customerID: row.customerID, amount: Number(row.amount || 0) }]
+            : []);
+
+      const nextAllocs: CustomerAllocation[] = existingAllocs.length === 0
+        ? [{ id: createCustomerAllocId(), customerID: '', amount: Number(row.amount || 0) }]
+        : [...existingAllocs, { id: createCustomerAllocId(), customerID: '', amount: 0 }];
+
+      const sumAmt = Number(nextAllocs.reduce((s, a) => s + (Number(a.amount) || 0), 0).toFixed(2));
+      const updated = [...prev];
+      updated[rowIndex] = {
+        ...row,
+        showCustomerSelect: true,
+        customerAllocations: nextAllocs,
+        customerID: nextAllocs[0]?.customerID || '',
+        amount: sumAmt
+      };
+      return syncLockedPrimaryRowAmount(updated);
+    });
+  };
+
+  const handleCustomerAllocationChange = (
+    rowIndex: number,
+    allocIndex: number,
+    field: 'customerID' | 'amount',
+    rawValue: any
+  ) => {
+    setDetails(prev => {
+      const row = prev[rowIndex];
+      if (!row || row.isLocked) return prev;
+      const baseAllocs = row.customerAllocations && row.customerAllocations.length > 0
+        ? [...row.customerAllocations]
+        : [{ id: createCustomerAllocId(), customerID: row.customerID || '', amount: Number(row.amount || 0) }];
+      if (!baseAllocs[allocIndex]) return prev;
+
+      baseAllocs[allocIndex] = {
+        ...baseAllocs[allocIndex],
+        [field]: field === 'amount' ? (Math.max(0, parseFloat(rawValue) || 0)) : (rawValue ? Number(rawValue) : '')
+      };
+
+      const sumAmt = Number(baseAllocs.reduce((s, a) => s + (Number(a.amount) || 0), 0).toFixed(2));
+      const updated = [...prev];
+      updated[rowIndex] = {
+        ...row,
+        showCustomerSelect: true,
+        customerAllocations: baseAllocs,
+        customerID: baseAllocs[0]?.customerID || '',
+        amount: sumAmt
+      };
+      return syncLockedPrimaryRowAmount(updated);
+    });
+  };
+
+  const handleRemoveCustomerAllocation = (rowIndex: number, allocIndex: number) => {
+    setDetails(prev => {
+      const row = prev[rowIndex];
+      if (!row || row.isLocked) return prev;
+      const baseAllocs = row.customerAllocations && row.customerAllocations.length > 0
+        ? [...row.customerAllocations]
+        : [];
+      const nextAllocs = baseAllocs.filter((_, i) => i !== allocIndex);
+      const updated = [...prev];
+
+      if (nextAllocs.length === 0) {
+        updated[rowIndex] = {
+          ...row,
+          customerID: '',
+          customerAllocations: [],
+          showCustomerSelect: false
+        };
+      } else {
+        const sumAmt = Number(nextAllocs.reduce((s, a) => s + (Number(a.amount) || 0), 0).toFixed(2));
+        updated[rowIndex] = {
+          ...row,
+          customerID: nextAllocs[0]?.customerID || '',
+          customerAllocations: nextAllocs,
+          showCustomerSelect: true,
+          amount: sumAmt
+        };
+      }
+      return syncLockedPrimaryRowAmount(updated);
+    });
   };
 
   const handleSavingAccountSelect = (index: number, rawValue: string | number) => {
@@ -1138,27 +1266,19 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
       if (isEditingLocked && field !== 'amount') return prev;
 
       const newDetails = [...prev];
-      const nextValue = field === 'amount' ? (parseFloat(value) || 0) : value;
-      newDetails[index] = { ...newDetails[index], [field]: nextValue };
+      const nextValue = field === 'amount' ? (Math.max(0, parseFloat(value) || 0)) : value;
+      const updatedRow: VoucherDetail = { ...newDetails[index], [field]: nextValue };
+
+      // Keep 1-customer allocation amount synced when main row amount is edited directly
+      if (field === 'amount' && updatedRow.customerAllocations && updatedRow.customerAllocations.length === 1) {
+        updatedRow.customerAllocations = [
+          { ...updatedRow.customerAllocations[0], amount: Number(nextValue) || 0 }
+        ];
+      }
+      newDetails[index] = updatedRow;
 
       if (field === 'amount' || field === 'drCr') {
-        if (voucherType === 'Receipt') {
-          const totalOther = newDetails
-            .filter(d => !d.isLocked && d.drCr === 'Cr')
-            .reduce((sum, d) => sum + (Number(d.amount) || 0), 0);
-          const lockedIndex = newDetails.findIndex(d => d.isLocked);
-          if (lockedIndex !== -1) {
-            newDetails[lockedIndex] = { ...newDetails[lockedIndex], amount: totalOther };
-          }
-        } else if (voucherType === 'Payment') {
-          const totalOther = newDetails
-            .filter(d => !d.isLocked && d.drCr === 'Dr')
-            .reduce((sum, d) => sum + (Number(d.amount) || 0), 0);
-          const lockedIndex = newDetails.findIndex(d => d.isLocked);
-          if (lockedIndex !== -1) {
-            newDetails[lockedIndex] = { ...newDetails[lockedIndex], amount: totalOther };
-          }
-        }
+        return syncLockedPrimaryRowAmount(newDetails);
       }
 
       return newDetails;
@@ -1189,6 +1309,24 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
     if (hasZeroLedger) {
       alert("कृपया सर्व ओळींसाठी खाते (Ledger) निवडा.");
       return;
+    }
+
+    // Validate multi-customer allocations (customer selected + positive amount per customer)
+    for (const d of details) {
+      const allocs = d.customerAllocations || [];
+      if (allocs.length > 0) {
+        const lName = ledgers.find(item => item.ledgerID === d.ledgerID)?.ledgerName || 'निवडलेले खाते';
+        const emptyCustIdx = allocs.findIndex(a => !a.customerID || Number(a.customerID) <= 0);
+        if (emptyCustIdx !== -1) {
+          alert(`'${lName}' खात्याखालील खातेदार ओळ #${emptyCustIdx + 1} साठी कृपया खातेदार निवडा (किंवा ✕ दाबून रिकामी ओळ काढून टाका).`);
+          return;
+        }
+        const zeroAmtIdx = allocs.findIndex(a => !a.amount || Number(a.amount) <= 0);
+        if (zeroAmtIdx !== -1) {
+          alert(`'${lName}' खात्याखालील खातेदार ओळ #${zeroAmtIdx + 1} साठी वैध रक्कम (₹० पेक्षा जास्त) प्रविष्ट करा.`);
+          return;
+        }
+      }
     }
 
     const hasZeroAmount = details.some(d => !d.amount || d.amount <= 0);
@@ -1259,9 +1397,45 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
       return;
     }
 
+    // Flatten multi-customer sub-allocations into standard 1-row-per-customer VoucherDetails
+    const expandedDetails: VoucherDetail[] = [];
+    for (const d of details) {
+      const allocs = d.customerAllocations || [];
+      if (allocs.length > 0 && !d.savingAccountID && !d.chargeLoanAccountID) {
+        for (const a of allocs) {
+          expandedDetails.push({
+            ...d,
+            customerID: a.customerID ? Number(a.customerID) : '',
+            amount: Number(Number(a.amount || 0).toFixed(2))
+          });
+        }
+      } else {
+        expandedDetails.push(d);
+      }
+    }
+
+    // Prevent duplicate customer under the exact same ledger and same Dr/Cr side in one voucher
+    const seenSameSideCust = new Set<string>();
+    for (const d of expandedDetails) {
+      const cId = Number(d.customerID || 0);
+      if (cId > 0 && !d.savingAccountID && !d.chargeLoanAccountID) {
+        const sameKey = `${d.ledgerID}_${d.drCr}_${cId}`;
+        if (seenSameSideCust.has(sameKey)) {
+          const lName = ledgers.find(item => item.ledgerID === d.ledgerID)?.ledgerName || '';
+          const matchedCust = customers.find(c => Number(c.customerID) === cId);
+          const cName = matchedCust
+            ? [matchedCust.firstName, matchedCust.middleName, matchedCust.lastName].filter(Boolean).join(' ').trim()
+            : `#${cId}`;
+          alert(`'${lName}' (${d.drCr}) खात्याखाली खातेदार '${cName}' दोनदा निवडला गेला आहे. कृपया एकाच खातेदाराची रक्कम एकत्र प्रविष्ट करा किंवा वेगळा खातेदार निवडा.`);
+          return;
+        }
+        seenSameSideCust.add(sameKey);
+      }
+    }
+
     // Prevent debiting and crediting the exact same ledger (with same customer/saving/loan-charge sub-ledger) in one voucher
-    const drKeys = new Set(details.filter(d => d.drCr === 'Dr').map(d => `${d.ledgerID}_${d.customerID || 0}_${d.savingAccountID || 0}_${d.chargeLoanAccountID || 0}`));
-    const duplicateCr = details.find(d => d.drCr === 'Cr' && drKeys.has(`${d.ledgerID}_${d.customerID || 0}_${d.savingAccountID || 0}_${d.chargeLoanAccountID || 0}`));
+    const drKeys = new Set(expandedDetails.filter(d => d.drCr === 'Dr').map(d => `${d.ledgerID}_${d.customerID || 0}_${d.savingAccountID || 0}_${d.chargeLoanAccountID || 0}`));
+    const duplicateCr = expandedDetails.find(d => d.drCr === 'Cr' && drKeys.has(`${d.ledgerID}_${d.customerID || 0}_${d.savingAccountID || 0}_${d.chargeLoanAccountID || 0}`));
     if (duplicateCr) {
       const lName = ledgers.find(item => item.ledgerID === duplicateCr.ledgerID)?.ledgerName || '';
       alert(`एकाच व्हाउचरमध्ये एकाच खात्याला ('${lName}') एकाच वेळी नावे (Dr) आणि जमा (Cr) करता येत नाही.`);
@@ -1276,7 +1450,7 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
       branchID: selectedBranchId,
       totalAmount: Number(totalDr.toFixed(2)),
       createdBy: user?.userID || 1,
-      voucherDetails: details.map(d => ({
+      voucherDetails: expandedDetails.map(d => ({
         ledgerID: d.ledgerID,
         drCr: d.drCr,
         amount: d.amount,
@@ -1351,34 +1525,86 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
     }
     setVoucherPaymentMode(firstBankPrimaryIdx >= 0 ? 'Bank' : 'Cash');
 
-    const loadedDetails: VoucherDetail[] = rawVds.map((vd, idx) => {
+    // Map and group pure multi-customer rows under the same (ledgerID, drCr) back into customerAllocations[]
+    const loadedDetails: VoucherDetail[] = [];
+    const groupedCustomerRowIndex = new Map<string, number>();
+
+    rawVds.forEach((vd, idx) => {
       const isAutoCashRow = idx === firstCashPrimaryIdx;
       const isAutoBankRow = idx === firstBankPrimaryIdx;
+      const isLockedRow = isAutoCashRow || isAutoBankRow;
       const matchedLedger = vd.ledger || ledgers.find(l => l.ledgerID === vd.ledgerID);
       const resolvedSavId = vd.savingAccountID ?? (vd as any).SavingAccountID ?? vd.savingAccount?.savingAccountID ?? '';
+      const resolvedChargeLoanId = vd.chargeLoanAccountID ?? (vd as any).ChargeLoanAccountID ?? '';
       const resolvedCustId = vd.customerID || vd.customer?.customerID || vd.savingAccount?.customerID || vd.member?.customerID || vd.member?.customer?.customerID || '';
-      return {
+      const isPureCustomerRow = !isLockedRow && Boolean(resolvedCustId) && !resolvedSavId && !resolvedChargeLoanId;
+
+      if (isPureCustomerRow) {
+        const grpKey = `${vd.ledgerID}_${vd.drCr}`;
+        const existingIdx = groupedCustomerRowIndex.get(grpKey);
+        const allocEntry: CustomerAllocation = {
+          id: createCustomerAllocId(),
+          customerID: Number(resolvedCustId),
+          amount: Number(vd.amount || 0)
+        };
+
+        if (existingIdx !== undefined && loadedDetails[existingIdx]) {
+          const targetRow = loadedDetails[existingIdx];
+          const mergedAllocs = [...(targetRow.customerAllocations || []), allocEntry];
+          const mergedSum = Number(mergedAllocs.reduce((s, a) => s + (Number(a.amount) || 0), 0).toFixed(2));
+          loadedDetails[existingIdx] = {
+            ...targetRow,
+            customerAllocations: mergedAllocs,
+            amount: mergedSum
+          };
+          return;
+        }
+
+        groupedCustomerRowIndex.set(grpKey, loadedDetails.length);
+        loadedDetails.push({
+          _rowId: createVoucherRowId(),
+          ledgerID: vd.ledgerID,
+          drCr: vd.drCr as 'Dr' | 'Cr',
+          amount: Number(vd.amount || 0),
+          customerID: Number(resolvedCustId),
+          customerAllocations: [allocEntry],
+          savingAccountID: '',
+          savingAccount: null,
+          chargeLoanAccountID: '',
+          chargeExpenseType: '',
+          chargeLoanAccount: null,
+          showCustomerSelect: true,
+          isLocked: false,
+          searchQuery: matchedLedger?.ledgerName || '',
+          accountType: matchedLedger?.accountType || ''
+        });
+        return;
+      }
+
+      loadedDetails.push({
+        _rowId: createVoucherRowId(),
         ledgerID: vd.ledgerID,
         drCr: vd.drCr as 'Dr' | 'Cr',
         amount: vd.amount,
         customerID: resolvedCustId,
+        customerAllocations: [],
         savingAccountID: resolvedSavId,
         savingAccount: vd.savingAccount || null,
-        chargeLoanAccountID: vd.chargeLoanAccountID ?? (vd as any).ChargeLoanAccountID ?? '',
+        chargeLoanAccountID: resolvedChargeLoanId,
         chargeExpenseType: vd.chargeExpenseType ?? (vd as any).ChargeExpenseType ?? '',
         chargeLoanAccount: vd.chargeLoanAccount || (vd as any).ChargeLoanAccount || null,
-        showCustomerSelect: Boolean(resolvedCustId) && !resolvedSavId && !(vd.chargeLoanAccountID ?? (vd as any).ChargeLoanAccountID),
-        isLocked: isAutoCashRow || isAutoBankRow,
+        showCustomerSelect: false,
+        isLocked: isLockedRow,
         searchQuery: matchedLedger?.ledgerName || '',
         accountType: matchedLedger?.accountType || ''
-      };
+      });
     });
 
     setDetails(loadedDetails);
 
     loadedDetails.forEach((d, idx) => {
       if (d.ledgerID) {
-        fetchLedgerBalanceAndPath(d.ledgerID, idx);
+        fetchLedgerBalanceAndPath(d.ledgerID, idx, d._rowId);
       }
     });
 
@@ -1816,8 +2042,17 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-amber-100 bg-white">
-                  {details.map((detail, index) => (
-                    <tr key={index} className="hover:bg-amber-50/50 transition-colors">
+                  {details.map((detail, index) => {
+                    const effectiveCustomerAllocs: CustomerAllocation[] =
+                      detail.customerAllocations && detail.customerAllocations.length > 0
+                        ? detail.customerAllocations
+                        : (detail.showCustomerSelect || detail.customerID
+                            ? [{ id: 'single-0', customerID: detail.customerID || '', amount: Number(detail.amount || 0) }]
+                            : []);
+                    const hasCustomerPanel = effectiveCustomerAllocs.length > 0;
+                    const isMultiCustomerRow = effectiveCustomerAllocs.length > 1;
+                    return (
+                    <tr key={detail._rowId || index} className="hover:bg-amber-50/50 transition-colors">
                       <td className="px-2 py-1 border-r border-gray-200 text-center align-middle">
                         <select 
                           value={detail.drCr} 
@@ -1860,7 +2095,7 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
                         {detail.ledgerID > 0 && (
                           detail.ledgerPath ||
                           detail.ledgerBalance !== undefined ||
-                          (!isPassingMode && !detail.isLocked && !isSavingControlLedger(detail.ledgerID) && !detail.showCustomerSelect && !detail.customerID && detail.accountType !== 'Cash In Hand')
+                          (!isPassingMode && !detail.isLocked && !isSavingControlLedger(detail.ledgerID) && !detail.chargeLoanAccountID && !hasCustomerPanel && detail.accountType !== 'Cash In Hand')
                         ) && (
                           <div className="mt-1 flex flex-col gap-0.5">
                             {detail.ledgerPath && (
@@ -1874,11 +2109,11 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
                                   शिल्लक (Balance): ₹{Number(detail.ledgerBalance || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })} {detail.ledgerBalanceType || ''}
                                 </p>
                               ) : <span />}
-                              {!isPassingMode && !detail.isLocked && !isSavingControlLedger(detail.ledgerID) && !detail.showCustomerSelect && !detail.customerID && detail.accountType !== 'Cash In Hand' && (
+                              {!isPassingMode && !detail.isLocked && !isSavingControlLedger(detail.ledgerID) && !detail.chargeLoanAccountID && !hasCustomerPanel && detail.accountType !== 'Cash In Hand' && (
                                 <button
                                   type="button"
                                   tabIndex={-1}
-                                  onClick={() => handleDetailChange(index, 'showCustomerSelect', true)}
+                                  onClick={() => handleAddCustomerAllocation(index)}
                                   className="text-[10.5px] font-bold text-primary hover:text-[#003657] underline cursor-pointer shrink-0"
                                 >
                                   + खातेदार जोडा
@@ -2043,38 +2278,79 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
                           );
                         })()}
 
-                        {detail.ledgerID > 0 && Boolean(detail.showCustomerSelect || detail.customerID) && (!isSavingControlLedger(detail.ledgerID) || (isPassingMode && !detail.savingAccountID)) && !detail.chargeLoanAccountID && (
-                          <div className="mt-1.5 flex items-center gap-1">
-                            <div className="flex-1 min-w-0">
-                              <MemberSearchSelect
-                                members={customers}
-                                value={detail.customerID || ''}
-                                isDisabled={isPassingMode}
-                                valueType="customerId"
-                                hideMemberRef={true}
-                                onChange={(val) => !isPassingMode && handleDetailChange(index, 'customerID', val)}
-                                placeholder="-- खातेदार निवडा (नाव, CIF किंवा जुना खातेदार नं शोधा) --"
-                                className="w-full text-[11px]"
-                              />
+                        {detail.ledgerID > 0 && hasCustomerPanel && (!isSavingControlLedger(detail.ledgerID) || (isPassingMode && !detail.savingAccountID)) && !detail.chargeLoanAccountID && (
+                          <div className="mt-1.5 p-2 bg-amber-50/50 border border-amber-200 rounded-sm space-y-1.5 text-left">
+                            <div className="flex flex-wrap items-center justify-between gap-1.5 pb-1 border-b border-amber-200/70">
+                              <span className="text-[10.5px] font-bold text-[#5A1A14] flex items-center gap-1">
+                                <UserCheck className="w-3.5 h-3.5 text-primary" />
+                                <span>संलग्न खातेदार व रक्कम वाटप ({effectiveCustomerAllocs.length} खातेदार)</span>
+                              </span>
+                              {!isPassingMode && !detail.isLocked && (
+                                <button
+                                  type="button"
+                                  tabIndex={-1}
+                                  onClick={() => handleAddCustomerAllocation(index)}
+                                  className="px-2 py-0.5 bg-primary/10 hover:bg-primary/20 text-primary border border-primary/30 rounded text-[10.5px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                                  title="याच खात्याखाली अजून एक खातेदार व रक्कम जोडा"
+                                >
+                                  <Plus className="w-3 h-3" />
+                                  <span>अजून खातेदार जोडा</span>
+                                </button>
+                              )}
                             </div>
-                            {!isPassingMode && !detail.isLocked && (
-                              <button
-                                type="button"
-                                tabIndex={-1}
-                                title="खातेदार काढून टाका"
-                                onClick={() => {
-                                  setDetails(prev => {
-                                    if (!prev[index]) return prev;
-                                    const updated = [...prev];
-                                    updated[index] = { ...updated[index], customerID: '', showCustomerSelect: false };
-                                    return updated;
-                                  });
-                                }}
-                                className="px-1.5 h-[28px] bg-slate-100 hover:bg-rose-50 text-slate-500 hover:text-rose-600 border border-gray-300 rounded-sm text-[11px] font-bold cursor-pointer shrink-0"
-                              >
-                                ✕
-                              </button>
-                            )}
+
+                            <div className="space-y-1.5">
+                              {effectiveCustomerAllocs.map((alloc, allocIdx) => (
+                                <div key={alloc.id || allocIdx} className="flex items-center gap-1.5">
+                                  <span className="w-6 text-center font-mono font-bold text-[10px] bg-white border border-amber-300 text-[#7C2418] rounded py-1 shrink-0">
+                                    #{allocIdx + 1}
+                                  </span>
+                                  <div className="flex-1 min-w-0">
+                                    <MemberSearchSelect
+                                      members={customers}
+                                      value={alloc.customerID || ''}
+                                      isDisabled={isPassingMode}
+                                      valueType="customerId"
+                                      hideMemberRef={true}
+                                      onChange={(val) => !isPassingMode && handleCustomerAllocationChange(index, allocIdx, 'customerID', val)}
+                                      placeholder="-- खातेदार निवडा (नाव, CIF किंवा जुना खातेदार नं शोधा) --"
+                                      className="w-full text-[11px]"
+                                    />
+                                  </div>
+                                  <div className="w-28 sm:w-32 shrink-0">
+                                    <input
+                                      type="number"
+                                      min="0"
+                                      step="0.01"
+                                      value={alloc.amount || ''}
+                                      onChange={(e) => handleCustomerAllocationChange(index, allocIdx, 'amount', e.target.value)}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') {
+                                          e.preventDefault();
+                                        }
+                                      }}
+                                      readOnly={isPassingMode || detail.isLocked}
+                                      placeholder="रक्कम ₹"
+                                      title={`खातेदार #${allocIdx + 1} रक्कम (₹)`}
+                                      className={`w-full text-right font-mono font-bold text-[11px] border border-amber-300 rounded-sm px-2 py-1 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary h-[28px] ${
+                                        isPassingMode || detail.isLocked ? 'bg-slate-100 text-gray-700 cursor-not-allowed' : 'bg-white text-gray-900'
+                                      }`}
+                                    />
+                                  </div>
+                                  {!isPassingMode && !detail.isLocked && (
+                                    <button
+                                      type="button"
+                                      tabIndex={-1}
+                                      title="हा खातेदार काढून टाका"
+                                      onClick={() => handleRemoveCustomerAllocation(index, allocIdx)}
+                                      className="px-1.5 h-[28px] bg-white hover:bg-rose-50 text-slate-500 hover:text-rose-600 border border-gray-300 rounded-sm text-[11px] font-bold cursor-pointer shrink-0"
+                                    >
+                                      ✕
+                                    </button>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
                           </div>
                         )}
                       </td>
@@ -2091,12 +2367,18 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
                               e.preventDefault();
                             }
                           }}
-                          readOnly={isPassingMode || detail.isLocked}
+                          readOnly={isPassingMode || detail.isLocked || isMultiCustomerRow}
                           placeholder="0.00"
+                          title={isMultiCustomerRow ? `${effectiveCustomerAllocs.length} खातेदारांच्या रकमांची स्वयंचलित एकूण बेरीज` : 'रक्कम (₹)'}
                           className={`w-full text-right font-mono font-bold text-[11px] border border-gray-300 rounded-sm px-2 py-1 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary h-[28px] ${
-                            isPassingMode || detail.isLocked ? 'bg-slate-100 text-gray-700 cursor-not-allowed' : 'bg-white text-gray-900'
+                            isPassingMode || detail.isLocked || isMultiCustomerRow ? 'bg-slate-100 text-gray-700 cursor-not-allowed' : 'bg-white text-gray-900'
                           }`} 
                         />
+                        {isMultiCustomerRow && (
+                          <div className="text-[9.5px] font-bold text-amber-900 text-right mt-0.5">
+                            ∑ {effectiveCustomerAllocs.length} खातेदार एकूण
+                          </div>
+                        )}
                       </td>
 
                       <td className="px-2 py-1 text-center align-middle">
@@ -2115,7 +2397,8 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
                         )}
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
                 <tfoot className="bg-slate-100 font-bold text-[11px] sticky bottom-0 z-10 shadow-xs border-t-2 border-slate-300">
                   <tr>
@@ -2343,8 +2626,27 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
                               </span>
                             </td>
                             <td className="px-2 py-1 border-r border-gray-200 text-left font-bold text-primary font-mono align-middle">{v.voucherNo}</td>
-                            <td className="px-2 py-1 border-r border-gray-200 text-left text-gray-600 truncate max-w-[200px] align-middle" title={v.narration || ''}>
-                              {v.narration || '-'}
+                            <td className="px-2 py-1 border-r border-gray-200 text-left text-gray-600 max-w-[240px] align-middle" title={v.narration || ''}>
+                              <div className="truncate">{v.narration || '-'}</div>
+                              {(() => {
+                                const custNames: string[] = [];
+                                const seenC = new Set<number>();
+                                (v.voucherDetails || []).forEach(vd => {
+                                  const lc = vd.customer || vd.member?.customer;
+                                  const cid = Number(vd.customerID || lc?.customerID || 0);
+                                  if (cid > 0 && !seenC.has(cid)) {
+                                    seenC.add(cid);
+                                    const nm = lc ? [lc.firstName, lc.lastName].filter(Boolean).join(' ').trim() : `#${cid}`;
+                                    if (nm) custNames.push(nm);
+                                  }
+                                });
+                                if (custNames.length === 0) return null;
+                                return (
+                                  <div className="mt-0.5 text-[10px] font-bold text-[#7C2418] truncate">
+                                    👥 {custNames[0]}{custNames.length > 1 ? ` (+${custNames.length - 1} खातेदार)` : ''}
+                                  </div>
+                                );
+                              })()}
                             </td>
                             <td className="px-2 py-1 border-r border-gray-200 text-right font-bold text-gray-900 font-mono align-middle">
                               ₹{v.totalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}

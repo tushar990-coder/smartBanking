@@ -215,10 +215,25 @@ export function VoucherPrintTemplate({
     ? `जुना खा.नं: ${partyLegacyNo}`
     : '';
 
-  const partyName =
+  const distinctCustomerCount = (() => {
+    const ids = new Set<string>();
+    (voucher.voucherDetails || []).forEach((det: any) => {
+      const c = det.customer || det.member?.customer;
+      const cid = det.customerID || c?.customerID || c?.CustomerID || det.memberID || det.member?.memberID;
+      if (cid) ids.add(String(cid));
+    });
+    return ids.size;
+  })();
+
+  const basePartyName =
     partyCode || partyNameStr
       ? `${partyCode ? `${partyCode} - ` : ''}${partyNameStr}`.trim()
       : partyDetail?.ledger?.ledgerName || 'संस्था अंतर्गत व्यवहार (Internal Ledger)';
+
+  const partyName =
+    distinctCustomerCount > 1 && (partyCode || partyNameStr)
+      ? `${basePartyName} (+ अजून ${distinctCustomerCount - 1} खातेदार)`
+      : basePartyName;
 
   let vTypeMarathi = voucher.voucherType || 'व्हाउचर';
   let vTypeSubtitle = 'Accounting Voucher';

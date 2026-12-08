@@ -975,6 +975,7 @@ const VoucherPosting: React.FC<VoucherPostingProps> = ({ onNavigate }) => {
     let legacyCustomerNo = '';
     let fullName = '';
 
+    const distinctCustKeys = new Set<string>();
     for (const vd of details) {
       const cust = vd.customer || vd.member?.customer;
       const cVal = cust?.CIFNo || cust?.cifNo || '';
@@ -983,12 +984,16 @@ const VoucherPosting: React.FC<VoucherPostingProps> = ({ onNavigate }) => {
       const mName = cust?.MiddleName || cust?.middleName || '';
       const lName = cust?.LastName || cust?.lastName || vd.member?.LastName || vd.member?.lastName || '';
       const combined = [fName, mName, lName].filter(Boolean).join(' ').trim();
-      if (cVal || legCustVal || combined) {
+      const custKey = String((vd as any).customerID || (cust as any)?.customerID || (cust as any)?.CustomerID || cVal || combined || '');
+      if (custKey) distinctCustKeys.add(custKey);
+      if (!fullName && !cif && !legacyCustomerNo && (cVal || legCustVal || combined)) {
         cif = cVal;
         legacyCustomerNo = legCustVal;
         fullName = combined;
-        break;
       }
+    }
+    if (distinctCustKeys.size > 1 && fullName) {
+      fullName = `${fullName} (+${distinctCustKeys.size - 1} खातेदार)`;
     }
 
     const nonCashLedgers = details

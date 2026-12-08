@@ -27,7 +27,7 @@ import {
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import SearchableSelect from './SearchableSelect';
-import { invalidateApiCache } from '../utils/apiCache';
+import { invalidateApiCache, markCustomer360Dirty } from '../utils/apiCache';
 import CbsDateInput from './common/CbsDateInput';
 
 interface Ledger {
@@ -127,6 +127,7 @@ const FdSchemeMaster: React.FC = () => {
   const [success, setSuccess] = useState('');
   const [isEditMode, setIsEditMode] = useState(false);
   const [editSchemeId, setEditSchemeId] = useState<number | null>(null);
+  const [originalPostingMethod, setOriginalPostingMethod] = useState<string>('');
   const [searchTerm, setSearchTerm] = useState('');
   const [showListModal, setShowListModal] = useState(false);
 
@@ -355,6 +356,9 @@ const FdSchemeMaster: React.FC = () => {
             updated.interestCompoundingFrequency = 'Quarterly';
           }
           updated.interestPostingMethod = 'On Interest';
+        } else if (val === 'Simple') {
+          updated.interestCompoundingFrequency = 'N/A';
+          updated.interestPostingMethod = 'On Principal';
         }
       }
       return updated;
@@ -483,7 +487,12 @@ const FdSchemeMaster: React.FC = () => {
 
       invalidateApiCache('/api/FdSchemes');
       invalidateApiCache('/api/FdAccounts');
+      invalidateApiCache('/api/Ledgers');
       invalidateApiCache('/api/Reports');
+      invalidateApiCache('/api/OpeningBalanceReports');
+      invalidateApiCache('/api/BranchLedgerOpeningBalances');
+      invalidateApiCache('/api/CustomerOpeningBalances');
+      markCustomer360Dirty();
       await fetchSchemes();
       resetForm();
     } catch (err: any) {
@@ -500,6 +509,7 @@ const FdSchemeMaster: React.FC = () => {
   const handleEdit = (scheme: FdScheme) => {
     setIsEditMode(true);
     setEditSchemeId(scheme.fdSchemeID);
+    setOriginalPostingMethod(scheme.interestPostingMethod || 'On Principal');
     setFormData({
       isGlobal: !scheme.branchID,
       branchID: scheme.branchID || null,
@@ -562,6 +572,7 @@ const FdSchemeMaster: React.FC = () => {
   const resetForm = () => {
     setIsEditMode(false);
     setEditSchemeId(null);
+    setOriginalPostingMethod('');
     const autoCode = generateSchemeCode(schemes);
     setFormData({
       isGlobal: true,
@@ -1244,6 +1255,20 @@ const FdSchemeMaster: React.FC = () => {
               </select>
             </div>
           </div>
+
+          {isEditMode &&
+            originalPostingMethod &&
+            (originalPostingMethod === 'On Interest') !== (formData.interestPostingMethod === 'On Interest') && (
+              <div className="mt-2 p-2.5 bg-amber-50 border border-amber-300 rounded text-amber-950 text-xs flex items-start gap-2 shadow-2xs animate-in fade-in duration-150">
+                <Info className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <div>
+                  <span className="font-bold">व्याज मोजणी पद्धत व ताळेबंद री-सिंक सूचना:</span>{' '}
+                  ही योजना सेव्ह केल्यावर या योजनेतील सक्रिय जुन्या (३१/०३) पावत्यांचे संचित व्याज ताळेबंदात{' '}
+                  <strong>{formData.interestPostingMethod === 'On Interest' ? 'देणे व्याज तरतूद लेजरमधून मुद्दल देयता लेजरमध्ये' : 'मुद्दल देयता लेजरमधून देणे व्याज तरतूद लेजरमध्ये'}</strong>{' '}
+                  आपोआप वर्ग केले जाईल आणि सर्व मुदत ठेव व ताळेबंद अहवाल तात्काळ १००% जुळवले जातील.
+                </div>
+              </div>
+            )}
 
           {formData.interestPayoutFrequency === 'Quarterly' && formData.interestType !== 'Cumulative' && (
             <div className="p-2.5 bg-gradient-to-r from-[#FDF2EE] via-[#FFFBF7] to-[#FCE3BE]/70 border border-amber-300 rounded text-[#4A1410] text-xs flex flex-wrap items-center justify-between gap-2 shadow-2xs animate-in fade-in duration-150">

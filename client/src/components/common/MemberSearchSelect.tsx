@@ -505,12 +505,14 @@ export default function MemberSearchSelect({
   const effectivePlaceholder = placeholder || (isCustomerMode ? "-- खातेदार शोधा (नाव, CIF किंवा जुना खातेदार नं) --" : "-- सभासद निवडा --");
 
   return (
-    <div className={`relative z-50 ${className}`}>
+    <div className={className}>
       <Select
         options={sortedOptions}
         components={SELECT_COMPONENTS}
         value={selectedOption}
         isDisabled={isDisabled}
+        menuPortalTarget={typeof document !== 'undefined' ? document.body : null}
+        menuPosition="fixed"
         onInputChange={(newValue: string, actionMeta: any) => {
           if (actionMeta?.action === 'input-change') {
             setSearchInput(newValue || '');
@@ -530,6 +532,10 @@ export default function MemberSearchSelect({
         formatOptionLabel={formatOptionLabel}
         placeholder={effectivePlaceholder}
         styles={{
+          menuPortal: (base) => ({
+            ...base,
+            zIndex: 99999
+          }),
           control: (base, state) => ({
             ...base,
             minHeight: compact ? '26px' : '28px',

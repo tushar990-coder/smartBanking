@@ -41,18 +41,47 @@ namespace Bhisi.Api.Helpers
 
         /// <summary>
         /// Checks whether changing a scheme's InterestPostingMethod ("On Principal" ⇄ "On Interest")
-        /// conflicts with any LegacyAccruedInt > 0 FD accounts that already have post-migration Closure/Renewal
-        /// or live Interest Accrual vouchers.
+        /// or mapped GL ledgers conflicts with Opening Balance Freeze Lock, actual compound-debited Closure/Renewal
+        /// vouchers, or live/pending Interest Accrual vouchers.
         /// </summary>
         public static async Task<string?> ValidateSchemePostingMethodChangeSafetyAsync(
             AppDbContext context,
             int fdSchemeId,
             string? oldMethod,
-            string? newMethod)
+            string? newMethod,
+            int? oldLiabilityLedgerId = null,
+            int? newLiabilityLedgerId = null,
+            int? oldPayableLedgerId = null,
+            int? newPayableLedgerId = null)
         {
             bool wasCompound = IsCompoundCapitalizedMethod(oldMethod);
             bool willBeCompound = IsCompoundCapitalizedMethod(newMethod);
-            if (wasCompound == willBeCompound)
+            bool methodFlipped = wasCompound != willBeCompound;
+            bool ledgerMappingChanged =
+                (oldLiabilityLedgerId.HasValue && newLiabilityLedgerId.HasValue && oldLiabilityLedgerId != newLiabilityLedgerId) ||
+                (oldPayableLedgerId.HasValue && newPayableLedgerId.HasValue && oldPayableLedgerId != newPayableLedgerId);
+
+            if (!methodFlipped && !ledgerMappingChanged)
+            {
+                return null;
+            }
+
+            if (ledgerMappingChanged)
+            {
+                bool hasAnyLegacyAccounts = await context.FdAccounts
+                    .AsNoTracking()
+                    .AnyAsync(a => a.FdSchemeID == fdSchemeId && a.IsLegacyAccount && (a.DepositAmount > 0m || a.LegacyAccruedInt > 0m));
+                if (hasAnyLegacyAccounts)
+                {
+                    string? freezeErr = await BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(context);
+                    if (!string.IsNullOrEmpty(freezeErr))
+                    {
+                        return "या संस्थेची ३१/०३ आरंभिक शिल्लक लॉक (Freeze) केलेली आहे. मुदत ठेव योजनेचे ताळेबंद लेजर बदलण्यापूर्वी कृपया प्रथम 'आरंभिक शिल्लक अनलॉक' करा, जेणेकरून ताळेबंद आणि FD अहवाल १००% जुळलेले राहतील.";
+                    }
+                }
+            }
+
+            if (!methodFlipped)
             {
                 return null;
             }
@@ -60,7 +89,17 @@ namespace Bhisi.Api.Helpers
             var legacyWithInt = await context.FdAccounts
                 .AsNoTracking()
                 .Where(a => a.FdSchemeID == fdSchemeId && a.IsLegacyAccount && a.LegacyAccruedInt > 0m)
-                .Select(a => new { a.FdAccountID, a.AccountNo, a.ReceiptNo, a.LegacyAccountNumber, a.Status })
+                .Select(a => new
+                {
+                    a.FdAccountID,
+                    a.AccountNo,
+                    a.ReceiptNo,
+                    a.LegacyAccountNumber,
+                    a.DepositAmount,
+                    a.LegacyAccruedInt,
+                    a.Status,
+                    SchemeLiabId = a.FdScheme != null ? a.FdScheme.FdLiabilityLedgerID : null
+                })
                 .ToListAsync();
 
             if (legacyWithInt.Count == 0)
@@ -68,39 +107,157 @@ namespace Bhisi.Api.Helpers
                 return null;
             }
 
-            var closedOrRenewed = legacyWithInt
-                .FirstOrDefault(a => !string.Equals(a.Status, "Active", StringComparison.OrdinalIgnoreCase) &&
-                                     !string.Equals(a.Status, "Matured", StringComparison.OrdinalIgnoreCase));
-            if (closedOrRenewed != null)
+            // 1. Opening Balance Freeze Lock Guard: prevent silent GL desync when 31/03 OB is locked
+            string? obFreezeError = await BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(context);
+            if (!string.IsNullOrEmpty(obFreezeError))
             {
-                string dispNo = !string.IsNullOrWhiteSpace(closedOrRenewed.LegacyAccountNumber)
-                    ? closedOrRenewed.LegacyAccountNumber
-                    : (closedOrRenewed.ReceiptNo ?? closedOrRenewed.AccountNo);
-                return $"या योजनेतील जुनी मुदत ठेव पावती क्र. '{dispNo}' ({closedOrRenewed.AccountNo}) सध्या '{closedOrRenewed.Status}' स्थितीत आहे (मोडणी/नूतनीकरण झाले आहे). पास झालेल्या क्लोजर व्हाउचरशी ताळेबंदाची तफावत येऊ नये म्हणून या योजनेची 'व्याज मोजणी पद्धत' बदलण्यापूर्वी संबंधित क्लोजर व्यवहार रिव्हर्स करा किंवा नवीन योजना तयार करा.";
+                return "या संस्थेची ३१/०३ आरंभिक शिल्लक लॉक (Freeze) केलेली आहे. योजनेची 'व्याज मोजणी पद्धत' बदलल्यास ३१/०३ संचित व्याज मुद्दल लेजर व देणे व्याज तरतूद लेजर दरम्यान वर्ग होते; कृपया प्रथम 'आरंभिक शिल्लक अनलॉक' करा आणि मग हा बदल सेव्ह करा.";
             }
 
+            // 2. Smart Voucher-Aware Closure / Renewal Check:
+            // Inspect actual closure/renewal vouchers instead of blindly blocking all closed legacy accounts.
+            // If switching On Interest -> On Principal and closed accounts debited ONLY DepositAmount from FdLiabilityLedgerID
+            // (already closed under On Principal accounting, e.g. Yadrav FD002), allow the change with zero unnecessary reversals!
+            var closedCandidates = legacyWithInt
+                .Where(a => !FdDepositQueryHelper.IsLiveDepositStatus(a.Status))
+                .ToList();
+
+            if (closedCandidates.Count > 0)
+            {
+                string[] closureTxTypes =
+                {
+                    "Close", "Matured_Close", "Premature_Close", "PrematureClose",
+                    "Maturity", "Closure", "Payout", "Renewal"
+                };
+
+                var closedIds = closedCandidates.Select(c => c.FdAccountID).ToList();
+                var closeTxs = await context.FdTransactions
+                    .AsNoTracking()
+                    .Include(t => t.Voucher)
+                        .ThenInclude(v => v!.VoucherDetails)
+                    .Where(t => closedIds.Contains(t.FdAccountID) &&
+                                t.TransactionType != null &&
+                                closureTxTypes.Contains(t.TransactionType))
+                    .ToListAsync();
+
+                var accNoById = closedCandidates.ToDictionary(c => c.FdAccountID, c => c.AccountNo ?? string.Empty);
+                var hijackedIds = closeTxs
+                    .Where(t => t.Voucher == null || FdInterestSettlementHelper.IsOpeningMigrationVoucherNo(t.Voucher.VoucherNo, t.Voucher.VoucherType))
+                    .Select(t => t.FdAccountID)
+                    .Distinct()
+                    .ToList();
+                var fallbackClosures = await FdOpeningQueryHelper.ResolveFallbackClosureVouchersByAccountAsync(context, hijackedIds, accNoById);
+
+                var txsByAccount = closeTxs.GroupBy(t => t.FdAccountID).ToDictionary(g => g.Key, g => g.ToList());
+
+                foreach (var closedAcc in closedCandidates)
+                {
+                    string dispNo = !string.IsNullOrWhiteSpace(closedAcc.LegacyAccountNumber)
+                        ? closedAcc.LegacyAccountNumber
+                        : (closedAcc.ReceiptNo ?? closedAcc.AccountNo);
+
+                    int effLiabId = oldLiabilityLedgerId ?? closedAcc.SchemeLiabId ?? newLiabilityLedgerId ?? 0;
+
+                    if (txsByAccount.TryGetValue(closedAcc.FdAccountID, out var accCloseTxs))
+                    {
+                        var validVouchers = accCloseTxs
+                            .Select(t => (t.Voucher != null && !FdInterestSettlementHelper.IsOpeningMigrationVoucherNo(t.Voucher.VoucherNo, t.Voucher.VoucherType))
+                                ? t.Voucher
+                                : (fallbackClosures.TryGetValue(closedAcc.FdAccountID, out var fb) ? fb : null))
+                            .Where(v => v != null &&
+                                        !string.Equals(v.Status, "Rejected", StringComparison.OrdinalIgnoreCase) &&
+                                        !string.Equals(v.Status, "Cancelled", StringComparison.OrdinalIgnoreCase))
+                            .ToList();
+
+                        // 2a. Pending closure voucher must be passed or rejected first
+                        var pendingCloseVch = validVouchers.FirstOrDefault(v => v != null && FdOpeningQueryHelper.IsNonApprovedVoucherStatus(v.Status));
+                        if (pendingCloseVch != null)
+                        {
+                            return $"या योजनेतील जुनी मुदत ठेव पावती क्र. '{dispNo}' ({closedAcc.AccountNo}) चे क्लोजर/नूतनीकरण व्हाउचर क्र. '{pendingCloseVch.VoucherNo}' (दि. {pendingCloseVch.VoucherDate:dd/MM/yyyy}) सध्या 'Pending (प्रलंबित)' स्थितीत आहे. कृपया प्रथम 'व्हाउचर पासिंग' मध्ये ('सर्व तारखा पहा' टिक करून) ते पास किंवा नामंजूर करा आणि मगच 'व्याज मोजणी पद्धत' बदला.";
+                        }
+
+                        // 2b. When switching On Interest -> On Principal:
+                        // Block ONLY if an approved closure voucher genuinely debited DepositAmount + LegacyAccruedInt from FdLiabilityLedgerID
+                        if (wasCompound && !willBeCompound && effLiabId > 0 && validVouchers.Count > 0)
+                        {
+                            decimal maxLiabDr = 0m;
+                            Voucher? compoundCloseVch = null;
+                            foreach (var vch in validVouchers)
+                            {
+                                if (vch?.VoucherDetails == null) continue;
+                                decimal dr = vch.VoucherDetails
+                                    .Where(vd => vd.LedgerID == effLiabId && vd.DrCr == "Dr")
+                                    .Sum(vd => vd.Amount);
+                                if (dr > maxLiabDr)
+                                {
+                                    maxLiabDr = dr;
+                                    compoundCloseVch = vch;
+                                }
+                            }
+
+                            if (maxLiabDr >= closedAcc.DepositAmount + closedAcc.LegacyAccruedInt - 0.01m)
+                            {
+                                string vchRef = compoundCloseVch != null ? $" (व्हाउचर क्र. '{compoundCloseVch.VoucherNo}')" : string.Empty;
+                                return $"या योजनेतील जुनी मुदत ठेव पावती क्र. '{dispNo}' ({closedAcc.AccountNo}) चक्रवाढ व्याजासह मुद्दल लेजरमधून मोडली गेली आहे{vchRef}. ताळेबंद तफावत टाळण्यासाठी प्रथम संबंधित क्लोजर व्हाउचर रिव्हर्स करा किंवा नवीन योजना तयार करा.";
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Live / Pending Interest Accrual & Capitalization Voucher Check (ignoring deleted/Rejected/Cancelled vouchers)
             var legacyIds = legacyWithInt.Select(x => x.FdAccountID).ToList();
-            var postedAccrualAccId = await context.FdInterestAccruals
+            var accrualCandidates = await context.FdInterestAccruals
                 .AsNoTracking()
                 .Where(ia => legacyIds.Contains(ia.FdAccountID) && ia.IsPosted && ia.VoucherID > 0)
-                .Select(ia => (int?)ia.FdAccountID)
-                .FirstOrDefaultAsync();
+                .Select(ia => new { ia.FdAccountID, ia.VoucherID })
+                .ToListAsync();
 
-            if (postedAccrualAccId.HasValue)
+            if (accrualCandidates.Count > 0)
             {
-                var matched = legacyWithInt.First(x => x.FdAccountID == postedAccrualAccId.Value);
-                string dispNo = !string.IsNullOrWhiteSpace(matched.LegacyAccountNumber)
-                    ? matched.LegacyAccountNumber
-                    : (matched.ReceiptNo ?? matched.AccountNo);
-                return $"या योजनेतील पावती क्र. '{dispNo}' वर चालू आर्थिक वर्षात व्याज तरतूद व्हाउचर पोस्ट झालेले आहे. कृपया आधी ते व्हाउचर रिव्हर्स करा आणि मगच 'व्याज मोजणी पद्धत' बदला.";
+                var accVchIds = accrualCandidates.Select(x => x.VoucherID).Distinct().ToList();
+                var liveAccVouchers = await context.Vouchers
+                    .AsNoTracking()
+                    .Where(v => accVchIds.Contains(v.VoucherID))
+                    .Select(v => new { v.VoucherID, v.VoucherNo, v.VoucherType, v.VoucherDate, v.Status })
+                    .ToDictionaryAsync(v => v.VoucherID);
+
+                foreach (var cand in accrualCandidates)
+                {
+                    if (!liveAccVouchers.TryGetValue(cand.VoucherID, out var vch)) continue;
+                    if (string.Equals(vch.Status, "Rejected", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(vch.Status, "Cancelled", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                    if (FdInterestSettlementHelper.IsOpeningMigrationVoucherNo(vch.VoucherNo, vch.VoucherType) ||
+                        FdInterestSettlementHelper.IsClosureOrRenewalVoucherNo(vch.VoucherNo))
+                    {
+                        continue;
+                    }
+
+                    var matched = legacyWithInt.First(x => x.FdAccountID == cand.FdAccountID);
+                    string dispNo = !string.IsNullOrWhiteSpace(matched.LegacyAccountNumber)
+                        ? matched.LegacyAccountNumber
+                        : (matched.ReceiptNo ?? matched.AccountNo);
+
+                    bool isPendingAccrual = FdOpeningQueryHelper.IsNonApprovedVoucherStatus(vch.Status);
+                    if (isPendingAccrual)
+                    {
+                        return $"या योजनेतील पावती क्र. '{dispNo}' ({matched.AccountNo}) वर प्रलंबित व्याज व्हाउचर क्र. '{vch.VoucherNo}' (दि. {vch.VoucherDate:dd/MM/yyyy}, स्थिती: Pending) अस्तित्वात आहे. कृपया प्रथम 'व्हाउचर पासिंग' मध्ये ('सर्व तारखा पहा' टिक करून) हे प्रलंबित व्हाउचर नामंजूर/डिलीट करा आणि मगच 'व्याज मोजणी पद्धत' बदला.";
+                    }
+
+                    return $"या योजनेतील पावती क्र. '{dispNo}' ({matched.AccountNo}) वर मंजूर व्याज व्हाउचर क्र. '{vch.VoucherNo}' (दि. {vch.VoucherDate:dd/MM/yyyy}, स्थिती: Approved) पोस्ट झालेले आहे. कृपया प्रथम ते व्हाउचर अन-पास/रिव्हर्स करा आणि मगच 'व्याज मोजणी पद्धत' बदला.";
+                }
             }
 
             return null;
         }
 
         /// <summary>
-        /// Updates JV-FD-OP-* opening vouchers and FdTransactions for all active/matured legacy accounts
-        /// under a scheme when its InterestPostingMethod or mapped GL ledgers change.
+        /// Updates JV-FD-OP-* opening vouchers and FdTransactions for all legacy accounts (both active/matured and
+        /// historical post-cutoff closed accounts honoring their actual closure GL split) under a scheme when its
+        /// InterestPostingMethod or mapped GL ledgers change, keeping FD Khatavani & all reports 100% consistent.
         /// </summary>
         public static async Task SyncSchemeLegacyOpeningVouchersAndTransactionsAsync(
             AppDbContext context,
@@ -108,16 +265,60 @@ namespace Bhisi.Api.Helpers
         {
             if (scheme == null || scheme.FdSchemeID <= 0) return;
 
-            bool isCompound = IsCompoundCapitalizedScheme(scheme);
-            string expectedIntTxType = isCompound ? "Interest_Capitalized" : "Accrual";
+            bool schemeIsCompound = IsCompoundCapitalizedScheme(scheme);
 
             var legacyAccounts = await context.FdAccounts
-                .Where(a => a.FdSchemeID == scheme.FdSchemeID &&
-                            a.IsLegacyAccount &&
-                            (a.Status == "Active" || a.Status == "Matured"))
+                .Where(a => a.FdSchemeID == scheme.FdSchemeID && a.IsLegacyAccount)
                 .ToListAsync();
 
             if (legacyAccounts.Count == 0) return;
+
+            int liabilityLedgerId = scheme.FdLiabilityLedgerID ?? 0;
+
+            // Compute closed-account liability debits so any On-Principal-closed receipt stays Accrual/DepositAmount
+            // even if scheme is On Interest, matching SyncAllFdOpeningBalancesAsync & FdOpeningQueryHelper 1-to-1
+            var nonLiveIds = legacyAccounts
+                .Where(a => !FdDepositQueryHelper.IsLiveDepositStatus(a.Status))
+                .Select(a => a.FdAccountID)
+                .ToList();
+            var closedLiabDebitsByAcc = new Dictionary<int, decimal>();
+            if (nonLiveIds.Count > 0 && liabilityLedgerId > 0)
+            {
+                string[] closureTxTypes =
+                {
+                    "Close", "Matured_Close", "Premature_Close", "PrematureClose",
+                    "Maturity", "Closure", "Payout", "Renewal"
+                };
+                var closeTxs = await context.FdTransactions
+                    .AsNoTracking()
+                    .Include(t => t.Voucher)
+                        .ThenInclude(v => v!.VoucherDetails)
+                    .Where(t => nonLiveIds.Contains(t.FdAccountID) &&
+                                t.TransactionType != null &&
+                                closureTxTypes.Contains(t.TransactionType))
+                    .ToListAsync();
+                var accNoMap = legacyAccounts.ToDictionary(a => a.FdAccountID, a => a.AccountNo ?? string.Empty);
+                var hijacked = closeTxs
+                    .Where(t => t.Voucher == null || FdInterestSettlementHelper.IsOpeningMigrationVoucherNo(t.Voucher.VoucherNo, t.Voucher.VoucherType))
+                    .Select(t => t.FdAccountID)
+                    .Distinct()
+                    .ToList();
+                var fbClosures = await FdOpeningQueryHelper.ResolveFallbackClosureVouchersByAccountAsync(context, hijacked, accNoMap);
+
+                foreach (var tx in closeTxs)
+                {
+                    Voucher? effVch = (tx.Voucher != null && !FdInterestSettlementHelper.IsOpeningMigrationVoucherNo(tx.Voucher.VoucherNo, tx.Voucher.VoucherType))
+                        ? tx.Voucher
+                        : (fbClosures.TryGetValue(tx.FdAccountID, out var fb) ? fb : null);
+                    if (effVch?.VoucherDetails == null || FdOpeningQueryHelper.IsNonApprovedVoucherStatus(effVch.Status))
+                        continue;
+                    decimal dr = effVch.VoucherDetails
+                        .Where(vd => vd.LedgerID == liabilityLedgerId && vd.DrCr == "Dr")
+                        .Sum(vd => vd.Amount);
+                    if (!closedLiabDebitsByAcc.TryGetValue(tx.FdAccountID, out decimal prevDr) || dr > prevDr)
+                        closedLiabDebitsByAcc[tx.FdAccountID] = dr;
+                }
+            }
 
             var migrationLedger = await context.Ledgers
                 .AsNoTracking()
@@ -126,7 +327,6 @@ namespace Bhisi.Api.Helpers
                     (l.LedgerName != null && l.LedgerName.Contains("आरंभिक शिल्लक स्थलांतर")) ||
                     l.LedgerID == 412);
             int migrationLedgerId = migrationLedger?.LedgerID ?? 412;
-            int liabilityLedgerId = scheme.FdLiabilityLedgerID ?? 0;
 
             var voucherNos = legacyAccounts
                 .Where(a => !string.IsNullOrWhiteSpace(a.AccountNo))
@@ -148,10 +348,21 @@ namespace Bhisi.Api.Helpers
 
             foreach (var acc in legacyAccounts)
             {
+                bool acctIsCompound = schemeIsCompound;
+                if (acctIsCompound &&
+                    !FdDepositQueryHelper.IsLiveDepositStatus(acc.Status) &&
+                    acc.LegacyAccruedInt > 0m &&
+                    closedLiabDebitsByAcc.TryGetValue(acc.FdAccountID, out decimal closedDr) &&
+                    closedDr < acc.DepositAmount + acc.LegacyAccruedInt - 0.01m)
+                {
+                    acctIsCompound = false;
+                }
+
+                string expectedIntTxType = acctIsCompound ? "Interest_Capitalized" : "Accrual";
                 string opVoucherNo = $"JV-FD-OP-{acc.AccountNo}";
                 opVouchers.TryGetValue(opVoucherNo, out var opVoucher);
 
-                decimal expectedVoucherLiabilityAmt = isCompound
+                decimal expectedVoucherLiabilityAmt = acctIsCompound
                     ? acc.DepositAmount + acc.LegacyAccruedInt
                     : acc.DepositAmount;
 

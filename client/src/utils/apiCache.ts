@@ -257,7 +257,17 @@ export function invalidateApiCache(urlOrGroup?: string): void {
   }
   if (target.includes('fdschemes') || target.includes('fdaccount')) {
     for (const key of Array.from(memoryCache.keys())) {
-      if (key.includes('/api/fdaccounts') || key.includes('/api/fdschemes')) {
+      if (
+        key.includes('/api/fdaccounts') ||
+        key.includes('/api/fdschemes') ||
+        (target.includes('fdschemes') &&
+          (key.includes('/api/ledgers') ||
+            key.includes('/api/dashboard') ||
+            key.includes('/api/reports') ||
+            key.includes('/api/openingbalancereports') ||
+            key.includes('/api/branchledgeropeningbalances') ||
+            key.includes('/api/customeropeningbalances')))
+      ) {
         memoryCache.delete(key);
       }
     }

@@ -277,7 +277,11 @@ namespace Bhisi.Api.Controllers
                 _context,
                 existingScheme.FdSchemeID,
                 oldPostingMethod,
-                fdScheme.InterestPostingMethod);
+                fdScheme.InterestPostingMethod,
+                oldLiabilityLedgerId,
+                fdScheme.FdLiabilityLedgerID,
+                oldPayableLedgerId,
+                fdScheme.InterestPayableLedgerID);
             if (!string.IsNullOrEmpty(safetyErr))
             {
                 return BadRequest(new { message = safetyErr });
@@ -377,6 +381,7 @@ namespace Bhisi.Api.Controllers
                     await Helpers.FdOpeningBalanceSyncHelper.SyncSchemeLegacyOpeningVouchersAndTransactionsAsync(
                         _context, existingScheme);
                     await Helpers.FdOpeningBalanceSyncHelper.SyncAllFdOpeningBalancesAsync(_context);
+                    Helpers.ShareCleanupHelper.InvalidateCustomerListCache(httpContext: HttpContext);
                 }
             }
             catch (DbUpdateException ex)

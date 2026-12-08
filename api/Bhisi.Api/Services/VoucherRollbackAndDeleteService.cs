@@ -1154,6 +1154,21 @@ namespace Bhisi.Api.Services
             }
 
             // Restore FdAccount.LastInterestPostingDate for any MIS / Accrual reversals
+            DateTime? legacyBaselineCutoff = null;
+            if (fdAffectedForPostingDate.Count > 0)
+            {
+                var initFyStart = await _context.FinancialYears
+                    .AsNoTracking()
+                    .OrderBy(f => f.StartDate)
+                    .ThenBy(f => f.FinancialYearID)
+                    .Select(f => (DateTime?)f.StartDate)
+                    .FirstOrDefaultAsync();
+                if (initFyStart.HasValue)
+                {
+                    legacyBaselineCutoff = initFyStart.Value.Date.AddDays(-1);
+                }
+            }
+
             foreach (int fdId in fdAffectedForPostingDate)
             {
                 var fdAcc = await _context.FdAccounts.FindAsync(fdId);
@@ -1171,11 +1186,25 @@ namespace Bhisi.Api.Services
                     .Select(m => (DateTime?)m.PayoutDate)
                     .FirstOrDefaultAsync();
 
+                DateTime? restoredPostingDate;
                 if (latestAccrual.HasValue && latestMis.HasValue)
-                    fdAcc.LastInterestPostingDate = latestAccrual.Value >= latestMis.Value ? latestAccrual : latestMis;
+                    restoredPostingDate = latestAccrual.Value >= latestMis.Value ? latestAccrual : latestMis;
                 else
-                    fdAcc.LastInterestPostingDate = latestAccrual ?? latestMis;
+                    restoredPostingDate = latestAccrual ?? latestMis;
 
+                if (!restoredPostingDate.HasValue && fdAcc.IsLegacyAccount && fdAcc.LegacyAccruedInt > 0m)
+                {
+                    DateTime? latestLegacyOpIntDt = await _context.FdTransactions
+                        .Where(t => t.FdAccountID == fdId &&
+                                    !voucherIds.Contains(t.VoucherID) &&
+                                    (t.TransactionType == "Accrual" || t.TransactionType == "Interest_Capitalized"))
+                        .OrderByDescending(t => t.TransactionDate)
+                        .Select(t => (DateTime?)t.TransactionDate)
+                        .FirstOrDefaultAsync();
+                    restoredPostingDate = latestLegacyOpIntDt ?? legacyBaselineCutoff;
+                }
+
+                fdAcc.LastInterestPostingDate = restoredPostingDate;
                 _context.Entry(fdAcc).State = EntityState.Modified;
             }
 
@@ -1349,6 +1378,8 @@ namespace Bhisi.Api.Services
                              !vNo.StartsWith("JV-FD-REN-", StringComparison.OrdinalIgnoreCase) &&
                              !vNo.StartsWith("JV-FD-AUTOREN-", StringComparison.OrdinalIgnoreCase) &&
                              !vNo.StartsWith("JV-FD-INT-", StringComparison.OrdinalIgnoreCase) &&
+                             !vNo.StartsWith("JV-FD-CAP-", StringComparison.OrdinalIgnoreCase) &&
+                             !vNo.StartsWith("JV-FD-PROV-", StringComparison.OrdinalIgnoreCase) &&
                              !vNo.StartsWith("JV-FD-BLK-", StringComparison.OrdinalIgnoreCase))
                     {
                         ext = vNo.Substring("JV-FD-".Length).Trim();

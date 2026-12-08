@@ -342,6 +342,23 @@ namespace Bhisi.Api.Controllers
                 return loanChargeError;
             }
 
+            // Prevent duplicate customer under the exact same ledger and same Dr/Cr side in one voucher
+            var seenSameSideCustomers = new HashSet<string>();
+            foreach (var d in voucher.VoucherDetails)
+            {
+                if (d.CustomerID.HasValue && d.CustomerID.Value > 0 &&
+                    (!d.SavingAccountID.HasValue || d.SavingAccountID.Value <= 0) &&
+                    (!d.ChargeLoanAccountID.HasValue || d.ChargeLoanAccountID.Value <= 0))
+                {
+                    string sameSideKey = $"{d.LedgerID}_{d.DrCr}_{d.CustomerID.Value}";
+                    if (!seenSameSideCustomers.Add(sameSideKey))
+                    {
+                        string lName = ledgersMap.TryGetValue(d.LedgerID, out var sameLedger) ? sameLedger.LedgerName : $"#{d.LedgerID}";
+                        return $"'{lName}' ({d.DrCr}) खात्याखाली तोच खातेदार दोनदा निवडला गेला आहे. कृपया एकाच खातेदाराची रक्कम एकत्र प्रविष्ट करा किंवा वेगळा खातेदार निवडा.";
+                    }
+                }
+            }
+
             // Prevent debiting and crediting the exact same ledger (with same saving/loan-charge/customer sub-ledger) in one voucher
             var drKeys = voucher.VoucherDetails
                 .Where(d => d.DrCr == "Dr")
@@ -499,35 +516,36 @@ namespace Bhisi.Api.Controllers
                 return BadRequest(typeRuleError);
             }
 
-            // 2.5 Cross-Branch Customer / Member & Account Isolation Validation Check
-            foreach (var detail in voucher.VoucherDetails)
+            // 2.5 Batched Cross-Branch Customer / Member Isolation Validation Check
+            var linkedCustIds = voucher.VoucherDetails
+                .Where(d => d.CustomerID.HasValue && d.CustomerID.Value > 0)
+                .Select(d => d.CustomerID!.Value)
+                .Distinct()
+                .ToList();
+            if (linkedCustIds.Count > 0)
             {
-                if (detail.CustomerID.HasValue && detail.CustomerID.Value > 0)
+                bool hasCrossBranchCustomer = await _context.Customers
+                    .AsNoTracking()
+                    .AnyAsync(c => linkedCustIds.Contains(c.CustomerID) && c.BranchID > 0 && c.BranchID != voucher.BranchID);
+                if (hasCrossBranchCustomer)
                 {
-                    var customerBranch = await _context.Customers
-                        .Where(c => c.CustomerID == detail.CustomerID.Value)
-                        .Select(c => c.BranchID)
-                        .FirstOrDefaultAsync();
-
-                    if (customerBranch > 0 && customerBranch != voucher.BranchID)
-                    {
-                        return BadRequest("क्रॉस-ब्रांच व्यवहार बंदी! निवडलेला खातेदार वेगळ्या शाखेचा असल्यामुळे व्हाऊचर सेव्ह करता येणार नाही.");
-                    }
+                    return BadRequest("क्रॉस-ब्रांच व्यवहार बंदी! निवडलेला खातेदार वेगळ्या शाखेचा असल्यामुळे व्हाऊचर सेव्ह करता येणार नाही.");
                 }
             }
-            foreach (var detail in voucher.VoucherDetails)
-            {
-                if (detail.MemberID.HasValue && detail.MemberID.Value > 0)
-                {
-                    var memberBranch = await _context.Members
-                        .Where(m => m.MemberID == detail.MemberID.Value)
-                        .Select(m => m.BranchID)
-                        .FirstOrDefaultAsync();
 
-                    if (memberBranch > 0 && memberBranch != voucher.BranchID)
-                    {
-                        return BadRequest("क्रॉस-ब्रांच व्यवहार बंदी! निवडलेला सभासद वेगळ्या शाखेचा असल्यामुळे व्हाऊचर सेव्ह करता येणार नाही.");
-                    }
+            var linkedMemberIds = voucher.VoucherDetails
+                .Where(d => d.MemberID.HasValue && d.MemberID.Value > 0)
+                .Select(d => d.MemberID!.Value)
+                .Distinct()
+                .ToList();
+            if (linkedMemberIds.Count > 0)
+            {
+                bool hasCrossBranchMember = await _context.Members
+                    .AsNoTracking()
+                    .AnyAsync(m => linkedMemberIds.Contains(m.MemberID) && m.BranchID > 0 && m.BranchID != voucher.BranchID);
+                if (hasCrossBranchMember)
+                {
+                    return BadRequest("क्रॉस-ब्रांच व्यवहार बंदी! निवडलेला सभासद वेगळ्या शाखेचा असल्यामुळे व्हाऊचर सेव्ह करता येणार नाही.");
                 }
             }
 
@@ -665,32 +683,36 @@ namespace Bhisi.Api.Controllers
                 return BadRequest(putTypeRuleError);
             }
 
-            // Cross-Branch Customer & Member Isolation Check on Update
-            foreach (var detail in voucher.VoucherDetails)
+            // Batched Cross-Branch Customer & Member Isolation Check on Update
+            var putCustIds = voucher.VoucherDetails
+                .Where(d => d.CustomerID.HasValue && d.CustomerID.Value > 0)
+                .Select(d => d.CustomerID!.Value)
+                .Distinct()
+                .ToList();
+            if (putCustIds.Count > 0)
             {
-                if (detail.CustomerID.HasValue && detail.CustomerID.Value > 0)
+                bool hasCrossBranchCust = await _context.Customers
+                    .AsNoTracking()
+                    .AnyAsync(c => putCustIds.Contains(c.CustomerID) && c.BranchID > 0 && c.BranchID != existingVoucher.BranchID);
+                if (hasCrossBranchCust)
                 {
-                    var customerBranch = await _context.Customers
-                        .Where(c => c.CustomerID == detail.CustomerID.Value)
-                        .Select(c => c.BranchID)
-                        .FirstOrDefaultAsync();
-
-                    if (customerBranch > 0 && customerBranch != existingVoucher.BranchID)
-                    {
-                        return BadRequest("क्रॉस-ब्रांच व्यवहार बंदी! निवडलेला खातेदार वेगळ्या शाखेचा असल्यामुळे व्हाऊचर अपडेट करता येणार नाही.");
-                    }
+                    return BadRequest("क्रॉस-ब्रांच व्यवहार बंदी! निवडलेला खातेदार वेगळ्या शाखेचा असल्यामुळे व्हाऊचर अपडेट करता येणार नाही.");
                 }
-                if (detail.MemberID.HasValue && detail.MemberID.Value > 0)
-                {
-                    var memberBranch = await _context.Members
-                        .Where(m => m.MemberID == detail.MemberID.Value)
-                        .Select(m => m.BranchID)
-                        .FirstOrDefaultAsync();
+            }
 
-                    if (memberBranch > 0 && memberBranch != existingVoucher.BranchID)
-                    {
-                        return BadRequest("क्रॉस-ब्रांच व्यवहार बंदी! निवडलेला सभासद वेगळ्या शाखेचा असल्यामुळे व्हाऊचर अपडेट करता येणार नाही.");
-                    }
+            var putMemberIds = voucher.VoucherDetails
+                .Where(d => d.MemberID.HasValue && d.MemberID.Value > 0)
+                .Select(d => d.MemberID!.Value)
+                .Distinct()
+                .ToList();
+            if (putMemberIds.Count > 0)
+            {
+                bool hasCrossBranchMem = await _context.Members
+                    .AsNoTracking()
+                    .AnyAsync(m => putMemberIds.Contains(m.MemberID) && m.BranchID > 0 && m.BranchID != existingVoucher.BranchID);
+                if (hasCrossBranchMem)
+                {
+                    return BadRequest("क्रॉस-ब्रांच व्यवहार बंदी! निवडलेला सभासद वेगळ्या शाखेचा असल्यामुळे व्हाऊचर अपडेट करता येणार नाही.");
                 }
             }
 

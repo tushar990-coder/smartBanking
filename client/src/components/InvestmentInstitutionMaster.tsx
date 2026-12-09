@@ -60,7 +60,7 @@ const InvestmentInstitutionMaster: React.FC = () => {
   const [formData, setFormData] = useState({
     branchID: resolveWriteBranchId(user),
     institutionName: '',
-    institutionType: 'Bank',
+    institutionType: 'DCC_BANK',
     institutionBranchName: '',
     address: '',
     contactPerson: '',
@@ -106,13 +106,40 @@ const InvestmentInstitutionMaster: React.FC = () => {
     setFormData((prev) => ({ ...prev, [name]: val }));
   };
 
+  const normalizeLegacyInstitutionType = (rawType?: string, rawName?: string): string => {
+    const t = (rawType || '').trim();
+    const known = [
+      'MSC_BANK',
+      'DCC_BANK',
+      'URBAN_COOP_BANK',
+      'NATIONALIZED_BANK',
+      'PRIVATE_BANK',
+      'RRB_BANK',
+      'Patsanstha',
+      'Government',
+      'MutualFund',
+      'Other',
+    ];
+    if (known.includes(t)) return t;
+
+    const n = (rawName || '').toLowerCase();
+    if (n.includes('राज्य सहकारी') || n.includes('msc')) return 'MSC_BANK';
+    if (n.includes('जिल्हा मध्यवर्ती') || n.includes('जिल्हा बँक') || n.includes('dcc')) return 'DCC_BANK';
+    if (n.includes('नागरी') || n.includes('अर्बन') || n.includes('urban')) return 'URBAN_COOP_BANK';
+    if (n.includes('ग्रामीण') || n.includes('gramin') || n.includes('rrb')) return 'RRB_BANK';
+    if (n.includes('hdfc') || n.includes('एचडीएफसी') || n.includes('icici') || n.includes('आयसीआयसीआय') || n.includes('axis') || n.includes('kotak') || n.includes('खाजगी')) return 'PRIVATE_BANK';
+    if (t.toLowerCase() === 'cooperative') return 'DCC_BANK';
+    if (t.toLowerCase() === 'bank') return 'NATIONALIZED_BANK';
+    return 'DCC_BANK';
+  };
+
   const resetForm = () => {
     setIsEditMode(false);
     setEditId(null);
     setFormData({
       branchID: resolveWriteBranchId(user),
       institutionName: '',
-      institutionType: 'Bank',
+      institutionType: 'DCC_BANK',
       institutionBranchName: '',
       address: '',
       contactPerson: '',
@@ -160,7 +187,7 @@ const InvestmentInstitutionMaster: React.FC = () => {
     setFormData({
       branchID: inst.branchID || 1,
       institutionName: inst.institutionName || '',
-      institutionType: inst.institutionType || 'Bank',
+      institutionType: normalizeLegacyInstitutionType(inst.institutionType, inst.institutionName),
       institutionBranchName: inst.institutionBranchName || '',
       address: inst.address || '',
       contactPerson: inst.contactPerson || '',
@@ -230,13 +257,23 @@ const InvestmentInstitutionMaster: React.FC = () => {
   };
 
   const institutionTypes = [
-    { value: 'Bank', label: 'बँक (Bank / Commercial Bank)' },
-    { value: 'Cooperative', label: 'जिल्हा / नागरी सहकारी बँक (Cooperative Bank)' },
-    { value: 'Patsanstha', label: 'पतसंस्था (Credit Society)' },
-    { value: 'Government', label: 'शासकीय संस्था / बॉण्ड्स (Govt Bonds)' },
-    { value: 'MutualFund', label: 'म्युच्युअल फंड (Mutual Fund / Trust)' },
-    { value: 'Other', label: 'इतर वित्तीय संस्था (Other Financial Institution)' }
+    { value: 'MSC_BANK', label: '१. महाराष्ट्र राज्य सहकारी बँक (MSC Bank)' },
+    { value: 'DCC_BANK', label: '२. जिल्हा मध्यवर्ती सहकारी बँक (DCCB)' },
+    { value: 'URBAN_COOP_BANK', label: '३. नागरी सहकारी बँक (Urban Co-op Bank)' },
+    { value: 'NATIONALIZED_BANK', label: '४. राष्ट्रीयकृत बँक (Nationalized Bank - उदा. SBI, BoM)' },
+    { value: 'PRIVATE_BANK', label: '५. खाजगी बँक (Private Bank - उदा. HDFC, ICICI)' },
+    { value: 'RRB_BANK', label: '६. क्षेत्रीय ग्रामीण बँक (Regional Rural Bank)' },
+    { value: 'Patsanstha', label: '७. पतसंस्था / फेडरेशन (Credit Society / Federation)' },
+    { value: 'Government', label: '८. शासकीय संस्था / बॉण्ड्स (Govt Securities / Bonds)' },
+    { value: 'MutualFund', label: '९. म्युच्युअल फंड / ट्रस्ट (Mutual Fund / Trust)' },
+    { value: 'Other', label: '१०. इतर अधिकृत वित्तीय संस्था (Other Institution)' }
   ];
+
+  const getInstitutionTypeLabel = (rawType?: string, rawName?: string): string => {
+    const norm = normalizeLegacyInstitutionType(rawType, rawName);
+    const found = institutionTypes.find((t) => t.value === norm);
+    return found ? found.label.replace(/^[०-९]+\.\s*/, '') : (rawType || 'बँक');
+  };
 
   const filteredInstitutions = institutions.filter((i) => {
     const q = searchTerm.toLowerCase();
@@ -250,7 +287,9 @@ const InvestmentInstitutionMaster: React.FC = () => {
   });
 
   const activeCount = institutions.filter(i => i.isActive).length;
-  const banksCount = institutions.filter(i => i.institutionType === 'Bank' || i.institutionType === 'Cooperative').length;
+  const banksCount = institutions.filter(i =>
+    ['Bank', 'Cooperative', 'MSC_BANK', 'DCC_BANK', 'URBAN_COOP_BANK', 'NATIONALIZED_BANK', 'PRIVATE_BANK', 'RRB_BANK'].includes(i.institutionType)
+  ).length;
 
   const labelClass = 'block text-[11px] font-bold text-gray-700 mb-0.5';
   const inputClass = 'w-full text-[11px] border border-gray-300 rounded-sm px-2 py-1 focus:ring-1 focus:ring-primary focus:border-primary focus:outline-none bg-white text-gray-900 font-medium transition duration-150 h-[28px]';
@@ -662,7 +701,7 @@ const InvestmentInstitutionMaster: React.FC = () => {
                           <td className="font-bold text-[#4A1410] whitespace-nowrap">{inst.institutionName}</td>
                           <td className="whitespace-nowrap">
                             <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-[#FDF4EF] text-[#7C2418] border border-amber-300/70">
-                              {inst.institutionType}
+                              {getInstitutionTypeLabel(inst.institutionType, inst.institutionName)}
                             </span>
                           </td>
                           <td className="text-[#5A1A14] whitespace-nowrap">{inst.institutionBranchName || '-'}</td>

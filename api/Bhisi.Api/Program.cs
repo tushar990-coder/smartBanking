@@ -46,6 +46,7 @@ try
     // Add services to the container.
     builder.Services.AddControllers(options =>
     {
+        options.SuppressImplicitRequiredAttributeForNonNullableReferenceTypes = true;
         options.Filters.Add<EnforceBranchScopeAttribute>();
         options.Filters.Add<Bhisi.Api.Filters.EnforceRoleBoundaryAttribute>();
     }).AddJsonOptions(options =>
@@ -53,6 +54,8 @@ try
         options.JsonSerializerOptions.ReferenceHandler = System.Text.Json.Serialization.ReferenceHandler.IgnoreCycles;
         options.JsonSerializerOptions.Converters.Add(new SafeNullableDateTimeConverter());
         options.JsonSerializerOptions.Converters.Add(new SafeDateTimeConverter());
+        options.JsonSerializerOptions.Converters.Add(new SafeInt32Converter());
+        options.JsonSerializerOptions.Converters.Add(new SafeDecimalConverter());
     });
     builder.Services.AddEndpointsApiExplorer();
     builder.Services.AddSwaggerGen();
@@ -2445,6 +2448,10 @@ try
                 BEGIN
                     ALTER TABLE [InvestmentSchemes] ADD [InterestReceivableLedgerID] int NULL;
                 END
+                IF NOT EXISTS (SELECT * FROM sys.columns WHERE object_id = OBJECT_ID(N'[InvestmentSchemes]') AND name = 'FundPurpose')
+                BEGIN
+                    ALTER TABLE [InvestmentSchemes] ADD [FundPurpose] nvarchar(40) NOT NULL DEFAULT 'GENERAL';
+                END
                 IF EXISTS (SELECT * FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'InvestmentSchemes' AND COLUMN_NAME = 'InterestRate' AND NUMERIC_PRECISION < 18)
                 BEGIN
                     ALTER TABLE [dbo].[InvestmentSchemes] ALTER COLUMN [InterestRate] DECIMAL(18,2) NOT NULL;
@@ -2464,6 +2471,10 @@ try
                 IF NOT EXISTS (SELECT * FROM sys.columns WHERE object_id = OBJECT_ID(N'[InvestmentAccounts]') AND name = 'OldInvestmentNo')
                 BEGIN
                     ALTER TABLE [InvestmentAccounts] ADD [OldInvestmentNo] nvarchar(50) NULL;
+                END
+                IF NOT EXISTS (SELECT * FROM sys.columns WHERE object_id = OBJECT_ID(N'[InvestmentAccounts]') AND name = 'FundPurpose')
+                BEGIN
+                    ALTER TABLE [InvestmentAccounts] ADD [FundPurpose] nvarchar(40) NOT NULL DEFAULT 'GENERAL';
                 END
                 IF EXISTS (SELECT * FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'InvestmentAccounts' AND COLUMN_NAME = 'InterestRate' AND NUMERIC_PRECISION < 18)
                 BEGIN

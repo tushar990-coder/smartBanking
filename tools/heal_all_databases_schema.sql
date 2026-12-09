@@ -230,3 +230,15 @@ BEGIN
              AND [IsGoldCharge3Applicable] = 0 AND [IsGoldCharge4Applicable] = 0
              AND ([IsLockerRentApplicable] = 1 OR [IsNoticeFeeApplicable] = 1 OR [IsOtherIncomeApplicable] = 1);');
 END
+
+IF OBJECT_ID(N'[dbo].[InvestmentSchemes]', N'U') IS NOT NULL
+BEGIN
+    IF COL_LENGTH('InvestmentSchemes', 'FundPurpose') IS NULL
+        ALTER TABLE [dbo].[InvestmentSchemes] ADD [FundPurpose] NVARCHAR(40) NOT NULL CONSTRAINT [DF_Heal_InvSchemes_FundPurpose] DEFAULT N'GENERAL';
+END
+
+IF OBJECT_ID(N'[dbo].[InvestmentAccounts]', N'U') IS NOT NULL
+BEGIN
+    IF COL_LENGTH('InvestmentAccounts', 'FundPurpose') IS NULL
+        ALTER TABLE [dbo].[InvestmentAccounts] ADD [FundPurpose] NVARCHAR(40) NOT NULL CONSTRAINT [DF_Heal_InvAccounts_FundPurpose] DEFAULT N'GENERAL';
+END

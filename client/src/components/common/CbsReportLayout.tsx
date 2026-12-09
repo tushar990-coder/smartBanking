@@ -10,6 +10,7 @@ import {
   FileCheck
 } from 'lucide-react';
 import './cbsPrintStyles.css';
+import CbsLoader from './CbsLoader';
 
 export type CbsPaperSize = 'a4-portrait' | 'a4-landscape' | 'legal-landscape' | 'a5-portrait';
 export type CbsSignatureTier = '3-tier' | '4-tier' | 'voucher-3-tier' | 'none';
@@ -355,11 +356,14 @@ export default function CbsReportLayout({
       </div>
 
       {/* 2. Main Printable Paper Container */}
-      {hasData ? (
+      {isLoading && !hasData ? (
+        <CbsLoader variant="panel" />
+      ) : hasData ? (
         <div 
           ref={printAreaRef}
-          className={`cbs-print-container ${getPreviewClass()} p-3 sm:p-5 rounded-xs shadow-md border border-slate-300 flex flex-col justify-between`}
+          className={`relative cbs-print-container ${getPreviewClass()} p-3 sm:p-5 rounded-xs shadow-md border border-slate-300 flex flex-col justify-between`}
         >
+          {isLoading && <CbsLoader variant="overlay" />}
           <div>
             
             {customHeader ? (

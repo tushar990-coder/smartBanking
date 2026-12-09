@@ -600,6 +600,7 @@ namespace Bhisi.Api.Controllers
         [HttpGet]
         public async Task<ActionResult<IEnumerable<object>>> GetInvestmentAccounts([FromQuery] int? branchId, [FromQuery] string? status)
         {
+            await InvestmentOpeningQueryHelper.EnsureFundPurposeColumnsAsync(_context);
             int? effectiveBranch = User.ResolveOptionalBranchId(branchId);
 
             var query = _context.InvestmentAccounts
@@ -675,6 +676,9 @@ namespace Bhisi.Api.Controllers
                     a.NomineeName,
                     a.NomineeRelation,
                     a.Remarks,
+                    FundPurpose = !string.IsNullOrWhiteSpace(a.FundPurpose) && a.FundPurpose != "GENERAL"
+                        ? a.FundPurpose
+                        : (a.InvestmentScheme != null && !string.IsNullOrWhiteSpace(a.InvestmentScheme.FundPurpose) ? a.InvestmentScheme.FundPurpose : "GENERAL"),
                     a.Status
                 };
             }).ToList();
@@ -686,6 +690,7 @@ namespace Bhisi.Api.Controllers
         [HttpGet("{id}")]
         public async Task<ActionResult<object>> GetInvestmentAccount(int id)
         {
+            await InvestmentOpeningQueryHelper.EnsureFundPurposeColumnsAsync(_context);
             var a = await _context.InvestmentAccounts
                 .AsNoTracking()
                 .Include(x => x.InvestmentInstitution)
@@ -746,6 +751,9 @@ namespace Bhisi.Api.Controllers
                 a.NomineeName,
                 a.NomineeRelation,
                 a.Remarks,
+                FundPurpose = !string.IsNullOrWhiteSpace(a.FundPurpose) && a.FundPurpose != "GENERAL"
+                    ? a.FundPurpose
+                    : (a.InvestmentScheme != null && !string.IsNullOrWhiteSpace(a.InvestmentScheme.FundPurpose) ? a.InvestmentScheme.FundPurpose : "GENERAL"),
                 a.Status
             });
         }
@@ -754,6 +762,7 @@ namespace Bhisi.Api.Controllers
         [HttpPut("{id}")]
         public async Task<IActionResult> PutInvestmentAccount(int id, [FromBody] InvestmentAccount account)
         {
+            await InvestmentOpeningQueryHelper.EnsureFundPurposeColumnsAsync(_context);
             if (id != account.InvestmentAccountID)
             {
                 return BadRequest("खाते आयडी जुळत नाही.");
@@ -846,6 +855,7 @@ namespace Bhisi.Api.Controllers
             existing.NomineeRelation = account.NomineeRelation;
             existing.OldInvestmentNo = account.OldInvestmentNo;
             existing.Remarks = account.Remarks;
+            existing.FundPurpose = InvestmentOpeningQueryHelper.NormalizeFundPurposeCode(account.FundPurpose);
 
             try
             {
@@ -872,6 +882,7 @@ namespace Bhisi.Api.Controllers
         [HttpPost]
         public async Task<ActionResult> PostInvestmentAccount([FromBody] InvestmentAccount account)
         {
+            await InvestmentOpeningQueryHelper.EnsureFundPurposeColumnsAsync(_context);
             if (account.PrincipalAmount <= 0)
             {
                 return BadRequest("मुद्दल रक्कम ₹0 पेक्षा जास्त असणे आवश्यक आहे.");
@@ -990,11 +1001,21 @@ namespace Bhisi.Api.Controllers
                     account.ExpectedMaturityAmount = Math.Round(account.ExpectedMaturityAmount, MidpointRounding.AwayFromZero);
                 }
 
-                // Set BookValue
+                // Set BookValue & Effective FundPurpose
                 if (account.BookValue == 0)
                 {
                     account.BookValue = account.PrincipalAmount + account.AccruedInterestTillMigration;
                 }
+                string normPurpose = InvestmentOpeningQueryHelper.NormalizeFundPurposeCode(account.FundPurpose);
+                if (normPurpose == "GENERAL")
+                {
+                    var schForPurpose = await _context.InvestmentSchemes.AsNoTracking().FirstOrDefaultAsync(s => s.SchemeID == account.SchemeID);
+                    if (schForPurpose != null && !string.IsNullOrWhiteSpace(schForPurpose.FundPurpose))
+                    {
+                        normPurpose = InvestmentOpeningQueryHelper.NormalizeFundPurposeCode(schForPurpose.FundPurpose);
+                    }
+                }
+                account.FundPurpose = normPurpose;
 
                 // Get active financial year
                 var fy = await _context.FinancialYears.FirstOrDefaultAsync(f => f.IsActive);
@@ -1069,6 +1090,7 @@ namespace Bhisi.Api.Controllers
         [MigrationLockFilter]
         public async Task<ActionResult> MigrateInvestmentAccount([FromBody] InvestmentAccount account)
         {
+            await InvestmentOpeningQueryHelper.EnsureFundPurposeColumnsAsync(_context);
             string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
             if (lockError != null)
             {
@@ -1144,6 +1166,12 @@ namespace Bhisi.Api.Controllers
                 }
                 account.IsLegacyAccount = true;
                 account.BookValue = account.PrincipalAmount + account.AccruedInterestTillMigration;
+                string migPurpose = InvestmentOpeningQueryHelper.NormalizeFundPurposeCode(account.FundPurpose);
+                if (migPurpose == "GENERAL" && !string.IsNullOrWhiteSpace(schemeCheck.FundPurpose))
+                {
+                    migPurpose = InvestmentOpeningQueryHelper.NormalizeFundPurposeCode(schemeCheck.FundPurpose);
+                }
+                account.FundPurpose = migPurpose;
 
                 var fy = await _context.FinancialYears.FirstOrDefaultAsync(f => f.IsActive);
                 if (fy != null) account.FinancialYearID = fy.FinancialYearID;
@@ -1951,6 +1979,9 @@ namespace Bhisi.Api.Controllers
                     BookValue = request.RenewalAmount,
                     NomineeName = oldAccount.NomineeName,
                     NomineeRelation = oldAccount.NomineeRelation,
+                    FundPurpose = !string.IsNullOrWhiteSpace(oldAccount.FundPurpose) && oldAccount.FundPurpose != "GENERAL"
+                        ? oldAccount.FundPurpose
+                        : (scheme != null && !string.IsNullOrWhiteSpace(scheme.FundPurpose) ? scheme.FundPurpose : "GENERAL"),
                     Status = "Active",
                     Remarks = $"नूतनीकरण - जुने खाते: {oldAccount.InvestmentNo}{noteSuffix}"
                 };

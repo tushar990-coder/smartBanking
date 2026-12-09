@@ -6,6 +6,7 @@ import {
   FileText, Shield, Sparkles, Scale, Plus, Pencil, Trash2, AlertTriangle
 } from 'lucide-react';
 import CbsDateInput from './common/CbsDateInput';
+import { invalidateApiCache } from '../utils/apiCache';
 
 interface AuthorizedCapitalHistoryItem {
   historyID: number;
@@ -336,6 +337,13 @@ export default function SansthaMaster() {
 
       if (response.status >= 200 && response.status < 300) {
         setSaveSuccess(true);
+        invalidateApiCache('/api/sansthadetails');
+        try {
+          localStorage.setItem('cbs_sanstha_name', payload.sansthaName);
+          window.dispatchEvent(
+            new CustomEvent('cbsSansthaUpdated', { detail: { sansthaName: payload.sansthaName } })
+          );
+        } catch {}
         alert("संस्थेची माहिती यशस्वीरित्या सेव्ह झाली! (Sanstha Details Saved Successfully!)");
         fetchSansthaDetails();
         setTimeout(() => setSaveSuccess(false), 3000);

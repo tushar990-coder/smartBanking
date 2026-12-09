@@ -30,9 +30,12 @@ import {
   SlidersHorizontal,
   CheckCircle,
   AlertTriangle,
+  Eye,
+  ArrowLeft,
   X
 } from 'lucide-react';
 import CbsDateInput from './common/CbsDateInput';
+import CbsLoader from './common/CbsLoader';
 
 interface SansthaInfo {
   sansthaName: string;
@@ -51,6 +54,125 @@ const fmt = (n: number | null | undefined): string => {
 const fmtInt = (n: number | null | undefined): string => {
   if (n === null || n === undefined || isNaN(n)) return '0';
   return Math.round(Number(n)).toLocaleString('en-IN');
+};
+
+const fmtDate = (dStr?: string | null): string => {
+  if (!dStr || dStr === '-') return '-';
+  const clean = String(dStr).trim().split('T')[0];
+  const parts = clean.split('-');
+  if (parts.length === 3 && parts[0].length === 4) {
+    return `${parts[2].padStart(2, '0')}/${parts[1].padStart(2, '0')}/${parts[0]}`;
+  }
+  return clean;
+};
+
+const DEFAULT_SLAB_LABELS: Record<string, string> = {
+  slab1: 'रु. १,००,००० पर्यंत',
+  slab2: 'रु. १,००,००१ ते २,००,०००',
+  slab3: 'रु. २,००,००१ ते ३,००,०००',
+  slab4: 'रु. ३,००,००१ ते ४,००,०००',
+  slab5: 'रु. ४,००,००१ ते ५,००,०००',
+  slab6: 'रु. ५,००,००० पेक्षा जास्त',
+};
+
+const normalizeCapitalDeposits = (raw: any): any => {
+  if (!raw || typeof raw !== 'object') return raw;
+  const rawSlabs = raw.slabs || raw.depositSlabs || {};
+  const normalizedSlabs: Record<string, { label: string; count: number; amount: number }> = {};
+  ['slab1', 'slab2', 'slab3', 'slab4', 'slab5', 'slab6'].forEach((key) => {
+    const entry = rawSlabs?.[key] || {};
+    normalizedSlabs[key] = {
+      label: entry.label || DEFAULT_SLAB_LABELS[key],
+      count: Number(entry.count || 0),
+      amount: Number(entry.amount || 0),
+    };
+  });
+
+  const rawDeps = raw.deposits || {};
+  const rawDepTypes = raw.depositTypes || {};
+  const fdAmount = Number(rawDeps.fdAmount ?? rawDepTypes.fixedDeposits ?? 0);
+  const savingAmount = Number(rawDeps.savingAmount ?? rawDepTypes.savingsDeposits ?? 0);
+  const currentAmount = Number(rawDeps.currentAmount ?? rawDepTypes.currentDeposits ?? 0);
+  const pigmyAmount = Number(rawDeps.pigmyAmount ?? 0);
+  const rdAmount = Number(rawDeps.rdAmount ?? 0);
+  const totalDeposits = Number(
+    rawDeps.totalDeposits ??
+      rawDepTypes.totalDeposits ??
+      fdAmount + savingAmount + currentAmount + pigmyAmount + rdAmount
+  );
+
+  const rawDepCat = raw.depositors || raw.depositorsCategory || {};
+  const paidUpCapital = Number(raw.paidUpCapital ?? 0);
+  const reserveFund = Number(raw.reserveFund ?? 0);
+  const buildingFund = Number(raw.buildingFund ?? 0);
+  const accumulatedLoss = Number(raw.accumulatedLoss ?? 0);
+  const externalBorrowings = Number(raw.externalBorrowings ?? 0);
+  const svanidhi = Number(
+    raw.svanidhi ?? Math.max(0, paidUpCapital + reserveFund + buildingFund - accumulatedLoss)
+  );
+  const borrowingLimit = Number(raw.borrowingLimit ?? raw.borrowingLimit12x ?? svanidhi * 12);
+  const actualLiability = Number(
+    raw.actualLiability ?? raw.actualLiabilities ?? totalDeposits + externalBorrowings
+  );
+
+  return {
+    ...raw,
+    paidUpCapital,
+    workingCapital: Number(raw.workingCapital ?? 0),
+    reserveFund,
+    buildingFund,
+    bddrFund: Number(raw.bddrFund ?? 0),
+    otherFunds: Number(raw.otherFunds ?? 0),
+    deposits: {
+      fdAmount,
+      savingAmount,
+      currentAmount,
+      pigmyAmount,
+      rdAmount,
+      totalDeposits,
+    },
+    depositors: {
+      regularDepositorsCount: Number(rawDepCat.regularDepositorsCount ?? rawDepCat.regularCount ?? 0),
+      regularDepositorsAmount: Number(rawDepCat.regularDepositorsAmount ?? rawDepCat.regularAmount ?? 0),
+      nominalDepositorsCount: Number(rawDepCat.nominalDepositorsCount ?? rawDepCat.nominalCount ?? 0),
+      nominalDepositorsAmount: Number(rawDepCat.nominalDepositorsAmount ?? rawDepCat.nominalAmount ?? 0),
+      totalDepositorsCount: Number(rawDepCat.totalDepositorsCount ?? rawDepCat.totalCount ?? 0),
+      totalDepositorsAmount: Number(rawDepCat.totalDepositorsAmount ?? rawDepCat.totalAmount ?? 0),
+    },
+    slabs: normalizedSlabs,
+    externalBorrowings,
+    accumulatedLoss,
+    svanidhi,
+    borrowingLimit,
+    actualLiability,
+    isWithinBorrowingLimit:
+      raw.isWithinBorrowingLimit !== undefined
+        ? Boolean(raw.isWithinBorrowingLimit)
+        : actualLiability <= borrowingLimit,
+  };
+};
+
+const hasNonEmptyDepositSlabs = (capObj: any): boolean => {
+  const s = capObj?.slabs || capObj?.depositSlabs;
+  if (!s) return false;
+  return ['slab1', 'slab2', 'slab3', 'slab4', 'slab5', 'slab6'].some(
+    (k) => Number(s[k]?.count || 0) > 0 || Number(s[k]?.amount || 0) > 0
+  );
+};
+
+const hasNonEmptyInstitutionInvestments = (invObj: any): boolean => {
+  const inst = invObj?.institutions;
+  if (!inst) return false;
+  return (
+    Number(inst.mscBank || 0) +
+      Number(inst.dccBank || 0) +
+      Number(inst.urbanBanks || 0) +
+      Number(inst.nationalizedBanks || 0) +
+      Number(inst.rrbBanks || 0) +
+      Number(inst.privateBanks || 0) +
+      Number(inst.otherInstitutions || 0) >
+    0
+  );
 };
 
 export default function RegulatoryMisReport() {
@@ -74,6 +196,9 @@ export default function RegulatoryMisReport() {
   const [saving, setSaving] = useState<boolean>(false);
   const [isLocked, setIsLocked] = useState<boolean>(false);
   const [reportId, setReportId] = useState<number | null>(null);
+  const [isPreviewOpen, setIsPreviewOpen] = useState<boolean>(false);
+  const [justSavedBanner, setJustSavedBanner] = useState<boolean>(false);
+  const [paperSize, setPaperSize] = useState<'a4-portrait' | 'a4-landscape'>('a4-portrait');
 
   const [sansthaInfo, setSansthaInfo] = useState<SansthaInfo>({
     sansthaName: 'श्री गणेश नागरी सहकारी पतसंस्था मर्यादित',
@@ -285,23 +410,35 @@ export default function RegulatoryMisReport() {
     }
   }, [globalBranchId, isHOUser, lockedBranchId]);
 
-  // Load Sanstha Details on mount
+  // Load Sanstha Details & Report Data when FY or Branch changes
   useEffect(() => {
     fetchSansthaDetails();
-    fetchAutoCompute();
+    const parts = String(financialYear).split('-');
+    const endYr = parts.length === 2 && parts[1].trim().length === 4 ? parts[1].trim() : new Date().getFullYear().toString();
+    const targetCutoff = `${endYr}-03-31`;
+    setAsOnDate(targetCutoff);
+    fetchAutoCompute(false, targetCutoff);
   }, [financialYear, branchId]);
 
   const fetchSansthaDetails = async () => {
     try {
       const res = await axios.get('/api/SansthaDetails');
-      if (res.data) {
+      const raw = Array.isArray(res.data) ? res.data[0] : res.data;
+      if (raw) {
+        const addrParts = [
+          raw.address,
+          raw.village,
+          raw.taluka ? `ता. ${raw.taluka}` : '',
+          raw.district ? `जि. ${raw.district}` : '',
+          raw.pinCode
+        ].filter(Boolean);
         setSansthaInfo({
-          sansthaName: res.data.sansthaName || res.data.name || 'पतसंस्था मर्यादित',
-          registrationNo: res.data.registrationNo || res.data.regNo || '',
-          registrationDate: res.data.registrationDate ? res.data.registrationDate.substring(0, 10) : '',
-          address: res.data.address || '',
-          contactNo: res.data.contactNo || res.data.phone || '',
-          email: res.data.email || ''
+          sansthaName: raw.sansthaName || raw.name || 'पतसंस्था मर्यादित',
+          registrationNo: raw.registrationNo || raw.regNo || '-',
+          registrationDate: raw.registrationDate ? String(raw.registrationDate).substring(0, 10) : '',
+          address: raw.address || addrParts.join(', ') || '',
+          contactNo: raw.contactNo || raw.phone || '',
+          email: raw.email || ''
         });
       }
     } catch {
@@ -309,61 +446,164 @@ export default function RegulatoryMisReport() {
     }
   };
 
-  const fetchAutoCompute = async () => {
+  const fetchAutoCompute = async (forceFreshFromDb = false, explicitAsOnDate?: string) => {
+    if (forceFreshFromDb && isLocked) {
+      toast.error('सदर अहवाल लॉक केलेला असल्याने ऑटो-लोड करता येणार नाही.');
+      return;
+    }
+
+    const effectiveAsOnDate = explicitAsOnDate || asOnDate;
     setLoading(true);
     try {
-      // First check if there is an existing saved report
-      try {
-        const savedRes = await axios.get('/api/RegulatoryMis/SavedReport', {
-          params: { financialYear, branchId }
-        });
-        if (savedRes.data) {
-          const report = savedRes.data;
-          setReportId(report.misReportID || report.MisReportID);
-          setIsLocked(!!(report.isLocked || report.IsLocked));
+      // Check existing saved report only on initial load (not when user explicitly clicks Auto Fetch)
+      if (!forceFreshFromDb) {
+        try {
+          const savedRes = await axios.get('/api/RegulatoryMis/SavedReport', {
+            params: { financialYear, branchId }
+          });
+          if (savedRes.data) {
+            const report = savedRes.data;
+            setReportId(report.misReportID || report.MisReportID);
+            setIsLocked(!!(report.isLocked || report.IsLocked));
 
-          if (report.generalInfoJson || report.GeneralInfoJson) {
-            setGeneralInfo(JSON.parse(report.generalInfoJson || report.GeneralInfoJson));
-          }
-          if (report.capitalDepositsJson || report.CapitalDepositsJson) {
-            setCapitalDeposits(JSON.parse(report.capitalDepositsJson || report.CapitalDepositsJson));
-          }
-          if (report.loansRecoveryJson || report.LoansRecoveryJson) {
-            setLoansRecovery(JSON.parse(report.loansRecoveryJson || report.LoansRecoveryJson));
-          }
-          if (report.investmentsJson || report.InvestmentsJson) {
-            setInvestments(JSON.parse(report.investmentsJson || report.InvestmentsJson));
-          }
-          if (report.financialRatiosJson || report.FinancialRatiosJson) {
-            setFinancialRatios(JSON.parse(report.financialRatiosJson || report.FinancialRatiosJson));
-          }
-          if (report.contributionJson || report.ContributionJson) {
-            setContribution(JSON.parse(report.contributionJson || report.ContributionJson));
-          }
-          if (report.otherInfoJson || report.OtherInfoJson) {
-            setOther(JSON.parse(report.otherInfoJson || report.OtherInfoJson));
-          }
+            if (report.generalInfoJson || report.GeneralInfoJson) {
+              const g = JSON.parse(report.generalInfoJson || report.GeneralInfoJson);
+              setGeneralInfo((prev: any) => ({
+                ...prev,
+                ...g,
+                kycCount: g.kycCount ?? g.kycCompletedMembers ?? prev.kycCount,
+              }));
+            }
 
-          setLoading(false);
-          return;
+            let parsedCap: any = null;
+            if (report.capitalDepositsJson || report.CapitalDepositsJson) {
+              parsedCap = normalizeCapitalDeposits(
+                JSON.parse(report.capitalDepositsJson || report.CapitalDepositsJson)
+              );
+              setCapitalDeposits(parsedCap);
+            }
+            if (report.loansRecoveryJson || report.LoansRecoveryJson) {
+              setLoansRecovery(JSON.parse(report.loansRecoveryJson || report.LoansRecoveryJson));
+            }
+            let parsedInv: any = null;
+            if (report.investmentsJson || report.InvestmentsJson) {
+              parsedInv = JSON.parse(report.investmentsJson || report.InvestmentsJson);
+              setInvestments(parsedInv);
+            }
+            if (report.financialRatiosJson || report.FinancialRatiosJson) {
+              setFinancialRatios(JSON.parse(report.financialRatiosJson || report.FinancialRatiosJson));
+            }
+            if (report.contributionJson || report.ContributionJson) {
+              setContribution(JSON.parse(report.contributionJson || report.ContributionJson));
+            }
+            if (report.otherInfoJson || report.OtherInfoJson) {
+              setOther(JSON.parse(report.otherInfoJson || report.OtherInfoJson));
+            }
+
+            // Backfill empty Deposit Slabs or unpopulated Institution Investments from live CBS database on older drafts
+            const needsSlabBackfill = !hasNonEmptyDepositSlabs(parsedCap);
+            const needsInvBackfill =
+              !hasNonEmptyInstitutionInvestments(parsedInv) ||
+              (Number(parsedInv?.bankSavings || 0) === 0 && Number(parsedInv?.bankCurrent || 0) === 0);
+
+            if (needsSlabBackfill || needsInvBackfill) {
+              try {
+                const liveRes = await axios.get('/api/RegulatoryMis/AutoCompute', {
+                  params: { asOnDate: effectiveAsOnDate, branchId }
+                });
+                if (needsSlabBackfill && liveRes.data?.capitalDeposits) {
+                  const liveCap = normalizeCapitalDeposits(liveRes.data.capitalDeposits);
+                  if (hasNonEmptyDepositSlabs(liveCap)) {
+                    setCapitalDeposits((prev: any) => ({
+                      ...prev,
+                      slabs: liveCap.slabs,
+                      depositors: liveCap.depositors,
+                      deposits:
+                        Number(prev?.deposits?.totalDeposits || 0) > 0
+                          ? prev.deposits
+                          : liveCap.deposits,
+                    }));
+                  }
+                }
+                if (needsInvBackfill && liveRes.data?.investments) {
+                  setInvestments(liveRes.data.investments);
+                  if (liveRes.data?.financialRatios?.slr !== undefined) {
+                    setFinancialRatios((prev: any) => ({
+                      ...prev,
+                      slr: liveRes.data.financialRatios.slr,
+                      crr: liveRes.data.financialRatios.crr ?? prev.crr,
+                    }));
+                  }
+                }
+              } catch {
+                // Keep saved draft as-is if live backfill fails
+              }
+            }
+
+            setLoading(false);
+            return;
+          }
+        } catch {
+          // No saved report found for this FY/branch — reset draft ID & lock and auto-compute fresh
+          setReportId(null);
+          setIsLocked(false);
         }
-      } catch {
-        // No saved report found, proceed to auto-compute
       }
 
-      // Auto compute fresh from CBS
+      // Auto compute fresh from CBS database
       const res = await axios.get('/api/RegulatoryMis/AutoCompute', {
-        params: { asOnDate, branchId }
+        params: { asOnDate: effectiveAsOnDate, branchId }
       });
 
       if (res.data) {
-        if (res.data.generalInfo) setGeneralInfo(res.data.generalInfo);
-        if (res.data.capitalDeposits) setCapitalDeposits(res.data.capitalDeposits);
-        if (res.data.loansRecovery) setLoansRecovery(res.data.loansRecovery);
+        if (res.data.generalInfo) {
+          const g = res.data.generalInfo;
+          setGeneralInfo((prev: any) => ({
+            ...prev,
+            ...g,
+            kycCount: g.kycCount ?? g.kycCompletedMembers ?? 0,
+            modelByLawsAccepted: g.modelByLawsAccepted ?? g.isModelByLawsAdopted ?? true,
+            modelByLawsDate: g.modelByLawsDate ?? g.modelByLawsAdoptedDate ?? '2020-04-01',
+            isDailyTransactionsComputerized: g.isDailyTransactionsComputerized ?? g.isComputerizedDaily ?? true,
+            isCbsFunctional: g.isCbsFunctional ?? g.isCbsOperational ?? true,
+            hasUcid: g.hasUcid ?? g.isUcidCompliant ?? true,
+            softwareVendorName: g.softwareVendorName || prev.softwareVendorName || 'SmartBanking CBS',
+          }));
+        }
+        if (res.data.capitalDeposits) {
+          setCapitalDeposits(normalizeCapitalDeposits(res.data.capitalDeposits));
+        }
+        if (res.data.loansRecovery) {
+          const lr = res.data.loansRecovery;
+          setLoansRecovery((prev: any) => ({
+            ...prev,
+            ...lr,
+            sec101: lr.sec101 || {
+              eligibleCount: lr.section101?.eligibleCount ?? 0,
+              eligibleAmount: lr.section101?.eligibleAmount ?? 0,
+              filedCount: lr.section101?.submittedCount ?? 0,
+              filedAmount: lr.section101?.submittedAmount ?? 0,
+              obtainedCount: lr.section101?.obtainedCount ?? 0,
+              obtainedAmount: lr.section101?.obtainedAmount ?? 0,
+            },
+            sec91: lr.sec91 || {
+              eligibleCount: lr.section91?.eligibleCount ?? 0,
+              eligibleAmount: lr.section91?.eligibleAmount ?? 0,
+              filedCount: lr.section91?.submittedCount ?? 0,
+              filedAmount: lr.section91?.submittedAmount ?? 0,
+              obtainedCount: lr.section91?.obtainedCount ?? 0,
+              obtainedAmount: lr.section91?.obtainedAmount ?? 0,
+            },
+          }));
+        }
         if (res.data.investments) setInvestments(res.data.investments);
         if (res.data.financialRatios) setFinancialRatios(res.data.financialRatios);
-        if (res.data.contribution) setContribution(res.data.contribution);
+        if (res.data.contribution) setContribution((prev: any) => ({ ...prev, ...res.data.contribution }));
         if (res.data.other) setOther((prev: any) => ({ ...prev, ...res.data.other }));
+
+        if (forceFreshFromDb) {
+          toast.success('डेटाबेसमधून सर्व ठेवी, स्लॅब वर्गीकरण व आकडेवारी यशस्वीरीत्या फेच झाली!');
+        }
       }
     } catch (err: any) {
       console.error(err);
@@ -396,10 +636,11 @@ export default function RegulatoryMisReport() {
       };
 
       const res = await axios.post('/api/RegulatoryMis/SaveReport', payload);
-      if (res.data && res.data.misReportId) {
-        setReportId(res.data.misReportId);
+      if (res.data && (res.data.misReportId || res.data.misReportID)) {
+        setReportId(res.data.misReportId || res.data.misReportID);
       }
-      toast.success('अहवाल मसुदा यशस्वीरीत्या जतन (Save) झाला!');
+      setJustSavedBanner(true);
+      toast.success('अहवाल मसुदा यशस्वीरीत्या जतन (Save) झाला! आता प्रिंट प्रिव्ह्यू पाहता येईल.');
     } catch (err: any) {
       console.error(err);
       toast.error('जतन करताना त्रुटी: ' + (err.response?.data?.message || err.message));
@@ -486,7 +727,12 @@ export default function RegulatoryMisReport() {
     toast.success('पोर्टल एंट्रीसाठी एक्सेल फाइल यशस्वीरीत्या डाऊनलोड झाली!');
   };
 
-  const handlePrint = () => {
+  const handleOpenPreview = () => {
+    setIsPreviewOpen(true);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleDirectBrowserPrint = () => {
     window.print();
   };
 
@@ -530,12 +776,56 @@ export default function RegulatoryMisReport() {
     setLoansRecovery(next);
   };
 
+  const selectedBranchLabel =
+    branchId === 0
+      ? 'सर्व शाखा एकत्रित (Consolidated)'
+      : branches.find((b) => Number(b.branchID) === Number(branchId))?.branchName ||
+        user?.branchName ||
+        'मुख्य शाखा';
+
+  const totalSlabDepositors = [
+    'slab1',
+    'slab2',
+    'slab3',
+    'slab4',
+    'slab5',
+    'slab6',
+  ].reduce((sum, key) => sum + Number(capitalDeposits.slabs?.[key]?.count || 0), 0);
+
+  const totalSlabDepositAmount = [
+    'slab1',
+    'slab2',
+    'slab3',
+    'slab4',
+    'slab5',
+    'slab6',
+  ].reduce((sum, key) => sum + Number(capitalDeposits.slabs?.[key]?.amount || 0), 0);
+
+  const totalLiquidCashAndBank =
+    Number(investments.cashInHand || 0) +
+    Number(investments.bankSavings || 0) +
+    Number(investments.bankCurrent || 0);
+
+  const totalInstitutionInvestments =
+    Number(investments.institutions?.mscBank || 0) +
+    Number(investments.institutions?.dccBank || 0) +
+    Number(investments.institutions?.urbanBanks || 0) +
+    Number(investments.institutions?.nationalizedBanks || 0) +
+    Number(investments.institutions?.privateBanks || 0) +
+    Number(investments.institutions?.rrbBanks || 0) +
+    Number(investments.institutions?.otherInstitutions || 0);
+
   return (
-    <div className="p-2 sm:p-3 max-w-7xl mx-auto min-h-screen flex flex-col bg-slate-50 text-[11px] font-sans print:p-0 print:bg-white text-gray-800">
+    <div className="relative p-2 sm:p-3 max-w-7xl mx-auto min-h-screen flex flex-col bg-slate-50 text-[11px] font-sans print:p-0 print:bg-white text-gray-800">
+      {loading && <CbsLoader variant="overlay" />}
       {/* Print Specific CSS */}
       <style>
         {`
           @media print {
+            @page {
+              size: ${paperSize === 'a4-landscape' ? 'A4 landscape' : 'A4 portrait'};
+              margin: 8mm 10mm;
+            }
             body * {
               visibility: hidden;
             }
@@ -543,7 +833,9 @@ export default function RegulatoryMisReport() {
               visibility: visible;
             }
             .print-area {
-              position: static !important;
+              position: absolute !important;
+              left: 0 !important;
+              top: 0 !important;
               width: 100% !important;
               max-width: 100% !important;
               padding: 0 !important;
@@ -567,6 +859,10 @@ export default function RegulatoryMisReport() {
             }
             thead {
               display: table-header-group !important;
+            }
+            .mis-print-section {
+              page-break-inside: avoid;
+              break-inside: avoid;
             }
           }
         `}
@@ -608,8 +904,9 @@ export default function RegulatoryMisReport() {
         {/* Action Controls */}
         <div className="flex flex-wrap items-center gap-2">
           <button
-            onClick={fetchAutoCompute}
-            disabled={loading}
+            type="button"
+            onClick={() => fetchAutoCompute(true)}
+            disabled={loading || isLocked}
             className="px-3 py-1 bg-primary hover:opacity-90 text-white font-bold rounded-sm text-[11px] flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer disabled:opacity-50 h-[30px]"
             title="सिस्टीममधील सर्व मॉड्यूल्स स्कॅन करून डेटा आपोआप भरा"
           >
@@ -636,11 +933,17 @@ export default function RegulatoryMisReport() {
           </button>
 
           <button
-            onClick={handlePrint}
-            className="px-2.5 py-1 bg-slate-800 hover:bg-slate-900 text-white border border-slate-700 text-[11px] font-bold rounded-sm flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer h-[30px]"
+            type="button"
+            onClick={() => (isPreviewOpen ? setIsPreviewOpen(false) : handleOpenPreview())}
+            className={`px-2.5 py-1 text-white border text-[11px] font-bold rounded-sm flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer h-[30px] ${
+              isPreviewOpen
+                ? 'bg-primary border-primary hover:opacity-90'
+                : 'bg-slate-800 hover:bg-slate-900 border-slate-700'
+            }`}
+            title="थेट प्रिंट न पाठवता आधी स्क्रीनवर संपूर्ण अहवालाचा प्रिंट प्रिव्ह्यू पहा"
           >
-            <Printer className="w-3.5 h-3.5" />
-            <span>प्रिंट प्रत</span>
+            {isPreviewOpen ? <ArrowLeft className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+            <span>{isPreviewOpen ? 'फॉर्म संपादनाकडे जा' : 'प्रिंट प्रिव्ह्यू पहा'}</span>
           </button>
 
           <button
@@ -711,8 +1014,38 @@ export default function RegulatoryMisReport() {
         </div>
       </div>
 
+      {/* Saved Confirmation + Instant Print Preview Banner */}
+      {justSavedBanner && !isPreviewOpen && (
+        <div className="mb-3 bg-emerald-50 border border-emerald-300 text-emerald-900 px-3.5 py-2 rounded-sm text-[11px] flex flex-wrap items-center justify-between gap-2 shadow-2xs no-print">
+          <div className="flex items-center gap-2 font-semibold">
+            <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+            <span>
+              अहवाल मसुदा यशस्वीरीत्या जतन (Save) झाला आहे. आपण आता संपूर्ण ७ विभागांचा एकत्रित अहवाल स्क्रीनवर पाहू शकता.
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleOpenPreview}
+              className="px-3 py-1 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-sm text-[11px] flex items-center gap-1.5 shadow-2xs cursor-pointer"
+            >
+              <Eye className="w-3.5 h-3.5" />
+              <span>प्रिंट प्रिव्ह्यू पहा (View Report)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setJustSavedBanner(false)}
+              className="p-1 text-emerald-700 hover:bg-emerald-100 rounded-sm cursor-pointer"
+              title="बंद करा"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Lock Warning Banner */}
-      {isLocked && (
+      {isLocked && !isPreviewOpen && (
         <div className="mb-3 bg-rose-50 border border-rose-300 text-rose-800 px-3 py-2 rounded-sm text-[11px] flex items-center gap-2 shadow-2xs no-print font-medium">
           <Lock className="w-4 h-4 text-rose-700 shrink-0" />
           <span>
@@ -722,6 +1055,7 @@ export default function RegulatoryMisReport() {
       )}
 
       {/* 7 Tabs Horizontal CBS Segmented Switcher (Screen Only) */}
+      {!isPreviewOpen && (
       <div className="bg-slate-100 p-0.5 rounded-sm border border-slate-300 flex overflow-x-auto items-center gap-1 text-[11px] font-semibold mb-3 no-print">
         {[
           { id: 1, name: '१. सर्वसाधारण माहिती', sub: 'शाखा, सभासद, केवायसी' },
@@ -746,14 +1080,15 @@ export default function RegulatoryMisReport() {
           </button>
         ))}
       </div>
+      )}
 
       {/* ========================================================================= */}
       {/* 7 TABS WORKSPACE CONTENT                                                  */}
       {/* ========================================================================= */}
 
       {/* TAB 1: सर्वसाधारण माहिती */}
-      {(activeTab === 1 || window.matchMedia('print').matches) && (
-        <div className="bg-white border border-slate-300 rounded-sm shadow-2xs p-3.5 mb-3 print:border-none print:shadow-none print:p-0">
+      {!isPreviewOpen && activeTab === 1 && (
+        <div className="bg-white border border-slate-300 rounded-sm shadow-2xs p-3.5 mb-3 no-print">
           <div className="border-b border-slate-300 pb-2 mb-3 flex items-center justify-between">
             <h2 className="text-xs font-bold text-gray-900 flex items-center gap-2">
               <span className="w-5 h-5 rounded-sm bg-primary/10 border border-primary/20 text-primary flex items-center justify-center text-[10px] font-bold">१</span>
@@ -930,8 +1265,8 @@ export default function RegulatoryMisReport() {
       )}
 
       {/* TAB 2: भांडवल व ठेवी */}
-      {(activeTab === 2 || window.matchMedia('print').matches) && (
-        <div className="bg-white border border-slate-300 rounded-sm shadow-2xs p-3.5 mb-3 print:border-none print:shadow-none print:p-0">
+      {!isPreviewOpen && activeTab === 2 && (
+        <div className="bg-white border border-slate-300 rounded-sm shadow-2xs p-3.5 mb-3 no-print">
           <div className="border-b border-slate-300 pb-2 mb-3 flex items-center justify-between">
             <h2 className="text-xs font-bold text-gray-900 flex items-center gap-2">
               <span className="w-5 h-5 rounded-sm bg-primary/10 border border-primary/20 text-primary flex items-center justify-center text-[10px] font-bold">२</span>
@@ -1204,6 +1539,19 @@ export default function RegulatoryMisReport() {
                     </tr>
                   ))}
                 </tbody>
+                <tfoot>
+                  <tr className="bg-primary/10 font-bold border-t-2 border-primary/30 text-primary">
+                    <td colSpan={2} className="py-1.5 px-2 text-right border border-slate-300">
+                      स्लॅब एकूण बेरीज (Total Depositors &amp; Deposit Amount):
+                    </td>
+                    <td className="py-1.5 px-2 text-right font-mono border border-slate-300">
+                      {fmtInt(totalSlabDepositors)}
+                    </td>
+                    <td className="py-1.5 px-2 text-right font-mono border border-slate-300">
+                      ₹ {fmt(totalSlabDepositAmount)}
+                    </td>
+                  </tr>
+                </tfoot>
               </table>
             </div>
           </div>
@@ -1211,8 +1559,8 @@ export default function RegulatoryMisReport() {
       )}
 
       {/* TAB 3: कर्ज व वसुली */}
-      {(activeTab === 3 || window.matchMedia('print').matches) && (
-        <div className="bg-white border border-slate-300 rounded-sm shadow-2xs p-3.5 mb-3 print:border-none print:shadow-none print:p-0">
+      {!isPreviewOpen && activeTab === 3 && (
+        <div className="bg-white border border-slate-300 rounded-sm shadow-2xs p-3.5 mb-3 no-print">
           <div className="border-b border-slate-300 pb-2 mb-3 flex items-center justify-between">
             <h2 className="text-xs font-bold text-gray-900 flex items-center gap-2">
               <span className="w-5 h-5 rounded-sm bg-primary/10 border border-primary/20 text-primary flex items-center justify-center text-[10px] font-bold">३</span>
@@ -1403,8 +1751,8 @@ export default function RegulatoryMisReport() {
       )}
 
       {/* TAB 4: गुंतवणूक */}
-      {(activeTab === 4 || window.matchMedia('print').matches) && (
-        <div className="bg-white border border-slate-300 rounded-sm shadow-2xs p-3.5 mb-3 print:border-none print:shadow-none print:p-0">
+      {!isPreviewOpen && activeTab === 4 && (
+        <div className="bg-white border border-slate-300 rounded-sm shadow-2xs p-3.5 mb-3 no-print">
           <div className="border-b border-slate-300 pb-2 mb-3 flex items-center justify-between">
             <h2 className="text-xs font-bold text-gray-900 flex items-center gap-2">
               <span className="w-5 h-5 rounded-sm bg-primary/10 border border-primary/20 text-primary flex items-center justify-center text-[10px] font-bold">४</span>
@@ -1479,6 +1827,24 @@ export default function RegulatoryMisReport() {
                       />
                     </td>
                   </tr>
+                  <tr className="hover:bg-slate-50">
+                    <td className="py-1.5 px-2 text-gray-700 border border-slate-200">६. बँक अधिकर्ष / कॅश क्रेडिट (Bank OD / CC):</td>
+                    <td className="py-1.5 px-2 text-right border border-slate-200">
+                      <input
+                        type="number"
+                        disabled={isLocked}
+                        value={investments.bankOd || 0}
+                        onChange={(e) => setInvestments({ ...investments, bankOd: Number(e.target.value) })}
+                        className="w-36 border border-gray-300 rounded-sm px-2 py-0.5 font-semibold text-right font-mono focus:ring-1 focus:ring-primary focus:border-primary bg-white"
+                      />
+                    </td>
+                  </tr>
+                  <tr className="bg-primary/10 font-bold border-t-2 border-primary/30">
+                    <td className="py-1.5 px-2 text-primary border border-slate-300">एकूण रोख व बँक तरल शिल्लक (१+२+३):</td>
+                    <td className="py-1.5 px-2 text-right text-primary font-bold font-mono border border-slate-300">
+                      ₹ {fmt(totalLiquidCashAndBank)}
+                    </td>
+                  </tr>
                 </tbody>
               </table>
             </div>
@@ -1548,6 +1914,33 @@ export default function RegulatoryMisReport() {
                       />
                     </td>
                   </tr>
+                  <tr className="hover:bg-slate-50">
+                    <td className="py-1.5 px-2 text-gray-700 border border-slate-200">६. ग्रामीण बँका / शासकीय रोखे / इतर संस्था:</td>
+                    <td className="py-1.5 px-2 text-right border border-slate-200">
+                      <input
+                        type="number"
+                        disabled={isLocked}
+                        value={Number(investments.institutions?.rrbBanks || 0) + Number(investments.institutions?.otherInstitutions || 0)}
+                        onChange={(e) =>
+                          setInvestments({
+                            ...investments,
+                            institutions: {
+                              ...investments.institutions,
+                              rrbBanks: 0,
+                              otherInstitutions: Number(e.target.value),
+                            },
+                          })
+                        }
+                        className="w-36 border border-gray-300 rounded-sm px-2 py-0.5 font-semibold text-right font-mono focus:ring-1 focus:ring-primary focus:border-primary bg-white"
+                      />
+                    </td>
+                  </tr>
+                  <tr className="bg-emerald-50 font-bold border-t-2 border-emerald-300">
+                    <td className="py-1.5 px-2 text-emerald-900 border border-slate-300">एकूण संस्थानिहाय गुंतवणूक (Total Investments):</td>
+                    <td className="py-1.5 px-2 text-right text-emerald-900 font-bold font-mono border border-slate-300">
+                      ₹ {fmt(totalInstitutionInvestments)}
+                    </td>
+                  </tr>
                 </tbody>
               </table>
             </div>
@@ -1556,8 +1949,8 @@ export default function RegulatoryMisReport() {
       )}
 
       {/* TAB 5: आर्थिक मापदंड व गुणोत्तरे */}
-      {(activeTab === 5 || window.matchMedia('print').matches) && (
-        <div className="bg-white border border-slate-300 rounded-sm shadow-2xs p-3.5 mb-3 print:border-none print:shadow-none print:p-0">
+      {!isPreviewOpen && activeTab === 5 && (
+        <div className="bg-white border border-slate-300 rounded-sm shadow-2xs p-3.5 mb-3 no-print">
           <div className="border-b border-slate-300 pb-2 mb-3 flex items-center justify-between">
             <h2 className="text-xs font-bold text-gray-900 flex items-center gap-2">
               <span className="w-5 h-5 rounded-sm bg-primary/10 border border-primary/20 text-primary flex items-center justify-center text-[10px] font-bold">५</span>
@@ -1744,8 +2137,8 @@ export default function RegulatoryMisReport() {
       )}
 
       {/* TAB 6: अंशदान योजना */}
-      {(activeTab === 6 || window.matchMedia('print').matches) && (
-        <div className="bg-white border border-slate-300 rounded-sm shadow-2xs p-3.5 mb-3 print:border-none print:shadow-none print:p-0">
+      {!isPreviewOpen && activeTab === 6 && (
+        <div className="bg-white border border-slate-300 rounded-sm shadow-2xs p-3.5 mb-3 no-print">
           <div className="border-b border-slate-300 pb-2 mb-3 flex items-center justify-between">
             <h2 className="text-xs font-bold text-gray-900 flex items-center gap-2">
               <span className="w-5 h-5 rounded-sm bg-primary/10 border border-primary/20 text-primary flex items-center justify-center text-[10px] font-bold">६</span>
@@ -1866,8 +2259,8 @@ export default function RegulatoryMisReport() {
       )}
 
       {/* TAB 7: इतर माहिती व स्वयंघोषणा */}
-      {(activeTab === 7 || window.matchMedia('print').matches) && (
-        <div className="bg-white border border-slate-300 rounded-sm shadow-2xs p-3.5 mb-3 print:border-none print:shadow-none print:p-0">
+      {!isPreviewOpen && activeTab === 7 && (
+        <div className="bg-white border border-slate-300 rounded-sm shadow-2xs p-3.5 mb-3 no-print">
           <div className="border-b border-slate-300 pb-2 mb-3 flex items-center justify-between">
             <h2 className="text-xs font-bold text-gray-900 flex items-center gap-2">
               <span className="w-5 h-5 rounded-sm bg-primary/10 border border-primary/20 text-primary flex items-center justify-center text-[10px] font-bold">७</span>
@@ -1957,48 +2350,616 @@ export default function RegulatoryMisReport() {
       )}
 
       {/* ========================================================================= */}
-      {/* PRINT-ONLY OFFICIAL CBS REPORT (Hidden on Screen, Visible on Print)       */}
+      {/* ON-SCREEN PRINT PREVIEW TOOLBAR (Visible in Preview Mode, Hidden on Print) */}
       {/* ========================================================================= */}
-      <div className="hidden print:block print-area">
-        <div className="text-center border-b-2 border-slate-800 pb-3 mb-4">
-          <h1 className="text-base font-bold uppercase tracking-wide text-gray-900">{sansthaInfo.sansthaName}</h1>
-          <p className="text-[10px] text-gray-600 mt-0.5">
-            नोंदणी क्र.: {sansthaInfo.registrationNo} | नोंदणी दिनांक: {sansthaInfo.registrationDate} | पत्ता: {sansthaInfo.address}
-          </p>
-          <div className="mt-2 py-0.5 px-3 bg-slate-100 border border-slate-400 inline-block font-bold text-xs uppercase tracking-wider">
-            महाराष्ट्र राज्य बिगर कृषी सहकारी पतसंस्था नियामक मंडळ, पुणे — वार्षिक MIS अहवाल ({financialYear})
+      {isPreviewOpen && (
+        <div className="bg-white px-3.5 py-2 rounded-sm border border-amber-300 border-b-2 border-b-[#B44814] shadow-xs mb-3 flex flex-wrap items-center justify-between gap-2 no-print sticky top-0 z-20">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setIsPreviewOpen(false)}
+              className="px-3 py-1 bg-amber-50 hover:bg-amber-100 text-[#7C2418] border border-amber-300 font-bold rounded-sm text-[11px] flex items-center gap-1.5 cursor-pointer h-[30px]"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>फॉर्म संपादनाकडे परत जा (Back to Form)</span>
+            </button>
+            <span className="text-xs font-extrabold text-[#4A1410] hidden sm:inline">
+              प्रिंट प्रिव्ह्यू — वार्षिक MIS अहवाल ({financialYear}) • सर्व ७ विभाग एकत्रित
+            </span>
           </div>
-          <div className="text-[10px] text-gray-600 mt-1">
-            अखेर दिनांक: <strong>{asOnDate}</strong> | पोर्टल संदर्भ: <strong>patsansthaniyamakmandal.in</strong>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center bg-[#FFF8F1] p-0.5 rounded border border-amber-200 text-[10.5px]">
+              <button
+                type="button"
+                onClick={() => setPaperSize('a4-portrait')}
+                className={`px-2 py-0.5 rounded font-semibold cursor-pointer transition-colors ${
+                  paperSize === 'a4-portrait'
+                    ? 'bg-[#9A3412] text-white font-bold shadow-2xs'
+                    : 'text-[#6E493C] hover:text-[#4A1410]'
+                }`}
+              >
+                A4 पोर्ट्रेट
+              </button>
+              <button
+                type="button"
+                onClick={() => setPaperSize('a4-landscape')}
+                className={`px-2 py-0.5 rounded font-semibold cursor-pointer transition-colors ${
+                  paperSize === 'a4-landscape'
+                    ? 'bg-[#9A3412] text-white font-bold shadow-2xs'
+                    : 'text-[#6E493C] hover:text-[#4A1410]'
+                }`}
+              >
+                A4 लँडस्केप
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleExportExcel}
+              className="px-2.5 py-1 bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold rounded-sm flex items-center gap-1.5 shadow-2xs cursor-pointer h-[30px]"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <span>एक्सेल</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleDirectBrowserPrint}
+              className="px-3 py-1 bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold rounded-sm flex items-center gap-1.5 shadow-xs cursor-pointer h-[30px]"
+              title="प्रिंटरवर छापा किंवा PDF म्हणून सेव्ह करा"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span>प्रिंट काढा (Print)</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* CONSOLIDATED A4 CBS REPORT SHEET (Preview on Screen + Official Print)     */}
+      {/* ========================================================================= */}
+      <div
+        className={`${
+          isPreviewOpen
+            ? `block mx-auto bg-white border border-slate-300 shadow-[0_6px_24px_rgba(15,23,42,0.12)] p-5 sm:p-7 mb-8 w-full ${
+                paperSize === 'a4-landscape' ? 'max-w-[297mm]' : 'max-w-[210mm]'
+              }`
+            : 'hidden print:block'
+        } print-area text-gray-900 text-[10.5px] leading-snug`}
+      >
+        {/* Official Boxed Sanstha Header */}
+        <div className="border border-slate-800 p-2.5 mb-2.5">
+          <div className="flex justify-between items-center text-[10px] text-gray-700 font-semibold border-b border-slate-300 pb-1 mb-1.5">
+            <span>रजि. नं.: {sansthaInfo.registrationNo || '-'}</span>
+            <span>शाखा: {selectedBranchLabel}</span>
+            <span>रजि. दि.: {fmtDate(sansthaInfo.registrationDate)}</span>
+          </div>
+          <div className="text-center">
+            <h1 className="text-base sm:text-lg font-black text-gray-950 tracking-tight">
+              {sansthaInfo.sansthaName}
+            </h1>
+            {sansthaInfo.address && (
+              <p className="text-[10px] text-gray-700 font-medium mt-0.5">{sansthaInfo.address}</p>
+            )}
+          </div>
+          <div className="mt-2 pt-1.5 border-t border-slate-800 flex flex-wrap justify-between items-center gap-2 bg-slate-100 px-2 py-1 font-bold text-[10.5px]">
+            <span>महाराष्ट्र राज्य बिगर कृषी सहकारी पतसंस्था नियामक मंडळ, पुणे — वार्षिक MIS अहवाल</span>
+            <span>
+              आर्थिक वर्ष: {financialYear} • अखेर दि.: {fmtDate(asOnDate)} •{' '}
+              {isLocked ? 'अंतिम लॉक प्रत' : 'मसुदा प्रत'}
+            </span>
           </div>
         </div>
 
+        {/* SECTION 1: सर्वसाधारण माहिती */}
+        <div className="mis-print-section mb-3">
+          <div className="bg-slate-800 text-white font-bold px-2 py-1 text-[10.5px] flex justify-between items-center">
+            <span>विभाग १ : सर्वसाधारण माहिती (General Information)</span>
+            <span className="font-mono text-[9.5px] opacity-90">रकाना १ ते १८</span>
+          </div>
+          <table className="w-full border-collapse border border-slate-700 text-[10px]">
+            <tbody>
+              <tr>
+                <td className="border border-slate-700 px-2 py-1 font-semibold bg-slate-50 w-[26%]">सक्रिय शाखा संख्या</td>
+                <td className="border border-slate-700 px-2 py-1 font-bold w-[24%]">{fmtInt(generalInfo.branchCount)}</td>
+                <td className="border border-slate-700 px-2 py-1 font-semibold bg-slate-50 w-[26%]">सध्या कार्यरत प्रशासन</td>
+                <td className="border border-slate-700 px-2 py-1 font-bold w-[24%]">{generalInfo.currentManagement || '-'}</td>
+              </tr>
+              <tr>
+                <td className="border border-slate-700 px-2 py-1 font-semibold bg-slate-50">निवडणूक / पदभार दिनांक</td>
+                <td className="border border-slate-700 px-2 py-1 font-mono">{fmtDate(generalInfo.electionDate)}</td>
+                <td className="border border-slate-700 px-2 py-1 font-semibold bg-slate-50">मागील लेखापरीक्षण वर्ग (Audit Class)</td>
+                <td className="border border-slate-700 px-2 py-1 font-bold">वर्ग '{generalInfo.auditClass || '-'}'</td>
+              </tr>
+              <tr>
+                <td className="border border-slate-700 px-2 py-1 font-semibold bg-slate-50">मूळ सभासद संख्या ('A' वर्ग)</td>
+                <td className="border border-slate-700 px-2 py-1 font-mono text-right">{fmtInt(generalInfo.regularMembers)}</td>
+                <td className="border border-slate-700 px-2 py-1 font-semibold bg-slate-50">नाममात्र सभासद संख्या ('B' वर्ग)</td>
+                <td className="border border-slate-700 px-2 py-1 font-mono text-right">{fmtInt(generalInfo.nominalMembers)}</td>
+              </tr>
+              <tr>
+                <td className="border border-slate-700 px-2 py-1 font-bold bg-slate-100">एकूण सभासद संख्या</td>
+                <td className="border border-slate-700 px-2 py-1 font-mono font-bold text-right bg-slate-100">{fmtInt(generalInfo.totalMembers)}</td>
+                <td className="border border-slate-700 px-2 py-1 font-semibold bg-slate-50">केवायसी पूर्ण सभासद व प्रमाण (%)</td>
+                <td className="border border-slate-700 px-2 py-1 font-mono font-bold text-right">
+                  {fmtInt(generalInfo.kycCount)} ({generalInfo.kycPercentage}%)
+                </td>
+              </tr>
+              <tr>
+                <td className="border border-slate-700 px-2 py-1 font-semibold bg-slate-50">अधिकारी / कर्मचारी / एकूण मनुष्यबळ</td>
+                <td className="border border-slate-700 px-2 py-1 font-mono">
+                  अधिकारी: {fmtInt(generalInfo.officersCount)} | कर्मचारी: {fmtInt(generalInfo.staffCount)} | एकूण: <strong>{fmtInt(generalInfo.totalManpower)}</strong>
+                </td>
+                <td className="border border-slate-700 px-2 py-1 font-semibold bg-slate-50">आदर्श उपविधी स्वीकार दिनांक</td>
+                <td className="border border-slate-700 px-2 py-1 font-mono">
+                  {generalInfo.modelByLawsAccepted ? `होय (${fmtDate(generalInfo.modelByLawsDate)})` : 'नाही'}
+                </td>
+              </tr>
+              <tr>
+                <td className="border border-slate-700 px-2 py-1 font-semibold bg-slate-50">CBS प्रणाली व Unique CIF/UCID</td>
+                <td className="border border-slate-700 px-2 py-1 font-bold">
+                  CBS: {generalInfo.isCbsFunctional ? 'होय' : 'नाही'} | UCID: {generalInfo.hasUcid ? 'होय' : 'नाही'}
+                </td>
+                <td className="border border-slate-700 px-2 py-1 font-semibold bg-slate-50">सॉफ्टवेअर व्हेंडर नाव</td>
+                <td className="border border-slate-700 px-2 py-1 font-semibold">{generalInfo.softwareVendorName || '-'}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        {/* SECTION 2: भांडवल, निधी व ठेवी */}
+        <div className="mis-print-section mb-3">
+          <div className="bg-slate-800 text-white font-bold px-2 py-1 text-[10.5px] flex justify-between items-center">
+            <span>विभाग २ : भांडवल, निधी व ठेवी (Capital, Funds & Deposits)</span>
+            <span className="font-mono text-[9.5px] opacity-90">रकाना १९ ते ४२</span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-1.5">
+            {/* 2A: Capital & Funds */}
+            <table className="w-full border-collapse border border-slate-700 text-[10px]">
+              <thead>
+                <tr className="bg-slate-100 font-bold">
+                  <th className="border border-slate-700 px-2 py-1 text-left">अ) भागभांडवल व निधी तपशील</th>
+                  <th className="border border-slate-700 px-2 py-1 text-right w-32">रक्कम (₹)</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td className="border border-slate-700 px-2 py-1">१. वसूल भागभांडवल (Paid-up Capital)</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmt(capitalDeposits.paidUpCapital)}</td>
+                </tr>
+                <tr>
+                  <td className="border border-slate-700 px-2 py-1">२. राखीव निधी (Statutory Reserve Fund)</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmt(capitalDeposits.reserveFund)}</td>
+                </tr>
+                <tr>
+                  <td className="border border-slate-700 px-2 py-1">३. इमारत निधी (Building Fund)</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmt(capitalDeposits.buildingFund)}</td>
+                </tr>
+                <tr>
+                  <td className="border border-slate-700 px-2 py-1">४. संशयित व बुडीत कर्ज निधी (BDDR)</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmt(capitalDeposits.bddrFund)}</td>
+                </tr>
+                <tr>
+                  <td className="border border-slate-700 px-2 py-1">५. इतर सर्व निधी (Other Funds)</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmt(capitalDeposits.otherFunds)}</td>
+                </tr>
+                <tr>
+                  <td className="border border-slate-700 px-2 py-1">६. संचित तोटा (Accumulated Loss)</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmt(capitalDeposits.accumulatedLoss)}</td>
+                </tr>
+                <tr className="bg-slate-100 font-bold">
+                  <td className="border border-slate-700 px-2 py-1">स्वनिधी (Owned Funds = १+२+३ - ६)</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmt(capitalDeposits.svanidhi)}</td>
+                </tr>
+                <tr className="bg-slate-100 font-bold">
+                  <td className="border border-slate-700 px-2 py-1">नियम ३५ कमाल उचल मर्यादा (१२ पट)</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmt(capitalDeposits.borrowingLimit)}</td>
+                </tr>
+              </tbody>
+            </table>
+
+            {/* 2B: Deposits Breakdown */}
+            <table className="w-full border-collapse border border-slate-700 text-[10px]">
+              <thead>
+                <tr className="bg-slate-100 font-bold">
+                  <th className="border border-slate-700 px-2 py-1 text-left">ब) ठेवींचे प्रकार व बाहेरील कर्जे</th>
+                  <th className="border border-slate-700 px-2 py-1 text-right w-32">रक्कम (₹)</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td className="border border-slate-700 px-2 py-1">१. मुदत ठेवी (Fixed Deposits - FD)</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmt(capitalDeposits.deposits?.fdAmount)}</td>
+                </tr>
+                <tr>
+                  <td className="border border-slate-700 px-2 py-1">२. बचत खात्यातील ठेवी (Saving Deposits)</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmt(capitalDeposits.deposits?.savingAmount)}</td>
+                </tr>
+                <tr>
+                  <td className="border border-slate-700 px-2 py-1">३. आवर्ती ठेव (Recurring Deposits - RD)</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmt(capitalDeposits.deposits?.rdAmount)}</td>
+                </tr>
+                <tr>
+                  <td className="border border-slate-700 px-2 py-1">४. दैनिक / पिग्मी ठेव (Pigmy Deposits)</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmt(capitalDeposits.deposits?.pigmyAmount)}</td>
+                </tr>
+                <tr>
+                  <td className="border border-slate-700 px-2 py-1">५. चालू खाते व इतर ठेवी (Current/Other)</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmt(capitalDeposits.deposits?.currentAmount)}</td>
+                </tr>
+                <tr className="bg-slate-100 font-bold">
+                  <td className="border border-slate-700 px-2 py-1">एकूण सर्व प्रकारच्या ठेवी (Total Deposits)</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmt(capitalDeposits.deposits?.totalDeposits)}</td>
+                </tr>
+                <tr>
+                  <td className="border border-slate-700 px-2 py-1">बाहेरील कर्ज रक्कम (DCCB / इतर बँका)</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmt(capitalDeposits.externalBorrowings)}</td>
+                </tr>
+                <tr className="bg-slate-100 font-bold">
+                  <td className="border border-slate-700 px-2 py-1">
+                    प्रत्यक्ष एकूण देयता ({capitalDeposits.isWithinBorrowingLimit ? 'मर्यादेत सुरक्षित' : 'मर्यादा ओलांडली'})
+                  </td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmt(capitalDeposits.actualLiability)}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          {/* 2C: Deposit Slabs */}
+          <table className="w-full border-collapse border border-slate-700 text-[10px] mt-1.5">
+            <thead>
+              <tr className="bg-slate-100 font-bold">
+                <th className="border border-slate-700 px-2 py-1 text-center w-12">अ.क्र.</th>
+                <th className="border border-slate-700 px-2 py-1 text-left">क) ठेवींचे आकारमान स्लॅब वर्गीकरण</th>
+                <th className="border border-slate-700 px-2 py-1 text-right w-32">खातेदार संख्या</th>
+                <th className="border border-slate-700 px-2 py-1 text-right w-40">एकूण ठेव रक्कम (₹)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {[
+                { key: 'slab1', label: 'रु. १,००,००० पर्यंत' },
+                { key: 'slab2', label: 'रु. १,००,००१ ते २,००,०००' },
+                { key: 'slab3', label: 'रु. २,००,००१ ते ३,००,०००' },
+                { key: 'slab4', label: 'रु. ३,००,००१ ते ४,००,०००' },
+                { key: 'slab5', label: 'रु. ४,००,००१ ते ५,००,०००' },
+                { key: 'slab6', label: 'रु. ५,००,००० पेक्षा जास्त' },
+              ].map((s, idx) => (
+                <tr key={s.key}>
+                  <td className="border border-slate-700 px-2 py-0.5 text-center font-mono">{idx + 1}</td>
+                  <td className="border border-slate-700 px-2 py-0.5">{s.label}</td>
+                  <td className="border border-slate-700 px-2 py-0.5 text-right font-mono">{fmtInt(capitalDeposits.slabs?.[s.key]?.count || 0)}</td>
+                  <td className="border border-slate-700 px-2 py-0.5 text-right font-mono">{fmt(capitalDeposits.slabs?.[s.key]?.amount || 0)}</td>
+                </tr>
+              ))}
+              <tr className="bg-slate-100 font-bold">
+                <td colSpan={2} className="border border-slate-700 px-2 py-1 text-right">स्लॅब एकूण बेरीज</td>
+                <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmtInt(totalSlabDepositors)}</td>
+                <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmt(totalSlabDepositAmount)}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        {/* SECTION 3: कर्ज व वसुली */}
+        <div className="mis-print-section mb-3">
+          <div className="bg-slate-800 text-white font-bold px-2 py-1 text-[10.5px] flex justify-between items-center">
+            <span>विभाग ३ : कर्ज व वसुली (Loans, Overdue & Legal Action)</span>
+            <span className="font-mono text-[9.5px] opacity-90">रकाना ४३ ते ६१</span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-1.5">
+            <table className="w-full border-collapse border border-slate-700 text-[10px]">
+              <thead>
+                <tr className="bg-slate-100 font-bold">
+                  <th className="border border-slate-700 px-2 py-1 text-left">अ) येणे कर्ज व थकबाकी तपशील</th>
+                  <th className="border border-slate-700 px-2 py-1 text-right w-32">रक्कम (₹) / %</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td className="border border-slate-700 px-2 py-1">१. मूळ सभासदांकडून येणे कर्ज</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmt(loansRecovery.regularBorrowersAmount)}</td>
+                </tr>
+                <tr>
+                  <td className="border border-slate-700 px-2 py-1">२. नाममात्र सभासदांकडून येणे कर्ज</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmt(loansRecovery.nominalBorrowersAmount)}</td>
+                </tr>
+                <tr className="bg-slate-100 font-bold">
+                  <td className="border border-slate-700 px-2 py-1">एकूण येणे कर्ज बाकी (Total Loans)</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmt(loansRecovery.totalLoansAmount)}</td>
+                </tr>
+                <tr>
+                  <td className="border border-slate-700 px-2 py-1">एकूण थकबाकी रक्कम (Total Overdue)</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmt(loansRecovery.overdueAmount)}</td>
+                </tr>
+                <tr className="bg-slate-100 font-bold">
+                  <td className="border border-slate-700 px-2 py-1">थकबाकी टक्केवारी (Overdue %)</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{loansRecovery.overduePercentage}%</td>
+                </tr>
+                <tr>
+                  <td className="border border-slate-700 px-2 py-1">तारणी कर्ज रक्कम (Secured Loans)</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmt(loansRecovery.securedLoansAmount)}</td>
+                </tr>
+                <tr>
+                  <td className="border border-slate-700 px-2 py-1">विनातारणी कर्ज रक्कम (Unsecured Loans)</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmt(loansRecovery.unsecuredLoansAmount)}</td>
+                </tr>
+              </tbody>
+            </table>
+
+            <table className="w-full border-collapse border border-slate-700 text-[10px]">
+              <thead>
+                <tr className="bg-slate-100 font-bold">
+                  <th className="border border-slate-700 px-2 py-1 text-left">ब) कायदेशीर कारवाई (कलम १०१ व ९१)</th>
+                  <th className="border border-slate-700 px-2 py-1 text-right w-16">संख्या</th>
+                  <th className="border border-slate-700 px-2 py-1 text-right w-28">रक्कम (₹)</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td className="border border-slate-700 px-2 py-1">कलम १०१ दाखल प्रस्ताव</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmtInt(loansRecovery.sec101?.filedCount || 0)}</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmt(loansRecovery.sec101?.filedAmount || 0)}</td>
+                </tr>
+                <tr>
+                  <td className="border border-slate-700 px-2 py-1">कलम १०१ मिळालेले दाखले</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmtInt(loansRecovery.sec101?.obtainedCount || 0)}</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmt(loansRecovery.sec101?.obtainedAmount || 0)}</td>
+                </tr>
+                <tr>
+                  <td className="border border-slate-700 px-2 py-1">कलम ९१ दाखल दावे (सहकार न्यायालय)</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmtInt(loansRecovery.sec91?.filedCount || 0)}</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmt(loansRecovery.sec91?.filedAmount || 0)}</td>
+                </tr>
+                <tr>
+                  <td className="border border-slate-700 px-2 py-1">जप्ती व अंमलबजावणी झालेले दाखले</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmtInt(loansRecovery.execution?.executedCount || 0)}</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmt(loansRecovery.execution?.executedAmount || 0)}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        {/* SECTION 4: गुंतवणूक */}
+        <div className="mis-print-section mb-3">
+          <div className="bg-slate-800 text-white font-bold px-2 py-1 text-[10.5px] flex justify-between items-center">
+            <span>विभाग ४ : गुंतवणूक व तरल मालमत्ता (Investments & Liquid Assets)</span>
+            <span className="font-mono text-[9.5px] opacity-90">रकाना ६२ ते ७२</span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-1.5">
+            <table className="w-full border-collapse border border-slate-700 text-[10px]">
+              <thead>
+                <tr className="bg-slate-100 font-bold">
+                  <th className="border border-slate-700 px-2 py-1 text-left">अ) रोख व तरल शिल्लक</th>
+                  <th className="border border-slate-700 px-2 py-1 text-right w-32">रक्कम (₹)</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td className="border border-slate-700 px-2 py-1">१. प्रत्यक्ष रोख शिल्लक (Cash in Hand)</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmt(investments.cashInHand)}</td>
+                </tr>
+                <tr>
+                  <td className="border border-slate-700 px-2 py-1">२. बँकांमधील बचत खाती (Bank Savings)</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmt(investments.bankSavings)}</td>
+                </tr>
+                <tr>
+                  <td className="border border-slate-700 px-2 py-1">३. बँकांमधील चालू खाती (Bank Current)</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmt(investments.bankCurrent)}</td>
+                </tr>
+                <tr>
+                  <td className="border border-slate-700 px-2 py-1">४. राखीव निधीची स्वतंत्र गुंतवणूक</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmt(investments.reserveFundInvestments)}</td>
+                </tr>
+                <tr>
+                  <td className="border border-slate-700 px-2 py-1">५. इमारत निधीची स्वतंत्र गुंतवणूक</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmt(investments.buildingFundInvestments)}</td>
+                </tr>
+                <tr>
+                  <td className="border border-slate-700 px-2 py-1">६. बँक अधिकर्ष / कॅश क्रेडिट (Bank OD / CC)</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmt(investments.bankOd || 0)}</td>
+                </tr>
+                <tr className="bg-slate-100 font-bold">
+                  <td className="border border-slate-700 px-2 py-1">एकूण रोख व बँक तरल शिल्लक (१+२+३)</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmt(totalLiquidCashAndBank)}</td>
+                </tr>
+              </tbody>
+            </table>
+
+            <table className="w-full border-collapse border border-slate-700 text-[10px]">
+              <thead>
+                <tr className="bg-slate-100 font-bold">
+                  <th className="border border-slate-700 px-2 py-1 text-left">ब) संस्थानिहाय गुंतवणूक</th>
+                  <th className="border border-slate-700 px-2 py-1 text-right w-32">रक्कम (₹)</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td className="border border-slate-700 px-2 py-1">१. महाराष्ट्र राज्य सहकारी बँक (MSC Bank)</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmt(investments.institutions?.mscBank || 0)}</td>
+                </tr>
+                <tr>
+                  <td className="border border-slate-700 px-2 py-1">२. जिल्हा मध्यवर्ती सहकारी बँक (DCCB)</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmt(investments.institutions?.dccBank || 0)}</td>
+                </tr>
+                <tr>
+                  <td className="border border-slate-700 px-2 py-1">३. नागरी सहकारी बँका (Urban Co-op Banks)</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmt(investments.institutions?.urbanBanks || 0)}</td>
+                </tr>
+                <tr>
+                  <td className="border border-slate-700 px-2 py-1">४. राष्ट्रीयकृत बँका (Nationalized Banks)</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmt(investments.institutions?.nationalizedBanks || 0)}</td>
+                </tr>
+                <tr>
+                  <td className="border border-slate-700 px-2 py-1">५. खाजगी बँका (Private Banks)</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmt(investments.institutions?.privateBanks || 0)}</td>
+                </tr>
+                <tr>
+                  <td className="border border-slate-700 px-2 py-1">६. ग्रामीण बँका / शासकीय रोखे / इतर संस्था</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">
+                    {fmt(Number(investments.institutions?.rrbBanks || 0) + Number(investments.institutions?.otherInstitutions || 0))}
+                  </td>
+                </tr>
+                <tr className="bg-slate-100 font-bold">
+                  <td className="border border-slate-700 px-2 py-1">एकूण संस्थानिहाय गुंतवणूक</td>
+                  <td className="border border-slate-700 px-2 py-1 text-right font-mono">{fmt(totalInstitutionInvestments)}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        {/* SECTION 5: आर्थिक मापदंड व गुणोत्तरे */}
+        <div className="mis-print-section mb-3">
+          <div className="bg-slate-800 text-white font-bold px-2 py-1 text-[10.5px] flex justify-between items-center">
+            <span>विभाग ५ : आर्थिक मापदंड व गुणोत्तरे (Financial Ratios & Standards)</span>
+            <span className="font-mono text-[9.5px] opacity-90">रकाना ७३ ते ८५</span>
+          </div>
+          <table className="w-full border-collapse border border-slate-700 text-[10px]">
+            <tbody>
+              <tr>
+                <td className="border border-slate-700 px-2 py-1 font-semibold bg-slate-50 w-[28%]">C.R.R. रोख तरलता (विहित १%–५%)</td>
+                <td className="border border-slate-700 px-2 py-1 font-mono font-bold w-[22%]">
+                  {financialRatios.crr}% ({financialRatios.crr >= 1 && financialRatios.crr <= 5 ? 'निकष पूर्ण' : 'पुनरावलोकन'})
+                </td>
+                <td className="border border-slate-700 px-2 py-1 font-semibold bg-slate-50 w-[28%]">S.L.R. वैधानिक तरलता (विहित २५%–४०%)</td>
+                <td className="border border-slate-700 px-2 py-1 font-mono font-bold w-[22%]">
+                  {financialRatios.slr}% ({financialRatios.slr >= 25 && financialRatios.slr <= 40 ? 'निकष पूर्ण' : 'पुनरावलोकन'})
+                </td>
+              </tr>
+              <tr>
+                <td className="border border-slate-700 px-2 py-1 font-semibold bg-slate-50">C.D. Ratio कर्ज-ठेव प्रमाण (कमाल ७०%)</td>
+                <td className="border border-slate-700 px-2 py-1 font-mono font-bold">
+                  {financialRatios.cdRatio}% ({financialRatios.cdRatio <= 70 ? 'योग्य' : 'ओलांडले'})
+                </td>
+                <td className="border border-slate-700 px-2 py-1 font-semibold bg-slate-50">C.R.A.R. भांडवल पर्याप्तता (किमान ९%)</td>
+                <td className="border border-slate-700 px-2 py-1 font-mono font-bold">
+                  {financialRatios.crar}% ({financialRatios.crar >= 9 ? 'मजबूत' : 'अपुरे'})
+                </td>
+              </tr>
+              <tr>
+                <td className="border border-slate-700 px-2 py-1 font-semibold bg-slate-50">ढोबळ एन.पी.ए. (Gross NPA %)</td>
+                <td className="border border-slate-700 px-2 py-1 font-mono">{financialRatios.grossNpa}%</td>
+                <td className="border border-slate-700 px-2 py-1 font-semibold bg-slate-50">निव्वळ एन.पी.ए. (Net NPA %)</td>
+                <td className="border border-slate-700 px-2 py-1 font-mono">{financialRatios.netNpa}%</td>
+              </tr>
+              <tr>
+                <td className="border border-slate-700 px-2 py-1 font-semibold bg-slate-50">आस्थापना खर्च प्रमाण (कमाल ३%)</td>
+                <td className="border border-slate-700 px-2 py-1 font-mono">{financialRatios.establishmentCostPercent}%</td>
+                <td className="border border-slate-700 px-2 py-1 font-semibold bg-slate-50">ठेवींचा महत्तम व्याजदर (%)</td>
+                <td className="border border-slate-700 px-2 py-1 font-mono">{financialRatios.maxDepositRate}%</td>
+              </tr>
+              <tr>
+                <td className="border border-slate-700 px-2 py-1 font-semibold bg-slate-50">तारणी कर्जाचा व्याजदर (%)</td>
+                <td className="border border-slate-700 px-2 py-1 font-mono">{financialRatios.securedLoanRate}%</td>
+                <td className="border border-slate-700 px-2 py-1 font-semibold bg-slate-50">विनातारणी कर्जाचा व्याजदर (%)</td>
+                <td className="border border-slate-700 px-2 py-1 font-mono">{financialRatios.unsecuredLoanRate}%</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        {/* SECTION 6: अंशदान योजना */}
+        <div className="mis-print-section mb-3">
+          <div className="bg-slate-800 text-white font-bold px-2 py-1 text-[10.5px] flex justify-between items-center">
+            <span>विभाग ६ : नियामक मंडळ अंशदान योजना (Regulatory Board Contribution Scheme)</span>
+            <span className="font-mono text-[9.5px] opacity-90">रकाना ८६ ते ९०</span>
+          </div>
+          <table className="w-full border-collapse border border-slate-700 text-[10px]">
+            <tbody>
+              <tr>
+                <td className="border border-slate-700 px-2 py-1 font-semibold bg-slate-50 w-[28%]">अंशदान योजना पात्रता निष्कर्ष</td>
+                <td className="border border-slate-700 px-2 py-1 font-bold w-[22%]">
+                  {contribution.isEligible ? '✔ पात्र (Eligible)' : '✖ अपात्र (Ineligible)'}
+                </td>
+                <td className="border border-slate-700 px-2 py-1 font-semibold bg-slate-50 w-[28%]">३१ मार्च अखेर एकूण ठेवी (₹)</td>
+                <td className="border border-slate-700 px-2 py-1 font-mono font-bold text-right w-[22%]">
+                  {fmt(contribution.totalDepositsMarch31)}
+                </td>
+              </tr>
+              <tr>
+                <td className="border border-slate-700 px-2 py-1 font-semibold bg-slate-50">अंशदान दर</td>
+                <td className="border border-slate-700 px-2 py-1">१० पैसे प्रति १०० रु. ठेवी (०.१%)</td>
+                <td className="border border-slate-700 px-2 py-1 font-bold bg-slate-100">वार्षिक देय अंशदान रक्कम (₹)</td>
+                <td className="border border-slate-700 px-2 py-1 font-mono font-bold text-right bg-slate-100">
+                  {fmt(contribution.contributionPayableAmount)}
+                </td>
+              </tr>
+              <tr>
+                <td className="border border-slate-700 px-2 py-1 font-semibold bg-slate-50">चलान / UTR क्रमांक (भरणा केल्यास)</td>
+                <td colSpan={3} className="border border-slate-700 px-2 py-1 font-mono">
+                  {contribution.challanUtrNo || '-'}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        {/* SECTION 7: इतर माहिती व स्वयंघोषणा */}
+        <div className="mis-print-section mb-4">
+          <div className="bg-slate-800 text-white font-bold px-2 py-1 text-[10.5px] flex justify-between items-center">
+            <span>विभाग ७ : इतर माहिती व स्वयंघोषणा (Other Information & Self-Declaration)</span>
+            <span className="font-mono text-[9.5px] opacity-90">रकाना ९१ ते ९६</span>
+          </div>
+          <table className="w-full border-collapse border border-slate-700 text-[10px]">
+            <tbody>
+              <tr>
+                <td className="border border-slate-700 px-2 py-1 font-semibold bg-slate-50 w-[34%]">ठेवी व कर्जव्यतिरिक्त इतर व्यवसाय तपशील</td>
+                <td className="border border-slate-700 px-2 py-1">{other.otherBusiness || '-'}</td>
+              </tr>
+              <tr>
+                <td className="border border-slate-700 px-2 py-1 font-semibold bg-slate-50">खरेदी-विक्री किंवा व्यापाराची माहिती</td>
+                <td className="border border-slate-700 px-2 py-1">{other.tradingDetails || '-'}</td>
+              </tr>
+              <tr>
+                <td className="border border-slate-700 px-2 py-1 font-semibold bg-slate-50">वापरासाठी नसलेली अनावश्यक स्थावर मालमत्ता</td>
+                <td className="border border-slate-700 px-2 py-1">{other.unnecessaryProperty || '-'}</td>
+              </tr>
+              <tr>
+                <td colSpan={2} className="border border-slate-700 px-2.5 py-2 bg-slate-50/70">
+                  <div className="font-bold text-gray-900 mb-1">
+                    स्वयंघोषणा प्रमाणपत्र ({other.isDeclared ? '✔ प्रमाणित व मान्य' : 'प्रलंबित'}):
+                  </div>
+                  <p className="text-[10px] leading-relaxed text-gray-800">
+                    मी याद्वारे प्रमाणित करतो/करते की, वरील सर्व ७ विभागांमध्ये दिलेली माहिती आमच्या संस्थेच्या अधिकृत ताळेबंद, नफा-तोटा पत्रक, वैधानिक लेखापरीक्षण अहवाल व सीबीएस (CBS) सिस्टीममधील अधिकृत नोंदींवरून तंतोतंत बरोबर व अचूक भरलेली आहे. यामध्ये कोणतीही असत्य माहिती दिलेली नाही.
+                  </p>
+                  <div className="flex flex-wrap justify-between items-center gap-2 mt-2 pt-1.5 border-t border-slate-300 font-semibold">
+                    <span>घोषणा दिनांक: {fmtDate(other.declarationDate)}</span>
+                    <span>स्वाक्षरीकर्ता पदनाम: {other.signatoryDesignation || '-'}</span>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
         {/* Print Signatures Block (Official CBS 4-Tier) */}
-        <div className="mt-14 pt-4 text-xs">
+        <div className="mis-print-section mt-10 pt-3 text-[10.5px]">
           <div className="grid grid-cols-4 gap-4 text-center">
             <div>
-              <div className="h-12"></div>
+              <div className="h-11"></div>
               <div className="font-bold border-t border-slate-800 pt-1">अध्यक्ष</div>
-              <div className="text-[10px] text-gray-500">{sansthaInfo.sansthaName}</div>
+              <div className="text-[9.5px] text-gray-600">{sansthaInfo.sansthaName}</div>
             </div>
             <div>
-              <div className="h-12"></div>
+              <div className="h-11"></div>
               <div className="font-bold border-t border-slate-800 pt-1">उपाध्यक्ष</div>
-              <div className="text-[10px] text-gray-500">{sansthaInfo.sansthaName}</div>
+              <div className="text-[9.5px] text-gray-600">{sansthaInfo.sansthaName}</div>
             </div>
             <div>
-              <div className="h-12"></div>
+              <div className="h-11"></div>
               <div className="font-bold border-t border-slate-800 pt-1">मानद सचिव / संचालक</div>
-              <div className="text-[10px] text-gray-500">{sansthaInfo.sansthaName}</div>
+              <div className="text-[9.5px] text-gray-600">{sansthaInfo.sansthaName}</div>
             </div>
             <div>
-              <div className="h-12"></div>
+              <div className="h-11"></div>
               <div className="font-bold border-t border-slate-800 pt-1">मुख्य कार्यकारी अधिकारी / व्यवस्थापक</div>
-              <div className="text-[10px] text-gray-500">{sansthaInfo.sansthaName}</div>
+              <div className="text-[9.5px] text-gray-600">{sansthaInfo.sansthaName}</div>
             </div>
           </div>
-          <div className="text-[9px] text-gray-500 text-center mt-6">
-            हा अहवाल SmartBanking Core Banking System द्वारे दिनांक {new Date().toLocaleDateString('en-GB')} रोजी तयार करण्यात आला असून संगणकीय सुरक्षित प्रत आहे.
+          <div className="text-[9px] text-gray-500 text-center mt-5 border-t border-dashed border-slate-300 pt-1.5">
+            हा अहवाल SmartBanking Core Banking System द्वारे दिनांक {new Date().toLocaleDateString('en-GB')} रोजी तयार करण्यात आला असून संगणकीय अधिकृत प्रत आहे.
           </div>
         </div>
       </div>

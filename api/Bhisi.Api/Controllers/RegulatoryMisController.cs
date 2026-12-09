@@ -161,71 +161,178 @@ namespace Bhisi.Api.Controllers
                                 !l.LedgerName.Contains("राखीव") && !l.LedgerName.Contains("इमारत") && !l.LedgerName.Contains("बुडीत"))
                     .Sum(l => GetCrBal(l.LedgerID));
 
-                // Cash in Hand
+                // Cash in Hand & Bank Balances (Savings, Current, OD) via SSOT BankLedgerHelper.ResolveCashAndBankScopeAsync
+                var cashBankScope = await BankLedgerHelper.ResolveCashAndBankScopeAsync(_context);
+                var explicitOdIds = new HashSet<int>();
+                try
+                {
+                    var odBorrowings = await _context.SansthaBorrowings.AsNoTracking()
+                        .Where(sb => sb.BorrowingType == "CASH_CREDIT_OD" && sb.Status != "Cancelled")
+                        .Select(sb => new { sb.BorrowingLiabilityLedgerID, sb.BankLedgerID })
+                        .ToListAsync();
+                    foreach (var sb in odBorrowings)
+                    {
+                        if (sb.BorrowingLiabilityLedgerID > 0) explicitOdIds.Add(sb.BorrowingLiabilityLedgerID);
+                        if (sb.BankLedgerID.HasValue && sb.BankLedgerID.Value > 0) explicitOdIds.Add(sb.BankLedgerID.Value);
+                    }
+                }
+                catch { }
+
                 decimal cashInHand = allLedgers
-                    .Where(l => l.AccountType != null && (l.AccountType.ToLower() == "cash" || l.LedgerName.Contains("रोख") || l.LedgerName.ToLower().Contains("cash in hand")))
-                    .Sum(l => GetDrBal(l.LedgerID));
+                    .Where(l => cashBankScope.CashLedgerIds.Contains(l.LedgerID))
+                    .Sum(l => Math.Max(0m, GetDrBal(l.LedgerID)));
 
-                // Bank Savings, Current, OD
-                decimal bankSavings = allLedgers
-                    .Where(l => l.AccountType != null && l.AccountType.ToLower() == "bank" && (l.LedgerName.Contains("बचत") || l.LedgerName.ToLower().Contains("saving")))
-                    .Sum(l => GetDrBal(l.LedgerID));
+                var allGroupsMap = await _context.AccountGroups.AsNoTracking().ToDictionaryAsync(g => g.GroupID);
+                decimal bankSavings = 0m;
+                decimal bankCurrent = 0m;
+                decimal bankOd = 0m;
 
-                decimal bankCurrent = allLedgers
-                    .Where(l => l.AccountType != null && l.AccountType.ToLower() == "bank" && (l.LedgerName.Contains("चालू") || l.LedgerName.ToLower().Contains("current")))
-                    .Sum(l => GetDrBal(l.LedgerID));
+                foreach (var bl in allLedgers.Where(l => cashBankScope.BankLedgerIds.Contains(l.LedgerID)))
+                {
+                    decimal netDr = GetDrBal(bl.LedgerID);
+                    string lname = (bl.LedgerName ?? string.Empty).Trim();
+                    string lnameLower = lname.ToLowerInvariant();
+                    string accType = (bl.AccountType ?? string.Empty).Trim();
 
-                decimal bankOd = allLedgers
-                    .Where(l => l.AccountType != null && l.AccountType.ToLower() == "bank" && (l.LedgerName.Contains("अधिकर्ष") || l.LedgerName.ToLower().Contains("od") || l.LedgerName.ToLower().Contains("overdraft")))
-                    .Sum(l => Math.Max(0m, GetCrBal(l.LedgerID)));
+                    bool isOdOrCcAccount =
+                        explicitOdIds.Contains(bl.LedgerID) ||
+                        string.Equals(accType, "OD Account", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(accType, "CC Account", StringComparison.OrdinalIgnoreCase) ||
+                        lname.Contains("अधिकर्ष") ||
+                        lname.Contains("कॅश क्रेडिट") ||
+                        lname.Contains("ओव्हरड्राफ्ट") ||
+                        lnameLower.Contains("overdraft") ||
+                        lnameLower.Contains("cash credit") ||
+                        lnameLower.Contains("bank od") ||
+                        lnameLower.Contains("od a/c") ||
+                        lnameLower.Contains("cc a/c") ||
+                        lnameLower.EndsWith(" od") ||
+                        lnameLower.StartsWith("od ") ||
+                        lnameLower.StartsWith("cc ");
 
-                // 5. Deposits Calculation (FD, Saving, RD, Pigmy)
-                var fdSnapshots = await FdDepositQueryHelper.GetLiveFdSnapshotsAsOfAsync(_context, targetDate, scopedBranch);
+                    if (netDr < 0m)
+                    {
+                        bankOd += Math.Abs(netDr);
+                        continue;
+                    }
+                    if (isOdOrCcAccount)
+                    {
+                        continue;
+                    }
+
+                    bool isSavingBank =
+                        string.Equals(accType, "Saving Bank Account", StringComparison.OrdinalIgnoreCase) ||
+                        lname.Contains("बचत") ||
+                        lname.Contains("सेव्हिंग") ||
+                        lnameLower.Contains("saving");
+
+                    if (isSavingBank)
+                        bankSavings += netDr;
+                    else
+                        bankCurrent += netDr;
+                }
+
+                // 5. Deposits Calculation (FD, Saving, RD, Pigmy) — Accurate As-Of TargetDate Snapshots
+                DateTime initialCutoffDate = await PigmyOpeningQueryHelper.ResolveOpeningCutoffDateAsync(_context);
+
+                var fdSnapshots = await FdDepositQueryHelper.GetLiveFdSnapshotsAsOfAsync(
+                    _context,
+                    targetDate,
+                    scopedBranch,
+                    forceAsOfEvaluation: true,
+                    excludePendingVouchers: true);
                 var fdList = fdSnapshots
-                    .Select(f => new { f.CustomerID, f.DepositAmount })
+                    .Where(f => f.DepositAmount > 0m)
+                    .Select(f => new { f.CustomerID, Amount = f.DepositAmount })
                     .ToList();
 
-                var sbList = await _context.SavingAccountMasters.AsNoTracking()
-                    .Where(s => (s.Status == "Active" || string.IsNullOrEmpty(s.Status)) && (!scopedBranch.HasValue || s.BranchID == scopedBranch.Value))
-                    .Select(s => new { s.CustomerID, s.CurrentBalance })
-                    .ToListAsync();
+                var savingCustomerMap = await _context.SavingAccountMasters.AsNoTracking()
+                    .Where(s => !scopedBranch.HasValue || s.BranchID == scopedBranch.Value)
+                    .Select(s => new { s.SavingAccountID, s.CustomerID })
+                    .ToDictionaryAsync(s => s.SavingAccountID, s => s.CustomerID);
+
+                var savingSnapshots = await SavingOpeningQueryHelper.GetSnapshotsAsync(
+                    _context,
+                    scopedBranch,
+                    targetDate,
+                    initialCutoffDate,
+                    useAsOfSnapshot: true);
+
+                var sbList = savingSnapshots
+                    .Where(s => !string.Equals(s.StatusAsOf, "Closed", StringComparison.OrdinalIgnoreCase) && s.OpeningBalance > 0m)
+                    .Select(s => new
+                    {
+                        CustomerID = savingCustomerMap.TryGetValue(s.SavingAccountID, out var cid) ? cid : 0,
+                        CurrentBalance = s.OpeningBalance
+                    })
+                    .ToList();
 
                 var rdSnapshots = await RdDepositQueryHelper.GetLiveRdSnapshotsAsOfAsync(_context, targetDate, scopedBranch);
                 var rdList = rdSnapshots
+                    .Where(r => r.DepositedAmountAsOf > 0m)
                     .Select(r => new { r.CustomerID, CurrentBalance = r.DepositedAmountAsOf })
                     .ToList();
 
-                var pigmyList = await _context.PigmyAccounts.AsNoTracking()
-                    .Where(FdDepositQueryHelper.LivePigmyPredicate)
+                var pigmyCustomerMap = await _context.PigmyAccounts.AsNoTracking()
                     .Where(p => !scopedBranch.HasValue || p.BranchID == scopedBranch.Value)
-                    .Select(p => new { p.CustomerID, CurrentBalance = p.TotalDepositedAmount })
-                    .ToListAsync();
+                    .Select(p => new { p.PigmyAccountID, p.CustomerID })
+                    .ToDictionaryAsync(p => p.PigmyAccountID, p => p.CustomerID);
 
-                decimal fdTotalAmount = fdList.Sum(f => f.DepositAmount);
+                var pigmySnapshots = targetDate.Date <= initialCutoffDate.Date
+                    ? await PigmyOpeningQueryHelper.GetInitialOpeningSnapshotsAsync(_context, scopedBranch, initialCutoffDate)
+                    : await PigmyOpeningQueryHelper.GetAsOfSnapshotsAsync(_context, scopedBranch, targetDate);
+
+                var pigmyList = pigmySnapshots
+                    .Where(p => !string.Equals(p.StatusAsOf, "Closed", StringComparison.OrdinalIgnoreCase) && p.OpeningBalance > 0m)
+                    .Select(p => new
+                    {
+                        CustomerID = pigmyCustomerMap.TryGetValue(p.PigmyAccountID, out var cid) ? cid : 0,
+                        CurrentBalance = p.OpeningBalance
+                    })
+                    .ToList();
+
+                if (pigmyList.Count == 0 && targetDate.Date >= DateTime.Today)
+                {
+                    pigmyList = await _context.PigmyAccounts.AsNoTracking()
+                        .Where(FdDepositQueryHelper.LivePigmyPredicate)
+                        .Where(p => (!scopedBranch.HasValue || p.BranchID == scopedBranch.Value) && p.TotalDepositedAmount > 0m)
+                        .Select(p => new { p.CustomerID, CurrentBalance = p.TotalDepositedAmount })
+                        .ToListAsync();
+                }
+
+                decimal fdTotalAmount = fdList.Sum(f => f.Amount);
                 decimal sbTotalAmount = sbList.Sum(s => s.CurrentBalance);
                 decimal rdTotalAmount = rdList.Sum(r => r.CurrentBalance);
                 decimal pigmyTotalAmount = pigmyList.Sum(p => p.CurrentBalance);
-                decimal currentAccountDeposits = bankCurrent > 0 ? 0m : Math.Abs(bankCurrent);
+                decimal currentAccountDeposits = 0m;
 
                 decimal termDepositsTotal = fdTotalAmount + rdTotalAmount;
                 decimal totalDeposits = termDepositsTotal + sbTotalAmount + pigmyTotalAmount + currentAccountDeposits;
 
                 // Map Customer -> MembershipType (Regular / Nominal)
-                var customerMemberMap = activeMembers.Where(m => m.CustomerID.HasValue).ToDictionary(
-                    m => m.CustomerID!.Value,
-                    m => (m.MembershipType ?? "Regular").Equals("Nominal", StringComparison.OrdinalIgnoreCase) ? "Nominal" : "Regular"
-                );
+                var customerMemberMap = activeMembers
+                    .Where(m => m.CustomerID.HasValue)
+                    .GroupBy(m => m.CustomerID!.Value)
+                    .ToDictionary(
+                        g => g.Key,
+                        g => (g.First().MembershipType ?? "Regular").Equals("Nominal", StringComparison.OrdinalIgnoreCase) ||
+                             (g.First().MembershipType ?? "Regular").Equals("B", StringComparison.OrdinalIgnoreCase)
+                            ? "Nominal"
+                            : "Regular"
+                    );
 
                 var custDepositTotals = new Dictionary<int, decimal>();
+                int unmappedSyntheticId = -1;
 
                 void AddDeposit(int custId, decimal amt)
                 {
                     if (amt <= 0) return;
-                    if (!custDepositTotals.ContainsKey(custId)) custDepositTotals[custId] = 0;
-                    custDepositTotals[custId] += amt;
+                    int effKey = custId > 0 ? custId : unmappedSyntheticId--;
+                    if (!custDepositTotals.ContainsKey(effKey)) custDepositTotals[effKey] = 0m;
+                    custDepositTotals[effKey] += amt;
                 }
 
-                foreach (var f in fdList) AddDeposit(f.CustomerID, f.DepositAmount);
+                foreach (var f in fdList) AddDeposit(f.CustomerID, f.Amount);
                 foreach (var s in sbList) AddDeposit(s.CustomerID, s.CurrentBalance);
                 foreach (var r in rdList) AddDeposit(r.CustomerID, r.CurrentBalance);
                 foreach (var p in pigmyList) AddDeposit(p.CustomerID, p.CurrentBalance);
@@ -323,19 +430,125 @@ namespace Bhisi.Api.Controllers
                 decimal securedPercent = totalLoanPrincipal > 0 ? Math.Round(securedLoanAmount * 100m / totalLoanPrincipal, 2) : 0m;
                 decimal unsecuredPercent = totalLoanPrincipal > 0 ? Math.Round(unsecuredLoanAmount * 100m / totalLoanPrincipal, 2) : 0m;
 
+                // 6B. Investments & Statutory Earmarked Fund Investments (As-Of TargetDate)
+                var invSnapshots = await InvestmentOpeningQueryHelper.GetSnapshotsAsync(
+                    _context,
+                    scopedBranch,
+                    targetDate,
+                    initialCutoffDate,
+                    useAsOfSnapshot: true);
+
+                decimal mscBankInv = 0m;
+                decimal dccBankInv = 0m;
+                decimal urbanBanksInv = 0m;
+                decimal nationalizedBanksInv = 0m;
+                decimal rrbBanksInv = 0m;
+                decimal privateBanksInv = 0m;
+                decimal otherInstitutionsInv = 0m;
+                decimal reserveFundInvestments = 0m;
+                decimal buildingFundInvestments = 0m;
+                decimal slrEligibleInvestments = 0m;
+                var subLedgerMappedByLedgerId = new Dictionary<int, decimal>();
+
+                void AddToInstitutionBucket(string bucket, decimal amount)
+                {
+                    if (amount <= 0m) return;
+                    switch (bucket)
+                    {
+                        case "MSC_BANK": mscBankInv += amount; break;
+                        case "DCC_BANK": dccBankInv += amount; break;
+                        case "URBAN_COOP_BANK": urbanBanksInv += amount; break;
+                        case "NATIONALIZED_BANK": nationalizedBanksInv += amount; break;
+                        case "RRB_BANK": rrbBanksInv += amount; break;
+                        case "PRIVATE_BANK": privateBanksInv += amount; break;
+                        default: otherInstitutionsInv += amount; break;
+                    }
+                }
+
+                foreach (var inv in invSnapshots)
+                {
+                    if (string.Equals(inv.StatusAsOf, "Closed", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(inv.StatusAsOf, "Renewed", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    decimal amt = Math.Max(0m, inv.PrincipalAmount);
+                    if (amt <= 0m) continue;
+
+                    if (inv.AssetLedgerID.HasValue && inv.AssetLedgerID.Value > 0)
+                    {
+                        subLedgerMappedByLedgerId[inv.AssetLedgerID.Value] =
+                            subLedgerMappedByLedgerId.GetValueOrDefault(inv.AssetLedgerID.Value, 0m) + amt;
+                    }
+
+                    string nameForClassify = !string.IsNullOrWhiteSpace(inv.InstitutionName) && inv.InstitutionName != "-"
+                        ? $"{inv.InstitutionName} {inv.SchemeName}"
+                        : $"{inv.AssetLedgerName} {inv.SchemeName}";
+                    string bucket = InvestmentOpeningQueryHelper.ClassifyRegulatoryInstitutionBucket(inv.InstitutionType, nameForClassify);
+                    AddToInstitutionBucket(bucket, amt);
+
+                    if (inv.FundPurpose == "RESERVE_FUND")
+                        reserveFundInvestments += amt;
+                    else if (inv.FundPurpose == "BUILDING_FUND")
+                        buildingFundInvestments += amt;
+
+                    if (!string.Equals(inv.InvestmentType, "Share", StringComparison.OrdinalIgnoreCase))
+                    {
+                        slrEligibleInvestments += amt;
+                    }
+                }
+
+                // Reconcile any unmapped GL Investment Asset Ledgers (societies that posted directly to GL without InvestmentAccounts rows)
+                var invAssetLedgerIds = await InvestmentOpeningQueryHelper.ResolveInvestmentAssetLedgerIdsAsync(_context);
+                var ledgerByIdMap = allLedgers.ToDictionary(l => l.LedgerID);
+                foreach (var ledId in invAssetLedgerIds)
+                {
+                    if (!ledgerByIdMap.TryGetValue(ledId, out var invLed))
+                        continue;
+                    if (BankLedgerHelper.IsCashLedger(invLed) || BankLedgerHelper.IsBankLedger(invLed, allGroupsMap))
+                        continue;
+
+                    decimal glDrBal = Math.Max(0m, GetDrBal(ledId));
+                    decimal alreadyMapped = subLedgerMappedByLedgerId.GetValueOrDefault(ledId, 0m);
+                    decimal unmappedDiff = Math.Round(glDrBal - alreadyMapped, 2, MidpointRounding.AwayFromZero);
+                    if (unmappedDiff <= 0.50m)
+                        continue;
+
+                    string lName = invLed.LedgerName ?? string.Empty;
+                    string bucket = InvestmentOpeningQueryHelper.ClassifyRegulatoryInstitutionBucket(null, lName);
+                    AddToInstitutionBucket(bucket, unmappedDiff);
+
+                    string inferredPurpose = InvestmentOpeningQueryHelper.ClassifyEffectiveFundPurpose(null, null, null, lName, null);
+                    if (inferredPurpose == "RESERVE_FUND")
+                        reserveFundInvestments += unmappedDiff;
+                    else if (inferredPurpose == "BUILDING_FUND")
+                        buildingFundInvestments += unmappedDiff;
+
+                    bool isShareLedger = lName.Contains("शेअर") || lName.Contains("भाग") || lName.Contains("share", StringComparison.OrdinalIgnoreCase);
+                    if (!isShareLedger)
+                    {
+                        slrEligibleInvestments += unmappedDiff;
+                    }
+                }
+
+                decimal totalInvestmentsAll = mscBankInv + dccBankInv + urbanBanksInv + nationalizedBanksInv + rrbBanksInv + privateBanksInv + otherInstitutionsInv;
+
                 // 7. Svanidhi & Borrowing Limits
                 decimal accumulatedLoss = 0m;
                 decimal netSvanidhi = Math.Max(0, paidUpCapital + reserveFund + buildingFund - accumulatedLoss);
                 decimal borrowingLimit12x = netSvanidhi * 12m;
-                decimal externalBorrowings = 0m;
+                decimal externalBorrowings = bankOd;
                 decimal actualLiabilities = totalDeposits + externalBorrowings;
 
                 // Working Capital
-                decimal workingCapital = Math.Max(totalDeposits + paidUpCapital + reserveFund + buildingFund, totalLoanPrincipal + cashInHand + bankSavings + bankCurrent);
+                decimal workingCapital = Math.Max(
+                    totalDeposits + paidUpCapital + reserveFund + buildingFund + externalBorrowings,
+                    totalLoanPrincipal + cashInHand + bankSavings + bankCurrent + totalInvestmentsAll);
 
-                // 8. Financial Ratios
-                decimal crrRatio = totalDeposits > 0 ? Math.Round((cashInHand + bankCurrent) * 100m / totalDeposits, 2) : 3.5m;
-                decimal slrRatio = totalDeposits > 0 ? Math.Round((cashInHand + bankSavings + bankCurrent) * 100m / totalDeposits, 2) : 28.0m;
+                // 8. Financial Ratios (CRR includes Cash + Liquid Demand Bank Current/Savings; SLR adds Eligible Deposit Investments)
+                decimal crrRatio = totalDeposits > 0 ? Math.Round((cashInHand + bankSavings + bankCurrent) * 100m / totalDeposits, 2) : 0m;
+                decimal slrRatio = totalDeposits > 0 ? Math.Round((cashInHand + bankSavings + bankCurrent + slrEligibleInvestments) * 100m / totalDeposits, 2) : 28.0m;
                 decimal cdRatio = totalDeposits > 0 ? Math.Round(totalLoanPrincipal * 100m / totalDeposits, 2) : 68.0m;
                 decimal crarRatio = totalLoanPrincipal > 0 ? Math.Round(netSvanidhi * 100m / (totalLoanPrincipal * 0.85m), 2) : 12.5m;
                 decimal grossNpa = totalLoanPrincipal > 0 ? Math.Round(totalOverdue * 100m / totalLoanPrincipal, 2) : 0m;
@@ -354,6 +567,21 @@ namespace Bhisi.Api.Controllers
                 bool isSlrEligible = slrRatio >= 25.0m && slrRatio <= 40.0m;
                 bool isContributionEligible = isCrrEligible && isSlrEligible;
                 decimal contributionAmount = Math.Round(totalDeposits * 0.001m, 2); // 10 paise per 100 Rs = 0.1%
+
+                var slabsPayload = new
+                {
+                    slab1 = new { label = "रु. १,००,००० पर्यंत", count = slab1Count, amount = slab1Amt },
+                    slab2 = new { label = "रु. १,००,००१ ते २,००,०००", count = slab2Count, amount = slab2Amt },
+                    slab3 = new { label = "रु. २,००,००१ ते ३,००,०००", count = slab3Count, amount = slab3Amt },
+                    slab4 = new { label = "रु. ३,००,००१ ते ४,००,०००", count = slab4Count, amount = slab4Amt },
+                    slab5 = new { label = "रु. ४,००,००१ ते ५,००,०००", count = slab5Count, amount = slab5Amt },
+                    slab6 = new { label = "रु. ५,००,००० पेक्षा जास्त", count = slab6Count, amount = slab6Amt },
+                    total = new
+                    {
+                        count = slab1Count + slab2Count + slab3Count + slab4Count + slab5Count + slab6Count,
+                        amount = slab1Amt + slab2Amt + slab3Amt + slab4Amt + slab5Amt + slab6Amt
+                    }
+                };
 
                 var response = new
                 {
@@ -377,9 +605,14 @@ namespace Bhisi.Api.Controllers
                         regularMembers = regularMembersCount,
                         nominalMembers = nominalMembersCount,
                         totalMembers = totalMembersCount,
+                        kycCount = kycCount,
                         kycCompletedMembers = kycCount,
                         kycPercentage = kycPercentage,
                         currentManagement = "संचालक मंडळ",
+                        chairmanName = "",
+                        chairmanMobile = "",
+                        viceChairmanName = "",
+                        viceChairmanMobile = "",
                         presidentName = "श्री. अध्यक्ष पाटील",
                         presidentMobile = "9822000001",
                         vicePresidentName = "श्री. उपाध्यक्ष देशमुख",
@@ -390,6 +623,7 @@ namespace Bhisi.Api.Controllers
                         authorizedOfficerMobile = "",
                         electionDate = "2023-01-15",
                         adminTakeoverDate = "",
+                        auditYear = "2024-25",
                         previousAuditYear = "2024-25",
                         auditClass = "A",
                         officersCount = 3,
@@ -398,10 +632,16 @@ namespace Bhisi.Api.Controllers
                         trainedDirectors = 9,
                         trainedStaff = 10,
                         trainedMembers = 150,
+                        modelByLawsAccepted = true,
                         isModelByLawsAdopted = true,
+                        modelByLawsDate = "2020-04-01",
                         modelByLawsAdoptedDate = "2020-04-01",
+                        isDailyTransactionsComputerized = true,
                         isComputerizedDaily = true,
+                        isCbsFunctional = true,
                         isCbsOperational = true,
+                        softwareVendorName = "SmartBanking CBS",
+                        hasUcid = true,
                         isUcidCompliant = true
                     },
                     capitalDeposits = new
@@ -412,12 +652,30 @@ namespace Bhisi.Api.Controllers
                         buildingFund = buildingFund,
                         bddrFund = bddrFund,
                         otherFunds = otherReserves,
+                        deposits = new
+                        {
+                            fdAmount = fdTotalAmount,
+                            savingAmount = sbTotalAmount,
+                            currentAmount = currentAccountDeposits,
+                            pigmyAmount = pigmyTotalAmount,
+                            rdAmount = rdTotalAmount,
+                            totalDeposits = totalDeposits
+                        },
                         depositTypes = new
                         {
                             fixedDeposits = termDepositsTotal,
                             savingsDeposits = sbTotalAmount + pigmyTotalAmount,
                             currentDeposits = currentAccountDeposits,
                             totalDeposits = totalDeposits
+                        },
+                        depositors = new
+                        {
+                            regularDepositorsCount = regDepCount,
+                            regularDepositorsAmount = regDepAmount,
+                            nominalDepositorsCount = nomDepCount,
+                            nominalDepositorsAmount = nomDepAmount,
+                            totalDepositorsCount = regDepCount + nomDepCount,
+                            totalDepositorsAmount = regDepAmount + nomDepAmount
                         },
                         depositorsCategory = new
                         {
@@ -428,21 +686,16 @@ namespace Bhisi.Api.Controllers
                             totalCount = regDepCount + nomDepCount,
                             totalAmount = regDepAmount + nomDepAmount
                         },
-                        depositSlabs = new
-                        {
-                            slab1 = new { count = slab1Count, amount = slab1Amt },
-                            slab2 = new { count = slab2Count, amount = slab2Amt },
-                            slab3 = new { count = slab3Count, amount = slab3Amt },
-                            slab4 = new { count = slab4Count, amount = slab4Amt },
-                            slab5 = new { count = slab5Count, amount = slab5Amt },
-                            slab6 = new { count = slab6Count, amount = slab6Amt },
-                            total = new { count = slab1Count + slab2Count + slab3Count + slab4Count + slab5Count + slab6Count, amount = totalDeposits }
-                        },
+                        slabs = slabsPayload,
+                        depositSlabs = slabsPayload,
                         externalBorrowings = externalBorrowings,
                         accumulatedLoss = accumulatedLoss,
                         svanidhi = netSvanidhi,
+                        borrowingLimit = borrowingLimit12x,
                         borrowingLimit12x = borrowingLimit12x,
-                        actualLiabilities = actualLiabilities
+                        actualLiability = actualLiabilities,
+                        actualLiabilities = actualLiabilities,
+                        isWithinBorrowingLimit = actualLiabilities <= borrowingLimit12x
                     },
                     loansRecovery = new
                     {
@@ -450,14 +703,27 @@ namespace Bhisi.Api.Controllers
                         regularBorrowersAmount = regLoanAmount,
                         nominalBorrowersCount = nomLoanCount,
                         nominalBorrowersAmount = nomLoanAmount,
+                        totalLoansCount = regLoanCount + nomLoanCount,
                         totalBorrowersCount = regLoanCount + nomLoanCount,
                         totalLoansAmount = totalLoanPrincipal,
                         overdueAmount = totalOverdue,
                         overduePercentage = overduePercent,
+                        sec101 = new
+                        {
+                            eligibleCount = 0, eligibleAmount = 0m,
+                            filedCount = 0, filedAmount = 0m,
+                            obtainedCount = 0, obtainedAmount = 0m
+                        },
                         section101 = new
                         {
                             eligibleCount = 0, eligibleAmount = 0m,
                             submittedCount = 0, submittedAmount = 0m,
+                            obtainedCount = 0, obtainedAmount = 0m
+                        },
+                        sec91 = new
+                        {
+                            eligibleCount = 0, eligibleAmount = 0m,
+                            filedCount = 0, filedAmount = 0m,
                             obtainedCount = 0, obtainedAmount = 0m
                         },
                         section91 = new
@@ -478,22 +744,23 @@ namespace Bhisi.Api.Controllers
                     },
                     investments = new
                     {
-                        cashInHand = cashInHand,
-                        bankSavings = bankSavings,
-                        shortTermDeposits = 0m,
-                        bankOd = bankOd,
-                        bankCurrent = bankCurrent,
-                        reserveFundInvestments = reserveFund > 0 ? reserveFund : 0m,
-                        buildingFundInvestments = buildingFund > 0 ? buildingFund : 0m,
+                        cashInHand = Math.Round(cashInHand, 2),
+                        bankSavings = Math.Round(bankSavings, 2),
+                        shortTermDeposits = Math.Round(slrEligibleInvestments, 2),
+                        bankOd = Math.Round(bankOd, 2),
+                        bankCurrent = Math.Round(bankCurrent, 2),
+                        reserveFundInvestments = Math.Round(reserveFundInvestments, 2),
+                        buildingFundInvestments = Math.Round(buildingFundInvestments, 2),
+                        totalInvestments = Math.Round(totalInvestmentsAll, 2),
                         institutions = new
                         {
-                            mscBank = 0m,
-                            dccBank = bankSavings,
-                            urbanBanks = 0m,
-                            nationalizedBanks = bankCurrent,
-                            rrbBanks = 0m,
-                            privateBanks = 0m,
-                            otherInstitutions = 0m,
+                            mscBank = Math.Round(mscBankInv, 2),
+                            dccBank = Math.Round(dccBankInv, 2),
+                            urbanBanks = Math.Round(urbanBanksInv, 2),
+                            nationalizedBanks = Math.Round(nationalizedBanksInv, 2),
+                            rrbBanks = Math.Round(rrbBanksInv, 2),
+                            privateBanks = Math.Round(privateBanksInv, 2),
+                            otherInstitutions = Math.Round(otherInstitutionsInv, 2),
                             fixedAssets = 0m
                         }
                     },

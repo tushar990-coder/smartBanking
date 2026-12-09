@@ -1,4 +1,5 @@
 import axios, { AxiosRequestConfig, AxiosResponse } from 'axios';
+import { beginTrackedNetworkLoad } from './loadingTracker';
 
 interface CacheEntry {
   data: any;
@@ -362,22 +363,22 @@ export function setupAxiosCacheAdapter(targetInstance: any = axios): void {
     const method = (config.method || 'get').toLowerCase();
     const normUrl = normalizeApiUrl(config.url || '', config.params);
 
+    const runDefault = () => {
+      const doneLoad = beginTrackedNetworkLoad(normUrl, config.headers);
+      const rawPromise =
+        typeof defaultAdapter === 'function'
+          ? defaultAdapter(config)
+          : axios.getAdapter(defaultAdapter)(config);
+      return Promise.resolve(rawPromise).finally(doneLoad);
+    };
+
     // Non-GET mutations invalidate relevant master caches immediately
     if (method !== 'get') {
       invalidateApiCache(normUrl);
-      if (typeof defaultAdapter === 'function') {
-        return defaultAdapter(config);
-      }
-      return axios.getAdapter(defaultAdapter)(config);
+      return runDefault();
     }
 
     const rule = getCacheRule(normUrl);
-    const runDefault = () => {
-      if (typeof defaultAdapter === 'function') {
-        return defaultAdapter(config);
-      }
-      return axios.getAdapter(defaultAdapter)(config);
-    };
 
     if (!rule) {
       return runDefault();
@@ -445,20 +446,25 @@ export async function executeCachedFetch(
   const method = (init?.method || 'GET').toUpperCase();
   const normUrl = normalizeApiUrl(rawUrl);
 
+  const trackedFetch = () => {
+    const doneLoad = beginTrackedNetworkLoad(normUrl, init?.headers);
+    return Promise.resolve(originalFetch(input, init)).finally(doneLoad);
+  };
+
   if (method !== 'GET') {
     if (normUrl) {
       invalidateApiCache(normUrl);
     }
-    return originalFetch(input, init);
+    return trackedFetch();
   }
 
   if (init?.cache === 'no-store' || init?.cache === 'reload') {
-    return originalFetch(input, init);
+    return trackedFetch();
   }
 
   const rule = getCacheRule(normUrl);
   if (!rule) {
-    return originalFetch(input, init);
+    return trackedFetch();
   }
 
   const cacheKey = buildCacheKey(normUrl);
@@ -482,11 +488,11 @@ export async function executeCachedFetch(
         headers: { ...(sharedRes.headers || {}), 'Content-Type': 'application/json' },
       });
     } catch {
-      return originalFetch(input, init);
+      return trackedFetch();
     }
   }
 
-  const fetchPromise = originalFetch(input, init)
+  const fetchPromise = trackedFetch()
     .then(async (response) => {
       if (response && response.ok) {
         const ct = String(response.headers?.get?.('content-type') || '').toLowerCase();
@@ -545,26 +551,28 @@ export function prewarmMasterDataCache(): void {
   const savedUser = sessionStorage.getItem('bhisi_user') || localStorage.getItem('bhisi_user');
   if (!savedUser) return;
 
+  const bgCfg = { headers: { 'X-Cbs-Background': '1' } };
+
   // Stage 1: Lightweight core dropdown masters (50ms)
   setTimeout(() => {
-    axios.get('/api/Branches').catch(() => {});
-    axios.get('/api/SansthaDetails').catch(() => {});
-    axios.get('/api/FinancialYears').catch(() => {});
-    axios.get('/api/LoanRates').catch(() => {});
-    axios.get('/api/SecurityTypes').catch(() => {});
-    axios.get('/api/FdSchemes').catch(() => {});
-    axios.get('/api/RdSchemes').catch(() => {});
-    axios.get('/api/PigmySchemes').catch(() => {});
-    axios.get('/api/PigmyAgents').catch(() => {});
-    axios.get('/api/SavingSettings/Interest').catch(() => {});
-    axios.get('/api/ShareSchemes').catch(() => {});
-    axios.get('/api/Ledgers').catch(() => {});
+    axios.get('/api/Branches', bgCfg).catch(() => {});
+    axios.get('/api/SansthaDetails', bgCfg).catch(() => {});
+    axios.get('/api/FinancialYears', bgCfg).catch(() => {});
+    axios.get('/api/LoanRates', bgCfg).catch(() => {});
+    axios.get('/api/SecurityTypes', bgCfg).catch(() => {});
+    axios.get('/api/FdSchemes', bgCfg).catch(() => {});
+    axios.get('/api/RdSchemes', bgCfg).catch(() => {});
+    axios.get('/api/PigmySchemes', bgCfg).catch(() => {});
+    axios.get('/api/PigmyAgents', bgCfg).catch(() => {});
+    axios.get('/api/SavingSettings/Interest', bgCfg).catch(() => {});
+    axios.get('/api/ShareSchemes', bgCfg).catch(() => {});
+    axios.get('/api/Ledgers', bgCfg).catch(() => {});
   }, 50);
 
   // Stage 2: Customer & Member lookup caches (450ms)
   setTimeout(() => {
-    axios.get('/api/Customers').catch(() => {});
-    axios.get('/api/Members').catch(() => {});
+    axios.get('/api/Customers', bgCfg).catch(() => {});
+    axios.get('/api/Members', bgCfg).catch(() => {});
   }, 450);
 }
 

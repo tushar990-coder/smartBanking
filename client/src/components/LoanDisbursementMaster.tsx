@@ -380,20 +380,21 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
             fetchCustomerShareBalance(draftApplication.customerID || draftApplication.customer?.customerID);
 
             setNewAccountData({
+                loanAccountID: Number((draftApplication as any).linkedLoanAccountID) || 0,
                 customerID: draftApplication.customerID || (draftApplication as any).customer?.customerID || null,
-                memberID: draftApplication.memberID,
+                memberID: draftApplication.memberID || null,
                 coCustomerID: draftApplication.coCustomerID || null,
                 coCustomer2ID: draftApplication.coCustomer2ID || (draftApplication as any).coCustomer2ID || null,
                 guarantor1CustomerID: draftApplication.guarantor1CustomerID || null,
                 guarantor2CustomerID: draftApplication.guarantor2CustomerID || null,
-                securityDetails: draftApplication.securityDetails,
-                securityValue: draftApplication.securityValue,
+                securityDetails: draftApplication.securityDetails ? String(draftApplication.securityDetails).slice(0, 500) : undefined,
+                securityValue: Number(draftApplication.securityValue) || 0,
                 loanRateID: draftApplication.loanRateID,
                 sanctionedAmount: draftApplication.requestedAmount,
                 interestRate: draftApplication.interestRate,
                 durationMonths: draftApplication.durationMonths,
-                noOfInstallments: draftApplication.noOfInstallments || 0,
-                installmentAmount: draftApplication.installmentAmount || 0,
+                noOfInstallments: Number(draftApplication.noOfInstallments) || 0,
+                installmentAmount: Number(draftApplication.installmentAmount) || 0,
                 installmentFrequency: draftApplication.installmentFrequency || 'मासिक',
                 openingDate: currentDisbDate,
                 firstInstallmentDate: draftApplication.firstInstallmentDate,
@@ -852,7 +853,7 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                 setCurrentTrancheNo(trancheNo);
 
                 setNewAccountData({
-                    loanAccountID: app.linkedLoanAccountID,
+                    loanAccountID: Number(app.linkedLoanAccountID) || 0,
                     loanApplicationID: app.loanApplicationID,
                     memberID: app.memberID || null,
                     customerID: app.customerID || app.customer?.customerID || null,
@@ -860,14 +861,14 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                     coCustomer2ID: app.coCustomer2ID || null,
                     guarantor1CustomerID: app.guarantor1CustomerID || null,
                     guarantor2CustomerID: app.guarantor2CustomerID || null,
-                    securityDetails: app.securityDetails,
-                    securityValue: app.securityValue,
+                    securityDetails: app.securityDetails ? String(app.securityDetails).slice(0, 500) : undefined,
+                    securityValue: Number(app.securityValue) || 0,
                     loanRateID: app.loanRateID,
                     sanctionedAmount: app.requestedAmount,
                     interestRate: app.interestRate,
                     durationMonths: app.durationMonths,
-                    noOfInstallments: app.noOfInstallments || 0,
-                    installmentAmount: app.installmentAmount || 0,
+                    noOfInstallments: Number(app.noOfInstallments) || 0,
+                    installmentAmount: Number(app.installmentAmount) || 0,
                     installmentFrequency: app.installmentFrequency || 'मासिक',
                     openingDate: currentDisbDate,
                     firstInstallmentDate: calculatedFirstInstDate,
@@ -1322,12 +1323,29 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
         setIsSaving(true);
         try {
             const isBankOrCheque = formData.paymentMode === 'Bank' || formData.paymentMode === 'Cheque';
+            const resolvedBranchId = Number(effectiveBranchId || selectedBranchId) || 1;
             const payload: any = { 
                 ...formData, 
+                loanDisbursementID: editingId ? Number(editingId) : 0,
+                loanAccountID: Number(formData.loanAccountID) || 0,
+                sanctionedAmount: Number(formData.sanctionedAmount) || Number(formData.disbursementAmount) || 0,
+                disbursementAmount: Number(formData.disbursementAmount) || 0,
+                netAmountPaid: Number(formData.netAmountPaid) || 0,
+                processingFee: Number(formData.processingFee) || 0,
+                shareDeduction: Number(formData.shareDeduction) || 0,
+                insuranceDeduction: Number(formData.insuranceDeduction) || 0,
+                stationeryCharges: Number(formData.stationeryCharges) || 0,
+                otherDeductions: Number(formData.otherDeductions) || 0,
                 bankAccountLedgerID: isBankOrCheque ? Number(formData.bankAccountLedgerID) : null,
                 chequeNo: formData.paymentMode === 'Cheque' ? (formData.chequeNo || '') : null,
-                branchID: effectiveBranchId || selectedBranchId,
-                deductions: deductions.filter(d => d.ledgerID && d.amount > 0)
+                remarks: formData.remarks ? String(formData.remarks).slice(0, 200) : '',
+                branchID: resolvedBranchId,
+                deductions: deductions
+                    .filter(d => Number(d.ledgerID) > 0 && Number(d.amount) > 0)
+                    .map(d => ({
+                        ledgerID: Number(d.ledgerID),
+                        amount: Number(d.amount)
+                    }))
             };
 
             if (sourceType === 'Application' || sourceType === 'Draft') {
@@ -1335,22 +1353,38 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                     ? draftApplication 
                     : applications.find(a => String(a.loanApplicationID) === String(selectedSourceId));
 
+                const rawSecurityDetails = newAccountData.securityDetails ?? currentApp?.securityDetails ?? null;
+
                 payload.loanAccount = {
                     ...newAccountData,
-                    customerID: newAccountData.customerID || currentApp?.customerID || currentApp?.customer?.customerID || null,
-                    memberID: newAccountData.memberID || currentApp?.memberID || null,
-                    loanRateID: newAccountData.loanRateID || currentApp?.loanRateID || 0,
-                    sanctionedAmount: newAccountData.sanctionedAmount || currentApp?.requestedAmount || formData.sanctionedAmount || formData.disbursementAmount,
-                    interestRate: newAccountData.interestRate || currentApp?.interestRate || 0,
-                    durationMonths: newAccountData.durationMonths || currentApp?.durationMonths || 12,
-                    branchID: effectiveBranchId || selectedBranchId,
+                    loanAccountID: Number(newAccountData.loanAccountID || currentApp?.linkedLoanAccountID) || 0,
+                    customerID: Number(newAccountData.customerID || currentApp?.customerID || currentApp?.customer?.customerID) || null,
+                    memberID: Number(newAccountData.memberID || currentApp?.memberID) || null,
+                    coCustomerID: Number(newAccountData.coCustomerID || currentApp?.coCustomerID) || null,
+                    coCustomer2ID: Number(newAccountData.coCustomer2ID || currentApp?.coCustomer2ID) || null,
+                    guarantor1CustomerID: Number(newAccountData.guarantor1CustomerID || currentApp?.guarantor1CustomerID) || null,
+                    guarantor2CustomerID: Number(newAccountData.guarantor2CustomerID || currentApp?.guarantor2CustomerID) || null,
+                    recommendedByDirectorID: Number(newAccountData.recommendedByDirectorID || currentApp?.recommendedByDirectorID) || null,
+                    loanRateID: Number(newAccountData.loanRateID || currentApp?.loanRateID) || 0,
+                    sanctionedAmount: Number(newAccountData.sanctionedAmount || currentApp?.requestedAmount || formData.sanctionedAmount || formData.disbursementAmount) || 0,
+                    interestRate: Number(newAccountData.interestRate ?? currentApp?.interestRate ?? 0) || 0,
+                    durationMonths: Number(newAccountData.durationMonths || currentApp?.durationMonths || 12) || 12,
+                    noOfInstallments: Number(newAccountData.noOfInstallments ?? currentApp?.noOfInstallments ?? 0) || 0,
+                    installmentAmount: Number(newAccountData.installmentAmount ?? currentApp?.installmentAmount ?? 0) || 0,
+                    installmentFrequency: String(newAccountData.installmentFrequency || currentApp?.installmentFrequency || 'मासिक').trim().slice(0, 50) || 'मासिक',
+                    securityDetails: rawSecurityDetails ? String(rawSecurityDetails).slice(0, 500) : null,
+                    securityValue: Number(newAccountData.securityValue ?? currentApp?.securityValue ?? 0) || 0,
+                    branchID: resolvedBranchId,
                     loanAccountNo: (autoLoanAccountNo || newAccountData.loanAccountNo || 'AUTO').trim(),
                     legacyAccountNumber: (legacyLoanAccountNo || '').trim() || null,
                     openingDate: formData.disbursementDate,
                     loanDisbursementDate: formData.disbursementDate,
-                    principalBalance: formData.disbursementAmount,
+                    firstInstallmentDate: newAccountData.firstInstallmentDate || currentApp?.firstInstallmentDate || null,
+                    maturityDate: newAccountData.maturityDate || currentApp?.maturityDate || null,
+                    principalBalance: Number(formData.disbursementAmount) || 0,
                     interestBalance: 0,
                     overdueInterestBalance: 0,
+                    initialNpaClassification: 'Standard',
                     status: 'Active'
                 } as any;
             }
@@ -1425,7 +1459,18 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
             if (onSaveSuccess) onSaveSuccess(savedGoldInfo);
         } catch (err: any) {
             console.error(err);
-            const msg = err.response?.data?.message || err.response?.data?.title || (typeof err.response?.data === 'string' ? err.response.data : err.message);
+            const validationErrorsObj = err.response?.data?.errors;
+            const validationDetailText =
+                validationErrorsObj && typeof validationErrorsObj === 'object'
+                    ? Object.entries(validationErrorsObj)
+                          .map(([field, msgs]) => `${field}: ${Array.isArray(msgs) ? msgs.join(', ') : String(msgs)}`)
+                          .join('\n')
+                    : '';
+            const msg =
+                err.response?.data?.message ||
+                validationDetailText ||
+                err.response?.data?.title ||
+                (typeof err.response?.data === 'string' ? err.response.data : err.message);
             const finalMsg = msg || 'कर्ज वाटप सेव्ह करताना त्रुटी आली.';
             setErrorMessage(finalMsg);
             alert(`कर्ज वाटप त्रुटी (Disbursement Error):\n${finalMsg}`);

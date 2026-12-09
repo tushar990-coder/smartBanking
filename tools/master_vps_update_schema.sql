@@ -8292,6 +8292,23 @@ BEGIN
 END
 GO
 
+-- [v2.6.83] Investment FundPurpose Statutory Earmarking Columns (Reserve Fund / Building Fund / General)
+IF OBJECT_ID(N'[dbo].[InvestmentSchemes]', N'U') IS NOT NULL
+BEGIN
+    IF COL_LENGTH(N'[dbo].[InvestmentSchemes]', N'FundPurpose') IS NULL
+        ALTER TABLE [dbo].[InvestmentSchemes] ADD [FundPurpose] NVARCHAR(40) NOT NULL CONSTRAINT [DF_InvestmentSchemes_FundPurpose] DEFAULT N'GENERAL';
+    PRINT '-> Verified [FundPurpose] column on [dbo].[InvestmentSchemes].';
+END
+GO
+
+IF OBJECT_ID(N'[dbo].[InvestmentAccounts]', N'U') IS NOT NULL
+BEGIN
+    IF COL_LENGTH(N'[dbo].[InvestmentAccounts]', N'FundPurpose') IS NULL
+        ALTER TABLE [dbo].[InvestmentAccounts] ADD [FundPurpose] NVARCHAR(40) NOT NULL CONSTRAINT [DF_InvestmentAccounts_FundPurpose] DEFAULT N'GENERAL';
+    PRINT '-> Verified [FundPurpose] column on [dbo].[InvestmentAccounts].';
+END
+GO
+
 PRINT '  [SUCCESS] SMARTBANKING VPS DATABASE UPDATE COMPLETED WITH ZERO LOSS!  ';
 PRINT '========================================================================';
 GO

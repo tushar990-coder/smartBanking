@@ -438,7 +438,7 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
 
     const trimmedShortName = (formData.shortName || '').trim();
     if (!trimmedShortName) {
-      alert('कृपया कर्ज योजनेचे संक्षिप्त नाव (Short Name) भरणे अनिवार्य आहे.');
+      alert('कृपया कर्जाचे नाव भरणे अनिवार्य आहे.');
       return;
     }
 
@@ -448,7 +448,7 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
       (r.shortName || '').trim().toLowerCase() === trimmedShortName.toLowerCase()
     );
     if (duplicateShortName) {
-      alert(`कर्ज योजना संक्षिप्त नाव '${trimmedShortName}' आधीपासून अस्तित्वात आहे. कृपया वेगळे नाव द्या.`);
+      alert(`कर्जाचे नाव '${trimmedShortName}' आधीपासून अस्तित्वात आहे. कृपया वेगळे नाव द्या.`);
       return;
     }
 
@@ -872,7 +872,7 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
       "अ.नं.": idx + 1,
       "कर्ज प्रकार": rate.loanType,
       "कोड": rate.loanCode || '-',
-      "संक्षिप्त नाव": rate.shortName || '-',
+      "कर्जाचे नाव": rate.shortName || '-',
       "तारणी प्रकार": rate.securityType || '-',
       "व्याजदर (%)": rate.interestRate ? `${rate.interestRate.toFixed(2)}%` : '0.00%',
       "थकीत / दंड दर (%)": (rate.isPenalInterestApplicable !== false && rate.overdueInterestRate) ? `${rate.overdueInterestRate.toFixed(2)}%` : '0.00%',
@@ -965,7 +965,7 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
               <span className="text-gray-600 font-bold text-[11px]">शोधा:</span>
               <input
                 type="text"
-                placeholder="प्रकार / कोड / संक्षिप्त नाव / पद्धत..."
+                placeholder="प्रकार / कोड / कर्जाचे नाव / पद्धत..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 className="px-2 py-0.5 text-xs text-gray-900 bg-white rounded-xs border border-gray-300 focus:outline-none w-48"
@@ -1010,7 +1010,7 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
                   <th className="p-1.5 border border-gray-800 w-10 whitespace-nowrap">अ.नं.</th>
                   <th className="p-1.5 border border-gray-800 text-left pl-2 whitespace-nowrap">कर्ज प्रकार</th>
                   <th className="p-1.5 border border-gray-800 text-center whitespace-nowrap">कोड</th>
-                  <th className="p-1.5 border border-gray-800 text-left pl-2 whitespace-nowrap">संक्षिप्त नाव</th>
+                  <th className="p-1.5 border border-gray-800 text-left pl-2 whitespace-nowrap">कर्जाचे नाव</th>
                   <th className="p-1.5 border border-gray-800 text-center whitespace-nowrap">तारणी प्रकार</th>
                   <th className="p-1.5 border border-gray-800 text-right pr-2 whitespace-nowrap">व्याजदर (%)</th>
                   <th className="p-1.5 border border-gray-800 text-right pr-2 whitespace-nowrap">थकीत दर (%)</th>
@@ -1265,7 +1265,7 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
               </div>
 
               <div>
-                <label className={labelClass}>संक्षिप्त नाव (Short Name) <span className="text-red-500">*</span></label>
+                <label className={labelClass}>कर्जाचे नाव <span className="text-red-500">*</span></label>
                 <input type="text" name="shortName" value={formData.shortName} onChange={handleChange} className={inputClass} placeholder="उदा. वैयक्तिक कर्ज" required />
               </div>
 
@@ -1830,7 +1830,7 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
                 <Search className="w-3.5 h-3.5 text-[#9A3412] absolute left-2.5 top-2" />
                 <input 
                   type="text" 
-                  placeholder="प्रकार / कोड / संक्षिप्त नाव / खाते शोधा..." 
+                  placeholder="प्रकार / कोड / कर्जाचे नाव / खाते शोधा..." 
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
                   className="pl-8 pr-6 py-1 border border-amber-300/80 rounded-md text-xs h-[30px] w-64 lg:w-80 focus:outline-none focus:border-[#9A3412] bg-white text-[#4A1410] shadow-2xs"
@@ -1866,7 +1866,7 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
                       <th className="text-center w-9 whitespace-nowrap">क्र.</th>
                       <th className="text-center whitespace-nowrap">कोड</th>
                       <th className="text-left whitespace-nowrap">कर्ज प्रकार</th>
-                      <th className="text-left whitespace-nowrap">संक्षिप्त नाव</th>
+                      <th className="text-left whitespace-nowrap">कर्जाचे नाव</th>
                       <th className="text-center whitespace-nowrap">तारणी प्रकार</th>
                       <th className="text-right whitespace-nowrap">व्याजदर (%)</th>
                       <th className="text-right whitespace-nowrap">थकीत दर (%)</th>

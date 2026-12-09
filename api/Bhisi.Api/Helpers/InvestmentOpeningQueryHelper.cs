@@ -17,7 +17,12 @@ namespace Bhisi.Api.Helpers
         public int? AssetLedgerID { get; set; }
         public int? ReceivableLedgerID { get; set; }
         public string SchemeName { get; set; } = "-";
+        public string InvestmentType { get; set; } = "Deposit";
         public string InstitutionName { get; set; } = "-";
+        public string InstitutionType { get; set; } = "Bank";
+        public string FundPurpose { get; set; } = "GENERAL";
+        public string AssetLedgerName { get; set; } = string.Empty;
+        public string Remarks { get; set; } = string.Empty;
         public string InvestmentNo { get; set; } = string.Empty;
         public string OldInvestmentNo { get; set; } = string.Empty;
         public string DepositReceiptNo { get; set; } = string.Empty;
@@ -39,6 +44,154 @@ namespace Bhisi.Api.Helpers
     /// </summary>
     public static class InvestmentOpeningQueryHelper
     {
+        private static bool _fundPurposeColumnsVerified = false;
+
+        public static async Task EnsureFundPurposeColumnsAsync(AppDbContext context)
+        {
+            if (_fundPurposeColumnsVerified) return;
+            const string sql = @"
+                IF EXISTS (SELECT * FROM sys.tables WHERE name = 'InvestmentSchemes')
+                BEGIN
+                    IF NOT EXISTS (SELECT * FROM sys.columns WHERE object_id = OBJECT_ID(N'[InvestmentSchemes]') AND name = 'FundPurpose')
+                    BEGIN
+                        ALTER TABLE [InvestmentSchemes] ADD [FundPurpose] nvarchar(40) NOT NULL DEFAULT 'GENERAL';
+                    END
+                END
+                IF EXISTS (SELECT * FROM sys.tables WHERE name = 'InvestmentAccounts')
+                BEGIN
+                    IF NOT EXISTS (SELECT * FROM sys.columns WHERE object_id = OBJECT_ID(N'[InvestmentAccounts]') AND name = 'FundPurpose')
+                    BEGIN
+                        ALTER TABLE [InvestmentAccounts] ADD [FundPurpose] nvarchar(40) NOT NULL DEFAULT 'GENERAL';
+                    END
+                END";
+            try
+            {
+                await context.Database.ExecuteSqlRawAsync(sql);
+                _fundPurposeColumnsVerified = true;
+            }
+            catch
+            {
+                // Ignore on non-SQL-Server / in-memory test providers
+            }
+        }
+
+        public static string NormalizeFundPurposeCode(string? raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return "GENERAL";
+            string code = raw.Trim().ToUpperInvariant();
+            return code switch
+            {
+                "RESERVE_FUND" or "RESERVE" => "RESERVE_FUND",
+                "BUILDING_FUND" or "BUILDING" => "BUILDING_FUND",
+                "OTHER_FUND" or "OTHER" => "OTHER_FUND",
+                _ => "GENERAL"
+            };
+        }
+
+        public static string ClassifyEffectiveFundPurpose(
+            string? accountFundPurpose,
+            string? schemeFundPurpose,
+            string? schemeName,
+            string? assetLedgerName,
+            string? remarks)
+        {
+            string accCode = NormalizeFundPurposeCode(accountFundPurpose);
+            if (accCode != "GENERAL") return accCode;
+
+            string schCode = NormalizeFundPurposeCode(schemeFundPurpose);
+            if (schCode != "GENERAL") return schCode;
+
+            string combined = $"{schemeName} {assetLedgerName} {remarks}".ToLowerInvariant();
+            if (combined.Contains("इमारत") || combined.Contains("building"))
+                return "BUILDING_FUND";
+            if (combined.Contains("राखीव") || combined.Contains("reserve"))
+                return "RESERVE_FUND";
+            if (combined.Contains("बुडीत") || combined.Contains("bddr") || combined.Contains("कल्याण") || combined.Contains("लाभांश"))
+                return "OTHER_FUND";
+
+            return "GENERAL";
+        }
+
+        /// <summary>
+        /// Classifies an investment institution (or fallback GL investment ledger) into the official
+        /// Maharashtra PatSanstha Regulatory Board MIS buckets:
+        /// MSC_BANK, DCC_BANK, URBAN_COOP_BANK, NATIONALIZED_BANK, RRB_BANK, PRIVATE_BANK, OTHER_INSTITUTION.
+        /// </summary>
+        public static string ClassifyRegulatoryInstitutionBucket(string? institutionType, string? nameOrLedger)
+        {
+            string typeNorm = (institutionType ?? string.Empty).Trim().ToUpperInvariant();
+            switch (typeNorm)
+            {
+                case "MSC_BANK":
+                case "MSCBANK":
+                case "STATE_COOP_BANK":
+                    return "MSC_BANK";
+                case "DCC_BANK":
+                case "DCCB":
+                    return "DCC_BANK";
+                case "URBAN_COOP_BANK":
+                case "URBAN_BANK":
+                    return "URBAN_COOP_BANK";
+                case "NATIONALIZED_BANK":
+                case "PSU_BANK":
+                    return "NATIONALIZED_BANK";
+                case "PRIVATE_BANK":
+                    return "PRIVATE_BANK";
+                case "RRB_BANK":
+                case "RRB":
+                    return "RRB_BANK";
+                case "PATSANSTHA":
+                case "GOVERNMENT":
+                case "MUTUALFUND":
+                case "MUTUAL_FUND":
+                case "BOND":
+                case "OTHER":
+                    return "OTHER_INSTITUTION";
+            }
+
+            string text = (nameOrLedger ?? string.Empty).Trim().ToLowerInvariant();
+
+            if (text.Contains("राज्य सहकारी") || text.Contains("msc ") || text.Contains("mscb") || text.Contains("m.s.c") || text.Contains("state co-op") || text.Contains("state coop"))
+                return "MSC_BANK";
+
+            if (text.Contains("जिल्हा मध्यवर्ती") || text.Contains("जिल्हा बँक") || text.Contains("जि.म.") || text.Contains("जि. म.") ||
+                text.Contains("dcc") || text.Contains("kdcc") || text.Contains("pdcc") || text.Contains("sdcc") ||
+                text.Contains("ndcc") || text.Contains("adcc") || text.Contains("rdcc") || text.Contains("district central"))
+                return "DCC_BANK";
+
+            if (text.Contains("नागरी") || text.Contains("अर्बन") || text.Contains("urban") ||
+                text.Contains("जनता सहकारी") || text.Contains("सारस्वत") || text.Contains("कॉसमॉस") || text.Contains("cosmos") || text.Contains("saraswat"))
+                return "URBAN_COOP_BANK";
+
+            if (text.Contains("ग्रामीण") || text.Contains("gramin") || text.Contains("rrb"))
+                return "RRB_BANK";
+
+            if (text.Contains("hdfc") || text.Contains("एचडीएफसी") || text.Contains("icici") || text.Contains("आयसीआयसीआय") ||
+                text.Contains("axis") || text.Contains("अॅक्सिस") || text.Contains("ॲक्सिस") || text.Contains("kotak") || text.Contains("कोटक") ||
+                text.Contains("indusind") || text.Contains("yes bank") || text.Contains("federal") || text.Contains("idfc") || text.Contains("खाजगी") || text.Contains("private"))
+                return "PRIVATE_BANK";
+
+            if (text.Contains("स्टेट बँक") || text.Contains("sbi") || text.Contains("state bank") ||
+                text.Contains("महाराष्ट्र बँक") || text.Contains("bank of maharashtra") ||
+                text.Contains("बँक ऑफ इंडिया") || text.Contains("bank of india") ||
+                text.Contains("बँक ऑफ बडोदा") || text.Contains("baroda") ||
+                text.Contains("कॅनरा") || text.Contains("canara") ||
+                text.Contains("युनियन") || text.Contains("union bank") ||
+                text.Contains("पंजाब नॅशनल") || text.Contains("pnb") ||
+                text.Contains("सेंट्रल बँक") || text.Contains("central bank") ||
+                text.Contains("इंडियन बँक") || text.Contains("indian bank") ||
+                text.Contains("राष्ट्रीयकृत") || text.Contains("nationalized"))
+                return "NATIONALIZED_BANK";
+
+            if (typeNorm == "COOPERATIVE")
+                return "DCC_BANK";
+
+            if (typeNorm == "BANK")
+                return "NATIONALIZED_BANK";
+
+            return "OTHER_INSTITUTION";
+        }
+
         public static async Task<List<int>> ResolveInvestmentAssetLedgerIdsAsync(AppDbContext context)
         {
             var schemes = await context.InvestmentSchemes
@@ -117,6 +270,7 @@ namespace Bhisi.Api.Helpers
             DateTime initialCutoffDate,
             bool useAsOfSnapshot)
         {
+            await EnsureFundPurposeColumnsAsync(context);
             DateTime cutoffDay = effectiveCutoffDate.Date;
             DateTime initCutoffDay = initialCutoffDate.Date;
 
@@ -146,9 +300,15 @@ namespace Bhisi.Api.Helpers
                     BranchName = i.Branch != null ? i.Branch.BranchName : "मुख्य शाखा",
                     i.SchemeID,
                     AssetLedgerID = i.InvestmentScheme != null ? i.InvestmentScheme.InvestmentAssetLedgerID : null,
+                    AssetLedgerName = i.InvestmentScheme != null && i.InvestmentScheme.InvestmentAssetLedger != null ? i.InvestmentScheme.InvestmentAssetLedger.LedgerName : "",
                     ReceivableLedgerID = i.InvestmentScheme != null ? i.InvestmentScheme.InterestReceivableLedgerID : null,
                     SchemeName = i.InvestmentScheme != null ? i.InvestmentScheme.SchemeName : "गुंतवणूक योजना",
+                    InvestmentType = i.InvestmentScheme != null && !string.IsNullOrWhiteSpace(i.InvestmentScheme.InvestmentType) ? i.InvestmentScheme.InvestmentType : "Deposit",
+                    SchemeFundPurpose = i.InvestmentScheme != null ? i.InvestmentScheme.FundPurpose : "GENERAL",
+                    AccountFundPurpose = i.FundPurpose,
                     InstitutionName = i.InvestmentInstitution != null ? i.InvestmentInstitution.InstitutionName : "-",
+                    InstitutionType = i.InvestmentInstitution != null && !string.IsNullOrWhiteSpace(i.InvestmentInstitution.InstitutionType) ? i.InvestmentInstitution.InstitutionType : "Bank",
+                    i.Remarks,
                     i.InvestmentNo,
                     i.OldInvestmentNo,
                     i.DepositReceiptNo,
@@ -380,7 +540,17 @@ namespace Bhisi.Api.Helpers
                     AssetLedgerID = i.AssetLedgerID,
                     ReceivableLedgerID = i.ReceivableLedgerID,
                     SchemeName = i.SchemeName ?? "गुंतवणूक योजना",
+                    InvestmentType = i.InvestmentType ?? "Deposit",
                     InstitutionName = i.InstitutionName ?? "-",
+                    InstitutionType = i.InstitutionType ?? "Bank",
+                    FundPurpose = ClassifyEffectiveFundPurpose(
+                        i.AccountFundPurpose,
+                        i.SchemeFundPurpose,
+                        i.SchemeName,
+                        i.AssetLedgerName,
+                        i.Remarks),
+                    AssetLedgerName = i.AssetLedgerName ?? string.Empty,
+                    Remarks = i.Remarks ?? string.Empty,
                     InvestmentNo = i.InvestmentNo ?? string.Empty,
                     OldInvestmentNo = i.OldInvestmentNo ?? i.DepositReceiptNo ?? string.Empty,
                     DepositReceiptNo = i.DepositReceiptNo ?? string.Empty,

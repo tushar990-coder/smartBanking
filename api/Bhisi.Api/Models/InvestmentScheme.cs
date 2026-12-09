@@ -52,6 +52,9 @@ namespace Bhisi.Api.Models
         [StringLength(30)]
         public string InvestmentType { get; set; } = "Deposit"; // Deposit, Share
 
+        [StringLength(40)]
+        public string FundPurpose { get; set; } = "GENERAL"; // GENERAL, RESERVE_FUND, BUILDING_FUND, OTHER_FUND
+
         [Required]
         [Column(TypeName = "decimal(18,2)")]
         public decimal PrematureWithdrawalRate { get; set; }

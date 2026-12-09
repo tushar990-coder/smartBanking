@@ -44,6 +44,7 @@ interface InvestmentScheme {
   schemeCode: string;
   schemeName: string;
   investmentType: string; // 'Deposit' | 'Share'
+  fundPurpose?: string; // 'GENERAL' | 'RESERVE_FUND' | 'BUILDING_FUND' | 'OTHER_FUND'
   interestRate: number; // Deposit: Interest % | Share: Face Value ₹ or Dividend %
   durationType?: string; // 'Months' | 'Days'
   durationMonths: number; // Deposit: Duration in Months | Share: 0
@@ -93,6 +94,7 @@ const InvestmentSchemeMaster: React.FC = () => {
     schemeCode: '',
     schemeName: '',
     investmentType: 'Deposit', // 'Deposit' | 'Share'
+    fundPurpose: 'GENERAL',
     // Deposit specific fields:
     interestRate: 7.0, // % p.a.
     durationType: 'Months', // 'Months' | 'Days'
@@ -243,6 +245,7 @@ const InvestmentSchemeMaster: React.FC = () => {
       schemeCode: '',
       schemeName: '',
       investmentType: 'Deposit',
+      fundPurpose: 'GENERAL',
       interestRate: 7.0,
       durationType: 'Months',
       durationMonths: 12,
@@ -276,6 +279,7 @@ const InvestmentSchemeMaster: React.FC = () => {
       schemeCode: scheme.schemeCode || '',
       schemeName: scheme.schemeName || '',
       investmentType: scheme.investmentType || 'Deposit',
+      fundPurpose: scheme.fundPurpose || 'GENERAL',
       interestRate: isShare ? 0 : (scheme.interestRate || 0),
       durationType: isShare ? 'Months' : durType,
       durationMonths: isShare ? 0 : durMonths,
@@ -332,6 +336,7 @@ const InvestmentSchemeMaster: React.FC = () => {
       schemeCode: formData.schemeCode.trim(),
       schemeName: formData.schemeName.trim(),
       investmentType: formData.investmentType,
+      fundPurpose: formData.fundPurpose || 'GENERAL',
       // For Deposit: interestRate & prematureWithdrawalRate
       // For Share: interestRate stores Face Value, prematureWithdrawalRate stores Expected Dividend %
       interestRate: isShare 
@@ -661,7 +666,7 @@ const InvestmentSchemeMaster: React.FC = () => {
               </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2.5 pt-1.5 border-t border-gray-200">
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-2.5 pt-1.5 border-t border-gray-200">
               <div>
                 <label className={labelClass}>लागू व्याप्ती (Scope)</label>
                 <div className="flex items-center gap-2 px-2 py-1 bg-slate-100 border border-slate-200 rounded-sm h-[28px]">
@@ -728,6 +733,23 @@ const InvestmentSchemeMaster: React.FC = () => {
                   required
                   placeholder={isShareMode ? 'उदा. जिल्हा बँक शेअर्स भांडवल गुंतवणूक' : 'उदा. जिल्हा बँक मुदत ठेव योजना'}
                 />
+              </div>
+
+              <div>
+                <label className={labelClass}>
+                  निधी गुंतवणूक उद्देश (MIS वर्गीकरण)
+                </label>
+                <select
+                  name="fundPurpose"
+                  value={formData.fundPurpose}
+                  onChange={handleChange}
+                  className={inputClass}
+                >
+                  <option value="GENERAL">सर्वसाधारण / SLR तरल गुंतवणूक</option>
+                  <option value="RESERVE_FUND">राखीव निधीची स्वतंत्र गुंतवणूक</option>
+                  <option value="BUILDING_FUND">इमारत निधीची स्वतंत्र गुंतवणूक</option>
+                  <option value="OTHER_FUND">इतर राखीव निधी गुंतवणूक</option>
+                </select>
               </div>
             </div>
           </div>

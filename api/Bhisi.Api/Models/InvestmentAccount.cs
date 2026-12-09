@@ -81,6 +81,9 @@ namespace Bhisi.Api.Models
         [StringLength(250)]
         public string? Remarks { get; set; }
 
+        [StringLength(40)]
+        public string FundPurpose { get; set; } = "GENERAL"; // GENERAL, RESERVE_FUND, BUILDING_FUND, OTHER_FUND
+
         [Required]
         [StringLength(20)]
         public string Status { get; set; } = "Active"; // Active, Matured, Closed, Renewed

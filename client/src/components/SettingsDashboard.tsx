@@ -38,6 +38,7 @@ import OpeningBalanceReportsMaster from './OpeningBalanceReportsMaster';
 import DeadstockOpeningBalance from './DeadstockOpeningBalance';
 import AssetCategoryMaster from './AssetCategoryMaster';
 import DemandSettingsMaster from './DemandSettingsMaster';
+import CbsLoader from './common/CbsLoader';
 import { useAuth } from '../context/AuthContext';
 import { hasPermission } from '../utils/permissionUtils';
 
@@ -191,7 +192,7 @@ const SettingsDashboard: React.FC<SettingsDashboardProps> = ({ defaultCategory, 
       case 'year-end': return <YearEndClosure />;
       case 'backup': return <DatabaseBackup />;
       case 'license': return <LicenseMaster />;
-      default: return <div className="p-4 text-xs text-gray-500">माहिती लोड होत आहे...</div>;
+      default: return <CbsLoader variant="panel" />;
     }
   };
 
@@ -246,8 +247,10 @@ const SettingsDashboard: React.FC<SettingsDashboardProps> = ({ defaultCategory, 
         </div>
 
         {/* Component Content Area */}
-        <div className="flex-1 bg-[#FFFBF7]/60 border border-amber-200/80 rounded-lg shadow-sm overflow-y-auto p-2 min-h-[550px]">
-          {renderComponent()}
+        <div className="relative flex-1 bg-[#FFFBF7]/60 border border-amber-200/80 rounded-lg shadow-sm overflow-y-auto p-2 min-h-[550px]">
+          <React.Suspense fallback={<CbsLoader variant="panel" />}>
+            {renderComponent()}
+          </React.Suspense>
         </div>
       </div>
     </div>

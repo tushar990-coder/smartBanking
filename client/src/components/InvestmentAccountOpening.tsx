@@ -46,6 +46,7 @@ interface Scheme {
   schemeName: string;
   schemeCode: string;
   investmentType: string; // 'Deposit' | 'Share'
+  fundPurpose?: string;
   interestRate: number;
   durationMonths: number;
   interestCalculationMethod: string;
@@ -108,6 +109,7 @@ const InvestmentAccountOpening: React.FC = () => {
     nomineeName: '',
     nomineeRelation: '',
     remarks: '',
+    fundPurpose: 'GENERAL',
     paymentMode: 'Bank',
     bankLedgerID: 0,
     referenceNo: '',
@@ -347,6 +349,15 @@ const InvestmentAccountOpening: React.FC = () => {
     if (name && (name === 'branchID' || name === 'investmentInstitutionID' || name === 'schemeID')) {
       val = parseInt(String(value), 10) || 0;
     }
+    if (name === 'schemeID') {
+      const picked = schemes.find((s: any) => Number(s.schemeID) === Number(val));
+      setFormData(prev => ({
+        ...prev,
+        schemeID: val,
+        fundPurpose: picked?.fundPurpose || 'GENERAL'
+      }));
+      return;
+    }
     setFormData(prev => ({ ...prev, [name]: val }));
   };
 
@@ -375,6 +386,7 @@ const InvestmentAccountOpening: React.FC = () => {
       nomineeName: '',
       nomineeRelation: '',
       remarks: '',
+      fundPurpose: 'GENERAL',
       paymentMode: 'Bank',
       bankLedgerID: 0,
       referenceNo: '',
@@ -451,6 +463,7 @@ const InvestmentAccountOpening: React.FC = () => {
         nomineeName: formData.nomineeName?.trim() || null,
         nomineeRelation: formData.nomineeRelation?.trim() || null,
         remarks: formData.remarks?.trim() || (isShareMode ? 'नवीन शेअर्स भांडवल गुंतवणूक' : 'नवीन बँक मुदत ठेव गुंतवणूक'),
+        fundPurpose: formData.fundPurpose || 'GENERAL',
         paymentMode: formData.paymentMode || 'Bank',
         bankLedgerID: formData.paymentMode === 'Bank' ? Number(formData.bankLedgerID) : null,
         referenceNo: formData.referenceNo?.trim() || null,
@@ -847,6 +860,23 @@ const InvestmentAccountOpening: React.FC = () => {
                     ⚠️ हा जुना गुंतवणूक खाते क्र. या योजनेत आधीच खाते क्र. {duplicateOldInvestment.investmentNo} साठी नोंदवलेला आहे!
                   </p>
                 )}
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="text-[11px] font-bold text-gray-700 block mb-0.5">
+                  निधी गुंतवणूक उद्देश (नियामक मंडळ MIS वर्गीकरण)
+                </label>
+                <select
+                  name="fundPurpose"
+                  value={formData.fundPurpose}
+                  onChange={handleChange}
+                  className={inputClass}
+                >
+                  <option value="GENERAL">सर्वसाधारण / SLR तरल गुंतवणूक (General Investment)</option>
+                  <option value="RESERVE_FUND">राखीव निधीची स्वतंत्र गुंतवणूक (Statutory Reserve Fund)</option>
+                  <option value="BUILDING_FUND">इमारत निधीची स्वतंत्र गुंतवणूक (Building Fund)</option>
+                  <option value="OTHER_FUND">इतर राखीव निधी गुंतवणूक (Other Earmarked Fund)</option>
+                </select>
               </div>
             </div>
           </div>

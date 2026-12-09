@@ -9,9 +9,102 @@
   <title>SMART BANKING</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="alternate icon" type="image/x-icon" href="/favicon.ico">
+  <style>
+    @keyframes cbsBootSpinCw { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+    @keyframes cbsBootSpinCcw { 0% { transform: rotate(360deg); } 100% { transform: rotate(0deg); } }
+    @keyframes cbsBootShimmer { 0% { transform: translateX(-110%); } 100% { transform: translateX(240%); } }
+    .cbs-boot-wrap {
+      min-height: 100vh;
+      margin: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: linear-gradient(135deg, #FDF2EE 0%, #FFFBF7 46%, #FEF3E2 82%, #FCE3BE 100%);
+    }
+    .cbs-boot-card {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 22px 30px;
+      border-radius: 16px;
+      background: rgba(255, 255, 255, 0.95);
+      border: 1px solid rgba(252, 211, 77, 0.85);
+      box-shadow: 0 12px 36px rgba(124, 36, 24, 0.13);
+    }
+    .cbs-boot-ring-box {
+      position: relative;
+      width: 64px;
+      height: 64px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 10px;
+    }
+    .cbs-boot-cw { position: absolute; inset: 0; width: 64px; height: 64px; animation: cbsBootSpinCw 1.35s linear infinite; }
+    .cbs-boot-ccw { position: absolute; inset: 7px; width: 50px; height: 50px; animation: cbsBootSpinCcw 2.1s linear infinite; }
+    .cbs-boot-crest {
+      position: relative;
+      width: 36px;
+      height: 36px;
+      border-radius: 12px;
+      background: linear-gradient(135deg, #7C2418 0%, #B44814 55%, #D97706 100%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #ffffff;
+      box-shadow: 0 4px 12px rgba(124, 36, 24, 0.28);
+      border: 1px solid rgba(253, 230, 138, 0.7);
+    }
+    .cbs-boot-title { font-size: 12px; font-weight: 800; color: #5A1A14; letter-spacing: 0.02em; }
+    .cbs-boot-sub { font-size: 9.5px; font-weight: 700; color: rgba(180, 72, 20, 0.85); letter-spacing: 0.16em; margin-top: 3px; }
+    .cbs-boot-bar {
+      width: 128px;
+      height: 4px;
+      border-radius: 999px;
+      background: rgba(254, 243, 199, 0.95);
+      border: 1px solid rgba(253, 230, 138, 0.65);
+      overflow: hidden;
+      margin-top: 10px;
+    }
+    .cbs-boot-bar-fill {
+      width: 56px;
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #7C2418 0%, #D97706 55%, #F59E0B 100%);
+      animation: cbsBootShimmer 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    }
+  </style>
 </head>
-<body>
-  <div id="root"></div>
+<body style="margin:0;">
+  <div id="root">
+    <div class="cbs-boot-wrap">
+      <div class="cbs-boot-card">
+        <div class="cbs-boot-ring-box">
+          <svg class="cbs-boot-cw" viewBox="0 0 64 64" fill="none">
+            <circle cx="32" cy="32" r="28" stroke="#FDE68A" stroke-opacity="0.45" stroke-width="2.5"></circle>
+            <circle cx="32" cy="32" r="28" stroke="#B44814" stroke-width="2.8" stroke-linecap="round" stroke-dasharray="112 68"></circle>
+          </svg>
+          <svg class="cbs-boot-ccw" viewBox="0 0 50 50" fill="none">
+            <circle cx="25" cy="25" r="21" stroke="#D97706" stroke-opacity="0.45" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="16 12"></circle>
+          </svg>
+          <div class="cbs-boot-crest">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="3" x2="21" y1="22" y2="22"></line>
+              <line x1="6" x2="6" y1="18" y2="11"></line>
+              <line x1="10" x2="10" y1="18" y2="11"></line>
+              <line x1="14" x2="14" y1="18" y2="11"></line>
+              <line x1="18" x2="18" y1="18" y2="11"></line>
+              <polygon points="12 2 20 7 4 7"></polygon>
+            </svg>
+          </div>
+        </div>
+        <div class="cbs-boot-title">सॉफ्टवेअर लोड होत आहे...</div>
+        <div class="cbs-boot-sub">SMART BANKING CBS</div>
+        <div class="cbs-boot-bar"><div class="cbs-boot-bar-fill"></div></div>
+      </div>
+    </div>
+  </div>
   <script type="module" src="/src/main.tsx"></script>
 </body>
 </html>

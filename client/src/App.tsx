@@ -27,7 +27,7 @@ import {
   FileText,
   Settings, 
   UserCog,
-  KeyRound,
+  Sparkles,
   Headset,
   FileCheck,
   Gavel,
@@ -136,6 +136,7 @@ import ShareMaster from './components/ShareMaster';
 const UserMaster = React.lazy(() => import('./components/UserMaster'));
 import NetworkStatusBanner from './components/NetworkStatusBanner';
 import LicenseGuardModal from './components/common/LicenseGuardModal';
+import CbsLoader, { CbsGlobalLoadingOverlay } from './components/common/CbsLoader';
 
 import ShareWithdrawal from './components/ShareWithdrawal';
 import ShareTransferMaster from './components/ShareTransferMaster';
@@ -234,10 +235,30 @@ import ChangePasswordModal from './components/ChangePasswordModal';
 function App() {
   const { user, logout, switchBranch } = useAuth();
   const [headerBranches, setHeaderBranches] = useState<any[]>(() => getCachedMasterData<any[]>('/api/Branches') || []);
+  const [headerSansthaName, setHeaderSansthaName] = useState<string>(() => {
+    const cached = getCachedMasterData<any[]>('/api/SansthaDetails');
+    if (Array.isArray(cached) && cached[0]?.sansthaName) {
+      return cached[0].sansthaName;
+    }
+    try {
+      return localStorage.getItem('cbs_sanstha_name') || '';
+    } catch {
+      return '';
+    }
+  });
   const [showLoginNotifications, setShowLoginNotifications] = useState(false);
-  const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
   const [showSupportModal, setShowSupportModal] = useState(false);
   const [systemVersion, setSystemVersion] = useState<string>('2.5.32');
+
+  const formatHeaderBusinessDate = (dateStr?: string | null): string => {
+    if (!dateStr) return '';
+    const clean = String(dateStr).trim().split('T')[0];
+    const parts = clean.split('-');
+    if (parts.length === 3 && parts[0].length === 4) {
+      return `${parts[2].padStart(2, '0')}/${parts[1].padStart(2, '0')}/${parts[0]}`;
+    }
+    return clean;
+  };
 
   useEffect(() => {
     const fetchVersion = async () => {
@@ -525,9 +546,40 @@ function App() {
           if (isMounted && Array.isArray(res.data)) setHeaderBranches(res.data);
         })
         .catch(err => console.error("Error loading header branches", err));
+
+      axios.get('/api/SansthaDetails')
+        .then(res => {
+          const list = Array.isArray(res.data) ? res.data : (res.data ? [res.data] : []);
+          const name = list[0]?.sansthaName?.trim();
+          if (isMounted && name) {
+            setHeaderSansthaName(name);
+            try {
+              localStorage.setItem('cbs_sanstha_name', name);
+              localStorage.setItem('cbs_sanstha_info', JSON.stringify(list[0]));
+            } catch {}
+          }
+        })
+        .catch(err => console.error("Error loading header sanstha details", err));
     }
     return () => { isMounted = false; };
   }, [user?.token]);
+
+  useEffect(() => {
+    const handleSansthaUpdated = (e: Event) => {
+      const customEvt = e as CustomEvent<{ sansthaName?: string }>;
+      let updatedName = customEvt?.detail?.sansthaName?.trim() || '';
+      if (!updatedName) {
+        try {
+          updatedName = localStorage.getItem('cbs_sanstha_name') || '';
+        } catch {}
+      }
+      if (updatedName) {
+        setHeaderSansthaName(updatedName);
+      }
+    };
+    window.addEventListener('cbsSansthaUpdated', handleSansthaUpdated);
+    return () => window.removeEventListener('cbsSansthaUpdated', handleSansthaUpdated);
+  }, []);
 
   // Enforce Pastel Maroon Gold as the single permanent default theme
   useEffect(() => {
@@ -653,16 +705,11 @@ function App() {
     <div className="flex h-screen bg-gray-100 overflow-hidden font-sans">
       <LicenseGuardModal />
       <GlobalContextMenu />
-      {/* Change Password Modals */}
+      {/* Change Password Modal (Mandatory first-login reset only) */}
       <ChangePasswordModal 
         isOpen={Boolean(user?.requirePasswordChange)} 
         isMandatory={true} 
         onClose={() => handleNavigate('dashboard')} 
-      />
-      <ChangePasswordModal 
-        isOpen={showChangePasswordModal && !user?.requirePasswordChange} 
-        isMandatory={false} 
-        onClose={() => setShowChangePasswordModal(false)} 
       />
       <SupportTicketModal
         isOpen={showSupportModal}
@@ -690,8 +737,9 @@ function App() {
         <NetworkStatusBanner />
 
         {/* Global Header - Slim & Compact Ribbon (Warm Ivory Pastel Theme) */}
-        <header className="h-9 bg-[#FFFBF7]/95 backdrop-blur-md border-b border-amber-200/85 flex justify-between items-center px-2 sm:px-3 shrink-0 shadow-2xs z-10 print:hidden text-xs">
-          <div className="flex items-center space-x-1.5 sm:space-x-2 font-medium text-[#5C3A2E] min-w-0">
+        <header className="h-9 bg-[#FFFBF7]/95 backdrop-blur-md border-b border-amber-200/85 flex justify-between items-center px-2 sm:px-3 shrink-0 shadow-2xs z-10 print:hidden text-xs gap-2">
+          {/* Left Zone: Sidebar Toggle + Context */}
+          <div className={`flex items-center space-x-1.5 sm:space-x-2 font-medium text-[#5C3A2E] ${activeTab === 'dashboard' ? 'min-w-0' : 'shrink-0'}`}>
             <button
               onClick={() => setIsSidebarOpen(!isSidebarOpen)}
               className="p-1 rounded hover:bg-amber-100/70 text-[#8C5E4F] hover:text-[#7C2418] transition-colors focus:outline-none shrink-0 cursor-pointer"
@@ -699,13 +747,17 @@ function App() {
             >
               {isSidebarOpen ? <ChevronLeft size={16} /> : <Menu size={16} />}
             </button>
-            <div className="flex items-center space-x-1 truncate">
-              <span className="text-[#B45309] text-xs">👤</span>
-              <span className="font-bold text-[#5A1A14] truncate text-[11px] sm:text-xs">
-                {user.username} <span className="hidden sm:inline text-[10px] text-[#8C5E4F] font-normal">({user.role})</span>
-              </span>
-            </div>
-            <div className="hidden sm:flex items-center space-x-1">
+
+            {activeTab === 'dashboard' && (
+              <div className="flex items-center space-x-1 truncate">
+                <span className="text-[#B45309] text-xs">👤</span>
+                <span className="font-bold text-[#5A1A14] truncate text-[11px] sm:text-xs">
+                  {user.username} <span className="hidden sm:inline text-[10px] text-[#8C5E4F] font-normal">({user.role})</span>
+                </span>
+              </div>
+            )}
+
+            <div className="hidden sm:flex items-center space-x-1 shrink-0">
               <span className="text-[#B45309] text-xs">🏢</span>
               {(user.role === 'Admin' || user.role === 'SuperAdmin' || user.role === 'Super Admin' || user.role === 'SystemAdmin' || user.role === 'HeadOffice' || user.role === 'HO_Manager' || user.role === 'HO Manager' || user.role === 'Auditor' || user.role === 'GeneralManager' || user.role === 'CEO' || user.role === 'Chairman') && headerBranches.length > 0 ? (
                 <select
@@ -736,26 +788,74 @@ function App() {
                 </span>
               )}
             </div>
-            <div className="hidden md:flex items-center space-x-1 text-[11px] text-[#6E493C]">
-              <span className="text-[#B45309]">📅</span>
-              <span>FY: {user.financialYearCode}</span>
-            </div>
-            <div className="hidden lg:flex items-center space-x-1 text-[11px]">
+
+            {activeTab === 'dashboard' && (
+              <div className="hidden md:flex items-center space-x-1 text-[11px] text-[#6E493C] shrink-0">
+                <span className="text-[#B45309]">📅</span>
+                <span>FY: {user.financialYearCode}</span>
+              </div>
+            )}
+
+            <div className={`${activeTab === 'dashboard' ? 'hidden lg:flex' : 'hidden md:flex'} items-center space-x-1 text-[11px] shrink-0`}>
               <span className="text-[#B45309]">📆</span>
-              <span className="text-emerald-700 font-bold">{user.businessDate}</span>
+              <span className="text-emerald-700 font-bold">{formatHeaderBusinessDate(user.businessDate)}</span>
             </div>
-            <button 
-              onClick={() => handleNavigate('system-update')}
-              title={`सिस्टीम आवृत्ती v${systemVersion} (काय नवीन आहे ते पहा)`}
-              className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-gradient-to-r from-emerald-50 to-teal-50 hover:from-emerald-100 hover:to-teal-100 text-emerald-900 border border-emerald-300 font-mono font-black text-[10px] cursor-pointer shadow-2xs transition-all"
-            >
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-              <span>v{systemVersion}</span>
-              <span className="text-[9px] bg-emerald-200 text-emerald-950 px-1 py-0.2 rounded font-sans font-bold">New</span>
-            </button>
+
+            {activeTab === 'dashboard' && (
+              <button 
+                onClick={() => handleNavigate('system-update')}
+                title={`सिस्टीम आवृत्ती v${systemVersion} (काय नवीन आहे ते पहा)`}
+                className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-gradient-to-r from-emerald-50 to-teal-50 hover:from-emerald-100 hover:to-teal-100 text-emerald-900 border border-emerald-300 font-mono font-black text-[10px] cursor-pointer shadow-2xs transition-all shrink-0"
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
+                <span>v{systemVersion}</span>
+                <span className="text-[9px] bg-emerald-200 text-emerald-950 px-1 py-0.2 rounded font-sans font-bold">New</span>
+              </button>
+            )}
           </div>
+
+          {/* Center Zone: Prestigious Centered Sanstha Name on Non-Dashboard Screens */}
+          {activeTab !== 'dashboard' && headerSansthaName && (
+            <div className="flex-1 flex items-center justify-center min-w-0 px-1 sm:px-2">
+              <div
+                title={headerSansthaName}
+                className="inline-flex items-center gap-2 pl-1.5 pr-3 h-7 rounded-full border border-[#D97706]/45 shadow-[0_2px_10px_rgba(124,36,24,0.10)] max-w-full min-w-0"
+                style={{
+                  background: 'linear-gradient(90deg, #FFFDF9 0%, #FFF6E8 50%, #FFFDF9 100%)',
+                }}
+              >
+                <span
+                  className="w-5 h-5 rounded-full flex items-center justify-center text-white shadow-xs shrink-0 border border-amber-200/60"
+                  style={{
+                    background: 'linear-gradient(135deg, #7C2418 0%, #B44814 55%, #D97706 100%)',
+                  }}
+                >
+                  <Landmark size={11} className="text-white" strokeWidth={2.4} />
+                </span>
+                <span className="font-black text-[#5A1A14] text-[12.5px] sm:text-[13.5px] lg:text-[14px] tracking-wide truncate py-0.5 leading-[1.55]">
+                  {headerSansthaName}
+                </span>
+                <Sparkles size={11} className="text-[#D97706] shrink-0 hidden sm:inline" />
+              </div>
+            </div>
+          )}
           
+          {/* Right Zone: User Info (non-dashboard) + Notifications + Support + Logout */}
           <div className="flex items-center space-x-1.5 sm:space-x-2.5 shrink-0">
+            {activeTab !== 'dashboard' && (
+              <>
+                <div className="hidden 2xl:flex items-center space-x-1 text-[11px] text-[#6E493C] shrink-0">
+                  <span className="text-[#B45309]">📅</span>
+                  <span>FY: {user.financialYearCode}</span>
+                </div>
+                <div className="hidden lg:flex items-center space-x-1 shrink-0" title={`${user.username} (${user.role})`}>
+                  <span className="text-[#B45309] text-xs">👤</span>
+                  <span className="font-bold text-[#5A1A14] text-[11px]">
+                    {user.username}
+                  </span>
+                </div>
+              </>
+            )}
             <NotificationCenter onNavigate={handleNavigate} branchId={user?.branchID || 1} />
             <button
               onClick={() => setShowSupportModal(true)}
@@ -764,14 +864,6 @@ function App() {
             >
               <Headset size={12} className="text-[#D97706] shrink-0" />
               <span className="hidden sm:inline">सपोर्ट / तक्रार</span>
-            </button>
-            <button 
-              onClick={() => setShowChangePasswordModal(true)}
-              className="px-2 sm:px-2.5 py-0.5 bg-orange-50 text-[#7C2418] rounded text-[11px] font-bold hover:bg-orange-100 transition-colors border border-orange-200 h-6 flex items-center justify-center shrink-0 gap-1 shadow-2xs cursor-pointer"
-              title="पासवर्ड बदला (Change Password)"
-            >
-              <KeyRound size={12} className="text-[#B44814] shrink-0" />
-              <span className="hidden sm:inline">पासवर्ड बदला</span>
             </button>
             <button 
               onClick={logout}
@@ -784,7 +876,9 @@ function App() {
           </div>
         </header>
 
-        <div key={`${activeTab}-${lastMemberId || 'clean'}-${navKey}-${user?.branchID || 0}`} className="flex-1 w-full overflow-y-auto">
+        <div className="relative flex-1 flex flex-col overflow-hidden">
+          <CbsGlobalLoadingOverlay navPulseKey={`${activeTab}-${navKey}`} />
+          <div key={`${activeTab}-${lastMemberId || 'clean'}-${navKey}-${user?.branchID || 0}`} className="flex-1 w-full overflow-y-auto">
           {/* Quick return to Khatedar 360 Sticky Banner */}
           {activeTab !== 'member-360' && activeTab !== 'customer-360' && activeTab !== 'khatedar-360' && Boolean(new URLSearchParams(window.location.search).get('customerId') || new URLSearchParams(window.location.search).get('memberId') || lastMemberId) && (
             <div
@@ -818,7 +912,7 @@ function App() {
               onCloseLoginModal={() => setShowLoginNotifications(false)}
             />
           )}
-          <React.Suspense fallback={<div className="p-8 text-center text-gray-500 font-bold text-sm">लोड होत आहे... (Loading...)</div>}>
+          <React.Suspense fallback={<CbsLoader variant="workspace" />}>
           {activeTab === 'dashboard' && <Dashboard onNavigate={handleNavigate} />}
           {activeTab === 'todays-tasks' && <TodaysTasksDashboard onNavigate={handleNavigate} showLoginModal={false} />}
           {(activeTab === 'member-360' || activeTab === 'customer-360' || activeTab === 'khatedar-360') && <Member360Dashboard onNavigate={handleNavigate} />}
@@ -1037,6 +1131,7 @@ function App() {
         {activeTab === 'users' && <UserMaster />}
         </React.Suspense>
 
+          </div>
         </div>
       </main>
     </div>

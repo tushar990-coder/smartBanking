@@ -112,6 +112,7 @@ const InvestmentOpeningBalance: React.FC = () => {
     nomineeName: '',
     nomineeRelation: '',
     remarks: '३१/३ स्थलांतर गुंतवणूक',
+    fundPurpose: 'GENERAL',
   });
 
   const [auto14DigitAccountNo, setAuto14DigitAccountNo] = useState('');
@@ -327,7 +328,16 @@ const InvestmentOpeningBalance: React.FC = () => {
     if (name && (name === 'branchID' || name === 'investmentInstitutionID' || name === 'schemeID')) {
       val = parseInt(String(value), 10) || 0;
     }
-    setFormData(prev => ({ ...prev, [name]: val }));
+    if (name === 'schemeID') {
+      const picked = schemes.find((sc: any) => Number(sc.schemeID) === Number(val));
+      setFormData(prev => ({
+        ...prev,
+        schemeID: val,
+        fundPurpose: picked?.fundPurpose || prev.fundPurpose || 'GENERAL'
+      }));
+    } else {
+      setFormData(prev => ({ ...prev, [name]: val }));
+    }
 
     if (name === 'branchID' || name === 'schemeID') {
       const b = name === 'branchID' ? parseInt(String(value), 10) || 1 : formData.branchID;
@@ -365,6 +375,7 @@ const InvestmentOpeningBalance: React.FC = () => {
       nomineeName: acc.nomineeName || '',
       nomineeRelation: acc.nomineeRelation || '',
       remarks: acc.remarks || '३१/३ स्थलांतर गुंतवणूक',
+      fundPurpose: acc.fundPurpose || 'GENERAL',
     });
     setShowMigratedModal(false);
 
@@ -413,6 +424,7 @@ const InvestmentOpeningBalance: React.FC = () => {
       nomineeName: '',
       nomineeRelation: '',
       remarks: '३१/३ स्थलांतर गुंतवणूक',
+      fundPurpose: 'GENERAL',
     });
     fetchNextAccountNo(initialBranchId, 0);
     setCalcData({
@@ -479,6 +491,7 @@ const InvestmentOpeningBalance: React.FC = () => {
       nomineeName: formData.nomineeName?.trim() || null,
       nomineeRelation: formData.nomineeRelation?.trim() || null,
       remarks: formData.remarks?.trim() || '३१/३ स्थलांतर गुंतवणूक',
+      fundPurpose: formData.fundPurpose || 'GENERAL',
       status: 'Active'
     };
 
@@ -855,29 +868,29 @@ const InvestmentOpeningBalance: React.FC = () => {
               </div>
             </div>
 
-            {/* Account Numbers: Auto 14-Digit CBS and Compulsory Old Account No */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-gray-200 bg-slate-50/80 p-2.5 rounded-sm border border-slate-200">
+            {/* Account Numbers: Auto 14-Digit CBS, Compulsory Old Account No & MIS Fund Purpose */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-gray-200 bg-slate-50/80 p-2.5 rounded-sm border border-slate-200">
               <div>
                 <div className="flex items-center justify-between mb-0.5">
                   <label className="text-[11px] font-bold text-gray-700 flex items-center gap-1.5">
                     <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                    नवीन १४-अंकी CBS खाते क्रमांक (Standard CBS Account No)
+                    नवीन १४-अंकी CBS खाते क्र.
                   </label>
                   <span className="text-[9px] font-bold text-emerald-800 bg-emerald-100 border border-emerald-300 px-1.5 py-0.2 rounded-xs">
-                    ⚡ ऑटो-जनरेटेड
+                    ⚡ ऑटो
                   </span>
                 </div>
                 <div className="flex items-center h-[30px] px-2.5 bg-white border border-gray-300 rounded-sm font-mono font-bold text-xs text-primary shadow-2xs">
                   {auto14DigitAccountNo || '001-701-0000001-X (ऑटो)'}
                 </div>
                 <span className="text-[9px] text-gray-500 block mt-0.5">
-                  कोअर बँकिंग सिस्टीमद्वारे (CBS) आंतरराष्ट्रीय १४-अंकी खाते क्रमांक.
+                  आंतरराष्ट्रीय १४-अंकी खाते क्रमांक.
                 </span>
               </div>
 
               <div>
                 <label className="text-[11px] font-bold text-gray-800 block mb-0.5">
-                  जुना गुंतवणूक खाते क्रमांक (Old Investment No) <span className="text-red-500">*</span>
+                  जुना गुंतवणूक खाते क्रमांक (Old Inv. No) <span className="text-red-500">*</span>
                 </label>
                 <input
                   type="text"
@@ -889,7 +902,27 @@ const InvestmentOpeningBalance: React.FC = () => {
                   className={`${inputClass} font-mono font-bold text-[#5A1A14] bg-amber-50/40 border-amber-300 focus:border-amber-500`}
                 />
                 <span className="text-[9px] text-gray-500 block mt-0.5">
-                  मागील लेजर / सॉफ्टवेअरमधील जुना पावती किंवा खाते क्रमांक (भरणे अनिवार्य).
+                  मागील सॉफ्टवेअरमधील जुना पावती क्रमांक.
+                </span>
+              </div>
+
+              <div>
+                <label className="text-[11px] font-bold text-gray-800 block mb-0.5">
+                  निधी गुंतवणूक उद्देश (MIS वर्गीकरण)
+                </label>
+                <select
+                  name="fundPurpose"
+                  value={formData.fundPurpose}
+                  onChange={handleChange}
+                  className={`${inputClass} bg-white font-semibold`}
+                >
+                  <option value="GENERAL">सर्वसाधारण / SLR तरल गुंतवणूक</option>
+                  <option value="RESERVE_FUND">राखीव निधीची स्वतंत्र गुंतवणूक</option>
+                  <option value="BUILDING_FUND">इमारत निधीची स्वतंत्र गुंतवणूक</option>
+                  <option value="OTHER_FUND">इतर राखीव निधी गुंतवणूक</option>
+                </select>
+                <span className="text-[9px] text-gray-500 block mt-0.5">
+                  नियामक मंडळ वार्षिक MIS अहवाल ऑटो-वर्गीकरणासाठी.
                 </span>
               </div>
             </div>

@@ -617,6 +617,54 @@ input[type=number] {
   animation: trendRise 1.35s ease-in-out infinite;
 }
 
+/* ========================================================================= */
+/* UNIFIED SMARTBANKING CBS LOADER ANIMATIONS (Reports / Forms / Settings)   */
+/* ========================================================================= */
+@keyframes cbsSpinCw {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+
+@keyframes cbsSpinCcw {
+  0% { transform: rotate(360deg); }
+  100% { transform: rotate(0deg); }
+}
+
+@keyframes cbsShimmerSlide {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(240%); }
+}
+
+@keyframes cbsAuraPulse {
+  0%, 100% { transform: scale(0.92); opacity: 0.55; }
+  50% { transform: scale(1.14); opacity: 1; }
+}
+
+@keyframes cbsCrestFloat {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.05); }
+}
+
+.cbs-loader-spin-cw {
+  animation: cbsSpinCw 1.35s linear infinite;
+}
+
+.cbs-loader-spin-ccw {
+  animation: cbsSpinCcw 2.1s linear infinite;
+}
+
+.cbs-loader-shimmer-bar {
+  animation: cbsShimmerSlide 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.cbs-loader-aura {
+  animation: cbsAuraPulse 1.8s ease-in-out infinite;
+}
+
+.cbs-loader-crest {
+  animation: cbsCrestFloat 1.8s ease-in-out infinite;
+}
+
 /* Global Print Unlocking Rules for Multi-Page Pagination */
 @media print {
   html, body, #root, #root > div, main, .app-main-content, .overflow-hidden, .overflow-y-auto, .overflow-x-auto {

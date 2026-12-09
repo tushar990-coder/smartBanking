@@ -150,9 +150,15 @@ export default function Sidebar({
       }`}>
         {isSidebarOpen ? (
           <>
-            <div className="flex items-center space-x-2 truncate">
+            <button
+              type="button"
+              onClick={() => handleNavigate('dashboard')}
+              title="मुख्य डॅशबोर्ड उघडा (Go to Dashboard)"
+              aria-label="मुख्य डॅशबोर्ड उघडा"
+              className="flex items-center space-x-2 truncate text-left cursor-pointer group/brand focus:outline-none rounded-md py-0.5 pr-1 hover:opacity-95 transition-opacity"
+            >
               <div
-                className="w-6 h-6 rounded-md text-white flex items-center justify-center font-black text-[11px] shadow-xs border border-amber-200/60 shrink-0"
+                className="w-6 h-6 rounded-md text-white flex items-center justify-center font-black text-[11px] shadow-xs border border-amber-200/60 shrink-0 group-hover/brand:scale-105 transition-transform"
                 style={{
                   background: 'linear-gradient(135deg, #7C2418 0%, #B44814 55%, #D97706 100%)',
                 }}
@@ -165,8 +171,9 @@ export default function Sidebar({
                   BANKING
                 </span>
               </span>
-            </div>
+            </button>
             <button 
+              type="button"
               onClick={() => setIsSidebarOpen(false)}
               className="text-[#B45309]/70 hover:text-[#7C2418] p-0.5 rounded hover:bg-amber-100/70 transition-all shrink-0 cursor-pointer"
               title="साईडबार बंद करा"
@@ -176,12 +183,14 @@ export default function Sidebar({
           </>
         ) : (
           <button 
-            onClick={() => setIsSidebarOpen(true)}
-            className="w-6 h-6 rounded-md text-white border border-amber-200/60 flex items-center justify-center font-black text-[11px] shadow-xs hover:scale-105 transition-transform cursor-pointer"
+            type="button"
+            onClick={() => handleNavigate('dashboard')}
+            aria-label="मुख्य डॅशबोर्ड उघडा"
+            className="w-6 h-6 rounded-md text-white border border-amber-200/60 flex items-center justify-center font-black text-[11px] shadow-xs hover:scale-105 transition-transform cursor-pointer focus:outline-none"
             style={{
               background: 'linear-gradient(135deg, #7C2418 0%, #B44814 55%, #D97706 100%)',
             }}
-            title="साईडबार उघडा"
+            title="मुख्य डॅशबोर्ड उघडा (Go to Dashboard)"
           >
             S
           </button>

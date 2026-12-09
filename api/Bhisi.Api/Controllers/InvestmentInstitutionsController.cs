@@ -151,10 +151,12 @@ namespace Bhisi.Api.Controllers
 
             var defaultInsts = new List<InvestmentInstitution>
             {
-                new InvestmentInstitution { InstitutionMasterID = 1, BranchID = defaultBranchId, InstitutionName = "जिल्हा मध्यवर्ती सहकारी बँक (DCC Bank)", InstitutionType = "Cooperative", InstitutionBranchName = "मुख्य शाखा", IsActive = true, CreatedDate = DateTime.Now },
-                new InvestmentInstitution { InstitutionMasterID = 1, BranchID = defaultBranchId, InstitutionName = "स्टेट बँक ऑफ इंडिया (SBI)", InstitutionType = "Bank", InstitutionBranchName = "मुख्य शाखा", IsActive = true, CreatedDate = DateTime.Now },
-                new InvestmentInstitution { InstitutionMasterID = 1, BranchID = defaultBranchId, InstitutionName = "महाराष्ट्र बँक (Bank of Maharashtra)", InstitutionType = "Bank", InstitutionBranchName = "मुख्य शाखा", IsActive = true, CreatedDate = DateTime.Now },
-                new InvestmentInstitution { InstitutionMasterID = 1, BranchID = defaultBranchId, InstitutionName = "एचडीएफसी बँक (HDFC Bank)", InstitutionType = "Bank", InstitutionBranchName = "मुख्य शाखा", IsActive = true, CreatedDate = DateTime.Now }
+                new InvestmentInstitution { InstitutionMasterID = 1, BranchID = defaultBranchId, InstitutionName = "महाराष्ट्र राज्य सहकारी बँक (MSC Bank)", InstitutionType = "MSC_BANK", InstitutionBranchName = "मुख्य शाखा", IsActive = true, CreatedDate = DateTime.Now },
+                new InvestmentInstitution { InstitutionMasterID = 1, BranchID = defaultBranchId, InstitutionName = "जिल्हा मध्यवर्ती सहकारी बँक (DCC Bank)", InstitutionType = "DCC_BANK", InstitutionBranchName = "मुख्य शाखा", IsActive = true, CreatedDate = DateTime.Now },
+                new InvestmentInstitution { InstitutionMasterID = 1, BranchID = defaultBranchId, InstitutionName = "नागरी सहकारी बँक (Urban Co-op Bank)", InstitutionType = "URBAN_COOP_BANK", InstitutionBranchName = "मुख्य शाखा", IsActive = true, CreatedDate = DateTime.Now },
+                new InvestmentInstitution { InstitutionMasterID = 1, BranchID = defaultBranchId, InstitutionName = "स्टेट बँक ऑफ इंडिया (SBI)", InstitutionType = "NATIONALIZED_BANK", InstitutionBranchName = "मुख्य शाखा", IsActive = true, CreatedDate = DateTime.Now },
+                new InvestmentInstitution { InstitutionMasterID = 1, BranchID = defaultBranchId, InstitutionName = "महाराष्ट्र बँक (Bank of Maharashtra)", InstitutionType = "NATIONALIZED_BANK", InstitutionBranchName = "मुख्य शाखा", IsActive = true, CreatedDate = DateTime.Now },
+                new InvestmentInstitution { InstitutionMasterID = 1, BranchID = defaultBranchId, InstitutionName = "एचडीएफसी बँक (HDFC Bank)", InstitutionType = "PRIVATE_BANK", InstitutionBranchName = "मुख्य शाखा", IsActive = true, CreatedDate = DateTime.Now }
             };
 
             var existingNames = await _context.InvestmentInstitutions

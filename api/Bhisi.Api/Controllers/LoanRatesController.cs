@@ -142,7 +142,7 @@ namespace Bhisi.Api.Controllers
                 bool shortNameExists = await _context.LoanRates.AnyAsync(r => r.ShortName != null && r.ShortName.ToLower() == loanRate.ShortName.ToLower());
                 if (shortNameExists)
                 {
-                    return BadRequest(new { message = $"कर्ज योजना संक्षिप्त नाव '{loanRate.ShortName}' आधीपासून अस्तित्वात आहे. कृपया वेगळे नाव द्या." });
+                    return BadRequest(new { message = $"कर्जाचे नाव '{loanRate.ShortName}' आधीपासून अस्तित्वात आहे. कृपया वेगळे नाव द्या." });
                 }
             }
 
@@ -326,7 +326,7 @@ namespace Bhisi.Api.Controllers
                 bool shortConflict = await _context.LoanRates.AnyAsync(r => r.LoanRateID != id && r.ShortName != null && r.ShortName.ToLower() == loanRate.ShortName.ToLower());
                 if (shortConflict)
                 {
-                    return BadRequest(new { message = $"कर्ज योजना संक्षिप्त नाव '{loanRate.ShortName}' इतर कर्ज योजनेसाठी आधीपासून वापरले गेले आहे." });
+                    return BadRequest(new { message = $"कर्जाचे नाव '{loanRate.ShortName}' इतर कर्ज योजनेसाठी आधीपासून वापरले गेले आहे." });
                 }
             }
 

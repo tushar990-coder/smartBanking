@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Bhisi.Api.Data;
+using Bhisi.Api.Helpers;
 using Bhisi.Api.Models;
 
 namespace Bhisi.Api.Controllers
@@ -24,6 +25,7 @@ namespace Bhisi.Api.Controllers
         [HttpGet]
         public async Task<ActionResult<IEnumerable<object>>> GetInvestmentSchemes([FromQuery] int? branchId, [FromQuery] int? institutionId)
         {
+            await InvestmentOpeningQueryHelper.EnsureFundPurposeColumnsAsync(_context);
             // In Core Banking, Investment Schemes are Sanstha-Wide institutional treasury products
             var query = _context.InvestmentSchemes
                 .Include(s => s.InvestmentInstitution)
@@ -49,6 +51,7 @@ namespace Bhisi.Api.Controllers
                     s.SchemeCode,
                     s.SchemeName,
                     s.InvestmentType,
+                    FundPurpose = !string.IsNullOrWhiteSpace(s.FundPurpose) ? s.FundPurpose : "GENERAL",
                     s.InterestRate,
                     s.DurationMonths,
                     DurationType = !string.IsNullOrWhiteSpace(s.DurationType) ? s.DurationType : "Months",
@@ -74,6 +77,7 @@ namespace Bhisi.Api.Controllers
         [HttpGet("{id}")]
         public async Task<ActionResult<InvestmentScheme>> GetInvestmentScheme(int id)
         {
+            await InvestmentOpeningQueryHelper.EnsureFundPurposeColumnsAsync(_context);
             var scheme = await _context.InvestmentSchemes
                 .Include(s => s.InvestmentInstitution)
                 .Include(s => s.Branch)
@@ -164,6 +168,8 @@ namespace Bhisi.Api.Controllers
             {
                 scheme.DurationType = "Months";
             }
+            scheme.FundPurpose = InvestmentOpeningQueryHelper.NormalizeFundPurposeCode(scheme.FundPurpose);
+            await InvestmentOpeningQueryHelper.EnsureFundPurposeColumnsAsync(_context);
             scheme.CreatedDate = DateTime.Now;
             _context.InvestmentSchemes.Add(scheme);
             await _context.SaveChangesAsync();
@@ -174,6 +180,7 @@ namespace Bhisi.Api.Controllers
         [HttpPut("{id}")]
         public async Task<IActionResult> PutInvestmentScheme(int id, [FromBody] InvestmentScheme scheme)
         {
+            await InvestmentOpeningQueryHelper.EnsureFundPurposeColumnsAsync(_context);
             var existingScheme = await _context.InvestmentSchemes.FindAsync(id);
             if (existingScheme == null)
             {
@@ -194,6 +201,7 @@ namespace Bhisi.Api.Controllers
             existingScheme.SchemeCode = scheme.SchemeCode;
             existingScheme.SchemeName = scheme.SchemeName;
             existingScheme.InvestmentType = !string.IsNullOrWhiteSpace(scheme.InvestmentType) ? scheme.InvestmentType : existingScheme.InvestmentType;
+            existingScheme.FundPurpose = InvestmentOpeningQueryHelper.NormalizeFundPurposeCode(scheme.FundPurpose);
             existingScheme.InterestRate = scheme.InterestRate;
             existingScheme.DurationMonths = scheme.DurationMonths;
             existingScheme.DurationType = !string.IsNullOrWhiteSpace(scheme.DurationType) ? scheme.DurationType : "Months";

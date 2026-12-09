@@ -24,7 +24,8 @@ import {
   Lock,
   X,
   Printer,
-  FileText
+  FileText,
+  Search
 } from 'lucide-react';
 import CashLedgerReflectBadge from './common/CashLedgerReflectBadge';
 import BankLedgerSelect from './common/BankLedgerSelect';
@@ -43,15 +44,43 @@ interface Ledger {
   groupID?: number;
 }
 
+interface SavingJointHolder {
+  jointHolderID: number;
+  customerID: number;
+  cifNo?: string;
+  customerName?: string;
+  mobileNo?: string;
+}
+
 interface SavingAccount {
   savingAccountID: number;
+  branchID?: number;
+  branchName?: string;
+  branchCode?: string;
   accountNo: string;
-  memberID: number;
+  formattedAccountNo?: string;
+  oldAccountNo?: string;
+  legacyAccountNumber?: string;
+  displayLegacyNo?: string;
+  savingSchemeID?: number | null;
+  schemeName?: string;
+  accountType?: string;
+  customerID?: number;
+  cifNo?: string;
+  customerName?: string;
+  customerNameEng?: string;
+  mobileNo?: string;
+  memberID?: number;
+  ledgerID?: number;
+  ledgerName?: string;
   currentBalance: number;
   minimumBalance?: number;
+  availableBalance?: number;
   lienAmount?: number;
+  interestRate?: number;
   status: string;
   ledger?: Ledger;
+  jointHolders?: SavingJointHolder[];
 }
 
 interface ActiveLoanItem {
@@ -125,6 +154,8 @@ interface FdAccount {
   interestPostingMethod?: string;
   interestCompoundingFrequency?: string;
   branchName?: string;
+  nomineeName?: string | null;
+  nomineeRelation?: string | null;
 }
 
 // प्रभावी स्थिती: API status + मुदतपूर्ती तारीख (CBS व्यवसाय तारखेनुसार Matured / Active / इतर)
@@ -202,6 +233,471 @@ interface FdScheme {
   branchID?: number | null;
   branch?: { branchID: number; branchName: string } | null;
 }
+
+const getSavingLegacyNo = (s?: SavingAccount | null): string => {
+  if (!s) return '';
+  return (s.displayLegacyNo || s.legacyAccountNumber || s.oldAccountNo || '').trim();
+};
+
+const THIRD_PARTY_TRANSFER_REASONS = [
+  'वारसदार / मयत दावा परतावा (Nominee / Legal Heir Claim)',
+  'कुटुंब सदस्य / अधिकृत संमती (Family / Authorized Consent)',
+  'इतर अधिकृत हस्तांतरण (Other Authorized Transfer)'
+];
+
+interface SavingAccountTransferSelectorProps {
+  selectedId: number | '';
+  onSelectId: (id: number | '', acc?: SavingAccount | null) => void;
+  ownAccounts: SavingAccount[];
+  knownAccountsMap: Record<number, SavingAccount>;
+  onCacheAccounts: (items: SavingAccount[]) => void;
+  fdAccount: FdAccount;
+  transferAmount: number;
+  allowCrossBranchIbt: boolean;
+  thirdPartyReason: string;
+  onThirdPartyReasonChange: (reason: string) => void;
+  disabled?: boolean;
+  ctrlClassName: string;
+}
+
+const SavingAccountTransferSelector: React.FC<SavingAccountTransferSelectorProps> = ({
+  selectedId,
+  onSelectId,
+  ownAccounts,
+  knownAccountsMap,
+  onCacheAccounts,
+  fdAccount,
+  transferAmount,
+  allowCrossBranchIbt,
+  thirdPartyReason,
+  onThirdPartyReasonChange,
+  disabled,
+  ctrlClassName
+}) => {
+  const [searchOpen, setSearchOpen] = useState<boolean>(false);
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [searchAllBranches, setSearchAllBranches] = useState<boolean>(false);
+  const [searchResults, setSearchResults] = useState<SavingAccount[]>([]);
+  const [searching, setSearching] = useState<boolean>(false);
+
+  const selectedNumId = selectedId ? Number(selectedId) : 0;
+  const selectedSav: SavingAccount | null =
+    selectedNumId > 0
+      ? knownAccountsMap[selectedNumId] || ownAccounts.find((s) => s.savingAccountID === selectedNumId) || null
+      : null;
+
+  const isOwnSavingAccount = (s?: SavingAccount | null): boolean => {
+    if (!s) return false;
+    if (ownAccounts.some((o) => o.savingAccountID === s.savingAccountID)) return true;
+    if (fdAccount.customerID && s.customerID && s.customerID === fdAccount.customerID) return true;
+    if (fdAccount.customerID && Array.isArray(s.jointHolders) && s.jointHolders.some((jh) => jh.customerID === fdAccount.customerID)) {
+      return true;
+    }
+    return false;
+  };
+
+  const isSelectedThirdParty = Boolean(selectedSav && !isOwnSavingAccount(selectedSav));
+  const isSelectedCrossBranch = Boolean(
+    selectedSav &&
+      selectedSav.branchID &&
+      fdAccount.branchID &&
+      Number(selectedSav.branchID) !== Number(fdAccount.branchID)
+  );
+
+  useEffect(() => {
+    setSearchOpen(false);
+    setSearchQuery('');
+    setSearchResults([]);
+  }, [fdAccount.fdAccountID]);
+
+  useEffect(() => {
+    if (!searchOpen || disabled) return;
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      setSearching(true);
+      try {
+        const res = await axios.get('/api/SavingAccounts/lookup', {
+          params: {
+            branchId: fdAccount.branchID || undefined,
+            allBranches: allowCrossBranchIbt && searchAllBranches ? true : undefined,
+            search: searchQuery.trim() || undefined,
+            onlyActive: true,
+            limit: 30
+          }
+        });
+        if (cancelled) return;
+        const list: SavingAccount[] = Array.isArray(res.data) ? res.data : [];
+        setSearchResults(list);
+        if (list.length > 0) {
+          onCacheAccounts(list);
+        }
+      } catch (err) {
+        if (!cancelled) setSearchResults([]);
+      } finally {
+        if (!cancelled) setSearching(false);
+      }
+    }, 200);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [searchOpen, searchQuery, searchAllBranches, allowCrossBranchIbt, fdAccount.branchID, disabled]);
+
+  const fmtAmt = (n: number) =>
+    Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+  const dropdownOptions: SavingAccount[] = [...ownAccounts];
+  if (selectedSav && !dropdownOptions.some((o) => o.savingAccountID === selectedSav.savingAccountID)) {
+    dropdownOptions.push(selectedSav);
+  }
+
+  const formatDropdownOptionLabel = (s: SavingAccount) => {
+    const legacy = getSavingLegacyNo(s);
+    const own = isOwnSavingAccount(s);
+    const holder = s.customerName || (own ? fdAccount.customerName || '' : '');
+    const dispAcc = s.formattedAccountNo || s.accountNo;
+    const tag = own ? 'स्वतःचे' : 'वारसदार/इतर';
+    return `[${tag}] ${dispAcc}${legacy ? ` (जुना: ${legacy})` : ''}${holder ? ` — ${holder}` : ''} | शिल्लक: ₹${fmtAmt(s.currentBalance)}`;
+  };
+
+  return (
+    <div className="space-y-2">
+      {/* Primary Dropdown + Third-Party / Nominee Search Trigger */}
+      <div className="flex flex-col sm:flex-row gap-1.5">
+        <select
+          value={selectedId}
+          onChange={(e) => {
+            const nextVal = e.target.value ? parseInt(e.target.value, 10) : '';
+            const matched = nextVal ? dropdownOptions.find((x) => x.savingAccountID === nextVal) || null : null;
+            onSelectId(nextVal, matched);
+          }}
+          disabled={disabled}
+          className={`${ctrlClassName} font-semibold cursor-pointer flex-1`}
+          required
+        >
+          <option value="">
+            {dropdownOptions.length > 0
+              ? '-- बचत खाते निवडा --'
+              : '-- स्वतःचे बचत खाते नाही (वारसदार / इतर खाते शोधा) --'}
+          </option>
+          {dropdownOptions.map((s) => (
+            <option key={s.savingAccountID} value={s.savingAccountID}>
+              {formatDropdownOptionLabel(s)}
+            </option>
+          ))}
+        </select>
+
+        {!disabled && (
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setSearchOpen((prev) => !prev)}
+              className={`h-8 px-2.5 rounded-sm border text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
+                searchOpen
+                  ? 'bg-[#7C2418] text-white border-[#7C2418]'
+                  : 'bg-[#FFF8F1] hover:bg-amber-100/80 text-[#7C2418] border-amber-300'
+              }`}
+              title="वारसदार किंवा संस्थेतील इतर कोणत्याही खातेदाराचे सक्रिय बचत खाते शोधा व निवडा"
+            >
+              <Search className="w-3.5 h-3.5 shrink-0" />
+              <span>{searchOpen ? 'शोध बंद करा' : 'वारसदार / इतर खाते शोधा'}</span>
+            </button>
+
+            {isSelectedThirdParty && ownAccounts.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectId(ownAccounts[0].savingAccountID, ownAccounts[0]);
+                  setSearchOpen(false);
+                }}
+                className="h-8 px-2 rounded-sm border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                title="ठेवीदाराच्या स्वतःच्या बचत खात्यावर परत जा"
+              >
+                <RotateCcw className="w-3 h-3 shrink-0" />
+                <span>स्वतःचे खाते</span>
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Helper prompt when depositor has NO active saving account of their own */}
+      {ownAccounts.length === 0 && !selectedSav && !disabled && (
+        <div className="bg-amber-50 border border-amber-300 rounded-sm px-2.5 py-1.5 text-[11px] text-amber-950 flex flex-wrap items-center justify-between gap-2">
+          <span>
+            ⚠️ ठेवीदाराचे स्वतःचे कोणतेही सक्रिय बचत खाते आढळले नाही. वारसदारास वर्ग करण्यासाठी{' '}
+            <b>&ldquo;वारसदार / इतर खाते शोधा&rdquo;</b> वापरा.
+          </span>
+          {!searchOpen && (
+            <button
+              type="button"
+              onClick={() => setSearchOpen(true)}
+              className="px-2 py-0.5 rounded bg-[#7C2418] text-white text-[10.5px] font-bold cursor-pointer"
+            >
+              खाते शोधा
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Registered FD Nominee Quick Reference Strip */}
+      {fdAccount.nomineeName && (searchOpen || isSelectedThirdParty || ownAccounts.length === 0) && (
+        <div className="bg-slate-50 border border-slate-200 rounded-sm px-2.5 py-1 text-[11px] text-slate-700 flex flex-wrap items-center justify-between gap-1.5">
+          <span>
+            📌 पावतीवरील नोंदणीकृत वारसदार:{' '}
+            <strong className="text-slate-950">{fdAccount.nomineeName}</strong>
+            {fdAccount.nomineeRelation ? <span className="text-slate-500"> ({fdAccount.nomineeRelation})</span> : null}
+          </span>
+          {searchOpen && !disabled && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery(fdAccount.nomineeName || '')}
+              className="text-[10px] font-bold text-primary hover:underline bg-white border border-primary/30 px-2 py-0.5 rounded cursor-pointer"
+            >
+              या नावाने शोधा
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Inline Search Drawer for Nominee / Third-Party / Any Active Saving Account */}
+      {searchOpen && !disabled && (
+        <div className="border border-amber-300 bg-[#FFFDF9] rounded-sm p-2.5 shadow-xs space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] font-bold text-[#5A1A14]">
+              🔍 वारसदार / लाभार्थी बचत खाते शोधा (नाव, जुना क्र., नवीन क्र., CIF, मोबाईल)
+            </span>
+            {allowCrossBranchIbt && (
+              <label className="inline-flex items-center gap-1.5 text-[10.5px] font-semibold text-slate-700 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={searchAllBranches}
+                  onChange={(e) => setSearchAllBranches(e.target.checked)}
+                  className="rounded border-slate-300 text-primary focus:ring-primary/30"
+                />
+                <span>सर्व शाखा (IBT)</span>
+              </label>
+            )}
+          </div>
+
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="उदा. खातेदाराचे नाव, जुना बचत क्र., 14-अंकी खाते क्र., CIF किंवा मोबाईल..."
+              className="w-full h-8 pl-8 pr-7 text-xs border border-amber-300 rounded-sm bg-white text-slate-900 focus:outline-none focus:border-[#7C2418]"
+              autoFocus
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                title="शोध साफ करा"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          <div className="max-h-48 overflow-y-auto border border-slate-200 rounded-sm bg-white divide-y divide-slate-100">
+            {searching ? (
+              <div className="py-4 text-center text-[11px] text-slate-500">बचत खाती शोधत आहे...</div>
+            ) : searchResults.length === 0 ? (
+              <div className="py-4 text-center text-[11px] text-slate-500">
+                कोणतेही जुळणारे सक्रिय बचत खाते आढळले नाही.
+              </div>
+            ) : (
+              searchResults.map((item) => {
+                const itemOwn = isOwnSavingAccount(item);
+                const itemLegacy = getSavingLegacyNo(item);
+                const itemCrossBr =
+                  Boolean(item.branchID && fdAccount.branchID && Number(item.branchID) !== Number(fdAccount.branchID));
+                const isSelectedRow = item.savingAccountID === selectedNumId;
+                return (
+                  <button
+                    key={item.savingAccountID}
+                    type="button"
+                    onClick={() => {
+                      onCacheAccounts([item]);
+                      onSelectId(item.savingAccountID, item);
+                      setSearchOpen(false);
+                    }}
+                    className={`w-full text-left px-2.5 py-1.5 hover:bg-amber-50/80 transition-colors cursor-pointer block ${
+                      isSelectedRow ? 'bg-amber-100/60' : ''
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                        <span className="text-xs font-bold text-slate-900">{item.customerName || '-'}</span>
+                        {item.cifNo && (
+                          <span className="font-mono text-[10px] font-bold text-[#5A1A14] bg-slate-100 px-1.5 py-0.2 rounded">
+                            {item.cifNo}
+                          </span>
+                        )}
+                        <span
+                          className={`text-[9.5px] font-bold px-1.5 py-0.2 rounded border ${
+                            itemOwn
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                              : 'bg-amber-50 text-amber-900 border-amber-300'
+                          }`}
+                        >
+                          {itemOwn ? 'स्वतःचे खाते' : 'वारसदार / इतर खातेदार'}
+                        </span>
+                        {itemCrossBr && (
+                          <span className="text-[9.5px] font-bold px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-800 border border-indigo-200">
+                            IBT शाखा: {item.branchName || `#${item.branchID}`}
+                          </span>
+                        )}
+                      </div>
+                      <span className="font-mono text-[11px] font-extrabold text-emerald-800 whitespace-nowrap">
+                        शिल्लक: ₹{fmtAmt(item.currentBalance)}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10.5px] text-slate-600 mt-0.5">
+                      <span>
+                        खाते क्र.: <strong className="font-mono text-slate-900">{item.formattedAccountNo || item.accountNo}</strong>
+                      </span>
+                      <span>
+                        जुना क्र.: <strong className="font-mono text-[#7C2418]">{itemLegacy || '-'}</strong>
+                      </span>
+                      <span>
+                        योजना/लेजर: <strong className="text-slate-800">{item.schemeName || item.ledgerName || 'बचत ठेव'}</strong>
+                      </span>
+                      {item.branchName && (
+                        <span>
+                          शाखा: <strong className="text-slate-800">{item.branchName}</strong>
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Rich Selected Saving Account Details Card */}
+      {selectedSav && (
+        <div
+          className={`rounded-sm border px-2.5 py-2 text-[11px] space-y-1.5 ${
+            isSelectedThirdParty
+              ? 'bg-amber-50/70 border-amber-300'
+              : 'bg-emerald-50/45 border-emerald-200'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-200/80 pb-1">
+            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+              <UserCheck className={`w-3.5 h-3.5 shrink-0 ${isSelectedThirdParty ? 'text-amber-800' : 'text-emerald-700'}`} />
+              <span className="font-bold text-slate-900 text-xs">
+                {selectedSav.customerName || (!isSelectedThirdParty ? fdAccount.customerName : '') || '-'}
+              </span>
+              {(selectedSav.cifNo || (!isSelectedThirdParty && fdAccount.cifNo)) && (
+                <span className="font-mono text-[10px] font-bold text-[#5A1A14] bg-white border border-slate-200 px-1.5 py-0.2 rounded">
+                  {selectedSav.cifNo || fdAccount.cifNo}
+                </span>
+              )}
+              {Array.isArray(selectedSav.jointHolders) && selectedSav.jointHolders.length > 0 && (
+                <span className="text-[10px] text-slate-600">
+                  (संयुक्त: {selectedSav.jointHolders.map((j) => j.customerName).filter(Boolean).join(', ')})
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1">
+              <span
+                className={`text-[10px] font-bold px-2 py-0.5 rounded-sm border ${
+                  isSelectedThirdParty
+                    ? 'bg-amber-100 text-amber-950 border-amber-400'
+                    : 'bg-emerald-100/80 text-emerald-900 border-emerald-300'
+                }`}
+              >
+                {isSelectedThirdParty ? '🟠 वारसदार / इतर खातेदार बचत वर्ग' : '🟢 ठेवीदाराचे स्वतःचे बचत खाते'}
+              </span>
+              {isSelectedCrossBranch && (
+                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-sm bg-indigo-100 text-indigo-900 border border-indigo-300">
+                  IBT: {selectedSav.branchName || `शाखा #${selectedSav.branchID}`}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-x-3 gap-y-1 text-[10.5px]">
+            <div>
+              <span className="text-slate-500 block">नवीन बचत खाते क्र.</span>
+              <strong className="font-mono text-slate-900">{selectedSav.formattedAccountNo || selectedSav.accountNo}</strong>
+            </div>
+            <div>
+              <span className="text-slate-500 block">जुना खाते क्र.</span>
+              <strong className="font-mono text-[#7C2418]">{getSavingLegacyNo(selectedSav) || '-'}</strong>
+            </div>
+            <div>
+              <span className="text-slate-500 block">योजना / जी.एल. लेजर</span>
+              <strong className="text-slate-900">
+                {selectedSav.schemeName || 'बचत ठेव'}
+                {selectedSav.ledgerName && selectedSav.ledgerName !== selectedSav.schemeName
+                  ? ` (${selectedSav.ledgerName})`
+                  : ''}
+              </strong>
+            </div>
+            <div>
+              <span className="text-slate-500 block">शाखा • स्थिती</span>
+              <strong className="text-slate-900">
+                {selectedSav.branchName || `शाखा #${selectedSav.branchID || fdAccount.branchID}`} •{' '}
+                <span className="text-emerald-700">{selectedSav.status || 'Active'}</span>
+              </strong>
+            </div>
+          </div>
+
+          <div className="bg-white/90 border border-slate-200 rounded-sm px-2.5 py-1 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <span>
+              सध्याची शिल्लक: <strong className="font-mono text-slate-800">₹ {fmtAmt(selectedSav.currentBalance)}</strong>
+            </span>
+            <span>
+              जमा वर्ग रक्कम: <strong className="font-mono text-primary">+ ₹ {fmtAmt(Math.max(0, transferAmount))}</strong>
+            </span>
+            <span>
+              वर्गानंतर शिल्लक:{' '}
+              <strong className="font-mono font-black text-emerald-800">
+                ₹ {fmtAmt(Number(selectedSav.currentBalance || 0) + Math.max(0, transferAmount))}
+              </strong>
+            </span>
+          </div>
+
+          {isSelectedThirdParty && (
+            <div className="pt-1 border-t border-amber-300/80 space-y-1">
+              <div className="grid grid-cols-1 sm:grid-cols-[185px_1fr] gap-1.5 items-center">
+                <label className="text-[11px] font-bold text-amber-950">
+                  हस्तांतरण कारण / नाते <span className="text-red-600">*</span>
+                </label>
+                <select
+                  value={thirdPartyReason}
+                  onChange={(e) => onThirdPartyReasonChange(e.target.value)}
+                  disabled={disabled}
+                  className="h-7 text-[11px] font-semibold border border-amber-400 rounded-sm px-2 bg-white text-slate-900 focus:outline-none focus:border-[#7C2418]"
+                >
+                  {THIRD_PARTY_TRANSFER_REASONS.map((r) => (
+                    <option key={r} value={r}>
+                      {r}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <p className="text-[10px] text-amber-900 leading-snug">
+                ऑडिट नोंद: मुदत ठेव नावे मूळ ठेवीदार (<b>{fdAccount.customerName}</b>) आणि बचत खाते जमा लाभार्थी (
+                <b>{selectedSav.customerName || selectedSav.accountNo}</b>) यांच्या स्वतंत्र सब-लेजरवर अचूक पोस्ट होईल.
+              </p>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
 
 // ---------- CBS-style layout primitives (label left, field right) ----------
 const FormRow: React.FC<{ label: string; required?: boolean; align?: 'center' | 'start'; children: React.ReactNode }> = ({
@@ -454,7 +950,24 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
   const [chequeNo, setChequeNo] = useState<string>('');
   const [chequeDate, setChequeDate] = useState<string>(activeBusinessDate);
   const [memberSavingAccounts, setMemberSavingAccounts] = useState<SavingAccount[]>([]);
+  const [knownSavingAccountsMap, setKnownSavingAccountsMap] = useState<Record<number, SavingAccount>>({});
   const [selectedSavingAccountId, setSelectedSavingAccountId] = useState<number | ''>('');
+  const [thirdPartyTransferReason, setThirdPartyTransferReason] = useState<string>(THIRD_PARTY_TRANSFER_REASONS[0]);
+  const [passingCreditedSaving, setPassingCreditedSaving] = useState<any | null>(null);
+  const lastFetchedSavFdIdRef = React.useRef<number>(0);
+
+  const cacheSavingAccounts = React.useCallback((items: SavingAccount[]) => {
+    if (!Array.isArray(items) || items.length === 0) return;
+    setKnownSavingAccountsMap((prev) => {
+      const next = { ...prev };
+      for (const item of items) {
+        if (item && item.savingAccountID > 0) {
+          next[item.savingAccountID] = item;
+        }
+      }
+      return next;
+    });
+  }, []);
   const [adjustInLoan, setAdjustInLoan] = useState<boolean>(false);
   const [targetLoanAccountId, setTargetLoanAccountId] = useState<number>(0);
   const [loanAdjustmentAmount, setLoanAdjustmentAmount] = useState<string>('');
@@ -555,6 +1068,31 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
         }
         if (closureDetails.narration) {
           setNarration(closureDetails.narration);
+        }
+        if (closureDetails.creditedSavingAccount) {
+          const cs = closureDetails.creditedSavingAccount;
+          setPassingCreditedSaving(cs);
+          setPaymentMode('Transfer');
+          if (cs.savingAccountID > 0) {
+            setSelectedSavingAccountId(cs.savingAccountID);
+            cacheSavingAccounts([
+              {
+                savingAccountID: cs.savingAccountID,
+                accountNo: cs.accountNo,
+                displayLegacyNo: cs.displayLegacyNo,
+                customerID: cs.customerID,
+                customerName: cs.customerName,
+                cifNo: cs.cifNo,
+                branchID: cs.branchID,
+                branchName: cs.branchName,
+                ledgerName: cs.ledgerName,
+                currentBalance: Number(cs.transferAmount || 0),
+                status: 'Active'
+              }
+            ]);
+          }
+        } else {
+          setPassingCreditedSaving(null);
         }
       }
     } catch (err: any) {
@@ -806,16 +1344,18 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
     }
   };
 
-  const fetchCustomerSavingsAccounts = async (customerId?: number, memberId?: number) => {
+  const fetchCustomerSavingsAccounts = async (customerId?: number, memberId?: number, forceAutoSelect = false) => {
     if ((!customerId || customerId <= 0) && (!memberId || memberId <= 0)) {
       setMemberSavingAccounts([]);
-      setSelectedSavingAccountId('');
-      setSurplusSavingAccountId('');
+      if (forceAutoSelect) {
+        setSelectedSavingAccountId('');
+        setSurplusSavingAccountId('');
+      }
       return;
     }
     try {
-      const url = customerId 
-        ? `${API_URL}/SavingAccounts?customerId=${customerId}`
+      const url = customerId
+        ? `${API_URL}/SavingAccounts/lookup?customerId=${customerId}&onlyActive=true&limit=30`
         : `${API_URL}/SavingAccounts?memberId=${memberId}`;
       const res = await axios.get(url);
       const list: SavingAccount[] = Array.isArray(res.data)
@@ -823,15 +1363,23 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
         : [];
       setMemberSavingAccounts(list);
       if (list.length > 0) {
-        setSelectedSavingAccountId(list[0].savingAccountID);
-        setSurplusSavingAccountId(list[0].savingAccountID);
-      } else {
-        setSelectedSavingAccountId('');
+        cacheSavingAccounts(list);
       }
+      setSelectedSavingAccountId((prev) => {
+        if (!forceAutoSelect && prev && Number(prev) > 0) return prev;
+        return list.length > 0 ? list[0].savingAccountID : '';
+      });
+      setSurplusSavingAccountId((prev) => {
+        if (!forceAutoSelect && prev && Number(prev) > 0) return prev;
+        return list.length > 0 ? list[0].savingAccountID : '';
+      });
     } catch (err) {
       console.error('Error fetching customer savings accounts', err);
       setMemberSavingAccounts([]);
-      setSelectedSavingAccountId('');
+      if (forceAutoSelect) {
+        setSelectedSavingAccountId('');
+        setSurplusSavingAccountId('');
+      }
     }
   };
 
@@ -1147,23 +1695,31 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
     setSurplusPaymentMode('Cash');
     setSurplusBankLedgerID(0);
     setSurplusChequeNo('');
+    setThirdPartyTransferReason(THIRD_PARTY_TRANSFER_REASONS[0]);
     handleResetManualOverride(selected);
     if (selected) {
-      if (paymentMode === 'Transfer' || surplusPaymentMode === 'Transfer') {
-        fetchCustomerSavingsAccounts(selected.customerID, selected.memberID);
-      }
+      lastFetchedSavFdIdRef.current = selected.fdAccountID;
+      fetchCustomerSavingsAccounts(selected.customerID, selected.memberID, true);
     } else {
+      lastFetchedSavFdIdRef.current = 0;
       setMemberSavingAccounts([]);
       setSelectedSavingAccountId('');
+      setSurplusSavingAccountId('');
       setActiveLoansData(null);
     }
   };
 
   useEffect(() => {
-    if (selectedAccount && (paymentMode === 'Transfer' || surplusPaymentMode === 'Transfer')) {
-      fetchCustomerSavingsAccounts(selectedAccount.customerID, selectedAccount.memberID);
+    if (!selectedAccount || isPassingMode) return;
+    const isNewFd = lastFetchedSavFdIdRef.current !== selectedAccount.fdAccountID;
+    if (isNewFd || paymentMode === 'Transfer' || surplusPaymentMode === 'Transfer') {
+      if (isNewFd) {
+        lastFetchedSavFdIdRef.current = selectedAccount.fdAccountID;
+        setThirdPartyTransferReason(THIRD_PARTY_TRANSFER_REASONS[0]);
+      }
+      fetchCustomerSavingsAccounts(selectedAccount.customerID, selectedAccount.memberID, isNewFd);
     }
-  }, [paymentMode, surplusPaymentMode, selectedAccount?.fdAccountID]);
+  }, [paymentMode, surplusPaymentMode, selectedAccount?.fdAccountID, isPassingMode]);
 
   const handleReopenAccount = async (targetAcc: FdAccount) => {
     if (!targetAcc) return;
@@ -1608,8 +2164,17 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
       const b = bankLedgers.find(l => l.ledgerID === bankAccountLedgerID);
       payoutLedgerName = b ? `${b.ledgerID} - ${b.ledgerName} (Bank A/c)` : 'बँक खाते लेजर (Bank GL)';
     } else if (paymentMode === 'Transfer') {
-      const sAcc = memberSavingAccounts.find(s => s.savingAccountID === selectedSavingAccountId);
-      payoutLedgerName = sAcc ? `७ - बचत ठेव खाते (${sAcc.accountNo})` : '७ - खातेदार बचत ठेव देयता खाते (SB Liability)';
+      const sAcc =
+        (selectedSavingAccountId ? knownSavingAccountsMap[Number(selectedSavingAccountId)] : undefined) ||
+        memberSavingAccounts.find((s) => s.savingAccountID === selectedSavingAccountId);
+      if (sAcc) {
+        const ledPrefix = sAcc.ledgerID ? `${sAcc.ledgerID} - ` : '';
+        const ledTitle = sAcc.ledgerName || sAcc.ledger?.ledgerName || 'बचत ठेव खाते';
+        const holderNote = sAcc.customerName ? ` • ${sAcc.customerName}` : '';
+        payoutLedgerName = `${ledPrefix}${ledTitle} (${sAcc.accountNo}${holderNote})`;
+      } else {
+        payoutLedgerName = '७ - खातेदार बचत ठेव देयता खाते (SB Liability)';
+      }
     }
 
     return {
@@ -1966,7 +2531,7 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
         }
         if (surplusPaymentMode === 'Transfer') {
           if (!surplusSavingAccountId || Number(surplusSavingAccountId) <= 0) {
-            setError('⚠️ शिल्लक परतावा वर्ग करण्यासाठी खातेदाराचे कोणतेही सक्रिय बचत खाते निवडलेले नाही.');
+            setError('⚠️ शिल्लक परतावा वर्ग करण्यासाठी कृपया सक्रिय बचत खाते निवडा.');
             return;
           }
           if (closureDate < todayStr) {
@@ -1986,7 +2551,7 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
 
       if ((isClosureAction || (actionType === 'Renewal' && renewalType === 'PrincipalOnly')) && paymentMode === 'Transfer') {
         if (!selectedSavingAccountId || selectedSavingAccountId <= 0) {
-          setError('⚠️ रक्कम वर्ग करण्यासाठी खातेदाराचे कोणतेही सक्रिय बचत खाते निवडलेले नाही.');
+          setError('⚠️ रक्कम वर्ग करण्यासाठी कृपया सक्रिय बचत खाते निवडा.');
           return;
         }
 
@@ -2035,6 +2600,65 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
       }
     }
 
+    // 🛡️ Third-Party / Nominee Saving Account Transfer Verification & Audit Confirmation
+    const isSurplusSavTransfer = Boolean(isLoanAdjustActive && surplusVal > 0 && surplusPaymentMode === 'Transfer');
+    const isMainSavTransfer = Boolean(
+      !isLoanAdjustActive &&
+        ((isClosureAction && paymentMode === 'Transfer') ||
+          (actionType === 'Renewal' && renewalType === 'PrincipalOnly' && paymentMode === 'Transfer'))
+    );
+    const activeTargetSavId = isSurplusSavTransfer
+      ? Number(surplusSavingAccountId || 0)
+      : isMainSavTransfer
+      ? Number(selectedSavingAccountId || 0)
+      : 0;
+    const activeTargetSavObj =
+      activeTargetSavId > 0
+        ? knownSavingAccountsMap[activeTargetSavId] ||
+          memberSavingAccounts.find((s) => s.savingAccountID === activeTargetSavId) ||
+          null
+        : null;
+    const isThirdPartySavTransfer = Boolean(
+      activeTargetSavObj &&
+        selectedAccount.customerID &&
+        activeTargetSavObj.customerID &&
+        activeTargetSavObj.customerID !== selectedAccount.customerID &&
+        !(
+          Array.isArray(activeTargetSavObj.jointHolders) &&
+          activeTargetSavObj.jointHolders.some((jh) => jh.customerID === selectedAccount.customerID)
+        )
+    );
+
+    if (isThirdPartySavTransfer && activeTargetSavObj) {
+      if (!thirdPartyTransferReason.trim()) {
+        setError('⚠️ वारसदार किंवा इतर खातेदाराच्या बचत खात्यात रक्कम वर्ग करताना हस्तांतरणाचे कारण निवडणे बंधनकारक आहे.');
+        return;
+      }
+      const previewOverdueAmt =
+        actionType !== 'PrematureClose' && isOverdue && isAllowedByScheme && applyOverdueInterest
+          ? (isManualOverride && customOverdueInterest !== '' ? parseFloat(customOverdueInterest) || 0 : overdueInterest)
+          : 0;
+      const confirmTransferAmt = isSurplusSavTransfer
+        ? surplusVal
+        : actionType === 'Renewal'
+        ? submitEffInterest + previewOverdueAmt
+        : getTotalFdPayout();
+      const dispSavNo = activeTargetSavObj.formattedAccountNo || activeTargetSavObj.accountNo;
+      const dispSavLegacy = getSavingLegacyNo(activeTargetSavObj);
+      const okThirdParty = window.confirm(
+        `⚠️ वारसदार / इतर खातेदार बचत वर्ग पुष्टी:\n\n` +
+          `• मूळ ठेवीदार: ${selectedAccount.customerName || '-'} (FD क्र.: ${selectedAccount.accountNo})\n` +
+          `• लाभार्थी बचत खातेदार: ${activeTargetSavObj.customerName || '-'}${activeTargetSavObj.cifNo ? ` (${activeTargetSavObj.cifNo})` : ''}\n` +
+          `• लाभार्थी बचत खाते क्र.: ${dispSavNo}${dispSavLegacy ? ` (जुना क्र.: ${dispSavLegacy})` : ''}\n` +
+          `• वर्ग रक्कम: ₹${confirmTransferAmt.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}\n` +
+          `• कारण: ${thirdPartyTransferReason}\n\n` +
+          `आपण खात्रीपूर्वक ही रक्कम वरील लाभार्थीच्या बचत खात्यात वर्ग करू इच्छिता?`
+      );
+      if (!okThirdParty) {
+        return;
+      }
+    }
+
     setLoading(true);
     try {
       const basePayload: any = {
@@ -2044,6 +2668,7 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
         chequeNo: !isLoanAdjustActive && paymentMode === 'Bank' ? chequeNo : null,
         chequeDate: !isLoanAdjustActive && paymentMode === 'Bank' ? chequeDate : null,
         savingAccountID: !isLoanAdjustActive && paymentMode === 'Transfer' ? selectedSavingAccountId : null,
+        thirdPartyTransferReason: isThirdPartySavTransfer ? thirdPartyTransferReason : null,
         narration: narration || null,
         // 🛡️ Lien & Loan Recovery + Surplus Payout Support
         adjustInLoan: isLoanAdjustActive,
@@ -2153,6 +2778,10 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
           chequeNo: renewalType === 'PrincipalOnly' && paymentMode === 'Bank' ? chequeNo : null,
           chequeDate: renewalType === 'PrincipalOnly' && paymentMode === 'Bank' ? chequeDate : null,
           savingAccountID: renewalType === 'PrincipalOnly' && paymentMode === 'Transfer' ? selectedSavingAccountId : null,
+          thirdPartyTransferReason:
+            renewalType === 'PrincipalOnly' && paymentMode === 'Transfer' && isThirdPartySavTransfer
+              ? thirdPartyTransferReason
+              : null,
           narration: narration || null,
           renewalEffectiveFrom: isOverdue ? renewalEffectiveFrom : 'ClosureDate',
           applyOverdueInterest: isOverdue && isAllowedByScheme && renewalEffectiveFrom === 'ClosureDate' ? applyOverdueInterest : false,
@@ -2713,21 +3342,48 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
 
       {/* Checker Mode Banner */}
       {isPassingMode && (
-        <div className="bg-amber-50 border border-amber-300 border-l-4 border-l-amber-500 px-3 py-2 rounded-sm flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
-          <div className="flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-            <div>
-              <span className="font-bold">मुदत ठेव बंद व्हाउचर तपासणी (Checker Mode):</span>{' '}
-              व्हाउचर क्र: <span className="font-mono font-bold">{passingVoucherData?.voucherNo || voucherId}</span>
-              <span className="mx-1.5 text-amber-400">|</span>
-              रक्कम: <span className="font-bold">₹{passingVoucherData?.totalAmount?.toLocaleString('en-IN') || (selectedAccount?.maturityAmount ?? selectedAccount?.depositAmount)}</span>
-              <span className="mx-1.5 text-amber-400">|</span>
-              तारीख: <span className="font-bold">{passingVoucherData?.voucherDate ? new Date(passingVoucherData.voucherDate).toLocaleDateString('mr-IN') : closureDate}</span>
+        <div className="bg-amber-50 border border-amber-300 border-l-4 border-l-amber-500 px-3 py-2 rounded-sm space-y-1.5 text-xs text-amber-950">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+              <div>
+                <span className="font-bold">मुदत ठेव बंद व्हाउचर तपासणी (Checker Mode):</span>{' '}
+                व्हाउचर क्र: <span className="font-mono font-bold">{passingVoucherData?.voucherNo || voucherId}</span>
+                <span className="mx-1.5 text-amber-400">|</span>
+                रक्कम: <span className="font-bold">₹{passingVoucherData?.totalAmount?.toLocaleString('en-IN') || (selectedAccount?.maturityAmount ?? selectedAccount?.depositAmount)}</span>
+                <span className="mx-1.5 text-amber-400">|</span>
+                तारीख: <span className="font-bold">{passingVoucherData?.voucherDate ? new Date(passingVoucherData.voucherDate).toLocaleDateString('mr-IN') : closureDate}</span>
+              </div>
+            </div>
+            <div className="text-[11px] font-bold bg-white text-amber-900 px-2 py-0.5 rounded-sm border border-amber-300 flex items-center gap-1">
+              <Lock className="w-3 h-3" /> तपासणी मोड (Read-Only)
             </div>
           </div>
-          <div className="text-[11px] font-bold bg-white text-amber-900 px-2 py-0.5 rounded-sm border border-amber-300 flex items-center gap-1">
-            <Lock className="w-3 h-3" /> तपासणी मोड (Read-Only)
-          </div>
+          {passingCreditedSaving && (
+            <div
+              className={`px-2.5 py-1.5 rounded-sm border text-[11px] flex flex-wrap items-center justify-between gap-2 ${
+                passingCreditedSaving.isThirdPartyTransfer
+                  ? 'bg-orange-100/80 border-orange-400 text-orange-950'
+                  : 'bg-emerald-50 border-emerald-300 text-emerald-950'
+              }`}
+            >
+              <div>
+                <strong>
+                  {passingCreditedSaving.isThirdPartyTransfer
+                    ? '🟠 वारसदार / इतर खातेदार बचत खात्यात जमा:'
+                    : '🟢 ठेवीदाराच्या स्वतःच्या बचत खात्यात जमा:'}
+                </strong>{' '}
+                <span className="font-bold">{passingCreditedSaving.customerName || '-'}</span>
+                {passingCreditedSaving.cifNo ? ` (${passingCreditedSaving.cifNo})` : ''} • खाते क्र.:{' '}
+                <span className="font-mono font-bold">{passingCreditedSaving.accountNo}</span>
+                {passingCreditedSaving.displayLegacyNo ? ` (जुना: ${passingCreditedSaving.displayLegacyNo})` : ''}
+                {passingCreditedSaving.branchName ? ` • शाखा: ${passingCreditedSaving.branchName}` : ''}
+              </div>
+              <span className="font-mono font-black">
+                जमा रक्कम: ₹{Number(passingCreditedSaving.transferAmount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+              </span>
+            </div>
+          )}
         </div>
       )}
 
@@ -3215,6 +3871,9 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                                   <td className="px-2.5 py-1 text-slate-700 align-middle">
                                     {acc.isSeniorCitizen ? 'ज्येष्ठ नागरिक ठेव' : 'नियमित ठेव'}
                                     {acc.legacyAccruedInt > 0 ? ` • जुने संचित व्याज: ₹ ${fmt(acc.legacyAccruedInt)}` : ''}
+                                    {acc.nomineeName
+                                      ? ` • वारसदार: ${acc.nomineeName}${acc.nomineeRelation ? ` (${acc.nomineeRelation})` : ''}`
+                                      : ''}
                                   </td>
                                 </tr>
                               </tbody>
@@ -3942,20 +4601,24 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                                                 )}
 
                                                 {surplusPaymentMode === 'Transfer' && (
-                                                  <FormRow label="शिल्लक बचत खाते (Saving A/c)" required>
-                                                    <select
-                                                      value={surplusSavingAccountId}
-                                                      onChange={(e) => setSurplusSavingAccountId(e.target.value ? parseInt(e.target.value) : '')}
-                                                      className={`${ctrl} font-semibold cursor-pointer`}
-                                                      required
-                                                    >
-                                                      <option value="">-- बचत खाते निवडा --</option>
-                                                      {memberSavingAccounts.map(s => (
-                                                        <option key={s.savingAccountID} value={s.savingAccountID}>
-                                                          {s.accountNo} (शिल्लक: ₹{s.currentBalance.toLocaleString()})
-                                                        </option>
-                                                      ))}
-                                                    </select>
+                                                  <FormRow label="शिल्लक बचत खाते (Saving A/c)" required align="start">
+                                                    <SavingAccountTransferSelector
+                                                      selectedId={surplusSavingAccountId}
+                                                      onSelectId={(id, accObj) => {
+                                                        setSurplusSavingAccountId(id);
+                                                        if (accObj) cacheSavingAccounts([accObj]);
+                                                      }}
+                                                      ownAccounts={memberSavingAccounts}
+                                                      knownAccountsMap={knownSavingAccountsMap}
+                                                      onCacheAccounts={cacheSavingAccounts}
+                                                      fdAccount={acc}
+                                                      transferAmount={surplusAmt}
+                                                      allowCrossBranchIbt={false}
+                                                      thirdPartyReason={thirdPartyTransferReason}
+                                                      onThirdPartyReasonChange={setThirdPartyTransferReason}
+                                                      disabled={isPassingMode}
+                                                      ctrlClassName={ctrl}
+                                                    />
                                                   </FormRow>
                                                 )}
                                               </div>
@@ -4023,20 +4686,24 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                                     )}
 
                                     {paymentMode === 'Transfer' && (
-                                      <FormRow label="बचत खाते (Saving A/c)" required>
-                                        <select
-                                          value={selectedSavingAccountId}
-                                          onChange={(e) => setSelectedSavingAccountId(e.target.value ? parseInt(e.target.value) : '')}
-                                          className={`${ctrl} font-semibold cursor-pointer`}
-                                          required
-                                        >
-                                          <option value="">-- बचत खाते निवडा --</option>
-                                          {memberSavingAccounts.map(s => (
-                                            <option key={s.savingAccountID} value={s.savingAccountID}>
-                                              {s.accountNo} (शिल्लक: ₹{s.currentBalance.toLocaleString()})
-                                            </option>
-                                          ))}
-                                        </select>
+                                      <FormRow label="बचत खाते (Saving A/c)" required align="start">
+                                        <SavingAccountTransferSelector
+                                          selectedId={selectedSavingAccountId}
+                                          onSelectId={(id, accObj) => {
+                                            setSelectedSavingAccountId(id);
+                                            if (accObj) cacheSavingAccounts([accObj]);
+                                          }}
+                                          ownAccounts={memberSavingAccounts}
+                                          knownAccountsMap={knownSavingAccountsMap}
+                                          onCacheAccounts={cacheSavingAccounts}
+                                          fdAccount={acc}
+                                          transferAmount={actionType === 'Renewal' ? interestPayable + effOverdue : netPayout}
+                                          allowCrossBranchIbt={actionType !== 'Renewal'}
+                                          thirdPartyReason={thirdPartyTransferReason}
+                                          onThirdPartyReasonChange={setThirdPartyTransferReason}
+                                          disabled={isPassingMode}
+                                          ctrlClassName={ctrl}
+                                        />
                                       </FormRow>
                                     )}
                                   </>

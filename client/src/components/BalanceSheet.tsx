@@ -81,8 +81,9 @@ const TreeNode: React.FC<{ node: ReportNode; level: number; openingOnly?: boolea
           </td>
         )}
         <td
-          className={`border border-slate-900 py-1 px-2 ${openingOnly ? 'w-[72%]' : 'w-[54%]'} align-top text-[11px]`}
+          className={`border border-slate-900 ${openingOnly ? 'py-[2px] px-1.5 w-[72%] leading-tight whitespace-nowrap truncate max-w-[320px]' : 'py-1 px-2 w-[54%]'} align-top text-[10.5px]`}
           style={{ paddingLeft: `${level * 0.8 + 0.35}rem` }}
+          title={openingOnly ? node.name : undefined}
         >
           {hasChildren ? (
             <button
@@ -118,11 +119,11 @@ const TreeNode: React.FC<{ node: ReportNode; level: number; openingOnly?: boolea
           )}
         </td>
         <td
-          className={`border border-slate-900 py-1 px-1.5 ${openingOnly ? 'w-[28%]' : 'w-[23%]'} align-top cbs-num-cell ${
+          className={`border border-slate-900 ${openingOnly ? 'py-[2px] px-1.5 w-[28%] leading-tight' : 'py-1 px-1.5 w-[23%]'} align-top cbs-num-cell ${
             isCurrentNegative
-              ? 'font-bold text-red-700 text-[11px]'
+              ? 'font-bold text-red-700 text-[10.5px]'
               : isHead
-              ? 'font-bold text-slate-950 text-[11px]'
+              ? 'font-bold text-slate-950 text-[10.5px]'
               : 'font-normal text-slate-800 text-[10.5px]'
           }`}
         >
@@ -776,7 +777,7 @@ export default function BalanceSheet({
           <div className="flex w-full border border-slate-900">
             {/* Liabilities Side (Left / देयता बाजू) */}
             <div className="w-1/2 border-r border-slate-900 flex flex-col">
-              <table className="cbs-table w-full border-collapse text-xs">
+              <table className={`cbs-table ${openingOnly ? 'cbs-single-row-table leading-tight' : ''} w-full border-collapse text-xs`}>
                 <thead>
                   <tr className="bg-slate-100 text-slate-900 border-b border-slate-900 text-center font-bold">
                     {!openingOnly && (
@@ -853,7 +854,7 @@ export default function BalanceSheet({
 
             {/* Assets Side (Right / जिंदगी बाजू) */}
             <div className="w-1/2 flex flex-col">
-              <table className="cbs-table w-full border-collapse text-xs">
+              <table className={`cbs-table ${openingOnly ? 'cbs-single-row-table leading-tight' : ''} w-full border-collapse text-xs`}>
                 <thead>
                   <tr className="bg-slate-100 text-slate-900 border-b border-slate-900 text-center font-bold">
                     {!openingOnly && (

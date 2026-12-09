@@ -445,6 +445,205 @@ namespace Bhisi.Api.Controllers
             return Ok(accounts);
         }
 
+        // GET: api/SavingAccounts/lookup
+        // Lightweight read-only multi-token lookup for Saving Account Transfer (supports self, nominee/legal heir & optional cross-branch IBT lookup)
+        [HttpGet("lookup")]
+        [SkipBranchScope]
+        public async Task<ActionResult<IEnumerable<object>>> LookupSavingAccounts(
+            [FromQuery] int? branchId = null,
+            [FromQuery] bool allBranches = false,
+            [FromQuery] int? customerId = null,
+            [FromQuery] int? savingAccountId = null,
+            [FromQuery] string? search = null,
+            [FromQuery] bool onlyActive = true,
+            [FromQuery] int limit = 35)
+        {
+            int safeLimit = Math.Clamp(limit, 1, 100);
+            var query = _context.SavingAccountMasters.AsNoTracking().AsQueryable();
+
+            if (savingAccountId.HasValue && savingAccountId.Value > 0)
+            {
+                query = query.Where(s => s.SavingAccountID == savingAccountId.Value);
+            }
+            else
+            {
+                if (onlyActive)
+                {
+                    query = query.Where(s => s.Status == null || s.Status == "" || s.Status == "Active");
+                }
+
+                if (customerId.HasValue && customerId.Value > 0)
+                {
+                    query = query.Where(s => s.CustomerID == customerId.Value || s.JointHolders.Any(jh => jh.CustomerID == customerId.Value));
+                }
+                else if (!allBranches)
+                {
+                    int effectiveBranch = (branchId.HasValue && branchId.Value > 0)
+                        ? branchId.Value
+                        : User.GetOperatingBranchId();
+                    if (effectiveBranch > 0)
+                    {
+                        query = query.Where(s => s.BranchID == effectiveBranch);
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(search))
+                {
+                    var tokens = search.Trim()
+                        .Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries)
+                        .Take(5)
+                        .ToArray();
+
+                    foreach (var tok in tokens)
+                    {
+                        string t = tok;
+                        string tokDigits = new string(t.Where(char.IsDigit).ToArray());
+                        bool hasMinDigits = tokDigits.Length >= 3;
+
+                        query = query.Where(s =>
+                            s.AccountNo.Contains(t) ||
+                            (hasMinDigits && s.AccountNo.Contains(tokDigits)) ||
+                            (s.OldAccountNo != null && s.OldAccountNo.Contains(t)) ||
+                            (s.LegacyAccountNumber != null && s.LegacyAccountNumber.Contains(t)) ||
+                            (s.Customer != null && (
+                                s.Customer.FirstName.Contains(t) ||
+                                (s.Customer.MiddleName != null && s.Customer.MiddleName.Contains(t)) ||
+                                s.Customer.LastName.Contains(t) ||
+                                (s.Customer.FirstNameEng != null && s.Customer.FirstNameEng.Contains(t)) ||
+                                (s.Customer.MiddleNameEng != null && s.Customer.MiddleNameEng.Contains(t)) ||
+                                (s.Customer.LastNameEng != null && s.Customer.LastNameEng.Contains(t)) ||
+                                (s.Customer.MobileNo != null && s.Customer.MobileNo.Contains(t)) ||
+                                (s.Customer.CIFNo != null && s.Customer.CIFNo.Contains(t))
+                            )) ||
+                            s.JointHolders.Any(jh => jh.Customer != null && (
+                                jh.Customer.FirstName.Contains(t) ||
+                                jh.Customer.LastName.Contains(t) ||
+                                (jh.Customer.CIFNo != null && jh.Customer.CIFNo.Contains(t))
+                            ))
+                        );
+                    }
+                }
+            }
+
+            string exactSearch = (search ?? string.Empty).Trim();
+            if (!string.IsNullOrEmpty(exactSearch))
+            {
+                query = query
+                    .OrderByDescending(s =>
+                        s.AccountNo == exactSearch ||
+                        s.LegacyAccountNumber == exactSearch ||
+                        s.OldAccountNo == exactSearch ||
+                        (s.Customer != null && s.Customer.CIFNo == exactSearch))
+                    .ThenBy(s => s.AccountNo);
+            }
+            else
+            {
+                query = query.OrderBy(s => s.AccountNo);
+            }
+
+            var today = DateTime.Today;
+            var allSchemes = await _context.SavingInterestSettings
+                .AsNoTracking()
+                .Include(s => s.SavingLiabilityLedger)
+                .Include(s => s.Ledger)
+                .OrderByDescending(s => s.EffectiveDate <= today)
+                .ThenByDescending(s => s.EffectiveDate)
+                .ThenByDescending(s => s.SettingID)
+                .ToListAsync();
+
+            var configuredSchemeLedgerIds = allSchemes
+                .SelectMany(x => new[] { x.SavingLiabilityLedgerID ?? 0, x.LedgerID ?? 0 })
+                .Where(id => id > 0)
+                .ToHashSet();
+
+            var rawAccounts = await query
+                .Take(safeLimit)
+                .AsSplitQuery()
+                .Include(s => s.Customer)
+                .Include(s => s.Branch)
+                .Include(s => s.Ledger)
+                .Include(s => s.SavingScheme)
+                .Include(s => s.JointHolders)
+                    .ThenInclude(jh => jh.Customer)
+                .ToListAsync();
+
+            var items = rawAccounts.Select(s =>
+            {
+                var matchedScheme = s.SavingScheme
+                    ?? (s.SavingSchemeID.HasValue && s.SavingSchemeID.Value > 0
+                        ? allSchemes.FirstOrDefault(x => x.SettingID == s.SavingSchemeID.Value)
+                        : null)
+                    ?? (s.LedgerID > 0
+                        ? allSchemes.FirstOrDefault(x => x.SavingLiabilityLedgerID == s.LedgerID || x.LedgerID == s.LedgerID)
+                        : null)
+                    ?? allSchemes.FirstOrDefault(x => x.InterestRate == s.InterestRate)
+                    ?? (allSchemes.Count == 1 ? allSchemes[0] : null);
+
+                int? matchedSchemeLedgerId = matchedScheme?.SavingLiabilityLedgerID ?? matchedScheme?.LedgerID;
+                string? matchedSchemeLedgerName = matchedScheme?.SavingLiabilityLedger?.LedgerName ?? matchedScheme?.Ledger?.LedgerName;
+                bool isAccountLedgerInSchemes = s.LedgerID > 0 && (configuredSchemeLedgerIds.Count == 0 || configuredSchemeLedgerIds.Contains(s.LedgerID));
+                int effectiveLedgerId = isAccountLedgerInSchemes ? s.LedgerID : (matchedSchemeLedgerId ?? s.LedgerID);
+                string effectiveLedgerName = isAccountLedgerInSchemes
+                    ? (s.Ledger != null ? s.Ledger.LedgerName : "बचत ठेव")
+                    : (!string.IsNullOrWhiteSpace(matchedSchemeLedgerName)
+                        ? matchedSchemeLedgerName
+                        : (matchedScheme != null && !string.IsNullOrWhiteSpace(matchedScheme.SchemeName) ? matchedScheme.SchemeName : (s.Ledger != null ? s.Ledger.LedgerName : "बचत ठेव")));
+
+                decimal effectiveMinBal = Helpers.SavingLedgerHelper.ResolveEffectiveMinimumBalance(s, matchedScheme);
+                decimal availableBal = Math.Max(0m, s.CurrentBalance - s.LienAmount - effectiveMinBal);
+                string displayLegacyNo = !string.IsNullOrWhiteSpace(s.LegacyAccountNumber)
+                    ? s.LegacyAccountNumber.Trim()
+                    : (!string.IsNullOrWhiteSpace(s.OldAccountNo) ? s.OldAccountNo.Trim() : "");
+
+                return new
+                {
+                    s.SavingAccountID,
+                    s.BranchID,
+                    BranchName = s.Branch != null ? s.Branch.BranchName : "",
+                    BranchCode = s.Branch != null ? s.Branch.BranchCode : "",
+                    s.AccountNo,
+                    FormattedAccountNo = LuhnHelper.Format14Digit(s.AccountNo),
+                    s.OldAccountNo,
+                    s.LegacyAccountNumber,
+                    DisplayLegacyNo = displayLegacyNo,
+                    SavingSchemeID = matchedScheme != null ? (int?)matchedScheme.SettingID : s.SavingSchemeID,
+                    SchemeName = matchedScheme != null && !string.IsNullOrWhiteSpace(matchedScheme.SchemeName)
+                        ? matchedScheme.SchemeName
+                        : "सर्वसाधारण बचत ठेव",
+                    s.AccountType,
+                    s.CustomerID,
+                    CIFNo = s.Customer != null ? (s.Customer.CIFNo ?? "") : "",
+                    CustomerName = s.Customer != null
+                        ? (s.Customer.FirstName + (string.IsNullOrWhiteSpace(s.Customer.MiddleName) ? "" : " " + s.Customer.MiddleName) + " " + s.Customer.LastName).Trim()
+                        : "",
+                    CustomerNameEng = s.Customer != null
+                        ? (s.Customer.FirstNameEng + (string.IsNullOrWhiteSpace(s.Customer.MiddleNameEng) ? "" : " " + s.Customer.MiddleNameEng) + " " + s.Customer.LastNameEng).Trim()
+                        : "",
+                    MobileNo = s.Customer != null ? (s.Customer.MobileNo ?? "") : "",
+                    LedgerID = effectiveLedgerId,
+                    LedgerName = effectiveLedgerName,
+                    s.CurrentBalance,
+                    MinimumBalance = effectiveMinBal,
+                    AvailableBalance = availableBal,
+                    s.LienAmount,
+                    s.InterestRate,
+                    Status = string.IsNullOrWhiteSpace(s.Status) ? "Active" : s.Status,
+                    JointHolders = s.JointHolders.Select(jh => new
+                    {
+                        jh.JointHolderID,
+                        jh.CustomerID,
+                        CIFNo = jh.Customer != null ? (jh.Customer.CIFNo ?? "") : "",
+                        CustomerName = jh.Customer != null
+                            ? (jh.Customer.FirstName + (string.IsNullOrWhiteSpace(jh.Customer.MiddleName) ? "" : " " + jh.Customer.MiddleName) + " " + jh.Customer.LastName).Trim()
+                            : "",
+                        MobileNo = jh.Customer != null ? (jh.Customer.MobileNo ?? "") : ""
+                    }).ToList()
+                };
+            }).ToList();
+
+            return Ok(items);
+        }
+
         // GET: api/SavingAccounts/ByCustomer/5
         [HttpGet("ByCustomer/{customerId}")]
         public async Task<ActionResult<IEnumerable<object>>> GetSavingAccountsByCustomer(int customerId)

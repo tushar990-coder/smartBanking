@@ -112,6 +112,49 @@ namespace Bhisi.Api.Controllers
         private static bool IsClosureOrRenewalVoucherNo(string? voucherNo)
             => Helpers.FdInterestSettlementHelper.IsClosureOrRenewalVoucherNo(voucherNo);
 
+        private async Task<(int? PayoutCustomerId, int? PayoutMemberId, bool IsThirdParty, string VoucherAuditNote, string PassbookSuffix)> ResolveBeneficiarySavingTransferContextAsync(
+            FdAccount fdAccount,
+            SavingAccountMaster savAccount,
+            int? fallbackFdMemberId,
+            string? thirdPartyReason)
+        {
+            int? savCustomerId = savAccount.CustomerID > 0 ? savAccount.CustomerID : fdAccount.CustomerID;
+            bool isThirdParty = savAccount.CustomerID > 0 && fdAccount.CustomerID > 0 && savAccount.CustomerID != fdAccount.CustomerID;
+
+            int? savMemberId = fallbackFdMemberId;
+            if (isThirdParty)
+            {
+                savMemberId = await _context.Members
+                    .AsNoTracking()
+                    .Where(m => m.CustomerID == savAccount.CustomerID)
+                    .Select(m => (int?)m.MemberID)
+                    .FirstOrDefaultAsync();
+            }
+
+            if (!isThirdParty)
+            {
+                return (savCustomerId, savMemberId, false, string.Empty, string.Empty);
+            }
+
+            var fdCust = fdAccount.Customer ?? await _context.Customers.AsNoTracking().FirstOrDefaultAsync(c => c.CustomerID == fdAccount.CustomerID);
+            var savCust = savAccount.Customer ?? await _context.Customers.AsNoTracking().FirstOrDefaultAsync(c => c.CustomerID == savAccount.CustomerID);
+
+            string fdHolderName = fdCust != null
+                ? $"{fdCust.FirstName} {fdCust.MiddleName} {fdCust.LastName}".Replace("  ", " ").Trim()
+                : $"CIF#{fdAccount.CustomerID}";
+            string savHolderName = savCust != null
+                ? $"{savCust.FirstName} {savCust.MiddleName} {savCust.LastName}".Replace("  ", " ").Trim()
+                : $"CIF#{savAccount.CustomerID}";
+
+            string cleanReason = string.IsNullOrWhiteSpace(thirdPartyReason)
+                ? "वारसदार / अधिकृत लाभार्थी परतावा"
+                : thirdPartyReason.Trim();
+
+            string voucherNote = $" [लाभार्थी बचत वर्ग: {savHolderName} (SB: {savAccount.AccountNo}) | कारण: {cleanReason}]";
+            string passbookNote = $" [मूळ ठेवीदार: {fdHolderName} | कारण: {cleanReason}]";
+            return (savCustomerId, savMemberId, true, voucherNote, passbookNote);
+        }
+
         /// <summary>
         /// Returns ONLY genuinely verified Interest Payable Provisions currently standing in
         /// the scheme's InterestPayableLedger (excludes orphaned deleted-voucher Accrual rows,
@@ -2999,6 +3042,10 @@ namespace Bhisi.Api.Controllers
                 {
                     return BadRequest($"शिल्लक परताव्यासाठी निवडलेले बचत खाते ({surplusSav?.AccountNo ?? "अज्ञात"}) सापडले नाही किंवा ते सक्रिय (Active) नाही. बंद किंवा निष्क्रिय बचत खात्यात रक्कम वर्ग करता येत नाही.");
                 }
+                if (account.BranchID > 0 && surplusSav.BranchID > 0 && surplusSav.BranchID != account.BranchID)
+                {
+                    return BadRequest($"कर्ज समायोजनासह उरलेला शिल्लक परतावा बचत खात्यात वर्ग करण्यासाठी बचत खाते त्याच शाखेतील असणे आवश्यक आहे (निवडलेले बचत खाते: {surplusSav.AccountNo}).");
+                }
             }
 
             // 🛡️ Lien & Active Loan Check: खातेदाराचे थकीत/सक्रिय कर्ज व तारण बोजा तपासणी
@@ -3222,6 +3269,9 @@ namespace Bhisi.Api.Controllers
                         // 2. Resolve Surplus Payout Ledger (if surplus > 0)
                         string surplusMode = !string.IsNullOrWhiteSpace(req.SurplusPaymentMode) ? req.SurplusPaymentMode : "Cash";
                         int surplusLedgerId = 0;
+                        int? surplusPayoutCustomerId = account.CustomerID;
+                        int? surplusPayoutMemberId = linkedMemberId;
+                        string surplusThirdPartyAuditNote = string.Empty;
                         if (surplusPayoutAmount > 0)
                         {
                             if (BankLedgerHelper.IsBankPaymentMode(surplusMode))
@@ -3248,10 +3298,17 @@ namespace Bhisi.Api.Controllers
                             {
                                 var savAccount = await _context.SavingAccountMasters
                                     .Include(s => s.Ledger)
+                                    .Include(s => s.Customer)
                                     .FirstOrDefaultAsync(s => s.SavingAccountID == req.SurplusSavingAccountID.Value);
 
                                 if (savAccount != null)
                                 {
+                                    var savTransferCtx = await ResolveBeneficiarySavingTransferContextAsync(
+                                        account, savAccount, linkedMemberId, req?.ThirdPartyTransferReason);
+                                    surplusPayoutCustomerId = savTransferCtx.PayoutCustomerId;
+                                    surplusPayoutMemberId = savTransferCtx.PayoutMemberId;
+                                    surplusThirdPartyAuditNote = savTransferCtx.VoucherAuditNote;
+
                                     savAccount.CurrentBalance += surplusPayoutAmount;
                                     surplusLedgerId = await Helpers.SavingLedgerHelper.ResolveSavingLiabilityLedgerIdAsync(_context, savAccount);
 
@@ -3259,13 +3316,13 @@ namespace Bhisi.Api.Controllers
                                     {
                                         SavingAccountID = savAccount.SavingAccountID,
                                         CustomerID = savAccount.CustomerID,
-                                        BranchID = account.BranchID > 0 ? account.BranchID : savAccount.BranchID,
+                                        BranchID = savAccount.BranchID > 0 ? savAccount.BranchID : account.BranchID,
                                         TransactionDate = closureDate,
                                         TransactionType = "Deposit",
                                         PaymentMode = "Transfer",
                                         Amount = surplusPayoutAmount,
                                         BalanceAfterTxn = savAccount.CurrentBalance,
-                                        Narration = $"मुदत ठेव शिल्लक परतावा जमा (FD Settlement Surplus): {account.AccountNo}",
+                                        Narration = $"मुदत ठेव शिल्लक परतावा जमा (FD Settlement Surplus): {account.AccountNo}{savTransferCtx.PassbookSuffix}",
                                         VoucherNo = $"JV-FD-CLOSE-{account.AccountNo}",
                                         CreatedBy = 1,
                                         CreatedOn = DateTime.Now
@@ -3293,7 +3350,7 @@ namespace Bhisi.Api.Controllers
                             TotalAmount = totalMaturityPayout,
                             Narration = (string.IsNullOrWhiteSpace(req?.Narration)
                                 ? $"मुदत ठेव परतावा व कर्ज वजावट (FD Maturity Payout & Loan Set-Off): {account.AccountNo} -> कर्ज: {settledLoan.LoanAccountNo} (कर्ज जमा: ₹{loanAdjustAmount:N2}, शिल्लक परतावा: ₹{surplusPayoutAmount:N2} {surplusMode}){(overdueInterest > 0 ? $" (समाविष्ट Overdue व्याज: ₹{overdueInterest:F2})" : "")}"
-                                : req.Narration) + manualAuditNote,
+                                : req.Narration) + surplusThirdPartyAuditNote + manualAuditNote,
                             CreatedBy = 1,
                             CreatedOn = DateTime.Now
                         };
@@ -3350,7 +3407,7 @@ namespace Bhisi.Api.Controllers
                         // Cr Surplus Payout Ledger (if surplus > 0)
                         if (surplusPayoutAmount > 0 && surplusLedgerId > 0)
                         {
-                            _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = surplusLedgerId, DrCr = "Cr", Amount = surplusPayoutAmount, CustomerID = account.CustomerID, MemberID = linkedMemberId });
+                            _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = surplusLedgerId, DrCr = "Cr", Amount = surplusPayoutAmount, CustomerID = surplusPayoutCustomerId, MemberID = surplusPayoutMemberId });
                         }
 
                         // Log Close Transaction
@@ -3400,6 +3457,11 @@ namespace Bhisi.Api.Controllers
                     {
                         // Standard Non-Loan Closure
                         int payoutLedgerId = 0;
+                        int? payoutCustomerId = account.CustomerID;
+                        int? payoutMemberId = linkedMemberId;
+                        string payoutThirdPartyAuditNote = string.Empty;
+                        int effectivePayoutBranchId = operatingBranchId;
+                        SavingTransaction? createdSavTx = null;
                         if (BankLedgerHelper.IsBankPaymentMode(paymentMode))
                         {
                             var payoutBankCheck = await BankLedgerHelper.ValidateBankLedgerAsync(_context, req?.BankAccountLedgerID);
@@ -3424,29 +3486,40 @@ namespace Bhisi.Api.Controllers
                         {
                             var savAccount = await _context.SavingAccountMasters
                                 .Include(s => s.Ledger)
+                                .Include(s => s.Customer)
                                 .FirstOrDefaultAsync(s => s.SavingAccountID == req.SavingAccountID.Value);
 
                             if (savAccount != null)
                             {
+                                var savTransferCtx = await ResolveBeneficiarySavingTransferContextAsync(
+                                    account, savAccount, linkedMemberId, req?.ThirdPartyTransferReason);
+                                payoutCustomerId = savTransferCtx.PayoutCustomerId;
+                                payoutMemberId = savTransferCtx.PayoutMemberId;
+                                payoutThirdPartyAuditNote = savTransferCtx.VoucherAuditNote;
+                                if (savAccount.BranchID > 0)
+                                {
+                                    effectivePayoutBranchId = savAccount.BranchID;
+                                }
+
                                 savAccount.CurrentBalance += totalMaturityPayout;
                                 payoutLedgerId = await Helpers.SavingLedgerHelper.ResolveSavingLiabilityLedgerIdAsync(_context, savAccount);
 
-                                var savTx = new SavingTransaction
+                                createdSavTx = new SavingTransaction
                                 {
                                     SavingAccountID = savAccount.SavingAccountID,
                                     CustomerID = savAccount.CustomerID,
-                                    BranchID = account.BranchID > 0 ? account.BranchID : savAccount.BranchID,
+                                    BranchID = savAccount.BranchID > 0 ? savAccount.BranchID : account.BranchID,
                                     TransactionDate = closureDate,
                                     TransactionType = "Deposit",
                                     PaymentMode = "Transfer",
                                     Amount = totalMaturityPayout,
                                     BalanceAfterTxn = savAccount.CurrentBalance,
-                                    Narration = $"मुदत ठेव परतावा जमा (FD Maturity Payout): {account.AccountNo}{(overdueInterest > 0 ? $" (समाविष्ट Overdue व्याज: ₹{overdueInterest:F2})" : "")}",
+                                    Narration = $"मुदत ठेव परतावा जमा (FD Maturity Payout): {account.AccountNo}{(overdueInterest > 0 ? $" (समाविष्ट Overdue व्याज: ₹{overdueInterest:F2})" : "")}{savTransferCtx.PassbookSuffix}",
                                     VoucherNo = $"JV-FD-CLOSE-{account.AccountNo}",
                                     CreatedBy = 1,
                                     CreatedOn = DateTime.Now
                                 };
-                                _context.SavingTransactions.Add(savTx);
+                                _context.SavingTransactions.Add(createdSavTx);
                             }
                             else
                             {
@@ -3465,8 +3538,9 @@ namespace Bhisi.Api.Controllers
                         }
 
                         int finalVoucherId;
+                        bool effectiveCrossBranchTxn = (effectivePayoutBranchId != account.BranchID);
 
-                        if (!isCrossBranchTxn)
+                        if (!effectiveCrossBranchTxn)
                         {
                             // Standard Single-Branch Voucher
                             var voucher = new Voucher
@@ -3478,12 +3552,13 @@ namespace Bhisi.Api.Controllers
                                 TotalAmount = totalMaturityPayout,
                                 Narration = (string.IsNullOrWhiteSpace(req?.Narration) 
                                     ? $"मुदत ठेव पूर्ण क्लोजर (FD Maturity Payout - {paymentMode}): {account.AccountNo} [मुदतपूर्ती: {account.MaturityDate:dd/MM/yyyy}, प्रक्रिया: {DateTime.Now:dd/MM/yyyy}{(closureDate.Date < activeBusinessDate.Date ? $", As-on: {closureDate:dd/MM/yyyy}" : "")}]{(paymentMode == "Bank" && !string.IsNullOrEmpty(req?.ChequeNo) ? $" Cheque: {req.ChequeNo}" : "")}{(overdueInterest > 0 ? $" (समाविष्ट Overdue व्याज: ₹{overdueInterest:F2})" : "")}"
-                                    : req.Narration) + manualAuditNote,
+                                    : req.Narration) + payoutThirdPartyAuditNote + manualAuditNote,
                                 CreatedBy = 1,
                                 CreatedOn = DateTime.Now
                             };
                             _context.Vouchers.Add(voucher);
                             await _context.SaveChangesAsync();
+                            if (createdSavTx != null) createdSavTx.VoucherNo = voucher.VoucherNo;
 
                             // Dr FD Liability (Principal + any previously capitalized interest)
                             _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = fdLiabilityLedger.LedgerID, DrCr = "Dr", Amount = fdLiabilityDebitAmount, CustomerID = account.CustomerID, MemberID = linkedMemberId });
@@ -3501,28 +3576,30 @@ namespace Bhisi.Api.Controllers
                             }
 
                             // Cr Payout Ledger (Cash, Bank, or Saving)
-                            _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = payoutLedger.LedgerID, DrCr = "Cr", Amount = totalMaturityPayout, CustomerID = account.CustomerID, MemberID = linkedMemberId });
+                            _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = payoutLedger.LedgerID, DrCr = "Cr", Amount = totalMaturityPayout, CustomerID = payoutCustomerId, MemberID = payoutMemberId });
 
                             finalVoucherId = voucher.VoucherID;
                         }
                         else
                         {
                             // CBS Dual-Voucher IBT Engine for Cross-Branch FD Maturity Payout
-                            int counterBranchId = operatingBranchId;
+                            int counterBranchId = effectivePayoutBranchId;
                             int homeBranchId = account.BranchID;
                             var (counterIbtLedgerId, homeIbtLedgerId) = await Helpers.IbtLedgerHelper.GetDirectionalPairIbtLedgerIdsAsync(_context, counterBranchId, homeBranchId);
+                            bool isPayOrBank = string.Equals(paymentMode, "Cash", StringComparison.OrdinalIgnoreCase) || Helpers.BankLedgerHelper.IsBankPaymentMode(paymentMode);
+                            string counterVchPrefix = isPayOrBank ? "PV" : "JV";
 
-                            // 1. Counter Voucher (Branch A, Payment): Dr IBT, Cr Cash/Payout Ledger
+                            // 1. Counter Voucher (Payout Branch): Dr IBT, Cr Cash/Bank/Saving Payout Ledger
                             var counterVoucher = new Voucher
                             {
                                 BranchID = counterBranchId,
-                                VoucherNo = $"PV-{counterBranchId}-{closureDate:yyyyMMdd}-FD-CLOSE-{account.AccountNo}",
+                                VoucherNo = $"{counterVchPrefix}-{counterBranchId}-{closureDate:yyyyMMdd}-FD-CLOSE-{account.AccountNo}",
                                 VoucherDate = closureDate,
-                                VoucherType = (string.Equals(paymentMode, "Cash", StringComparison.OrdinalIgnoreCase) || Helpers.BankLedgerHelper.IsBankPaymentMode(paymentMode)) ? "Payment" : "Journal",
+                                VoucherType = isPayOrBank ? "Payment" : "Journal",
                                 TotalAmount = totalMaturityPayout,
                                 Narration = (string.IsNullOrWhiteSpace(req?.Narration)
-                                    ? $"[आंतर-शाखा मुदत ठेव परतावा] खाते: {account.AccountNo} (मूळ शाखा #{homeBranchId}) साठी काऊंटरवर रोख परतावा अदा"
-                                    : $"[आंतर-शाखा मुदत ठेव परतावा] {req.Narration}") + manualAuditNote,
+                                    ? $"[आंतर-शाखा मुदत ठेव परतावा] खाते: {account.AccountNo} (मूळ शाखा #{homeBranchId}) साठी शाखा #{counterBranchId} वर परतावा ({paymentMode})"
+                                    : $"[आंतर-शाखा मुदत ठेव परतावा] {req.Narration}") + payoutThirdPartyAuditNote + manualAuditNote,
                                 CreatedBy = 1,
                                 CreatedOn = DateTime.Now,
                                 IsIbtVoucher = true,
@@ -3530,11 +3607,12 @@ namespace Bhisi.Api.Controllers
                             };
                             _context.Vouchers.Add(counterVoucher);
                             await _context.SaveChangesAsync();
+                            if (createdSavTx != null) createdSavTx.VoucherNo = counterVoucher.VoucherNo;
 
                             // Dr IBT
                             _context.VoucherDetails.Add(new VoucherDetail { VoucherID = counterVoucher.VoucherID, LedgerID = counterIbtLedgerId, DrCr = "Dr", Amount = totalMaturityPayout, CustomerID = account.CustomerID, MemberID = linkedMemberId });
-                            // Cr Cash
-                            _context.VoucherDetails.Add(new VoucherDetail { VoucherID = counterVoucher.VoucherID, LedgerID = payoutLedger.LedgerID, DrCr = "Cr", Amount = totalMaturityPayout, CustomerID = account.CustomerID, MemberID = linkedMemberId });
+                            // Cr Payout Ledger (Cash / Bank / Saving)
+                            _context.VoucherDetails.Add(new VoucherDetail { VoucherID = counterVoucher.VoucherID, LedgerID = payoutLedger.LedgerID, DrCr = "Cr", Amount = totalMaturityPayout, CustomerID = payoutCustomerId, MemberID = payoutMemberId });
 
                             // 2. Home Branch Voucher (Branch B, Journal): Dr FD Liability, Dr Payable, Dr Expense, Cr IBT
                             var homeVoucher = new Voucher
@@ -3582,7 +3660,7 @@ namespace Bhisi.Api.Controllers
                         // Log Close Transaction
                         var tx = new FdTransaction
                         {
-                            BranchID = isCrossBranchTxn ? operatingBranchId : account.BranchID,
+                            BranchID = effectiveCrossBranchTxn ? effectivePayoutBranchId : account.BranchID,
                             FdAccountID = account.FdAccountID,
                             VoucherID = finalVoucherId,
                             TransactionDate = closureDate,
@@ -3600,7 +3678,7 @@ namespace Bhisi.Api.Controllers
                         {
                             _context.FdTransactions.Add(new FdTransaction
                             {
-                                BranchID = isCrossBranchTxn ? operatingBranchId : account.BranchID,
+                                BranchID = effectiveCrossBranchTxn ? effectivePayoutBranchId : account.BranchID,
                                 FdAccountID = account.FdAccountID,
                                 VoucherID = finalVoucherId,
                                 TransactionDate = closureDate,
@@ -3965,6 +4043,10 @@ namespace Bhisi.Api.Controllers
                 {
                     return BadRequest($"शिल्लक परताव्यासाठी निवडलेले बचत खाते ({surplusSav?.AccountNo ?? "अज्ञात"}) सापडले नाही किंवा ते सक्रिय (Active) नाही. बंद किंवा निष्क्रिय बचत खात्यात रक्कम वर्ग करता येत नाही.");
                 }
+                if (account.BranchID > 0 && surplusSav.BranchID > 0 && surplusSav.BranchID != account.BranchID)
+                {
+                    return BadRequest($"कर्ज समायोजनासह उरलेला शिल्लक परतावा बचत खात्यात वर्ग करण्यासाठी बचत खाते त्याच शाखेतील असणे आवश्यक आहे (निवडलेले बचत खाते: {surplusSav.AccountNo}).");
+                }
             }
 
             // 🛡️ Lien & Active Loan Check: खातेदाराचे थकीत/सक्रिय कर्ज व तारण बोजा तपासणी
@@ -4234,6 +4316,9 @@ namespace Bhisi.Api.Controllers
                         // 2. Resolve Surplus Payout Ledger (if surplus > 0)
                         string surplusMode = !string.IsNullOrWhiteSpace(req.SurplusPaymentMode) ? req.SurplusPaymentMode : "Cash";
                         int surplusLedgerId = 0;
+                        int? surplusPayoutCustomerId = account.CustomerID;
+                        int? surplusPayoutMemberId = linkedMemberId;
+                        string surplusThirdPartyAuditNote = string.Empty;
                         if (surplusPayoutAmount > 0)
                         {
                             if (BankLedgerHelper.IsBankPaymentMode(surplusMode))
@@ -4260,10 +4345,17 @@ namespace Bhisi.Api.Controllers
                             {
                                 var savAccount = await _context.SavingAccountMasters
                                     .Include(s => s.Ledger)
+                                    .Include(s => s.Customer)
                                     .FirstOrDefaultAsync(s => s.SavingAccountID == req.SurplusSavingAccountID.Value);
 
                                 if (savAccount != null)
                                 {
+                                    var savTransferCtx = await ResolveBeneficiarySavingTransferContextAsync(
+                                        account, savAccount, linkedMemberId, req?.ThirdPartyTransferReason);
+                                    surplusPayoutCustomerId = savTransferCtx.PayoutCustomerId;
+                                    surplusPayoutMemberId = savTransferCtx.PayoutMemberId;
+                                    surplusThirdPartyAuditNote = savTransferCtx.VoucherAuditNote;
+
                                     savAccount.CurrentBalance += surplusPayoutAmount;
                                     surplusLedgerId = await Helpers.SavingLedgerHelper.ResolveSavingLiabilityLedgerIdAsync(_context, savAccount);
 
@@ -4271,13 +4363,13 @@ namespace Bhisi.Api.Controllers
                                     {
                                         SavingAccountID = savAccount.SavingAccountID,
                                         CustomerID = savAccount.CustomerID,
-                                        BranchID = account.BranchID > 0 ? account.BranchID : savAccount.BranchID,
+                                        BranchID = savAccount.BranchID > 0 ? savAccount.BranchID : account.BranchID,
                                         TransactionDate = effectiveClosureDate,
                                         TransactionType = "Deposit",
                                         PaymentMode = "Transfer",
                                         Amount = surplusPayoutAmount,
                                         BalanceAfterTxn = savAccount.CurrentBalance,
-                                        Narration = $"मुदत ठेव मुदतपूर्व परतावा जमा (FD Premature Surplus): {account.AccountNo}",
+                                        Narration = $"मुदत ठेव मुदतपूर्व परतावा जमा (FD Premature Surplus): {account.AccountNo}{savTransferCtx.PassbookSuffix}",
                                         VoucherNo = $"JV-FD-PRECLOSE-{account.AccountNo}",
                                         CreatedBy = 1,
                                         CreatedOn = DateTime.Now
@@ -4305,7 +4397,7 @@ namespace Bhisi.Api.Controllers
                             TotalAmount = voucherGrossTotal,
                             Narration = (string.IsNullOrWhiteSpace(req?.Narration)
                                 ? $"मुदतपूर्व बंद व कर्ज वजावट (FD Premature & Loan Set-Off): {account.AccountNo} -> कर्ज: {settledLoan.LoanAccountNo} (कर्ज जमा: ₹{loanAdjustAmount:N2}, शिल्लक परतावा: ₹{surplusPayoutAmount:N2} {surplusMode})"
-                                : req.Narration) + manualAuditNote,
+                                : req.Narration) + surplusThirdPartyAuditNote + manualAuditNote,
                             CreatedBy = 1,
                             CreatedOn = DateTime.Now
                         };
@@ -4381,7 +4473,7 @@ namespace Bhisi.Api.Controllers
                         // Cr Surplus Payout Ledger (if surplus > 0)
                         if (surplusPayoutAmount > 0 && surplusLedgerId > 0)
                         {
-                            _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = surplusLedgerId, DrCr = "Cr", Amount = surplusPayoutAmount, CustomerID = account.CustomerID, MemberID = linkedMemberId });
+                            _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = surplusLedgerId, DrCr = "Cr", Amount = surplusPayoutAmount, CustomerID = surplusPayoutCustomerId, MemberID = surplusPayoutMemberId });
                         }
 
                         // Log Close Transaction
@@ -4427,6 +4519,11 @@ namespace Bhisi.Api.Controllers
                     {
                         // Standard Non-Loan Closure
                         int payoutLedgerId = 0;
+                        int? payoutCustomerId = account.CustomerID;
+                        int? payoutMemberId = linkedMemberId;
+                        string payoutThirdPartyAuditNote = string.Empty;
+                        int effectivePayoutBranchId = operatingBranchId;
+                        SavingTransaction? createdSavTx = null;
                         if (BankLedgerHelper.IsBankPaymentMode(paymentMode))
                         {
                             var payoutBankCheck = await BankLedgerHelper.ValidateBankLedgerAsync(_context, req?.BankAccountLedgerID);
@@ -4451,29 +4548,40 @@ namespace Bhisi.Api.Controllers
                         {
                             var savAccount = await _context.SavingAccountMasters
                                 .Include(s => s.Ledger)
+                                .Include(s => s.Customer)
                                 .FirstOrDefaultAsync(s => s.SavingAccountID == req.SavingAccountID.Value);
 
                             if (savAccount != null)
                             {
+                                var savTransferCtx = await ResolveBeneficiarySavingTransferContextAsync(
+                                    account, savAccount, linkedMemberId, req?.ThirdPartyTransferReason);
+                                payoutCustomerId = savTransferCtx.PayoutCustomerId;
+                                payoutMemberId = savTransferCtx.PayoutMemberId;
+                                payoutThirdPartyAuditNote = savTransferCtx.VoucherAuditNote;
+                                if (savAccount.BranchID > 0)
+                                {
+                                    effectivePayoutBranchId = savAccount.BranchID;
+                                }
+
                                 savAccount.CurrentBalance += netPayoutAmount;
                                 payoutLedgerId = await Helpers.SavingLedgerHelper.ResolveSavingLiabilityLedgerIdAsync(_context, savAccount);
 
-                                var savTx = new SavingTransaction
+                                createdSavTx = new SavingTransaction
                                 {
                                     SavingAccountID = savAccount.SavingAccountID,
                                     CustomerID = savAccount.CustomerID,
-                                    BranchID = account.BranchID > 0 ? account.BranchID : savAccount.BranchID,
+                                    BranchID = savAccount.BranchID > 0 ? savAccount.BranchID : account.BranchID,
                                     TransactionDate = effectiveClosureDate,
                                     TransactionType = "Deposit",
                                     PaymentMode = "Transfer",
                                     Amount = netPayoutAmount,
                                     BalanceAfterTxn = savAccount.CurrentBalance,
-                                    Narration = $"मुदत ठेव मुदतपूर्व परतावा जमा (FD Premature Payout): {account.AccountNo}",
+                                    Narration = $"मुदत ठेव मुदतपूर्व परतावा जमा (FD Premature Payout): {account.AccountNo}{savTransferCtx.PassbookSuffix}",
                                     VoucherNo = $"JV-FD-PRECLOSE-{account.AccountNo}",
                                     CreatedBy = 1,
                                     CreatedOn = DateTime.Now
                                 };
-                                _context.SavingTransactions.Add(savTx);
+                                _context.SavingTransactions.Add(createdSavTx);
                             }
                             else
                             {
@@ -4495,8 +4603,9 @@ namespace Bhisi.Api.Controllers
                         int? linkedCashReversalVoucherId = null;
                         bool isCashPaymentMode = string.Equals(paymentMode, "Cash", StringComparison.OrdinalIgnoreCase);
                         bool misExpenseAlreadyPosted = false;
+                        bool effectiveCrossBranchTxn = (effectivePayoutBranchId != account.BranchID);
 
-                        if (!isCrossBranchTxn)
+                        if (!effectiveCrossBranchTxn)
                         {
                             if (isCashPaymentMode && penaltyClawback > 0m && clawbackLedger != null)
                             {
@@ -4579,12 +4688,13 @@ namespace Bhisi.Api.Controllers
                                     TotalAmount = voucherGrossTotal,
                                     Narration = (string.IsNullOrWhiteSpace(req?.Narration)
                                         ? $"मुदतपूर्व बंद (Premature Close - {paymentMode}) - कालावधी: {actualDays} दिवस{(effectiveClosureDate.Date < activeBusinessDate.Date ? $" ({effectiveClosureDate:dd/MM/yyyy} As-on)" : "")}, पुनर्हिशोब व्याज: ₹{recalculatedInterest}, व्याज रिव्हर्सल: ₹{penaltyClawback}{(paymentMode == "Bank" && !string.IsNullOrEmpty(req?.ChequeNo) ? $" Cheque: {req.ChequeNo}" : "")}"
-                                        : req.Narration) + manualAuditNote,
+                                        : req.Narration) + payoutThirdPartyAuditNote + manualAuditNote,
                                     CreatedBy = 1,
                                     CreatedOn = DateTime.Now
                                 };
                                 _context.Vouchers.Add(voucher);
                                 await _context.SaveChangesAsync();
+                                if (createdSavTx != null) createdSavTx.VoucherNo = voucher.VoucherNo;
 
                                 // Dr FD Liability (Principal + any capitalized interest)
                                 _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = fdLiabilityLedger.LedgerID, DrCr = "Dr", Amount = fdLiabilityDebitAmtPremature, CustomerID = account.CustomerID, MemberID = linkedMemberId });
@@ -4597,7 +4707,7 @@ namespace Bhisi.Api.Controllers
                                         _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = payableLedger.LedgerID, DrCr = "Dr", Amount = provisionedToClear, CustomerID = account.CustomerID, MemberID = linkedMemberId });
                                     }
                                     // Cr Payout Ledger (Net payout)
-                                    _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = payoutLedger.LedgerID, DrCr = "Cr", Amount = netPayoutAmount, CustomerID = account.CustomerID, MemberID = linkedMemberId });
+                                    _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = payoutLedger.LedgerID, DrCr = "Cr", Amount = netPayoutAmount, CustomerID = payoutCustomerId, MemberID = payoutMemberId });
 
                                     // Cr Clawback Income / Recovery
                                     if (penaltyClawback > 0 && clawbackLedger != null)
@@ -4619,7 +4729,7 @@ namespace Bhisi.Api.Controllers
                                         clawbackLedger);
 
                                     // Cr Payout Ledger (Net payout = Principal + recalculatedInterest)
-                                    _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = payoutLedger.LedgerID, DrCr = "Cr", Amount = netPayoutAmount, CustomerID = account.CustomerID, MemberID = linkedMemberId });
+                                    _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = payoutLedger.LedgerID, DrCr = "Cr", Amount = netPayoutAmount, CustomerID = payoutCustomerId, MemberID = payoutMemberId });
                                 }
 
                                 finalVoucherId = voucher.VoucherID;
@@ -4628,21 +4738,23 @@ namespace Bhisi.Api.Controllers
                         else
                         {
                             // CBS Dual-Voucher IBT Engine for Cross-Branch FD Premature Close
-                            int counterBranchId = operatingBranchId;
+                            int counterBranchId = effectivePayoutBranchId;
                             int homeBranchId = account.BranchID;
                             var (counterIbtLedgerId, homeIbtLedgerId) = await Helpers.IbtLedgerHelper.GetDirectionalPairIbtLedgerIdsAsync(_context, counterBranchId, homeBranchId);
+                            bool isPayOrBank = string.Equals(paymentMode, "Cash", StringComparison.OrdinalIgnoreCase) || Helpers.BankLedgerHelper.IsBankPaymentMode(paymentMode);
+                            string counterVchPrefix = isPayOrBank ? "PV" : "JV";
 
-                            // 1. Counter Voucher (Branch A, Payment): Dr IBT, Cr Cash/Payout Ledger
+                            // 1. Counter Voucher (Payout Branch): Dr IBT, Cr Cash/Bank/Saving Payout Ledger
                             var counterVoucher = new Voucher
                             {
                                 BranchID = counterBranchId,
-                                VoucherNo = $"PV-{counterBranchId}-{effectiveClosureDate:yyyyMMdd}-FD-PRECLOSE-{account.AccountNo}",
+                                VoucherNo = $"{counterVchPrefix}-{counterBranchId}-{effectiveClosureDate:yyyyMMdd}-FD-PRECLOSE-{account.AccountNo}",
                                 VoucherDate = effectiveClosureDate,
-                                VoucherType = (string.Equals(paymentMode, "Cash", StringComparison.OrdinalIgnoreCase) || Helpers.BankLedgerHelper.IsBankPaymentMode(paymentMode)) ? "Payment" : "Journal",
+                                VoucherType = isPayOrBank ? "Payment" : "Journal",
                                 TotalAmount = netPayoutAmount,
                                 Narration = (string.IsNullOrWhiteSpace(req?.Narration)
-                                    ? $"[आंतर-शाखा मुदत ठेव मुदतपूर्व परतावा] खाते: {account.AccountNo} (मूळ शाखा #{homeBranchId}) साठी काऊंटरवर रोख परतावा अदा"
-                                    : $"[आंतर-शाखा मुदत ठेव मुदतपूर्व परतावा] {req.Narration}") + manualAuditNote,
+                                    ? $"[आंतर-शाखा मुदत ठेव मुदतपूर्व परतावा] खाते: {account.AccountNo} (मूळ शाखा #{homeBranchId}) साठी शाखा #{counterBranchId} वर परतावा ({paymentMode})"
+                                    : $"[आंतर-शाखा मुदत ठेव मुदतपूर्व परतावा] {req.Narration}") + payoutThirdPartyAuditNote + manualAuditNote,
                                 CreatedBy = 1,
                                 CreatedOn = DateTime.Now,
                                 IsIbtVoucher = true,
@@ -4650,11 +4762,12 @@ namespace Bhisi.Api.Controllers
                             };
                             _context.Vouchers.Add(counterVoucher);
                             await _context.SaveChangesAsync();
+                            if (createdSavTx != null) createdSavTx.VoucherNo = counterVoucher.VoucherNo;
 
                             // Dr IBT
                             _context.VoucherDetails.Add(new VoucherDetail { VoucherID = counterVoucher.VoucherID, LedgerID = counterIbtLedgerId, DrCr = "Dr", Amount = netPayoutAmount, CustomerID = account.CustomerID, MemberID = linkedMemberId });
-                            // Cr Cash
-                            _context.VoucherDetails.Add(new VoucherDetail { VoucherID = counterVoucher.VoucherID, LedgerID = payoutLedger.LedgerID, DrCr = "Cr", Amount = netPayoutAmount, CustomerID = account.CustomerID, MemberID = linkedMemberId });
+                            // Cr Payout Ledger (Cash / Bank / Saving)
+                            _context.VoucherDetails.Add(new VoucherDetail { VoucherID = counterVoucher.VoucherID, LedgerID = payoutLedger.LedgerID, DrCr = "Cr", Amount = netPayoutAmount, CustomerID = payoutCustomerId, MemberID = payoutMemberId });
 
                             // 2. Home Branch Voucher (Branch B, Journal): Dr FD Liability, Dr Payable, Dr Expense, Cr Clawback, Cr IBT
                             var homeVoucher = new Voucher
@@ -4715,7 +4828,7 @@ namespace Bhisi.Api.Controllers
                             finalVoucherId = counterVoucher.VoucherID;
                         }
 
-                        int targetMisExpenseVoucherId = isCrossBranchTxn
+                        int targetMisExpenseVoucherId = effectiveCrossBranchTxn
                             ? (_context.Vouchers.Local.FirstOrDefault(v => v.VoucherID == finalVoucherId)?.RelatedVoucherID ?? finalVoucherId)
                             : finalVoucherId;
                         if (isPeriodicPayout && !misExpenseAlreadyPosted && unpaidMisInterest > 0 && expenseLedger != null)
@@ -4723,7 +4836,7 @@ namespace Bhisi.Api.Controllers
                             _context.VoucherDetails.Add(new VoucherDetail { VoucherID = targetMisExpenseVoucherId, LedgerID = expenseLedger.LedgerID, DrCr = "Dr", Amount = unpaidMisInterest, CustomerID = account.CustomerID, MemberID = linkedMemberId });
                         }
                         await Helpers.VoucherBalanceHelper.EnsureBalancedInContextAsync(_context, finalVoucherId);
-                        if (isCrossBranchTxn && targetMisExpenseVoucherId != finalVoucherId)
+                        if (effectiveCrossBranchTxn && targetMisExpenseVoucherId != finalVoucherId)
                         {
                             await Helpers.VoucherBalanceHelper.EnsureBalancedInContextAsync(_context, targetMisExpenseVoucherId);
                         }
@@ -4736,7 +4849,7 @@ namespace Bhisi.Api.Controllers
                         {
                             var intTx = new FdTransaction
                             {
-                                BranchID = isCrossBranchTxn ? operatingBranchId : account.BranchID,
+                                BranchID = effectiveCrossBranchTxn ? effectivePayoutBranchId : account.BranchID,
                                 FdAccountID = account.FdAccountID,
                                 VoucherID = finalVoucherId,
                                 TransactionDate = effectiveClosureDate,
@@ -4750,7 +4863,7 @@ namespace Bhisi.Api.Controllers
                         // Log Close Transaction
                         var tx = new FdTransaction
                         {
-                            BranchID = isCrossBranchTxn ? operatingBranchId : account.BranchID,
+                            BranchID = effectiveCrossBranchTxn ? effectivePayoutBranchId : account.BranchID,
                             FdAccountID = account.FdAccountID,
                             VoucherID = finalVoucherId,
                             TransactionDate = effectiveClosureDate,
@@ -4897,6 +5010,10 @@ namespace Bhisi.Api.Controllers
                 if (targetSav == null || targetSav.Status != "Active")
                 {
                     return BadRequest($"निवडलेले बचत खाते ({targetSav?.AccountNo ?? "अज्ञात"}) सापडले नाही किंवा ते सक्रिय (Active) नाही. बंद किंवा निष्क्रिय बचत खात्यात रक्कम वर्ग करता येत नाही.");
+                }
+                if (oldAccount.BranchID > 0 && targetSav.BranchID > 0 && targetSav.BranchID != oldAccount.BranchID)
+                {
+                    return BadRequest($"नूतनीकरणाचे व्याज बचत खात्यात वर्ग करण्यासाठी बचत खाते त्याच शाखेतील असणे आवश्यक आहे (निवडलेले बचत खाते: {targetSav.AccountNo}).");
                 }
             }
 
@@ -5283,7 +5400,13 @@ namespace Bhisi.Api.Controllers
                         return BadRequest("मुदत ठेवीवरील व्याज खर्चासाठी लेजर (FD Interest Expense Ledger) उपलब्ध नाही. कृपया योजनेत लेजर मॅपिंग तपासा.");
                     }
 
+                    var linkedMember = await _context.Members.FirstOrDefaultAsync(m => m.CustomerID == oldAccount.CustomerID);
+                    int? linkedMemberId = linkedMember?.MemberID;
+
                     int interestPayoutLedgerId = 0;
+                    int? intPayoutCustomerId = oldAccount.CustomerID;
+                    int? intPayoutMemberId = linkedMemberId;
+                    string intPayoutThirdPartyAuditNote = string.Empty;
                     SavingTransaction? savTx = null;
                     if (request.RenewalType == "PrincipalOnly" && interestPayoutAmount > 0)
                     {
@@ -5311,10 +5434,17 @@ namespace Bhisi.Api.Controllers
                         {
                             var savAccount = await _context.SavingAccountMasters
                                 .Include(s => s.Ledger)
+                                .Include(s => s.Customer)
                                 .FirstOrDefaultAsync(s => s.SavingAccountID == request.SavingAccountID.Value);
 
                             if (savAccount != null)
                             {
+                                var savTransferCtx = await ResolveBeneficiarySavingTransferContextAsync(
+                                    oldAccount, savAccount, linkedMemberId, request.ThirdPartyTransferReason);
+                                intPayoutCustomerId = savTransferCtx.PayoutCustomerId;
+                                intPayoutMemberId = savTransferCtx.PayoutMemberId;
+                                intPayoutThirdPartyAuditNote = savTransferCtx.VoucherAuditNote;
+
                                 savAccount.CurrentBalance += interestPayoutAmount;
                                 interestPayoutLedgerId = await Helpers.SavingLedgerHelper.ResolveSavingLiabilityLedgerIdAsync(_context, savAccount);
 
@@ -5322,13 +5452,13 @@ namespace Bhisi.Api.Controllers
                                 {
                                     SavingAccountID = savAccount.SavingAccountID,
                                     CustomerID = savAccount.CustomerID,
-                                    BranchID = oldAccount.BranchID > 0 ? oldAccount.BranchID : savAccount.BranchID,
+                                    BranchID = savAccount.BranchID > 0 ? savAccount.BranchID : oldAccount.BranchID,
                                     TransactionDate = closureDate,
                                     TransactionType = "Deposit",
                                     PaymentMode = "Transfer",
                                     Amount = interestPayoutAmount,
                                     BalanceAfterTxn = savAccount.CurrentBalance,
-                                    Narration = $"मुदत ठेव नूतनीकरण व्याज जमा (FD Renewal Interest): {oldAccount.AccountNo}{(overdueInterest > 0 ? $" (समाविष्ट Overdue व्याज: ₹{overdueInterest:F2})" : "")}",
+                                    Narration = $"मुदत ठेव नूतनीकरण व्याज जमा (FD Renewal Interest): {oldAccount.AccountNo}{(overdueInterest > 0 ? $" (समाविष्ट Overdue व्याज: ₹{overdueInterest:F2})" : "")}{savTransferCtx.PassbookSuffix}",
                                     VoucherNo = $"JV-FD-INT-{newAccount.AccountNo}",
                                     CreatedBy = 1,
                                     CreatedOn = DateTime.Now
@@ -5346,8 +5476,6 @@ namespace Bhisi.Api.Controllers
                         }
                     }
 
-                    var linkedMember = await _context.Members.FirstOrDefaultAsync(m => m.CustomerID == oldAccount.CustomerID);
-                    int? linkedMemberId = linkedMember?.MemberID;
                     int currentUserId = int.TryParse(
                         User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? User.FindFirst("UserID")?.Value,
                         out int parsedUid) && parsedUid > 0 ? parsedUid : 1;
@@ -5405,7 +5533,7 @@ namespace Bhisi.Api.Controllers
                                 VoucherDate = closureDate,
                                 VoucherType = intVoucherType,
                                 TotalAmount = interestPayoutAmount,
-                                Narration = TruncateMax($"मुदत ठेव व्याज परतावा ({paymentMode}): खा. क्र. {oldAccount.AccountNo} (नवीन खा. क्र. {newAccount.AccountNo}){(overdueInterest > 0 ? $" (समाविष्ट Overdue व्याज: ₹{overdueInterest:F2})" : "")}" + manualAuditNote, 500),
+                                Narration = TruncateMax($"मुदत ठेव व्याज परतावा ({paymentMode}): खा. क्र. {oldAccount.AccountNo} (नवीन खा. क्र. {newAccount.AccountNo}){(overdueInterest > 0 ? $" (समाविष्ट Overdue व्याज: ₹{overdueInterest:F2})" : "")}" + intPayoutThirdPartyAuditNote + manualAuditNote, 500),
                                 Status = "Pending",
                                 CreatedBy = currentUserId,
                                 CreatedOn = DateTime.Now
@@ -5440,7 +5568,7 @@ namespace Bhisi.Api.Controllers
                             }
 
                             // Cr Interest Payout (Cash / Bank / Saving)
-                            _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher2.VoucherID, LedgerID = interestPayoutLedgerId, DrCr = "Cr", Amount = interestPayoutAmount, CustomerID = oldAccount.CustomerID, MemberID = linkedMemberId });
+                            _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher2.VoucherID, LedgerID = interestPayoutLedgerId, DrCr = "Cr", Amount = interestPayoutAmount, CustomerID = intPayoutCustomerId, MemberID = intPayoutMemberId });
                         }
 
                         // Log FdTransactions
@@ -7875,6 +8003,57 @@ namespace Bhisi.Api.Controllers
                     ? "PrematureClose"
                     : "MaturityClose");
 
+            var vNosForSavingLookup = new List<string>();
+            if (!string.IsNullOrWhiteSpace(voucher.VoucherNo)) vNosForSavingLookup.Add(voucher.VoucherNo);
+            if (voucher.RelatedVoucherID.HasValue && voucher.RelatedVoucherID.Value > 0)
+            {
+                var relVNo = await _context.Vouchers
+                    .AsNoTracking()
+                    .Where(v => v.VoucherID == voucher.RelatedVoucherID.Value)
+                    .Select(v => v.VoucherNo)
+                    .FirstOrDefaultAsync();
+                if (!string.IsNullOrWhiteSpace(relVNo)) vNosForSavingLookup.Add(relVNo);
+            }
+
+            object? creditedSavingAccount = null;
+            if (vNosForSavingLookup.Count > 0)
+            {
+                var linkedSavTx = await _context.SavingTransactions
+                    .AsNoTracking()
+                    .Include(st => st.SavingAccount)
+                        .ThenInclude(sa => sa!.Customer)
+                    .Include(st => st.SavingAccount)
+                        .ThenInclude(sa => sa!.Branch)
+                    .Include(st => st.SavingAccount)
+                        .ThenInclude(sa => sa!.Ledger)
+                    .FirstOrDefaultAsync(st => st.VoucherNo != null && vNosForSavingLookup.Contains(st.VoucherNo) && st.TransactionType == "Deposit");
+
+                if (linkedSavTx?.SavingAccount != null)
+                {
+                    var sa = linkedSavTx.SavingAccount;
+                    string savHolderName = sa.Customer != null
+                        ? $"{sa.Customer.FirstName} {sa.Customer.MiddleName} {sa.Customer.LastName}".Replace("  ", " ").Trim()
+                        : "";
+                    string dispLegacy = !string.IsNullOrWhiteSpace(sa.LegacyAccountNumber)
+                        ? sa.LegacyAccountNumber.Trim()
+                        : (!string.IsNullOrWhiteSpace(sa.OldAccountNo) ? sa.OldAccountNo.Trim() : "");
+                    creditedSavingAccount = new
+                    {
+                        sa.SavingAccountID,
+                        sa.AccountNo,
+                        DisplayLegacyNo = dispLegacy,
+                        sa.CustomerID,
+                        CustomerName = savHolderName,
+                        CIFNo = sa.Customer?.CIFNo ?? "",
+                        sa.BranchID,
+                        BranchName = sa.Branch?.BranchName ?? "",
+                        LedgerName = sa.Ledger?.LedgerName ?? "बचत ठेव",
+                        TransferAmount = linkedSavTx.Amount,
+                        IsThirdPartyTransfer = sa.CustomerID > 0 && account.CustomerID > 0 && sa.CustomerID != account.CustomerID
+                    };
+                }
+            }
+
             return Ok(new
             {
                 fdAccount = new
@@ -7898,7 +8077,9 @@ namespace Bhisi.Api.Controllers
                     account.OpeningDate,
                     account.MaturityDate,
                     account.MaturityAmount,
-                    account.Status
+                    account.Status,
+                    account.NomineeName,
+                    account.NomineeRelation
                 },
                 closureDetails = new
                 {
@@ -7907,7 +8088,8 @@ namespace Bhisi.Api.Controllers
                     TotalPayoutAmount = voucher.TotalAmount,
                     NewAccountNo = renewedToAccount?.AccountNo,
                     NewFdAccountID = renewedToAccount?.FdAccountID,
-                    Narration = voucher.Narration
+                    Narration = voucher.Narration,
+                    CreditedSavingAccount = creditedSavingAccount
                 },
                 voucher = new
                 {
@@ -8107,6 +8289,7 @@ namespace Bhisi.Api.Controllers
         public string? ChequeNo { get; set; }
         public DateTime? ChequeDate { get; set; }
         public int? SavingAccountID { get; set; }
+        public string? ThirdPartyTransferReason { get; set; }
         public string? Narration { get; set; }
 
         // Overdue FD Support
@@ -8153,6 +8336,7 @@ namespace Bhisi.Api.Controllers
         public string? ChequeNo { get; set; }
         public DateTime? ChequeDate { get; set; }
         public int? SavingAccountID { get; set; }
+        public string? ThirdPartyTransferReason { get; set; }
         public string? Narration { get; set; }
 
         // Flexible Duration Support

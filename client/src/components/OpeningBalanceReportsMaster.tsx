@@ -1947,111 +1947,117 @@ const OpeningBalanceReportsMaster: React.FC = () => {
       const mods = summaryData?.modules || [];
       return (
         <div className="overflow-x-auto">
-          <table className="cbs-table w-full border-collapse border border-slate-900 text-xs">
+          <table className="cbs-table cbs-single-row-table w-full border-collapse border border-slate-900 text-[10.5px] leading-tight">
             <thead>
-              <tr className="bg-slate-100 text-slate-900 border-b border-slate-900 text-center font-bold text-[11px]">
-                <th className="border border-slate-900 py-1.5 px-1.5 w-[4%]">#</th>
-                <th className="border border-slate-900 py-1.5 px-2.5 text-left">मॉड्यूल नाव (Opening Balance Module)</th>
-                <th className="border border-slate-900 py-1.5 px-1.5 w-[7%]">बाजू</th>
-                <th className="border border-slate-900 py-1.5 px-2 w-[9%] text-right">खाती संख्या</th>
-                <th className="border border-slate-900 py-1.5 px-2 w-[15%] text-right">मॉड्यूल शिल्लक (₹)</th>
-                <th className="border border-slate-900 py-1.5 px-2 w-[15%] text-right">व्याज / लाभांश / घसारा (₹)</th>
-                <th className="border border-slate-900 py-1.5 px-2 w-[15%] text-right bg-amber-50/70">GL लेजर ओपनिंग (₹)</th>
-                <th className="border border-slate-900 py-1.5 px-2 w-[12%] text-right">तफावत (Diff ₹)</th>
-                <th className="border border-slate-900 py-1.5 px-2 w-[10%] no-print">तपशील</th>
+              <tr className="bg-slate-100 text-slate-900 border-b border-slate-900 text-center font-bold whitespace-nowrap">
+                <th className="border border-slate-900 py-1 px-1 w-[4%]">#</th>
+                <th className="border border-slate-900 py-1 px-2 text-left">मॉड्यूल नाव (Opening Balance Module)</th>
+                <th className="border border-slate-900 py-1 px-1.5 w-[6%]">बाजू</th>
+                <th className="border border-slate-900 py-1 px-1.5 w-[8%] text-right">खाती संख्या</th>
+                <th className="border border-slate-900 py-1 px-1.5 w-[16%] text-right">मॉड्यूल शिल्लक (₹)</th>
+                <th className="border border-slate-900 py-1 px-1.5 w-[17%] text-right">व्याज / लाभांश / घसारा (₹)</th>
+                <th className="border border-slate-900 py-1 px-1.5 w-[15%] text-right bg-amber-50/70">GL लेजर ओपनिंग (₹)</th>
+                <th className="border border-slate-900 py-1 px-1.5 w-[11%] text-right">तफावत (Diff ₹)</th>
+                <th className="border border-slate-900 py-1 px-1.5 w-[9%] no-print">तपशील</th>
               </tr>
             </thead>
             <tbody>
-              {mods.map((m, idx) => (
-                <tr
-                  key={m.moduleKey}
-                  onClick={() => handleModuleSwitch(m.moduleKey)}
-                  className="hover:bg-amber-50/60 cursor-pointer text-[11px] transition-colors"
-                >
-                  <td className="border border-slate-900 py-1 px-1.5 text-center font-mono">{idx + 1}</td>
-                  <td className="border border-slate-900 py-1 px-2.5 font-bold text-[#5A1A14]">
-                    {m.titleMr} <span className="text-[10px] font-normal text-slate-500">({m.titleEn})</span>
-                  </td>
-                  <td className="border border-slate-900 py-1 px-1.5 text-center font-mono font-bold">
-                    <span className={`px-1.5 py-0.2 rounded text-[9.5px] border ${
-                      m.balanceSide === 'Dr'
-                        ? 'bg-rose-50 text-rose-800 border-rose-200'
-                        : m.balanceSide === 'Cr'
-                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                        : 'bg-slate-100 text-slate-700 border-slate-300'
-                    }`}>
-                      {m.balanceSide}
-                    </span>
-                  </td>
-                  <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-slate-800">
-                    {m.accountCount.toLocaleString('en-IN')}
-                  </td>
-                  <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-slate-900">
-                    <div>₹ {fmtCurrency(m.principalTotal)}</div>
-                    {m.moduleKey === 'fd' && Number(m.capitalizedInterestTotal || 0) > 0 && (
-                      <div className="text-[9px] font-normal text-slate-500">
-                        मुद्दल ₹{fmtCurrency(Number(m.rawPrincipalTotal || 0))} + व्याज ₹{fmtCurrency(Number(m.capitalizedInterestTotal || 0))}
-                      </div>
-                    )}
-                    {m.moduleKey === 'branch-ledger' && (
-                      <div className="text-[9px] font-normal text-rose-700">एकूण नावे (Total Dr)</div>
-                    )}
-                    {m.moduleKey === 'bank' && m.balanceSide === 'Cr' && (
-                      <div className="text-[9px] font-semibold text-amber-800">बँक ओव्हरड्राफ्ट / CC (Cr)</div>
-                    )}
-                    {m.moduleKey === 'cash' && m.balanceSide === 'Cr' && (
-                      <div className="text-[9px] font-semibold text-rose-700">⚠ विपरीत रोख जमा (Cr)</div>
-                    )}
-                  </td>
-                  <td className="border border-slate-900 py-1 px-2 text-right font-mono text-[#7C2418]">
-                    {m.secondaryTotal > 0 ? (
-                      <div title={m.secondaryLabel}>
-                        <span>₹ {fmtCurrency(m.secondaryTotal)}</span>
-                        {(m.moduleKey === 'bank' || m.moduleKey === 'cash' || m.moduleKey === 'customer') && m.secondaryLabel && m.secondaryLabel !== '-' && (
-                          <div className="text-[9px] font-normal text-slate-600">{m.secondaryLabel}</div>
-                        )}
-                        {m.interestGlTotal !== undefined && m.interestGlTotal !== null && (
-                          <div className={`text-[9px] font-bold ${m.isInterestMatched ? 'text-emerald-700' : 'text-rose-700'}`}>
-                            GL ₹{fmtCurrency(m.interestGlTotal)} {m.isInterestMatched ? '✓' : `(±₹${fmtCurrency(Math.abs(Number(m.interestDifference || 0)))})`}
-                          </div>
-                        )}
-                      </div>
-                    ) : m.interestGlTotal !== undefined && m.interestGlTotal !== null && Math.abs(Number(m.interestGlTotal || 0)) > 0 ? (
-                      m.isInterestInfoOnly ? (
-                        <div className="text-amber-800 text-[9.5px] font-semibold" title={m.secondaryLabel}>
-                          देणे व्याज GL: ₹{fmtCurrency(Number(m.interestGlTotal || 0))}
-                        </div>
+              {mods.map((m, idx) => {
+                const modBalTitle =
+                  m.moduleKey === 'fd' && Number(m.capitalizedInterestTotal || 0) > 0
+                    ? `मुद्दल ₹${fmtCurrency(Number(m.rawPrincipalTotal || 0))} + व्याज ₹${fmtCurrency(Number(m.capitalizedInterestTotal || 0))}`
+                    : m.moduleKey === 'branch-ledger'
+                    ? 'एकूण नावे (Total Dr)'
+                    : m.moduleKey === 'bank' && m.balanceSide === 'Cr'
+                    ? 'बँक ओव्हरड्राफ्ट / CC (Cr)'
+                    : m.moduleKey === 'cash' && m.balanceSide === 'Cr'
+                    ? 'विपरीत रोख जमा (Cr)'
+                    : undefined;
+                const secTitleParts = [
+                  m.secondaryLabel && m.secondaryLabel !== '-' ? m.secondaryLabel : '',
+                  m.interestGlTotal !== undefined && m.interestGlTotal !== null
+                    ? `GL: ₹${fmtCurrency(m.interestGlTotal)} ${m.isInterestMatched ? '✓ जुळले' : `(±₹${fmtCurrency(Math.abs(Number(m.interestDifference || 0)))})`}`
+                    : ''
+                ].filter(Boolean);
+                return (
+                  <tr
+                    key={m.moduleKey}
+                    onClick={() => handleModuleSwitch(m.moduleKey)}
+                    className="hover:bg-amber-50/60 odd:bg-white even:bg-slate-50/35 cursor-pointer leading-tight transition-colors"
+                  >
+                    <td className="border border-slate-900 py-[2px] px-1 text-center font-mono whitespace-nowrap">{idx + 1}</td>
+                    <td className="border border-slate-900 py-[2px] px-2 font-bold text-[#5A1A14] whitespace-nowrap">
+                      <span>{m.titleMr}</span>
+                      <span className="ml-1 text-[9.5px] font-normal text-slate-500">({m.titleEn})</span>
+                    </td>
+                    <td className="border border-slate-900 py-[2px] px-1.5 text-center font-mono font-bold whitespace-nowrap">
+                      <span className={`px-1.5 py-0 rounded text-[9px] border ${
+                        m.balanceSide === 'Dr'
+                          ? 'bg-rose-50 text-rose-800 border-rose-200'
+                          : m.balanceSide === 'Cr'
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                          : 'bg-slate-100 text-slate-700 border-slate-300'
+                      }`}>
+                        {m.balanceSide}
+                      </span>
+                    </td>
+                    <td className="border border-slate-900 py-[2px] px-1.5 text-right font-mono font-bold text-slate-800 whitespace-nowrap">
+                      {m.accountCount.toLocaleString('en-IN')}
+                    </td>
+                    <td className="border border-slate-900 py-[2px] px-1.5 text-right font-mono font-bold text-slate-900 whitespace-nowrap" title={modBalTitle}>
+                      <span>₹ {fmtCurrency(m.principalTotal)}</span>
+                      {m.moduleKey === 'branch-ledger' && <span className="ml-1 text-[8.5px] font-normal text-rose-700">(Dr)</span>}
+                      {m.moduleKey === 'bank' && m.balanceSide === 'Cr' && <span className="ml-1 text-[8.5px] font-semibold text-amber-800">(OD Cr)</span>}
+                      {m.moduleKey === 'cash' && m.balanceSide === 'Cr' && <span className="ml-1 text-[8.5px] font-semibold text-rose-700">(⚠ Cr)</span>}
+                    </td>
+                    <td
+                      className="border border-slate-900 py-[2px] px-1.5 text-right font-mono text-[#7C2418] whitespace-nowrap"
+                      title={secTitleParts.length ? secTitleParts.join(' | ') : undefined}
+                    >
+                      {m.secondaryTotal > 0 ? (
+                        <>
+                          <span>₹ {fmtCurrency(m.secondaryTotal)}</span>
+                          {m.interestGlTotal !== undefined && m.interestGlTotal !== null && (
+                            <span className={`ml-1 text-[8.5px] font-bold ${m.isInterestMatched ? 'text-emerald-700' : 'text-rose-700'}`}>
+                              {m.isInterestMatched ? '(GL ✓)' : `(GL ±₹${fmtCurrency(Math.abs(Number(m.interestDifference || 0)))})`}
+                            </span>
+                          )}
+                        </>
+                      ) : m.interestGlTotal !== undefined && m.interestGlTotal !== null && Math.abs(Number(m.interestGlTotal || 0)) > 0 ? (
+                        m.isInterestInfoOnly ? (
+                          <span className="text-amber-800 text-[9.5px] font-semibold">
+                            देणे व्याज GL: ₹{fmtCurrency(Number(m.interestGlTotal || 0))}
+                          </span>
+                        ) : (
+                          <span className="text-rose-700 text-[9.5px] font-bold">
+                            ₹ 0.00 (GL: ₹{fmtCurrency(Number(m.interestGlTotal || 0))})
+                          </span>
+                        )
                       ) : (
-                        <div className="text-rose-700 text-[9.5px] font-bold" title={m.secondaryLabel}>
-                          ₹ 0.00 (GL: ₹{fmtCurrency(Number(m.interestGlTotal || 0))})
-                        </div>
-                      )
-                    ) : (
-                      <span className="text-slate-400">-</span>
-                    )}
-                  </td>
-                  <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-amber-950 bg-amber-50/40">
-                    <div>₹ {fmtCurrency(m.glOpeningTotal)}</div>
-                    {m.moduleKey === 'branch-ledger' && (
-                      <div className="text-[9px] font-normal text-emerald-800">एकूण जमा (Total Cr)</div>
-                    )}
-                  </td>
-                  <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold">
-                    {!m.hasGlComparison ? (
-                      <span className="text-[10px] text-slate-500 font-sans">थेट GL</span>
-                    ) : m.isMatched ? (
-                      <span className="text-emerald-700">✓ ₹ 0.00</span>
-                    ) : (
-                      <span className="text-rose-700">₹ {fmtCurrency(m.difference)}</span>
-                    )}
-                  </td>
-                  <td className="border border-slate-900 py-1 px-2 text-center no-print">
-                    <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-primary hover:underline">
-                      अहवाल पहा <ChevronRight size={11} />
-                    </span>
-                  </td>
-                </tr>
-              ))}
+                        <span className="text-slate-400">-</span>
+                      )}
+                    </td>
+                    <td className="border border-slate-900 py-[2px] px-1.5 text-right font-mono font-bold text-amber-950 bg-amber-50/40 whitespace-nowrap">
+                      <span>₹ {fmtCurrency(m.glOpeningTotal)}</span>
+                      {m.moduleKey === 'branch-ledger' && <span className="ml-1 text-[8.5px] font-normal text-emerald-800">(Cr)</span>}
+                    </td>
+                    <td className="border border-slate-900 py-[2px] px-1.5 text-right font-mono font-bold whitespace-nowrap">
+                      {!m.hasGlComparison ? (
+                        <span className="text-[9.5px] text-slate-500 font-sans">थेट GL</span>
+                      ) : m.isMatched ? (
+                        <span className="text-emerald-700">✓ ₹ 0.00</span>
+                      ) : (
+                        <span className="text-rose-700">₹ {fmtCurrency(m.difference)}</span>
+                      )}
+                    </td>
+                    <td className="border border-slate-900 py-[2px] px-1.5 text-center whitespace-nowrap no-print">
+                      <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-primary hover:underline">
+                        अहवाल पहा <ChevronRight size={11} />
+                      </span>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -2067,46 +2073,79 @@ const OpeningBalanceReportsMaster: React.FC = () => {
         const sumCur = filteredRows.reduce((s, r) => s + Number(r.currentBalance || 0), 0);
         return (
           <div className="overflow-x-auto">
-            <table className="cbs-table w-full border-collapse border border-slate-900 text-[11px]">
+            <table className="cbs-table cbs-single-row-table w-full border-collapse border border-slate-900 text-[10.5px] leading-tight">
               <thead>
-                <tr className="bg-slate-100 text-slate-900 font-bold text-center">
-                  <th className="border border-slate-900 py-1.5 px-1 w-[4%]">#</th>
-                  <th className="border border-slate-900 py-1.5 px-2">खाते क्र. / जुना क्र.</th>
-                  <th className="border border-slate-900 py-1.5 px-2 font-mono">CIF क्र.</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-left">खातेदाराचे नाव</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-left">योजना / लेजर</th>
-                  <th className="border border-slate-900 py-1.5 px-2">उघडल्याची तारीख</th>
-                  <th className="border border-slate-900 py-1.5 px-1">व्याज %</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-right bg-amber-50/70">सुरुवातीची शिल्लक (₹)</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-right">सध्याची शिल्लक (₹)</th>
-                  <th className="border border-slate-900 py-1.5 px-1.5">स्थिती</th>
+                <tr className="bg-slate-100 text-slate-900 font-bold text-center whitespace-nowrap">
+                  <th className="border border-slate-900 py-1 px-1 w-[3.5%]">#</th>
+                  <th className="border border-slate-900 py-1 px-1.5">खाते क्र.</th>
+                  <th className="border border-slate-900 py-1 px-1.5">जुना क्र.</th>
+                  <th className="border border-slate-900 py-1 px-1.5 font-mono">CIF क्र.</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-left">खातेदाराचे नाव</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-left">योजना / लेजर</th>
+                  <th className="border border-slate-900 py-1 px-1.5">उघडल्याची तारीख</th>
+                  <th className="border border-slate-900 py-1 px-1">व्याज %</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-right bg-amber-50/70">सुरुवातीची शिल्लक (₹)</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-right">सध्याची शिल्लक (₹)</th>
+                  <th className="border border-slate-900 py-1 px-1">स्थिती</th>
                 </tr>
               </thead>
               <tbody>
-                {filteredRows.map((r, i) => (
-                  <tr key={r.id || i} className="hover:bg-slate-50">
-                    <td className="border border-slate-900 py-1 px-1 text-center font-mono">{i + 1}</td>
-                    <td className="border border-slate-900 py-1 px-2 text-center font-mono">
-                      <span className="font-bold">{r.accountNo}</span>
-                      {r.legacyAccountNo && <div className="text-[9.5px] text-amber-900">जुना: {r.legacyAccountNo}</div>}
-                    </td>
-                    <td className="border border-slate-900 py-1 px-2 text-center font-mono font-bold text-[#5A1A14]">{r.cifNo || '-'}</td>
-                    <td className="border border-slate-900 py-1 px-2 font-semibold">{r.customerName}</td>
-                    <td className="border border-slate-900 py-1 px-2">{r.schemeName}</td>
-                    <td className="border border-slate-900 py-1 px-2 text-center font-mono">{fmtDateCell(r.openingDate)}</td>
-                    <td className="border border-slate-900 py-1 px-1 text-center font-mono">{r.interestRate}%</td>
-                    <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-emerald-800 bg-amber-50/30">{fmtCurrency(r.openingBalance)}</td>
-                    <td className="border border-slate-900 py-1 px-2 text-right font-mono font-semibold">{fmtCurrency(r.currentBalance)}</td>
-                    <td className="border border-slate-900 py-1 px-1.5 text-center text-[10px] font-bold">{r.status}</td>
-                  </tr>
-                ))}
+                {filteredRows.map((r, i) => {
+                  const statusTitle =
+                    r.currentStatus && r.currentStatus !== r.status
+                      ? `${r.status} (सध्या: ${r.currentStatus}${r.exitDate ? ` - ${fmtDateCell(r.exitDate)}` : ''})`
+                      : r.status;
+                  return (
+                    <tr key={r.id || i} className="hover:bg-amber-50/40 odd:bg-white even:bg-slate-50/35 leading-tight">
+                      <td className="border border-slate-900 py-[1.5px] px-1 text-center font-mono whitespace-nowrap">{i + 1}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono font-bold whitespace-nowrap">{r.accountNo}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono font-semibold text-amber-950 whitespace-nowrap">
+                        {r.legacyAccountNo || '-'}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono font-bold text-[#5A1A14] whitespace-nowrap">
+                        {r.cifNo || '-'}
+                      </td>
+                      <td
+                        className="border border-slate-900 py-[1.5px] px-1.5 font-semibold whitespace-nowrap max-w-[260px] truncate print:max-w-[230px] print:truncate"
+                        title={r.customerName}
+                      >
+                        {r.customerName}
+                      </td>
+                      <td
+                        className="border border-slate-900 py-[1.5px] px-1.5 whitespace-nowrap max-w-[150px] truncate print:max-w-[125px] print:truncate"
+                        title={r.schemeName}
+                      >
+                        {r.schemeName}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono whitespace-nowrap">
+                        {fmtDateCell(r.openingDate)}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1 text-center font-mono whitespace-nowrap">{r.interestRate}%</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono font-bold text-emerald-800 bg-amber-50/30 whitespace-nowrap">
+                        {fmtCurrency(r.openingBalance)}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono font-semibold whitespace-nowrap">
+                        {fmtCurrency(r.currentBalance)}
+                      </td>
+                      <td
+                        className="border border-slate-900 py-[1.5px] px-1 text-center text-[9.5px] font-bold whitespace-nowrap"
+                        title={statusTitle}
+                      >
+                        {r.status}
+                        {r.currentStatus && r.currentStatus !== r.status && (
+                          <span className="ml-0.5 text-[8.5px] text-rose-700 font-semibold">({r.currentStatus})</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
               <tfoot>
-                <tr className="bg-slate-100 font-bold border-t-2 border-slate-900">
-                  <td colSpan={7} className="border border-slate-900 py-1.5 px-2 text-right">एकूण बचत आरंभिक शिल्लक ({filteredRows.length} खाती):</td>
-                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-emerald-900 bg-amber-100/60">₹ {fmtCurrency(sumOb)}</td>
-                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-bold">₹ {fmtCurrency(sumCur)}</td>
-                  <td className="border border-slate-900 py-1.5 px-1"></td>
+                <tr className="bg-slate-100 font-bold border-t-2 border-slate-900 whitespace-nowrap">
+                  <td colSpan={8} className="border border-slate-900 py-1 px-2 text-right">एकूण बचत आरंभिक शिल्लक ({filteredRows.length} खाती):</td>
+                  <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-black text-emerald-900 bg-amber-100/60">₹ {fmtCurrency(sumOb)}</td>
+                  <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-bold">₹ {fmtCurrency(sumCur)}</td>
+                  <td className="border border-slate-900 py-1 px-1"></td>
                 </tr>
               </tfoot>
             </table>
@@ -2122,11 +2161,12 @@ const OpeningBalanceReportsMaster: React.FC = () => {
         const sumMat = filteredRows.reduce((s, r) => s + Number(r.maturityAmount || 0), 0);
         return (
           <div className="overflow-x-auto">
-            <table className="cbs-table w-full border-collapse border border-slate-900 text-[10.5px] leading-tight">
+            <table className="cbs-table cbs-single-row-table w-full border-collapse border border-slate-900 text-[10.5px] leading-tight">
               <thead>
                 <tr className="bg-slate-100 text-slate-900 font-bold text-center whitespace-nowrap">
                   <th className="border border-slate-900 py-1 px-1 w-7">#</th>
-                  <th className="border border-slate-900 py-1 px-1.5">पावती क्र. / जुनी</th>
+                  <th className="border border-slate-900 py-1 px-1.5">पावती क्र.</th>
+                  <th className="border border-slate-900 py-1 px-1.5">जुनी क्र.</th>
                   <th className="border border-slate-900 py-1 px-1.5 font-mono">CIF</th>
                   <th className="border border-slate-900 py-1 px-1.5 text-left">खातेदाराचे नाव</th>
                   <th className="border border-slate-900 py-1 px-1.5 text-left">योजना</th>
@@ -2142,55 +2182,52 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                 </tr>
               </thead>
               <tbody>
-                {filteredRows.map((r, i) => (
-                  <tr key={r.id || i} className="hover:bg-slate-50">
-                    <td className="border border-slate-900 py-0.5 px-1 text-center font-mono whitespace-nowrap">{i + 1}</td>
-                    <td className="border border-slate-900 py-0.5 px-1.5 text-center font-mono whitespace-nowrap">
-                      {r.legacyAccountNo ? (
-                        <>
-                          <div className="font-extrabold text-[#7C2418] text-[10.5px]">जुनी: {r.legacyAccountNo}</div>
-                          <div className="text-[9px] text-slate-600">{r.accountNo}</div>
-                        </>
-                      ) : (
-                        <span className="font-bold">{r.accountNo}</span>
-                      )}
-                    </td>
-                    <td className="border border-slate-900 py-0.5 px-1.5 text-center font-mono font-bold text-[#5A1A14] whitespace-nowrap">{r.cifNo || '-'}</td>
-                    <td className="border border-slate-900 py-0.5 px-1.5 font-semibold whitespace-nowrap max-w-[175px] truncate print:whitespace-normal print:max-w-none" title={r.customerName}>{r.customerName}</td>
-                    <td className="border border-slate-900 py-0.5 px-1.5 whitespace-nowrap">
-                      <div className="max-w-[145px] truncate print:whitespace-normal print:max-w-none" title={r.schemeName}>{r.schemeName}</div>
-                      <div className="text-[9px] text-slate-500 font-mono">
-                        {r.schemeCode ? `${r.schemeCode} • ` : ''}{r.isCompound ? 'चक्रवाढ (मुद्दलात)' : 'साधे (तरतूद)'}
-                      </div>
-                    </td>
-                    <td className="border border-slate-900 py-0.5 px-1 text-center font-mono whitespace-nowrap">{fmtDateCell(r.openingDate)}</td>
-                    <td className="border border-slate-900 py-0.5 px-1 text-center font-mono whitespace-nowrap">{r.interestRate}%</td>
-                    <td className="border border-slate-900 py-0.5 px-1.5 text-right font-mono font-bold text-slate-900 whitespace-nowrap">{fmtCurrency(r.depositAmount)}</td>
-                    <td className="border border-slate-900 py-0.5 px-1.5 text-right font-mono text-emerald-800 whitespace-nowrap">
-                      {Number(r.capitalizedInterest || 0) > 0 ? fmtCurrency(r.capitalizedInterest) : <span className="text-slate-400">0.00</span>}
-                    </td>
-                    <td className="border border-slate-900 py-0.5 px-1.5 text-right font-mono font-bold text-amber-950 bg-amber-50/30 whitespace-nowrap">{fmtCurrency(r.capitalizedTotal)}</td>
-                    <td className="border border-slate-900 py-0.5 px-1.5 text-right font-mono text-[#7C2418] whitespace-nowrap">
-                      {Number(r.provisionInterest || 0) > 0 ? fmtCurrency(r.provisionInterest) : <span className="text-slate-400">0.00</span>}
-                    </td>
-                    <td className="border border-slate-900 py-0.5 px-1 text-center font-mono whitespace-nowrap">{fmtDateCell(r.maturityDate)}</td>
-                    <td className="border border-slate-900 py-0.5 px-1.5 text-right font-mono whitespace-nowrap">{fmtCurrency(r.maturityAmount)}</td>
-                    <td className="border border-slate-900 py-0.5 px-1 text-center text-[9.5px] font-bold whitespace-nowrap">
-                      <div>{r.status}</div>
-                      {r.currentStatus && r.currentStatus !== r.status && (
-                        <div className="text-[8.5px] font-semibold text-rose-700">
-                          {r.exitDate
-                            ? `नंतर ${r.currentStatus === 'Renewed' ? 'नूतनीकरण' : 'बंद'}: ${fmtDateCell(r.exitDate)}`
-                            : `सध्या: ${r.currentStatus}`}
-                        </div>
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                {filteredRows.map((r, i) => {
+                  const schemeTitle = `${r.schemeCode ? `${r.schemeCode} - ` : ''}${r.schemeName} (${r.isCompound ? 'चक्रवाढ - मुद्दलात' : 'साधे - तरतूद'})`;
+                  const statusTitle =
+                    r.currentStatus && r.currentStatus !== r.status
+                      ? `${r.status} (${r.exitDate ? `नंतर ${r.currentStatus === 'Renewed' ? 'नूतनीकरण' : 'बंद'}: ${fmtDateCell(r.exitDate)}` : `सध्या: ${r.currentStatus}`})`
+                      : r.status;
+                  return (
+                    <tr key={r.id || i} className="hover:bg-amber-50/40 odd:bg-white even:bg-slate-50/35 leading-tight">
+                      <td className="border border-slate-900 py-[1.5px] px-1 text-center font-mono whitespace-nowrap">{i + 1}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono font-bold whitespace-nowrap">{r.accountNo}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono font-semibold text-[#7C2418] whitespace-nowrap">
+                        {r.legacyAccountNo || '-'}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono font-bold text-[#5A1A14] whitespace-nowrap">{r.cifNo || '-'}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 font-semibold whitespace-nowrap max-w-[175px] truncate print:max-w-[150px] print:truncate" title={r.customerName}>
+                        {r.customerName}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 whitespace-nowrap max-w-[145px] truncate print:max-w-[120px] print:truncate" title={schemeTitle}>
+                        <span>{r.schemeName}</span>
+                        <span className="ml-1 text-[8.5px] text-slate-500 font-mono">{r.isCompound ? '(चक्र.)' : '(साधे)'}</span>
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1 text-center font-mono whitespace-nowrap">{fmtDateCell(r.openingDate)}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1 text-center font-mono whitespace-nowrap">{r.interestRate}%</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono font-bold text-slate-900 whitespace-nowrap">{fmtCurrency(r.depositAmount)}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono text-emerald-800 whitespace-nowrap">
+                        {Number(r.capitalizedInterest || 0) > 0 ? fmtCurrency(r.capitalizedInterest) : <span className="text-slate-400">0.00</span>}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono font-bold text-amber-950 bg-amber-50/30 whitespace-nowrap">{fmtCurrency(r.capitalizedTotal)}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono text-[#7C2418] whitespace-nowrap">
+                        {Number(r.provisionInterest || 0) > 0 ? fmtCurrency(r.provisionInterest) : <span className="text-slate-400">0.00</span>}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1 text-center font-mono whitespace-nowrap">{fmtDateCell(r.maturityDate)}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono whitespace-nowrap">{fmtCurrency(r.maturityAmount)}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1 text-center text-[9.5px] font-bold whitespace-nowrap" title={statusTitle}>
+                        <span>{r.status}</span>
+                        {r.currentStatus && r.currentStatus !== r.status && (
+                          <span className="ml-0.5 text-[8.5px] font-semibold text-rose-700">({r.currentStatus})</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
               <tfoot>
                 <tr className="bg-slate-100 font-bold border-t-2 border-slate-900 whitespace-nowrap">
-                  <td colSpan={7} className="border border-slate-900 py-1 px-2 text-right">एकूण FD आरंभिक शिल्लक ({filteredRows.length} पावत्या):</td>
+                  <td colSpan={8} className="border border-slate-900 py-1 px-2 text-right">एकूण FD आरंभिक शिल्लक ({filteredRows.length} पावत्या):</td>
                   <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-black text-slate-950">₹ {fmtCurrency(sumDep)}</td>
                   <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-bold text-emerald-900">₹ {fmtCurrency(sumCapInt)}</td>
                   <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-black text-amber-950 bg-amber-100/60">₹ {fmtCurrency(sumCap)}</td>
@@ -2212,74 +2249,78 @@ const OpeningBalanceReportsMaster: React.FC = () => {
         const sumCur = filteredRows.reduce((s, r) => s + Number(r.currentBalance ?? 0), 0);
         return (
           <div className="overflow-x-auto">
-            <table className="cbs-table w-full border-collapse border border-slate-900 text-[11px]">
+            <table className="cbs-table cbs-single-row-table w-full border-collapse border border-slate-900 text-[10.5px] leading-tight">
               <thead>
-                <tr className="bg-slate-100 text-slate-900 font-bold text-center">
-                  <th className="border border-slate-900 py-1.5 px-1 w-[4%]">#</th>
-                  <th className="border border-slate-900 py-1.5 px-2">खाते क्र. / जुना</th>
-                  <th className="border border-slate-900 py-1.5 px-2 font-mono">CIF</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-left">खातेदाराचे नाव</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-left">योजना</th>
-                  <th className="border border-slate-900 py-1.5 px-2">सुरुवात / आरंभिक</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-right">मासिक हप्ता (₹)</th>
-                  <th className="border border-slate-900 py-1.5 px-1">आरंभिक हप्ते</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-right bg-amber-50/70">आरंभिक मुद्दल (₹)</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-right">सध्याची शिल्लक (₹)</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-right">साचलेले व्याज (₹)</th>
-                  <th className="border border-slate-900 py-1.5 px-2">मुदत तारीख</th>
-                  <th className="border border-slate-900 py-1.5 px-1">स्थिती</th>
+                <tr className="bg-slate-100 text-slate-900 font-bold text-center whitespace-nowrap">
+                  <th className="border border-slate-900 py-1 px-1 w-[3.5%]">#</th>
+                  <th className="border border-slate-900 py-1 px-1.5">खाते क्र.</th>
+                  <th className="border border-slate-900 py-1 px-1.5">जुना क्र.</th>
+                  <th className="border border-slate-900 py-1 px-1.5 font-mono">CIF</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-left">खातेदाराचे नाव</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-left">योजना</th>
+                  <th className="border border-slate-900 py-1 px-1.5">सुरुवात तारीख</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-right">मासिक हप्ता (₹)</th>
+                  <th className="border border-slate-900 py-1 px-1">हप्ते</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-right bg-amber-50/70">आरंभिक मुद्दल (₹)</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-right">सध्याची शिल्लक (₹)</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-right">साचलेले व्याज (₹)</th>
+                  <th className="border border-slate-900 py-1 px-1.5">मुदत तारीख</th>
+                  <th className="border border-slate-900 py-1 px-1">स्थिती</th>
                 </tr>
               </thead>
               <tbody>
-                {filteredRows.map((r, i) => (
-                  <tr key={r.id || i} className="hover:bg-slate-50">
-                    <td className="border border-slate-900 py-1 px-1 text-center font-mono">{i + 1}</td>
-                    <td className="border border-slate-900 py-1 px-2 text-center font-mono">
-                      <div className="font-extrabold text-[#7C2418] text-[11px]">
-                        {r.legacyAccountNo ? `जुना: ${r.legacyAccountNo}` : 'जुना: -'}
-                      </div>
-                      <div className="text-[9.5px] text-slate-600">{r.accountNo}</div>
-                    </td>
-                    <td className="border border-slate-900 py-1 px-2 text-center font-mono font-bold text-[#5A1A14]">{r.cifNo || '-'}</td>
-                    <td className="border border-slate-900 py-1 px-2 font-semibold">{r.customerName}</td>
-                    <td className="border border-slate-900 py-1 px-2">
-                      <div className="font-semibold text-slate-900">{r.schemeName}</div>
-                      {r.schemeCode && <div className="text-[9px] text-slate-500">{r.schemeCode}</div>}
-                    </td>
-                    <td className="border border-slate-900 py-1 px-2 text-center font-mono">
-                      <div>{fmtDateCell(r.openingDate)}</div>
-                      {r.asOfDate && r.asOfDate !== r.openingDate && (
-                        <div className="text-[9px] text-slate-500">OB: {fmtDateCell(r.asOfDate)}</div>
-                      )}
-                    </td>
-                    <td className="border border-slate-900 py-1 px-2 text-right font-mono">{fmtCurrency(r.installmentAmount)}</td>
-                    <td className="border border-slate-900 py-1 px-1 text-center font-mono">{r.paidInstallments}</td>
-                    <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-emerald-800 bg-amber-50/30">{fmtCurrency(r.depositAmount)}</td>
-                    <td className="border border-slate-900 py-1 px-2 text-right font-mono">{fmtCurrency(r.currentBalance ?? 0)}</td>
-                    <td className="border border-slate-900 py-1 px-2 text-right font-mono text-[#7C2418]">{fmtCurrency(r.legacyAccruedInt)}</td>
-                    <td className="border border-slate-900 py-1 px-2 text-center font-mono">{fmtDateCell(r.maturityDate)}</td>
-                    <td className="border border-slate-900 py-1 px-1 text-center text-[10px] font-bold">
-                      <div>{r.status}</div>
-                      {r.currentStatus && r.currentStatus !== r.status && (
-                        <div className="text-[8.5px] font-semibold text-rose-700">
-                          {r.exitDate
-                            ? `नंतर ${r.currentStatus === 'Renewed' ? 'नूतनीकरण' : 'बंद'}: ${fmtDateCell(r.exitDate)}`
-                            : `सध्या: ${r.currentStatus}`}
-                        </div>
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                {filteredRows.map((r, i) => {
+                  const schemeTitle = r.schemeCode ? `${r.schemeCode} - ${r.schemeName}` : r.schemeName;
+                  const dateTitle =
+                    r.asOfDate && r.asOfDate !== r.openingDate
+                      ? `सुरुवात: ${fmtDateCell(r.openingDate)} | OB अखेर: ${fmtDateCell(r.asOfDate)}`
+                      : fmtDateCell(r.openingDate);
+                  const statusTitle =
+                    r.currentStatus && r.currentStatus !== r.status
+                      ? `${r.status} (${r.exitDate ? `नंतर ${r.currentStatus === 'Renewed' ? 'नूतनीकरण' : 'बंद'}: ${fmtDateCell(r.exitDate)}` : `सध्या: ${r.currentStatus}`})`
+                      : r.status;
+                  return (
+                    <tr key={r.id || i} className="hover:bg-amber-50/40 odd:bg-white even:bg-slate-50/35 leading-tight">
+                      <td className="border border-slate-900 py-[1.5px] px-1 text-center font-mono whitespace-nowrap">{i + 1}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono font-bold whitespace-nowrap">{r.accountNo}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono font-semibold text-[#7C2418] whitespace-nowrap">
+                        {r.legacyAccountNo || '-'}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono font-bold text-[#5A1A14] whitespace-nowrap">{r.cifNo || '-'}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 font-semibold whitespace-nowrap max-w-[185px] truncate print:max-w-[160px] print:truncate" title={r.customerName}>
+                        {r.customerName}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 whitespace-nowrap max-w-[130px] truncate print:max-w-[110px] print:truncate" title={schemeTitle}>
+                        {r.schemeName}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono whitespace-nowrap" title={dateTitle}>
+                        {fmtDateCell(r.openingDate)}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono whitespace-nowrap">{fmtCurrency(r.installmentAmount)}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1 text-center font-mono whitespace-nowrap">{r.paidInstallments}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono font-bold text-emerald-800 bg-amber-50/30 whitespace-nowrap">{fmtCurrency(r.depositAmount)}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono whitespace-nowrap">{fmtCurrency(r.currentBalance ?? 0)}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono text-[#7C2418] whitespace-nowrap">{fmtCurrency(r.legacyAccruedInt)}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono whitespace-nowrap">{fmtDateCell(r.maturityDate)}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1 text-center text-[9.5px] font-bold whitespace-nowrap" title={statusTitle}>
+                        <span>{r.status}</span>
+                        {r.currentStatus && r.currentStatus !== r.status && (
+                          <span className="ml-0.5 text-[8.5px] font-semibold text-rose-700">({r.currentStatus})</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
               <tfoot>
-                <tr className="bg-slate-100 font-bold border-t-2 border-slate-900">
-                  <td colSpan={6} className="border border-slate-900 py-1.5 px-2 text-right">एकूण RD आरंभिक शिल्लक ({filteredRows.length} खाती):</td>
-                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono">₹ {fmtCurrency(sumInst)}</td>
-                  <td className="border border-slate-900 py-1.5 px-1"></td>
-                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-emerald-900 bg-amber-100/60">₹ {fmtCurrency(sumDep)}</td>
-                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-bold">₹ {fmtCurrency(sumCur)}</td>
-                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-bold text-[#7C2418]">₹ {fmtCurrency(sumInt)}</td>
-                  <td colSpan={2} className="border border-slate-900 py-1.5 px-1"></td>
+                <tr className="bg-slate-100 font-bold border-t-2 border-slate-900 whitespace-nowrap">
+                  <td colSpan={7} className="border border-slate-900 py-1 px-2 text-right">एकूण RD आरंभिक शिल्लक ({filteredRows.length} खाती):</td>
+                  <td className="border border-slate-900 py-1 px-1.5 text-right font-mono">₹ {fmtCurrency(sumInst)}</td>
+                  <td className="border border-slate-900 py-1 px-1"></td>
+                  <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-black text-emerald-900 bg-amber-100/60">₹ {fmtCurrency(sumDep)}</td>
+                  <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-bold">₹ {fmtCurrency(sumCur)}</td>
+                  <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-bold text-[#7C2418]">₹ {fmtCurrency(sumInt)}</td>
+                  <td colSpan={2} className="border border-slate-900 py-1 px-1"></td>
                 </tr>
               </tfoot>
             </table>
@@ -2292,68 +2333,71 @@ const OpeningBalanceReportsMaster: React.FC = () => {
         const sumCur = filteredRows.reduce((s, r) => s + Number(r.currentBalance ?? 0), 0);
         return (
           <div className="overflow-x-auto">
-            <table className="cbs-table w-full border-collapse border border-slate-900 text-[11px]">
+            <table className="cbs-table cbs-single-row-table w-full border-collapse border border-slate-900 text-[10.5px] leading-tight">
               <thead>
-                <tr className="bg-slate-100 text-slate-900 font-bold text-center">
-                  <th className="border border-slate-900 py-1.5 px-1 w-[4%]">#</th>
-                  <th className="border border-slate-900 py-1.5 px-2">खाते क्र. / जुना</th>
-                  <th className="border border-slate-900 py-1.5 px-2 font-mono">CIF</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-left">खातेदाराचे नाव</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-left">एजंट नाव</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-left">योजना</th>
-                  <th className="border border-slate-900 py-1.5 px-2">अखेर तारीख</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-right bg-amber-50/70">स्थलांतरित शिल्लक (₹)</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-right">सध्याची शिल्लक (₹)</th>
-                  <th className="border border-slate-900 py-1.5 px-1.5">स्थिती</th>
+                <tr className="bg-slate-100 text-slate-900 font-bold text-center whitespace-nowrap">
+                  <th className="border border-slate-900 py-1 px-1 w-[3.5%]">#</th>
+                  <th className="border border-slate-900 py-1 px-1.5">खाते क्र.</th>
+                  <th className="border border-slate-900 py-1 px-1.5">जुना क्र.</th>
+                  <th className="border border-slate-900 py-1 px-1.5 font-mono">CIF</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-left">खातेदाराचे नाव</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-left">एजंट नाव</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-left">योजना</th>
+                  <th className="border border-slate-900 py-1 px-1.5">अखेर तारीख</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-right bg-amber-50/70">स्थलांतरित शिल्लक (₹)</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-right">सध्याची शिल्लक (₹)</th>
+                  <th className="border border-slate-900 py-1 px-1">स्थिती</th>
                 </tr>
               </thead>
               <tbody>
-                {filteredRows.map((r, i) => (
-                  <tr key={r.id || i} className="hover:bg-slate-50">
-                    <td className="border border-slate-900 py-1 px-1 text-center font-mono">{i + 1}</td>
-                    <td className="border border-slate-900 py-1 px-2 text-center font-mono">
-                      {r.legacyAccountNo ? (
-                        <>
-                          <div className="font-extrabold text-[#7C2418] text-[11px]">जुना: {r.legacyAccountNo}</div>
-                          <div className="text-[9.5px] text-slate-600">{r.accountNo}</div>
-                        </>
-                      ) : (
-                        <span className="font-bold">{r.accountNo}</span>
-                      )}
-                    </td>
-                    <td className="border border-slate-900 py-1 px-2 text-center font-mono font-bold text-[#5A1A14]">{r.cifNo || '-'}</td>
-                    <td className="border border-slate-900 py-1 px-2 font-semibold">{r.customerName}</td>
-                    <td className="border border-slate-900 py-1 px-2">{r.agentName}</td>
-                    <td className="border border-slate-900 py-1 px-2">
-                      <div>{r.schemeName}</div>
-                      {r.schemeCode && <div className="text-[9.5px] font-mono text-slate-500">{r.schemeCode}</div>}
-                    </td>
-                    <td className="border border-slate-900 py-1 px-2 text-center font-mono text-[10px]">
-                      <div>{fmtDateCell(r.asOfDate)}</div>
-                      {r.openingDate && r.openingDate !== r.asOfDate && (
-                        <div className="text-[9px] text-slate-500">उघडले: {fmtDateCell(r.openingDate)}</div>
-                      )}
-                    </td>
-                    <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-emerald-800 bg-amber-50/30">{fmtCurrency(r.openingBalance)}</td>
-                    <td className="border border-slate-900 py-1 px-2 text-right font-mono">{fmtCurrency(r.currentBalance ?? 0)}</td>
-                    <td className="border border-slate-900 py-1 px-1.5 text-center text-[10px] font-bold">
-                      <div>{r.status}</div>
-                      {r.currentStatus && r.currentStatus !== r.status && (
-                        <div className="text-[9px] font-semibold text-rose-700">सध्या: {r.currentStatus}</div>
-                      )}
-                      {r.exitDate && (
-                        <div className="text-[8.5px] font-mono text-slate-600">नंतर बंद: {fmtDateCell(r.exitDate)}</div>
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                {filteredRows.map((r, i) => {
+                  const schemeTitle = r.schemeCode ? `${r.schemeCode} - ${r.schemeName}` : r.schemeName;
+                  const dateTitle =
+                    r.openingDate && r.openingDate !== r.asOfDate
+                      ? `अखेर: ${fmtDateCell(r.asOfDate)} | उघडले: ${fmtDateCell(r.openingDate)}`
+                      : fmtDateCell(r.asOfDate);
+                  const statusTitle =
+                    r.currentStatus && r.currentStatus !== r.status
+                      ? `${r.status} (सध्या: ${r.currentStatus}${r.exitDate ? ` | बंद: ${fmtDateCell(r.exitDate)}` : ''})`
+                      : r.status;
+                  return (
+                    <tr key={r.id || i} className="hover:bg-amber-50/40 odd:bg-white even:bg-slate-50/35 leading-tight">
+                      <td className="border border-slate-900 py-[1.5px] px-1 text-center font-mono whitespace-nowrap">{i + 1}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono font-bold whitespace-nowrap">{r.accountNo}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono font-semibold text-[#7C2418] whitespace-nowrap">
+                        {r.legacyAccountNo || '-'}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono font-bold text-[#5A1A14] whitespace-nowrap">{r.cifNo || '-'}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 font-semibold whitespace-nowrap max-w-[210px] truncate print:max-w-[180px] print:truncate" title={r.customerName}>
+                        {r.customerName}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 whitespace-nowrap max-w-[150px] truncate print:max-w-[130px] print:truncate" title={r.agentName}>
+                        {r.agentName}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 whitespace-nowrap max-w-[130px] truncate print:max-w-[110px] print:truncate" title={schemeTitle}>
+                        {r.schemeName}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono whitespace-nowrap" title={dateTitle}>
+                        {fmtDateCell(r.asOfDate)}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono font-bold text-emerald-800 bg-amber-50/30 whitespace-nowrap">{fmtCurrency(r.openingBalance)}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono whitespace-nowrap">{fmtCurrency(r.currentBalance ?? 0)}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1 text-center text-[9.5px] font-bold whitespace-nowrap" title={statusTitle}>
+                        <span>{r.status}</span>
+                        {r.currentStatus && r.currentStatus !== r.status && (
+                          <span className="ml-0.5 text-[8.5px] font-semibold text-rose-700">({r.currentStatus})</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
               <tfoot>
-                <tr className="bg-slate-100 font-bold border-t-2 border-slate-900">
-                  <td colSpan={7} className="border border-slate-900 py-1.5 px-2 text-right">एकूण पिग्मी आरंभिक शिल्लक ({filteredRows.length} खाती):</td>
-                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-emerald-900 bg-amber-100/60">₹ {fmtCurrency(sumOb)}</td>
-                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-bold">₹ {fmtCurrency(sumCur)}</td>
-                  <td className="border border-slate-900 py-1.5 px-1"></td>
+                <tr className="bg-slate-100 font-bold border-t-2 border-slate-900 whitespace-nowrap">
+                  <td colSpan={8} className="border border-slate-900 py-1 px-2 text-right">एकूण पिग्मी आरंभिक शिल्लक ({filteredRows.length} खाती):</td>
+                  <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-black text-emerald-900 bg-amber-100/60">₹ {fmtCurrency(sumOb)}</td>
+                  <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-bold">₹ {fmtCurrency(sumCur)}</td>
+                  <td className="border border-slate-900 py-1 px-1"></td>
                 </tr>
               </tfoot>
             </table>
@@ -2373,21 +2417,23 @@ const OpeningBalanceReportsMaster: React.FC = () => {
         );
         return (
           <div className="overflow-x-auto">
-            <table className="cbs-table w-full border-collapse border border-slate-900 text-[11px]">
+            <table className="cbs-table cbs-single-row-table w-full border-collapse border border-slate-900 text-[10.5px] leading-tight">
               <thead>
-                <tr className="bg-slate-100 text-slate-900 font-bold text-center">
-                  <th className="border border-slate-900 py-1.5 px-1 w-[3%]">#</th>
-                  <th className="border border-slate-900 py-1.5 px-2">कर्ज क्र. / जुना</th>
-                  <th className="border border-slate-900 py-1.5 px-1.5 font-mono">CIF</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-left">कर्जदाराचे नाव</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-left">कर्ज योजना</th>
-                  <th className="border border-slate-900 py-1.5 px-1.5">वाटप / मुदत</th>
-                  <th className="border border-slate-900 py-1.5 px-1">दर %</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-right bg-amber-50/70">आरंभिक मुद्दल (₹)</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-right">सध्याची मुद्दल (₹)</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-right">व्याज + दंड बाकी (₹)</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-right bg-rose-50/60">एकूण आरंभिक (₹)</th>
-                  <th className="border border-slate-900 py-1.5 px-1">स्थिती</th>
+                <tr className="bg-slate-100 text-slate-900 font-bold text-center whitespace-nowrap">
+                  <th className="border border-slate-900 py-1 px-1 w-[3%]">#</th>
+                  <th className="border border-slate-900 py-1 px-1.5">कर्ज क्र.</th>
+                  <th className="border border-slate-900 py-1 px-1.5">जुना क्र.</th>
+                  <th className="border border-slate-900 py-1 px-1.5 font-mono">CIF</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-left">कर्जदाराचे नाव</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-left">कर्ज योजना</th>
+                  <th className="border border-slate-900 py-1 px-1">वाटप तारीख</th>
+                  <th className="border border-slate-900 py-1 px-1">मुदत तारीख</th>
+                  <th className="border border-slate-900 py-1 px-1">दर %</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-right bg-amber-50/70">आरंभिक मुद्दल (₹)</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-right">सध्याची मुद्दल (₹)</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-right">व्याज + दंड (₹)</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-right bg-rose-50/60">एकूण आरंभिक (₹)</th>
+                  <th className="border border-slate-900 py-1 px-1">स्थिती</th>
                 </tr>
               </thead>
               <tbody>
@@ -2396,58 +2442,65 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                   const rowOvInt = Number(r.overdueBalance || 0);
                   const rowIntTot = rowRegInt + rowOvInt;
                   const rowTotal = Number(r.principalBalance || 0) + rowIntTot;
+                  const schemeTitle = [r.loanCode, r.schemeName, r.loanType && r.loanType !== r.schemeName ? r.loanType : '']
+                    .filter(Boolean)
+                    .join(' • ');
+                  const prinTitle =
+                    Number(r.capitalizedInterest || 0) > 0
+                      ? `शुद्ध मुद्दल: ₹${fmtCurrency(r.purePrincipalBalance)} | समाविष्ट व्याज: ₹${fmtCurrency(r.capitalizedInterest)}`
+                      : undefined;
+                  const intTitle =
+                    rowOvInt > 0
+                      ? `नियमित व्याज: ₹${fmtCurrency(rowRegInt)} | दंड/थकीत: ₹${fmtCurrency(rowOvInt)}`
+                      : undefined;
+                  const statusTitle = [
+                    r.status,
+                    r.npaClassification && r.npaClassification !== 'Standard' ? `NPA: ${r.npaClassification}` : '',
+                    r.currentStatus && r.currentStatus !== r.status ? `सध्या: ${r.currentStatus}` : '',
+                    r.exitDate ? `बंद: ${fmtDateCell(r.exitDate)}` : ''
+                  ]
+                    .filter(Boolean)
+                    .join(' | ');
                   return (
-                    <tr key={r.id || i} className="hover:bg-slate-50">
-                      <td className="border border-slate-900 py-1 px-1 text-center font-mono">{i + 1}</td>
-                      <td className="border border-slate-900 py-1 px-2 text-center font-mono">
-                        <div className="font-extrabold text-[#7C2418] text-[11px]">
-                          {r.legacyAccountNo ? `जुना: ${r.legacyAccountNo}` : 'जुना: -'}
-                        </div>
-                        <div className="text-[9.5px] text-slate-600">{r.accountNo}</div>
+                    <tr key={r.id || i} className="hover:bg-amber-50/40 odd:bg-white even:bg-slate-50/35 leading-tight">
+                      <td className="border border-slate-900 py-[1.5px] px-1 text-center font-mono whitespace-nowrap">{i + 1}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono font-bold whitespace-nowrap">{r.accountNo}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono font-semibold text-[#7C2418] whitespace-nowrap">
+                        {r.legacyAccountNo || '-'}
                       </td>
-                      <td className="border border-slate-900 py-1 px-1.5 text-center font-mono font-bold text-[#5A1A14]">{r.cifNo || '-'}</td>
-                      <td className="border border-slate-900 py-1 px-2 font-semibold">{r.customerName}</td>
-                      <td className="border border-slate-900 py-1 px-2">
-                        <div className="font-semibold text-slate-900">{r.schemeName}</div>
-                        {(r.loanCode || (r.loanType && r.loanType !== r.schemeName)) && (
-                          <div className="text-[9px] text-slate-500">
-                            {[r.loanCode, r.loanType && r.loanType !== r.schemeName ? r.loanType : ''].filter(Boolean).join(' • ')}
-                          </div>
-                        )}
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono font-bold text-[#5A1A14] whitespace-nowrap">{r.cifNo || '-'}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 font-semibold whitespace-nowrap max-w-[180px] truncate print:max-w-[155px] print:truncate" title={r.customerName}>
+                        {r.customerName}
                       </td>
-                      <td className="border border-slate-900 py-1 px-1.5 text-center font-mono">
-                        <div>{fmtDateCell(r.disbursementDate || r.openingDate)}</div>
-                        {r.maturityDate && <div className="text-[9px] text-slate-500">मुदत: {fmtDateCell(r.maturityDate)}</div>}
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 whitespace-nowrap max-w-[130px] truncate print:max-w-[110px] print:truncate" title={schemeTitle}>
+                        {r.schemeName}
                       </td>
-                      <td className="border border-slate-900 py-1 px-1 text-center font-mono">{r.interestRate}%</td>
-                      <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-amber-950 bg-amber-50/30">
-                        <div>{fmtCurrency(r.principalBalance)}</div>
-                        {Number(r.capitalizedInterest || 0) > 0 && (
-                          <div className="text-[8.5px] font-normal text-slate-600">
-                            शुद्ध: {fmtCurrency(r.purePrincipalBalance)} | व्याज: {fmtCurrency(r.capitalizedInterest)}
-                          </div>
-                        )}
+                      <td className="border border-slate-900 py-[1.5px] px-1 text-center font-mono whitespace-nowrap">
+                        {fmtDateCell(r.disbursementDate || r.openingDate)}
                       </td>
-                      <td className="border border-slate-900 py-1 px-2 text-right font-mono">{fmtCurrency(r.currentPrincipalBalance ?? r.principalBalance)}</td>
-                      <td className="border border-slate-900 py-1 px-2 text-right font-mono">
-                        <div>{fmtCurrency(rowIntTot)}</div>
-                        {rowOvInt > 0 && (
-                          <div className="text-[8.5px] text-rose-700">
-                            व्याज: {fmtCurrency(rowRegInt)} | दंड: {fmtCurrency(rowOvInt)}
-                          </div>
-                        )}
+                      <td className="border border-slate-900 py-[1.5px] px-1 text-center font-mono whitespace-nowrap">
+                        {fmtDateCell(r.maturityDate)}
                       </td>
-                      <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-rose-800 bg-rose-50/30">{fmtCurrency(rowTotal)}</td>
-                      <td className="border border-slate-900 py-1 px-1 text-center text-[10px] font-bold">
-                        <div>{r.status}</div>
+                      <td className="border border-slate-900 py-[1.5px] px-1 text-center font-mono whitespace-nowrap">{r.interestRate}%</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono font-bold text-amber-950 bg-amber-50/30 whitespace-nowrap" title={prinTitle}>
+                        {fmtCurrency(r.principalBalance)}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono whitespace-nowrap">
+                        {fmtCurrency(r.currentPrincipalBalance ?? r.principalBalance)}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono whitespace-nowrap" title={intTitle}>
+                        {fmtCurrency(rowIntTot)}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono font-bold text-rose-800 bg-rose-50/30 whitespace-nowrap">
+                        {fmtCurrency(rowTotal)}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1 text-center text-[9.5px] font-bold whitespace-nowrap" title={statusTitle}>
+                        <span>{r.status}</span>
                         {r.npaClassification && r.npaClassification !== 'Standard' && (
-                          <div className="text-[8.5px] text-rose-700 font-extrabold">{r.npaClassification}</div>
+                          <span className="ml-0.5 text-[8.5px] text-rose-700 font-extrabold">({r.npaClassification})</span>
                         )}
                         {r.currentStatus && r.currentStatus !== r.status && (
-                          <div className="text-[8.5px] text-slate-500 font-normal">सध्या: {r.currentStatus}</div>
-                        )}
-                        {r.exitDate && (
-                          <div className="text-[8.5px] font-mono text-slate-600 font-normal">नंतर बंद: {fmtDateCell(r.exitDate)}</div>
+                          <span className="ml-0.5 text-[8.5px] text-slate-600 font-semibold">({r.currentStatus})</span>
                         )}
                       </td>
                     </tr>
@@ -2455,20 +2508,18 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                 })}
               </tbody>
               <tfoot>
-                <tr className="bg-slate-100 font-bold border-t-2 border-slate-900">
-                  <td colSpan={7} className="border border-slate-900 py-1.5 px-2 text-right">एकूण कर्ज आरंभिक शिल्लक ({filteredRows.length} खाती):</td>
-                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-amber-950 bg-amber-100/60">₹ {fmtCurrency(sumPrin)}</td>
-                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-bold">₹ {fmtCurrency(sumCurPrin)}</td>
-                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono">
-                    <div>₹ {fmtCurrency(sumInt)}</div>
-                    {sumOvInt > 0 && (
-                      <div className="text-[8.5px] font-normal text-rose-800">
-                        व्याज ₹{fmtCurrency(sumRegInt)} + दंड ₹{fmtCurrency(sumOvInt)}
-                      </div>
-                    )}
+                <tr className="bg-slate-100 font-bold border-t-2 border-slate-900 whitespace-nowrap">
+                  <td colSpan={9} className="border border-slate-900 py-1 px-2 text-right">एकूण कर्ज आरंभिक शिल्लक ({filteredRows.length} खाती):</td>
+                  <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-black text-amber-950 bg-amber-100/60">₹ {fmtCurrency(sumPrin)}</td>
+                  <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-bold">₹ {fmtCurrency(sumCurPrin)}</td>
+                  <td
+                    className="border border-slate-900 py-1 px-1.5 text-right font-mono font-bold"
+                    title={sumOvInt > 0 ? `व्याज ₹${fmtCurrency(sumRegInt)} + दंड ₹${fmtCurrency(sumOvInt)}` : undefined}
+                  >
+                    ₹ {fmtCurrency(sumInt)}
                   </td>
-                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-rose-900 bg-rose-100/60">₹ {fmtCurrency(sumTot)}</td>
-                  <td className="border border-slate-900 py-1.5 px-1"></td>
+                  <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-black text-rose-900 bg-rose-100/60">₹ {fmtCurrency(sumTot)}</td>
+                  <td className="border border-slate-900 py-1 px-1"></td>
                 </tr>
               </tfoot>
             </table>
@@ -2483,68 +2534,83 @@ const OpeningBalanceReportsMaster: React.FC = () => {
         const sumDiv = filteredRows.reduce((s, r) => s + Number(r.dividendPayable || 0), 0);
         return (
           <div className="overflow-x-auto">
-            <table className="cbs-table w-full border-collapse border border-slate-900 text-[10.5px]">
+            <table className="cbs-table cbs-single-row-table w-full border-collapse border border-slate-900 text-[10.5px] leading-tight">
               <thead>
-                <tr className="bg-slate-100 text-slate-900 font-bold text-center">
-                  <th className="border border-slate-900 py-1.5 px-1 w-[3%]">#</th>
-                  <th className="border border-slate-900 py-1.5 px-1.5">सभासद / जुना क्र.</th>
-                  <th className="border border-slate-900 py-1.5 px-1.5 font-mono">CIF</th>
-                  <th className="border border-slate-900 py-1.5 px-1.5 text-left">सभासद नाव</th>
-                  <th className="border border-slate-900 py-1.5 px-1.5">प्रमाणपत्र क्र.</th>
-                  <th className="border border-slate-900 py-1.5 px-1.5">शेअर क्र.</th>
-                  <th className="border border-slate-900 py-1.5 px-1 text-right">संख्या</th>
-                  <th className="border border-slate-900 py-1.5 px-1 text-right">दर्शनी (₹)</th>
-                  <th className="border border-slate-900 py-1.5 px-1.5 text-right bg-amber-50/70">आरंभिक भांडवल (₹)</th>
-                  <th className="border border-slate-900 py-1.5 px-1.5 text-right">सध्याची शिल्लक (₹)</th>
-                  <th className="border border-slate-900 py-1.5 px-1.5 text-right">देय लाभांश (₹)</th>
-                  <th className="border border-slate-900 py-1.5 px-1.5">दिनांक</th>
-                  <th className="border border-slate-900 py-1.5 px-1">स्थिती</th>
+                <tr className="bg-slate-100 text-slate-900 font-bold text-center whitespace-nowrap">
+                  <th className="border border-slate-900 py-1 px-1 w-[3%]">#</th>
+                  <th className="border border-slate-900 py-1 px-1.5">सभासद क्र.</th>
+                  <th className="border border-slate-900 py-1 px-1.5">जुना क्र.</th>
+                  <th className="border border-slate-900 py-1 px-1.5 font-mono">CIF</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-left">सभासद नाव</th>
+                  <th className="border border-slate-900 py-1 px-1.5">प्रमाणपत्र क्र.</th>
+                  <th className="border border-slate-900 py-1 px-1.5">शेअर क्र.</th>
+                  <th className="border border-slate-900 py-1 px-1 text-right">संख्या</th>
+                  <th className="border border-slate-900 py-1 px-1 text-right">दर्शनी (₹)</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-right bg-amber-50/70">आरंभिक भांडवल (₹)</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-right">सध्याची शिल्लक (₹)</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-right">देय लाभांश (₹)</th>
+                  <th className="border border-slate-900 py-1 px-1.5">दिनांक</th>
+                  <th className="border border-slate-900 py-1 px-1">स्थिती</th>
                 </tr>
               </thead>
               <tbody>
-                {filteredRows.map((r, i) => (
-                  <tr key={r.id || i} className="hover:bg-slate-50">
-                    <td className="border border-slate-900 py-1 px-1 text-center font-mono">{i + 1}</td>
-                    <td className="border border-slate-900 py-1 px-1.5 text-center font-mono">
-                      <span className="font-bold">{r.memberCode || r.accountNo}</span>
-                      {r.legacyMemberNo && <div className="text-[9px] text-amber-900">जुना: {r.legacyMemberNo}</div>}
-                    </td>
-                    <td className="border border-slate-900 py-1 px-1.5 text-center font-mono font-bold text-[#5A1A14]">{r.cifNo || '-'}</td>
-                    <td className="border border-slate-900 py-1 px-1.5 font-semibold">
-                      <div>{r.customerName}</div>
-                      {r.membershipType && r.membershipType !== 'Regular' && (
-                        <div className="text-[9px] text-slate-600 font-normal">({r.membershipType})</div>
-                      )}
-                    </td>
-                    <td className="border border-slate-900 py-1 px-1.5 text-center font-mono">{r.certificateNo || '-'}</td>
-                    <td className="border border-slate-900 py-1 px-1.5 text-center font-mono">{r.shareRange || '-'}</td>
-                    <td className="border border-slate-900 py-1 px-1 text-right font-mono font-bold">{r.shareCount}</td>
-                    <td className="border border-slate-900 py-1 px-1 text-right font-mono text-slate-700">{fmtCurrency(r.faceValue)}</td>
-                    <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-bold text-emerald-800 bg-amber-50/30">{fmtCurrency(r.shareAmount)}</td>
-                    <td className="border border-slate-900 py-1 px-1.5 text-right font-mono text-slate-800">{fmtCurrency(r.currentShareAmount ?? r.shareAmount)}</td>
-                    <td className="border border-slate-900 py-1 px-1.5 text-right font-mono text-[#7C2418]">{fmtCurrency(r.dividendPayable)}</td>
-                    <td className="border border-slate-900 py-1 px-1.5 text-center font-mono">{fmtDateCell(r.openingDate)}</td>
-                    <td className="border border-slate-900 py-1 px-1 text-center text-[9.5px] font-bold">
-                      <span className={r.status === 'Active' ? 'text-emerald-700' : 'text-rose-700'}>{r.status || 'Active'}</span>
-                      {r.currentStatus && r.currentStatus !== r.status && (
-                        <div className="text-[8.5px] text-slate-500 font-normal">सध्या: {r.currentStatus}</div>
-                      )}
-                      {r.exitDate && (
-                        <div className="text-[8.5px] font-mono text-slate-600 font-normal">नंतर बंद: {fmtDateCell(r.exitDate)}</div>
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                {filteredRows.map((r, i) => {
+                  const nameTitle =
+                    r.membershipType && r.membershipType !== 'Regular'
+                      ? `${r.customerName} (${r.membershipType})`
+                      : r.customerName;
+                  const statusTitle = [
+                    r.status || 'Active',
+                    r.currentStatus && r.currentStatus !== r.status ? `सध्या: ${r.currentStatus}` : '',
+                    r.exitDate ? `बंद: ${fmtDateCell(r.exitDate)}` : ''
+                  ]
+                    .filter(Boolean)
+                    .join(' | ');
+                  return (
+                    <tr key={r.id || i} className="hover:bg-amber-50/40 odd:bg-white even:bg-slate-50/35 leading-tight">
+                      <td className="border border-slate-900 py-[1.5px] px-1 text-center font-mono whitespace-nowrap">{i + 1}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono font-bold whitespace-nowrap">
+                        {r.memberCode || r.accountNo}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono font-semibold text-amber-950 whitespace-nowrap">
+                        {r.legacyMemberNo || '-'}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono font-bold text-[#5A1A14] whitespace-nowrap">{r.cifNo || '-'}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 font-semibold whitespace-nowrap max-w-[185px] truncate print:max-w-[160px] print:truncate" title={nameTitle}>
+                        <span>{r.customerName}</span>
+                        {r.membershipType && r.membershipType !== 'Regular' && (
+                          <span className="ml-1 text-[8.5px] text-slate-500 font-normal">({r.membershipType})</span>
+                        )}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono whitespace-nowrap">{r.certificateNo || '-'}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono whitespace-nowrap max-w-[95px] truncate print:max-w-[85px] print:truncate" title={r.shareRange || '-'}>
+                        {r.shareRange || '-'}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1 text-right font-mono font-bold whitespace-nowrap">{r.shareCount}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1 text-right font-mono text-slate-700 whitespace-nowrap">{fmtCurrency(r.faceValue)}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono font-bold text-emerald-800 bg-amber-50/30 whitespace-nowrap">{fmtCurrency(r.shareAmount)}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono text-slate-800 whitespace-nowrap">{fmtCurrency(r.currentShareAmount ?? r.shareAmount)}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono text-[#7C2418] whitespace-nowrap">{fmtCurrency(r.dividendPayable)}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono whitespace-nowrap">{fmtDateCell(r.openingDate)}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1 text-center text-[9.5px] font-bold whitespace-nowrap" title={statusTitle}>
+                        <span className={r.status === 'Active' ? 'text-emerald-700' : 'text-rose-700'}>{r.status || 'Active'}</span>
+                        {r.currentStatus && r.currentStatus !== r.status && (
+                          <span className="ml-0.5 text-[8.5px] text-slate-600 font-semibold">({r.currentStatus})</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
               <tfoot>
-                <tr className="bg-slate-100 font-bold border-t-2 border-slate-900">
-                  <td colSpan={6} className="border border-slate-900 py-1.5 px-2 text-right">एकूण भाग भांडवल ({filteredRows.length} सभासद):</td>
-                  <td className="border border-slate-900 py-1.5 px-1 text-right font-mono font-bold">{sumCnt.toLocaleString('en-IN')}</td>
-                  <td className="border border-slate-900 py-1.5 px-1"></td>
-                  <td className="border border-slate-900 py-1.5 px-1.5 text-right font-mono font-black text-emerald-900 bg-amber-100/60">₹ {fmtCurrency(sumAmt)}</td>
-                  <td className="border border-slate-900 py-1.5 px-1.5 text-right font-mono font-bold text-slate-900">₹ {fmtCurrency(sumCurAmt)}</td>
-                  <td className="border border-slate-900 py-1.5 px-1.5 text-right font-mono font-bold text-[#7C2418]">₹ {fmtCurrency(sumDiv)}</td>
-                  <td colSpan={2} className="border border-slate-900 py-1.5 px-1"></td>
+                <tr className="bg-slate-100 font-bold border-t-2 border-slate-900 whitespace-nowrap">
+                  <td colSpan={7} className="border border-slate-900 py-1 px-2 text-right">एकूण भाग भांडवल ({filteredRows.length} सभासद):</td>
+                  <td className="border border-slate-900 py-1 px-1 text-right font-mono font-bold">{sumCnt.toLocaleString('en-IN')}</td>
+                  <td className="border border-slate-900 py-1 px-1"></td>
+                  <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-black text-emerald-900 bg-amber-100/60">₹ {fmtCurrency(sumAmt)}</td>
+                  <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-bold text-slate-900">₹ {fmtCurrency(sumCurAmt)}</td>
+                  <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-bold text-[#7C2418]">₹ {fmtCurrency(sumDiv)}</td>
+                  <td colSpan={2} className="border border-slate-900 py-1 px-1"></td>
                 </tr>
               </tfoot>
             </table>
@@ -2558,20 +2624,21 @@ const OpeningBalanceReportsMaster: React.FC = () => {
         const sumMat = filteredRows.reduce((s, r) => s + Number(r.maturityAmount || 0), 0);
         return (
           <div className="overflow-x-auto">
-            <table className="cbs-table w-full border-collapse border border-slate-900 text-[11px]">
+            <table className="cbs-table cbs-single-row-table w-full border-collapse border border-slate-900 text-[10.5px] leading-tight">
               <thead>
-                <tr className="bg-slate-100 text-slate-900 font-bold text-center">
-                  <th className="border border-slate-900 py-1.5 px-1 w-[4%]">#</th>
-                  <th className="border border-slate-900 py-1.5 px-2">गुंतवणूक क्र. / जुनी</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-left">संस्था / बँक नाव</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-left">योजना</th>
-                  <th className="border border-slate-900 py-1.5 px-2">तारीख</th>
-                  <th className="border border-slate-900 py-1.5 px-1">दर %</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-right bg-amber-50/70">आरंभिक मुद्दल (₹)</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-right">साचलेले व्याज (₹)</th>
-                  <th className="border border-slate-900 py-1.5 px-2">मुदत तारीख</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-right">मुदतपूर्ती (₹)</th>
-                  <th className="border border-slate-900 py-1.5 px-1">स्थिती</th>
+                <tr className="bg-slate-100 text-slate-900 font-bold text-center whitespace-nowrap">
+                  <th className="border border-slate-900 py-1 px-1 w-[3.5%]">#</th>
+                  <th className="border border-slate-900 py-1 px-1.5">गुंतवणूक क्र.</th>
+                  <th className="border border-slate-900 py-1 px-1.5">जुनी क्र.</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-left">संस्था / बँक नाव</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-left">योजना</th>
+                  <th className="border border-slate-900 py-1 px-1.5">तारीख</th>
+                  <th className="border border-slate-900 py-1 px-1">दर %</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-right bg-amber-50/70">आरंभिक मुद्दल (₹)</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-right">साचलेले व्याज (₹)</th>
+                  <th className="border border-slate-900 py-1 px-1.5">मुदत तारीख</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-right">मुदतपूर्ती (₹)</th>
+                  <th className="border border-slate-900 py-1 px-1">स्थिती</th>
                 </tr>
               </thead>
               <tbody>
@@ -2579,33 +2646,41 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                   const prinVal = Number(r.principalAmount || 0);
                   const bookVal = Number(r.bookValue || 0);
                   const hasDiffBook = Math.abs(bookVal - prinVal) > 0.01;
+                  const statusTitle = [
+                    r.status,
+                    r.currentStatus && r.currentStatus !== r.status ? `सध्या: ${r.currentStatus}` : '',
+                    r.exitDate ? `नंतर विल्हेवाट: ${fmtDateCell(r.exitDate)}` : ''
+                  ]
+                    .filter(Boolean)
+                    .join(' | ');
                   return (
-                    <tr key={r.id || i} className="hover:bg-slate-50">
-                      <td className="border border-slate-900 py-1 px-1 text-center font-mono">{i + 1}</td>
-                      <td className="border border-slate-900 py-1 px-2 text-center font-mono">
-                        <span className="font-bold">{r.investmentNo}</span>
-                        {r.oldInvestmentNo && <div className="text-[9.5px] text-amber-900">जुनी: {r.oldInvestmentNo}</div>}
+                    <tr key={r.id || i} className="hover:bg-amber-50/40 odd:bg-white even:bg-slate-50/35 leading-tight">
+                      <td className="border border-slate-900 py-[1.5px] px-1 text-center font-mono whitespace-nowrap">{i + 1}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono font-bold whitespace-nowrap">{r.investmentNo}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono font-semibold text-amber-950 whitespace-nowrap">
+                        {r.oldInvestmentNo || '-'}
                       </td>
-                      <td className="border border-slate-900 py-1 px-2 font-semibold">{r.institutionName}</td>
-                      <td className="border border-slate-900 py-1 px-2">{r.schemeName}</td>
-                      <td className="border border-slate-900 py-1 px-2 text-center font-mono">{fmtDateCell(r.investmentDate)}</td>
-                      <td className="border border-slate-900 py-1 px-1 text-center font-mono">{r.interestRate}%</td>
-                      <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-amber-950 bg-amber-50/30">
-                        <div>{fmtCurrency(prinVal)}</div>
-                        {hasDiffBook && (
-                          <div className="text-[8.5px] font-normal text-slate-600">पुस्तक मूल्य: {fmtCurrency(bookVal)}</div>
-                        )}
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 font-semibold whitespace-nowrap max-w-[210px] truncate print:max-w-[185px] print:truncate" title={r.institutionName}>
+                        {r.institutionName}
                       </td>
-                      <td className="border border-slate-900 py-1 px-2 text-right font-mono text-[#7C2418]">{fmtCurrency(r.accruedInterest)}</td>
-                      <td className="border border-slate-900 py-1 px-2 text-center font-mono">{fmtDateCell(r.maturityDate)}</td>
-                      <td className="border border-slate-900 py-1 px-2 text-right font-mono">{fmtCurrency(r.maturityAmount)}</td>
-                      <td className="border border-slate-900 py-1 px-1 text-center text-[10px] font-bold">
-                        <div>{r.status}</div>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 whitespace-nowrap max-w-[150px] truncate print:max-w-[130px] print:truncate" title={r.schemeName}>
+                        {r.schemeName}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono whitespace-nowrap">{fmtDateCell(r.investmentDate)}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1 text-center font-mono whitespace-nowrap">{r.interestRate}%</td>
+                      <td
+                        className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono font-bold text-amber-950 bg-amber-50/30 whitespace-nowrap"
+                        title={hasDiffBook ? `पुस्तक मूल्य: ₹${fmtCurrency(bookVal)}` : undefined}
+                      >
+                        {fmtCurrency(prinVal)}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono text-[#7C2418] whitespace-nowrap">{fmtCurrency(r.accruedInterest)}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono whitespace-nowrap">{fmtDateCell(r.maturityDate)}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono whitespace-nowrap">{fmtCurrency(r.maturityAmount)}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1 text-center text-[9.5px] font-bold whitespace-nowrap" title={statusTitle}>
+                        <span>{r.status}</span>
                         {r.currentStatus && r.currentStatus !== r.status && (
-                          <div className="text-[8.5px] text-slate-500 font-normal">सध्या: {r.currentStatus}</div>
-                        )}
-                        {r.exitDate && (
-                          <div className="text-[8.5px] font-mono text-slate-600 font-normal">नंतर विल्हेवाट: {fmtDateCell(r.exitDate)}</div>
+                          <span className="ml-0.5 text-[8.5px] text-slate-600 font-semibold">({r.currentStatus})</span>
                         )}
                       </td>
                     </tr>
@@ -2613,13 +2688,13 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                 })}
               </tbody>
               <tfoot>
-                <tr className="bg-slate-100 font-bold border-t-2 border-slate-900">
-                  <td colSpan={6} className="border border-slate-900 py-1.5 px-2 text-right">एकूण गुंतवणूक आरंभिक शिल्लक ({filteredRows.length}):</td>
-                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-amber-950 bg-amber-100/60">₹ {fmtCurrency(sumPrin)}</td>
-                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-bold text-[#7C2418]">₹ {fmtCurrency(sumInt)}</td>
-                  <td className="border border-slate-900 py-1.5 px-1"></td>
-                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-bold">₹ {fmtCurrency(sumMat)}</td>
-                  <td className="border border-slate-900 py-1.5 px-1"></td>
+                <tr className="bg-slate-100 font-bold border-t-2 border-slate-900 whitespace-nowrap">
+                  <td colSpan={7} className="border border-slate-900 py-1 px-2 text-right">एकूण गुंतवणूक आरंभिक शिल्लक ({filteredRows.length}):</td>
+                  <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-black text-amber-950 bg-amber-100/60">₹ {fmtCurrency(sumPrin)}</td>
+                  <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-bold text-[#7C2418]">₹ {fmtCurrency(sumInt)}</td>
+                  <td className="border border-slate-900 py-1 px-1"></td>
+                  <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-bold">₹ {fmtCurrency(sumMat)}</td>
+                  <td className="border border-slate-900 py-1 px-1"></td>
                 </tr>
               </tfoot>
             </table>
@@ -2633,19 +2708,19 @@ const OpeningBalanceReportsMaster: React.FC = () => {
         const sumWdv = filteredRows.reduce((s, r) => s + Number(r.openingBookValue ?? r.currentBookValue ?? 0), 0);
         return (
           <div className="overflow-x-auto">
-            <table className="cbs-table w-full border-collapse border border-slate-900 text-[11px]">
+            <table className="cbs-table cbs-single-row-table w-full border-collapse border border-slate-900 text-[10.5px] leading-tight">
               <thead>
-                <tr className="bg-slate-100 text-slate-900 font-bold text-center">
-                  <th className="border border-slate-900 py-1.5 px-1 w-[4%]">#</th>
-                  <th className="border border-slate-900 py-1.5 px-2 font-mono">मालमत्ता कोड</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-left">मालमत्ता नाव</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-left">वर्गवारी</th>
-                  <th className="border border-slate-900 py-1.5 px-2">खरेदी तारीख</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-right">मूळ किंमत (₹)</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-right">आरंभिक घसारा (₹)</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-right bg-amber-50/70">आरंभिक निव्वळ मूल्य / WDV (₹)</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-left">ठिकाण</th>
-                  <th className="border border-slate-900 py-1.5 px-1">स्थिती</th>
+                <tr className="bg-slate-100 text-slate-900 font-bold text-center whitespace-nowrap">
+                  <th className="border border-slate-900 py-1 px-1 w-[4%]">#</th>
+                  <th className="border border-slate-900 py-1 px-1.5 font-mono">मालमत्ता कोड</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-left">मालमत्ता नाव</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-left">वर्गवारी</th>
+                  <th className="border border-slate-900 py-1 px-1.5">खरेदी तारीख</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-right">मूळ किंमत (₹)</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-right">आरंभिक घसारा (₹)</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-right bg-amber-50/70">आरंभिक निव्वळ मूल्य / WDV (₹)</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-left">ठिकाण</th>
+                  <th className="border border-slate-900 py-1 px-1">स्थिती</th>
                 </tr>
               </thead>
               <tbody>
@@ -2653,29 +2728,39 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                   const obWdv = Number(r.openingBookValue ?? r.currentBookValue ?? 0);
                   const liveWdv = Number(r.liveBookValue ?? obWdv);
                   const hasPostDep = Math.abs(liveWdv - obWdv) > 0.01;
+                  const statusTitle = [
+                    r.status,
+                    r.currentStatus && r.currentStatus !== r.status ? `सध्या: ${r.currentStatus}` : '',
+                    r.exitDate ? `नंतर विल्हेवाट: ${fmtDateCell(r.exitDate)}` : ''
+                  ]
+                    .filter(Boolean)
+                    .join(' | ');
                   return (
-                    <tr key={r.id || i} className="hover:bg-slate-50">
-                      <td className="border border-slate-900 py-1 px-1 text-center font-mono">{i + 1}</td>
-                      <td className="border border-slate-900 py-1 px-2 text-center font-mono font-bold">{r.assetCode}</td>
-                      <td className="border border-slate-900 py-1 px-2 font-semibold">{r.assetName}</td>
-                      <td className="border border-slate-900 py-1 px-2">{r.categoryName}</td>
-                      <td className="border border-slate-900 py-1 px-2 text-center font-mono">{fmtDateCell(r.purchaseDate)}</td>
-                      <td className="border border-slate-900 py-1 px-2 text-right font-mono">{fmtCurrency(r.originalCost)}</td>
-                      <td className="border border-slate-900 py-1 px-2 text-right font-mono text-rose-700">{fmtCurrency(r.accumulatedDepreciation)}</td>
-                      <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-amber-950 bg-amber-50/30">
-                        <div>{fmtCurrency(obWdv)}</div>
-                        {hasPostDep && (
-                          <div className="text-[8.5px] font-normal text-slate-600">सध्याचे मूल्य: {fmtCurrency(liveWdv)}</div>
-                        )}
+                    <tr key={r.id || i} className="hover:bg-amber-50/40 odd:bg-white even:bg-slate-50/35 leading-tight">
+                      <td className="border border-slate-900 py-[1.5px] px-1 text-center font-mono whitespace-nowrap">{i + 1}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono font-bold whitespace-nowrap">{r.assetCode}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 font-semibold whitespace-nowrap max-w-[220px] truncate print:max-w-[190px] print:truncate" title={r.assetName}>
+                        {r.assetName}
                       </td>
-                      <td className="border border-slate-900 py-1 px-2">{r.location || '-'}</td>
-                      <td className="border border-slate-900 py-1 px-1 text-center text-[10px] font-bold">
-                        <div>{r.status}</div>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 whitespace-nowrap max-w-[140px] truncate print:max-w-[120px] print:truncate" title={r.categoryName}>
+                        {r.categoryName}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono whitespace-nowrap">{fmtDateCell(r.purchaseDate)}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono whitespace-nowrap">{fmtCurrency(r.originalCost)}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono text-rose-700 whitespace-nowrap">{fmtCurrency(r.accumulatedDepreciation)}</td>
+                      <td
+                        className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono font-bold text-amber-950 bg-amber-50/30 whitespace-nowrap"
+                        title={hasPostDep ? `सध्याचे मूल्य: ₹${fmtCurrency(liveWdv)}` : undefined}
+                      >
+                        {fmtCurrency(obWdv)}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 whitespace-nowrap max-w-[120px] truncate print:max-w-[100px] print:truncate" title={r.location || '-'}>
+                        {r.location || '-'}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1 text-center text-[9.5px] font-bold whitespace-nowrap" title={statusTitle}>
+                        <span>{r.status}</span>
                         {r.currentStatus && r.currentStatus !== r.status && (
-                          <div className="text-[8.5px] text-slate-500 font-normal">सध्या: {r.currentStatus}</div>
-                        )}
-                        {r.exitDate && (
-                          <div className="text-[8.5px] font-mono text-slate-600 font-normal">नंतर विल्हेवाट: {fmtDateCell(r.exitDate)}</div>
+                          <span className="ml-0.5 text-[8.5px] text-slate-600 font-semibold">({r.currentStatus})</span>
                         )}
                       </td>
                     </tr>
@@ -2683,12 +2768,12 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                 })}
               </tbody>
               <tfoot>
-                <tr className="bg-slate-100 font-bold border-t-2 border-slate-900">
-                  <td colSpan={5} className="border border-slate-900 py-1.5 px-2 text-right">एकूण डेडस्टॉक आरंभिक शिल्लक ({filteredRows.length}):</td>
-                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-bold">₹ {fmtCurrency(sumOrig)}</td>
-                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-bold text-rose-800">₹ {fmtCurrency(sumDep)}</td>
-                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-amber-950 bg-amber-100/60">₹ {fmtCurrency(sumWdv)}</td>
-                  <td colSpan={2} className="border border-slate-900 py-1.5 px-1"></td>
+                <tr className="bg-slate-100 font-bold border-t-2 border-slate-900 whitespace-nowrap">
+                  <td colSpan={5} className="border border-slate-900 py-1 px-2 text-right">एकूण डेडस्टॉक आरंभिक शिल्लक ({filteredRows.length}):</td>
+                  <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-bold">₹ {fmtCurrency(sumOrig)}</td>
+                  <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-bold text-rose-800">₹ {fmtCurrency(sumDep)}</td>
+                  <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-black text-amber-950 bg-amber-100/60">₹ {fmtCurrency(sumWdv)}</td>
+                  <td colSpan={2} className="border border-slate-900 py-1 px-1"></td>
                 </tr>
               </tfoot>
             </table>
@@ -2704,77 +2789,81 @@ const OpeningBalanceReportsMaster: React.FC = () => {
         const diff = sumDr - sumCr;
         return (
           <div className="overflow-x-auto">
-            <table className="cbs-table w-full border-collapse border border-slate-900 text-[11px]">
+            <table className="cbs-table cbs-single-row-table w-full border-collapse border border-slate-900 text-[10.5px] leading-tight">
               <thead>
-                <tr className="bg-slate-100 text-slate-900 font-bold text-center">
-                  <th className="border border-slate-900 py-1.5 px-1 w-[4%]">#</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-left">शाखा</th>
-                  <th className="border border-slate-900 py-1.5 px-2">आर्थिक वर्ष</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-left">खाते गट (Group)</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-left">जी.एल. लेजर नाव</th>
-                  <th className="border border-slate-900 py-1.5 px-2">स्वरूप</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-right bg-rose-50/50">नावे शिल्लक Dr (₹)</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-right bg-emerald-50/50">जमा शिल्लक Cr (₹)</th>
+                <tr className="bg-slate-100 text-slate-900 font-bold text-center whitespace-nowrap">
+                  <th className="border border-slate-900 py-1 px-1 w-[4%]">#</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-left">शाखा</th>
+                  <th className="border border-slate-900 py-1 px-1.5">आर्थिक वर्ष</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-left">खाते गट (Group)</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-left">जी.एल. लेजर नाव</th>
+                  <th className="border border-slate-900 py-1 px-1.5">स्वरूप</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-right bg-rose-50/50">नावे शिल्लक Dr (₹)</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-right bg-emerald-50/50">जमा शिल्लक Cr (₹)</th>
                 </tr>
               </thead>
               <tbody>
                 {filteredRows.map((r, i) => (
-                  <tr key={r.id || i} className="hover:bg-slate-50">
-                    <td className="border border-slate-900 py-1 px-1 text-center font-mono">{i + 1}</td>
-                    <td className="border border-slate-900 py-1 px-2">{r.branchName}</td>
-                    <td className="border border-slate-900 py-1 px-2 text-center font-mono">{r.yearCode}</td>
-                    <td className="border border-slate-900 py-1 px-2 text-slate-700">{r.groupName}</td>
-                    <td className="border border-slate-900 py-1 px-2 font-semibold">
-                      <div className="flex flex-wrap items-center gap-1">
-                        <span>{r.ledgerName}</span>
+                  <tr key={r.id || i} className="hover:bg-amber-50/40 odd:bg-white even:bg-slate-50/35 leading-tight">
+                    <td className="border border-slate-900 py-[1.5px] px-1 text-center font-mono whitespace-nowrap">{i + 1}</td>
+                    <td className="border border-slate-900 py-[1.5px] px-1.5 whitespace-nowrap max-w-[140px] truncate print:max-w-[120px] print:truncate" title={r.branchName}>
+                      {r.branchName}
+                    </td>
+                    <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono whitespace-nowrap">{r.yearCode}</td>
+                    <td className="border border-slate-900 py-[1.5px] px-1.5 text-slate-700 whitespace-nowrap max-w-[180px] truncate print:max-w-[155px] print:truncate" title={r.groupName}>
+                      {r.groupName}
+                    </td>
+                    <td className="border border-slate-900 py-[1.5px] px-1.5 font-semibold whitespace-nowrap" title={r.ledgerName}>
+                      <div className="flex items-center gap-1 whitespace-nowrap">
+                        <span className="truncate max-w-[270px] print:max-w-[240px]">{r.ledgerName}</span>
                         {activeModule === 'branch-ledger' && r.entrySource === 'AutoSync' && (
-                          <span className="inline-block px-1.5 py-0.2 rounded bg-blue-50 text-blue-800 border border-blue-200 text-[9px] font-bold print:hidden">
-                            सिंक (Sub-Ledger)
+                          <span className="shrink-0 inline-block px-1 py-0 rounded bg-blue-50 text-blue-800 border border-blue-200 text-[8.5px] font-bold print:hidden">
+                            सिंक
                           </span>
                         )}
                         {activeModule === 'branch-ledger' && r.entrySource === 'Manual' && (
-                          <span className="inline-block px-1.5 py-0.2 rounded bg-amber-50 text-amber-900 border border-amber-300 text-[9px] font-bold print:hidden">
-                            मॅन्युअल / ताळेबंद
+                          <span className="shrink-0 inline-block px-1 py-0 rounded bg-amber-50 text-amber-900 border border-amber-300 text-[8.5px] font-bold print:hidden">
+                            मॅन्युअल
                           </span>
                         )}
                         {activeModule === 'branch-ledger' && r.entrySource === 'AsOfPnl' && (
-                          <span className="inline-block px-1.5 py-0.2 rounded bg-purple-50 text-purple-800 border border-purple-200 text-[9px] font-bold print:hidden">
-                            नफा-तोटा समायोजन
+                          <span className="shrink-0 inline-block px-1 py-0 rounded bg-purple-50 text-purple-800 border border-purple-200 text-[8.5px] font-bold print:hidden">
+                            नफा-तोटा
                           </span>
                         )}
                         {r.isContra && (
-                          <span className="inline-block px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-800 border border-indigo-300 text-[9px] font-bold">
-                            विपरीत (Contra)
+                          <span className="shrink-0 inline-block px-1 py-0 rounded bg-indigo-50 text-indigo-800 border border-indigo-300 text-[8.5px] font-bold">
+                            विपरीत
                           </span>
                         )}
                         {r.isExcludedIncomeExpense && (
-                          <span className="inline-block px-1.5 py-0.2 rounded bg-rose-50 text-rose-800 border border-rose-300 text-[9px] font-bold">
-                            ताळेबंदातून वगळले ({r.rootNature})
+                          <span className="shrink-0 inline-block px-1 py-0 rounded bg-rose-50 text-rose-800 border border-rose-300 text-[8.5px] font-bold">
+                            वगळले ({r.rootNature})
                           </span>
                         )}
                       </div>
                     </td>
-                    <td className="border border-slate-900 py-1 px-2 text-center text-[10px]">{r.nature}</td>
-                    <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-rose-800 bg-rose-50/20">
+                    <td className="border border-slate-900 py-[1.5px] px-1.5 text-center text-[9.5px] whitespace-nowrap">{r.nature}</td>
+                    <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono font-bold text-rose-800 bg-rose-50/20 whitespace-nowrap">
                       {r.debitAmount > 0 ? fmtCurrency(r.debitAmount) : '-'}
                     </td>
-                    <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-emerald-800 bg-emerald-50/20">
+                    <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono font-bold text-emerald-800 bg-emerald-50/20 whitespace-nowrap">
                       {r.creditAmount > 0 ? fmtCurrency(r.creditAmount) : '-'}
                     </td>
                   </tr>
                 ))}
               </tbody>
               <tfoot>
-                <tr className="bg-slate-100 font-bold border-t-2 border-slate-900">
-                  <td colSpan={6} className="border border-slate-900 py-1.5 px-2 text-right">
+                <tr className="bg-slate-100 font-bold border-t-2 border-slate-900 whitespace-nowrap">
+                  <td colSpan={6} className="border border-slate-900 py-1 px-2 text-right">
                     एकूण बेरीज ({filteredRows.length} लेजर्स)
                     {activeModule === 'branch-ledger'
                       ? ` • तफावत: ₹ ${fmtCurrency(Math.abs(diff))}`
                       : ` • निव्वळ शिल्लक: ₹ ${fmtCurrency(Math.abs(diff))} (${diff < -0.005 ? (activeModule === 'bank' ? 'Cr — जमा / OD' : 'Cr — विपरीत जमा') : 'Dr'})`}
                     :
                   </td>
-                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-rose-900 bg-rose-100/60">₹ {fmtCurrency(sumDr)}</td>
-                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-emerald-900 bg-emerald-100/60">₹ {fmtCurrency(sumCr)}</td>
+                  <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-black text-rose-900 bg-rose-100/60">₹ {fmtCurrency(sumDr)}</td>
+                  <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-black text-emerald-900 bg-emerald-100/60">₹ {fmtCurrency(sumCr)}</td>
                 </tr>
               </tfoot>
             </table>
@@ -2788,56 +2877,72 @@ const OpeningBalanceReportsMaster: React.FC = () => {
         const netCr = sumCr - sumDr;
         return (
           <div className="overflow-x-auto">
-            <table className="cbs-table w-full border-collapse border border-slate-900 text-[11px]">
+            <table className="cbs-table cbs-single-row-table w-full border-collapse border border-slate-900 text-[10.5px] leading-tight">
               <thead>
-                <tr className="bg-slate-100 text-slate-900 font-bold text-center">
-                  <th className="border border-slate-900 py-1.5 px-1 w-[4%]">#</th>
-                  <th className="border border-slate-900 py-1.5 px-2 font-mono">CIF / जुना क्र.</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-left">खातेदाराचे नाव</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-left">शाखा</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-left">जी.एल. लेजर</th>
-                  <th className="border border-slate-900 py-1.5 px-2">स्रोत मॉड्यूल</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-right bg-rose-50/50">नावे Dr (₹)</th>
-                  <th className="border border-slate-900 py-1.5 px-2 text-right bg-emerald-50/50">जमा Cr (₹)</th>
+                <tr className="bg-slate-100 text-slate-900 font-bold text-center whitespace-nowrap">
+                  <th className="border border-slate-900 py-1 px-1 w-[3.5%]">#</th>
+                  <th className="border border-slate-900 py-1 px-1.5 font-mono">CIF क्र.</th>
+                  <th className="border border-slate-900 py-1 px-1.5">जुना क्र.</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-left">खातेदाराचे नाव</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-left">शाखा</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-left">जी.एल. लेजर</th>
+                  <th className="border border-slate-900 py-1 px-1.5">स्रोत मॉड्यूल</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-right bg-rose-50/50">नावे Dr (₹)</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-right bg-emerald-50/50">जमा Cr (₹)</th>
                 </tr>
               </thead>
               <tbody>
                 {filteredRows.map((r, i) => (
-                  <tr key={r.id || i} className={r.isLedgerMatched === false ? 'bg-rose-50/30 hover:bg-rose-50/60' : 'hover:bg-slate-50'}>
-                    <td className="border border-slate-900 py-1 px-1 text-center font-mono">{i + 1}</td>
-                    <td className="border border-slate-900 py-1 px-2 text-center font-mono">
-                      <span className="font-bold text-[#5A1A14]">{r.cifNo || '-'}</span>
-                      {r.legacyCustomerNo && <div className="text-[9.5px] text-amber-900">जुना: {r.legacyCustomerNo}</div>}
+                  <tr
+                    key={r.id || i}
+                    className={
+                      r.isLedgerMatched === false
+                        ? 'bg-rose-50/30 hover:bg-rose-50/60 leading-tight'
+                        : 'hover:bg-amber-50/40 odd:bg-white even:bg-slate-50/35 leading-tight'
+                    }
+                  >
+                    <td className="border border-slate-900 py-[1.5px] px-1 text-center font-mono whitespace-nowrap">{i + 1}</td>
+                    <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono font-bold text-[#5A1A14] whitespace-nowrap">
+                      {r.cifNo || '-'}
                     </td>
-                    <td className="border border-slate-900 py-1 px-2 font-semibold">{r.customerName}</td>
-                    <td className="border border-slate-900 py-1 px-2">{r.branchName}</td>
-                    <td className="border border-slate-900 py-1 px-2">
-                      <span>{r.ledgerName}</span>
-                      {r.isLedgerMatched === false && (
-                        <span className="ml-1 inline-block px-1 py-0.2 rounded bg-rose-100 text-rose-800 border border-rose-300 text-[8.5px] font-bold">
-                          GL तफावत
-                        </span>
-                      )}
+                    <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono font-semibold text-amber-950 whitespace-nowrap">
+                      {r.legacyCustomerNo || '-'}
                     </td>
-                    <td className="border border-slate-900 py-1 px-2 text-center text-[10px] font-mono">
+                    <td className="border border-slate-900 py-[1.5px] px-1.5 font-semibold whitespace-nowrap max-w-[220px] truncate print:max-w-[195px] print:truncate" title={r.customerName}>
+                      {r.customerName}
+                    </td>
+                    <td className="border border-slate-900 py-[1.5px] px-1.5 whitespace-nowrap max-w-[130px] truncate print:max-w-[110px] print:truncate" title={r.branchName}>
+                      {r.branchName}
+                    </td>
+                    <td className="border border-slate-900 py-[1.5px] px-1.5 whitespace-nowrap" title={r.ledgerName}>
+                      <div className="flex items-center gap-1 whitespace-nowrap">
+                        <span className="truncate max-w-[185px] print:max-w-[160px]">{r.ledgerName}</span>
+                        {r.isLedgerMatched === false && (
+                          <span className="shrink-0 inline-block px-1 py-0 rounded bg-rose-100 text-rose-800 border border-rose-300 text-[8.5px] font-bold">
+                            GL तफावत
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="border border-slate-900 py-[1.5px] px-1.5 text-center text-[9.5px] font-mono whitespace-nowrap">
                       {r.sourceModule === 'CustomerOpeningBalance' ? 'स्वतंत्र ओपनिंग' : r.sourceModule}
                     </td>
-                    <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-rose-800 bg-rose-50/20">
+                    <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono font-bold text-rose-800 bg-rose-50/20 whitespace-nowrap">
                       {r.debitAmount > 0 ? fmtCurrency(r.debitAmount) : '-'}
                     </td>
-                    <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-emerald-800 bg-emerald-50/20">
+                    <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono font-bold text-emerald-800 bg-emerald-50/20 whitespace-nowrap">
                       {r.creditAmount > 0 ? fmtCurrency(r.creditAmount) : '-'}
                     </td>
                   </tr>
                 ))}
               </tbody>
               <tfoot>
-                <tr className="bg-slate-100 font-bold border-t-2 border-slate-900">
-                  <td colSpan={6} className="border border-slate-900 py-1.5 px-2 text-right">
+                <tr className="bg-slate-100 font-bold border-t-2 border-slate-900 whitespace-nowrap">
+                  <td colSpan={7} className="border border-slate-900 py-1 px-2 text-right">
                     एकूण खातेदार आरंभिक शिल्लक ({filteredRows.length} नोंदी) • निव्वळ: ₹ {fmtCurrency(Math.abs(netCr))} ({netCr >= 0 ? 'Cr' : 'Dr'}):
                   </td>
-                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-rose-900 bg-rose-100/60">₹ {fmtCurrency(sumDr)}</td>
-                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-emerald-900 bg-emerald-100/60">₹ {fmtCurrency(sumCr)}</td>
+                  <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-black text-rose-900 bg-rose-100/60">₹ {fmtCurrency(sumDr)}</td>
+                  <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-black text-emerald-900 bg-emerald-100/60">₹ {fmtCurrency(sumCr)}</td>
                 </tr>
               </tfoot>
             </table>

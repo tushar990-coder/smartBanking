@@ -5,6 +5,8 @@ export interface CbsDateInputProps
   extends Omit<React.InputHTMLAttributes<HTMLInputElement>, 'type' | 'value' | 'defaultValue'> {
   value?: string | number | readonly string[];
   defaultValue?: string | number | readonly string[];
+  /** When true, manually typed dates outside min/max still propagate via onChange so parent forms can display explicit validation errors instead of retaining a stale date. */
+  emitOutOfBounds?: boolean;
 }
 
 const MARATHI_DIGIT_REGEX = /[०-९]/g;
@@ -167,6 +169,7 @@ const CbsDateInput = forwardRef<HTMLInputElement, CbsDateInputProps>(function Cb
     style,
     title,
     tabIndex,
+    emitOutOfBounds = false,
     ...rest
   },
   forwardedRef
@@ -260,9 +263,12 @@ const CbsDateInput = forwardRef<HTMLInputElement, CbsDateInputProps>(function Cb
 
     if (masked.length === 10) {
       const parsedIso = parseDdMmYyyyToIso(masked);
-      if (parsedIso && isWithinBounds(parsedIso)) {
-        setIsInvalid(false);
-        emitChange(parsedIso, e);
+      if (parsedIso) {
+        const within = isWithinBounds(parsedIso);
+        setIsInvalid(!within);
+        if (within || emitOutOfBounds) {
+          emitChange(parsedIso, e);
+        }
       } else {
         setIsInvalid(true);
       }
@@ -287,9 +293,10 @@ const CbsDateInput = forwardRef<HTMLInputElement, CbsDateInputProps>(function Cb
       }
     } else {
       const parsedIso = parseDdMmYyyyToIso(trimmed);
-      if (parsedIso && isWithinBounds(parsedIso)) {
+      if (parsedIso && (emitOutOfBounds || isWithinBounds(parsedIso))) {
+        const within = isWithinBounds(parsedIso);
         setDisplayText(isoToDdMmYyyy(parsedIso));
-        setIsInvalid(false);
+        setIsInvalid(!within);
         if (parsedIso !== currentIso) {
           emitChange(parsedIso, e);
         }

@@ -66,7 +66,7 @@ namespace Bhisi.Api.Services
                 return (lastClosed.Value.AddDays(1), lastClosed);
             }
 
-            var activeFy = await _context.FinancialYears.AsNoTracking().FirstOrDefaultAsync(f => f.IsActive);
+            var activeFy = await Bhisi.Api.Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(_context, GetIstToday());
             var fallbackDate = GetIstToday();
             if (activeFy != null && fallbackDate < activeFy.StartDate.Date)
             {

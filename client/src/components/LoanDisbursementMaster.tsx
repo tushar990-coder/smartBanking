@@ -347,10 +347,10 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
     });
 
     useEffect(() => {
-        if (user?.businessDate) {
+        if (user?.businessDate && !isPassingMode) {
             setFormData(prev => ({ ...prev, disbursementDate: user.businessDate.split('T')[0] }));
         }
-    }, [user?.businessDate]);
+    }, [user?.businessDate, isPassingMode]);
 
     const [deductions, setDeductions] = useState<LoanDisbursementDeduction[]>([]);
     const [sharePercent, setSharePercent] = useState<number>(5);
@@ -476,6 +476,14 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                 setEditingId(d.loanDisbursementID);
                 setSourceType('ExistingAccount');
                 setSelectedSourceId(d.loanAccountID);
+                if (d.branchID && d.branchID > 0) {
+                    setSelectedBranchId(d.branchID);
+                } else if (d.loanAccount?.branchID && d.loanAccount.branchID > 0) {
+                    setSelectedBranchId(d.loanAccount.branchID);
+                }
+
+                const resolvedSanctionedAmt = d.sanctionedAmount || d.loanAccount?.sanctionedAmount || d.disbursementAmount || 0;
+                setPendingSanctionedLimit(resolvedSanctionedAmt);
 
                 const autoDisbDate = d.disbursementDate 
                     ? d.disbursementDate.split('T')[0] 
@@ -486,7 +494,7 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                     loanAccountID: d.loanAccountID,
                     disbursementDate: autoDisbDate,
                     paymentMode: d.paymentMode || 'Cash',
-                    sanctionedAmount: d.sanctionedAmount || 0,
+                    sanctionedAmount: resolvedSanctionedAmt,
                     disbursementAmount: d.disbursementAmount || 0,
                     netAmountPaid: d.netAmountPaid || 0,
                     processingFee: d.processingFee || 0,
@@ -510,9 +518,15 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                 }
 
                 if (d.loanAccount) {
+                    const sanitizedAccount = {
+                        ...d.loanAccount,
+                        loanDisbursements: Array.isArray(d.loanAccount.loanDisbursements)
+                            ? d.loanAccount.loanDisbursements.filter(Boolean)
+                            : []
+                    };
                     setAccounts(prev => {
                         if (!prev.some(a => a.loanAccountID === d.loanAccountID)) {
-                            return [d.loanAccount, ...prev];
+                            return [sanitizedAccount, ...prev];
                         }
                         return prev;
                     });
@@ -905,8 +919,8 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                     pendingLimit = acc.pendingSanctionedAmount;
                     trancheNo = acc.nextTrancheNo || ((acc.existingTrancheCount || 1) + 1);
                 } else {
-                    const disbList = Array.isArray(acc.loanDisbursements) ? acc.loanDisbursements : [];
-                    alreadyDisb = disbList.reduce((sum: number, d: any) => sum + (d.disbursementAmount || 0), 0);
+                    const disbList = Array.isArray(acc.loanDisbursements) ? acc.loanDisbursements.filter(Boolean) : [];
+                    alreadyDisb = disbList.reduce((sum: number, d: any) => sum + (d?.disbursementAmount || 0), 0);
                     pendingLimit = Math.max(0, sancAmount - alreadyDisb);
                     trancheNo = disbList.length + 1;
                 }
@@ -1184,7 +1198,13 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
         setSourceType('ExistingAccount');
         setSelectedSourceId(d.loanAccountID);
         if (d.loanAccount) {
-            setAccounts(prev => prev.some(a => a.loanAccountID === d.loanAccountID) ? prev : [d.loanAccount!, ...prev]);
+            const sanitizedAccount = {
+                ...d.loanAccount,
+                loanDisbursements: Array.isArray(d.loanAccount.loanDisbursements)
+                    ? d.loanAccount.loanDisbursements.filter(Boolean)
+                    : []
+            };
+            setAccounts(prev => prev.some(a => a.loanAccountID === d.loanAccountID) ? prev : [sanitizedAccount, ...prev]);
         }
         fetchPendingTrancheAccounts(d.branchID || selectedBranchId);
         setFormData({
@@ -1622,7 +1642,7 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                 if (a.status === 'Closed') return false;
                 const pending = a.pendingSanctionedAmount !== undefined
                     ? a.pendingSanctionedAmount
-                    : Math.max(0, (a.sanctionedAmount || 0) - (Array.isArray(a.loanDisbursements) ? a.loanDisbursements.reduce((s: number, d: any) => s + (d.disbursementAmount || 0), 0) : 0));
+                    : Math.max(0, (a.sanctionedAmount || 0) - (Array.isArray(a.loanDisbursements) ? a.loanDisbursements.reduce((s: number, d: any) => s + (d?.disbursementAmount || 0), 0) : 0));
                 return pending > 0.01;
             })
             .map(a => {
@@ -1634,7 +1654,7 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                 const obTag = a.isOpeningBalance ? ' [३१/०३ आरंभिक टप्पा]' : '';
                 const accDisbursed = a.alreadyDisbursedAmount !== undefined
                     ? a.alreadyDisbursedAmount
-                    : (Array.isArray(a.loanDisbursements) ? a.loanDisbursements.reduce((s: number, d: any) => s + (d.disbursementAmount || 0), 0) : 0);
+                    : (Array.isArray(a.loanDisbursements) ? a.loanDisbursements.reduce((s: number, d: any) => s + (d?.disbursementAmount || 0), 0) : 0);
                 const pending = a.pendingSanctionedAmount !== undefined
                     ? a.pendingSanctionedAmount
                     : Math.max(0, (a.sanctionedAmount || 0) - accDisbursed);

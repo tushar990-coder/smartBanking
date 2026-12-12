@@ -140,22 +140,8 @@ namespace Bhisi.Api.Controllers
             var branch = await _context.Branches.FindAsync(branchId);
             string branchCode = branch?.BranchCode ?? "HQ";
 
-            var activeYear = await _context.FinancialYears.FirstOrDefaultAsync(f => f.IsActive);
-            string fy = "26-27";
-            if (activeYear != null)
-            {
-                var parts = activeYear.YearCode.Split('-');
-                if (parts.Length == 2)
-                {
-                    string y1 = parts[0].Length >= 4 ? parts[0].Substring(parts[0].Length - 2) : parts[0];
-                    string y2 = parts[1].Length >= 4 ? parts[1].Substring(parts[1].Length - 2) : parts[1];
-                    fy = $"{y1}-{y2}";
-                }
-                else
-                {
-                    fy = activeYear.YearCode;
-                }
-            }
+            var activeYear = await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(_context, null, null, User);
+            string fy = Helpers.FinancialYearResolverHelper.FormatShortFyCode(activeYear, "26-27");
 
             int count = await Helpers.VoucherNumberHelper.NextSequenceAsync(_context, $"{branchCode}-PAY-{fy}-", 5);
             return $"{branchCode}-PAY-{fy}-{count:D5}";

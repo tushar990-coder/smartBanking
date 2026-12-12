@@ -229,7 +229,7 @@ namespace Bhisi.Api.Helpers
             if (!unhealedCollections.Any()) return 0;
 
             int repairedCount = 0;
-            var activeYear = await context.FinancialYears.FirstOrDefaultAsync(f => f.IsActive);
+            var activeYear = await FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(context);
             string fy = activeYear?.YearCode?.Replace(" ", "") ?? "26-27";
 
             foreach (var col in unhealedCollections)

@@ -456,7 +456,7 @@ namespace Bhisi.Api.Helpers
                 loanLedgerTriples.Add((l, pLid, iLid, oLid, prin, intAmt, penAmt));
             }
 
-            var activeFy = await context.FinancialYears.FirstOrDefaultAsync(f => f.IsActive);
+            var activeFy = await FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(context, effClaimDate);
             int fyId = activeFy?.FinancialYearID ?? 1;
 
             int? voucherId = null;

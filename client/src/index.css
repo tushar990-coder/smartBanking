@@ -665,6 +665,52 @@ input[type=number] {
   animation: cbsCrestFloat 1.8s ease-in-out infinite;
 }
 
+/* ========================================================================= */
+/* REPORTS DASHBOARD - Crisp Executive CBS Micro-Interactions & Transitions  */
+/* ========================================================================= */
+@keyframes cbsReportContentIn {
+  0% { opacity: 0; transform: translateY(4px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+
+.cbs-report-content-in {
+  animation: cbsReportContentIn 0.18s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.cbs-report-tab {
+  position: relative;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
+}
+
+.cbs-report-tab:active {
+  transform: scale(0.99);
+}
+
+.cbs-report-btn {
+  position: relative;
+  transition: background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.cbs-report-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 3px 10px -2px rgba(74, 20, 16, 0.10), 0 1px 3px rgba(15, 23, 42, 0.05);
+}
+
+.cbs-report-btn:active {
+  transform: translateY(0) scale(0.99);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cbs-report-content-in {
+    animation: none;
+  }
+  .cbs-report-btn:hover,
+  .cbs-report-tab:active,
+  .cbs-report-btn:active {
+    transform: none;
+  }
+}
+
 /* Global Print Unlocking Rules for Multi-Page Pagination */
 @media print {
   html, body, #root, #root > div, main, .app-main-content, .overflow-hidden, .overflow-y-auto, .overflow-x-auto {

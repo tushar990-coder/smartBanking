@@ -18,7 +18,11 @@ namespace Bhisi.Api.Services
 
         public async Task<object> GetYearEndStatusAsync(int branchId)
         {
-            var activeYear = await _context.FinancialYears.FirstOrDefaultAsync(f => f.IsActive);
+            var activeYear = await _context.FinancialYears
+                .Where(f => f.IsActive && !f.IsClosed)
+                .OrderByDescending(f => f.StartDate)
+                .ThenByDescending(f => f.FinancialYearID)
+                .FirstOrDefaultAsync();
             
             bool isReadyForClosure = activeYear != null && DateTime.Today >= activeYear.EndDate;
 
@@ -35,7 +39,11 @@ namespace Bhisi.Api.Services
             using var transaction = await _context.Database.BeginTransactionAsync();
             try
             {
-                var activeYear = await _context.FinancialYears.FirstOrDefaultAsync(f => f.IsActive);
+                var activeYear = await _context.FinancialYears
+                    .Where(f => f.IsActive && !f.IsClosed)
+                    .OrderBy(f => f.StartDate)
+                    .ThenBy(f => f.FinancialYearID)
+                    .FirstOrDefaultAsync();
                 if (activeYear == null) return false;
 
                 // 1. Find Income and Expense account groups
@@ -45,23 +53,38 @@ namespace Bhisi.Api.Services
                 var incomeLedgers = await _context.Ledgers.Where(l => incomeGroups.Contains(l.GroupID)).ToListAsync();
                 var expenseLedgers = await _context.Ledgers.Where(l => expenseGroups.Contains(l.GroupID)).ToListAsync();
 
-                // 2. Deactivate and Close current year
+                // 2. Deactivate and Close explicitly requested closing year
                 activeYear.IsActive = false;
                 activeYear.IsClosed = true;
                 _context.FinancialYears.Update(activeYear);
 
-                // 3. Create next year
-                int startYear = activeYear.EndDate.Year;
-                int endYear = startYear + 1;
-                var nextYear = new FinancialYear
+                // 3. Ensure next year exists and is active (without closing other open years)
+                DateTime nextStart = activeYear.EndDate.Date.AddDays(1);
+                DateTime nextEnd = nextStart.AddYears(1).AddDays(-1);
+                string nextYearCode = $"{nextStart.Year}-{nextEnd.Year}";
+
+                var existingNext = await _context.FinancialYears
+                    .FirstOrDefaultAsync(f => f.YearCode == nextYearCode || (f.StartDate.Date == nextStart && f.EndDate.Date == nextEnd));
+
+                if (existingNext != null)
                 {
-                    YearCode = $"{startYear}-{endYear}",
-                    StartDate = new DateTime(startYear, 4, 1),
-                    EndDate = new DateTime(endYear, 3, 31),
-                    IsActive = true,
-                    IsClosed = false
-                };
-                await _context.FinancialYears.AddAsync(nextYear);
+                    if (!existingNext.IsClosed)
+                    {
+                        existingNext.IsActive = true;
+                    }
+                }
+                else
+                {
+                    var nextYear = new FinancialYear
+                    {
+                        YearCode = nextYearCode,
+                        StartDate = nextStart,
+                        EndDate = nextEnd,
+                        IsActive = true,
+                        IsClosed = false
+                    };
+                    await _context.FinancialYears.AddAsync(nextYear);
+                }
 
                 await _context.SaveChangesAsync();
                 await transaction.CommitAsync();

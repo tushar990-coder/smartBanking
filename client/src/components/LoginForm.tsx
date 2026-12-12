@@ -32,7 +32,9 @@ export default function LoginForm() {
   
   const [branchDateInfo, setBranchDateInfo] = useState<{
     businessDate?: string;
+    serverToday?: string;
     isDayClosed?: boolean;
+    isFutureDateBlocked?: boolean;
     lastClosedDate?: string;
   } | null>(null);
   const [dateWarning, setDateWarning] = useState<string>('');
@@ -42,7 +44,25 @@ export default function LoginForm() {
   const [loading, setLoading] = useState(false);
   const cachedSansthaName = typeof window !== 'undefined' ? (localStorage.getItem('cbs_sanstha_name') || '') : '';
 
-  const fetchBranchBusinessDate = async (branchId: string) => {
+  const getLocalTodayIso = (): string => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  };
+
+  const formatIsoToDdMmYyyy = (iso?: string): string => {
+    if (!iso) return '';
+    const clean = iso.split('T')[0];
+    const parts = clean.split('-');
+    if (parts.length === 3) {
+      return `${parts[2].padStart(2, '0')}/${parts[1].padStart(2, '0')}/${parts[0]}`;
+    }
+    return iso;
+  };
+
+  const fetchBranchBusinessDate = async (branchId: string, fyListOverride?: any[], selectedFyIdOverride?: string) => {
     try {
       const res = await fetch(`/api/Auth/branch-business-date/${branchId}`);
       if (res.ok) {
@@ -50,6 +70,14 @@ export default function LoginForm() {
         setBranchDateInfo(data);
         if (data.businessDate) {
           setFormData(prev => ({ ...prev, businessDate: data.businessDate }));
+          const listToUse = fyListOverride ?? financialYears;
+          const fyIdToUse = selectedFyIdOverride ?? formData.financialYearID;
+          const currentFy = listToUse.find(f =>
+            (f.financialYearID ?? f.financialYearId ?? f.FinancialYearID)?.toString() === fyIdToUse
+          );
+          const maxToday = data.serverToday || getLocalTodayIso();
+          const warn = validateBusinessDate(data.businessDate, currentFy, data.lastClosedDate, maxToday);
+          setDateWarning(warn);
         }
       }
     } catch (err) {
@@ -76,17 +104,20 @@ export default function LoginForm() {
         setBranches(branchData);
         setFinancialYears(fyData);
         
-        const activeFy = fyData.find((f: any) => f.isActive ?? f.IsActive) || fyData[0];
+        const sortedActiveOpen = [...fyData].filter((f: any) => (f.isActive ?? f.IsActive) && !(f.isClosed ?? f.IsClosed));
+        const activeFy = sortedActiveOpen[0] || fyData.find((f: any) => !(f.isClosed ?? f.IsClosed)) || fyData.find((f: any) => f.isActive ?? f.IsActive) || fyData[0];
         const firstBranch = branchData[0];
         const initialBranchId = firstBranch ? (firstBranch.branchID ?? firstBranch.branchId ?? firstBranch.BranchID ?? '1').toString() : '1';
+        
+        const activeFyId = activeFy ? (activeFy.financialYearID ?? activeFy.financialYearId ?? activeFy.FinancialYearID ?? '1').toString() : '1';
         
         setFormData(prev => ({
           ...prev,
           branchID: initialBranchId,
-          financialYearID: activeFy ? (activeFy.financialYearID ?? activeFy.financialYearId ?? activeFy.FinancialYearID ?? '1').toString() : '1'
+          financialYearID: activeFyId
         }));
 
-        fetchBranchBusinessDate(initialBranchId);
+        fetchBranchBusinessDate(initialBranchId, fyData, activeFyId);
         
       } catch (err) {
         if (isMounted) {
@@ -107,7 +138,12 @@ export default function LoginForm() {
     };
   }, []);
 
-  const validateBusinessDate = (dateVal: string, fy: any, lastClosed?: string): string => {
+  const validateBusinessDate = (
+    dateVal: string,
+    fy: any,
+    lastClosed?: string,
+    maxTodayOverride?: string
+  ): string => {
     if (!dateVal) {
       return 'कृपया कामकाजाची तारीख प्रविष्ट करा.';
     }
@@ -122,23 +158,32 @@ export default function LoginForm() {
       return `अवैध वर्ष (${parts[0]})! वर्ष 2000 ते 2099 दरम्यान ४ अंकी असणे आवश्यक आहे (उदा. 2026).`;
     }
 
-    // Check Financial Year boundaries
+    const todayIso = maxTodayOverride || branchDateInfo?.serverToday || getLocalTodayIso();
+    if (dateVal > todayIso) {
+      return `भविष्यातील कामकाजाच्या तारखेवर (${formatIsoToDdMmYyyy(dateVal)}) लॉगिन करता येणार नाही! आजची कमाल अनुमत तारीख ${formatIsoToDdMmYyyy(todayIso)} आहे.`;
+    }
+
+    // Check Financial Year lock & boundary status
     if (fy) {
+      const fClosed = Boolean(fy.isClosed ?? fy.IsClosed);
       const fStart = (fy.startDate || fy.StartDate)?.split('T')[0];
       const fEnd = (fy.endDate || fy.EndDate)?.split('T')[0];
       const fCode = fy.yearCode || fy.YearCode || 'निवडलेल्या आर्थिक वर्षात';
 
+      if (fClosed) {
+        return `आर्थिक वर्ष ${fCode} मॅन्युअली लॉक / बंद (Closed) करण्यात आले आहे. बंद आर्थिक वर्षात लॉगिन करता येत नाही.`;
+      }
       if (fStart && dateVal < fStart) {
-        return `कामकाजाची तारीख ${fCode} या आर्थिक वर्षाच्या सुरुवातीपेक्षा (${new Date(fStart).toLocaleDateString('en-GB')}) जुनी असू शकत नाही.`;
+        return `कामकाजाची तारीख ${fCode} या आर्थिक वर्षाच्या सुरुवातीपेक्षा (${formatIsoToDdMmYyyy(fStart)}) जुनी असू शकत नाही.`;
       }
       if (fEnd && dateVal > fEnd) {
-        return `कामकाजाची तारीख ${fCode} या आर्थिक वर्षाच्या अखेरपेक्षा (${new Date(fEnd).toLocaleDateString('en-GB')}) पुढील असू शकत नाही.`;
+        return `कामकाजाची तारीख ${fCode} या आर्थिक वर्षाच्या अखेरपेक्षा (${formatIsoToDdMmYyyy(fEnd)}) पुढील असू शकत नाही.`;
       }
     }
 
     // Check closed date
     if (lastClosed && dateVal <= lastClosed) {
-      return `दिनांक ${new Date(dateVal).toLocaleDateString('en-GB')} चा दिवस आधीच दिवसअखेर करून बंद करण्यात आला आहे. बंद तारखेवर लॉगिन करता येणार नाही.`;
+      return `दिनांक ${formatIsoToDdMmYyyy(dateVal)} चा दिवस आधीच दिवसअखेर करून बंद करण्यात आला आहे. बंद तारखेवर लॉगिन करता येणार नाही.`;
     }
 
     return '';
@@ -441,9 +486,12 @@ export default function LoginForm() {
                       financialYears.map((fy: any, idx: number) => {
                         const id = (fy.financialYearID ?? fy.financialYearId ?? fy.FinancialYearID ?? idx + 1).toString();
                         const name = fy.yearCode ?? fy.YearCode ?? fy.name ?? '2026-2027';
+                        const isClosed = Boolean(fy.isClosed ?? fy.IsClosed);
+                        const isActive = Boolean(fy.isActive ?? fy.IsActive);
+                        const tag = isClosed ? ' 🔒 (बंद)' : (isActive ? ' ✓ (सक्रिय)' : '');
                         return (
-                          <option key={id} value={id}>
-                            {name}
+                          <option key={id} value={id} disabled={isClosed}>
+                            {name}{tag}
                           </option>
                         );
                       })
@@ -501,12 +549,18 @@ export default function LoginForm() {
                 {branchDateInfo && (
                   <span
                     className={`text-[9px] font-bold px-2 py-0.5 rounded-full border ${
-                      branchDateInfo.isDayClosed
+                      branchDateInfo.isFutureDateBlocked || branchDateInfo.isDayClosed || Boolean(dateWarning)
                         ? 'bg-rose-50 text-rose-700 border-rose-200'
                         : 'bg-emerald-50 text-emerald-700 border-emerald-200'
                     }`}
                   >
-                    {branchDateInfo.isDayClosed ? '⚠️ दिवस बंद (Closed)' : '🟢 दिवस चालू (Open)'}
+                    {branchDateInfo.isFutureDateBlocked
+                      ? '🔒 आजचा दिवस बंद (उद्या लॉगिन करा)'
+                      : branchDateInfo.isDayClosed
+                        ? '⚠️ दिवस बंद (Closed)'
+                        : dateWarning
+                          ? '⛔ अवैध / भविष्यातील तारीख'
+                          : '🟢 दिवस चालू (Open)'}
                   </span>
                 )}
               </div>
@@ -520,6 +574,8 @@ export default function LoginForm() {
                   );
                   const fyMin = (currentFy?.startDate || currentFy?.StartDate)?.split('T')[0] || '2000-01-01';
                   const fyMax = (currentFy?.endDate || currentFy?.EndDate)?.split('T')[0] || '2099-12-31';
+                  const todayMax = branchDateInfo?.serverToday || getLocalTodayIso();
+                  const effectiveMaxDate = fyMax < todayMax ? fyMax : todayMax;
                   return (
                     <CbsDateInput
                       name="businessDate"
@@ -527,7 +583,8 @@ export default function LoginForm() {
                       onChange={handleChange}
                       onBlur={handleDateBlur}
                       min={fyMin}
-                      max={fyMax}
+                      max={effectiveMaxDate}
+                      emitOutOfBounds={true}
                       className={`w-full pl-7 pr-3 py-1.5 bg-white/95 border rounded-xl text-[11px] font-mono font-bold text-[#4A1410] shadow-2xs transition-all focus:bg-white focus:outline-none ${
                         dateWarning
                           ? 'border-rose-400 focus:border-rose-500 focus:ring-2 focus:ring-rose-500/20'
@@ -609,7 +666,7 @@ export default function LoginForm() {
             <div className="pt-2">
               <button
                 type="submit"
-                disabled={loading}
+                disabled={loading || Boolean(dateWarning)}
                 className="w-full py-2.5 px-4 rounded-2xl font-bold text-xs text-white flex items-center justify-center gap-2 cursor-pointer transition-all duration-200 hover:-translate-y-0.5 hover:brightness-105 active:scale-[0.98] shadow-[0_12px_28px_-6px_rgba(124,36,24,0.42),inset_0_1px_1px_rgba(255,255,255,0.35)] border border-white/25 disabled:opacity-60 disabled:cursor-not-allowed group"
                 style={{
                   background: 'linear-gradient(135deg, #7C2418 0%, #B44814 55%, #D97706 100%)',

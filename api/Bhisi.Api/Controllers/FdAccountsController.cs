@@ -960,7 +960,7 @@ namespace Bhisi.Api.Controllers
                         account.ReceiptNo = account.ReceiptNo.Trim();
                     }
                     // Do not override IsLegacyAccount and LegacyAccruedInt sent from frontend
-                    account.FinancialYearID = (await _context.FinancialYears.FirstOrDefaultAsync(fy => fy.IsActive))?.FinancialYearID ?? 1;
+                    account.FinancialYearID = (await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(_context, account.OpeningDate, null, User))?.FinancialYearID ?? 1;
 
                     _context.FdAccounts.Add(account);
                     await _context.SaveChangesAsync();
@@ -1757,7 +1757,7 @@ namespace Bhisi.Api.Controllers
                 return BadRequest(new { message = "डिपॉझिट जमा करण्यासाठी डेबिट लेजर (Cash/Bank/SB) सापडले नाही." });
             }
 
-            var activeFy = await _context.FinancialYears.FirstOrDefaultAsync(fy => fy.IsActive);
+            var activeFy = await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(_context, req.OpeningDate, null, User);
             int fyId = activeFy?.FinancialYearID ?? 1;
             bool isSenior = customer?.BirthDate.HasValue == true && (customer.BirthDate.Value.Date <= req.OpeningDate.Date.AddYears(-60));
             
@@ -2126,7 +2126,7 @@ namespace Bhisi.Api.Controllers
 
             account.IsLegacyAccount = true;
             account.Status = "Active";
-            account.FinancialYearID = (await _context.FinancialYears.FirstOrDefaultAsync(fy => fy.IsActive))?.FinancialYearID ?? 1;
+            account.FinancialYearID = (await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(_context, account.OpeningDate, null, User))?.FinancialYearID ?? 1;
 
             // 1. Resolve Account Number (14-Digit CBS standard)
             var cleanDigits = !string.IsNullOrWhiteSpace(account.AccountNo)

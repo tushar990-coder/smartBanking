@@ -238,22 +238,8 @@ namespace Bhisi.Api.Controllers
             else if (voucherType == "Contra") typeCode = "CTR";
             else if (voucherType == "Journal") typeCode = "JNL";
 
-            var activeYear = await _context.FinancialYears.FirstOrDefaultAsync(f => f.IsActive);
-            string fy = "25-26";
-            if (activeYear != null)
-            {
-                var parts = activeYear.YearCode.Split('-');
-                if (parts.Length == 2)
-                {
-                    string y1 = parts[0].Length >= 4 ? parts[0].Substring(parts[0].Length - 2) : parts[0];
-                    string y2 = parts[1].Length >= 4 ? parts[1].Substring(parts[1].Length - 2) : parts[1];
-                    fy = $"{y1}-{y2}";
-                }
-                else
-                {
-                    fy = activeYear.YearCode;
-                }
-            }
+            var activeYear = await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(_context, null, null, User);
+            string fy = Helpers.FinancialYearResolverHelper.FormatShortFyCode(activeYear, "25-26");
 
             // Standard Core Banking Format: BR01/25-26/REC/000001
             string prefix = $"{branchCode}/{fy}/{typeCode}/";

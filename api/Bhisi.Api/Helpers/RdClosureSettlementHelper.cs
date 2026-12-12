@@ -1254,11 +1254,9 @@ namespace Bhisi.Api.Helpers
                 await context.SaveChangesAsync();
 
                 DateTime newOpeningDate = effClosureDate;
-                var matchingFy = await context.FinancialYears
-                    .FirstOrDefaultAsync(fy => newOpeningDate >= fy.StartDate.Date && newOpeningDate <= fy.EndDate.Date);
+                var activeOrDateFy = await FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(context, newOpeningDate);
 
-                int targetFinancialYearId = matchingFy?.FinancialYearID
-                    ?? (await context.FinancialYears.FirstOrDefaultAsync(fy => fy.IsActive))?.FinancialYearID
+                int targetFinancialYearId = activeOrDateFy?.FinancialYearID
                     ?? (oldAccount.FinancialYearID > 0 ? oldAccount.FinancialYearID : 1);
 
                 string auditSuffix = BuildSettlementAuditSuffix(settlement, remarks);

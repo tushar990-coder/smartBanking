@@ -4753,9 +4753,9 @@ ${c.surchargeCollected > 0 ? `• सरचार्ज: ₹ ${c.surchargeCollec
                                     <div className="p-2 rounded-sm bg-amber-50/70 border border-amber-200 text-[10.5px] space-y-1">
                                         <div className="font-bold text-amber-900">टप्पानिहाय वाटप तपशील:</div>
                                         <div className="flex flex-wrap gap-1.5">
-                                            {accountDetails.tranches.map((t, idx) => (
-                                                <span key={t.disbursementID} className="px-1.5 py-0.5 bg-white rounded-sm border border-amber-300 text-gray-800 font-mono">
-                                                    टप्पा {idx + 1}: <b>₹{t.disbursementAmount.toLocaleString('en-IN')}</b> ({new Date(t.disbursementDate).toLocaleDateString('en-GB')})
+                                            {accountDetails.tranches.filter(Boolean).map((t, idx) => (
+                                                <span key={t.disbursementID || idx} className="px-1.5 py-0.5 bg-white rounded-sm border border-amber-300 text-gray-800 font-mono">
+                                                    टप्पा {idx + 1}: <b>₹{(t?.disbursementAmount || 0).toLocaleString('en-IN')}</b> ({t?.disbursementDate ? new Date(t.disbursementDate).toLocaleDateString('en-GB') : '-'})
                                                 </span>
                                             ))}
                                         </div>

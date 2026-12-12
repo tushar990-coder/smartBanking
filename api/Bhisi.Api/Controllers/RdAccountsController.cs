@@ -681,7 +681,7 @@ namespace Bhisi.Api.Controllers
                     account.Status = "Active";
                     account.IsLegacyAccount = false;
                     account.LegacyAccruedInt = 0;
-                    account.FinancialYearID = (await _context.FinancialYears.FirstOrDefaultAsync(fy => fy.IsActive))?.FinancialYearID ?? 1;
+                    account.FinancialYearID = (await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(_context, account.OpeningDate, null, User))?.FinancialYearID ?? 1;
 
                     _context.RdAccounts.Add(account);
                     await _context.SaveChangesAsync();
@@ -871,7 +871,7 @@ namespace Bhisi.Api.Controllers
 
             account.IsLegacyAccount = true;
             account.Status = "Active";
-            account.FinancialYearID = (await _context.FinancialYears.FirstOrDefaultAsync(fy => fy.IsActive))?.FinancialYearID ?? 1;
+            account.FinancialYearID = (await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(_context, account.OpeningDate, null, User))?.FinancialYearID ?? 1;
 
             _context.RdAccounts.Add(account);
             await _context.SaveChangesAsync();
@@ -2780,11 +2780,8 @@ namespace Bhisi.Api.Controllers
                     await _context.SaveChangesAsync();
 
                     DateTime newOpeningDate = effClosureDate;
-                    var matchingFy = await _context.FinancialYears
-                        .FirstOrDefaultAsync(fy => newOpeningDate >= fy.StartDate.Date && newOpeningDate <= fy.EndDate.Date);
-
-                    int targetFinancialYearId = matchingFy?.FinancialYearID 
-                        ?? (await _context.FinancialYears.FirstOrDefaultAsync(fy => fy.IsActive))?.FinancialYearID 
+                    var resolvedFy = await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(_context, newOpeningDate, null, User);
+                    int targetFinancialYearId = resolvedFy?.FinancialYearID
                         ?? (oldAccount.FinancialYearID > 0 ? oldAccount.FinancialYearID : 1);
 
                     var newFd = new FdAccount

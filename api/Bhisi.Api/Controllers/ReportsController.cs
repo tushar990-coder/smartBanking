@@ -38,7 +38,7 @@ namespace Bhisi.Api.Controllers
                 bool canConnect = await _context.Database.CanConnectAsync();
 
                 // 2. Active Financial Year
-                var activeFy = await _context.FinancialYears.FirstOrDefaultAsync(f => f.IsActive);
+                var activeFy = await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(_context, null, null, User);
 
                 // 3. Pending / Unposted Vouchers
                 var pendingVouchersCount = await _context.Vouchers.CountAsync(v => v.Status == "Pending");
@@ -2987,9 +2987,7 @@ namespace Bhisi.Api.Controllers
             }
             if (targetFy == null)
             {
-                targetFy = await _context.FinancialYears
-                    .AsNoTracking()
-                    .FirstOrDefaultAsync(f => f.IsActive);
+                targetFy = await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(_context, toDate ?? fromDate, financialYearId, User);
             }
 
             int? resolvedFyId = financialYearId ?? targetFy?.FinancialYearID;
@@ -7584,8 +7582,7 @@ namespace Bhisi.Api.Controllers
             }
             else
             {
-                var activeFy = await _context.FinancialYears.AsNoTracking()
-                    .FirstOrDefaultAsync(f => f.IsActive);
+                var activeFy = await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(_context, null, null, User);
                 if (activeFy != null)
                 {
                     effectiveFrom = activeFy.StartDate.Date;
@@ -13286,8 +13283,7 @@ namespace Bhisi.Api.Controllers
                 var fyBaseline = await Helpers.FinancialYearBaselineHelper.ResolveBaselineAsync(_context, fromDate ?? toDate, financialYearId);
                 var activeFy = fyBaseline.TargetFinancialYearId > 0
                     ? await _context.FinancialYears.FindAsync(fyBaseline.TargetFinancialYearId)
-                    : await _context.FinancialYears.FirstOrDefaultAsync(fy => fy.IsActive)
-                      ?? await _context.FinancialYears.OrderByDescending(fy => fy.FinancialYearID).FirstOrDefaultAsync();
+                    : await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(_context, fromDate ?? toDate, financialYearId, User);
                 int baselineFyId = fyBaseline.BaselineFinancialYearId > 0
                     ? fyBaseline.BaselineFinancialYearId
                     : (activeFy?.FinancialYearID ?? 0);
@@ -13510,8 +13506,7 @@ namespace Bhisi.Api.Controllers
                 var fyBaseline = await Helpers.FinancialYearBaselineHelper.ResolveBaselineAsync(_context, fromDate ?? toDate);
                 var activeFy = fyBaseline.TargetFinancialYearId > 0
                     ? await _context.FinancialYears.FindAsync(fyBaseline.TargetFinancialYearId)
-                    : await _context.FinancialYears.FirstOrDefaultAsync(fy => fy.IsActive)
-                      ?? await _context.FinancialYears.OrderByDescending(fy => fy.FinancialYearID).FirstOrDefaultAsync();
+                    : await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(_context, fromDate ?? toDate, null, User);
                 int baselineFyId = fyBaseline.BaselineFinancialYearId > 0
                     ? fyBaseline.BaselineFinancialYearId
                     : (activeFy?.FinancialYearID ?? 0);
@@ -13767,8 +13762,7 @@ namespace Bhisi.Api.Controllers
                     return BadRequest("निवडलेली शाखा अस्तित्वात नाही.");
                 }
 
-                var activeFy = await _context.FinancialYears.FirstOrDefaultAsync(fy => fy.IsActive)
-                               ?? await _context.FinancialYears.OrderByDescending(fy => fy.FinancialYearID).FirstOrDefaultAsync();
+                var activeFy = await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(_context, null, null, User);
                 string fyCode = activeFy?.YearCode?.Replace(" ", "") ?? "26-27";
 
                 // Identify IBT Ledgers

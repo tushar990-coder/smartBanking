@@ -171,6 +171,25 @@ namespace Bhisi.Api.Helpers
         }
 
         /// <summary>
+        /// Extracts the authenticated user's FinancialYearID from the JWT token claims.
+        /// </summary>
+        public static int? GetFinancialYearId(this ClaimsPrincipal? user)
+        {
+            if (user == null) return null;
+
+            var fyClaim = user.FindFirst("FinancialYearID")?.Value
+                          ?? user.FindFirst("financialYearId")?.Value
+                          ?? user.FindFirst("FinancialYearId")?.Value;
+
+            if (!string.IsNullOrEmpty(fyClaim) && int.TryParse(fyClaim, out int fyId) && fyId > 0)
+            {
+                return fyId;
+            }
+
+            return null;
+        }
+
+        /// <summary>
         /// Extracts UserID from Claims.
         /// </summary>
         public static int GetUserId(this ClaimsPrincipal? user)

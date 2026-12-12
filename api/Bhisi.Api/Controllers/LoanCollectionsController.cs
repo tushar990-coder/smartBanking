@@ -289,24 +289,8 @@ namespace Bhisi.Api.Controllers
             var branch = await _context.Branches.FindAsync(targetBranchId);
             string branchCode = !string.IsNullOrWhiteSpace(branch?.BranchCode) ? branch.BranchCode.Trim() : "HQ";
 
-            var activeYear = await _context.FinancialYears.FirstOrDefaultAsync(f => f.IsActive);
-            string fy = "26-27";
-            if (activeYear != null && !string.IsNullOrWhiteSpace(activeYear.YearCode))
-            {
-                var parts = activeYear.YearCode.Split('-');
-                if (parts.Length == 2)
-                {
-                    string p1 = parts[0].Trim();
-                    string p2 = parts[1].Trim();
-                    string y1 = p1.Length >= 2 ? p1.Substring(p1.Length - 2) : p1.PadLeft(2, '0');
-                    string y2 = p2.Length >= 2 ? p2.Substring(p2.Length - 2) : p2.PadLeft(2, '0');
-                    fy = $"{y1}-{y2}";
-                }
-                else
-                {
-                    fy = activeYear.YearCode.Replace(" ", "");
-                }
-            }
+            var activeYear = await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(_context, null, null, User);
+            string fy = Helpers.FinancialYearResolverHelper.FormatShortFyCode(activeYear, "26-27");
 
             int collectionCount = await _context.LoanCollections
                 .CountAsync(c => c.BranchID == targetBranchId) + 1;
@@ -343,8 +327,13 @@ namespace Bhisi.Api.Controllers
                 collection.CollectingCashierID = userId;
                 collection.CreatedByUserID = userId;
 
-                // Core Banking Date Safeguards: Prevent future dating beyond active financial year and transactions in closed financial years
-                var activeFy = await _context.FinancialYears.FirstOrDefaultAsync(fy => fy.IsActive);
+                // Core Banking Date Safeguards: Prevent future dating beyond latest active open financial year and transactions in closed financial years
+                var activeFy = await _context.FinancialYears
+                    .AsNoTracking()
+                    .Where(fy => fy.IsActive && !fy.IsClosed)
+                    .OrderByDescending(fy => fy.EndDate)
+                    .FirstOrDefaultAsync()
+                    ?? await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(_context, collection.CollectionDate, null, User);
                 if (activeFy != null)
                 {
                     if (collection.CollectionDate.Date > activeFy.EndDate.Date)
@@ -1104,22 +1093,8 @@ namespace Bhisi.Api.Controllers
                 string voucherType = (collection.PaymentMode == "Cash" || isBankMode) ? "Receipt" : "Journal";
                 string typeCode = voucherType == "Receipt" ? "REC" : "JV";
 
-                var activeYear = await _context.FinancialYears.FirstOrDefaultAsync(f => f.IsActive);
-                string fy = "26-27";
-                if (activeYear != null)
-                {
-                    var parts = activeYear.YearCode.Split('-');
-                    if (parts.Length == 2)
-                    {
-                        string y1 = parts[0].Length >= 4 ? parts[0].Substring(parts[0].Length - 2) : parts[0];
-                        string y2 = parts[1].Length >= 4 ? parts[1].Substring(parts[1].Length - 2) : parts[1];
-                        fy = $"{y1}-{y2}";
-                    }
-                    else
-                    {
-                        fy = activeYear.YearCode;
-                    }
-                }
+                var activeYear = await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(_context, collection.CollectionDate, null, User);
+                string fy = Helpers.FinancialYearResolverHelper.FormatShortFyCode(activeYear, "26-27");
 
                 int count = await Helpers.VoucherNumberHelper.NextSequenceAsync(_context, $"{branchCode}-{typeCode}-{fy}-", 5);
                 string voucherNo = $"{branchCode}-{typeCode}-{fy}-{count:D5}";

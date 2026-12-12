@@ -135,6 +135,7 @@ export default function FinancialYearMaster() {
   const [closeSourceYear, setCloseSourceYear] = useState<boolean>(false);
   const [carryingForward, setCarryingForward] = useState(false);
   const [lockingYearId, setLockingYearId] = useState<number | null>(null);
+  const [togglingActiveId, setTogglingActiveId] = useState<number | null>(null);
 
   const API_URL = '/api/FinancialYears';
 
@@ -152,9 +153,15 @@ export default function FinancialYearMaster() {
       setYears(list);
       if (list.length > 0) {
         setCachedMasterData(API_URL, list);
-        const activeFy = list.find(f => f.isActive);
-        if (activeFy && user && (user.financialYearCode !== activeFy.yearCode || user.financialYearID !== activeFy.financialYearID)) {
-          updateFinancialYear(activeFy.financialYearID, activeFy.yearCode);
+        const activeOpenFys = list.filter(f => f.isActive && !f.isClosed);
+        if (activeOpenFys.length > 0 && user) {
+          const currentStillActiveOpen = activeOpenFys.some(f => f.financialYearID === user.financialYearID);
+          if (!currentStillActiveOpen) {
+            const latestActive = [...activeOpenFys].sort((a, b) => (b.startDate || '').localeCompare(a.startDate || ''))[0];
+            if (latestActive && (user.financialYearCode !== latestActive.yearCode || user.financialYearID !== latestActive.financialYearID)) {
+              updateFinancialYear(latestActive.financialYearID, latestActive.yearCode);
+            }
+          }
         }
       }
     } catch (error) {
@@ -294,11 +301,11 @@ export default function FinancialYearMaster() {
     }
 
     if (editingId) {
-      const otherActive = years.some(y => y.isActive && y.financialYearID !== editingId);
-      if (!formData.isActive && !otherActive) {
+      const otherActiveOpen = years.some(y => y.isActive && !y.isClosed && y.financialYearID !== editingId);
+      if ((!formData.isActive || formData.isClosed) && !otherActiveOpen) {
         setStatusMessage({
           type: 'error',
-          text: 'प्रणालीमध्ये किमान एक आर्थिक वर्ष सक्रिय (Active) असणे आवश्यक आहे.'
+          text: 'प्रणालीमध्ये किमान एक आर्थिक वर्ष सक्रिय (Active) व चालू असणे आवश्यक आहे.'
         });
         return;
       }
@@ -499,6 +506,7 @@ export default function FinancialYearMaster() {
     try {
       const res = await axios.post(`${API_URL}/${year.financialYearID}/toggle-lock`, {
         isClosed: targetClosed,
+        activateOnUnlock: !targetClosed,
         reason: `Financial Year ${year.yearCode} ${targetClosed ? 'Locked' : 'Unlocked'} from FinancialYearMaster`
       });
       const data = typeof res.data === 'string' ? JSON.parse(res.data) : res.data;
@@ -526,7 +534,55 @@ export default function FinancialYearMaster() {
     }
   };
 
-  const activeYear = years.find(y => y.isActive);
+  const handleToggleActive = async (year: FinancialYear) => {
+    if (year.isClosed) {
+      setStatusMessage({
+        type: 'error',
+        text: `आर्थिक वर्ष ${year.yearCode} बंद (Closed) आहे. सक्रिय करण्यासाठी प्रथम अनलॉक करा.`
+      });
+      return;
+    }
+
+    const targetActive = !year.isActive;
+    if (!targetActive) {
+      const otherActiveOpen = years.some(y => y.financialYearID !== year.financialYearID && y.isActive && !y.isClosed);
+      if (!otherActiveOpen) {
+        setStatusMessage({
+          type: 'error',
+          text: 'प्रणालीमध्ये किमान एक आर्थिक वर्ष सक्रिय (Active) असणे आवश्यक आहे.'
+        });
+        return;
+      }
+    }
+
+    setTogglingActiveId(year.financialYearID);
+    setStatusMessage(null);
+    try {
+      const res = await axios.post(`${API_URL}/${year.financialYearID}/toggle-active`, {
+        isActive: targetActive,
+        reason: `Financial Year ${year.yearCode} ${targetActive ? 'Activated' : 'Deactivated'} from FinancialYearMaster`
+      });
+      const data = typeof res.data === 'string' ? JSON.parse(res.data) : res.data;
+      setStatusMessage({
+        type: 'success',
+        text: data?.message || data?.Message || `आर्थिक वर्ष ${year.yearCode} ची सक्रिय स्थिती अपडेट झाली!`
+      });
+      invalidateApiCache(API_URL);
+      await fetchYears(true);
+    } catch (err: any) {
+      const errMsg =
+        err?.response?.data?.message ||
+        err?.response?.data?.Message ||
+        (typeof err?.response?.data === 'string' ? err.response.data : '') ||
+        'सक्रिय स्थिती बदलताना त्रुटी आली.';
+      setStatusMessage({ type: 'error', text: errMsg });
+    } finally {
+      setTogglingActiveId(null);
+    }
+  };
+
+  const activeYears = years.filter(y => y.isActive && !y.isClosed);
+  const activeYearDisplay = activeYears.length > 0 ? activeYears.map(y => y.yearCode).join(', ') : 'नाही';
   const openYearsCount = years.filter(y => !y.isClosed).length;
   const closedYearsCount = years.filter(y => y.isClosed).length;
 
@@ -609,12 +665,21 @@ export default function FinancialYearMaster() {
         </div>
 
         <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded">
+          <div className="p-2 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded shrink-0">
             <CheckCircle2 className="w-4 h-4" />
           </div>
-          <div>
-            <div className="text-xs text-gray-500 font-bold">सध्याचे सक्रिय वर्ष</div>
-            <div className="text-sm font-black text-emerald-800">{activeYear?.yearCode || 'नाही'}</div>
+          <div className="min-w-0">
+            <div className="text-xs text-gray-500 font-bold flex items-center gap-1.5">
+              <span>सध्याची सक्रिय वर्षे</span>
+              {activeYears.length > 1 && (
+                <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.2 rounded-full font-bold">
+                  {activeYears.length} सक्रिय
+                </span>
+              )}
+            </div>
+            <div className="text-xs sm:text-sm font-black text-emerald-800 truncate" title={activeYearDisplay}>
+              {activeYearDisplay}
+            </div>
           </div>
         </div>
 
@@ -695,6 +760,10 @@ export default function FinancialYearMaster() {
               ✕ संपादन रद्द करा
             </button>
           )}
+        </div>
+
+        <div className="mb-2.5 px-2.5 py-1.5 bg-amber-50/70 border border-amber-200/80 rounded-sm text-[11px] font-semibold text-[#5A1A14]">
+          💡 नियम: एकाच वेळी एकापेक्षा जास्त खुली (Open) आर्थिक वर्षे सक्रिय ठेवता येतात. कोणतेही वर्ष मॅन्युअली <b>&lsquo;वर्ष लॉक करा&rsquo;</b> केल्याशिवाय बंद किंवा निष्क्रिय होणार नाही.
         </div>
 
         <form onSubmit={handleSubmit} className="grid grid-cols-1 md:grid-cols-5 gap-3 items-end">
@@ -831,15 +900,27 @@ export default function FinancialYearMaster() {
                       {formatDisplayDate(year.endDate)}
                     </td>
                     <td className="px-2 py-1 border-r border-gray-200 text-center align-middle">
-                      <span
-                        className={`px-2 py-0.5 inline-flex text-xs font-bold rounded-sm border ${
-                          year.isActive
-                            ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                            : 'bg-slate-100 text-slate-600 border-slate-300'
+                      <button
+                        type="button"
+                        onClick={() => handleToggleActive(year)}
+                        disabled={year.isClosed || togglingActiveId === year.financialYearID}
+                        title={
+                          year.isClosed
+                            ? 'बंद केलेले वर्ष सक्रिय करता येत नाही (प्रथम अनलॉक करा)'
+                            : year.isActive
+                            ? 'मॅन्युअली निष्क्रिय करा (इतर वर्षांवर परिणाम होणार नाही)'
+                            : 'हे वर्ष सक्रिय करा (मागील वर्षे बंद न करता)'
+                        }
+                        className={`px-2 py-0.5 inline-flex items-center gap-1 text-xs font-bold rounded-sm border transition-colors ${
+                          year.isClosed
+                            ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                            : year.isActive
+                            ? 'bg-emerald-100 hover:bg-emerald-200 text-emerald-800 border-emerald-300 cursor-pointer'
+                            : 'bg-slate-100 hover:bg-emerald-50 text-slate-700 hover:text-emerald-800 border-slate-300 cursor-pointer'
                         }`}
                       >
-                        {year.isActive ? '✅ सक्रिय (Active)' : 'निष्क्रिय'}
-                      </span>
+                        {year.isActive && !year.isClosed ? '✅ सक्रिय (Active)' : year.isClosed ? 'निष्क्रिय (बंद)' : 'निष्क्रिय (सक्रिय करा)'}
+                      </button>
                     </td>
                     <td className="px-2 py-1 border-r border-gray-200 text-center align-middle">
                       <span
@@ -1147,7 +1228,7 @@ export default function FinancialYearMaster() {
                         className="h-3.5 w-3.5 text-primary rounded border-gray-300 focus:ring-primary cursor-pointer"
                       />
                       <span className="text-xs font-bold text-gray-800">
-                        पुढील आर्थिक वर्ष ({preview.nextYearCode}) सक्रिय (Active) करा
+                        पुढील आर्थिक वर्ष ({preview.nextYearCode}) सक्रिय (Active) करा (मागील वर्ष सुरू राहील)
                       </span>
                     </label>
                     <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
@@ -1158,7 +1239,7 @@ export default function FinancialYearMaster() {
                         className="h-3.5 w-3.5 text-rose-600 rounded border-gray-300 focus:ring-rose-500 cursor-pointer"
                       />
                       <span className="text-xs font-bold text-gray-800">
-                        मागील आर्थिक वर्ष ({preview.sourceYearCode}) ऑडिट लॉक (Closed) करा
+                        मागील आर्थिक वर्ष ({preview.sourceYearCode}) मॅन्युअली ऑडिट लॉक / बंद (Closed) करा
                       </span>
                     </label>
                   </div>

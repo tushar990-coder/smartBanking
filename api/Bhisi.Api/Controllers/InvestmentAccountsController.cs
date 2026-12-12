@@ -508,13 +508,7 @@ namespace Bhisi.Api.Controllers
                 return (false, 0, $"तारीख {targetDate:dd/MM/yyyy} ही शेवटच्या बंद झालेल्या दिवसापेक्षा ({lastClosed.BusinessDate:dd/MM/yyyy}) जुनी किंवा बरोबर आहे.");
             }
 
-            var matchingFy = await _context.FinancialYears
-                .AsNoTracking()
-                .FirstOrDefaultAsync(fy => targetDate >= fy.StartDate.Date && targetDate <= fy.EndDate.Date);
-            if (matchingFy == null)
-            {
-                matchingFy = await _context.FinancialYears.AsNoTracking().FirstOrDefaultAsync(fy => fy.IsActive);
-            }
+            var matchingFy = await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(_context, targetDate, null, User);
 
             return (true, matchingFy?.FinancialYearID ?? 1, null);
         }
@@ -1017,8 +1011,8 @@ namespace Bhisi.Api.Controllers
                 }
                 account.FundPurpose = normPurpose;
 
-                // Get active financial year
-                var fy = await _context.FinancialYears.FirstOrDefaultAsync(f => f.IsActive);
+                // Get active financial year matching InvestmentDate or current active FY
+                var fy = await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(_context, account.InvestmentDate, null, User);
                 if (fy != null) account.FinancialYearID = fy.FinancialYearID;
 
                 if (!account.IsLegacyAccount && (await GetVoucherMappingForBranch(account.BranchID, "", account.SchemeID)) == null) { await transaction.RollbackAsync(); return BadRequest("गुंतवणूक योजनेसाठी जी.एल. लेजर मॅपिंग (Investment Voucher Mapping) सापडले नाही."); }
@@ -1173,7 +1167,7 @@ namespace Bhisi.Api.Controllers
                 }
                 account.FundPurpose = migPurpose;
 
-                var fy = await _context.FinancialYears.FirstOrDefaultAsync(f => f.IsActive);
+                var fy = await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(_context, account.InvestmentDate, null, User);
                 if (fy != null) account.FinancialYearID = fy.FinancialYearID;
 
                 if (!account.IsLegacyAccount && (await GetVoucherMappingForBranch(account.BranchID, "", account.SchemeID)) == null) { await transaction.RollbackAsync(); return BadRequest("गुंतवणूक योजनेसाठी जी.एल. लेजर मॅपिंग (Investment Voucher Mapping) सापडले नाही."); }

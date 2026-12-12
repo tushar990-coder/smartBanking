@@ -30,7 +30,7 @@ namespace Bhisi.Api.Services
 
         private async Task<(DateTime BusinessDate, DateTime? LastClosedDate, bool IsDayClosed, BranchDayEndStatus? ActiveRecord)> ResolveSequentialBusinessDateAsync(int branchId)
         {
-            var activeFy = await _context.FinancialYears.AsNoTracking().FirstOrDefaultAsync(f => f.IsActive);
+            var activeFy = await Bhisi.Api.Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(_context);
             DateTime defaultStart = activeFy?.StartDate.Date ?? new DateTime(2026, 4, 1);
 
             // 1. Latest closed date for this branch
@@ -323,9 +323,14 @@ namespace Bhisi.Api.Services
             }
 
             // Next sequential date (defaults strictly to next calendar day businessDate + 1 day)
+            DateTime istToday = new BusinessDateGuardService(_context).GetIstToday();
             DateTime nextBusinessDate = businessDate.AddDays(1);
             if (requestedNextDate.HasValue && requestedNextDate.Value.Date > businessDate.Date)
             {
+                if (requestedNextDate.Value.Date > istToday)
+                {
+                    return (false, $"पुढील कामकाजाची तारीख भविष्यातील ({requestedNextDate.Value:dd/MM/yyyy}) असू शकत नाही! कमाल अनुमत तारीख {istToday:dd/MM/yyyy} आहे.");
+                }
                 nextBusinessDate = requestedNextDate.Value.Date;
             }
 
@@ -414,6 +419,12 @@ namespace Bhisi.Api.Services
             if (goLiveDate == default)
             {
                 return (false, "अवैध गो-लाईव्ह तारीख.");
+            }
+
+            DateTime istToday = new BusinessDateGuardService(_context).GetIstToday();
+            if (goLiveDate.Date > istToday)
+            {
+                return (false, $"भविष्यातील तारीख ({goLiveDate:dd/MM/yyyy}) गो-लाईव्ह कामकाजाची तारीख म्हणून सेट करता येणार नाही! आजची कमाल तारीख {istToday:dd/MM/yyyy} आहे.");
             }
 
             var closedFyForGoLive = await _context.FinancialYears

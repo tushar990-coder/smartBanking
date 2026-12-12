@@ -368,8 +368,7 @@ namespace Bhisi.Api.Controllers
                 }
 
                 // 4. Financial Year
-                var activeFy = await _context.FinancialYears.FirstOrDefaultAsync(f => f.IsActive)
-                               ?? await _context.FinancialYears.FirstOrDefaultAsync();
+                var activeFy = await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(_context);
                 if (activeFy == null)
                 {
                     activeFy = new FinancialYear

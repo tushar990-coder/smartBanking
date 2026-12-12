@@ -60,7 +60,9 @@ namespace Bhisi.Api.Helpers
 
             if (targetFy == null)
             {
-                targetFy = allYears.FirstOrDefault(f => f.IsActive) ?? allYears.Last();
+                targetFy = allYears.LastOrDefault(f => f.IsActive && !f.IsClosed)
+                           ?? allYears.LastOrDefault(f => f.IsActive)
+                           ?? allYears.Last();
             }
 
             var earliestFy = allYears.First();

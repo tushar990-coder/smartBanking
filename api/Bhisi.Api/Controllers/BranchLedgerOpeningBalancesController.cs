@@ -76,18 +76,7 @@ namespace Bhisi.Api.Controllers
                 return Forbid();
             }
 
-            int activeFyId = financialYearId ?? (await _context.FinancialYears
-                .Where(fy => fy.IsActive)
-                .Select(fy => fy.FinancialYearID)
-                .FirstOrDefaultAsync());
-
-            if (activeFyId == 0)
-            {
-                activeFyId = await _context.FinancialYears
-                    .OrderByDescending(fy => fy.FinancialYearID)
-                    .Select(fy => fy.FinancialYearID)
-                    .FirstOrDefaultAsync();
-            }
+            int activeFyId = financialYearId ?? (await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(_context, null, null, User))?.FinancialYearID ?? 0;
 
             var ledgers = await _context.Ledgers
                 .AsNoTracking()
@@ -470,18 +459,7 @@ namespace Bhisi.Api.Controllers
         [HttpGet("split-summary")]
         public async Task<IActionResult> GetSplitSummary([FromQuery] int? financialYearId = null)
         {
-            int activeFyId = financialYearId ?? (await _context.FinancialYears
-                .Where(fy => fy.IsActive)
-                .Select(fy => fy.FinancialYearID)
-                .FirstOrDefaultAsync());
-
-            if (activeFyId == 0)
-            {
-                activeFyId = await _context.FinancialYears
-                    .OrderByDescending(fy => fy.FinancialYearID)
-                    .Select(fy => fy.FinancialYearID)
-                    .FirstOrDefaultAsync();
-            }
+            int activeFyId = financialYearId ?? (await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(_context, null, null, User))?.FinancialYearID ?? 0;
 
             int? scopedBranch = User.ResolveOptionalBranchId(null);
             var branchesQuery = _context.Branches.AsNoTracking().Where(b => b.IsActive);

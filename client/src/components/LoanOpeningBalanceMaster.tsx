@@ -164,7 +164,7 @@ const getDisbursedAmt = (b: any): number => {
     return Number(b.disbursedAmount);
   }
   if (b.loanDisbursements && Array.isArray(b.loanDisbursements) && b.loanDisbursements.length > 0) {
-    const obDisb = b.loanDisbursements.find((d: any) => d.paymentMode === 'Opening Balance' || d.remarks?.includes('Opening Balance')) || b.loanDisbursements[0];
+    const obDisb = b.loanDisbursements.find((d: any) => d && (d.paymentMode === 'Opening Balance' || d.remarks?.includes('Opening Balance'))) || b.loanDisbursements.find(Boolean);
     if (obDisb && Number(obDisb.disbursementAmount) > 0) {
       return Number(obDisb.disbursementAmount);
     }

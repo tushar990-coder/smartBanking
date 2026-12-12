@@ -33,7 +33,8 @@ import {
     Calendar,
     FileBadge,
     Eye,
-    ExternalLink
+    ExternalLink,
+    ArrowLeft
 } from 'lucide-react';
 import CustomerSearchSelect from './common/CustomerSearchSelect';
 
@@ -285,6 +286,8 @@ export default function Member360Dashboard({ onNavigate }: Member360DashboardPro
         pan: true,
     });
     const [printMode, setPrintMode] = useState<'portfolio' | 'kyc'>('portfolio');
+    const [isStatementPreviewOpen, setIsStatementPreviewOpen] = useState<boolean>(false);
+    const [includeClosedInStatement, setIncludeClosedInStatement] = useState<boolean>(false);
     const [kycSinglePrintKey, setKycSinglePrintKey] = useState<string | null>(null);
     const [kycZoomDoc, setKycZoomDoc] = useState<{ key: string; title: string; subtitle?: string; url: string } | null>(null);
     const [photoZoomOpen, setPhotoZoomOpen] = useState<boolean>(false);
@@ -298,12 +301,32 @@ export default function Member360Dashboard({ onNavigate }: Member360DashboardPro
         return () => window.removeEventListener('afterprint', handleAfterPrint);
     }, []);
 
+    useEffect(() => {
+        setIsStatementPreviewOpen(false);
+    }, [selectedCustomerId]);
+
     const triggerPrintView = (mode: 'portfolio' | 'kyc', singleKey: string | null = null) => {
         setPrintMode(mode);
         setKycSinglePrintKey(singleKey);
         setTimeout(() => {
             window.print();
         }, 120);
+    };
+
+    const handleOpenStatementPreview = () => {
+        if (!data) return;
+        setPrintMode('portfolio');
+        setKycSinglePrintKey(null);
+        setIsStatementPreviewOpen(true);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+    };
+
+    const handleDirectStatementPrint = () => {
+        setPrintMode('portfolio');
+        setKycSinglePrintKey(null);
+        setTimeout(() => {
+            window.print();
+        }, 80);
     };
 
     const resolveKycDocUrl = (raw?: string | null) => {
@@ -886,9 +909,9 @@ export default function Member360Dashboard({ onNavigate }: Member360DashboardPro
             <div className="no-print absolute -bottom-24 left-1/3 w-80 h-80 bg-[#D97706]/10 rounded-full blur-3xl pointer-events-none" />
 
             {/* ================================================================
-                INTERACTIVE SCREEN VIEW (Hidden on Print)
+                INTERACTIVE SCREEN VIEW (Hidden on Print & Statement Preview)
                ================================================================ */}
-            <div className="no-print relative z-10 flex flex-col gap-3">
+            <div className={`no-print relative z-10 flex flex-col gap-3 ${isStatementPreviewOpen ? 'hidden' : ''}`}>
                 {/* 1. Top Navigation, Search, Prev/Next, As-Of Date & Print Bar */}
                 <div className="relative z-50 backdrop-blur-xl bg-white/88 border border-amber-200/80 rounded-2xl shadow-[0_8px_28px_rgba(124,36,24,0.08)] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
                     <div className="flex items-center gap-2.5">
@@ -981,16 +1004,16 @@ export default function Member360Dashboard({ onNavigate }: Member360DashboardPro
                             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-[#B44814]' : ''}`} />
                         </button>
 
-                        {/* 360° Portfolio Print */}
+                        {/* 360° Portfolio Print Preview */}
                         <button
                             type="button"
-                            onClick={() => triggerPrintView('portfolio')}
+                            onClick={handleOpenStatementPreview}
                             disabled={!data}
-                            title="खातेदाराचे एकत्रित ३६०° पोर्टफोलिओ स्टेटमेंट A4 प्रिंट / PDF काढा"
+                            title="खातेदाराचे एकत्रित ३६०° पोर्टफोलिओ स्टेटमेंट प्रिव्ह्यू पहा / प्रिंट काढा"
                             className="px-2.5 py-1.5 rounded-xl text-white font-bold text-[11px] flex items-center gap-1.5 shadow-xs hover:brightness-105 cursor-pointer disabled:opacity-45 shrink-0"
                             style={{ background: 'linear-gradient(135deg, #7C2418 0%, #B44814 55%, #D97706 100%)' }}
                         >
-                            <Printer className="w-3.5 h-3.5" />
+                            <Eye className="w-3.5 h-3.5" />
                             <span className="hidden sm:inline">३६०° स्टेटमेंट</span>
                         </button>
                     </div>
@@ -2635,8 +2658,55 @@ export default function Member360Dashboard({ onNavigate }: Member360DashboardPro
                 </div>
             )}
 
+            {isStatementPreviewOpen && data && printMode === 'portfolio' && (
+                <div className="no-print sticky top-0 z-30 bg-white/95 backdrop-blur-md px-3.5 py-2 rounded-sm border border-amber-300 border-b-2 border-b-[#B44814] shadow-sm mb-3 flex flex-wrap items-center justify-between gap-2 max-w-[210mm] w-full mx-auto">
+                    <div className="flex items-center gap-2.5 flex-wrap">
+                        <button
+                            type="button"
+                            onClick={() => setIsStatementPreviewOpen(false)}
+                            className="px-3 py-1 bg-amber-50 hover:bg-amber-100 text-[#7C2418] border border-amber-300 font-bold rounded-sm text-[11px] flex items-center gap-1.5 cursor-pointer h-[30px]"
+                        >
+                            <ArrowLeft className="w-3.5 h-3.5" />
+                            <span>३६०° प्रोफाइलवर परत जा</span>
+                        </button>
+                        <div className="text-xs font-extrabold text-[#4A1410]">
+                            प्रिंट प्रिव्ह्यू — ३६०° स्टेटमेंट: {data.memberInfo.firstName} {data.memberInfo.lastName}{' '}
+                            <span className="font-mono text-[#9A3412] font-bold">({formatDate(selectedAsOfDate)})</span>
+                        </div>
+                    </div>
+
+                    <div className="flex items-center gap-2.5 flex-wrap">
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer select-none px-2.5 py-1 rounded-sm bg-[#FFF8F1] border border-amber-200 text-[11px] font-bold text-[#5A1A14]">
+                            <input
+                                type="checkbox"
+                                checked={includeClosedInStatement}
+                                onChange={(e) => setIncludeClosedInStatement(e.target.checked)}
+                                className="h-3.5 w-3.5 rounded border-amber-300 text-[#B44814] focus:ring-[#B44814] cursor-pointer"
+                            />
+                            <span>बंद खाती समाविष्ट करा</span>
+                        </label>
+
+                        <button
+                            type="button"
+                            onClick={handleDirectStatementPrint}
+                            className="px-3.5 py-1 bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold rounded-sm flex items-center gap-1.5 shadow-xs cursor-pointer h-[30px]"
+                            title="प्रिंटरवर छापा किंवा PDF म्हणून सेव्ह करा"
+                        >
+                            <Printer className="w-3.5 h-3.5" />
+                            <span>प्रिंट काढा / PDF</span>
+                        </button>
+                    </div>
+                </div>
+            )}
+
             {data && printMode === 'portfolio' && (
-                <div className="hidden print-only-360 bg-white text-black font-sans text-[11px] leading-snug">
+                <div
+                    className={`${
+                        isStatementPreviewOpen
+                            ? 'block relative z-10 mx-auto w-full max-w-[210mm] bg-white border border-slate-300 shadow-[0_6px_24px_rgba(15,23,42,0.12)] p-6 mb-8 print:shadow-none print:border-0 print:p-0 print:m-0 print:max-w-none'
+                            : 'hidden'
+                    } print-only-360 bg-white text-black font-sans text-[11px] leading-snug`}
+                >
                     <div className="border-2 border-black p-3 text-center mb-3">
                         <div className="flex justify-between text-[10px] font-bold border-b border-gray-400 pb-1 mb-1">
                             <span>रजि. नं.: {sansthaInfo?.registrationNo || '-'}</span>
@@ -2696,14 +2766,29 @@ export default function Member360Dashboard({ onNavigate }: Member360DashboardPro
                         </tbody>
                     </table>
 
-                    {/* Active Account Tables */}
+                    {/* Active (or All if includeClosedInStatement) Account Tables */}
                     {(
                         [
-                            { label: '१. सक्रिय बचत खाती (Savings)', rows: (data.accountDetails?.savings || []).filter((r) => r.isActive) },
-                            { label: '२. सक्रिय मुदत ठेवी (Fixed Deposits)', rows: (data.accountDetails?.fixedDeposits || []).filter((r) => r.isActive) },
-                            { label: '३. सक्रिय आवर्ती ठेवी (RD)', rows: (data.accountDetails?.recurringDeposits || []).filter((r) => r.isActive) },
-                            { label: '४. सक्रिय पिग्मी ठेवी (Pigmy)', rows: (data.accountDetails?.pigmy || []).filter((r) => r.isActive) },
-                            { label: '५. सक्रिय कर्जे (Active Loans)', rows: (data.accountDetails?.loans || []).filter((r) => r.isActive) },
+                            {
+                                label: includeClosedInStatement ? '१. बचत खाती (Savings)' : '१. सक्रिय बचत खाती (Savings)',
+                                rows: (data.accountDetails?.savings || []).filter((r) => includeClosedInStatement || r.isActive)
+                            },
+                            {
+                                label: includeClosedInStatement ? '२. मुदत ठेवी (Fixed Deposits)' : '२. सक्रिय मुदत ठेवी (Fixed Deposits)',
+                                rows: (data.accountDetails?.fixedDeposits || []).filter((r) => includeClosedInStatement || r.isActive)
+                            },
+                            {
+                                label: includeClosedInStatement ? '३. आवर्ती ठेवी (RD)' : '३. सक्रिय आवर्ती ठेवी (RD)',
+                                rows: (data.accountDetails?.recurringDeposits || []).filter((r) => includeClosedInStatement || r.isActive)
+                            },
+                            {
+                                label: includeClosedInStatement ? '४. पिग्मी ठेवी (Pigmy)' : '४. सक्रिय पिग्मी ठेवी (Pigmy)',
+                                rows: (data.accountDetails?.pigmy || []).filter((r) => includeClosedInStatement || r.isActive)
+                            },
+                            {
+                                label: includeClosedInStatement ? '५. कर्जे (Loans)' : '५. सक्रिय कर्जे (Active Loans)',
+                                rows: (data.accountDetails?.loans || []).filter((r) => includeClosedInStatement || r.isActive)
+                            },
                         ] as { label: string; rows: Member360AccountRowDto[] }[]
                     )
                         .filter((sec) => sec.rows.length > 0)

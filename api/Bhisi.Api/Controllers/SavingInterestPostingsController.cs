@@ -122,7 +122,7 @@ namespace Bhisi.Api.Controllers
                 return BadRequest($"या कालावधीसाठी ({request.PeriodStart:dd/MM/yyyy} ते {request.PeriodEnd:dd/MM/yyyy}) बचत/ठेव व्याज आधीच पोस्ट केलेले आहे. दुहेरी व्याज पोस्टिंग करता येणार नाही.");
             }
 
-            var activeYear = await _context.FinancialYears.FirstOrDefaultAsync(y => y.IsActive);
+            var activeYear = await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(_context, request.PeriodEnd, null, User);
             if (activeYear == null)
             {
                 return BadRequest("No active financial year found.");

@@ -519,7 +519,7 @@ namespace Bhisi.Api.Controllers
                 }
             }
 
-            var activeFy = await _context.FinancialYears.FirstOrDefaultAsync(f => f.IsActive);
+            var activeFy = await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(_context, recoveryDate, null, User);
             int fyId = activeFy?.FinancialYearID ?? 1;
             int createdByUserId = User?.GetUserId() is int uid && uid > 0 ? uid : 1;
 

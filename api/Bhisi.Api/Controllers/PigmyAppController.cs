@@ -118,8 +118,7 @@ namespace Bhisi.Api.Controllers
             }
 
             int branchId = agent.BranchID ?? 1;
-            var fy = await _context.FinancialYears.FirstOrDefaultAsync(f => f.IsActive)
-                ?? await _context.FinancialYears.FirstOrDefaultAsync();
+            var fy = await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(_context);
             var (businessDate, _) = await _businessDateGuard.GetBranchBusinessDateAsync(branchId);
 
             string jwt = _tokenService.CreateAgentToken(agent, branchId, fy?.FinancialYearID ?? 1, businessDate);

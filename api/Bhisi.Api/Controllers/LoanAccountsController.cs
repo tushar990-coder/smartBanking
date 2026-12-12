@@ -3548,7 +3548,7 @@ namespace Bhisi.Api.Controllers
                 var branch = await _context.Branches.FindAsync(request.BranchID);
                 string branchCode = branch?.BranchCode ?? "HQ";
 
-                var activeYear = await _context.FinancialYears.FirstOrDefaultAsync(f => f.IsActive);
+                var activeYear = await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(_context, request.PostingDate, null, User);
                 string fy = "26-27";
                 if (activeYear != null && !string.IsNullOrWhiteSpace(activeYear.YearCode))
                 {

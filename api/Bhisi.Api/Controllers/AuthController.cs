@@ -154,9 +154,17 @@ namespace Bhisi.Api.Controllers
                         var agentBranch = await _context.Branches.FindAsync(branchId) 
                                           ?? await _context.Branches.FirstOrDefaultAsync() 
                                           ?? new Branch { BranchID = 1, BranchName = "Main Branch" };
-                        var agentFy = await _context.FinancialYears.FindAsync(request.FinancialYearID) 
-                                      ?? await _context.FinancialYears.FirstOrDefaultAsync(f => f.IsActive) 
-                                      ?? await _context.FinancialYears.FirstOrDefaultAsync();
+                        var agentFy = await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(
+                                          _context,
+                                          null,
+                                          request.FinancialYearID > 0 ? request.FinancialYearID : null);
+                        if (agentFy != null && agentFy.IsClosed)
+                        {
+                            return BadRequest($"आर्थिक वर्ष {agentFy.YearCode} मॅन्युअली लॉक / बंद (Closed) करण्यात आले आहे. बंद आर्थिक वर्षात लॉगिन करता येत नाही.");
+                        }
+
+                        var agentDateGuard = new BusinessDateGuardService(_context);
+                        DateTime agentIstToday = agentDateGuard.GetIstToday();
 
                         var agentActiveDateRecord = await _context.BranchDayEndStatuses
                             .Where(b => b.BranchID == branchId && b.BusinessDate.Year >= 2000)
@@ -164,7 +172,12 @@ namespace Bhisi.Api.Controllers
                             .FirstOrDefaultAsync();
                         DateTime agentBusinessDate = agentActiveDateRecord != null
                             ? (agentActiveDateRecord.IsDayClosed ? agentActiveDateRecord.BusinessDate.AddDays(1) : agentActiveDateRecord.BusinessDate)
-                            : DateTime.Today;
+                            : agentIstToday;
+
+                        if (agentBusinessDate.Date > agentIstToday)
+                        {
+                            return BadRequest($"दिनांक {agentIstToday:dd/MM/yyyy} चा दिवस आधीच दिवसअखेर (Day End) करून बंद करण्यात आला आहे. भविष्यातील तारखेवर ({agentBusinessDate:dd/MM/yyyy}) लॉगिन करता येणार नाही.");
+                        }
 
                         var jwtAgent = _tokenService.CreateAgentToken(agent, agentBranch.BranchID, agentFy?.FinancialYearID ?? 1, agentBusinessDate);
                         agent.FailedLoginAttempts = 0;
@@ -250,9 +263,14 @@ namespace Bhisi.Api.Controllers
             await _context.SaveChangesAsync();
             
             // Financial Year and Branch Verification
-            var fy = await _context.FinancialYears.FindAsync(request.FinancialYearID)
-                     ?? await _context.FinancialYears.FirstOrDefaultAsync(f => f.IsActive)
-                     ?? await _context.FinancialYears.FirstOrDefaultAsync();
+            var fy = await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(
+                         _context,
+                         request.BusinessDate,
+                         request.FinancialYearID > 0 ? request.FinancialYearID : null);
+            if (fy != null && fy.IsClosed)
+            {
+                return BadRequest($"आर्थिक वर्ष {fy.YearCode} मॅन्युअली लॉक / बंद (Closed) करण्यात आले आहे. बंद आर्थिक वर्षात लॉगिन करता येत नाही.");
+            }
 
             string effectiveRole = user.Role?.RoleName ?? "User";
             bool isHoRole = UserContextExtensions.IsHeadOfficeRole(effectiveRole);
@@ -287,6 +305,9 @@ namespace Bhisi.Api.Controllers
             request.BranchID = branch.BranchID;
 
             // Validate Business Date & Day End Status
+            var loginDateGuard = new BusinessDateGuardService(_context);
+            DateTime istToday = loginDateGuard.GetIstToday();
+
             DateTime businessDate;
             if (request.BusinessDate.HasValue && request.BusinessDate.Value != default)
             {
@@ -298,13 +319,20 @@ namespace Bhisi.Api.Controllers
                     return BadRequest($"अवैध तारीख! वर्ष {targetDate.Year} स्वीकारले जाणार नाही. कृपया योग्य वर्ष (2000 ते 2099 दरम्यान) प्रविष्ट करा.");
                 }
 
-                // 2. Financial Year Boundary Validation
+                // 2. Strict Future Date Block (Cannot login on a date ahead of today's IST calendar date)
+                if (targetDate > istToday)
+                {
+                    await LogAudit(user.UserID, $"Failed - Future Business Date Blocked ({targetDate:yyyy-MM-dd})");
+                    return BadRequest($"भविष्यातील कामकाजाच्या तारखेवर ({targetDate:dd/MM/yyyy}) लॉगिन करता येणार नाही! आजची कमाल अनुमत तारीख {istToday:dd/MM/yyyy} आहे.");
+                }
+
+                // 3. Financial Year Boundary Validation
                 if (targetDate < fy.StartDate.Date || targetDate > fy.EndDate.Date)
                 {
                     return BadRequest($"कामकाजाची तारीख ({targetDate:dd/MM/yyyy}) निवडलेल्या आर्थिक वर्षाच्या ({fy.YearCode}: {fy.StartDate:dd/MM/yyyy} ते {fy.EndDate:dd/MM/yyyy}) मर्यादेत असणे आवश्यक आहे.");
                 }
 
-                // 3. Check if the requested date is already closed (Day End executed)
+                // 4. Check if the requested date is already closed (Day End executed)
                 var closedRecord = await _context.BranchDayEndStatuses
                     .FirstOrDefaultAsync(b => b.BranchID == request.BranchID 
                                            && b.BusinessDate.Date == targetDate 
@@ -314,7 +342,7 @@ namespace Bhisi.Api.Controllers
                     return BadRequest($"दिनांक {targetDate:dd/MM/yyyy} चा दिवस आधीच दिवसअखेर (Day End) करून बंद करण्यात आला आहे. बंद तारखेवर लॉगिन करता येणार नाही. कृपया चालू उघडी तारीख निवडा.");
                 }
 
-                // 4. Check if the requested date is older than the last closed date
+                // 5. Check if the requested date is older than the last closed date
                 var lastClosedRecord = await _context.BranchDayEndStatuses
                     .Where(b => b.BranchID == request.BranchID && b.IsDayClosed && b.BusinessDate.Year >= 2000)
                     .OrderByDescending(b => b.BusinessDate)
@@ -330,26 +358,38 @@ namespace Bhisi.Api.Controllers
             else
             {
                 // Default to active open business date from BranchDayEndStatuses
-                var activeDateRecord = await _context.BranchDayEndStatuses
-                    .Where(b => b.BranchID == request.BranchID)
+                var lastClosedAuto = await _context.BranchDayEndStatuses
+                    .Where(b => b.BranchID == request.BranchID && b.IsDayClosed && b.BusinessDate.Year >= 2000)
                     .OrderByDescending(b => b.BusinessDate)
                     .FirstOrDefaultAsync();
 
-                if (activeDateRecord != null && activeDateRecord.IsDayClosed)
+                var unclosedAuto = await _context.BranchDayEndStatuses
+                    .Where(b => b.BranchID == request.BranchID && !b.IsDayClosed && b.BusinessDate.Year >= 2000
+                             && (lastClosedAuto == null || b.BusinessDate > lastClosedAuto.BusinessDate))
+                    .OrderBy(b => b.BusinessDate)
+                    .FirstOrDefaultAsync();
+
+                if (unclosedAuto != null && unclosedAuto.BusinessDate.Date <= istToday)
                 {
-                    businessDate = activeDateRecord.BusinessDate.AddDays(1);
+                    businessDate = unclosedAuto.BusinessDate.Date;
                 }
-                else if (activeDateRecord != null)
+                else if (lastClosedAuto != null)
                 {
-                    businessDate = activeDateRecord.BusinessDate;
+                    businessDate = lastClosedAuto.BusinessDate.Date.AddDays(1);
                 }
                 else
                 {
-                    businessDate = fy.StartDate;
+                    businessDate = fy.StartDate.Date > istToday ? istToday : fy.StartDate.Date;
+                }
+
+                if (businessDate.Date > istToday)
+                {
+                    await LogAudit(user.UserID, $"Failed - Future Auto Business Date Blocked ({businessDate:yyyy-MM-dd})");
+                    return BadRequest($"दिनांक {istToday:dd/MM/yyyy} चा दिवस आधीच दिवसअखेर (Day End) करून बंद करण्यात आला आहे. पुढील दिवसाचे कामकाज उद्या ({businessDate:dd/MM/yyyy}) सुरू करता येईल.");
                 }
             }
 
-            // Ensure sequential active open business date record in BranchDayEndStatuses (NEVER overwrite an unclosed earlier date on login!)
+            // Ensure sequential active open business date record in BranchDayEndStatuses (NEVER overwrite an unclosed earlier date or persist a future date!)
             var lastClosedForBranch = await _context.BranchDayEndStatuses
                 .Where(b => b.BranchID == request.BranchID && b.IsDayClosed && b.BusinessDate.Year >= 2000)
                 .OrderByDescending(b => b.BusinessDate)
@@ -366,6 +406,11 @@ namespace Bhisi.Api.Controllers
                 DateTime initialOpenDate = lastClosedForBranch != null
                     ? lastClosedForBranch.BusinessDate.Date.AddDays(1)
                     : businessDate.Date;
+
+                if (initialOpenDate.Date > istToday)
+                {
+                    return BadRequest($"दिनांक {istToday:dd/MM/yyyy} चा दिवस आधीच बंद झालेला असून भविष्यातील तारखेवर ({initialOpenDate:dd/MM/yyyy}) कामकाज सुरू करता येत नाही.");
+                }
 
                 oldestUnclosedRecord = new BranchDayEndStatus
                 {
@@ -421,6 +466,9 @@ namespace Bhisi.Api.Controllers
                     await _context.SaveChangesAsync();
                 }
 
+                var dateGuard = new BusinessDateGuardService(_context);
+                DateTime istToday = dateGuard.GetIstToday();
+
                 var lastClosedRecord = await _context.BranchDayEndStatuses
                     .Where(b => b.BranchID == branchId && b.IsDayClosed && b.BusinessDate.Year >= 2000)
                     .OrderByDescending(b => b.BusinessDate)
@@ -437,25 +485,37 @@ namespace Bhisi.Api.Controllers
 
                 if (oldestUnclosedRecord != null)
                 {
-                    businessDate = oldestUnclosedRecord.BusinessDate;
+                    businessDate = oldestUnclosedRecord.BusinessDate.Date;
+                    // Guard against any stale unclosed future record when today itself is not closed yet
+                    if (businessDate > istToday && (lastClosedRecord == null || lastClosedRecord.BusinessDate.Date < istToday))
+                    {
+                        businessDate = istToday;
+                    }
                 }
                 else if (lastClosedRecord != null)
                 {
                     isClosed = true;
-                    businessDate = lastClosedRecord.BusinessDate.AddDays(1);
+                    businessDate = lastClosedRecord.BusinessDate.Date.AddDays(1);
                 }
                 else
                 {
-                    var activeFy = await _context.FinancialYears
-                        .FirstOrDefaultAsync(f => f.IsActive);
-                    businessDate = activeFy?.StartDate ?? new DateTime(2026, 4, 1);
+                    var activeFy = await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(_context, istToday);
+                    businessDate = activeFy?.StartDate.Date ?? istToday;
+                    if (businessDate > istToday)
+                    {
+                        businessDate = istToday;
+                    }
                 }
+
+                bool isFutureBlocked = businessDate.Date > istToday;
 
                 return Ok(new
                 {
                     branchID = branchId,
                     businessDate = businessDate.ToString("yyyy-MM-dd"),
-                    isDayClosed = isClosed,
+                    serverToday = istToday.ToString("yyyy-MM-dd"),
+                    isDayClosed = isClosed || isFutureBlocked,
+                    isFutureDateBlocked = isFutureBlocked,
                     lastClosedDate = lastClosedRecord?.BusinessDate.ToString("yyyy-MM-dd")
                 });
             }
@@ -605,8 +665,8 @@ namespace Bhisi.Api.Controllers
                     return BadRequest("निवडलेली शाखा अस्तित्वात नाही किंवा निष्क्रिय आहे.");
                 }
 
-                var activeFy = await _context.FinancialYears.FirstOrDefaultAsync(f => f.IsActive) 
-                               ?? await _context.FinancialYears.FirstOrDefaultAsync();
+                DateTime istToday = new BusinessDateGuardService(_context).GetIstToday();
+                var activeFy = await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(_context, istToday, null, User);
 
                 DateTime? sessionBusinessDate = null;
                 if (Request?.Headers != null && Request.Headers.TryGetValue("X-Business-Date", out var hdrDateVals))
@@ -642,21 +702,26 @@ namespace Bhisi.Api.Controllers
                     (lastClosedRecord != null && sessionBusinessDate.Value <= lastClosedRecord.BusinessDate.Date) ||
                     await _context.BranchDayEndStatuses.AnyAsync(b => b.BranchID == request.TargetBranchID && b.BusinessDate.Date == sessionBusinessDate.Value && b.IsDayClosed));
 
-                if (sessionBusinessDate.HasValue && !sessionDateClosedInTarget)
+                if (sessionBusinessDate.HasValue && sessionBusinessDate.Value <= istToday && !sessionDateClosedInTarget)
                 {
                     businessDate = sessionBusinessDate.Value;
                 }
-                else if (oldestUnclosedRecord != null)
+                else if (oldestUnclosedRecord != null && oldestUnclosedRecord.BusinessDate.Date <= istToday)
                 {
-                    businessDate = oldestUnclosedRecord.BusinessDate;
+                    businessDate = oldestUnclosedRecord.BusinessDate.Date;
                 }
                 else if (lastClosedRecord != null)
                 {
-                    businessDate = lastClosedRecord.BusinessDate.AddDays(1);
+                    businessDate = lastClosedRecord.BusinessDate.Date.AddDays(1);
                 }
                 else
                 {
-                    businessDate = activeFy?.StartDate ?? DateTime.Today;
+                    businessDate = activeFy?.StartDate.Date ?? istToday;
+                }
+
+                if (businessDate.Date > istToday)
+                {
+                    return BadRequest($"शाखा '{targetBranch.BranchName}' साठी आजचा दिवस ({istToday:dd/MM/yyyy}) आधीच दिवसअखेर करून बंद झालेला आहे. भविष्यातील तारखेवर ({businessDate:dd/MM/yyyy}) कामकाज करता येणार नाही.");
                 }
 
                 var jwt = _tokenService.CreateStaffToken(user, targetBranch.BranchID, activeFy?.FinancialYearID ?? 1, businessDate);
@@ -863,9 +928,10 @@ namespace Bhisi.Api.Controllers
             var branch = await _context.Branches.FindAsync(branchId)
                          ?? await _context.Branches.FirstOrDefaultAsync()
                          ?? new Branch { BranchID = 1, BranchName = "Main Branch" };
-            var fy = await _context.FinancialYears.FindAsync(requestedFyId)
-                     ?? await _context.FinancialYears.FirstOrDefaultAsync(f => f.IsActive)
-                     ?? await _context.FinancialYears.FirstOrDefaultAsync();
+            var fy = await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(
+                         _context,
+                         null,
+                         requestedFyId > 0 ? requestedFyId : null);
 
             var dateGuard = new BusinessDateGuardService(_context);
             var (bizDate, _) = await dateGuard.GetBranchBusinessDateAsync(branch.BranchID);

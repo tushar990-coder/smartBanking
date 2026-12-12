@@ -702,7 +702,7 @@ namespace Bhisi.Api.Controllers
             var fy = financialYear;
             if (string.IsNullOrWhiteSpace(fy))
             {
-                var activeFy = await _context.FinancialYears.AsNoTracking().FirstOrDefaultAsync(f => f.IsActive);
+                var activeFy = await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(_context, null, null, User);
                 fy = FormatShortFyCode(activeFy?.YearCode) ?? NpaEngineService.GetFinancialYearStatic(DateTime.Today);
             }
 
@@ -746,7 +746,7 @@ namespace Bhisi.Api.Controllers
             var fy = financialYear;
             if (string.IsNullOrWhiteSpace(fy))
             {
-                var activeFy = await _context.FinancialYears.AsNoTracking().FirstOrDefaultAsync(f => f.IsActive);
+                var activeFy = await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(_context, null, null, User);
                 fy = FormatShortFyCode(activeFy?.YearCode) ?? NpaEngineService.GetFinancialYearStatic(DateTime.Today);
             }
 

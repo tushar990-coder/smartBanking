@@ -85,10 +85,20 @@ namespace Bhisi.Api.Controllers
                                         (d.BranchID == 0 && d.LoanAccount != null && d.LoanAccount.BranchID == effectiveBranchId.Value));
             }
 
-            return await query
+            var disbs = await query
                 .OrderByDescending(d => d.DisbursementDate)
                 .ThenByDescending(d => d.LoanDisbursementID)
                 .ToListAsync();
+
+            foreach (var item in disbs)
+            {
+                if (item.LoanAccount != null)
+                {
+                    item.LoanAccount.LoanDisbursements = new List<LoanDisbursement>();
+                }
+            }
+
+            return disbs;
         }
 
         [HttpPost]
@@ -735,22 +745,8 @@ namespace Bhisi.Api.Controllers
                 string voucherType = isSavingTransfer ? "Journal" : "Payment";
                 string typeCode = voucherType == "Payment" ? "PAY" : "JV";
 
-                var activeYear = await _context.FinancialYears.FirstOrDefaultAsync(f => f.IsActive);
-                string fy = "26-27";
-                if (activeYear != null)
-                {
-                    var parts = activeYear.YearCode.Split('-');
-                    if (parts.Length == 2)
-                    {
-                        string y1 = parts[0].Length >= 4 ? parts[0].Substring(parts[0].Length - 2) : parts[0];
-                        string y2 = parts[1].Length >= 4 ? parts[1].Substring(parts[1].Length - 2) : parts[1];
-                        fy = $"{y1}-{y2}";
-                    }
-                    else
-                    {
-                        fy = activeYear.YearCode;
-                    }
-                }
+                var activeYear = await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(_context, disbursement.DisbursementDate, null, User);
+                string fy = Helpers.FinancialYearResolverHelper.FormatShortFyCode(activeYear, "26-27");
 
                 int count = await Helpers.VoucherNumberHelper.NextSequenceAsync(_context, $"{branchCode}-{typeCode}-{fy}-", 5);
                 string voucherNo = $"{branchCode}-{typeCode}-{fy}-{count:D5}";
@@ -1126,6 +1122,11 @@ namespace Bhisi.Api.Controllers
                 return StatusCode(StatusCodes.Status403Forbidden, new { message = "सुरक्षा मर्यादा: तुम्हाला इतर शाखेचे कर्ज वितरण पाहण्याचा अधिकार नाही." });
             }
 
+            if (disbursement.LoanAccount != null)
+            {
+                disbursement.LoanAccount.LoanDisbursements = new List<LoanDisbursement>();
+            }
+
             return disbursement;
         }
 
@@ -1141,6 +1142,10 @@ namespace Bhisi.Api.Controllers
                     .ThenInclude(l => l!.Customer)
                 .Include(d => d.LoanAccount)
                     .ThenInclude(l => l!.Member)
+                .Include(d => d.LoanAccount)
+                    .ThenInclude(l => l!.Guarantor1Customer)
+                .Include(d => d.LoanAccount)
+                    .ThenInclude(l => l!.Guarantor2Customer)
                 .Include(d => d.LoanAccount)
                     .ThenInclude(l => l!.LoanRate)
                 .Include(d => d.LoanAccount)
@@ -1162,6 +1167,12 @@ namespace Bhisi.Api.Controllers
             if (!isHO && disbBranchId != userBranchId)
             {
                 return StatusCode(StatusCodes.Status403Forbidden, new { message = "सुरक्षा मर्यादा: तुम्हाला इतर शाखेचे कर्ज वितरण पाहण्याचा अधिकार नाही." });
+            }
+
+            if (disbursement.LoanAccount != null)
+            {
+                // Prevent ReferenceHandler.IgnoreCycles from emitting [null] inside LoanAccount.LoanDisbursements
+                disbursement.LoanAccount.LoanDisbursements = new List<LoanDisbursement>();
             }
 
             return disbursement;

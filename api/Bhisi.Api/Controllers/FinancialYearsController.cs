@@ -34,6 +34,13 @@ namespace Bhisi.Api.Controllers
         public class ToggleLockRequestDto
         {
             public bool IsClosed { get; set; }
+            public bool? ActivateOnUnlock { get; set; }
+            public string? Reason { get; set; }
+        }
+
+        public class ToggleActiveRequestDto
+        {
+            public bool IsActive { get; set; }
             public string? Reason { get; set; }
         }
 
@@ -584,18 +591,30 @@ namespace Bhisi.Api.Controllers
                 }
             }
 
+            if (request.CloseSourceYear && !request.ActivateTargetYear)
+            {
+                bool anotherActiveOpenExists = await _context.FinancialYears
+                    .AnyAsync(f => f.FinancialYearID != sourceFy.FinancialYearID && f.IsActive && !f.IsClosed);
+                if (!anotherActiveOpenExists)
+                {
+                    return BadRequest(new
+                    {
+                        message = $"पुढील आर्थिक वर्ष सक्रिय न करता स्रोत आर्थिक वर्ष ({sourceFy.YearCode}) बंद करता येत नाही. प्रणालीमध्ये किमान एक सक्रिय आर्थिक वर्ष आवश्यक आहे."
+                    });
+                }
+            }
+
             if (request.ActivateTargetYear)
             {
-                var allYears = await _context.FinancialYears.ToListAsync();
-                foreach (var fy in allYears)
-                {
-                    fy.IsActive = (fy.FinancialYearID == targetFy.FinancialYearID);
-                }
+                // Multi-active support: activate target year without deactivating other still-open years
+                targetFy.IsActive = true;
             }
 
             if (request.CloseSourceYear)
             {
+                // Manual Close only when explicitly requested
                 sourceFy.IsClosed = true;
+                sourceFy.IsActive = false;
             }
 
             int userId = User.GetUserId();
@@ -640,6 +659,16 @@ namespace Bhisi.Api.Controllers
 
             if (targetClosedState)
             {
+                bool otherActiveOpenExists = await _context.FinancialYears
+                    .AnyAsync(f => f.FinancialYearID != id && f.IsActive && !f.IsClosed);
+                if (!otherActiveOpenExists)
+                {
+                    return BadRequest(new
+                    {
+                        message = $"आर्थिक वर्ष {fy.YearCode} बंद (Lock) करता येत नाही! प्रणालीमध्ये किमान एक दुसरे सक्रिय व चालू (Active & Open) आर्थिक वर्ष असणे आवश्यक आहे."
+                    });
+                }
+
                 DateTime fyStart = fy.StartDate.Date;
                 DateTime fyEndExclusive = fy.EndDate.Date.AddDays(1);
 
@@ -656,9 +685,19 @@ namespace Bhisi.Api.Controllers
                         message = $"आर्थिक वर्ष {fy.YearCode} बंद (Lock) करता येत नाही! या वर्षात अद्याप {pendingOperational} प्रलंबित (Pending) व्हाउचर्स आहेत."
                     });
                 }
-            }
 
-            fy.IsClosed = targetClosedState;
+                fy.IsClosed = true;
+                fy.IsActive = false;
+            }
+            else
+            {
+                fy.IsClosed = false;
+                bool anyActiveExists = await _context.FinancialYears.AnyAsync(f => f.FinancialYearID != id && f.IsActive && !f.IsClosed);
+                if (request?.ActivateOnUnlock == true || !anyActiveExists)
+                {
+                    fy.IsActive = true;
+                }
+            }
 
             int userId = User.GetUserId();
             string username = User.GetUsername() ?? (userId > 0 ? $"User_{userId}" : "Admin");
@@ -671,7 +710,7 @@ namespace Bhisi.Api.Controllers
                 EntityName = "FinancialYear",
                 EntityID = fy.YearCode,
                 Timestamp = DateTime.Now,
-                Details = $"Financial Year {fy.YearCode} {(targetClosedState ? "LOCKED (IsClosed = true)" : "UNLOCKED (IsClosed = false)")}. Reason: {request?.Reason ?? "Admin Action"}"
+                Details = $"Financial Year {fy.YearCode} {(targetClosedState ? "LOCKED (IsClosed = true, IsActive = false)" : $"UNLOCKED (IsClosed = false, IsActive = {fy.IsActive})")}. Reason: {request?.Reason ?? "Admin Action"}"
             });
 
             await _context.SaveChangesAsync();
@@ -679,10 +718,75 @@ namespace Bhisi.Api.Controllers
             return Ok(new
             {
                 message = targetClosedState
-                    ? $"आर्थिक वर्ष {fy.YearCode} यशस्वीरित्या लॉक (Closed) करण्यात आले आहे!"
+                    ? $"आर्थिक वर्ष {fy.YearCode} मॅन्युअली लॉक (Closed) करण्यात आले आहे!"
                     : $"आर्थिक वर्ष {fy.YearCode} पुन्हा उघडण्यात (Unlocked) आले आहे!",
                 financialYearID = fy.FinancialYearID,
                 yearCode = fy.YearCode,
+                isClosed = fy.IsClosed,
+                isActive = fy.IsActive
+            });
+        }
+
+        // POST: api/FinancialYears/{id}/toggle-active
+        [HttpPost("{id}/toggle-active")]
+        [Authorize(Roles = "SuperAdmin,Admin,SystemAdmin,HeadOffice,HO_Manager,HO Manager")]
+        public async Task<IActionResult> ToggleFinancialYearActive(int id, [FromBody] ToggleActiveRequestDto? request)
+        {
+            var fy = await _context.FinancialYears.FirstOrDefaultAsync(f => f.FinancialYearID == id);
+            if (fy == null)
+            {
+                return NotFound(new { message = "आर्थिक वर्ष सापडले नाही." });
+            }
+
+            bool targetActiveState = request?.IsActive ?? !fy.IsActive;
+
+            if (targetActiveState && fy.IsClosed)
+            {
+                return BadRequest(new
+                {
+                    message = $"आर्थिक वर्ष {fy.YearCode} सध्या बंद (Closed/Locked) आहे. सक्रिय करण्यासाठी प्रथम ते अनलॉक करा."
+                });
+            }
+
+            if (!targetActiveState)
+            {
+                bool otherActiveOpenExists = await _context.FinancialYears
+                    .AnyAsync(f => f.FinancialYearID != id && f.IsActive && !f.IsClosed);
+                if (!otherActiveOpenExists)
+                {
+                    return BadRequest(new
+                    {
+                        message = "प्रणालीमध्ये किमान एक आर्थिक वर्ष सक्रिय (Active) असणे आवश्यक आहे. हे वर्ष निष्क्रिय करण्यापूर्वी दुसरे आर्थिक वर्ष सक्रिय करा."
+                    });
+                }
+            }
+
+            fy.IsActive = targetActiveState;
+
+            int userId = User.GetUserId();
+            string username = User.GetUsername() ?? (userId > 0 ? $"User_{userId}" : "Admin");
+
+            _context.AuditLogs.Add(new AuditLog
+            {
+                UserID = userId > 0 ? userId : null,
+                Username = username,
+                Action = targetActiveState ? "FINANCIAL_YEAR_ACTIVATED" : "FINANCIAL_YEAR_DEACTIVATED",
+                EntityName = "FinancialYear",
+                EntityID = fy.YearCode,
+                Timestamp = DateTime.Now,
+                Details = $"Financial Year {fy.YearCode} {(targetActiveState ? "ACTIVATED (multi-active supported)" : "DEACTIVATED (remains open)")}. Reason: {request?.Reason ?? "Admin Action"}"
+            });
+
+            await _context.SaveChangesAsync();
+
+            return Ok(new
+            {
+                message = targetActiveState
+                    ? $"आर्थिक वर्ष {fy.YearCode} सक्रिय (Active) करण्यात आले आहे! इतर चालू वर्षे देखील सक्रिय राहतील."
+                    : $"आर्थिक वर्ष {fy.YearCode} निष्क्रिय करण्यात आले आहे (वर्ष बंद केलेले नाही).",
+                financialYearID = fy.FinancialYearID,
+                yearCode = fy.YearCode,
+                isActive = fy.IsActive,
                 isClosed = fy.IsClosed
             });
         }
@@ -734,22 +838,14 @@ namespace Bhisi.Api.Controllers
             financialYear.StartDate = startDate;
             financialYear.EndDate = endDate;
 
-            // If no active year exists at all and this new year is not closed, make it active automatically
-            bool anyActiveExists = await _context.FinancialYears.AnyAsync(f => f.IsActive);
+            // If no active open year exists at all and this new year is not closed, make it active automatically
+            bool anyActiveExists = await _context.FinancialYears.AnyAsync(f => f.IsActive && !f.IsClosed);
             if (!anyActiveExists && !financialYear.IsClosed)
             {
                 financialYear.IsActive = true;
             }
 
-            // If the new one is active, deactivate others
-            if (financialYear.IsActive)
-            {
-                var existingActive = await _context.FinancialYears.Where(f => f.IsActive).ToListAsync();
-                foreach (var active in existingActive)
-                {
-                    active.IsActive = false;
-                }
-            }
+            // Multi-active support: adding/activating a new open FY NEVER automatically deactivates existing open FYs.
 
             _context.FinancialYears.Add(financialYear);
             await _context.SaveChangesAsync();
@@ -806,23 +902,17 @@ namespace Bhisi.Api.Controllers
                 return BadRequest($"निवडलेला कालावधी ({startDate:dd/MM/yyyy} ते {endDate:dd/MM/yyyy}) आधीच नोंदवलेल्या आर्थिक वर्ष '{overlappingFy.YearCode}' शी ओव्हरलॅप होत आहे.");
             }
 
-            var otherActiveExists = await _context.FinancialYears.AnyAsync(f => f.IsActive && f.FinancialYearID != id);
-            if (!financialYear.IsActive && !otherActiveExists)
+            var otherActiveOpenExists = await _context.FinancialYears
+                .AnyAsync(f => f.IsActive && !f.IsClosed && f.FinancialYearID != id);
+            if ((!financialYear.IsActive || financialYear.IsClosed) && !otherActiveOpenExists)
             {
-                return BadRequest("प्रणालीमध्ये किमान एक आर्थिक वर्ष सक्रिय (Active) असणे आवश्यक आहे. हे वर्ष निष्क्रिय करण्यापूर्वी दुसरे आर्थिक वर्ष सक्रिय करा.");
+                return BadRequest("प्रणालीमध्ये किमान एक आर्थिक वर्ष सक्रिय (Active) असणे आवश्यक आहे. हे वर्ष निष्क्रिय किंवा बंद करण्यापूर्वी दुसरे आर्थिक वर्ष सक्रिय करा.");
             }
 
             financialYear.StartDate = startDate;
             financialYear.EndDate = endDate;
 
-            if (financialYear.IsActive)
-            {
-                var existingActive = await _context.FinancialYears.Where(f => f.IsActive && f.FinancialYearID != id).ToListAsync();
-                foreach (var active in existingActive)
-                {
-                    active.IsActive = false;
-                }
-            }
+            // Multi-active support: activating/editing an open FY does NOT deactivate other still-open active FYs.
 
             _context.Entry(financialYear).State = EntityState.Modified;
 

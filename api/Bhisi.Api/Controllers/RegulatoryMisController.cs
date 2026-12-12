@@ -70,11 +70,13 @@ namespace Bhisi.Api.Controllers
             await EnsureTableExistsAsync();
             int? scopedBranch = User.ResolveOptionalBranchId(branchId > 0 ? branchId : null);
 
-            DateTime targetDate = DateTime.Today;
+            DateTime? parsedReq = null;
             if (!string.IsNullOrWhiteSpace(asOnDate) && DateTime.TryParse(asOnDate, out var parsedDate))
             {
-                targetDate = parsedDate;
+                parsedReq = parsedDate.Date;
             }
+            DateTime targetDate = (User.ClampToSessionDate(parsedReq, Request) ?? DateTime.Today).Date;
+            DateTime targetDateEnd = targetDate.AddDays(1).AddTicks(-1);
 
             try
             {
@@ -88,7 +90,7 @@ namespace Bhisi.Api.Controllers
                 // 2. Member Statistics
                 var memberQuery = _context.Members.AsNoTracking()
                     .Include(m => m.Customer)
-                    .Where(m => m.Status == "Active" || string.IsNullOrEmpty(m.Status));
+                    .Where(m => m.JoiningDate <= targetDateEnd && (m.Status == "Active" || string.IsNullOrEmpty(m.Status)));
                 if (scopedBranch.HasValue) memberQuery = memberQuery.Where(m => m.BranchID == scopedBranch.Value);
                 var activeMembers = await memberQuery.ToListAsync();
 

@@ -317,6 +317,9 @@ namespace Bhisi.Api.Controllers
             [FromQuery] bool excludeClosed = false,
             [FromQuery] bool migratedOnly = false)
         {
+            var sessionDate = User.GetSessionBusinessDate(Request);
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+
             var query = _context.PigmyAccounts
                 .AsNoTracking()
                 .AsSplitQuery()
@@ -324,6 +327,12 @@ namespace Bhisi.Api.Controllers
                 .Include(p => p.PigmyScheme)
                 .Include(p => p.PigmyAgent)
                 .AsQueryable();
+
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                query = query.Where(p => p.OpeningDate <= cutoff);
+            }
 
             if (agentId.HasValue && agentId.Value > 0)
             {
@@ -344,13 +353,16 @@ namespace Bhisi.Api.Controllers
                 query = query.Where(p => p.CustomerID == customerId.Value);
             }
 
-            if (!string.IsNullOrWhiteSpace(status))
+            if (!sessionCutoffEnd.HasValue)
             {
-                query = query.Where(p => p.Status == status);
-            }
-            else if (excludeClosed)
-            {
-                query = query.Where(p => p.Status != "Closed");
+                if (!string.IsNullOrWhiteSpace(status))
+                {
+                    query = query.Where(p => p.Status == status);
+                }
+                else if (excludeClosed)
+                {
+                    query = query.Where(p => p.Status != "Closed");
+                }
             }
 
             if (!string.IsNullOrWhiteSpace(search))
@@ -393,6 +405,35 @@ namespace Bhisi.Api.Controllers
                 accounts = accounts.Where(a => migratedIds.Contains(a.PigmyAccountID)).ToList();
             }
 
+            if (sessionDate.HasValue && sessionCutoffEnd.HasValue && accounts.Count > 0)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                bool hasPostCutoffPigmy =
+                    await _context.PigmyCollections.AsNoTracking().AnyAsync(c => c.CollectionDate > cutoff) ||
+                    await _context.PigmyWithdrawals.AsNoTracking().AnyAsync(w => w.WithdrawalDate > cutoff);
+                if (hasPostCutoffPigmy)
+                {
+                    var snaps = await PigmyOpeningQueryHelper.GetAsOfSnapshotsAsync(_context, effectiveBranchId, sessionDate.Value);
+                    var snapMap = snaps.ToDictionary(s => s.PigmyAccountID);
+                    foreach (var a in accounts)
+                    {
+                        if (snapMap.TryGetValue(a.PigmyAccountID, out var snap))
+                        {
+                            a.TotalDepositedAmount = snap.OpeningBalance;
+                            a.Status = snap.StatusAsOf;
+                        }
+                    }
+                }
+                if (!string.IsNullOrWhiteSpace(status))
+                {
+                    accounts = accounts.Where(a => string.Equals(a.Status, status, StringComparison.OrdinalIgnoreCase)).ToList();
+                }
+                else if (excludeClosed)
+                {
+                    accounts = accounts.Where(a => !string.Equals(a.Status, "Closed", StringComparison.OrdinalIgnoreCase)).ToList();
+                }
+            }
+
             return accounts;
         }
 
@@ -406,7 +447,7 @@ namespace Bhisi.Api.Controllers
             [FromQuery] string? status = "Active",
             [FromQuery] string? sortOrder = "asc")
         {
-            DateTime targetAsOfDate = (asOfDate ?? DateTime.Today).Date;
+            DateTime targetAsOfDate = (User.ClampToSessionDate(asOfDate, Request) ?? DateTime.Today).Date;
             DateTime cutoffEnd = targetAsOfDate.AddDays(1);
 
             var query = _context.PigmyAccounts
@@ -610,11 +651,18 @@ namespace Bhisi.Api.Controllers
             }
 
             // 1. Fetch records into memory first (avoids EF Core SQL translation issues with LuhnHelper and ToString)
-            var dbAccounts = await _context.PigmyAccounts
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            var dbQ = _context.PigmyAccounts
                 .AsNoTracking()
                 .Include(p => p.Customer)
                 .Include(p => p.PigmyScheme)
-                .Where(p => p.PigmyAgentID == agentId && (string.IsNullOrEmpty(status) || p.Status == status))
+                .Where(p => p.PigmyAgentID == agentId && (string.IsNullOrEmpty(status) || p.Status == status));
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                dbQ = dbQ.Where(p => p.OpeningDate <= cutoff);
+            }
+            var dbAccounts = await dbQ
                 .OrderBy(p => p.AccountNo)
                 .ToListAsync();
 
@@ -679,13 +727,20 @@ namespace Bhisi.Api.Controllers
         [HttpGet("Customer/{customerId}")]
         public async Task<ActionResult<IEnumerable<PigmyAccount>>> GetAccountsByCustomer(int customerId)
         {
-            var accounts = await _context.PigmyAccounts
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            var q = _context.PigmyAccounts
                 .AsNoTracking()
                 .AsSplitQuery()
                 .Include(p => p.Customer)
                 .Include(p => p.PigmyScheme)
                 .Include(p => p.PigmyAgent)
-                .Where(p => p.CustomerID == customerId)
+                .Where(p => p.CustomerID == customerId);
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                q = q.Where(p => p.OpeningDate <= cutoff);
+            }
+            var accounts = await q
                 .OrderByDescending(p => p.PigmyAccountID)
                 .ToListAsync();
 
@@ -697,6 +752,7 @@ namespace Bhisi.Api.Controllers
         [HttpGet("{id}")]
         public async Task<ActionResult<PigmyAccount>> GetPigmyAccount(int id)
         {
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
             var pigmyAccount = await _context.PigmyAccounts
                 .AsNoTracking()
                 .AsSplitQuery()
@@ -705,7 +761,7 @@ namespace Bhisi.Api.Controllers
                 .Include(p => p.PigmyAgent)
                 .FirstOrDefaultAsync(p => p.PigmyAccountID == id);
 
-            if (pigmyAccount == null)
+            if (pigmyAccount == null || (sessionCutoffEnd.HasValue && pigmyAccount.OpeningDate > sessionCutoffEnd.Value))
             {
                 return NotFound();
             }

@@ -3,6 +3,7 @@ import axios from 'axios';
 import * as XLSX from 'xlsx';
 import SearchableSelect from './SearchableSelect';
 import { useAuth } from '../context/AuthContext';
+import { getBusinessDateStr, parseYmdAsLocalDate } from '../utils/businessDateUtils';
 import CbsReportLayout, { formatDisplayDate } from './common/CbsReportLayout';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
 import { 
@@ -26,7 +27,7 @@ export default function GeneralLedger() {
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
   const [fromDate, setFromDate] = useState('');
-  const [toDate, setToDate] = useState(user?.businessDate || '');
+  const [toDate, setToDate] = useState(getBusinessDateStr(user?.businessDate));
   const [reportData, setReportData] = useState<any>(null);
   const [loading, setLoading] = useState(false);
   const [sansthaDetail, setSansthaDetail] = useState<any>(null);
@@ -85,14 +86,14 @@ export default function GeneralLedger() {
       if (activeFy && activeFy.startDate) {
         setFromDate(activeFy.startDate.split('T')[0]);
       } else {
-        const today = new Date();
-        let startYear = today.getFullYear();
-        if (today.getMonth() < 3) startYear -= 1;
+        const refDay = parseYmdAsLocalDate(getBusinessDateStr(user?.businessDate));
+        let startYear = refDay.getFullYear();
+        if (refDay.getMonth() < 3) startYear -= 1;
         setFromDate(`${startYear}-04-01`);
       }
 
       if (!toDate) {
-        setToDate(new Date().toISOString().split('T')[0]);
+        setToDate(getBusinessDateStr(user?.businessDate));
       }
     } catch (error) {
       console.error('Error fetching initial data', error);

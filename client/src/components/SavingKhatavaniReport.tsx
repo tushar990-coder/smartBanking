@@ -3,7 +3,8 @@ import axios from 'axios';
 import * as XLSX from 'xlsx';
 import Select from 'react-select';
 import CbsReportLayout, { formatDisplayDate } from './common/CbsReportLayout';
-import { useAuth } from '../context/AuthContext';
+import { useAuth, useBusinessDate } from '../context/AuthContext';
+import { formatLocalYmd, parseYmdAsLocalDate } from '../utils/businessDateUtils';
 import { 
   Search, 
   RefreshCw, 
@@ -21,6 +22,7 @@ const fmtCurrency = (n: number | null | undefined) => {
 
 export default function SavingKhatavaniReport() {
   const { user } = useAuth();
+  const businessDateStr = useBusinessDate();
   const canDeleteOrphanSavingTxn = ['admin', 'superadmin', 'super admin', 'manager', 'headoffice'].includes(
     (user?.roleName || user?.role || '').trim().toLowerCase()
   );
@@ -29,8 +31,12 @@ export default function SavingKhatavaniReport() {
   const [ledgers, setLedgers] = useState<any[]>([]);
   const [selectedLedger, setSelectedLedger] = useState<any>(null);
   const [selectedAccount, setSelectedAccount] = useState<any>(null);
-  const [fromDate, setFromDate] = useState<string>('');
-  const [toDate, setToDate] = useState<string>('');
+  const [fromDate, setFromDate] = useState<string>(() => {
+    const b = parseYmdAsLocalDate(businessDateStr);
+    const startYear = b.getMonth() < 3 ? b.getFullYear() - 1 : b.getFullYear();
+    return formatLocalYmd(new Date(startYear, 3, 1));
+  });
+  const [toDate, setToDate] = useState<string>(businessDateStr);
   const [sansthaDetail, setSansthaDetail] = useState<any>(null);
   
   const [reportData, setReportData] = useState<any>(null);
@@ -38,18 +44,6 @@ export default function SavingKhatavaniReport() {
 
   useEffect(() => {
     fetchSansthaDetail();
-    
-    // Set default dates to current financial year
-    const today = new Date();
-    let startYear = today.getFullYear();
-    if (today.getMonth() < 3) {
-      startYear -= 1;
-    }
-    const start = new Date(startYear, 3, 1);
-    
-    setFromDate(start.toISOString().split('T')[0]);
-    setToDate(today.toISOString().split('T')[0]);
-
     fetchData();
   }, []);
 

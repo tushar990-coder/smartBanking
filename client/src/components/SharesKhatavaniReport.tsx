@@ -10,6 +10,8 @@ import {
   Layers
 } from 'lucide-react';
 import CbsDateInput from './common/CbsDateInput';
+import { useBusinessDate } from '../context/AuthContext';
+import { formatLocalYmd, parseYmdAsLocalDate } from '../utils/businessDateUtils';
 
 interface SansthaInfo {
   sansthaID?: number;
@@ -34,12 +36,17 @@ const fmtCurrency = (n: number | null | undefined) => {
 };
 
 export default function SharesKhatavaniReport() {
+  const businessDateStr = useBusinessDate();
   const [ledgers, setLedgers] = useState<any[]>([]);
   const [members, setMembers] = useState<MemberOption[]>([]);
   const [selectedLedger, setSelectedLedger] = useState<any>(null);
   const [selectedMemberId, setSelectedMemberId] = useState<number | ''>('');
-  const [fromDate, setFromDate] = useState<string>('');
-  const [toDate, setToDate] = useState<string>('');
+  const [fromDate, setFromDate] = useState<string>(() => {
+    const b = parseYmdAsLocalDate(businessDateStr);
+    const startYear = b.getMonth() < 3 ? b.getFullYear() - 1 : b.getFullYear();
+    return formatLocalYmd(new Date(startYear, 3, 1));
+  });
+  const [toDate, setToDate] = useState<string>(businessDateStr);
   const [sansthaInfo, setSansthaInfo] = useState<SansthaInfo | null>(null);
   
   const [reportData, setReportData] = useState<any>(null);
@@ -47,18 +54,6 @@ export default function SharesKhatavaniReport() {
 
   useEffect(() => {
     fetchSansthaDetails();
-    
-    // Set default dates to current financial year
-    const today = new Date();
-    let startYear = today.getFullYear();
-    if (today.getMonth() < 3) {
-      startYear -= 1;
-    }
-    const start = new Date(startYear, 3, 1);
-    
-    setFromDate(start.toISOString().split('T')[0]);
-    setToDate(today.toISOString().split('T')[0]);
-
     fetchData();
   }, []);
 

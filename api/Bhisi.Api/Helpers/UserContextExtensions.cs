@@ -1,5 +1,8 @@
 using System;
+using System.Globalization;
+using System.Linq;
 using System.Security.Claims;
+using Microsoft.AspNetCore.Http;
 
 namespace Bhisi.Api.Helpers
 {
@@ -246,6 +249,116 @@ namespace Bhisi.Api.Helpers
             return role.Equals("Manager", StringComparison.OrdinalIgnoreCase) ||
                    role.Equals("BranchManager", StringComparison.OrdinalIgnoreCase) ||
                    role.Equals("Branch_Manager", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool TryParseBusinessDate(string? rawDate, out DateTime parsedDate)
+        {
+            parsedDate = default;
+            if (string.IsNullOrWhiteSpace(rawDate)) return false;
+
+            string trimmed = rawDate.Trim();
+            if (DateTime.TryParseExact(
+                    trimmed,
+                    new[] { "yyyy-MM-dd", "yyyy-MM-ddTHH:mm:ss", "yyyy-MM-ddTHH:mm:ss.fffZ", "dd/MM/yyyy", "dd-MM-yyyy" },
+                    CultureInfo.InvariantCulture,
+                    DateTimeStyles.AllowWhiteSpaces,
+                    out var exact) && exact.Year >= 2000)
+            {
+                parsedDate = exact.Date;
+                return true;
+            }
+
+            if (DateTime.TryParse(trimmed, CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces, out var general) &&
+                general.Year >= 2000)
+            {
+                parsedDate = general.Date;
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Resolves the active Session Business Date from X-Business-Date header (updated on EOD / branch switch)
+        /// or falls back to the JWT "BusinessDate" claim. Returns null if neither is present.
+        /// </summary>
+        public static DateTime? GetSessionBusinessDate(this ClaimsPrincipal? user, HttpRequest? request = null)
+        {
+            if (request?.Headers != null && request.Headers.TryGetValue("X-Business-Date", out var hdrVals))
+            {
+                if (TryParseBusinessDate(hdrVals.FirstOrDefault(), out var hdrDate))
+                {
+                    return hdrDate;
+                }
+            }
+
+            if (user != null)
+            {
+                var claimVal = user.FindFirst("BusinessDate")?.Value
+                               ?? user.FindFirst("businessDate")?.Value;
+                if (TryParseBusinessDate(claimVal, out var claimDate))
+                {
+                    return claimDate;
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// Returns inclusive end-of-day timestamp (23:59:59.9999999) for the active Session Business Date,
+        /// or null when no Session Business Date is present on the request/token.
+        /// </summary>
+        public static DateTime? ResolveSessionCutoffEnd(this ClaimsPrincipal? user, HttpRequest? request = null)
+        {
+            var sessionDate = user.GetSessionBusinessDate(request);
+            return sessionDate.HasValue
+                ? DateTime.SpecifyKind(sessionDate.Value.Date.AddDays(1).AddTicks(-1), DateTimeKind.Unspecified)
+                : null;
+        }
+
+        /// <summary>
+        /// Clamps a requested date to the active Session Business Date (min(requestedDate, sessionDate)).
+        /// If requestedDate is null and a Session Business Date exists, returns sessionDate.
+        /// </summary>
+        public static DateTime? ClampToSessionDate(this ClaimsPrincipal? user, DateTime? requestedDate, HttpRequest? request = null)
+        {
+            var sessionDate = user.GetSessionBusinessDate(request);
+            if (!sessionDate.HasValue)
+            {
+                return requestedDate?.Date;
+            }
+
+            if (!requestedDate.HasValue || requestedDate.Value.Year < 2000)
+            {
+                return sessionDate.Value;
+            }
+
+            return requestedDate.Value.Date > sessionDate.Value
+                ? sessionDate.Value
+                : requestedDate.Value.Date;
+        }
+
+        /// <summary>
+        /// Resolves an inclusive range end timestamp (end-of-day), clamped to Session Business Date when present.
+        /// </summary>
+        public static DateTime ResolveSessionRangeEnd(
+            this ClaimsPrincipal? user,
+            DateTime? requestedToDate,
+            DateTime fallbackDate,
+            HttpRequest? request = null)
+        {
+            DateTime baseDate = (requestedToDate.HasValue && requestedToDate.Value.Year >= 2000)
+                ? requestedToDate.Value.Date
+                : fallbackDate.Date;
+
+            var sessionDate = user.GetSessionBusinessDate(request);
+            if (sessionDate.HasValue && baseDate > sessionDate.Value)
+            {
+                baseDate = sessionDate.Value;
+            }
+
+            return DateTime.SpecifyKind(baseDate.AddDays(1).AddTicks(-1), DateTimeKind.Unspecified);
         }
     }
 }

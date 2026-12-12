@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 import * as XLSX from 'xlsx';
 import { useAuth } from '../context/AuthContext';
+import { formatLocalYmd } from '../utils/businessDateUtils';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
 import { 
   Printer, 
@@ -181,7 +182,7 @@ export default function PigmyReports() {
   const effectiveBranch = getEffectiveBranchId(user, globalBranchId);
   const initialBranchId = typeof effectiveBranch === 'number' && effectiveBranch > 0 ? effectiveBranch : (isHOUser ? 0 : (user?.branchID || 1));
 
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = formatLocalYmd();
   const defaultBusinessDate = user?.businessDate ? user.businessDate.split('T')[0] : todayStr;
   const [selectedBranchId, setSelectedBranchId] = useState<number>(initialBranchId);
   const [selectedAgentId, setSelectedAgentId] = useState<number | 'ALL'>('ALL');

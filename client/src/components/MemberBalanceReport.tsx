@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import * as XLSX from 'xlsx';
 import CbsReportLayout, { formatDisplayDate } from './common/CbsReportLayout';
-import { useAuth } from '../context/AuthContext';
+import { useAuth, useBusinessDate } from '../context/AuthContext';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
 import { 
   Search, 
@@ -30,12 +30,13 @@ const fmtCurrency = (n: number | null | undefined) => {
 
 export default function MemberBalanceReport() {
   const { user, globalBranchId } = useAuth();
+  const businessDateStr = useBusinessDate();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
   const [sansthaDetail, setSansthaDetail] = useState<any>(null);
   const [ledgers, setLedgers] = useState<any[]>([]);
   const [selectedLedgerId, setSelectedLedgerId] = useState<string>('');
-  const [asOfDate, setAsOfDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
+  const [asOfDate, setAsOfDate] = useState<string>(() => businessDateStr);
   
   const [balances, setBalances] = useState<MemberBalanceRow[]>([]);
   const [loading, setLoading] = useState(false);

@@ -124,12 +124,19 @@ namespace Bhisi.Api.Controllers
                     query = query.Where(a => a.BranchID == effectiveBranchId.Value);
                 }
 
+                var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+                if (sessionCutoffEnd.HasValue)
+                {
+                    var cutoff = sessionCutoffEnd.Value;
+                    query = query.Where(a => a.ApplicationDate <= cutoff);
+                }
+
                 var list = await query
                     .OrderByDescending(a => a.ApplicationDate)
                     .ThenByDescending(a => a.LoanApplicationID)
                     .ToListAsync();
 
-                await EnrichApplicationDisbursementStatus(list);
+                await EnrichApplicationDisbursementStatus(list, sessionCutoffEnd);
 
                 return Ok(list);
             }
@@ -146,23 +153,30 @@ namespace Bhisi.Api.Controllers
             try
             {
                 int? effectiveBranchId = User.ResolveOptionalBranchId(branchId);
+                var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
 
                 // Subquery 1: Applications already fully disbursed via linked LoanAccount (by LoanApplicationID)
                 var completedAppIdsQuery = _context.LoanAccounts
                     .AsNoTracking()
                     .Where(l => l.LoanApplicationID.HasValue &&
-                        (l.Status == "Closed" ||
-                         (l.SanctionedAmount > 0 && 
-                          _context.LoanDisbursements.Where(d => d.LoanAccountID == l.LoanAccountID).Sum(d => (decimal?)d.DisbursementAmount ?? 0) >= l.SanctionedAmount)))
+                        ((!sessionCutoffEnd.HasValue && l.Status == "Closed") ||
+                         (l.SanctionedAmount > 0 &&
+                          _context.LoanDisbursements
+                              .Where(d => d.LoanAccountID == l.LoanAccountID &&
+                                          (!sessionCutoffEnd.HasValue || d.DisbursementDate <= sessionCutoffEnd.Value))
+                              .Sum(d => (decimal?)d.DisbursementAmount ?? 0) >= l.SanctionedAmount)))
                     .Select(l => l.LoanApplicationID!.Value);
 
                 // Subquery 2: Applications already fully disbursed via LoanAccountNo match
                 var completedAccNosQuery = _context.LoanAccounts
                     .AsNoTracking()
                     .Where(l => !string.IsNullOrEmpty(l.LoanAccountNo) &&
-                        (l.Status == "Closed" ||
+                        ((!sessionCutoffEnd.HasValue && l.Status == "Closed") ||
                          (l.SanctionedAmount > 0 &&
-                          _context.LoanDisbursements.Where(d => d.LoanAccountID == l.LoanAccountID).Sum(d => (decimal?)d.DisbursementAmount ?? 0) >= l.SanctionedAmount)))
+                          _context.LoanDisbursements
+                              .Where(d => d.LoanAccountID == l.LoanAccountID &&
+                                          (!sessionCutoffEnd.HasValue || d.DisbursementDate <= sessionCutoffEnd.Value))
+                              .Sum(d => (decimal?)d.DisbursementAmount ?? 0) >= l.SanctionedAmount)))
                     .Select(l => l.LoanAccountNo!);
 
                 var query = _context.LoanApplications.AsNoTracking()
@@ -184,12 +198,18 @@ namespace Bhisi.Api.Controllers
                     query = query.Where(a => a.BranchID == effectiveBranchId.Value);
                 }
 
+                if (sessionCutoffEnd.HasValue)
+                {
+                    var cutoff = sessionCutoffEnd.Value;
+                    query = query.Where(a => a.ApplicationDate <= cutoff);
+                }
+
                 var list = await query
                     .OrderByDescending(a => a.ApplicationDate)
                     .ThenByDescending(a => a.LoanApplicationID)
                     .ToListAsync();
 
-                await EnrichApplicationDisbursementStatus(list);
+                await EnrichApplicationDisbursementStatus(list, sessionCutoffEnd);
 
                 var pendingList = list.Where(a => a.PendingSanctionedAmount > 0).ToList();
                 return Ok(pendingList);
@@ -204,6 +224,7 @@ namespace Bhisi.Api.Controllers
         [HttpGet("{id}")]
         public async Task<ActionResult<LoanApplication>> GetLoanApplication(int id)
         {
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
             var loanApplication = await _context.LoanApplications
                 .AsNoTracking()
                 .AsSplitQuery()
@@ -217,18 +238,18 @@ namespace Bhisi.Api.Controllers
                 .Include(a => a.RecommendedByDirector)
                 .FirstOrDefaultAsync(m => m.LoanApplicationID == id);
 
-            if (loanApplication == null)
+            if (loanApplication == null || (sessionCutoffEnd.HasValue && loanApplication.ApplicationDate > sessionCutoffEnd.Value))
             {
                 return NotFound();
             }
 
             var singleList = new List<LoanApplication> { loanApplication };
-            await EnrichApplicationDisbursementStatus(singleList);
+            await EnrichApplicationDisbursementStatus(singleList, sessionCutoffEnd);
 
             return loanApplication;
         }
 
-        private async Task EnrichApplicationDisbursementStatus(List<LoanApplication> applications)
+        private async Task EnrichApplicationDisbursementStatus(List<LoanApplication> applications, DateTime? sessionCutoffEnd = null)
         {
             if (applications == null || !applications.Any()) return;
 
@@ -238,20 +259,43 @@ namespace Bhisi.Api.Controllers
                 .Select(a => a.LoanAccountNo!.Trim())
                 .ToList();
 
-            // Find all linked loan accounts (both by LoanApplicationID AND by LoanAccountNo)
-            var linkedAccounts = await _context.LoanAccounts
+            // Find all linked loan accounts (both by LoanApplicationID AND by LoanAccountNo) up to cutoff
+            var linkedAccQ = _context.LoanAccounts
                 .AsNoTracking()
                 .Where(l => (l.LoanApplicationID.HasValue && appIds.Contains(l.LoanApplicationID.Value))
-                         || (!string.IsNullOrEmpty(l.LoanAccountNo) && appAccountNos.Contains(l.LoanAccountNo)))
-                .ToListAsync();
+                         || (!string.IsNullOrEmpty(l.LoanAccountNo) && appAccountNos.Contains(l.LoanAccountNo)));
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                linkedAccQ = linkedAccQ.Where(l => (l.LoanDisbursementDate ?? l.OpeningDate) <= cutoff);
+            }
+            var linkedAccounts = await linkedAccQ.ToListAsync();
 
             var accountIds = linkedAccounts.Select(l => l.LoanAccountID).ToList();
 
-            // Find all disbursements for these accounts
-            var disbursements = await _context.LoanDisbursements
+            // Find all disbursements for these accounts up to cutoff
+            var disbQ = _context.LoanDisbursements
                 .AsNoTracking()
-                .Where(d => accountIds.Contains(d.LoanAccountID))
-                .ToListAsync();
+                .Where(d => accountIds.Contains(d.LoanAccountID));
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                disbQ = disbQ.Where(d => d.DisbursementDate <= cutoff);
+            }
+            var disbursements = await disbQ.ToListAsync();
+
+            HashSet<int> closedAfterCutoffIds = new HashSet<int>();
+            if (sessionCutoffEnd.HasValue && accountIds.Count > 0)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                var postCutoffClosedCols = await _context.LoanCollections
+                    .AsNoTracking()
+                    .Where(c => accountIds.Contains(c.LoanAccountID) && c.CollectionDate > cutoff)
+                    .Select(c => c.LoanAccountID)
+                    .Distinct()
+                    .ToListAsync();
+                closedAfterCutoffIds = postCutoffClosedCols.ToHashSet();
+            }
 
             foreach (var app in applications)
             {
@@ -293,7 +337,7 @@ namespace Bhisi.Api.Controllers
                     app.DisbursementStatus = "Fully Disbursed";
                 }
 
-                if (linkedAcc != null && linkedAcc.Status == "Closed")
+                if (linkedAcc != null && linkedAcc.Status == "Closed" && !closedAfterCutoffIds.Contains(linkedAcc.LoanAccountID))
                 {
                     app.PendingSanctionedAmount = 0;
                     app.DisbursementStatus = "Closed";

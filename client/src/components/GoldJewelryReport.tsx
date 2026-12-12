@@ -12,6 +12,7 @@ import * as XLSX from 'xlsx';
 import CbsReportLayout, { formatDisplayDate } from './common/CbsReportLayout';
 import GoldLoanReceiptPrintModal, { GoldLoanReceiptData } from './GoldLoanReceiptPrintModal';
 import { useAuth } from '../context/AuthContext';
+import { getBusinessDateStr } from '../utils/businessDateUtils';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
 
@@ -120,10 +121,7 @@ const hasGoldKeyword = (txt?: string | null): boolean => {
 };
 
 const getSmartInitialAsOfDate = (businessDate?: string): string => {
-  const today = new Date().toISOString().split('T')[0];
-  const bDate = businessDate ? businessDate.split('T')[0] : '';
-  if (bDate && bDate > today) return bDate;
-  return today;
+  return getBusinessDateStr(businessDate);
 };
 
 export default function GoldJewelryReport({ onNavigate }: GoldJewelryReportProps = {}) {
@@ -158,10 +156,8 @@ export default function GoldJewelryReport({ onNavigate }: GoldJewelryReportProps
 
   useEffect(() => {
     if (user?.businessDate) {
-      const bDate = user.businessDate.split('T')[0];
-      if (asOfDate && bDate > asOfDate) {
-        setAsOfDate(bDate);
-      }
+      const bDate = getBusinessDateStr(user.businessDate);
+      setAsOfDate(bDate);
     }
   }, [user?.businessDate]);
 
@@ -283,7 +279,7 @@ export default function GoldJewelryReport({ onNavigate }: GoldJewelryReportProps
       receiptNo:
         targetItem.valuationReceiptNo ||
         `GLR-${new Date().getFullYear()}-${String(targetItem.loanAccountID || targetItem.goldLoanDetailID || '001').padStart(4, '0')}`,
-      receiptDate: targetItem.valuationDate || targetItem.loanDisbursementDate || asOfDate || new Date().toISOString().split('T')[0],
+      receiptDate: targetItem.valuationDate || targetItem.loanDisbursementDate || asOfDate || getBusinessDateStr(user?.businessDate),
       loanAccountNo: targetItem.loanAccountNo,
       applicationNo: targetItem.applicationNo || (targetItem.loanApplicationID ? String(targetItem.loanApplicationID) : undefined),
       loanAccountID: targetItem.loanAccountID,
@@ -487,7 +483,7 @@ export default function GoldJewelryReport({ onNavigate }: GoldJewelryReportProps
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, 'सोने जिन्नस यादी');
 
-    const fileName = `Sone_Jinnas_Yadi_${asOfDate || new Date().toISOString().split('T')[0]}.xlsx`;
+    const fileName = `Sone_Jinnas_Yadi_${asOfDate || getBusinessDateStr(user?.businessDate)}.xlsx`;
     XLSX.writeFile(workbook, fileName);
   };
 

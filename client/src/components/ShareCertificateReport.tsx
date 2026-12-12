@@ -17,12 +17,14 @@ import {
   ChevronRight
 } from 'lucide-react';
 import CbsDateInput from './common/CbsDateInput';
+import { useBusinessDate } from '../context/AuthContext';
 
 interface Props {
   onBack?: () => void;
 }
 
 const ShareCertificateReport: React.FC<Props> = ({ onBack }) => {
+  const businessDateStr = useBusinessDate();
   const [certificates, setCertificates] = useState<CertificateData[]>([]);
   const [branches, setBranches] = useState<{ branchID: number; branchName: string }[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
@@ -259,7 +261,7 @@ const ShareCertificateReport: React.FC<Props> = ({ onBack }) => {
 
   const handleOpenEditModal = (cert: CertificateData) => {
     setEditingCert(cert);
-    setEditIssueDate(cert.issueDate ? cert.issueDate.split('T')[0] : new Date().toISOString().split('T')[0]);
+    setEditIssueDate(cert.issueDate ? cert.issueDate.split('T')[0] : businessDateStr);
     setEditRemarks(cert.cancellationReason || '');
   };
 

@@ -402,9 +402,18 @@ namespace Bhisi.Api.Controllers
         {
             try
             {
+                var sessionDate = User.GetSessionBusinessDate(Request);
+                if (asOfDate.HasValue)
+                {
+                    asOfDate = User.ClampToSessionDate(asOfDate, Request);
+                }
                 var (effBranchId, branchName, targetFy, allFys) = await ResolveScopeAsync(branchId, financialYearId, asOfDate);
                 int fyId = targetFy?.FinancialYearID ?? 0;
                 var (useAsOfSnapshot, effectiveCutoffDate, initialCutoffDate) = ResolveEffectiveAsOfMode(targetFy, allFys, asOfDate);
+                if (sessionDate.HasValue && effectiveCutoffDate.Date > sessionDate.Value.Date)
+                {
+                    effectiveCutoffDate = sessionDate.Value.Date;
+                }
 
                 var branchLedgerObs = await LoadBranchLedgerObsLightAsync(
                     effBranchId,
@@ -866,8 +875,17 @@ namespace Bhisi.Api.Controllers
                 bool hasStatusFilter = !string.Equals(statusNorm, "ALL", StringComparison.OrdinalIgnoreCase);
                 string statusLower = statusNorm.ToLowerInvariant();
 
+                var sessionDate = User.GetSessionBusinessDate(Request);
+                if (asOfDate.HasValue)
+                {
+                    asOfDate = User.ClampToSessionDate(asOfDate, Request);
+                }
                 var (effBranchId, branchName, targetFy, allFys) = await ResolveScopeAsync(branchId, financialYearId, asOfDate);
                 var (useAsOfSnapshot, effectiveCutoffDate, initialCutoffDate) = ResolveEffectiveAsOfMode(targetFy, allFys, asOfDate);
+                if (sessionDate.HasValue && effectiveCutoffDate.Date > sessionDate.Value.Date)
+                {
+                    effectiveCutoffDate = sessionDate.Value.Date;
+                }
                 string effectiveCutoffDateStr = effectiveCutoffDate.ToString("yyyy-MM-dd");
                 string financialYearCode = targetFy?.YearCode ?? "";
 

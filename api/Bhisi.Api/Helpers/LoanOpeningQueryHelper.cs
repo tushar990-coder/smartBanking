@@ -252,6 +252,37 @@ namespace Bhisi.Api.Helpers
         }
 
         /// <summary>
+        /// Checks whether any loan collections, disbursements, debit recovery expenses, or batch interest postings exist after cutoffEnd.
+        /// </summary>
+        public static async Task<bool> HasPostCutoffLoanActivityAsync(AppDbContext context, DateTime cutoffEnd)
+        {
+            if (await context.LoanCollections.AsNoTracking().AnyAsync(c => c.CollectionDate > cutoffEnd) ||
+                await context.LoanDisbursements.AsNoTracking().AnyAsync(d => d.DisbursementDate > cutoffEnd) ||
+                await context.Sec101LegalExpenses.AsNoTracking().AnyAsync(e => e.IsDebitedToLoan && e.ExpenseDate > cutoffEnd))
+            {
+                return true;
+            }
+
+            return await context.AuditLogs.AsNoTracking()
+                .AnyAsync(a => a.Action == "LOAN_INTEREST_POSTING_BATCH" && a.Details != null && a.Timestamp > cutoffEnd);
+        }
+
+        /// <summary>
+        /// Returns the latest posted interest and penal posting dates on or before cutoffEnd for an account.
+        /// </summary>
+        public static async Task<(DateTime? LastInterestDate, DateTime? LastPenalDate)> GetLatestPostedInterestDatesAsync(
+            AppDbContext context,
+            int loanAccountId,
+            DateTime cutoffEnd)
+        {
+            var entries = await LoadPostedBatchInterestEntriesAsync(context, new HashSet<int> { loanAccountId });
+            var valid = entries.Where(e => e.PostingDate <= cutoffEnd).ToList();
+            DateTime? lastInt = valid.Any() ? valid.Max(e => (DateTime?)e.PostingDate) : null;
+            DateTime? lastPenal = valid.Where(e => e.PenalInterest > 0m).Select(e => (DateTime?)e.PostingDate).DefaultIfEmpty(null).Max();
+            return (lastInt, lastPenal);
+        }
+
+        /// <summary>
         /// Idempotently backfills immutable Opening* columns for existing IsOpeningBalance=true LoanAccounts
         /// where OpeningPrincipalBalance is still NULL.
         /// Tier 1: Restores exact original payload from AuditLogs (LOAN_OPENING_BALANCE_UPDATED / CREATED).

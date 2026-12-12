@@ -3,6 +3,7 @@ import SearchableSelect from './SearchableSelect';
 import { Camera, Image as ImageIcon, ZoomIn, RefreshCw, Sparkles, Trash2, Edit3, X, Plus, Receipt } from 'lucide-react';
 import GoldLoanReceiptPrintModal, { GoldLoanReceiptData, GoldLoanReceiptItem } from './GoldLoanReceiptPrintModal';
 import CbsDateInput from './common/CbsDateInput';
+import { useBusinessDate } from '../context/AuthContext';
 
 interface GoldLoanDetail {
   goldLoanDetailID: number;
@@ -36,6 +37,7 @@ const DEFAULT_ORNAMENTS = [
 ];
 
 export default function GoldLoanDetails() {
+  const businessDateStr = useBusinessDate();
   const [loanAccounts, setLoanAccounts] = useState<any[]>([]);
   const [selectedLoanId, setSelectedLoanId] = useState<string>('');
   const [goldDetails, setGoldDetails] = useState<GoldLoanDetail[]>([]);
@@ -66,7 +68,7 @@ export default function GoldLoanDetails() {
     valuerName: '',
     valuerValuation: '',
     valuationReceiptNo: '',
-    valuationDate: new Date().toISOString().split('T')[0],
+    valuationDate: businessDateStr,
     remarks: ''
   });
 
@@ -291,7 +293,7 @@ export default function GoldLoanDetails() {
       valuerName: '',
       valuerValuation: '',
       valuationReceiptNo: '',
-      valuationDate: new Date().toISOString().split('T')[0],
+      valuationDate: businessDateStr,
       remarks: ''
     });
     setIsEditing(false);
@@ -315,7 +317,7 @@ export default function GoldLoanDetails() {
       valuerName: item.valuerName || '',
       valuerValuation: item.valuerValuation?.toString() || '',
       valuationReceiptNo: item.valuationReceiptNo || '',
-      valuationDate: item.valuationDate ? item.valuationDate.split('T')[0] : new Date().toISOString().split('T')[0],
+      valuationDate: item.valuationDate ? item.valuationDate.split('T')[0] : businessDateStr,
       remarks: item.remarks || ''
     });
   };
@@ -411,7 +413,7 @@ export default function GoldLoanDetails() {
 
     setReceiptModalData({
       receiptNo: withValuer?.valuationReceiptNo || `GL-${selLoan.loanAccountNo}`,
-      receiptDate: withValuer?.valuationDate || new Date().toISOString().split('T')[0],
+      receiptDate: withValuer?.valuationDate || businessDateStr,
       loanAccountNo: selLoan.loanAccountNo,
       loanAccountID: selLoan.loanAccountID,
       borrowerName: custName,

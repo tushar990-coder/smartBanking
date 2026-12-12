@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import * as XLSX from 'xlsx';
-import { useAuth } from '../context/AuthContext';
+import { useAuth, useBusinessDate } from '../context/AuthContext';
+import { formatLocalYmd, parseYmdAsLocalDate } from '../utils/businessDateUtils';
 import { 
   ArrowLeftRight, 
   CheckCircle2, 
@@ -137,14 +138,16 @@ interface IbtUnreconciledItem {
 
 export default function IbtReconciliationReport() {
   const { user } = useAuth();
+  const businessDateStr = useBusinessDate();
 
   const [activeTab, setActiveTab] = useState<'matrix' | 'drilldown' | 'radar'>('matrix');
   const [paperSize, setPaperSize] = useState<CbsPaperSize>('a4-landscape');
   const [fromDate, setFromDate] = useState<string>(() => {
-    const now = new Date();
-    return new Date(now.getFullYear(), 3, 1).toISOString().split('T')[0];
+    const b = parseYmdAsLocalDate(businessDateStr);
+    const fyStartYear = b.getMonth() < 3 ? b.getFullYear() - 1 : b.getFullYear();
+    return formatLocalYmd(new Date(fyStartYear, 3, 1));
   });
-  const [toDate, setToDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
+  const [toDate, setToDate] = useState<string>(businessDateStr);
 
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);

@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { useAuth } from '../context/AuthContext';
+import { getBusinessDateStr } from '../utils/businessDateUtils';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
 
@@ -64,8 +65,9 @@ export default function LoanDisbursementRegister() {
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
-  const [fromDate, setFromDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
-  const [toDate, setToDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
+  const businessDate = getBusinessDateStr(user?.businessDate);
+  const [fromDate, setFromDate] = useState<string>(businessDate);
+  const [toDate, setToDate] = useState<string>(businessDate);
   
   const [reportMode, setReportMode] = useState<'All' | 'ByLoanType'>('All');
   const [selectedLoanType, setSelectedLoanType] = useState<string>('');
@@ -82,6 +84,14 @@ export default function LoanDisbursementRegister() {
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const reportRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (user?.businessDate) {
+      const bStr = getBusinessDateStr(user.businessDate);
+      setFromDate(bStr);
+      setToDate(bStr);
+    }
+  }, [user?.businessDate]);
 
   useEffect(() => {
     fetchSanstha();

@@ -8,6 +8,7 @@ import {
   CheckCircle, Percent, ArrowRight, ExternalLink
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { formatLocalYmd } from '../utils/businessDateUtils';
 import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
 import { getCachedMasterData, invalidateApiCache } from '../utils/apiCache';
 import CustomerSearchSelect, { CustomerOption } from './common/CustomerSearchSelect';
@@ -125,7 +126,7 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
     if (user?.businessDate) {
       return user.businessDate.split('T')[0];
     }
-    return new Date().toISOString().split('T')[0];
+    return formatLocalYmd();
   }, [user?.businessDate]);
 
   // 🌟 CBS Summary modal after saving new member displaying Member & Share Details
@@ -2416,7 +2417,7 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
                   type="button"
                   onClick={() => {
                     setNewRegisteredMember(null);
-                    window.location.href = `/?tab=voucher-posting&filterDate=${new Date().toISOString().split('T')[0]}`;
+                    window.location.href = `/?tab=voucher-posting&filterDate=${cbsDate}`;
                   }}
                   className="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded font-bold text-xs shadow-2xs flex items-center gap-1.5 transition-colors cursor-pointer"
                 >

@@ -25,7 +25,7 @@ import {
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { getCachedMasterArray, safeArray } from '../utils/apiCache';
-import { useAuth } from '../context/AuthContext';
+import { useAuth, useBusinessDate } from '../context/AuthContext';
 import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
 import { useOpeningBalanceLock } from '../hooks/useOpeningBalanceLock';
@@ -72,6 +72,7 @@ const isValidIsoDate = (dateStr: string): boolean => {
 const InvestmentOpeningBalance: React.FC = () => {
   const obLock = useOpeningBalanceLock();
   const { user, globalBranchId } = useAuth();
+  const businessDateStr = useBusinessDate();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
   const initialBranchId = resolveWriteBranchId(user, globalBranchId);
@@ -104,7 +105,7 @@ const InvestmentOpeningBalance: React.FC = () => {
     schemeID: 0,
     oldInvestmentNo: '', // जुना गुंतवणूक खाते क्रमांक (Compulsory in OB)
     depositReceiptNo: '',
-    investmentDate: new Date().toISOString().split('T')[0],
+    investmentDate: businessDateStr,
     principalAmount: 0,
     numberOfShares: 10,
     faceValuePerShare: 100,
@@ -367,7 +368,7 @@ const InvestmentOpeningBalance: React.FC = () => {
       schemeID: acc.schemeID || 0,
       oldInvestmentNo: acc.oldInvestmentNo || '',
       depositReceiptNo: acc.depositReceiptNo || '',
-      investmentDate: acc.investmentDate ? acc.investmentDate.split('T')[0] : new Date().toISOString().split('T')[0],
+      investmentDate: acc.investmentDate ? acc.investmentDate.split('T')[0] : businessDateStr,
       principalAmount: acc.principalAmount || 0,
       numberOfShares: isShare ? Math.round((acc.principalAmount || 0) / (acc.interestRate || 100)) : 10,
       faceValuePerShare: isShare ? (acc.interestRate || 100) : 100,
@@ -416,7 +417,7 @@ const InvestmentOpeningBalance: React.FC = () => {
       schemeID: 0,
       oldInvestmentNo: '',
       depositReceiptNo: '',
-      investmentDate: new Date().toISOString().split('T')[0],
+      investmentDate: businessDateStr,
       principalAmount: 0,
       numberOfShares: 10,
       faceValuePerShare: 100,

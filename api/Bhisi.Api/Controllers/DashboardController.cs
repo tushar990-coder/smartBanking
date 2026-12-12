@@ -37,7 +37,9 @@ namespace Bhisi.Api.Controllers
             {
                 branchId = User.ResolveBranchId(branchId);
                 int targetBranch = branchId ?? 0;
-                string cacheKey = $"dashboard_summary_branch_{targetBranch}";
+                var sessionDate = User.GetSessionBusinessDate(Request);
+                var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+                string cacheKey = $"dashboard_summary_branch_{targetBranch}_{sessionDate?.ToString("yyyyMMdd") ?? "live"}";
 
                 // 1. High-Speed Cache Hit (Sub-5ms Response)
                 if (!refresh && _cache.TryGetValue(cacheKey, out object? cachedResult) && cachedResult != null)
@@ -50,11 +52,17 @@ namespace Bhisi.Api.Controllers
                 // Members
                 var membersQuery = _context.Members.AsNoTracking();
                 if (branchId.HasValue && branchId.Value > 0) membersQuery = membersQuery.Where(m => m.BranchID == branchId.Value);
+                if (sessionCutoffEnd.HasValue) membersQuery = membersQuery.Where(m => m.JoiningDate <= sessionCutoffEnd.Value);
                 var totalMembers = await membersQuery.CountAsync();
 
                 // Loan Module (Consolidated from 6 queries into 1 single SQL query)
                 var loanAccountsQuery = _context.LoanAccounts.AsNoTracking();
                 if (branchId.HasValue && branchId.Value > 0) loanAccountsQuery = loanAccountsQuery.Where(l => l.BranchID == branchId.Value);
+                if (sessionCutoffEnd.HasValue)
+                {
+                    var cutoff = sessionCutoffEnd.Value;
+                    loanAccountsQuery = loanAccountsQuery.Where(l => (l.LoanDisbursementDate ?? l.OpeningDate) <= cutoff);
+                }
 
                 var loanStats = await loanAccountsQuery
                     .GroupBy(l => 1)
@@ -76,9 +84,22 @@ namespace Bhisi.Api.Controllers
                 decimal totalLoanInterestBalance = loanStats?.InterestBalance ?? 0m;
                 decimal totalLoanOverdueBalance = loanStats?.OverdueBalance ?? 0m;
 
+                if (sessionDate.HasValue && sessionCutoffEnd.HasValue && totalLoanAccounts > 0)
+                {
+                    if (await LoanOpeningQueryHelper.HasPostCutoffLoanActivityAsync(_context, sessionCutoffEnd.Value))
+                    {
+                        var snaps = await LoanOpeningQueryHelper.GetLoanSnapshotsAsync(_context, branchId, sessionDate.Value, useAsOfSnapshot: true);
+                        activeLoanAccounts = snaps.Count;
+                        totalLoanPrincipalBalance = snaps.Sum(s => s.OpeningPrincipalBalance);
+                        totalLoanInterestBalance = snaps.Sum(s => s.OpeningInterestBalance);
+                        totalLoanOverdueBalance = snaps.Sum(s => s.OpeningOverdueInterestBalance);
+                    }
+                }
+
                 // Saving Module (Consolidated from 5 queries into 1 single SQL query, zero transaction table scans)
                 var savingAccountsQuery = _context.SavingAccountMasters.AsNoTracking();
                 if (branchId.HasValue && branchId.Value > 0) savingAccountsQuery = savingAccountsQuery.Where(s => s.BranchID == branchId.Value);
+                if (sessionCutoffEnd.HasValue) savingAccountsQuery = savingAccountsQuery.Where(s => s.OpeningDate <= sessionCutoffEnd.Value);
 
                 var savingStats = await savingAccountsQuery
                     .GroupBy(s => 1)
@@ -173,6 +194,7 @@ namespace Bhisi.Api.Controllers
                 // Voucher / Accounting (Single scalar counts)
                 var vouchersQuery = _context.Vouchers.AsNoTracking();
                 if (branchId.HasValue && branchId.Value > 0) vouchersQuery = vouchersQuery.Where(v => v.BranchID == branchId.Value);
+                if (sessionCutoffEnd.HasValue) vouchersQuery = vouchersQuery.Where(v => v.VoucherDate <= sessionCutoffEnd.Value);
                 var totalVouchers = await vouchersQuery.CountAsync();
                 var totalLedgers = await _context.Ledgers.AsNoTracking().CountAsync();
 

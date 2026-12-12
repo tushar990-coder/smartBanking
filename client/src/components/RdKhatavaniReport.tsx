@@ -10,6 +10,8 @@ import {
   Calendar
 } from 'lucide-react';
 import CbsDateInput from './common/CbsDateInput';
+import { useBusinessDate } from '../context/AuthContext';
+import { formatLocalYmd, parseYmdAsLocalDate } from '../utils/businessDateUtils';
 
 const fmtCurrency = (n: number | null | undefined) => {
   return (n || 0).toLocaleString('en-IN', {
@@ -19,12 +21,17 @@ const fmtCurrency = (n: number | null | undefined) => {
 };
 
 export default function RdKhatavaniReport() {
+  const businessDateStr = useBusinessDate();
   const [accounts, setAccounts] = useState<any[]>([]);
   const [schemes, setSchemes] = useState<any[]>([]);
   const [selectedScheme, setSelectedScheme] = useState<any>(null);
   const [selectedAccount, setSelectedAccount] = useState<any>(null);
-  const [fromDate, setFromDate] = useState<string>('');
-  const [toDate, setToDate] = useState<string>('');
+  const [fromDate, setFromDate] = useState<string>(() => {
+    const b = parseYmdAsLocalDate(businessDateStr);
+    const startYear = b.getMonth() < 3 ? b.getFullYear() - 1 : b.getFullYear();
+    return formatLocalYmd(new Date(startYear, 3, 1));
+  });
+  const [toDate, setToDate] = useState<string>(businessDateStr);
   const [sansthaDetail, setSansthaDetail] = useState<any>(null);
   
   const [reportData, setReportData] = useState<any>(null);
@@ -33,18 +40,6 @@ export default function RdKhatavaniReport() {
 
   useEffect(() => {
     fetchSansthaDetail();
-    
-    // Set default dates to current financial year
-    const today = new Date();
-    let startYear = today.getFullYear();
-    if (today.getMonth() < 3) {
-      startYear -= 1;
-    }
-    const start = new Date(startYear, 3, 1);
-    
-    setFromDate(start.toISOString().split('T')[0]);
-    setToDate(today.toISOString().split('T')[0]);
-
     fetchInitialData();
   }, []);
 

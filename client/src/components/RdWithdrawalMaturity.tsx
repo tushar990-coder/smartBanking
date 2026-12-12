@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import axios from 'axios';
-import { useAuth } from '../context/AuthContext';
+import { useAuth, useBusinessDate } from '../context/AuthContext';
 import SearchableSelect from './SearchableSelect';
 import BankLedgerSelect from './common/BankLedgerSelect';
 import CashLedgerReflectBadge from './common/CashLedgerReflectBadge';
@@ -128,9 +128,7 @@ export default function RdWithdrawalMaturity({
   const [targetFdSchemeId, setTargetFdSchemeId] = useState('');
 
   const { user } = useAuth();
-  const activeBusinessDate = user?.businessDate
-    ? user.businessDate.split('T')[0]
-    : new Date().toISOString().split('T')[0];
+  const activeBusinessDate = useBusinessDate();
 
   const [closureDate, setClosureDate] = useState(activeBusinessDate);
 
@@ -173,7 +171,7 @@ export default function RdWithdrawalMaturity({
   };
 
   function refDatePart(d: string): string {
-    return d ? d.split('T')[0] : new Date().toISOString().split('T')[0];
+    return d ? d.split('T')[0] : activeBusinessDate;
   }
 
   // Formula-calculated default payout & premature metadata for current tab

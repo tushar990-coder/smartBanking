@@ -31,13 +31,21 @@ namespace Bhisi.Api.Controllers
         [HttpGet]
         public async Task<ActionResult<IEnumerable<object>>> GetDemandRecoveries()
         {
-            var recoveries = await _context.DemandRecoveries
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            var recQ = _context.DemandRecoveries
                 .AsNoTracking()
                 .Include(d => d.Voucher)
                 .Include(d => d.DemandNotice)
                     .ThenInclude(dn => dn!.Employer)
                 .Include(d => d.DemandNotice)
                     .ThenInclude(dn => dn!.Branch)
+                .AsQueryable();
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                recQ = recQ.Where(d => d.RecoveryDate <= cutoff);
+            }
+            var recoveries = await recQ
                 .OrderByDescending(d => d.RecoveryDate)
                 .ThenByDescending(d => d.DemandRecoveryId)
                 .ToListAsync();

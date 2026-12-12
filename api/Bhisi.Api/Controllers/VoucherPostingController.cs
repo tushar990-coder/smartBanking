@@ -114,6 +114,13 @@ namespace Bhisi.Api.Controllers
                 query = query.Where(v => v.BranchID == branchId.Value || v.BranchID == 0);
             }
 
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                query = query.Where(v => v.VoucherDate <= cutoff);
+            }
+
             var targetLoginDate = ResolveActiveLoginDate(voucherDate);
             if (!allDates && targetLoginDate.HasValue)
             {
@@ -171,6 +178,13 @@ namespace Bhisi.Api.Controllers
                 query = query.Where(v => v.BranchID == branchId.Value || v.BranchID == 0);
             }
 
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                query = query.Where(v => v.VoucherDate <= cutoff);
+            }
+
             var targetLoginDate = ResolveActiveLoginDate(voucherDate);
             if (!allDates && targetLoginDate.HasValue)
             {
@@ -217,19 +231,14 @@ namespace Bhisi.Api.Controllers
 
         private DateTime? ResolveActiveLoginDate(DateTime? explicitDate)
         {
+            var sessionDate = User.GetSessionBusinessDate(Request);
             if (explicitDate.HasValue)
             {
-                return explicitDate.Value.Date;
+                return sessionDate.HasValue && explicitDate.Value.Date > sessionDate.Value
+                    ? sessionDate.Value
+                    : explicitDate.Value.Date;
             }
-            if (Request?.Headers != null && Request.Headers.TryGetValue("X-Business-Date", out var headerVals))
-            {
-                var raw = headerVals.FirstOrDefault();
-                if (!string.IsNullOrWhiteSpace(raw) && DateTime.TryParse(raw, out var parsedHeaderDate))
-                {
-                    return parsedHeaderDate.Date;
-                }
-            }
-            return null;
+            return sessionDate;
         }
 
         public class PostVouchersRequest

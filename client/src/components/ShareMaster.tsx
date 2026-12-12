@@ -2496,7 +2496,7 @@ export default function ShareMaster({ initialMemberId, onNavigate, voucherId, is
                   type="button"
                   onClick={() => {
                     setSuccessModalData(null);
-                    window.location.href = `/?tab=voucher-posting&filterDate=${new Date().toISOString().split('T')[0]}`;
+                    window.location.href = `/?tab=voucher-posting&filterDate=${activeBusinessDate}`;
                   }}
                   className="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded font-bold text-xs shadow-2xs flex items-center gap-1.5 transition-colors cursor-pointer"
                 >

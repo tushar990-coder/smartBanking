@@ -214,10 +214,14 @@ namespace Bhisi.Api.Controllers
                 return NotFound("No share account found for this member.");
             }
 
-            // 🌟 Permanent Auto-Sync & Self-Healing:
-            // Ensure TotalShareCount and TotalShareAmount accurately reflect non-cancelled active certificates.
-            // If any voucher was deleted, rejected or duplicate cancelled, this automatically keeps account totals 100% accurate.
-            if (account.Certificates != null && account.Certificates.Any())
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            if (sessionCutoffEnd.HasValue && account.OpeningDate > sessionCutoffEnd.Value)
+            {
+                return NotFound("No share account found for this member.");
+            }
+
+            // 🌟 Permanent Auto-Sync & Self-Healing (only run when not viewing historical cutoff):
+            if (!sessionCutoffEnd.HasValue && account.Certificates != null && account.Certificates.Any())
             {
                 var validCerts = account.Certificates
                     .Where(c => c.Status != "Cancelled" && c.Status != "Surrendered")
@@ -235,6 +239,24 @@ namespace Bhisi.Api.Controllers
                 }
             }
 
+            var filteredCerts = (account.Certificates ?? Enumerable.Empty<ShareCertificate>())
+                .Where(c => !sessionCutoffEnd.HasValue || c.IssueDate <= sessionCutoffEnd.Value)
+                .ToList();
+            var filteredTxns = (account.Transactions ?? Enumerable.Empty<ShareTransaction>())
+                .Where(t => !sessionCutoffEnd.HasValue || t.TransactionDate <= sessionCutoffEnd.Value)
+                .ToList();
+
+            int effShareCount = account.TotalShareCount;
+            decimal effShareAmount = account.TotalShareAmount;
+            if (sessionCutoffEnd.HasValue && filteredCerts.Any())
+            {
+                var validAsOf = filteredCerts
+                    .Where(c => c.Status != "Cancelled" && c.Status != "Surrendered")
+                    .ToList();
+                effShareCount = validAsOf.Sum(c => c.NumberOfShares);
+                effShareAmount = validAsOf.Sum(c => c.NumberOfShares * (c.FaceValue > 0 ? c.FaceValue : 100m));
+            }
+
             return Ok(new
             {
                 account.ShareAccountId,
@@ -242,12 +264,12 @@ namespace Bhisi.Api.Controllers
                 account.CustomerID,
                 account.AccountNo,
                 account.LegacyAccountNumber,
-                account.TotalShareCount,
-                account.TotalShareAmount,
+                TotalShareCount = effShareCount,
+                TotalShareAmount = effShareAmount,
                 account.OpeningDate,
                 account.DividendPayableBalance,
                 account.Status,
-                Certificates = account.Certificates?.Select(c => new
+                Certificates = filteredCerts.Select(c => new
                 {
                     c.CertificateId,
                     c.CertificateNo,
@@ -255,11 +277,9 @@ namespace Bhisi.Api.Controllers
                     c.ToShareNo,
                     c.NumberOfShares,
                     c.FaceValue,
-
-
                     c.Status
                 }).ToList(),
-                Transactions = account.Transactions?
+                Transactions = filteredTxns
                     .OrderByDescending(t => t.TransactionDate)
                     .ThenByDescending(t => t.TransactionId)
                     .Take(10)
@@ -279,6 +299,7 @@ namespace Bhisi.Api.Controllers
         [HttpGet("Shareholders")]
         public async Task<IActionResult> GetShareholders([FromQuery] int? branchId)
         {
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
             var query = _context.ShareAccounts
                 .AsNoTracking()
                 .Include(s => s.Member)
@@ -287,40 +308,66 @@ namespace Bhisi.Api.Controllers
                 .Include(s => s.Certificates)
                 .Where(s => s.TotalShareCount > 0);
 
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                query = query.Where(s => s.OpeningDate <= cutoff);
+            }
+
             if (branchId.HasValue && branchId.Value > 0)
             {
                 query = query.Where(s => s.Member != null && s.Member.BranchID == branchId.Value);
             }
 
-            var shareholders = await query
+            var rawShareholders = await query
                 .OrderBy(s => s.Member != null ? s.Member.MemberCode : "")
-                .Select(s => new
-                {
-                    s.ShareAccountId,
-                    s.AccountNo,
-                    s.MemberId,
-                    MemberCode = s.Member != null ? s.Member.MemberCode : "",
-                    CIFNo = (s.Member != null && s.Member.Customer != null) ? s.Member.Customer.CIFNo : (s.Customer != null ? s.Customer.CIFNo : ""),
-                    LegacyMemberNo = s.Member != null ? s.Member.LegacyMemberNo : "",
-                    FirstName = (s.Member != null && s.Member.Customer != null) ? s.Member.Customer.FirstName : (s.Customer != null ? s.Customer.FirstName : ""),
-                    MiddleName = (s.Member != null && s.Member.Customer != null) ? s.Member.Customer.MiddleName : (s.Customer != null ? s.Customer.MiddleName : ""),
-                    LastName = (s.Member != null && s.Member.Customer != null) ? s.Member.Customer.LastName : (s.Customer != null ? s.Customer.LastName : ""),
-                    FullName = (s.Member != null && s.Member.Customer != null)
-                        ? $"{s.Member.Customer.FirstName} {s.Member.Customer.MiddleName} {s.Member.Customer.LastName}".Replace("  ", " ").Trim()
-                        : (s.Customer != null ? $"{s.Customer.FirstName} {s.Customer.MiddleName} {s.Customer.LastName}".Replace("  ", " ").Trim() : ""),
-                    MobileNo = (s.Member != null && s.Member.Customer != null) ? s.Member.Customer.MobileNo : (s.Customer != null ? s.Customer.MobileNo : ""),
-                    Village = (s.Member != null && s.Member.Customer != null) ? s.Member.Customer.Village : (s.Customer != null ? s.Customer.Village : ""),
-                    Address = (s.Member != null && s.Member.Customer != null) ? s.Member.Customer.Address : (s.Customer != null ? s.Customer.Address : ""),
-                    s.TotalShareCount,
-                    s.TotalShareAmount,
-                    s.OpeningDate,
-                    s.DividendPayableBalance,
-                    s.Status,
-                    LatestCertificateNo = s.Certificates != null && s.Certificates.Any()
-                        ? s.Certificates.OrderByDescending(c => c.CertificateId).Select(c => c.CertificateNo).FirstOrDefault()
-                        : ""
-                })
                 .ToListAsync();
+
+            var shareholders = rawShareholders
+                .Select(s =>
+                {
+                    var visibleCerts = (s.Certificates ?? Enumerable.Empty<ShareCertificate>())
+                        .Where(c => !sessionCutoffEnd.HasValue || c.IssueDate <= sessionCutoffEnd.Value)
+                        .ToList();
+                    var validAsOfCerts = visibleCerts
+                        .Where(c => c.Status != "Cancelled" && c.Status != "Surrendered")
+                        .ToList();
+                    int shareCnt = sessionCutoffEnd.HasValue && visibleCerts.Any()
+                        ? validAsOfCerts.Sum(c => c.NumberOfShares)
+                        : s.TotalShareCount;
+                    decimal shareAmt = sessionCutoffEnd.HasValue && visibleCerts.Any()
+                        ? validAsOfCerts.Sum(c => c.NumberOfShares * (c.FaceValue > 0 ? c.FaceValue : 100m))
+                        : s.TotalShareAmount;
+
+                    return new
+                    {
+                        s.ShareAccountId,
+                        s.AccountNo,
+                        s.MemberId,
+                        MemberCode = s.Member != null ? s.Member.MemberCode : "",
+                        CIFNo = (s.Member != null && s.Member.Customer != null) ? s.Member.Customer.CIFNo : (s.Customer != null ? s.Customer.CIFNo : ""),
+                        LegacyMemberNo = s.Member != null ? s.Member.LegacyMemberNo : "",
+                        FirstName = (s.Member != null && s.Member.Customer != null) ? s.Member.Customer.FirstName : (s.Customer != null ? s.Customer.FirstName : ""),
+                        MiddleName = (s.Member != null && s.Member.Customer != null) ? s.Member.Customer.MiddleName : (s.Customer != null ? s.Customer.MiddleName : ""),
+                        LastName = (s.Member != null && s.Member.Customer != null) ? s.Member.Customer.LastName : (s.Customer != null ? s.Customer.LastName : ""),
+                        FullName = (s.Member != null && s.Member.Customer != null)
+                            ? $"{s.Member.Customer.FirstName} {s.Member.Customer.MiddleName} {s.Member.Customer.LastName}".Replace("  ", " ").Trim()
+                            : (s.Customer != null ? $"{s.Customer.FirstName} {s.Customer.MiddleName} {s.Customer.LastName}".Replace("  ", " ").Trim() : ""),
+                        MobileNo = (s.Member != null && s.Member.Customer != null) ? s.Member.Customer.MobileNo : (s.Customer != null ? s.Customer.MobileNo : ""),
+                        Village = (s.Member != null && s.Member.Customer != null) ? s.Member.Customer.Village : (s.Customer != null ? s.Customer.Village : ""),
+                        Address = (s.Member != null && s.Member.Customer != null) ? s.Member.Customer.Address : (s.Customer != null ? s.Customer.Address : ""),
+                        TotalShareCount = shareCnt,
+                        TotalShareAmount = shareAmt,
+                        s.OpeningDate,
+                        s.DividendPayableBalance,
+                        s.Status,
+                        LatestCertificateNo = visibleCerts.Any()
+                            ? visibleCerts.OrderByDescending(c => c.CertificateId).Select(c => c.CertificateNo).FirstOrDefault()
+                            : ""
+                    };
+                })
+                .Where(x => x.TotalShareCount > 0)
+                .ToList();
 
             return Ok(shareholders);
         }
@@ -3242,12 +3289,19 @@ namespace Bhisi.Api.Controllers
         [HttpGet("TransferHistory")]
         public async Task<IActionResult> GetTransferHistory([FromQuery] int? page = null, [FromQuery] int? pageSize = null)
         {
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
             var baseQuery = _context.ShareTransactions
                 .Include(t => t.ShareAccount)
                     .ThenInclude(s => s!.Member)
                         .ThenInclude(m => m!.Customer)
                 .Include(t => t.Voucher)
                 .Where(t => t.TransactionType == "Transfer-Out" || t.TransactionType == "Transfer-In");
+
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                baseQuery = baseQuery.Where(t => t.TransactionDate <= cutoff);
+            }
 
             int totalCount = await baseQuery.CountAsync();
             Response.Headers["X-Total-Count"] = totalCount.ToString();
@@ -3483,20 +3537,27 @@ namespace Bhisi.Api.Controllers
         [HttpGet("TransactionsByMember/{memberId}")]
         public async Task<IActionResult> GetMemberTransactions(int memberId)
         {
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
             var account = await _context.ShareAccounts
                 .Include(s => s.Customer)
                 .Include(s => s.Member)
                 .FirstOrDefaultAsync(s => s.MemberId == memberId);
-            if (account == null)
+            if (account == null || (sessionCutoffEnd.HasValue && account.OpeningDate > sessionCutoffEnd.Value))
             {
                 return Ok(new List<object>());
             }
 
-            var transactions = await _context.ShareTransactions
+            var txQ = _context.ShareTransactions
                 .Include(t => t.Voucher)
                     .ThenInclude(v => v!.VoucherDetails)
                         .ThenInclude(vd => vd.Ledger)
-                .Where(t => t.ShareAccountId == account.ShareAccountId)
+                .Where(t => t.ShareAccountId == account.ShareAccountId);
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                txQ = txQ.Where(t => t.TransactionDate <= cutoff);
+            }
+            var transactions = await txQ
                 .OrderByDescending(t => t.TransactionDate)
                 .ThenByDescending(t => t.TransactionId)
                 .Select(t => new
@@ -3530,6 +3591,7 @@ namespace Bhisi.Api.Controllers
         [HttpGet("AllTransactions")]
         public async Task<IActionResult> GetAllTransactions([FromQuery] int? branchId, [FromQuery] string? type, [FromQuery] DateTime? fromDate, [FromQuery] DateTime? toDate, [FromQuery] int? page = null, [FromQuery] int? pageSize = null)
         {
+            toDate = User.ClampToSessionDate(toDate, Request);
             var query = _context.ShareTransactions
                 .Include(t => t.ShareAccount)
                     .ThenInclude(s => s!.Member)

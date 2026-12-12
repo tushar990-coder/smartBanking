@@ -1746,11 +1746,18 @@ namespace Bhisi.Api.Controllers
             if (account == null) return NotFound(new { message = "खाते सापडले नाही." });
             if (!User.CanAccessBranch(account.BranchID)) return Forbid();
 
-            var history = await _context.PigmyWithdrawals
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            var histQ = _context.PigmyWithdrawals
                 .Include(w => w.AppliedSlab)
                 .Include(w => w.DeductionLedger)
                 .Include(w => w.InterestDebitLedger)
-                .Where(w => w.PigmyAccountID == account.PigmyAccountID)
+                .Where(w => w.PigmyAccountID == account.PigmyAccountID);
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                histQ = histQ.Where(w => w.WithdrawalDate <= cutoff);
+            }
+            var history = await histQ
                 .OrderByDescending(w => w.WithdrawalDate)
                 .ThenByDescending(w => w.WithdrawalID)
                 .Select(w => new

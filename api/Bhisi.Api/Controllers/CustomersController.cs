@@ -96,9 +96,11 @@ namespace Bhisi.Api.Controllers
             {
                 var (_, _, userBranchId, _, isHeadOfficeAdmin) = GetCurrentUserContext();
                 int effectiveBranchId = isHeadOfficeAdmin ? (branchId ?? 0) : userBranchId;
+                var sessionDate = User.GetSessionBusinessDate(Request);
+                var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
                 bool isDesc = string.Equals(sortDir?.Trim(), "desc", StringComparison.OrdinalIgnoreCase);
                 int ver = _cache.GetOrCreate("customers_cache_ver", e => 1);
-                string cacheKey = $"customers_list_v{ver}_b{effectiveBranchId}_a{agentId ?? 0}_s{status ?? "all"}_srch{search ?? ""}_p{page ?? 0}_ps{pageSize ?? 0}_sd{(isDesc ? "desc" : "asc")}";
+                string cacheKey = $"customers_list_v{ver}_b{effectiveBranchId}_a{agentId ?? 0}_s{status ?? "all"}_srch{search ?? ""}_p{page ?? 0}_ps{pageSize ?? 0}_sd{(isDesc ? "desc" : "asc")}_dt{sessionDate?.ToString("yyyyMMdd") ?? "live"}";
 
                 if (_cache.TryGetValue(cacheKey, out List<Customer>? cached) && cached != null)
                 {
@@ -118,6 +120,12 @@ namespace Bhisi.Api.Controllers
                     .Where(c => !c.IsDeleted)
                     .Include(c => c.Branch)
                     .AsQueryable();
+
+                if (sessionCutoffEnd.HasValue)
+                {
+                    var cutoff = sessionCutoffEnd.Value;
+                    baseQuery = baseQuery.Where(c => c.RegistrationDate <= cutoff);
+                }
 
                 var query = isDesc
                     ? baseQuery.OrderByDescending(c => c.CustomerID).AsQueryable()
@@ -401,9 +409,10 @@ namespace Bhisi.Api.Controllers
         public async Task<ActionResult<Customer>> GetCustomer(int id)
         {
             var (_, _, userBranchId, _, isHeadOfficeAdmin) = GetCurrentUserContext();
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
             var customer = await _context.Customers.Include(c => c.Branch).Include(c => c.MemberProfile).FirstOrDefaultAsync(c => c.CustomerID == id);
 
-            if (customer == null)
+            if (customer == null || (sessionCutoffEnd.HasValue && customer.RegistrationDate > sessionCutoffEnd.Value))
             {
                 return NotFound();
             }
@@ -415,12 +424,25 @@ namespace Bhisi.Api.Controllers
 
             if (customer.MemberProfile != null)
             {
-                bool hasActiveShares = await _context.ShareAccounts
-                    .AnyAsync(sa => (sa.CustomerID == id || sa.MemberId == customer.MemberProfile.MemberID) && sa.TotalShareCount > 0);
-                if (!hasActiveShares)
+                if (sessionCutoffEnd.HasValue && customer.MemberProfile.JoiningDate > sessionCutoffEnd.Value)
                 {
-                    customer.MemberProfile.MemberCode = null;
-                    customer.MemberProfile.LegacyMemberNo = null;
+                    customer.MemberProfile = null;
+                }
+                else
+                {
+                    var shareCheckQ = _context.ShareAccounts
+                        .Where(sa => (sa.CustomerID == id || sa.MemberId == customer.MemberProfile.MemberID) && sa.TotalShareCount > 0);
+                    if (sessionCutoffEnd.HasValue)
+                    {
+                        var cutoff = sessionCutoffEnd.Value;
+                        shareCheckQ = shareCheckQ.Where(sa => sa.OpeningDate <= cutoff);
+                    }
+                    bool hasActiveShares = await shareCheckQ.AnyAsync();
+                    if (!hasActiveShares)
+                    {
+                        customer.MemberProfile.MemberCode = null;
+                        customer.MemberProfile.LegacyMemberNo = null;
+                    }
                 }
             }
 
@@ -1439,44 +1461,65 @@ namespace Bhisi.Api.Controllers
         [HttpGet("{id}/360")]
         public async Task<IActionResult> GetCustomer360(int id)
         {
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
             var customer = await _context.Customers
                 .Include(c => c.Branch)
                 .Include(c => c.MemberProfile)
                 .FirstOrDefaultAsync(c => c.CustomerID == id);
 
-            if (customer == null) return NotFound("ग्राहक सापडला नाही.");
+            if (customer == null || (sessionCutoffEnd.HasValue && customer.RegistrationDate > sessionCutoffEnd.Value))
+                return NotFound("ग्राहक सापडला नाही.");
 
-            int? linkedMemberId = customer.MemberProfile?.MemberID;
+            int? linkedMemberId = customer.MemberProfile != null && (!sessionCutoffEnd.HasValue || customer.MemberProfile.JoiningDate <= sessionCutoffEnd.Value)
+                ? customer.MemberProfile.MemberID
+                : (int?)null;
 
-            var savings = await _context.SavingAccountMasters
-                .Where(s => s.CustomerID == id)
+            var savQ = _context.SavingAccountMasters.AsNoTracking().Where(s => s.CustomerID == id);
+            var pigQ = _context.PigmyAccounts.AsNoTracking().Where(p => p.CustomerID == id);
+            var fdQ = _context.FdAccounts.AsNoTracking().Where(f => f.CustomerID == id);
+            var rdQ = _context.RdAccounts.AsNoTracking().Where(r => r.CustomerID == id);
+            var loanQ = _context.LoanAccounts.AsNoTracking()
+                .Where(l => l.CustomerID == id || l.CoCustomerID == id || l.CoCustomer2ID == id || (linkedMemberId != null && l.MemberID == linkedMemberId));
+            var shareQ = linkedMemberId != null
+                ? _context.ShareAccounts.AsNoTracking().Where(s => s.MemberId == linkedMemberId)
+                : null;
+
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                savQ = savQ.Where(s => s.OpeningDate <= cutoff);
+                pigQ = pigQ.Where(p => p.OpeningDate <= cutoff);
+                fdQ = fdQ.Where(f => f.OpeningDate <= cutoff);
+                rdQ = rdQ.Where(r => r.OpeningDate <= cutoff);
+                loanQ = loanQ.Where(l => (l.LoanDisbursementDate ?? l.OpeningDate) <= cutoff);
+                if (shareQ != null) shareQ = shareQ.Where(s => s.OpeningDate <= cutoff);
+            }
+
+            var savings = await savQ
                 .Select(s => new { s.SavingAccountID, s.AccountNo, s.CurrentBalance, s.Status, s.OpeningDate })
                 .ToListAsync();
 
-            var pigmy = await _context.PigmyAccounts
-                .Where(p => p.CustomerID == id)
+            var pigmy = await pigQ
                 .Select(p => new { p.PigmyAccountID, p.AccountNo, p.TotalDepositedAmount, p.Status, p.OpeningDate })
                 .ToListAsync();
 
-            var fds = await _context.FdAccounts
-                .Where(f => f.CustomerID == id)
+            var fds = await fdQ
                 .Select(f => new { f.FdAccountID, f.AccountNo, f.DepositAmount, f.MaturityAmount, f.MaturityDate, f.Status })
                 .ToListAsync();
 
-            var rds = await _context.RdAccounts
-                .Where(r => r.CustomerID == id)
+            var rds = await rdQ
                 .Select(r => new { r.RdAccountID, r.AccountNo, r.InstallmentAmount, r.TotalDepositedAmount, r.Status })
                 .ToListAsync();
 
-            var loans = await _context.LoanAccounts
-                .Where(l => l.CustomerID == id || l.CoCustomerID == id || l.CoCustomer2ID == id || (linkedMemberId != null && l.MemberID == linkedMemberId))
+            var loans = await loanQ
                 .Select(l => new { l.LoanAccountID, l.LoanAccountNo, l.SanctionedAmount, l.PrincipalBalance, l.InterestBalance, l.Status })
                 .ToListAsync();
 
-            var shares = linkedMemberId != null ? await _context.ShareAccounts
-                .Where(s => s.MemberId == linkedMemberId)
-                .Select(s => new { s.ShareAccountId, s.AccountNo, s.TotalShareCount, s.TotalShareAmount, s.Status })
-                .FirstOrDefaultAsync() : null;
+            var shares = shareQ != null
+                ? await shareQ
+                    .Select(s => new { s.ShareAccountId, s.AccountNo, s.TotalShareCount, s.TotalShareAmount, s.Status })
+                    .FirstOrDefaultAsync()
+                : null;
 
             return Ok(new
             {

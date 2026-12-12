@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Bhisi.Api.Data;
+using Bhisi.Api.Helpers;
 using Bhisi.Api.Models;
 
 namespace Bhisi.Api.Controllers
@@ -24,7 +25,9 @@ namespace Bhisi.Api.Controllers
         [HttpGet("PendingRenewals")]
         public async Task<ActionResult<IEnumerable<object>>> GetPendingRenewals([FromQuery] int? branchId, [FromQuery] DateTime? upToDate)
         {
-            var targetDate = upToDate?.Date ?? DateTime.Today.AddDays(30);
+            var sessionDate = User.GetSessionBusinessDate(Request);
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            var targetDate = (User.ClampToSessionDate(upToDate, Request) ?? (upToDate?.Date ?? DateTime.Today.AddDays(30)));
 
             var query = _context.LockerAllotments
                 .Include(a => a.Locker).ThenInclude(l => l!.LockerType)
@@ -34,12 +37,18 @@ namespace Bhisi.Api.Controllers
                 .Where(a => a.Status == "Active" && a.ExpiryDate <= targetDate)
                 .AsQueryable();
 
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                query = query.Where(a => a.AllotmentDate <= cutoff);
+            }
+
             if (branchId.HasValue && branchId.Value > 0)
             {
                 query = query.Where(a => a.BranchID == branchId.Value);
             }
 
-            var today = DateTime.Today;
+            var today = sessionDate ?? DateTime.Today;
             var allSavingSchemes = await _context.SavingInterestSettings
                 .AsNoTracking()
                 .OrderByDescending(s => s.EffectiveDate <= today)

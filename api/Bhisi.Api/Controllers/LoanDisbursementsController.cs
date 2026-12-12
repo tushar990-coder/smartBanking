@@ -85,6 +85,13 @@ namespace Bhisi.Api.Controllers
                                         (d.BranchID == 0 && d.LoanAccount != null && d.LoanAccount.BranchID == effectiveBranchId.Value));
             }
 
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                query = query.Where(d => d.DisbursementDate <= cutoff);
+            }
+
             var disbs = await query
                 .OrderByDescending(d => d.DisbursementDate)
                 .ThenByDescending(d => d.LoanDisbursementID)
@@ -1112,6 +1119,12 @@ namespace Bhisi.Api.Controllers
                 .FirstOrDefaultAsync(d => d.LoanDisbursementID == id);
 
             if (disbursement == null) return NotFound();
+
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            if (sessionCutoffEnd.HasValue && disbursement.DisbursementDate > sessionCutoffEnd.Value)
+            {
+                return NotFound();
+            }
 
             var (userId, username, userBranchId) = GetCurrentUserContext();
             bool isHO = User.IsHeadOfficeAdmin();

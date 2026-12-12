@@ -259,10 +259,17 @@ namespace Bhisi.Api.Controllers
             [FromQuery] string? search = null)
         {
             branchId = User.ResolveOptionalBranchId(branchId);
+            var sessionDate = User.GetSessionBusinessDate(Request);
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
             var query = _context.SavingAccountMasters.AsNoTracking().AsQueryable();
             if (branchId.HasValue && branchId.Value > 0)
             {
                 query = query.Where(s => s.BranchID == branchId.Value);
+            }
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                query = query.Where(s => s.OpeningDate <= cutoff);
             }
             if (customerId.HasValue && customerId.Value > 0)
             {
@@ -314,7 +321,7 @@ namespace Bhisi.Api.Controllers
                 .Where(id => id > 0)
                 .ToHashSet();
 
-            if (configuredSchemeLedgerIds.Count > 0 && rawAccounts.Any(a => !configuredSchemeLedgerIds.Contains(a.LedgerID)))
+            if (!sessionCutoffEnd.HasValue && configuredSchemeLedgerIds.Count > 0 && rawAccounts.Any(a => !configuredSchemeLedgerIds.Contains(a.LedgerID)))
             {
                 var defaultScheme = allSchemes.FirstOrDefault(x => (x.SavingLiabilityLedgerID ?? x.LedgerID ?? 0) > 0);
                 int defaultSchemeLedgerId = defaultScheme?.SavingLiabilityLedgerID ?? defaultScheme?.LedgerID ?? 0;
@@ -362,7 +369,27 @@ namespace Bhisi.Api.Controllers
                 }
             }
 
+            Dictionary<int, SavingOpeningSnapshotRow>? savAsOfMap = null;
+            if (sessionDate.HasValue && sessionCutoffEnd.HasValue && rawAccounts.Count > 0)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                bool hasPostCutoffSav =
+                    await _context.SavingTransactions.AsNoTracking().AnyAsync(t => t.TransactionDate > cutoff) ||
+                    await _context.SavingAccountClosings.AsNoTracking().AnyAsync(c => c.ClosureDate > cutoff);
+                if (hasPostCutoffSav)
+                {
+                    var snaps = await SavingOpeningQueryHelper.GetSnapshotsAsync(
+                        _context, branchId, sessionDate.Value, new DateTime(2026, 3, 31), useAsOfSnapshot: true);
+                    savAsOfMap = snaps.ToDictionary(x => x.SavingAccountID);
+                }
+            }
+
             var accounts = rawAccounts.Select(s => {
+                if (savAsOfMap != null && savAsOfMap.TryGetValue(s.SavingAccountID, out var savSnap))
+                {
+                    s.CurrentBalance = savSnap.OpeningBalance;
+                    s.Status = savSnap.StatusAsOf;
+                }
                 var matchedScheme = s.SavingScheme
                     ?? (s.SavingSchemeID.HasValue && s.SavingSchemeID.Value > 0
                         ? allSchemes.FirstOrDefault(x => x.SettingID == s.SavingSchemeID.Value)
@@ -459,7 +486,15 @@ namespace Bhisi.Api.Controllers
             [FromQuery] int limit = 35)
         {
             int safeLimit = Math.Clamp(limit, 1, 100);
+            var sessionDate = User.GetSessionBusinessDate(Request);
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
             var query = _context.SavingAccountMasters.AsNoTracking().AsQueryable();
+
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                query = query.Where(s => s.OpeningDate <= cutoff);
+            }
 
             if (savingAccountId.HasValue && savingAccountId.Value > 0)
             {
@@ -467,7 +502,7 @@ namespace Bhisi.Api.Controllers
             }
             else
             {
-                if (onlyActive)
+                if (onlyActive && !sessionCutoffEnd.HasValue)
                 {
                     query = query.Where(s => s.Status == null || s.Status == "" || s.Status == "Active");
                 }
@@ -567,8 +602,35 @@ namespace Bhisi.Api.Controllers
                     .ThenInclude(jh => jh.Customer)
                 .ToListAsync();
 
-            var items = rawAccounts.Select(s =>
+            Dictionary<int, SavingOpeningSnapshotRow>? lookupAsOfMap = null;
+            if (sessionDate.HasValue && sessionCutoffEnd.HasValue && rawAccounts.Count > 0)
             {
+                var cutoff = sessionCutoffEnd.Value;
+                bool hasPostCutoffSav =
+                    await _context.SavingTransactions.AsNoTracking().AnyAsync(t => t.TransactionDate > cutoff) ||
+                    await _context.SavingAccountClosings.AsNoTracking().AnyAsync(c => c.ClosureDate > cutoff);
+                if (hasPostCutoffSav)
+                {
+                    int? effBr = (!allBranches && branchId.HasValue && branchId.Value > 0) ? branchId.Value : (int?)null;
+                    var snaps = await SavingOpeningQueryHelper.GetSnapshotsAsync(
+                        _context, effBr, sessionDate.Value, new DateTime(2026, 3, 31), useAsOfSnapshot: true);
+                    lookupAsOfMap = snaps.ToDictionary(x => x.SavingAccountID);
+                }
+            }
+
+            var items = rawAccounts
+                .Select(s =>
+                {
+                    if (lookupAsOfMap != null && lookupAsOfMap.TryGetValue(s.SavingAccountID, out var savSnap))
+                    {
+                        s.CurrentBalance = savSnap.OpeningBalance;
+                        s.Status = savSnap.StatusAsOf;
+                    }
+                    return s;
+                })
+                .Where(s => !onlyActive || string.IsNullOrEmpty(s.Status) || s.Status == "Active")
+                .Select(s =>
+                {
                 var matchedScheme = s.SavingScheme
                     ?? (s.SavingSchemeID.HasValue && s.SavingSchemeID.Value > 0
                         ? allSchemes.FirstOrDefault(x => x.SettingID == s.SavingSchemeID.Value)
@@ -655,7 +717,11 @@ namespace Bhisi.Api.Controllers
         [HttpGet("{id}")]
         public async Task<ActionResult<object>> GetSavingAccountMaster(int id)
         {
+            var sessionDate = User.GetSessionBusinessDate(Request);
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+
             var s = await _context.SavingAccountMasters
+                .AsNoTracking()
                 .Include(sa => sa.Customer)
                 .Include(sa => sa.Branch)
                 .Include(sa => sa.Ledger)
@@ -664,9 +730,28 @@ namespace Bhisi.Api.Controllers
                     .ThenInclude(jh => jh.Customer)
                 .FirstOrDefaultAsync(m => m.SavingAccountID == id);
 
-            if (s == null)
+            if (s == null || (sessionCutoffEnd.HasValue && s.OpeningDate > sessionCutoffEnd.Value))
             {
                 return NotFound();
+            }
+
+            if (sessionDate.HasValue && sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                bool hasPostCutoffSav =
+                    await _context.SavingTransactions.AsNoTracking().AnyAsync(t => t.SavingAccountID == id && t.TransactionDate > cutoff) ||
+                    await _context.SavingAccountClosings.AsNoTracking().AnyAsync(c => c.SavingAccountID == id && c.ClosureDate > cutoff);
+                if (hasPostCutoffSav)
+                {
+                    var snaps = await SavingOpeningQueryHelper.GetSnapshotsAsync(
+                        _context, s.BranchID, sessionDate.Value, new DateTime(2026, 3, 31), useAsOfSnapshot: true);
+                    var savSnap = snaps.FirstOrDefault(x => x.SavingAccountID == id);
+                    if (savSnap != null)
+                    {
+                        s.CurrentBalance = savSnap.OpeningBalance;
+                        s.Status = savSnap.StatusAsOf;
+                    }
+                }
             }
 
             var matchedScheme = await Helpers.SavingLedgerHelper.ResolveSavingSchemeAsync(_context, s);

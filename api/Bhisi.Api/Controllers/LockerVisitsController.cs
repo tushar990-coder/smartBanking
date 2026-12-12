@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Bhisi.Api.Data;
+using Bhisi.Api.Helpers;
 using Bhisi.Api.Models;
 
 namespace Bhisi.Api.Controllers
@@ -24,6 +25,7 @@ namespace Bhisi.Api.Controllers
         [HttpGet]
         public async Task<ActionResult<IEnumerable<object>>> GetLockerVisits([FromQuery] int? branchId, [FromQuery] int? allotmentId, [FromQuery] DateTime? fromDate, [FromQuery] DateTime? toDate)
         {
+            toDate = User.ClampToSessionDate(toDate, Request);
             var query = _context.LockerVisitRegisters
                 .Include(v => v.Allotment).ThenInclude(a => a!.Locker)
                 .Include(v => v.Allotment).ThenInclude(a => a!.Member)

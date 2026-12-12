@@ -10,7 +10,7 @@ import {
   BookOpen
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
-import { useAuth } from '../context/AuthContext';
+import { useAuth, useBusinessDate } from '../context/AuthContext';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
 
@@ -53,11 +53,12 @@ const formatDisplayDate = (dStr?: string | null) => {
 
 export default function SabhasadLabhanshReport({ onNavigate }: SabhasadLabhanshReportProps) {
   const { user, globalBranchId } = useAuth();
+  const businessDateStr = useBusinessDate();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
   const [ledgers, setLedgers] = useState<any[]>([]);
   const [selectedLedgerId, setSelectedLedgerId] = useState<string>('');
-  const [asOfDate, setAsOfDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [asOfDate, setAsOfDate] = useState(() => businessDateStr);
   const [reportData, setReportData] = useState<any>(null);
   const [loading, setLoading] = useState(false);
   const [sansthaDetail, setSansthaDetail] = useState<any>(null);

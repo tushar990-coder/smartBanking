@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import BankLedgerSelect from './common/BankLedgerSelect';
-import { useAuth } from '../context/AuthContext';
+import { useAuth, useBusinessDate } from '../context/AuthContext';
 import { resolveWriteBranchId } from '../utils/branchAccess';
 import { 
   X, 
@@ -48,6 +48,7 @@ interface Props {
 
 export default function DeceasedClaimSettlementModal({ isOpen, onClose, memberId, onSettled }: Props) {
   const { user } = useAuth();
+  const businessDateStr = useBusinessDate();
   const [claimInfo, setClaimInfo] = useState<DeceasedClaimInfo | null>(null);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -56,8 +57,8 @@ export default function DeceasedClaimSettlementModal({ isOpen, onClose, memberId
   const [bankLedgerId, setBankLedgerId] = useState<number>(0);
 
   const [formData, setFormData] = useState({
-    deathDate: new Date().toISOString().split('T')[0],
-    settlementDate: new Date().toISOString().split('T')[0],
+    deathDate: businessDateStr,
+    settlementDate: businessDateStr,
     deathCertificateNo: '',
     nomineeName: '',
     nomineeRelation: 'Spouse',
@@ -65,7 +66,7 @@ export default function DeceasedClaimSettlementModal({ isOpen, onClose, memberId
     nomineeMobileNo: '',
     nomineeBankAccount: '',
     resolutionNo: '',
-    resolutionDate: new Date().toISOString().split('T')[0],
+    resolutionDate: businessDateStr,
     remarks: 'मयत सभासद वारसदार क्लेम सेटलमेंट'
   });
 

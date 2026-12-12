@@ -37,19 +37,14 @@ namespace Bhisi.Api.Controllers
 
         private DateTime? ResolveActiveLoginDate(DateTime? explicitDate = null)
         {
+            var sessionDate = User.GetSessionBusinessDate(Request);
             if (explicitDate.HasValue)
             {
-                return explicitDate.Value.Date;
+                return sessionDate.HasValue && explicitDate.Value.Date > sessionDate.Value
+                    ? sessionDate.Value
+                    : explicitDate.Value.Date;
             }
-            if (Request?.Headers != null && Request.Headers.TryGetValue("X-Business-Date", out var headerVals))
-            {
-                var raw = headerVals.FirstOrDefault();
-                if (!string.IsNullOrWhiteSpace(raw) && DateTime.TryParse(raw, out var parsedHeaderDate))
-                {
-                    return parsedHeaderDate.Date;
-                }
-            }
-            return null;
+            return sessionDate;
         }
 
         // GET: api/Vouchers
@@ -64,6 +59,13 @@ namespace Bhisi.Api.Controllers
             [FromQuery] string? search = null)
         {
             var query = _context.Vouchers.AsNoTracking().AsQueryable();
+
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                query = query.Where(v => v.VoucherDate <= cutoff);
+            }
 
             int? effectiveBranch = User.ResolveOptionalBranchId(branchId);
             if (effectiveBranch.HasValue && effectiveBranch.Value > 0)
@@ -161,7 +163,8 @@ namespace Bhisi.Api.Controllers
                                         .ThenInclude(d => d.ChargeLoanAccount)
                                         .FirstOrDefaultAsync(v => v.VoucherID == id);
 
-            if (voucher == null)
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            if (voucher == null || (sessionCutoffEnd.HasValue && voucher.VoucherDate > sessionCutoffEnd.Value))
             {
                 return NotFound();
             }
@@ -839,7 +842,7 @@ namespace Bhisi.Api.Controllers
             [FromQuery] string? status = null)
         {
             var sDate = startDate.Date;
-            var eDate = endDate.Date;
+            var eDate = User.ClampToSessionDate(endDate, Request) ?? endDate.Date;
             var pigmyCutoff = new DateTime(2026, 3, 31);
 
             var query = _context.Vouchers

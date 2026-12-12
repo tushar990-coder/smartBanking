@@ -196,9 +196,24 @@ namespace Bhisi.Api.Controllers
                 loansQuery = loansQuery.Where(l => l.BranchID == resolvedBranch.Value);
             }
 
+            var sessionDate = User.GetSessionBusinessDate(Request);
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                loansQuery = loansQuery.Where(l => (l.LoanDisbursementDate ?? l.OpeningDate) <= cutoff);
+            }
+
             var loans = await loansQuery
                 .OrderByDescending(l => l.LoanAccountID)
                 .ToListAsync();
+
+            Dictionary<int, LoanOpeningSnapshotRow>? asOfMap = null;
+            if (sessionDate.HasValue && loans.Count > 0)
+            {
+                var snaps = await LoanOpeningQueryHelper.GetLoanSnapshotsAsync(_context, resolvedBranch, sessionDate.Value, useAsOfSnapshot: true);
+                asOfMap = snaps.ToDictionary(s => s.LoanAccountID);
+            }
 
             var loanIds = loans.Select(l => l.LoanAccountID).ToList();
             var goldAccIds = (await _context.GoldLoanDetails
@@ -231,11 +246,32 @@ namespace Bhisi.Api.Controllers
                 bool isGold = GoldCustodyAndBorrowingHelper.IsGoldLoanAccount(l, l.LoanRate, null, goldAccIds.Contains(l.LoanAccountID));
                 custodies.TryGetValue(l.LoanAccountID, out var cust);
 
-                bool isClosed = string.Equals(l.Status, "Closed", StringComparison.OrdinalIgnoreCase)
-                             || string.Equals(l.Status, "Closed_OTS", StringComparison.OrdinalIgnoreCase)
-                             || l.PrincipalBalance <= 0m;
+                decimal effectivePrincipalBal = l.PrincipalBalance;
+                string effectiveStatus = l.Status;
+                if (asOfMap != null)
+                {
+                    if (asOfMap.TryGetValue(l.LoanAccountID, out var snap))
+                    {
+                        effectivePrincipalBal = snap.OpeningPrincipalBalance;
+                        effectiveStatus = "Active";
+                    }
+                    else
+                    {
+                        effectivePrincipalBal = 0m;
+                        if (string.Equals(effectiveStatus, "Active", StringComparison.OrdinalIgnoreCase))
+                        {
+                            effectiveStatus = "Closed";
+                        }
+                    }
+                }
 
-                bool isPendingRelease = isGold && isClosed && cust?.CustodyStatus != "RELEASED_TO_CUSTOMER";
+                bool isClosed = string.Equals(effectiveStatus, "Closed", StringComparison.OrdinalIgnoreCase)
+                             || string.Equals(effectiveStatus, "Closed_OTS", StringComparison.OrdinalIgnoreCase)
+                             || effectivePrincipalBal <= 0m;
+
+                bool releasedOnOrBeforeCutoff = cust?.CustodyStatus == "RELEASED_TO_CUSTOMER" &&
+                    (!sessionCutoffEnd.HasValue || !cust.ReleasedDate.HasValue || cust.ReleasedDate.Value <= sessionCutoffEnd.Value);
+                bool isPendingRelease = isGold && isClosed && !releasedOnOrBeforeCutoff;
 
                 if (normFilter == "active" && isClosed && !isPendingRelease) continue;
                 if (normFilter == "gold" && !isGold) continue;
@@ -255,9 +291,9 @@ namespace Bhisi.Api.Controllers
                     CifNo = c?.CIFNo ?? "",
                     MobileNo = c?.MobileNo ?? "",
                     SchemeName = l.LoanRate?.ShortName ?? l.LoanRate?.LoanType ?? "कर्ज",
-                    l.Status,
+                    Status = effectiveStatus,
                     l.SanctionedAmount,
-                    l.PrincipalBalance,
+                    PrincipalBalance = effectivePrincipalBal,
                     IsGoldLoan = isGold,
                     IsPendingGoldRelease = isPendingRelease,
                     PacketNumber = cust?.PacketNumber ?? "",

@@ -233,11 +233,19 @@ namespace Bhisi.Api.Controllers
             var noticeQuery = _context.Sec101NoticeHistories.AsNoTracking().AsQueryable();
             var expQuery = _context.Sec101LegalExpenses.AsNoTracking().AsQueryable();
 
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
             if (scopedBranch.HasValue && scopedBranch.Value > 0)
             {
                 caseQuery = caseQuery.Where(c => c.BranchId == scopedBranch.Value);
                 noticeQuery = noticeQuery.Where(n => n.BranchId == scopedBranch.Value);
                 expQuery = expQuery.Where(x => x.BranchId == scopedBranch.Value);
+            }
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                caseQuery = caseQuery.Where(c => c.FilingDate <= cutoff);
+                noticeQuery = noticeQuery.Where(n => n.NoticeDate <= cutoff);
+                expQuery = expQuery.Where(x => x.ExpenseDate <= cutoff);
             }
 
             var caseSummary = await caseQuery
@@ -301,8 +309,11 @@ namespace Bhisi.Api.Controllers
             if (branchId.HasValue && branchId.Value > 0 && IsBranchForbidden(branchId.Value))
                 return StatusCode(403, new { message = "इतर शाखेची कर्ज खाती पाहण्याची परवानगी नाही." });
 
-            DateTime activeBizDate = await LegalRecoveryTrackerHelper.ResolveActiveBusinessDateAsync(_context, scopedBranch ?? opBranch);
-            DateTime targetDate = asOnDate?.Date ?? activeBizDate;
+            DateTime activeBizDate = User.GetSessionBusinessDate(Request)
+                ?? await LegalRecoveryTrackerHelper.ResolveActiveBusinessDateAsync(_context, scopedBranch ?? opBranch);
+            DateTime targetDate = User.ClampToSessionDate(asOnDate, Request) ?? (asOnDate?.Date ?? activeBizDate);
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            DateTime effectiveCutoffEnd = sessionCutoffEnd ?? DateTime.SpecifyKind(targetDate.Date.AddDays(1).AddTicks(-1), DateTimeKind.Unspecified);
 
             var query = _context.LoanAccounts
                 .AsNoTracking()
@@ -317,15 +328,23 @@ namespace Bhisi.Api.Controllers
                 .Include(l => l.LoanApplication)
                 .Include(l => l.LoanDisbursements)
                 .Include(l => l.Branch)
-                .Where(l => l.PrincipalBalance > 0 || l.InterestBalance > 0 || l.OverdueInterestBalance > 0)
                 .AsQueryable();
+
+            if (sessionCutoffEnd.HasValue)
+            {
+                query = query.Where(l => (l.LoanDisbursementDate ?? l.OpeningDate) <= effectiveCutoffEnd);
+            }
+            else
+            {
+                query = query.Where(l => l.PrincipalBalance > 0 || l.InterestBalance > 0 || l.OverdueInterestBalance > 0);
+            }
 
             if (scopedBranch.HasValue && scopedBranch.Value > 0)
             {
                 query = query.Where(l => l.BranchID == scopedBranch.Value);
             }
 
-            if (!includeAllActive)
+            if (!includeAllActive && !sessionCutoffEnd.HasValue)
             {
                 query = query.Where(l =>
                     l.OverdueInterestBalance > 0 ||
@@ -342,11 +361,63 @@ namespace Bhisi.Api.Controllers
                 .ThenByDescending(l => l.PrincipalBalance)
                 .ToListAsync();
 
+            if (sessionCutoffEnd.HasValue && rawLoans.Count > 0)
+            {
+                var snaps = await LoanOpeningQueryHelper.GetLoanSnapshotsAsync(_context, scopedBranch, targetDate, useAsOfSnapshot: true);
+                var snapMap = snaps.ToDictionary(s => s.LoanAccountID);
+                foreach (var l in rawLoans)
+                {
+                    if (snapMap.TryGetValue(l.LoanAccountID, out var snap))
+                    {
+                        l.PrincipalBalance = snap.OpeningPrincipalBalance;
+                        l.InterestBalance = snap.OpeningInterestBalance;
+                        l.OverdueInterestBalance = snap.OpeningOverdueInterestBalance;
+                        l.Status = "Active";
+                    }
+                    else
+                    {
+                        l.PrincipalBalance = 0m;
+                        l.InterestBalance = 0m;
+                        l.OverdueInterestBalance = 0m;
+                    }
+                    if (l.LoanDisbursements != null)
+                    {
+                        l.LoanDisbursements = l.LoanDisbursements.Where(d => d.DisbursementDate <= effectiveCutoffEnd).ToList();
+                    }
+                }
+                rawLoans = rawLoans.Where(l => l.PrincipalBalance > 0 || l.InterestBalance > 0 || l.OverdueInterestBalance > 0).ToList();
+                if (!includeAllActive)
+                {
+                    var postIds = rawLoans.Select(x => x.LoanAccountID).ToList();
+                    var noticeIds = (await _context.Sec101NoticeHistories.AsNoTracking()
+                        .Where(n => postIds.Contains(n.LoanAccountId) && n.NoticeDate <= effectiveCutoffEnd)
+                        .Select(n => n.LoanAccountId).Distinct().ToListAsync()).ToHashSet();
+                    var caseIds = (await _context.Sec101CaseMasters.AsNoTracking()
+                        .Where(c => postIds.Contains(c.LoanAccountId) && c.FilingDate <= effectiveCutoffEnd)
+                        .Select(c => c.LoanAccountId).Distinct().ToListAsync()).ToHashSet();
+                    var npaIds = (await _context.LoanAccountNpaStatuses.AsNoTracking()
+                        .Where(n => postIds.Contains(n.LoanAccountID) && n.AsOfDate <= effectiveCutoffEnd && n.Category != "Standard")
+                        .Select(n => n.LoanAccountID).Distinct().ToListAsync()).ToHashSet();
+                    var overdueSchedIds = (await _context.LoanInstallmentSchedules.AsNoTracking()
+                        .Where(s => postIds.Contains(s.LoanAccountID) && s.DueDate < targetDate)
+                        .Select(s => s.LoanAccountID).Distinct().ToListAsync()).ToHashSet();
+
+                    rawLoans = rawLoans.Where(l =>
+                        l.OverdueInterestBalance > 0 ||
+                        l.InterestBalance > 0 ||
+                        (l.MaturityDate.HasValue && l.MaturityDate.Value < targetDate) ||
+                        npaIds.Contains(l.LoanAccountID) ||
+                        overdueSchedIds.Contains(l.LoanAccountID) ||
+                        noticeIds.Contains(l.LoanAccountID) ||
+                        caseIds.Contains(l.LoanAccountID)).ToList();
+                }
+            }
+
             var loanIds = rawLoans.Select(l => l.LoanAccountID).ToList();
             var overdueExpenseByLoan = loanIds.Any()
                 ? await _context.OverdueRecoveryLedgers
                     .AsNoTracking()
-                    .Where(o => loanIds.Contains(o.LoanAccountID))
+                    .Where(o => loanIds.Contains(o.LoanAccountID) && o.TransactionDate <= effectiveCutoffEnd)
                     .GroupBy(o => o.LoanAccountID)
                     .Select(g => new { LoanAccountID = g.Key, Net = g.Sum(x => x.DebitAmount - x.CreditAmount) })
                     .ToDictionaryAsync(x => x.LoanAccountID, x => Math.Max(0m, x.Net))
@@ -365,7 +436,7 @@ namespace Bhisi.Api.Controllers
             var collectionsByLoan = loanIds.Any()
                 ? (await _context.LoanCollections
                     .AsNoTracking()
-                    .Where(c => loanIds.Contains(c.LoanAccountID))
+                    .Where(c => loanIds.Contains(c.LoanAccountID) && c.CollectionDate <= effectiveCutoffEnd)
                     .ToListAsync())
                     .GroupBy(c => c.LoanAccountID)
                     .ToDictionary(g => g.Key, g => g.ToList())
@@ -374,7 +445,7 @@ namespace Bhisi.Api.Controllers
             var npaByLoan = loanIds.Any()
                 ? (await _context.LoanAccountNpaStatuses
                     .AsNoTracking()
-                    .Where(n => loanIds.Contains(n.LoanAccountID))
+                    .Where(n => loanIds.Contains(n.LoanAccountID) && n.AsOfDate <= effectiveCutoffEnd)
                     .ToListAsync())
                     .GroupBy(n => n.LoanAccountID)
                     .ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.AsOfDate).ThenByDescending(x => x.LoanAccountNpaStatusID).First())
@@ -383,7 +454,7 @@ namespace Bhisi.Api.Controllers
             var activeCasesByLoan = loanIds.Any()
                 ? await _context.Sec101CaseMasters
                     .AsNoTracking()
-                    .Where(c => loanIds.Contains(c.LoanAccountId) && c.Status != "DISMISSED" && c.Status != "WITHDRAWN")
+                    .Where(c => loanIds.Contains(c.LoanAccountId) && c.FilingDate <= effectiveCutoffEnd && c.Status != "DISMISSED" && c.Status != "WITHDRAWN")
                     .GroupBy(c => c.LoanAccountId)
                     .Select(g => new { LoanAccountID = g.Key, Case = g.OrderByDescending(x => x.FilingDate).Select(x => new { x.CaseId, x.CaseNumber, x.CaseType, x.Status }).FirstOrDefault() })
                     .ToDictionaryAsync(x => x.LoanAccountID, x => x.Case)
@@ -392,7 +463,7 @@ namespace Bhisi.Api.Controllers
             var noticesByLoan = loanIds.Any()
                 ? (await _context.Sec101NoticeHistories
                     .AsNoTracking()
-                    .Where(n => loanIds.Contains(n.LoanAccountId))
+                    .Where(n => loanIds.Contains(n.LoanAccountId) && n.NoticeDate <= effectiveCutoffEnd)
                     .ToListAsync())
                     .GroupBy(n => n.LoanAccountId)
                     .ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.NoticeDate).ThenByDescending(x => x.NoticeId).ToList())

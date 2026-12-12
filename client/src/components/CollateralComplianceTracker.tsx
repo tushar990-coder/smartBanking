@@ -3,6 +3,7 @@ import axios from 'axios';
 import { ArrowLeft, Building2, CheckCircle2, ShieldCheck, Save } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
+import { formatLocalYmd, parseYmdAsLocalDate } from '../utils/businessDateUtils';
 import CbsDateInput from './common/CbsDateInput';
 
 interface CollateralComplianceTrackerProps {
@@ -58,9 +59,9 @@ const CollateralComplianceTracker: React.FC<CollateralComplianceTrackerProps> = 
   const [valuersCount, setValuersCount] = useState(1);
   const [lastInspectionDate, setLastInspectionDate] = useState(defaultDate);
   const [insuranceExpiryDate, setInsuranceExpiryDate] = useState(() => {
-    const d = new Date(defaultDate);
+    const d = parseYmdAsLocalDate(defaultDate);
     d.setFullYear(d.getFullYear() + 1);
-    return d.toISOString().split('T')[0];
+    return formatLocalYmd(d);
   });
   const [lastStockStatementDate, setLastStockStatementDate] = useState('');
   const [isAuditorVerified, setIsAuditorVerified] = useState(false);

@@ -14,6 +14,7 @@ import {
   LayoutGrid
 } from 'lucide-react';
 import CbsDateInput from './common/CbsDateInput';
+import { useBusinessDate } from '../context/AuthContext';
 
 interface SansthaDetails {
   sansthaID?: number;
@@ -103,10 +104,11 @@ const fmtCurrency = (n: number | null | undefined, isMarathi: boolean = false) =
 };
 
 export default function LoanOutstandingReport() {
+  const businessDate = useBusinessDate();
   const isMountedRef = useRef(true);
 
   // Filters State
-  const [asOnDate, setAsOnDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
+  const [asOnDate, setAsOnDate] = useState<string>(businessDate);
   const [selectedLoanRateId, setSelectedLoanRateId] = useState<string>('all');
   const [selectedBranchId, setSelectedBranchId] = useState<string>('all');
   const [includeZeroBalance, setIncludeZeroBalance] = useState<boolean>(false);
@@ -125,6 +127,12 @@ export default function LoanOutstandingReport() {
   const [reportData, setReportData] = useState<LoanOutstandingReportResponse | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [error, setError] = useState<string>('');
+
+  useEffect(() => {
+    if (businessDate) {
+      setAsOnDate(businessDate);
+    }
+  }, [businessDate]);
 
   useEffect(() => {
     isMountedRef.current = true;

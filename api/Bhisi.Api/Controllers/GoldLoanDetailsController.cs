@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Bhisi.Api.Data;
+using Bhisi.Api.Helpers;
 using Bhisi.Api.Models;
 
 namespace Bhisi.Api.Controllers
@@ -20,9 +21,15 @@ namespace Bhisi.Api.Controllers
         [HttpGet("ByLoanAccount/{loanAccountId}")]
         public async Task<ActionResult<IEnumerable<GoldLoanDetail>>> GetGoldDetailsForLoan(int loanAccountId)
         {
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
             var loanAcc = await _context.LoanAccounts
                 .AsNoTracking()
                 .FirstOrDefaultAsync(l => l.LoanAccountID == loanAccountId);
+
+            if (loanAcc == null || (sessionCutoffEnd.HasValue && (loanAcc.LoanDisbursementDate ?? loanAcc.OpeningDate) > sessionCutoffEnd.Value))
+            {
+                return Array.Empty<GoldLoanDetail>();
+            }
 
             int? linkedAppId = loanAcc?.LoanApplicationID;
 
@@ -33,7 +40,7 @@ namespace Bhisi.Api.Controllers
                 .ToListAsync();
 
             // Auto-heal missing LoanAccountID on application-level rows when LoanAccount exists
-            if (loanAcc != null && list.Any(g => !g.LoanAccountID.HasValue || g.LoanAccountID.Value <= 0))
+            if (!sessionCutoffEnd.HasValue && loanAcc != null && list.Any(g => !g.LoanAccountID.HasValue || g.LoanAccountID.Value <= 0))
             {
                 foreach (var row in list)
                 {
@@ -52,16 +59,24 @@ namespace Bhisi.Api.Controllers
         [HttpGet("ByLoanApplication/{loanApplicationId}")]
         public async Task<ActionResult<IEnumerable<GoldLoanDetail>>> GetGoldDetailsForApplication(int loanApplicationId)
         {
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
             var app = await _context.LoanApplications
                 .AsNoTracking()
                 .FirstOrDefaultAsync(a => a.LoanApplicationID == loanApplicationId);
+
+            if (app != null && sessionCutoffEnd.HasValue && app.ApplicationDate > sessionCutoffEnd.Value)
+            {
+                return Array.Empty<GoldLoanDetail>();
+            }
 
             var linkedAcc = await _context.LoanAccounts
                 .AsNoTracking()
                 .FirstOrDefaultAsync(l => l.LoanApplicationID == loanApplicationId ||
                     (app != null && !string.IsNullOrEmpty(app.LoanAccountNo) && l.LoanAccountNo == app.LoanAccountNo));
 
-            int? linkedAccId = linkedAcc?.LoanAccountID;
+            int? linkedAccId = linkedAcc != null && (!sessionCutoffEnd.HasValue || (linkedAcc.LoanDisbursementDate ?? linkedAcc.OpeningDate) <= sessionCutoffEnd.Value)
+                ? linkedAcc.LoanAccountID
+                : null;
 
             return await _context.GoldLoanDetails
                 .Where(g => g.LoanApplicationID == loanApplicationId ||

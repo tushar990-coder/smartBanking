@@ -114,6 +114,13 @@ namespace Bhisi.Api.Controllers
                     query = query.Where(m => m.BranchID == branchId.Value);
                 }
 
+                var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+                if (sessionCutoffEnd.HasValue)
+                {
+                    var cutoff = sessionCutoffEnd.Value;
+                    query = query.Where(m => m.JoiningDate <= cutoff);
+                }
+
                 if (!string.IsNullOrWhiteSpace(status) && status != "सर्व" && status != "All")
                 {
                     query = query.Where(m => m.Status == status);
@@ -121,7 +128,15 @@ namespace Bhisi.Api.Controllers
 
                 if (hasSharesOnly == true)
                 {
-                    query = query.Where(m => _context.ShareAccounts.Any(s => s.MemberId == m.MemberID && s.TotalShareCount > 0));
+                    if (sessionCutoffEnd.HasValue)
+                    {
+                        var cutoff = sessionCutoffEnd.Value;
+                        query = query.Where(m => _context.ShareAccounts.Any(s => s.MemberId == m.MemberID && s.TotalShareCount > 0 && s.OpeningDate <= cutoff));
+                    }
+                    else
+                    {
+                        query = query.Where(m => _context.ShareAccounts.Any(s => s.MemberId == m.MemberID && s.TotalShareCount > 0));
+                    }
                 }
 
                 if (membersOnly == true)
@@ -224,9 +239,10 @@ namespace Bhisi.Api.Controllers
         public async Task<ActionResult<MemberResponseDto>> GetMember(int id)
         {
             var (_, _, userBranchId, _, isHeadOfficeAdmin) = GetCurrentUserContext();
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
             var member = await _context.Members.AsNoTracking().AsSplitQuery().Include(m => m.Customer).Include(m => m.Branch).FirstOrDefaultAsync(m => m.MemberID == id);
 
-            if (member == null)
+            if (member == null || (sessionCutoffEnd.HasValue && member.JoiningDate > sessionCutoffEnd.Value))
             {
                 return NotFound();
             }
@@ -352,13 +368,26 @@ namespace Bhisi.Api.Controllers
         {
             try
             {
+                var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
                 var query = _context.Members
                     .AsNoTracking()
                     .AsSplitQuery()
                     .Include(m => m.Customer)
                     .Include(m => m.Branch)
-                    .Where(m => !m.IsDeleted &&
-                                !_context.ShareAccounts.Any(s => s.MemberId == m.MemberID && s.TotalShareCount > 0));
+                    .Where(m => !m.IsDeleted);
+
+                if (sessionCutoffEnd.HasValue)
+                {
+                    var cutoff = sessionCutoffEnd.Value;
+                    query = query.Where(m =>
+                        m.JoiningDate <= cutoff &&
+                        !_context.ShareAccounts.Any(s => s.MemberId == m.MemberID && s.TotalShareCount > 0 && s.OpeningDate <= cutoff));
+                }
+                else
+                {
+                    query = query.Where(m =>
+                        !_context.ShareAccounts.Any(s => s.MemberId == m.MemberID && s.TotalShareCount > 0));
+                }
 
                 if (branchId.HasValue && branchId.Value > 0)
                 {
@@ -2071,50 +2100,108 @@ namespace Bhisi.Api.Controllers
 
             int targetCustId = customer?.CustomerID ?? member?.CustomerID ?? id;
             int? targetMemberId = member?.MemberID;
+            var sessionDate = User.GetSessionBusinessDate(Request);
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
 
-            var sharesCount = targetMemberId.HasValue ? (await _context.ShareAccounts.Where(s => s.MemberId == targetMemberId.Value).SumAsync(s => (int?)s.TotalShareCount) ?? 0) : 0;
-            var sharesBalance = targetMemberId.HasValue ? (await _context.ShareAccounts.Where(s => s.MemberId == targetMemberId.Value).SumAsync(s => (decimal?)s.TotalShareAmount) ?? 0) : 0;
-            var savingsBalance = await _context.SavingAccountMasters.Where(s => s.CustomerID == targetCustId && s.Status == "Active").SumAsync(s => (decimal?)s.CurrentBalance) ?? 0;
-
-            var ownActiveLoans = await _context.LoanAccounts
+            var shareQ = targetMemberId.HasValue
+                ? _context.ShareAccounts.AsNoTracking().Where(s => s.MemberId == targetMemberId.Value)
+                : null;
+            var savQ = _context.SavingAccountMasters.AsNoTracking().Where(s => s.CustomerID == targetCustId && s.Status == "Active");
+            var ownLoansQ = _context.LoanAccounts
                 .AsNoTracking()
                 .AsSplitQuery()
                 .Include(l => l.Customer)
                 .Include(l => l.Member).ThenInclude(m => m!.Customer)
                 .Include(l => l.LoanRate)
-                .Where(l => (l.CustomerID == targetCustId || l.CoCustomerID == targetCustId || l.CoCustomer2ID == targetCustId || (targetMemberId.HasValue && l.MemberID == targetMemberId)) && l.Status == "Active")
-                .ToListAsync();
-
-            var activeGuaranteedLoans = await _context.LoanAccounts
+                .Where(l => l.CustomerID == targetCustId || l.CoCustomerID == targetCustId || l.CoCustomer2ID == targetCustId || (targetMemberId.HasValue && l.MemberID == targetMemberId));
+            var guaranteedLoansQ = _context.LoanAccounts
                 .AsNoTracking()
                 .AsSplitQuery()
                 .Include(l => l.Customer)
                 .Include(l => l.Member).ThenInclude(m => m!.Customer)
                 .Include(l => l.LoanRate)
                 .Include(l => l.LoanApplication)
-                .Where(l => l.Status == "Active" && (
+                .Where(l =>
                     l.Guarantor1CustomerID == targetCustId ||
                     l.Guarantor2CustomerID == targetCustId ||
-                    (l.LoanApplication != null && (l.LoanApplication.Guarantor1CustomerID == targetCustId || l.LoanApplication.Guarantor2CustomerID == targetCustId))
-                ))
-                .ToListAsync();
+                    (l.LoanApplication != null && (l.LoanApplication.Guarantor1CustomerID == targetCustId || l.LoanApplication.Guarantor2CustomerID == targetCustId)));
 
-            var disbursedLoanAppIds = await _context.LoanAccounts
-                .Where(l => l.LoanApplicationID.HasValue)
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                if (shareQ != null) shareQ = shareQ.Where(s => s.OpeningDate <= cutoff);
+                savQ = savQ.Where(s => s.OpeningDate <= cutoff);
+                ownLoansQ = ownLoansQ.Where(l => (l.LoanDisbursementDate ?? l.OpeningDate) <= cutoff);
+                guaranteedLoansQ = guaranteedLoansQ.Where(l => (l.LoanDisbursementDate ?? l.OpeningDate) <= cutoff);
+            }
+            else
+            {
+                ownLoansQ = ownLoansQ.Where(l => l.Status == "Active");
+                guaranteedLoansQ = guaranteedLoansQ.Where(l => l.Status == "Active");
+            }
+
+            var sharesCount = shareQ != null ? (await shareQ.SumAsync(s => (int?)s.TotalShareCount) ?? 0) : 0;
+            var sharesBalance = shareQ != null ? (await shareQ.SumAsync(s => (decimal?)s.TotalShareAmount) ?? 0) : 0;
+            var savingsBalance = await savQ.SumAsync(s => (decimal?)s.CurrentBalance) ?? 0;
+
+            var ownActiveLoans = await ownLoansQ.ToListAsync();
+            var activeGuaranteedLoans = await guaranteedLoansQ.ToListAsync();
+
+            if (sessionDate.HasValue && sessionCutoffEnd.HasValue && (ownActiveLoans.Count > 0 || activeGuaranteedLoans.Count > 0))
+            {
+                var snaps = await LoanOpeningQueryHelper.GetLoanSnapshotsAsync(_context, null, sessionDate.Value, useAsOfSnapshot: true);
+                var snapMap = snaps.ToDictionary(s => s.LoanAccountID);
+                List<LoanAccount> FilterAndPatch(List<LoanAccount> src)
+                {
+                    var outList = new List<LoanAccount>();
+                    foreach (var l in src)
+                    {
+                        if (snapMap.TryGetValue(l.LoanAccountID, out var snap))
+                        {
+                            l.PrincipalBalance = snap.OpeningPrincipalBalance;
+                            l.InterestBalance = snap.OpeningInterestBalance;
+                            l.OverdueInterestBalance = snap.OpeningOverdueInterestBalance;
+                            l.Status = "Active";
+                            outList.Add(l);
+                        }
+                    }
+                    return outList;
+                }
+                ownActiveLoans = FilterAndPatch(ownActiveLoans);
+                activeGuaranteedLoans = FilterAndPatch(activeGuaranteedLoans);
+            }
+
+            var disbursedLoanAppQ = _context.LoanAccounts.AsNoTracking().Where(l => l.LoanApplicationID.HasValue);
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                disbursedLoanAppQ = disbursedLoanAppQ.Where(l => (l.LoanDisbursementDate ?? l.OpeningDate) <= cutoff);
+            }
+            var disbursedLoanAppIds = await disbursedLoanAppQ
                 .Select(l => l.LoanApplicationID!.Value)
                 .ToListAsync();
 
-            var ownPendingApps = await _context.LoanApplications
+            var ownPendingAppsQ = _context.LoanApplications
+                .AsNoTracking()
                 .Include(a => a.Customer)
                 .Include(a => a.LoanRate)
-                .Where(a => (a.CustomerID == targetCustId || a.CoCustomerID == targetCustId || a.CoCustomer2ID == targetCustId) && !disbursedLoanAppIds.Contains(a.LoanApplicationID))
-                .ToListAsync();
+                .Where(a => (a.CustomerID == targetCustId || a.CoCustomerID == targetCustId || a.CoCustomer2ID == targetCustId) && !disbursedLoanAppIds.Contains(a.LoanApplicationID));
 
-            var pendingGuaranteedApps = await _context.LoanApplications
+            var pendingGuaranteedAppsQ = _context.LoanApplications
+                .AsNoTracking()
                 .Include(a => a.Customer)
                 .Include(a => a.LoanRate)
-                .Where(a => (a.Guarantor1CustomerID == targetCustId || a.Guarantor2CustomerID == targetCustId) && !disbursedLoanAppIds.Contains(a.LoanApplicationID))
-                .ToListAsync();
+                .Where(a => (a.Guarantor1CustomerID == targetCustId || a.Guarantor2CustomerID == targetCustId) && !disbursedLoanAppIds.Contains(a.LoanApplicationID));
+
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                ownPendingAppsQ = ownPendingAppsQ.Where(a => a.ApplicationDate <= cutoff);
+                pendingGuaranteedAppsQ = pendingGuaranteedAppsQ.Where(a => a.ApplicationDate <= cutoff);
+            }
+
+            var ownPendingApps = await ownPendingAppsQ.ToListAsync();
+            var pendingGuaranteedApps = await pendingGuaranteedAppsQ.ToListAsync();
 
             var ownLoansList = ownActiveLoans.Select(l => new
             {
@@ -2219,31 +2306,72 @@ namespace Bhisi.Api.Controllers
 
             int targetCustId = customer?.CustomerID ?? director?.CustomerID ?? id;
             int? targetMemberId = director?.MemberID;
+            var sessionDate = User.GetSessionBusinessDate(Request);
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
 
-            var activeRecommendedLoans = await _context.LoanAccounts
+            var activeRecQ = _context.LoanAccounts
                 .AsNoTracking()
                 .AsSplitQuery()
                 .Include(l => l.Customer)
                 .Include(l => l.Member).ThenInclude(m => m!.Customer)
                 .Include(l => l.LoanRate)
                 .Include(l => l.LoanApplication)
-                .Where(l => l.Status == "Active" && (
+                .Where(l =>
                     l.RecommendedByDirectorID == targetCustId ||
                     (targetMemberId.HasValue && l.RecommendedByDirectorID == targetMemberId.Value) ||
-                    (l.LoanApplication != null && (l.LoanApplication.RecommendedByDirectorID == targetCustId || (targetMemberId.HasValue && l.LoanApplication.RecommendedByDirectorID == targetMemberId.Value)))
-                ))
-                .ToListAsync();
+                    (l.LoanApplication != null && (l.LoanApplication.RecommendedByDirectorID == targetCustId || (targetMemberId.HasValue && l.LoanApplication.RecommendedByDirectorID == targetMemberId.Value))));
 
-            var disbursedLoanAppIds = await _context.LoanAccounts
-                .Where(l => l.LoanApplicationID.HasValue)
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                activeRecQ = activeRecQ.Where(l => (l.LoanDisbursementDate ?? l.OpeningDate) <= cutoff);
+            }
+            else
+            {
+                activeRecQ = activeRecQ.Where(l => l.Status == "Active");
+            }
+
+            var activeRecommendedLoans = await activeRecQ.ToListAsync();
+            if (sessionDate.HasValue && activeRecommendedLoans.Count > 0)
+            {
+                var snaps = await LoanOpeningQueryHelper.GetLoanSnapshotsAsync(_context, null, sessionDate.Value, useAsOfSnapshot: true);
+                var snapMap = snaps.ToDictionary(s => s.LoanAccountID);
+                var filtered = new List<LoanAccount>();
+                foreach (var l in activeRecommendedLoans)
+                {
+                    if (snapMap.TryGetValue(l.LoanAccountID, out var snap))
+                    {
+                        l.PrincipalBalance = snap.OpeningPrincipalBalance;
+                        l.InterestBalance = snap.OpeningInterestBalance;
+                        l.OverdueInterestBalance = snap.OpeningOverdueInterestBalance;
+                        l.Status = "Active";
+                        filtered.Add(l);
+                    }
+                }
+                activeRecommendedLoans = filtered;
+            }
+
+            var disbDirQ = _context.LoanAccounts.AsNoTracking().Where(l => l.LoanApplicationID.HasValue);
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                disbDirQ = disbDirQ.Where(l => (l.LoanDisbursementDate ?? l.OpeningDate) <= cutoff);
+            }
+            var disbursedLoanAppIds = await disbDirQ
                 .Select(l => l.LoanApplicationID!.Value)
                 .ToListAsync();
 
-            var pendingRecommendedApps = await _context.LoanApplications
+            var pendingRecQ = _context.LoanApplications
+                .AsNoTracking()
                 .Include(a => a.Customer)
                 .Include(a => a.LoanRate)
-                .Where(a => (a.RecommendedByDirectorID == targetCustId || (targetMemberId.HasValue && a.RecommendedByDirectorID == targetMemberId.Value)) && !disbursedLoanAppIds.Contains(a.LoanApplicationID))
-                .ToListAsync();
+                .Where(a => (a.RecommendedByDirectorID == targetCustId || (targetMemberId.HasValue && a.RecommendedByDirectorID == targetMemberId.Value)) && !disbursedLoanAppIds.Contains(a.LoanApplicationID));
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                pendingRecQ = pendingRecQ.Where(a => a.ApplicationDate <= cutoff);
+            }
+            var pendingRecommendedApps = await pendingRecQ.ToListAsync();
 
             var recommendedLoansList = activeRecommendedLoans.Select(l => new
             {

@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Bhisi.Api.Data;
+using Bhisi.Api.Helpers;
 using Bhisi.Api.Models;
 
 namespace Bhisi.Api.Controllers
@@ -27,10 +28,17 @@ namespace Bhisi.Api.Controllers
             [FromQuery] int? categoryId, 
             [FromQuery] string? status)
         {
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
             var query = _context.Assets
                                 .Include(a => a.Category)
                                 .Include(a => a.Branch)
                                 .AsQueryable();
+
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                query = query.Where(a => a.PurchaseDate <= cutoff);
+            }
 
             if (branchId.HasValue)
             {
@@ -54,12 +62,13 @@ namespace Bhisi.Api.Controllers
         [HttpGet("{id}")]
         public async Task<ActionResult<Asset>> GetAsset(int id)
         {
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
             var asset = await _context.Assets
                                       .Include(a => a.Category)
                                       .Include(a => a.Branch)
                                       .FirstOrDefaultAsync(a => a.AssetID == id);
 
-            if (asset == null)
+            if (asset == null || (sessionCutoffEnd.HasValue && asset.PurchaseDate > sessionCutoffEnd.Value))
             {
                 return NotFound();
             }

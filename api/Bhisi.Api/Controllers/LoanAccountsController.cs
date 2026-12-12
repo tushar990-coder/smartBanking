@@ -202,10 +202,34 @@ namespace Bhisi.Api.Controllers
                 effectiveBranchId = userBranchId > 0 ? userBranchId : User.GetOperatingBranchId();
             }
 
+            var sessionDate = User.GetSessionBusinessDate(Request);
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            bool hasPostCutoff = sessionCutoffEnd.HasValue && await HasPostCutoffLoanActivityAsync(sessionCutoffEnd.Value);
+
             // Step 1: Ultra-fast numeric scan without heavy Customer/Guarantor joins
             var baseQuery = _context.LoanAccounts
                 .AsNoTracking()
-                .Where(l => l.Status == "Active" && l.SanctionedAmount > 0);
+                .Where(l => l.SanctionedAmount > 0);
+
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoffEnd = sessionCutoffEnd.Value;
+                baseQuery = baseQuery.Where(l => (l.LoanDisbursementDate ?? l.OpeningDate) <= cutoffEnd);
+                if (hasPostCutoff)
+                {
+                    baseQuery = baseQuery.Where(l =>
+                        l.Status == "Active" ||
+                        _context.LoanCollections.Any(c => c.LoanAccountID == l.LoanAccountID && c.CollectionDate > cutoffEnd));
+                }
+                else
+                {
+                    baseQuery = baseQuery.Where(l => l.Status == "Active");
+                }
+            }
+            else
+            {
+                baseQuery = baseQuery.Where(l => l.Status == "Active");
+            }
 
             if (effectiveBranchId.HasValue && effectiveBranchId.Value > 0)
             {
@@ -220,7 +244,8 @@ namespace Bhisi.Api.Controllers
                     l.IsOpeningBalance,
                     l.OpeningPurePrincipalBalance,
                     l.OpeningPrincipalBalance,
-                    l.PrincipalBalance
+                    l.PrincipalBalance,
+                    l.Status
                 })
                 .ToListAsync();
 
@@ -229,15 +254,28 @@ namespace Bhisi.Api.Controllers
                 return Ok(Array.Empty<object>());
             }
 
+            Dictionary<int, LoanOpeningSnapshotRow>? asOfSnapMap = null;
+            if (hasPostCutoff && sessionDate.HasValue)
+            {
+                var snaps = await LoanOpeningQueryHelper.GetLoanSnapshotsAsync(_context, effectiveBranchId, sessionDate.Value, useAsOfSnapshot: true);
+                asOfSnapMap = snaps.ToDictionary(s => s.LoanAccountID);
+            }
+
             var candidateIds = candidateRows.Select(c => c.LoanAccountID).ToList();
             var disbMap = new Dictionary<int, List<(decimal Amount, bool IsObRow)>>();
             for (int i = 0; i < candidateIds.Count; i += 1000)
             {
                 var chunk = candidateIds.Skip(i).Take(1000).ToList();
-                var disbs = await _context.LoanDisbursements
+                var disbsQ = _context.LoanDisbursements
                     .AsNoTracking()
                     .Where(d => chunk.Contains(d.LoanAccountID) &&
-                                (d.Voucher == null || (d.Voucher.Status != "Rejected" && d.Voucher.Status != "Cancelled")))
+                                (d.Voucher == null || (d.Voucher.Status != "Rejected" && d.Voucher.Status != "Cancelled")));
+                if (sessionCutoffEnd.HasValue)
+                {
+                    var cutoffEnd = sessionCutoffEnd.Value;
+                    disbsQ = disbsQ.Where(d => d.DisbursementDate <= cutoffEnd);
+                }
+                var disbs = await disbsQ
                     .Select(d => new
                     {
                         d.LoanAccountID,
@@ -257,13 +295,22 @@ namespace Bhisi.Api.Controllers
             var progressByAccountId = new Dictionary<int, (decimal AlreadyDisbursed, decimal PendingLimit, int ExistingTrancheCount)>();
             foreach (var c in candidateRows)
             {
+                if (asOfSnapMap != null && !asOfSnapMap.ContainsKey(c.LoanAccountID))
+                {
+                    // Closed / zero balance already on or before sessionDate
+                    continue;
+                }
+
                 disbMap.TryGetValue(c.LoanAccountID, out var validDisbs);
+                decimal effectivePrincipal = asOfSnapMap != null && asOfSnapMap.TryGetValue(c.LoanAccountID, out var snapRow)
+                    ? snapRow.OpeningPrincipalBalance
+                    : c.PrincipalBalance;
                 var progress = ComputeAccountTrancheProgress(
                     c.IsOpeningBalance,
                     c.SanctionedAmount,
                     c.OpeningPurePrincipalBalance,
                     c.OpeningPrincipalBalance,
-                    c.PrincipalBalance,
+                    effectivePrincipal,
                     validDisbs ?? Enumerable.Empty<(decimal Amount, bool IsObRow)>());
 
                 if (progress.PendingLimit > 0.01m)
@@ -329,6 +376,12 @@ namespace Bhisi.Api.Controllers
             var response = details.Select(l =>
             {
                 var prog = progressByAccountId[l.LoanAccountID];
+                decimal effectiveBal = asOfSnapMap != null && asOfSnapMap.TryGetValue(l.LoanAccountID, out var snapRow)
+                    ? snapRow.OpeningPrincipalBalance
+                    : l.PrincipalBalance;
+                string effectiveStatus = asOfSnapMap != null && asOfSnapMap.ContainsKey(l.LoanAccountID)
+                    ? "Active"
+                    : l.Status;
                 string custName = string.Join(" ", new[] { l.CustFirst, l.CustMiddle, l.CustLast }
                     .Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
                 string g1Name = string.Join(" ", new[] { l.G1First, l.G1Last }
@@ -355,7 +408,7 @@ namespace Bhisi.Api.Controllers
                     securityDetails = l.SecurityDetails,
                     securityValue = l.SecurityValue,
                     sanctionedAmount = l.SanctionedAmount,
-                    principalBalance = l.PrincipalBalance,
+                    principalBalance = effectiveBal,
                     alreadyDisbursedAmount = prog.AlreadyDisbursed,
                     pendingSanctionedAmount = prog.PendingLimit,
                     existingTrancheCount = prog.ExistingTrancheCount,
@@ -366,7 +419,7 @@ namespace Bhisi.Api.Controllers
                     installmentAmount = l.InstallmentAmount,
                     installmentFrequency = l.InstallmentFrequency,
                     loanRateID = l.LoanRateID,
-                    status = l.Status,
+                    status = effectiveStatus,
                     customerName = custName,
                     cifNo = l.CustCif ?? "",
                     customer = new
@@ -393,6 +446,62 @@ namespace Bhisi.Api.Controllers
             return Ok(response);
         }
 
+        private Task<bool> HasPostCutoffLoanActivityAsync(DateTime cutoffEnd)
+            => LoanOpeningQueryHelper.HasPostCutoffLoanActivityAsync(_context, cutoffEnd);
+
+        private async Task<List<LoanAccount>> ApplySessionBusinessDateToAccountsAsync(
+            List<LoanAccount> accounts,
+            int? branchId,
+            DateTime sessionDate,
+            DateTime sessionCutoffEnd,
+            string? requestedStatus = null)
+        {
+            if (accounts.Count == 0) return accounts;
+
+            foreach (var acc in accounts)
+            {
+                if (acc.LoanDisbursements != null)
+                {
+                    acc.LoanDisbursements = acc.LoanDisbursements
+                        .Where(d => d.DisbursementDate <= sessionCutoffEnd)
+                        .ToList();
+                }
+            }
+
+            if (await HasPostCutoffLoanActivityAsync(sessionCutoffEnd))
+            {
+                var snapshots = await LoanOpeningQueryHelper.GetLoanSnapshotsAsync(_context, branchId, sessionDate, useAsOfSnapshot: true);
+                var snapMap = snapshots.ToDictionary(s => s.LoanAccountID);
+
+                foreach (var acc in accounts)
+                {
+                    if (snapMap.TryGetValue(acc.LoanAccountID, out var snap))
+                    {
+                        acc.Status = "Active";
+                        acc.PrincipalBalance = snap.OpeningPrincipalBalance;
+                        acc.PurePrincipalBalance = snap.OpeningPurePrincipalBalance;
+                        acc.CapitalizedInterestAmount = snap.OpeningCapitalizedInterestAmount;
+                        acc.InterestBalance = snap.OpeningInterestBalance;
+                        acc.OverdueInterestBalance = snap.OpeningOverdueInterestBalance;
+                    }
+                    else if (!snapMap.ContainsKey(acc.LoanAccountID) &&
+                             acc.PrincipalBalance <= 0.01m && acc.InterestBalance <= 0.01m && acc.OverdueInterestBalance <= 0.01m)
+                    {
+                        // Already closed on or before sessionDate
+                    }
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(requestedStatus) && !requestedStatus.Equals("all", StringComparison.OrdinalIgnoreCase))
+            {
+                accounts = accounts
+                    .Where(l => string.Equals(l.Status, requestedStatus, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+            }
+
+            return accounts;
+        }
+
         // GET: api/LoanAccounts
         [HttpGet]
         public async Task<ActionResult<IEnumerable<LoanAccount>>> GetLoanAccounts(
@@ -402,6 +511,9 @@ namespace Bhisi.Api.Controllers
             [FromQuery] string? status = null,
             [FromQuery] bool lightweight = false)
         {
+            var sessionDate = User.GetSessionBusinessDate(Request);
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+
             IQueryable<LoanAccount> query = _context.LoanAccounts
                 .AsNoTracking()
                 .AsSplitQuery()
@@ -436,7 +548,12 @@ namespace Bhisi.Api.Controllers
             {
                 query = query.Where(l => l.BranchID == effectiveBranchId.Value);
             }
-            if (!string.IsNullOrWhiteSpace(status) && !status.Equals("all", StringComparison.OrdinalIgnoreCase))
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoffEnd = sessionCutoffEnd.Value;
+                query = query.Where(l => (l.LoanDisbursementDate ?? l.OpeningDate) <= cutoffEnd);
+            }
+            else if (!string.IsNullOrWhiteSpace(status) && !status.Equals("all", StringComparison.OrdinalIgnoreCase))
             {
                 query = query.Where(l => l.Status == status);
             }
@@ -449,47 +566,116 @@ namespace Bhisi.Api.Controllers
                 query = query.Where(l => l.MemberID == memberId.Value);
             }
 
-            return await query
+            var accounts = await query
                 .OrderByDescending(l => l.OpeningDate)
                 .ToListAsync();
+
+            if (sessionDate.HasValue && sessionCutoffEnd.HasValue)
+            {
+                accounts = await ApplySessionBusinessDateToAccountsAsync(
+                    accounts,
+                    effectiveBranchId,
+                    sessionDate.Value,
+                    sessionCutoffEnd.Value,
+                    status);
+            }
+
+            return accounts;
         }
 
         // GET: api/LoanAccounts/Customer/5
         [HttpGet("Customer/{customerId}")]
         public async Task<ActionResult<IEnumerable<LoanAccount>>> GetLoanAccountsByCustomer(int customerId)
         {
-            return await _context.LoanAccounts
+            var sessionDate = User.GetSessionBusinessDate(Request);
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+
+            var query = _context.LoanAccounts
                 .AsNoTracking()
                 .AsSplitQuery()
                 .Include(l => l.Customer)
                 .Include(l => l.Member)
                 .Include(l => l.LoanRate)
                 .Include(l => l.Branch)
-                .Where(l => l.CustomerID == customerId && l.Status == "Active")
+                .Where(l => l.CustomerID == customerId);
+
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoffEnd = sessionCutoffEnd.Value;
+                query = query.Where(l => (l.LoanDisbursementDate ?? l.OpeningDate) <= cutoffEnd);
+            }
+            else
+            {
+                query = query.Where(l => l.Status == "Active");
+            }
+
+            var list = await query
                 .OrderByDescending(l => l.OpeningDate)
                 .ToListAsync();
+
+            if (sessionDate.HasValue && sessionCutoffEnd.HasValue)
+            {
+                list = await ApplySessionBusinessDateToAccountsAsync(
+                    list,
+                    null,
+                    sessionDate.Value,
+                    sessionCutoffEnd.Value,
+                    "Active");
+            }
+
+            return list;
         }
 
         // GET: api/LoanAccounts/Member/5
         [HttpGet("Member/{memberId}")]
         public async Task<ActionResult<IEnumerable<LoanAccount>>> GetLoanAccountsByMember(int memberId)
         {
-            return await _context.LoanAccounts
+            var sessionDate = User.GetSessionBusinessDate(Request);
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+
+            var query = _context.LoanAccounts
                 .AsNoTracking()
                 .AsSplitQuery()
                 .Include(l => l.Customer)
                 .Include(l => l.Member)
                 .Include(l => l.LoanRate)
                 .Include(l => l.Branch)
-                .Where(l => l.MemberID == memberId && l.Status == "Active")
+                .Where(l => l.MemberID == memberId);
+
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoffEnd = sessionCutoffEnd.Value;
+                query = query.Where(l => (l.LoanDisbursementDate ?? l.OpeningDate) <= cutoffEnd);
+            }
+            else
+            {
+                query = query.Where(l => l.Status == "Active");
+            }
+
+            var list = await query
                 .OrderByDescending(l => l.OpeningDate)
                 .ToListAsync();
+
+            if (sessionDate.HasValue && sessionCutoffEnd.HasValue)
+            {
+                list = await ApplySessionBusinessDateToAccountsAsync(
+                    list,
+                    null,
+                    sessionDate.Value,
+                    sessionCutoffEnd.Value,
+                    "Active");
+            }
+
+            return list;
         }
 
         // GET: api/LoanAccounts/5
         [HttpGet("{id:int}")]
         public async Task<ActionResult<LoanAccount>> GetLoanAccount(int id)
         {
+            var sessionDate = User.GetSessionBusinessDate(Request);
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+
             var loanAccount = await _context.LoanAccounts
                 .AsNoTracking()
                 .AsSplitQuery()
@@ -503,9 +689,20 @@ namespace Bhisi.Api.Controllers
                 .Include(l => l.Branch)
                 .FirstOrDefaultAsync(l => l.LoanAccountID == id);
 
-            if (loanAccount == null)
+            if (loanAccount == null ||
+                (sessionCutoffEnd.HasValue && (loanAccount.LoanDisbursementDate ?? loanAccount.OpeningDate) > sessionCutoffEnd.Value))
             {
                 return NotFound();
+            }
+
+            if (sessionDate.HasValue && sessionCutoffEnd.HasValue)
+            {
+                var adjusted = await ApplySessionBusinessDateToAccountsAsync(
+                    new List<LoanAccount> { loanAccount },
+                    loanAccount.BranchID,
+                    sessionDate.Value,
+                    sessionCutoffEnd.Value);
+                return adjusted.First();
             }
 
             return loanAccount;
@@ -515,16 +712,25 @@ namespace Bhisi.Api.Controllers
         [HttpGet("{id:int}/AccountDetailsAndSchedule")]
         public async Task<ActionResult<AccountDetailsAndScheduleDto>> GetAccountDetailsAndSchedule(int id, [FromQuery] DateTime? asOfDate = null)
         {
+            var sessionDate = User.GetSessionBusinessDate(Request);
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+
             var account = await _context.LoanAccounts
+                .AsNoTracking()
                 .Include(a => a.LoanRate)
                 .FirstOrDefaultAsync(a => a.LoanAccountID == id);
 
-            if (account == null)
+            if (account == null ||
+                (sessionCutoffEnd.HasValue && (account.LoanDisbursementDate ?? account.OpeningDate) > sessionCutoffEnd.Value))
             {
                 return NotFound();
             }
 
+            DateTime effectiveAsOfDate = (User.ClampToSessionDate(asOfDate, Request) ?? DateTime.Today).Date;
+            DateTime effectiveCutoffEnd = DateTime.SpecifyKind(effectiveAsOfDate.AddDays(1).AddTicks(-1), DateTimeKind.Unspecified);
+
             var scheduleRecords = await _context.LoanInstallmentSchedules
+                .AsNoTracking()
                 .Where(s => s.LoanAccountID == id)
                 .OrderBy(s => s.InstallmentNo)
                 .ToListAsync();
@@ -534,14 +740,20 @@ namespace Bhisi.Api.Controllers
                 scheduleRecords = Services.LoanScheduleGenerator.GenerateSchedules(account, account.LoanRate);
             }
 
-            // Calculate 31/3 Balance
-            var today = DateTime.Today;
+            // Calculate 31/3 Balance relative to effectiveAsOfDate (capped at sessionDate)
+            var today = effectiveAsOfDate;
             var march31Year = today.Month >= 4 ? today.Year : today.Year - 1;
             var march31Date = new DateTime(march31Year, 3, 31);
 
-            var allDisbursements = await _context.LoanDisbursements
+            var allDisbursementsQ = _context.LoanDisbursements
+                .AsNoTracking()
                 .Include(d => d.Voucher)
-                .Where(d => d.LoanAccountID == id)
+                .Where(d => d.LoanAccountID == id);
+            if (sessionCutoffEnd.HasValue)
+            {
+                allDisbursementsQ = allDisbursementsQ.Where(d => d.DisbursementDate <= effectiveCutoffEnd);
+            }
+            var allDisbursements = await allDisbursementsQ
                 .OrderBy(d => d.DisbursementDate)
                 .ThenBy(d => d.LoanDisbursementID)
                 .ToListAsync();
@@ -549,57 +761,138 @@ namespace Bhisi.Api.Controllers
             var totalDisbursed = allDisbursements.Sum(d => d.DisbursementAmount);
             var pendingLimit = Math.Max(0, account.SanctionedAmount - totalDisbursed);
 
-            var disbursementsAfterMarch31 = allDisbursements
-                .Where(d => d.DisbursementDate > march31Date)
-                .Sum(d => d.DisbursementAmount);
-
-            var principalCollectedAfterMarch31 = await _context.LoanCollections
-                .Where(c => c.LoanAccountID == id && c.CollectionDate > march31Date)
-                .SumAsync(c => c.PrincipalCollected);
-
-            var march31Balance = account.PrincipalBalance - disbursementsAfterMarch31 + principalCollectedAfterMarch31;
-
-            // Retrieve all collections for this loan account for live schedule tracking
-            var collections = await _context.LoanCollections
+            // Retrieve collections for this loan account up to cutoff
+            var collectionsQ = _context.LoanCollections
+                .AsNoTracking()
                 .Include(c => c.Voucher)
-                .Where(c => c.LoanAccountID == id)
+                .Where(c => c.LoanAccountID == id);
+            if (sessionCutoffEnd.HasValue)
+            {
+                collectionsQ = collectionsQ.Where(c => c.CollectionDate <= effectiveCutoffEnd);
+            }
+            var collections = await collectionsQ
                 .OrderBy(c => c.CollectionDate)
                 .ThenBy(c => c.LoanCollectionID)
                 .ToListAsync();
 
-            // Self-healing: Ensure LastInstallmentPaidDate matches actual loan-bearing collections (TotalAmountReceived > 0) in DB
-            // Pure fee/charge-only collections (TotalAmountReceived == 0) must NOT advance LastInstallmentPaidDate or wipe accrued interest!
             var loanBearingCollections = collections
                 .Where(c => c.TotalAmountReceived > 0m &&
                             (c.Voucher == null || (c.Voucher.Status != "Rejected" && c.Voucher.Status != "Cancelled")))
                 .ToList();
 
-            if (!loanBearingCollections.Any() && account.LastInstallmentPaidDate.HasValue &&
+            DateTime? effectiveLastInstallmentPaidDate = account.LastInstallmentPaidDate;
+            if (sessionCutoffEnd.HasValue)
+            {
+                effectiveLastInstallmentPaidDate = loanBearingCollections.Any()
+                    ? loanBearingCollections.Last().CollectionDate
+                    : (account.IsOpeningBalance && account.LastInstallmentPaidDate.HasValue && account.LastInstallmentPaidDate.Value.Date <= account.OpeningDate.Date
+                        ? account.LastInstallmentPaidDate
+                        : null);
+            }
+            else if (!loanBearingCollections.Any() && account.LastInstallmentPaidDate.HasValue &&
                 !(account.IsOpeningBalance && account.LastInstallmentPaidDate.Value.Date <= account.OpeningDate.Date))
             {
-                account.LastInstallmentPaidDate = null;
-                await _context.SaveChangesAsync();
+                var trackedAcc = await _context.LoanAccounts.FindAsync(id);
+                if (trackedAcc != null)
+                {
+                    trackedAcc.LastInstallmentPaidDate = null;
+                    await _context.SaveChangesAsync();
+                }
+                effectiveLastInstallmentPaidDate = null;
             }
             else if (loanBearingCollections.Any() && account.LastInstallmentPaidDate != loanBearingCollections.Last().CollectionDate)
             {
-                account.LastInstallmentPaidDate = loanBearingCollections.Last().CollectionDate;
-                await _context.SaveChangesAsync();
+                var latestColDate = loanBearingCollections.Last().CollectionDate;
+                var trackedAcc = await _context.LoanAccounts.FindAsync(id);
+                if (trackedAcc != null)
+                {
+                    trackedAcc.LastInstallmentPaidDate = latestColDate;
+                    await _context.SaveChangesAsync();
+                }
+                effectiveLastInstallmentPaidDate = latestColDate;
             }
+
+            // Determine As-Of principal/interest balances when post-cutoff transactions exist
+            decimal effPrincipalBalance = account.PrincipalBalance;
+            decimal effPurePrincipalBalance = account.PurePrincipalBalance;
+            decimal effCapInterest = account.CapitalizedInterestAmount;
+            decimal effInterestBalance = account.InterestBalance;
+            decimal effOverdueInterestBalance = account.OverdueInterestBalance;
+            decimal effCapRecoveryCharges = account.CapitalizedRecoveryCharges;
+            DateTime? effLastInterestPostingDate = account.LastInterestPostingDate;
+            DateTime? effLastPenalPostingDate = account.LastPenalPostingDate;
+
+            if (sessionCutoffEnd.HasValue && await HasPostCutoffLoanActivityAsync(effectiveCutoffEnd))
+            {
+                var snaps = await LoanOpeningQueryHelper.GetLoanSnapshotsAsync(_context, account.BranchID, effectiveAsOfDate, useAsOfSnapshot: true);
+                var snap = snaps.FirstOrDefault(s => s.LoanAccountID == id);
+                if (snap != null)
+                {
+                    effPrincipalBalance = snap.OpeningPrincipalBalance;
+                    effPurePrincipalBalance = snap.OpeningPurePrincipalBalance;
+                    effCapInterest = snap.OpeningCapitalizedInterestAmount;
+                    effInterestBalance = snap.OpeningInterestBalance;
+                    effOverdueInterestBalance = snap.OpeningOverdueInterestBalance;
+                }
+                else
+                {
+                    // Closed / zero balance already on or before effectiveAsOfDate
+                    effPrincipalBalance = 0m;
+                    effPurePrincipalBalance = 0m;
+                    effCapInterest = 0m;
+                    effInterestBalance = 0m;
+                    effOverdueInterestBalance = 0m;
+                }
+
+                if ((effLastInterestPostingDate.HasValue && effLastInterestPostingDate.Value.Date > effectiveAsOfDate) ||
+                    (effLastPenalPostingDate.HasValue && effLastPenalPostingDate.Value.Date > effectiveAsOfDate))
+                {
+                    var (lastIntDt, lastPenalDt) = await LoanOpeningQueryHelper.GetLatestPostedInterestDatesAsync(_context, id, effectiveCutoffEnd);
+                    if (effLastInterestPostingDate.HasValue && effLastInterestPostingDate.Value.Date > effectiveAsOfDate)
+                    {
+                        effLastInterestPostingDate = lastIntDt;
+                    }
+                    if (effLastPenalPostingDate.HasValue && effLastPenalPostingDate.Value.Date > effectiveAsOfDate)
+                    {
+                        effLastPenalPostingDate = lastPenalDt;
+                    }
+                }
+            }
+
+            var disbursementsAfterMarch31 = allDisbursements
+                .Where(d => d.DisbursementDate > march31Date)
+                .Sum(d => d.DisbursementAmount);
+
+            var principalCollectedAfterMarch31 = collections
+                .Where(c => c.CollectionDate > march31Date)
+                .Sum(c => c.PrincipalCollected);
+
+            var march31Balance = effPrincipalBalance - disbursementsAfterMarch31 + principalCollectedAfterMarch31;
 
             decimal totalPrincipalCollected = collections.Sum(c => Math.Max(0m, c.PrincipalCollected - c.ChargesPrincipalCollected));
             decimal totalInterestCollected = collections.Sum(c => c.InterestCollected);
 
-            var allRecoveryExpenses = await _context.Sec101LegalExpenses
+            var allRecoveryExpensesQ = _context.Sec101LegalExpenses
                 .AsNoTracking()
                 .Include(e => e.Voucher)
-                .Where(e => e.LoanAccountId == id && e.IsDebitedToLoan)
+                .Where(e => e.LoanAccountId == id && e.IsDebitedToLoan);
+            if (sessionCutoffEnd.HasValue)
+            {
+                allRecoveryExpensesQ = allRecoveryExpensesQ.Where(e => e.ExpenseDate <= effectiveCutoffEnd);
+            }
+            var allRecoveryExpenses = await allRecoveryExpensesQ
                 .OrderByDescending(e => e.ExpenseDate)
                 .ThenByDescending(e => e.ExpenseId)
                 .ToListAsync();
 
-            decimal unpaidRecoveryExpenses = await _context.OverdueRecoveryLedgers
+            var overdueRecQ = _context.OverdueRecoveryLedgers
                 .AsNoTracking()
-                .Where(o => o.LoanAccountID == id)
+                .Where(o => o.LoanAccountID == id);
+            if (sessionCutoffEnd.HasValue)
+            {
+                overdueRecQ = overdueRecQ.Where(o => o.TransactionDate <= effectiveCutoffEnd);
+            }
+            decimal unpaidRecoveryExpenses = await overdueRecQ
                 .SumAsync(o => (decimal?)(o.DebitAmount - o.CreditAmount)) ?? 0m;
             if (unpaidRecoveryExpenses < 0m) unpaidRecoveryExpenses = 0m;
 
@@ -611,10 +904,10 @@ namespace Bhisi.Api.Controllers
                 .Sum(e => e.Amount);
 
             decimal totalDisbursedOrSanctioned = totalDisbursed > 0 ? totalDisbursed : account.SanctionedAmount;
-            decimal netPrincipalExcludingRecoveryCharges = Math.Max(0m, account.PrincipalBalance - account.CapitalizedRecoveryCharges);
+            decimal netPrincipalExcludingRecoveryCharges = Math.Max(0m, effPrincipalBalance - effCapRecoveryCharges);
             decimal principalPaidFromBalance = Math.Max(0, totalDisbursedOrSanctioned - netPrincipalExcludingRecoveryCharges);
             decimal availablePrincipal = Math.Max(totalPrincipalCollected, principalPaidFromBalance);
-            if (account.PrincipalBalance <= 0)
+            if (effPrincipalBalance <= 0)
             {
                 // Account fully closed / Nil
                 availablePrincipal = decimal.MaxValue;
@@ -718,10 +1011,10 @@ namespace Bhisi.Api.Controllers
             }
 
             decimal baseDisbursedOrSanctioned = totalDisbursed > 0 ? totalDisbursed : account.SanctionedAmount;
-            decimal resolvedRecoveryCharges = Math.Max(0m, account.CapitalizedRecoveryCharges);
-            decimal resolvedCapInterest = account.CapitalizedInterestAmount;
-            decimal resolvedPurePrincipal = account.PurePrincipalBalance;
-            decimal maxNonRecoveryPrincipal = Math.Max(0m, account.PrincipalBalance - resolvedRecoveryCharges);
+            decimal resolvedRecoveryCharges = Math.Max(0m, effCapRecoveryCharges);
+            decimal resolvedCapInterest = effCapInterest;
+            decimal resolvedPurePrincipal = effPurePrincipalBalance;
+            decimal maxNonRecoveryPrincipal = Math.Max(0m, effPrincipalBalance - resolvedRecoveryCharges);
             if (resolvedCapInterest <= 0 && baseDisbursedOrSanctioned > 0 && maxNonRecoveryPrincipal > baseDisbursedOrSanctioned)
             {
                 resolvedPurePrincipal = resolvedPurePrincipal > 0 && resolvedPurePrincipal < maxNonRecoveryPrincipal
@@ -729,12 +1022,37 @@ namespace Bhisi.Api.Controllers
                     : baseDisbursedOrSanctioned;
                 resolvedCapInterest = Math.Max(0m, maxNonRecoveryPrincipal - resolvedPurePrincipal);
             }
-            else if (resolvedPurePrincipal <= 0 && account.PrincipalBalance > 0)
+            else if (resolvedPurePrincipal <= 0 && effPrincipalBalance > 0)
             {
-                resolvedPurePrincipal = Math.Max(0m, account.PrincipalBalance - resolvedCapInterest - resolvedRecoveryCharges);
+                resolvedPurePrincipal = Math.Max(0m, effPrincipalBalance - resolvedCapInterest - resolvedRecoveryCharges);
             }
 
-            DateTime effectiveAsOfDate = (asOfDate ?? DateTime.Today).Date;
+            var accountForPenal = new LoanAccount
+            {
+                LoanAccountID = account.LoanAccountID,
+                BranchID = account.BranchID,
+                LoanRateID = account.LoanRateID,
+                PrincipalBalance = effPrincipalBalance,
+                PurePrincipalBalance = resolvedPurePrincipal,
+                CapitalizedInterestAmount = resolvedCapInterest,
+                CapitalizedRecoveryCharges = resolvedRecoveryCharges,
+                InterestBalance = effInterestBalance,
+                OverdueInterestBalance = effOverdueInterestBalance,
+                OpeningDate = account.OpeningDate,
+                LoanDisbursementDate = account.LoanDisbursementDate,
+                SanctionedAmount = account.SanctionedAmount,
+                InterestRate = account.InterestRate,
+                MaturityDate = account.MaturityDate,
+                FirstInstallmentDate = account.FirstInstallmentDate,
+                LastInstallmentPaidDate = effectiveLastInstallmentPaidDate,
+                LastInterestPostingDate = effLastInterestPostingDate,
+                LastPenalPostingDate = effLastPenalPostingDate,
+                InstallmentFrequency = account.InstallmentFrequency,
+                IsOpeningBalance = account.IsOpeningBalance,
+                LoanRate = account.LoanRate,
+                Status = effPrincipalBalance > 0.01m || effInterestBalance > 0.01m || effOverdueInterestBalance > 0.01m ? "Active" : account.Status
+            };
+
             var effectiveSchedules = scheduleDtos.Select(dto => new LoanInstallmentSchedule
             {
                 LoanAccountID = account.LoanAccountID,
@@ -747,7 +1065,7 @@ namespace Bhisi.Api.Controllers
             }).ToList();
 
             var penalSnapshot = Helpers.LoanPenalInterestHelper.ComputePenalSnapshot(
-                account,
+                accountForPenal,
                 account.LoanRate,
                 effectiveSchedules,
                 effectiveAsOfDate);
@@ -756,7 +1074,7 @@ namespace Bhisi.Api.Controllers
             var autoSchemeCharges = isGoldScheme
                 ? await Helpers.GoldLoanChargeHelper.ComputeAutoSchemeChargesAsync(
                     _context,
-                    account,
+                    accountForPenal,
                     account.LoanRate,
                     penalSnapshot,
                     allDisbursements,
@@ -770,23 +1088,23 @@ namespace Bhisi.Api.Controllers
                 DisbursementDate = account.LoanDisbursementDate ?? account.OpeningDate,
                 March31Balance = march31Balance,
                 IsOpeningBalance = account.IsOpeningBalance,
-                CurrentPrincipalBalance = account.PrincipalBalance,
+                CurrentPrincipalBalance = effPrincipalBalance,
                 PurePrincipalBalance = resolvedPurePrincipal,
                 CapitalizedInterestAmount = resolvedCapInterest,
                 CapitalizedRecoveryCharges = resolvedRecoveryCharges,
                 PendingPrincipalCharges = pendingPrincipalCharges,
                 UnpaidRecoveryExpenses = unpaidRecoveryExpenses,
                 PendingRecoveryExpenses = pendingRecoveryExpenses,
-                CurrentInterestBalance = account.InterestBalance,
-                CurrentOverdueInterestBalance = account.OverdueInterestBalance,
-                TotalDisbursedAmount = totalDisbursed > 0 ? totalDisbursed : account.PrincipalBalance,
+                CurrentInterestBalance = effInterestBalance,
+                CurrentOverdueInterestBalance = effOverdueInterestBalance,
+                TotalDisbursedAmount = totalDisbursed > 0 ? totalDisbursed : effPrincipalBalance,
                 DisbursementCount = allDisbursements.Count,
                 PendingSanctionedAmount = pendingLimit,
-                LastInstallmentPaidDate = account.LastInstallmentPaidDate,
-                LastInterestPostingDate = account.LastInterestPostingDate,
-                LastPenalPostingDate = account.LastPenalPostingDate,
+                LastInstallmentPaidDate = effectiveLastInstallmentPaidDate,
+                LastInterestPostingDate = effLastInterestPostingDate,
+                LastPenalPostingDate = effLastPenalPostingDate,
                 AccruedPenalInterest = penalSnapshot.EstimatedAccruedPenalInterest,
-                EffectivePenalInterestDue = Math.Round(Math.Max(0m, account.OverdueInterestBalance) + penalSnapshot.EstimatedAccruedPenalInterest, 2, MidpointRounding.AwayFromZero),
+                EffectivePenalInterestDue = Math.Round(Math.Max(0m, effOverdueInterestBalance) + penalSnapshot.EstimatedAccruedPenalInterest, 2, MidpointRounding.AwayFromZero),
                 PenalInterestRate = penalSnapshot.PenalRate,
                 PenalOverdueDays = penalSnapshot.EffectivePenalDays,
                 PenalGraceDays = penalSnapshot.GraceDays,

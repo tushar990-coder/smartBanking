@@ -446,7 +446,10 @@ namespace Bhisi.Api.Controllers
             [FromQuery] bool light = false,
             [FromQuery] bool activeOnly = false)
         {
-            if (!light)
+            var sessionDate = User.GetSessionBusinessDate(Request);
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+
+            if (!light && !sessionCutoffEnd.HasValue)
             {
                 await HealOrphanedRenewalsInternalAsync();
             }
@@ -465,12 +468,15 @@ namespace Bhisi.Api.Controllers
             }
 
             var (isHO, userBranchId) = GetUserBranchInfo();
+            int? scopedBranch = null;
             if (!isHO && userBranchId.HasValue && userBranchId.Value > 0)
             {
+                scopedBranch = userBranchId.Value;
                 query = query.Where(f => f.BranchID == userBranchId.Value);
             }
             else if (branchId.HasValue && branchId.Value > 0)
             {
+                scopedBranch = branchId.Value;
                 query = query.Where(f => f.BranchID == branchId.Value);
             }
 
@@ -479,16 +485,24 @@ namespace Bhisi.Api.Controllers
                 query = query.Where(f => f.CustomerID == customerId.Value);
             }
 
-            if (activeOnly)
+            if (sessionCutoffEnd.HasValue)
             {
-                query = query.Where(f => f.Status != "Closed" && f.Status != "Renewed");
+                var cutoff = sessionCutoffEnd.Value;
+                query = query.Where(f => f.OpeningDate <= cutoff);
             }
-            else if (!string.IsNullOrWhiteSpace(status))
+            else
             {
-                query = query.Where(f => f.Status == status);
+                if (activeOnly)
+                {
+                    query = query.Where(f => f.Status != "Closed" && f.Status != "Renewed");
+                }
+                else if (!string.IsNullOrWhiteSpace(status))
+                {
+                    query = query.Where(f => f.Status == status);
+                }
             }
 
-            var seniorCutoffDate = DateTime.Today.AddYears(-60);
+            var seniorCutoffDate = (sessionDate ?? DateTime.Today).AddYears(-60);
 
             if (excludeOpeningBalance)
             {
@@ -561,12 +575,43 @@ namespace Bhisi.Api.Controllers
                 })
                 .ToListAsync();
 
+            Dictionary<int, Helpers.FdSnapshotItem>? fdLiveAsOfMap = null;
+            if (sessionDate.HasValue && accountsList.Count > 0)
+            {
+                var liveAsOf = await Helpers.FdDepositQueryHelper.GetLiveFdSnapshotsAsOfAsync(
+                    _context, sessionDate.Value, scopedBranch, forceAsOfEvaluation: true);
+                fdLiveAsOfMap = liveAsOf.ToDictionary(x => x.FdAccountID);
+            }
+
             var accIds = accountsList.Select(x => x.FdAccountID).ToList();
             var postingBreakdowns = light
                 ? new Dictionary<int, Helpers.FdPostingBreakdown>()
                 : await Helpers.FdInterestSettlementHelper.ResolveVerifiedPostingBreakdownMapAsync(_context, accIds);
 
             var accounts = accountsList.Select(f => {
+                string effectiveStatus = f.Status;
+                if (fdLiveAsOfMap != null)
+                {
+                    if (fdLiveAsOfMap.TryGetValue(f.FdAccountID, out var liveSnap))
+                    {
+                        effectiveStatus = string.IsNullOrWhiteSpace(liveSnap.Status) ? "Active" : liveSnap.Status;
+                    }
+                    else if (Helpers.FdDepositQueryHelper.IsLiveDepositStatus(effectiveStatus))
+                    {
+                        effectiveStatus = "Closed";
+                    }
+                }
+                return new { Raw = f, EffectiveStatus = effectiveStatus };
+            })
+            .Where(x =>
+            {
+                if (!sessionCutoffEnd.HasValue) return true;
+                if (activeOnly) return x.EffectiveStatus != "Closed" && x.EffectiveStatus != "Renewed";
+                if (!string.IsNullOrWhiteSpace(status)) return string.Equals(x.EffectiveStatus, status, StringComparison.OrdinalIgnoreCase);
+                return true;
+            })
+            .Select(x => {
+                var f = x.Raw;
                 var breakdown = postingBreakdowns.TryGetValue(f.FdAccountID, out var bd)
                     ? bd
                     : new Helpers.FdPostingBreakdown();
@@ -623,7 +668,7 @@ namespace Bhisi.Api.Controllers
                     TotalPostedInterest = posted + capitalized,
                     f.PaymentMode,
                     f.LastInterestPostingDate,
-                    f.Status,
+                    Status = x.EffectiveStatus,
                     f.IsLienMarked,
                     f.LienLoanAccountNo,
                     f.LienAmount,
@@ -642,7 +687,11 @@ namespace Bhisi.Api.Controllers
         [HttpGet("{id}")]
         public async Task<ActionResult<object>> GetFdAccount(int id)
         {
-            await HealOrphanedRenewalsInternalAsync(id);
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            if (!sessionCutoffEnd.HasValue)
+            {
+                await HealOrphanedRenewalsInternalAsync(id);
+            }
 
             var f = await _context.FdAccounts
                 .AsNoTracking()
@@ -652,7 +701,7 @@ namespace Bhisi.Api.Controllers
                 .Include(x => x.Branch)
                 .FirstOrDefaultAsync(x => x.FdAccountID == id);
 
-            if (f == null)
+            if (f == null || (sessionCutoffEnd.HasValue && f.OpeningDate > sessionCutoffEnd.Value))
             {
                 return NotFound();
             }

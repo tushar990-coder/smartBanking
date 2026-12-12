@@ -238,6 +238,9 @@ namespace Bhisi.Api.Controllers
         [HttpGet]
         public async Task<ActionResult<IEnumerable<object>>> GetRdAccounts([FromQuery] int? branchId, [FromQuery] int? customerId = null, [FromQuery] int? memberId = null, [FromQuery] int? schemeId = null)
         {
+            var sessionDate = User.GetSessionBusinessDate(Request);
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+
             var query = _context.RdAccounts
                 .AsNoTracking()
                 .AsSplitQuery()
@@ -250,6 +253,11 @@ namespace Bhisi.Api.Controllers
             if (branchId.HasValue)
             {
                 query = query.Where(r => r.BranchID == branchId.Value);
+            }
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                query = query.Where(r => r.OpeningDate <= cutoff);
             }
             if (schemeId.HasValue && schemeId.Value > 0)
             {
@@ -326,12 +334,30 @@ namespace Bhisi.Api.Controllers
                 ? await Helpers.RdDepositQueryHelper.GetLegacyMigrationOpeningMapAsync(_context, branchId, legacyIds)
                 : new Dictionary<int, Helpers.RdLegacyOpeningItem>();
 
+            Dictionary<int, Helpers.RdSnapshotItem>? rdAsOfMap = null;
+            if (sessionDate.HasValue && sessionCutoffEnd.HasValue && accounts.Count > 0)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                bool hasPostCutoffRd = await _context.RdTransactions.AsNoTracking().AnyAsync(t => t.TransactionDate > cutoff);
+                if (hasPostCutoffRd)
+                {
+                    var snaps = await Helpers.RdDepositQueryHelper.GetLiveRdSnapshotsAsOfAsync(_context, sessionDate.Value, branchId, schemeId);
+                    rdAsOfMap = snaps.ToDictionary(x => x.RdAccountID);
+                }
+            }
+
             var enriched = accounts.Select(r =>
             {
                 Helpers.RdLegacyOpeningItem? obInfo = null;
                 bool hasOb = r.IsLegacyAccount && legacyOpeningMap.TryGetValue(r.RdAccountID, out obInfo);
                 decimal openingBalance = hasOb ? obInfo!.OpeningBalance : (r.IsLegacyAccount ? r.TotalDepositedAmount : 0m);
                 int openingPaidInstallments = hasOb ? obInfo!.OpeningPaidInstallments : (r.IsLegacyAccount ? r.TotalPaidInstallments : 0);
+
+                Helpers.RdSnapshotItem? rdSnap = null;
+                bool hasAsOfSnap = rdAsOfMap != null && rdAsOfMap.TryGetValue(r.RdAccountID, out rdSnap);
+                int effPaidInstallments = hasAsOfSnap ? rdSnap!.PaidInstallmentsAsOf : r.TotalPaidInstallments;
+                decimal effDepositedAmount = hasAsOfSnap ? rdSnap!.DepositedAmountAsOf : r.TotalDepositedAmount;
+                string effStatus = hasAsOfSnap ? rdSnap!.StatusAsOf : r.Status;
 
                 return new
                 {
@@ -359,14 +385,14 @@ namespace Bhisi.Api.Controllers
                     r.InterestRate,
                     r.MaturityDate,
                     r.MaturityAmount,
-                    r.TotalPaidInstallments,
-                    r.TotalDepositedAmount,
+                    TotalPaidInstallments = effPaidInstallments,
+                    TotalDepositedAmount = effDepositedAmount,
                     OpeningBalance = openingBalance,
                     OpeningPaidInstallments = openingPaidInstallments,
                     OpeningAsOfDate = hasOb ? (DateTime?)obInfo!.OpeningAsOfDate : null,
                     r.IsLegacyAccount,
                     r.LegacyAccruedInt,
-                    r.Status,
+                    Status = effStatus,
                     r.AccountType,
                     r.JointCustomerID,
                     r.GuardianName,
@@ -389,6 +415,7 @@ namespace Bhisi.Api.Controllers
         [HttpGet("{id}")]
         public async Task<ActionResult<object>> GetRdAccount(int id)
         {
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
             var r = await _context.RdAccounts
                 .AsNoTracking()
                 .AsSplitQuery()
@@ -405,7 +432,7 @@ namespace Bhisi.Api.Controllers
                 .Include(x => x.Branch)
                 .FirstOrDefaultAsync(x => x.RdAccountID == id);
 
-            if (r == null)
+            if (r == null || (sessionCutoffEnd.HasValue && r.OpeningDate > sessionCutoffEnd.Value))
             {
                 return NotFound();
             }
@@ -413,9 +440,15 @@ namespace Bhisi.Api.Controllers
             var (effectiveAccruedInt, _) = await Helpers.RdClosureSettlementHelper.ComputeRdAccrualStateAsync(_context, r);
 
             // Get payment history details
-            var history = await _context.RdTransactions
+            var histQ = _context.RdTransactions
                 .AsNoTracking()
-                .Where(t => t.RdAccountID == id)
+                .Where(t => t.RdAccountID == id);
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                histQ = histQ.Where(t => t.TransactionDate <= cutoff);
+            }
+            var history = await histQ
                 .OrderBy(t => t.TransactionDate)
                 .ThenBy(t => t.RdTransactionID)
                 .Select(t => new {

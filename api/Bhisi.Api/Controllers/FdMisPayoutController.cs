@@ -1199,6 +1199,13 @@ namespace Bhisi.Api.Controllers
                 .Include(p => p.Voucher)
                 .Where(p => p.BranchID == effectiveBranchId);
 
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                query = query.Where(p => p.PayoutDate <= cutoff);
+            }
+
             if (payoutYear.HasValue && payoutYear.Value > 0)
             {
                 query = query.Where(p => p.PayoutYear == payoutYear.Value);

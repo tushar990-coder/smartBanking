@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import CbsDateInput from './common/CbsDateInput';
+import { useBusinessDate } from '../context/AuthContext';
 
 interface WaiverRecord {
   loanCollectionID: number;
@@ -69,12 +70,13 @@ const formatDisplayDate = (dStr?: string | null) => {
 };
 
 export default function InterestWaiverRegister() {
+  const businessDateStr = useBusinessDate();
   const [records, setRecords] = useState<WaiverRecord[]>([]);
   const [sansthaDetail, setSansthaDetail] = useState<any>(null);
   const [loading, setLoading] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
-  const [startDate, setStartDate] = useState(() => new Date().toISOString().split('T')[0]);
-  const [endDate, setEndDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [startDate, setStartDate] = useState(() => businessDateStr);
+  const [endDate, setEndDate] = useState(() => businessDateStr);
   const reportRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {

@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Bhisi.Api.Data;
+using Bhisi.Api.Helpers;
 using Bhisi.Api.Models;
 using System.Text.Json;
 
@@ -46,6 +47,12 @@ namespace Bhisi.Api.Controllers
             if (branchId.HasValue)
             {
                 query = query.Where(p => p.BranchID == branchId.Value);
+            }
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                query = query.Where(p => p.InvoiceDate <= cutoff);
             }
             return await query.OrderByDescending(p => p.InvoiceDate).ToListAsync();
         }

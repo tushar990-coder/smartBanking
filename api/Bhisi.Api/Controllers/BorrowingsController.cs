@@ -44,9 +44,9 @@ namespace Bhisi.Api.Controllers
             if (explicitDate.HasValue && explicitDate.Value != default)
                 return explicitDate.Value.Date;
 
-            var claimDate = User?.FindFirst("BusinessDate")?.Value;
-            if (!string.IsNullOrWhiteSpace(claimDate) && DateTime.TryParse(claimDate, out var parsedClaim))
-                return parsedClaim.Date;
+            var sessionDate = User.GetSessionBusinessDate(Request);
+            if (sessionDate.HasValue)
+                return sessionDate.Value;
 
             var openDay = await _context.BranchDayEndStatuses
                 .AsNoTracking()
@@ -373,6 +373,13 @@ namespace Bhisi.Api.Controllers
                 query = query.Where(b => b.BranchID == resolvedBranch.Value);
             }
 
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                query = query.Where(b => b.SanctionDate <= cutoff);
+            }
+
             if (!string.IsNullOrWhiteSpace(status) && !string.Equals(status, "all", StringComparison.OrdinalIgnoreCase))
             {
                 query = query.Where(b => b.Status == status.Trim());
@@ -381,6 +388,17 @@ namespace Bhisi.Api.Controllers
             var list = await query
                 .OrderByDescending(b => b.BorrowingID)
                 .ToListAsync();
+
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                foreach (var b in list)
+                {
+                    b.Disbursements = b.Disbursements.Where(d => d.DisbursementDate <= cutoff).ToList();
+                    b.Repayments = b.Repayments.Where(r => r.RepaymentDate <= cutoff).ToList();
+                    b.GoldPledges = b.GoldPledges.Where(p => p.PledgedDate <= cutoff).ToList();
+                }
+            }
 
             var activeList = list.Where(b => string.Equals(b.Status, "Active", StringComparison.OrdinalIgnoreCase)).ToList();
             var sanctionedList = list.Where(b => string.Equals(b.Status, "Sanctioned", StringComparison.OrdinalIgnoreCase)).ToList();
@@ -1638,9 +1656,15 @@ namespace Bhisi.Api.Controllers
                 .Include(b => b.Repayments)
                 .Where(b => b.Status == "Active");
 
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
             if (resolvedBranch.HasValue && resolvedBranch.Value > 0)
             {
                 query = query.Where(b => b.BranchID == resolvedBranch.Value);
+            }
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                query = query.Where(b => b.SanctionDate <= cutoff);
             }
 
             var activeBorrowings = await query.ToListAsync();
@@ -1648,10 +1672,13 @@ namespace Bhisi.Api.Controllers
 
             foreach (var b in activeBorrowings)
             {
+                var reps = sessionCutoffEnd.HasValue
+                    ? b.Repayments.Where(r => r.RepaymentDate <= sessionCutoffEnd.Value).ToList()
+                    : b.Repayments;
                 var schedules = b.InstallmentSchedules.OrderBy(s => s.InstallmentNo).ToList();
                 if (!schedules.Any()) continue;
 
-                BorrowingScheduleService.SynchronizeSchedules(b, schedules, b.Repayments, businessDate);
+                BorrowingScheduleService.SynchronizeSchedules(b, schedules, reps, businessDate);
 
                 foreach (var s in schedules.Where(x => x.Status != "Paid" && x.DueDate.Date <= horizonDate))
                 {
@@ -1718,7 +1745,16 @@ namespace Bhisi.Api.Controllers
                         .ThenInclude(l => l!.Customer)
                 .FirstOrDefaultAsync(x => x.BorrowingID == id);
 
-            if (b == null) return NotFound("बाह्य कर्ज खाते सापडले नाही.");
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            if (b == null || (sessionCutoffEnd.HasValue && b.SanctionDate > sessionCutoffEnd.Value))
+                return NotFound("बाह्य कर्ज खाते सापडले नाही.");
+
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                b.Disbursements = b.Disbursements.Where(d => d.DisbursementDate <= cutoff).ToList();
+                b.Repayments = b.Repayments.Where(r => r.RepaymentDate <= cutoff).ToList();
+            }
 
             DateTime bizDate = await ResolveBranchBusinessDateAsync(b.BranchID);
             var schedules = b.InstallmentSchedules.OrderBy(s => s.InstallmentNo).ToList();

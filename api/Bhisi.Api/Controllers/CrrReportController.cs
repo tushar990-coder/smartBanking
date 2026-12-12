@@ -310,11 +310,12 @@ namespace Bhisi.Api.Controllers
         public async Task<IActionResult> GetSummary([FromQuery] string? asOnDate, [FromQuery] int branchId = 0, [FromQuery] decimal targetCrrPercent = 3.0m)
         {
             int? scopedBranch = User.ResolveOptionalBranchId(branchId > 0 ? branchId : null);
-            DateTime targetDate = DateTime.Today;
+            DateTime? parsedReq = null;
             if (!string.IsNullOrWhiteSpace(asOnDate) && DateTime.TryParse(asOnDate, out var dt))
             {
-                targetDate = dt.Date;
+                parsedReq = dt.Date;
             }
+            DateTime targetDate = (User.ClampToSessionDate(parsedReq, Request) ?? DateTime.Today).Date;
 
             try
             {
@@ -489,11 +490,13 @@ namespace Bhisi.Api.Controllers
             [FromQuery] decimal targetCrrPercent = 3.0m)
         {
             int? scopedBranch = User.ResolveOptionalBranchId(branchId > 0 ? branchId : null);
-            DateTime start = DateTime.Today.AddDays(-30);
-            DateTime end = DateTime.Today;
+            var sessionDate = User.GetSessionBusinessDate(Request);
+            DateTime end = sessionDate ?? DateTime.Today;
+            DateTime start = end.AddDays(-30);
 
             if (!string.IsNullOrWhiteSpace(fromDate) && DateTime.TryParse(fromDate, out var s)) start = s.Date;
-            if (!string.IsNullOrWhiteSpace(toDate) && DateTime.TryParse(toDate, out var e)) end = e.Date;
+            if (!string.IsNullOrWhiteSpace(toDate) && DateTime.TryParse(toDate, out var e)) end = (User.ClampToSessionDate(e.Date, Request) ?? e.Date);
+            else if (sessionDate.HasValue) end = sessionDate.Value;
 
             if (start > end)
             {
@@ -776,11 +779,12 @@ namespace Bhisi.Api.Controllers
         public async Task<IActionResult> GetBranchRetention([FromQuery] string? asOnDate, [FromQuery] int? branchId = null)
         {
             int? scopedBranch = User.ResolveOptionalBranchId(branchId > 0 ? branchId : null);
-            DateTime targetDate = DateTime.Today;
+            DateTime? parsedReq = null;
             if (!string.IsNullOrWhiteSpace(asOnDate) && DateTime.TryParse(asOnDate, out var dt))
             {
-                targetDate = dt.Date;
+                parsedReq = dt.Date;
             }
+            DateTime targetDate = (User.ClampToSessionDate(parsedReq, Request) ?? DateTime.Today).Date;
 
             try
             {

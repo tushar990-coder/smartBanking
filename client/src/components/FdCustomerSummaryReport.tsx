@@ -13,7 +13,7 @@ import {
   Building2,
   FileSpreadsheet
 } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
+import { useAuth, useBusinessDate } from '../context/AuthContext';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
 
@@ -72,6 +72,7 @@ export default function FdCustomerSummaryReport({
   onNavigate
 }: FdCustomerSummaryReportProps) {
   const { user, globalBranchId } = useAuth();
+  const businessDateStr = useBusinessDate();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
 
@@ -84,7 +85,7 @@ export default function FdCustomerSummaryReport({
   // Filter States
   const [asOfDate, setAsOfDate] = useState<string>(() => {
     if (initialAsOfDate) return initialAsOfDate;
-    return new Date().toISOString().split('T')[0];
+    return businessDateStr;
   });
 
   const [branchId, setBranchId] = useState<string>(() => {

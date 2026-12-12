@@ -28,6 +28,7 @@ import {
   Check
 } from 'lucide-react';
 import CustomerSearchSelect from './common/CustomerSearchSelect';
+import { useBusinessDate } from '../context/AuthContext';
 
 interface PigmyAgent {
   pigmyAgentID?: number;
@@ -69,6 +70,7 @@ interface DeleteDependencyInfo {
 }
 
 export default function PigmyAgentMaster() {
+  const businessDateStr = useBusinessDate();
   const [agents, setAgents] = useState<PigmyAgent[]>([]);
   const [branches, setBranches] = useState<Branch[]>([]);
   const [nextAgentId, setNextAgentId] = useState<number>(1);
@@ -111,7 +113,7 @@ export default function PigmyAgentMaster() {
     agentName: '',
     username: '',
     password: '',
-    joiningDate: new Date().toISOString().split('T')[0],
+    joiningDate: businessDateStr,
     status: 'Active',
     branchID: '' as number | string,
     maxCashLimit: 20000,
@@ -203,7 +205,7 @@ export default function PigmyAgentMaster() {
       agentName: '',
       username: '',
       password: '',
-      joiningDate: new Date().toISOString().split('T')[0],
+      joiningDate: businessDateStr,
       status: 'Active',
       branchID: branches.length > 0 ? branches[0].branchID : '',
       maxCashLimit: 20000,
@@ -216,7 +218,7 @@ export default function PigmyAgentMaster() {
     setEditingAgentId(id);
     const formattedJoinDate = agent.joiningDate 
       ? agent.joiningDate.split('T')[0] 
-      : new Date().toISOString().split('T')[0];
+      : businessDateStr;
 
     setFormData({
       customerID: agent.customerID ? String(agent.customerID) : '',

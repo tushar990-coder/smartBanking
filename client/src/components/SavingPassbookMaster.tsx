@@ -16,6 +16,8 @@ import {
   UserCheck
 } from 'lucide-react';
 import CbsDateInput from './common/CbsDateInput';
+import { useBusinessDate } from '../context/AuthContext';
+import { formatLocalYmd, parseYmdAsLocalDate } from '../utils/businessDateUtils';
 
 interface SavingAccountSummary {
   savingAccountID: number;
@@ -92,6 +94,7 @@ const fmtCurrency = (n: number | null | undefined) => {
 };
 
 const SavingPassbookMaster: React.FC = () => {
+  const businessDateStr = useBusinessDate();
   const [accounts, setAccounts] = useState<SavingAccountSummary[]>([]);
   const [selectedAccountSummary, setSelectedAccountSummary] = useState<SavingAccountSummary | null>(null);
   const [accountDetails, setAccountDetails] = useState<SavingAccountFullDetails | null>(null);
@@ -102,8 +105,12 @@ const SavingPassbookMaster: React.FC = () => {
   const [printMode, setPrintMode] = useState<'statement' | 'cover'>('statement');
   const [statementPrintType, setStatementPrintType] = useState<'standard-cbs' | 'passbook-booklet'>('standard-cbs');
   const [filterType, setFilterType] = useState<'all' | 'unprinted' | 'date_range'>('all');
-  const [fromDate, setFromDate] = useState<string>('');
-  const [toDate, setToDate] = useState<string>('');
+  const [fromDate, setFromDate] = useState<string>(() => {
+    const b = parseYmdAsLocalDate(businessDateStr);
+    const startYear = b.getMonth() < 3 ? b.getFullYear() - 1 : b.getFullYear();
+    return formatLocalYmd(new Date(startYear, 3, 1));
+  });
+  const [toDate, setToDate] = useState<string>(businessDateStr);
   const [startingLine, setStartingLine] = useState<number>(1);
   const [pageNo, setPageNo] = useState<number>(1);
 
@@ -117,16 +124,6 @@ const SavingPassbookMaster: React.FC = () => {
   useEffect(() => {
     fetchSansthaDetails();
     fetchAccounts();
-
-    // Default dates to current financial year
-    const today = new Date();
-    let startYear = today.getFullYear();
-    if (today.getMonth() < 3) {
-      startYear -= 1;
-    }
-    const start = new Date(startYear, 3, 1);
-    setFromDate(start.toISOString().split('T')[0]);
-    setToDate(today.toISOString().split('T')[0]);
   }, []);
 
   const fetchSansthaDetails = async () => {

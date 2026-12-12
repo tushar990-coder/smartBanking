@@ -17,7 +17,7 @@ import {
   Filter 
 } from 'lucide-react';
 import SearchableSelect from './SearchableSelect';
-import { useAuth } from '../context/AuthContext';
+import { useAuth, useBusinessDate } from '../context/AuthContext';
 import { resolveWriteBranchId } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
 
@@ -57,21 +57,22 @@ interface VisitRecord {
 
 const LockerVisitRegister: React.FC = () => {
   const { user } = useAuth();
+  const businessDateStr = useBusinessDate();
   const [visits, setVisits] = useState<VisitRecord[]>([]);
   const [allotments, setAllotments] = useState<AllotmentOption[]>([]);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
   // Date filters
-  const [fromDate, setFromDate] = useState(new Date().toISOString().split('T')[0]);
-  const [toDate, setToDate] = useState(new Date().toISOString().split('T')[0]);
+  const [fromDate, setFromDate] = useState(businessDateStr);
+  const [toDate, setToDate] = useState(businessDateStr);
   const [searchTerm, setSearchTerm] = useState('');
 
   // Form State
   const [formData, setFormData] = useState({
     branchID: resolveWriteBranchId(user),
     allotmentID: '',
-    visitDate: new Date().toISOString().split('T')[0],
+    visitDate: businessDateStr,
     timeIn: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     timeOut: '',
     operatedBy: 'PrimaryMember',
@@ -150,7 +151,7 @@ const LockerVisitRegister: React.FC = () => {
     setFormData({
       branchID: resolveWriteBranchId(user),
       allotmentID: '',
-      visitDate: new Date().toISOString().split('T')[0],
+      visitDate: businessDateStr,
       timeIn: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       timeOut: '',
       operatedBy: 'PrimaryMember',
@@ -251,7 +252,7 @@ const LockerVisitRegister: React.FC = () => {
   });
 
   // Currently Inside Vault (No TimeOut yet)
-  const insideVaultVisits = safeVisits.filter(v => !v.timeOut && v.visitDate && v.visitDate.startsWith(new Date().toISOString().split('T')[0]));
+  const insideVaultVisits = safeVisits.filter(v => !v.timeOut && v.visitDate && v.visitDate.startsWith(businessDateStr));
 
   const inputClass = "w-full text-xs px-2.5 py-1.5 rounded-md border border-slate-300 focus:outline-none focus:ring-1 focus:ring-emerald-500 focus:border-emerald-500 bg-white";
   const labelClass = "block text-[11px] font-bold text-slate-700 mb-0.5";

@@ -42,6 +42,12 @@ namespace Bhisi.Api.Controllers
             {
                 query = query.Where(d => d.EmployerId == employerId.Value);
             }
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                query = query.Where(d => d.DemandDate <= cutoff);
+            }
 
             var notices = await query
                 .OrderByDescending(d => d.DemandDate)
@@ -50,11 +56,16 @@ namespace Bhisi.Api.Controllers
 
             var noticeIds = notices.Select(n => n.DemandNoticeId).ToList();
 
-            var recoveryTotals = await _context.DemandRecoveries
+            var recQ = _context.DemandRecoveries
                 .AsNoTracking()
                 .Include(r => r.Voucher)
-                .Where(r => noticeIds.Contains(r.DemandNoticeId))
-                .ToListAsync();
+                .Where(r => noticeIds.Contains(r.DemandNoticeId));
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                recQ = recQ.Where(r => r.RecoveryDate <= cutoff);
+            }
+            var recoveryTotals = await recQ.ToListAsync();
 
             var memberStats = await _context.DemandMemberDetails
                 .AsNoTracking()

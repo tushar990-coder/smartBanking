@@ -1700,7 +1700,7 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
     return <VoucherPrint voucherId={printingVoucherId} onBack={() => setPrintingVoucherId(null)} />;
   }
 
-  const todayStr = user?.businessDate || new Date().toISOString().split('T')[0];
+  const todayStr = user?.businessDate ? user.businessDate.split('T')[0] : new Date().toISOString().split('T')[0];
   const receiptCount = vouchers.filter(v => v.voucherType === 'Receipt').length;
   const paymentCount = vouchers.filter(v => v.voucherType === 'Payment').length;
   const todayCount = vouchers.filter(v => (v.voucherDate || '').startsWith(todayStr)).length;

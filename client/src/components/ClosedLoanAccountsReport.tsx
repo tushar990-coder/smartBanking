@@ -4,6 +4,8 @@ import { RefreshCw, Search, CheckCircle2 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import CbsReportLayout, { formatDisplayDate, CbsPaperSize } from './common/CbsReportLayout';
 import CbsDateInput from './common/CbsDateInput';
+import { useBusinessDate } from '../context/AuthContext';
+import { parseYmdAsLocalDate } from '../utils/businessDateUtils';
 
 interface SansthaHeaderInfo {
   sansthaID?: number;
@@ -123,9 +125,9 @@ const fmtCurrency = (val: number | undefined | null, useMarathiDigits: boolean):
 };
 
 export default function ClosedLoanAccountsReport() {
-  const todayStr = localStorage.getItem('businessDate') || new Date().toISOString().split('T')[0];
+  const todayStr = useBusinessDate();
   const defaultFromDate = (() => {
-    const d = new Date(todayStr);
+    const d = parseYmdAsLocalDate(todayStr);
     const fyStartYear = d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1;
     return `${fyStartYear}-04-01`;
   })();

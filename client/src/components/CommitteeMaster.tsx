@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 import MemberSearchSelect, { MemberOption } from './common/MemberSearchSelect';
 import CbsDateInput from './common/CbsDateInput';
+import { useBusinessDate } from '../context/AuthContext';
 
 interface Member extends MemberOption {}
 
@@ -26,6 +27,7 @@ interface CommitteeMember {
 }
 
 export default function CommitteeMaster() {
+  const businessDateStr = useBusinessDate();
   const [committee, setCommittee] = useState<CommitteeMember[]>([]);
   const [members, setMembers] = useState<Member[]>([]);
   const [editId, setEditId] = useState<number | null>(null);
@@ -44,7 +46,7 @@ export default function CommitteeMaster() {
   const [formData, setFormData] = useState({
     memberID: '',
     designation: 'संचालक',
-    joiningDate: new Date().toISOString().split('T')[0],
+    joiningDate: businessDateStr,
     endDate: '',
     resolutionNo: '',
     status: 'Active',
@@ -182,7 +184,7 @@ export default function CommitteeMaster() {
     setFormData({
       memberID: '',
       designation: 'संचालक',
-      joiningDate: new Date().toISOString().split('T')[0],
+      joiningDate: businessDateStr,
       endDate: '',
       resolutionNo: '',
       status: 'Active',

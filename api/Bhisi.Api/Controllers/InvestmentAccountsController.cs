@@ -596,6 +596,8 @@ namespace Bhisi.Api.Controllers
         {
             await InvestmentOpeningQueryHelper.EnsureFundPurposeColumnsAsync(_context);
             int? effectiveBranch = User.ResolveOptionalBranchId(branchId);
+            var sessionDate = User.GetSessionBusinessDate(Request);
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
 
             var query = _context.InvestmentAccounts
                 .AsNoTracking()
@@ -608,14 +610,43 @@ namespace Bhisi.Api.Controllers
             {
                 query = query.Where(a => a.BranchID == effectiveBranch.Value);
             }
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                query = query.Where(a => a.InvestmentDate <= cutoff);
+            }
             if (!string.IsNullOrEmpty(status))
             {
-                query = query.Where(a => a.Status == status);
+                if (sessionCutoffEnd.HasValue)
+                {
+                    // Adjust Status for accounts closed/matured after sessionCutoffEnd after snapshot load
+                }
+                else
+                {
+                    query = query.Where(a => a.Status == status);
+                }
             }
 
             var rawAccounts = await query
                 .OrderByDescending(a => a.InvestmentDate)
                 .ToListAsync();
+
+            if (sessionDate.HasValue && rawAccounts.Count > 0)
+            {
+                var snaps = await InvestmentOpeningQueryHelper.GetSnapshotsAsync(_context, effectiveBranch, sessionDate.Value, sessionDate.Value, useAsOfSnapshot: true);
+                var snapMap = snaps.ToDictionary(s => s.InvestmentAccountID);
+                foreach (var acc in rawAccounts)
+                {
+                    if (snapMap.TryGetValue(acc.InvestmentAccountID, out var snap))
+                    {
+                        acc.Status = snap.StatusAsOf;
+                    }
+                }
+                if (!string.IsNullOrEmpty(status))
+                {
+                    rawAccounts = rawAccounts.Where(a => string.Equals(a.Status, status, StringComparison.OrdinalIgnoreCase)).ToList();
+                }
+            }
 
             var summaryMap = await InvestmentInterestSettlementHelper.GetVerifiedInterestSummaryMapAsync(_context, rawAccounts);
 
@@ -685,6 +716,7 @@ namespace Bhisi.Api.Controllers
         public async Task<ActionResult<object>> GetInvestmentAccount(int id)
         {
             await InvestmentOpeningQueryHelper.EnsureFundPurposeColumnsAsync(_context);
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
             var a = await _context.InvestmentAccounts
                 .AsNoTracking()
                 .Include(x => x.InvestmentInstitution)
@@ -692,7 +724,7 @@ namespace Bhisi.Api.Controllers
                 .Include(x => x.Branch)
                 .FirstOrDefaultAsync(x => x.InvestmentAccountID == id);
 
-            if (a == null)
+            if (a == null || (sessionCutoffEnd.HasValue && a.InvestmentDate > sessionCutoffEnd.Value))
             {
                 return NotFound();
             }
@@ -2664,6 +2696,12 @@ namespace Bhisi.Api.Controllers
 
             if (accountId.HasValue) query = query.Where(a => a.InvestmentAccountID == accountId.Value);
             if (effectiveBranch.HasValue && effectiveBranch.Value > 0) query = query.Where(a => a.BranchID == effectiveBranch.Value);
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                query = query.Where(a => a.AccrualDate <= cutoff);
+            }
 
             var accruals = await query
                 .OrderByDescending(a => a.AccrualDate)
@@ -2710,6 +2748,12 @@ namespace Bhisi.Api.Controllers
 
             if (accountId.HasValue) query = query.Where(r => r.InvestmentAccountID == accountId.Value);
             if (effectiveBranch.HasValue && effectiveBranch.Value > 0) query = query.Where(r => r.BranchID == effectiveBranch.Value);
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                query = query.Where(r => r.ReceiptDate <= cutoff);
+            }
 
             var receipts = await query
                 .OrderByDescending(r => r.ReceiptDate)
@@ -2746,11 +2790,30 @@ namespace Bhisi.Api.Controllers
         public async Task<ActionResult> GetDashboard([FromQuery] int? branchId)
         {
             int? effectiveBranch = User.ResolveOptionalBranchId(branchId);
+            var sessionDate = User.GetSessionBusinessDate(Request);
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            DateTime effectiveToday = sessionDate ?? DateTime.Today;
 
             var query = _context.InvestmentAccounts.AsNoTracking().AsQueryable();
             if (effectiveBranch.HasValue && effectiveBranch.Value > 0) query = query.Where(a => a.BranchID == effectiveBranch.Value);
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                query = query.Where(a => a.InvestmentDate <= cutoff);
+            }
 
-            var activeAccounts = await query.Where(a => a.Status == "Active").ToListAsync();
+            List<InvestmentAccount> activeAccounts;
+            if (sessionDate.HasValue)
+            {
+                var snaps = await InvestmentOpeningQueryHelper.GetSnapshotsAsync(_context, effectiveBranch, sessionDate.Value, sessionDate.Value, useAsOfSnapshot: true);
+                var activeSnapIds = snaps.Where(s => string.Equals(s.StatusAsOf, "Active", StringComparison.OrdinalIgnoreCase)).Select(s => s.InvestmentAccountID).ToHashSet();
+                var candidateAll = await query.ToListAsync();
+                activeAccounts = candidateAll.Where(a => activeSnapIds.Contains(a.InvestmentAccountID)).ToList();
+            }
+            else
+            {
+                activeAccounts = await query.Where(a => a.Status == "Active").ToListAsync();
+            }
             var summaryMap = await InvestmentInterestSettlementHelper.GetVerifiedInterestSummaryMapAsync(_context, activeAccounts);
 
             var totalInvestment = activeAccounts.Sum(a => a.PrincipalAmount);
@@ -2759,8 +2822,8 @@ namespace Bhisi.Api.Controllers
             var totalReceivedInterest = activeAccounts.Sum(a => summaryMap.TryGetValue(a.InvestmentAccountID, out var s) ? s.TotalReceivedGross : 0m);
             var interestReceivable = activeAccounts.Sum(a => summaryMap.TryGetValue(a.InvestmentAccountID, out var s) ? s.OutstandingReceivable : 0m);
 
-            var maturityDueCount = activeAccounts.Count(a => a.MaturityDate <= DateTime.Today.AddMonths(3));
-            var maturityDueAmount = activeAccounts.Where(a => a.MaturityDate <= DateTime.Today.AddMonths(3)).Sum(a => a.ExpectedMaturityAmount);
+            var maturityDueCount = activeAccounts.Count(a => a.MaturityDate <= effectiveToday.AddMonths(3));
+            var maturityDueAmount = activeAccounts.Where(a => a.MaturityDate <= effectiveToday.AddMonths(3)).Sum(a => a.ExpectedMaturityAmount);
 
             return Ok(new {
                 totalActiveAccounts = activeAccounts.Count,

@@ -4,6 +4,7 @@ import { exportHtmlElementToPdf } from '../utils/daybookPdfExport';
 import { Printer, Download, FileText } from 'lucide-react';
 import SearchableSelect from './SearchableSelect';
 import CbsDateInput from './common/CbsDateInput';
+import { useBusinessDate } from '../context/AuthContext';
 
 interface LoanAccountOption {
   value: string;
@@ -93,6 +94,7 @@ function formatMarathiCurrency(amount: number): string {
 }
 
 export default function LoanRecoveryNoticeReport() {
+  const businessDate = useBusinessDate();
   const [sanstha, setSanstha] = useState<SansthaDetails | null>(null);
   const [loanAccounts, setLoanAccounts] = useState<any[]>([]);
   const [selectedAccountId, setSelectedAccountId] = useState<string>('');
@@ -100,7 +102,7 @@ export default function LoanRecoveryNoticeReport() {
   const [guarantors, setGuarantors] = useState<any[]>([]);
   
   // Notice Form Inputs
-  const [noticeDate, setNoticeDate] = useState<string>(new Date().toISOString().split('T')[0]);
+  const [noticeDate, setNoticeDate] = useState<string>(businessDate);
   const [customInterest, setCustomInterest] = useState<string>('');
   const [otherExpenses, setOtherExpenses] = useState<number>(500);
   const [deadlineDays, setDeadlineDays] = useState<number>(7);
@@ -108,6 +110,12 @@ export default function LoanRecoveryNoticeReport() {
   const [downloadingPdf, setDownloadingPdf] = useState<boolean>(false);
 
   const reportRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (businessDate) {
+      setNoticeDate(businessDate);
+    }
+  }, [businessDate]);
 
   useEffect(() => {
     fetchSansthaDetails();

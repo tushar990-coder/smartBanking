@@ -212,6 +212,7 @@ namespace Bhisi.Api.Controllers
             [FromQuery] int? page = null,
             [FromQuery] int? pageSize = null)
         {
+            toDate = User.ClampToSessionDate(toDate, Request);
             var query = _context.PigmyCollections
                 .AsNoTracking()
                 .Include(c => c.PigmyAccount)
@@ -311,7 +312,7 @@ namespace Bhisi.Api.Controllers
         [HttpGet("MobileSyncQueue")]
         public async Task<ActionResult<object>> GetMobileSyncQueue([FromQuery] DateTime? date, [FromQuery] int? agentId)
         {
-            var targetDate = (date ?? DateTime.Today).Date;
+            var targetDate = (User.ClampToSessionDate(date, Request) ?? DateTime.Today).Date;
             var nextDate = targetDate.AddDays(1);
 
             var query = _context.PigmyCollections
@@ -1524,12 +1525,18 @@ namespace Bhisi.Api.Controllers
             [FromQuery] int? schemeId = null,
             [FromQuery] string? monthYear = null)
         {
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
             var query = _context.PigmyCollections
                 .AsNoTracking()
                 .Include(c => c.Agent)
                 .Include(c => c.PigmyAccount)
                     .ThenInclude(a => a!.PigmyScheme)
                 .Where(c => c.CollectionAmount > 0);
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                query = query.Where(c => c.CollectionDate <= cutoff);
+            }
 
             if (agentId.HasValue && agentId.Value > 0)
             {

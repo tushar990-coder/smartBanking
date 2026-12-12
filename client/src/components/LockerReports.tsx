@@ -14,8 +14,11 @@ import {
   Filter 
 } from 'lucide-react';
 import CbsDateInput from './common/CbsDateInput';
+import { useBusinessDate } from '../context/AuthContext';
+import { formatLocalYmd, parseYmdAsLocalDate } from '../utils/businessDateUtils';
 
 const LockerReports: React.FC = () => {
+  const businessDateStr = useBusinessDate();
   const [activeReportTab, setActiveReportTab] = useState<'occupancy' | 'allotment' | 'visits' | 'notices'>(() => {
     const rt = new URLSearchParams(window.location.search).get('reportType');
     if (rt === 'occupancy' || rt === 'allotment' || rt === 'visits' || rt === 'notices') {
@@ -31,8 +34,11 @@ const LockerReports: React.FC = () => {
   const [loading, setLoading] = useState(false);
 
   // Filters
-  const [fromDate, setFromDate] = useState(new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString().split('T')[0]);
-  const [toDate, setToDate] = useState(new Date().toISOString().split('T')[0]);
+  const [fromDate, setFromDate] = useState(() => {
+    const b = parseYmdAsLocalDate(businessDateStr);
+    return formatLocalYmd(new Date(b.getFullYear(), b.getMonth(), 1));
+  });
+  const [toDate, setToDate] = useState(businessDateStr);
   const [searchTerm, setSearchTerm] = useState('');
 
   // Selected Notice Print Item

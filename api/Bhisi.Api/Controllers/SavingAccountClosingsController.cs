@@ -26,9 +26,20 @@ namespace Bhisi.Api.Controllers
         [HttpGet]
         public async Task<ActionResult<IEnumerable<object>>> GetSavingAccountClosings()
         {
-            var closings = await _context.SavingAccountClosings
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            var closingsQ = _context.SavingAccountClosings
+                .AsNoTracking()
                 .Include(c => c.SavingAccount)
                     .ThenInclude(a => a!.Customer)
+                .AsQueryable();
+
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                closingsQ = closingsQ.Where(c => c.ClosureDate <= cutoff);
+            }
+
+            var closings = await closingsQ
                 .OrderByDescending(c => c.ClosureDate)
                 .Select(c => new {
                     c.ClosingID,

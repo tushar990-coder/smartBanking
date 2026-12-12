@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
+import { getBusinessDateStr } from '../utils/businessDateUtils';
 import * as XLSX from 'xlsx';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
@@ -34,19 +35,12 @@ interface DaybookSummaryResponseDto {
   totalPaymentsTransfer: number;
 }
 
-const getTodayDate = () => {
-  const d = new Date();
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-};
-
 export default function DaybookSummary() {
   const { user, globalBranchId } = useAuth();
   const [voucherStatus, setVoucherStatus] = useState<'approved' | 'pending' | 'all'>('approved');
-  const [fromDate, setFromDate] = useState<string>(getTodayDate());
-  const [toDate, setToDate] = useState<string>(getTodayDate());
+  const initialBizDate = getBusinessDateStr(user?.businessDate);
+  const [fromDate, setFromDate] = useState<string>(initialBizDate);
+  const [toDate, setToDate] = useState<string>(initialBizDate);
   const [pages, setPages] = useState<{ date: string; data: DaybookSummaryResponseDto }[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -60,6 +54,14 @@ export default function DaybookSummary() {
   const effectiveBranch = getEffectiveBranchId(user, globalBranchId);
   const initialBranchId = effectiveBranch === null ? 'all' : String(effectiveBranch);
   const [selectedBranchId, setSelectedBranchId] = useState<string>(initialBranchId);
+
+  useEffect(() => {
+    if (user?.businessDate) {
+      const bStr = getBusinessDateStr(user.businessDate);
+      setFromDate(bStr);
+      setToDate(bStr);
+    }
+  }, [user?.businessDate]);
 
   useEffect(() => {
     fetchBranches();

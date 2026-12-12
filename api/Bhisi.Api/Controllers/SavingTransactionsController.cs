@@ -46,6 +46,13 @@ namespace Bhisi.Api.Controllers
                 query = query.Where(t => t.BranchID == branchId.Value || (t.SavingAccount != null && t.SavingAccount.BranchID == branchId.Value));
             }
 
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                query = query.Where(t => t.TransactionDate <= cutoff);
+            }
+
             int totalCount = await query.CountAsync();
             Response.Headers["X-Total-Count"] = totalCount.ToString();
 
@@ -87,9 +94,16 @@ namespace Bhisi.Api.Controllers
         [HttpGet("ByAccount/{accountId}")]
         public async Task<ActionResult<IEnumerable<SavingTransaction>>> GetTransactionsByAccount(int accountId)
         {
-            return await _context.SavingTransactions
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            var txQ = _context.SavingTransactions
                 .AsNoTracking()
-                .Where(t => t.SavingAccountID == accountId)
+                .Where(t => t.SavingAccountID == accountId);
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                txQ = txQ.Where(t => t.TransactionDate <= cutoff);
+            }
+            return await txQ
                 .OrderBy(t => t.TransactionDate)
                 .ToListAsync();
         }
@@ -623,9 +637,10 @@ namespace Bhisi.Api.Controllers
         [HttpGet("{id:int}")]
         public async Task<ActionResult<SavingTransaction>> GetSavingTransaction(int id)
         {
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
             var txn = await _context.SavingTransactions.FindAsync(id);
 
-            if (txn == null)
+            if (txn == null || (sessionCutoffEnd.HasValue && txn.TransactionDate > sessionCutoffEnd.Value))
             {
                 return NotFound();
             }
@@ -1008,6 +1023,7 @@ namespace Bhisi.Api.Controllers
             [FromQuery] DateTime? fromDate = null,
             [FromQuery] DateTime? toDate = null)
         {
+            toDate = User.ClampToSessionDate(toDate, Request);
             int effectiveBranchId = User.IsHeadOfficeAdmin()
                 ? (branchId.HasValue && branchId.Value > 0 ? branchId.Value : 0)
                 : User.GetOperatingBranchId();

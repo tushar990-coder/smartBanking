@@ -6,7 +6,8 @@ import {
   Layers, UploadCloud, Maximize2, ShieldCheck, FileBadge, RotateCcw, Award, CheckSquare,
   Building2, BookOpen, FileSpreadsheet
 } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
+import { useAuth, useBusinessDate } from '../context/AuthContext';
+import { getBusinessDateStr } from '../utils/businessDateUtils';
 import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
 import { invalidateApiCache } from '../utils/apiCache';
 import { transliterateMarathi } from '../utils/transliterateMarathi';
@@ -176,8 +177,9 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
   const [isHarmonizing, setIsHarmonizing] = useState<boolean>(false);
 
   // Persistent / Sticky Registration Date (खाते सुरू दिनांक) across form saves & resets
+  const businessDateStr = useBusinessDate();
   const [stickyRegistrationDate, setStickyRegistrationDate] = useState<string>(() => {
-    return new Date().toISOString().split('T')[0];
+    return businessDateStr;
   });
 
   const [formData, setFormData] = useState({
@@ -200,7 +202,7 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
     email: '',
     aadhaarNo: '',
     panNo: '',
-    registrationDate: new Date().toISOString().split('T')[0],
+    registrationDate: businessDateStr,
     nomineeName: '',
     nomineeNameEng: '',
     nomineeRelation: '',
@@ -983,7 +985,7 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
       email: customer.email || '',
       aadhaarNo: customer.aadhaarNo || '',
       panNo: customer.panNo || '',
-      registrationDate: customer.registrationDate ? customer.registrationDate.split('T')[0] : new Date().toISOString().split('T')[0],
+      registrationDate: customer.registrationDate ? customer.registrationDate.split('T')[0] : businessDateStr,
       nomineeName: customer.nomineeName || '',
       nomineeNameEng: customer.nomineeNameEng || '',
       nomineeRelation: customer.nomineeRelation || '',
@@ -1123,7 +1125,7 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
       email: '',
       aadhaarNo: '',
       panNo: '',
-      registrationDate: stickyRegistrationDate || new Date().toISOString().split('T')[0],
+      registrationDate: stickyRegistrationDate || businessDateStr,
       nomineeName: '',
       nomineeNameEng: '',
       nomineeRelation: '',

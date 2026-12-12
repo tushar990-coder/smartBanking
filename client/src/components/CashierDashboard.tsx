@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useAuth } from '../context/AuthContext';
+import { useAuth, useBusinessDate } from '../context/AuthContext';
 import api from '../utils/api';
 import { getCachedMasterData } from '../utils/apiCache';
 import { 
@@ -43,11 +43,12 @@ interface CashierDashboardProps {
 
 export default function CashierDashboard({ onNavigate, initialTab = 'dashboard' }: CashierDashboardProps) {
   const { user } = useAuth();
+  const businessDateStr = useBusinessDate();
   const [activeTab, setActiveTab] = useState<'dashboard' | 'allocation' | 'denomination' | 'register'>(initialTab);
   const [loading, setLoading] = useState(true);
   const [branches, setBranches] = useState<any[]>(() => getCachedMasterData<any[]>('/api/Branches') || []);
   const [selectedBranchId, setSelectedBranchId] = useState<number>(user?.branchID || 1);
-  const [selectedDate, setSelectedDate] = useState<string>(new Date().toISOString().split('T')[0]);
+  const [selectedDate, setSelectedDate] = useState<string>(businessDateStr);
   const [ledgers, setLedgers] = useState<any[]>(() => getCachedMasterData<any[]>('/api/Ledgers') || []);
   
   const [summary, setSummary] = useState<any>({

@@ -203,6 +203,13 @@ namespace Bhisi.Api.Controllers
                     query = query.Where(c => c.BranchID == branchId.Value);
                 }
 
+                var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+                if (sessionCutoffEnd.HasValue)
+                {
+                    var cutoff = sessionCutoffEnd.Value;
+                    query = query.Where(c => c.CollectionDate <= cutoff);
+                }
+
                 int totalCount = await query.CountAsync();
                 Response.Headers["X-Total-Count"] = totalCount.ToString();
 
@@ -245,6 +252,13 @@ namespace Bhisi.Api.Controllers
                     else if (branchId.HasValue && branchId.Value > 0)
                     {
                         fallbackQuery = fallbackQuery.Where(c => c.BranchID == branchId.Value);
+                    }
+
+                    var fbCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+                    if (fbCutoffEnd.HasValue)
+                    {
+                        var cutoff = fbCutoffEnd.Value;
+                        fallbackQuery = fallbackQuery.Where(c => c.CollectionDate <= cutoff);
                     }
 
                     int totalCount = await fallbackQuery.CountAsync();
@@ -1526,6 +1540,12 @@ namespace Bhisi.Api.Controllers
                 .FirstOrDefaultAsync(c => c.LoanCollectionID == id);
 
             if (collection == null) return NotFound();
+
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            if (sessionCutoffEnd.HasValue && collection.CollectionDate > sessionCutoffEnd.Value)
+            {
+                return NotFound();
+            }
 
             if (!isHOUser && collection.BranchID != userBranchId)
             {

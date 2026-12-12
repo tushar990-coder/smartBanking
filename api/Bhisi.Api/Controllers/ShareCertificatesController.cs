@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Bhisi.Api.Data;
+using Bhisi.Api.Helpers;
 using Bhisi.Api.Models;
 using System.Security.Claims;
 
@@ -47,8 +48,13 @@ namespace Bhisi.Api.Controllers
             [FromQuery] DateTime? toDate,
             [FromQuery] string? search)
         {
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            toDate = User.ClampToSessionDate(toDate, Request);
+
             // Auto-sync: Ensure every active ShareAccount with TotalShareCount > 0 has at least one ShareCertificate record
-            var accountsWithoutCerts = await _context.ShareAccounts
+            if (!sessionCutoffEnd.HasValue)
+            {
+                var accountsWithoutCerts = await _context.ShareAccounts
                 .Include(sa => sa.Member)
                 .Where(sa => sa.TotalShareCount > 0 && sa.Status != "Closed"
                     && !_context.ShareCertificates.Any(c => c.ShareAccountId == sa.ShareAccountId))
@@ -111,6 +117,7 @@ namespace Bhisi.Api.Controllers
                 }
 
                 await _context.SaveChangesAsync();
+                }
             }
 
             var query = _context.ShareCertificates

@@ -215,8 +215,14 @@ namespace Bhisi.Api.Controllers
         [HttpGet("runs")]
         public async Task<ActionResult<IEnumerable<NpaClassificationRun>>> GetRuns()
         {
-            return await _context.NpaClassificationRuns
-                .AsNoTracking()
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            var q = _context.NpaClassificationRuns.AsNoTracking().AsQueryable();
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                q = q.Where(r => r.RunDate <= cutoff);
+            }
+            return await q
                 .OrderByDescending(r => r.RunDate)
                 .Take(50)
                 .ToListAsync();
@@ -226,9 +232,26 @@ namespace Bhisi.Api.Controllers
         [HttpGet("status/{loanAccountId}")]
         public async Task<IActionResult> GetAccountNpaStatus(int loanAccountId)
         {
-            var status = await _context.LoanAccountNpaStatuses
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                var acc = await _context.LoanAccounts.AsNoTracking().FirstOrDefaultAsync(l => l.LoanAccountID == loanAccountId);
+                if (acc == null || (acc.LoanDisbursementDate ?? acc.OpeningDate) > cutoff)
+                {
+                    return NotFound(new { message = "Loan account not found" });
+                }
+            }
+
+            var statusQ = _context.LoanAccountNpaStatuses
                 .AsNoTracking()
-                .Where(s => s.LoanAccountID == loanAccountId)
+                .Where(s => s.LoanAccountID == loanAccountId);
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                statusQ = statusQ.Where(s => s.AsOfDate <= cutoff);
+            }
+            var status = await statusQ
                 .OrderByDescending(s => s.AsOfDate)
                 .FirstOrDefaultAsync();
 
@@ -265,7 +288,7 @@ namespace Bhisi.Api.Controllers
         public async Task<IActionResult> GetNpaStatement([FromQuery] DateTime? asOfDate, [FromQuery] int? branchId = null)
         {
             branchId = User?.Identity != null ? User.ResolveOptionalBranchId(branchId > 0 ? branchId : null) : branchId;
-            var date = (asOfDate ?? DateTime.Today).Date;
+            var date = (User.ClampToSessionDate(asOfDate, Request) ?? (asOfDate ?? DateTime.Today)).Date;
 
             var statuses = await EnsureAndLoadSnapshotAsync(date, branchId, includeSchedules: false);
             var balMap = await ReconstructSnapshotBalancesMapAsync(statuses, date);
@@ -339,7 +362,7 @@ namespace Bhisi.Api.Controllers
         public async Task<IActionResult> GetCategoryBreakup([FromQuery] DateTime? asOfDate, [FromQuery] int? branchId = null)
         {
             branchId = User?.Identity != null ? User.ResolveOptionalBranchId(branchId > 0 ? branchId : null) : branchId;
-            var date = (asOfDate ?? DateTime.Today).Date;
+            var date = (User.ClampToSessionDate(asOfDate, Request) ?? (asOfDate ?? DateTime.Today)).Date;
 
             var statuses = await EnsureAndLoadSnapshotAsync(date, branchId, includeSchedules: false);
             var balMap = await ReconstructSnapshotBalancesMapAsync(statuses, date);
@@ -380,7 +403,7 @@ namespace Bhisi.Api.Controllers
         public async Task<IActionResult> GetDefaultersAndLargeBorrowers([FromQuery] DateTime? asOfDate, [FromQuery] int? branchId = null)
         {
             branchId = User?.Identity != null ? User.ResolveOptionalBranchId(branchId > 0 ? branchId : null) : branchId;
-            var date = (asOfDate ?? DateTime.Today).Date;
+            var date = (User.ClampToSessionDate(asOfDate, Request) ?? (asOfDate ?? DateTime.Today)).Date;
 
             var statuses = await EnsureAndLoadSnapshotAsync(date, branchId, includeSchedules: false);
 
@@ -432,7 +455,7 @@ namespace Bhisi.Api.Controllers
         public async Task<IActionResult> GetNpaRegister([FromQuery] DateTime? asOfDate, [FromQuery] int? branchId = null)
         {
             branchId = User?.Identity != null ? User.ResolveOptionalBranchId(branchId > 0 ? branchId : null) : branchId;
-            var date = (asOfDate ?? DateTime.Today).Date;
+            var date = (User.ClampToSessionDate(asOfDate, Request) ?? (asOfDate ?? DateTime.Today)).Date;
 
             var statuses = await EnsureAndLoadSnapshotAsync(date, branchId, includeSchedules: true);
             var balMap = await ReconstructSnapshotBalancesMapAsync(statuses, date);

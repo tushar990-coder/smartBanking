@@ -3,6 +3,7 @@ import axios from 'axios';
 import * as XLSX from 'xlsx';
 import toast from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
+import { getBusinessDateStr } from '../utils/businessDateUtils';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
 import { 
   Building2, 
@@ -391,7 +392,7 @@ export default function RegulatoryMisReport() {
     propertyNature: '-',
     propertyAcquisitionYear: '-',
     isDeclared: false,
-    declarationDate: new Date().toISOString().split('T')[0],
+    declarationDate: getBusinessDateStr(user?.businessDate),
     signatoryName: '',
     signatoryDesignation: 'मुख्य कार्यकारी अधिकारी / व्यवस्थापक'
   });

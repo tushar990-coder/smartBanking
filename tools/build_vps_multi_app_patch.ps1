@@ -1,4 +1,4 @@
-# =========================================================================================
+﻿# =========================================================================================
 # SmartBanking ERP - 1-Click Multi-App Master VPS Patch Package Builder
 # Automates: Build Frontend + Publish Backend + Database SQL Patch + Multi-Target Packaging + Reverse Patch Engine
 # =========================================================================================
@@ -6,7 +6,7 @@
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Clear-Host
 
-$workspaceRoot = "d:\Bhisi Software"
+$workspaceRoot = Split-Path -Parent $PSScriptRoot
 $configFile = Join-Path $workspaceRoot "tools\vps_multi_app_config.json"
 $patchFolder = Join-Path $workspaceRoot "VPS_Multi_App_Master_Patch"
 $zipOutputFile = Join-Path $workspaceRoot "SmartBanking_VPS_Multi_App_Master_Patch.zip"

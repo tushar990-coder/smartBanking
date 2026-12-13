@@ -886,11 +886,13 @@ namespace Bhisi.Api.Controllers
                     _context.Vouchers.Add(voucher);
                     await _context.SaveChangesAsync();
 
+                    int bulkRowSeq = 0;
                     foreach (var pair in branchCollections)
                     {
+                        bulkRowSeq++;
                         pair.Col.VoucherId = voucher.VoucherID;
                         pair.Col.IsVoucherGenerated = true;
-                        pair.Col.TransactionId = voucher.VoucherNo;
+                        pair.Col.TransactionId = $"{voucher.VoucherNo}-{bulkRowSeq:D4}";
                         pair.Tx.ReferenceId = voucher.VoucherNo;
                     }
 
@@ -919,7 +921,8 @@ namespace Bhisi.Api.Controllers
             catch (Exception ex)
             {
                 await transaction.RollbackAsync();
-                return StatusCode(500, "बल्क कलेक्शन सेव्ह करताना सर्व्हर त्रुटी आली: " + ex.Message);
+                var innerMsg = ex.InnerException?.Message ?? ex.Message;
+                return StatusCode(500, "बल्क कलेक्शन सेव्ह करताना सर्व्हर त्रुटी आली: " + innerMsg);
             }
         }
 

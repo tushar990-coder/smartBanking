@@ -2095,7 +2095,7 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
                         {detail.ledgerID > 0 && (
                           detail.ledgerPath ||
                           detail.ledgerBalance !== undefined ||
-                          (!isPassingMode && !detail.isLocked && !isSavingControlLedger(detail.ledgerID) && !detail.chargeLoanAccountID && !hasCustomerPanel && detail.accountType !== 'Cash In Hand')
+                          (!isPassingMode && !detail.isLocked && !isSavingControlLedger(detail.ledgerID) && !detail.chargeLoanAccountID && !hasCustomerPanel && (detail.accountType || '').trim().toLowerCase() === 'personal account')
                         ) && (
                           <div className="mt-1 flex flex-col gap-0.5">
                             {detail.ledgerPath && (
@@ -2109,7 +2109,7 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
                                   शिल्लक (Balance): ₹{Number(detail.ledgerBalance || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })} {detail.ledgerBalanceType || ''}
                                 </p>
                               ) : <span />}
-                              {!isPassingMode && !detail.isLocked && !isSavingControlLedger(detail.ledgerID) && !detail.chargeLoanAccountID && !hasCustomerPanel && detail.accountType !== 'Cash In Hand' && (
+                              {!isPassingMode && !detail.isLocked && !isSavingControlLedger(detail.ledgerID) && !detail.chargeLoanAccountID && !hasCustomerPanel && (detail.accountType || '').trim().toLowerCase() === 'personal account' && (
                                 <button
                                   type="button"
                                   tabIndex={-1}

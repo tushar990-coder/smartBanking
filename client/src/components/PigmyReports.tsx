@@ -192,6 +192,7 @@ export default function PigmyReports() {
   const [fromDate, setFromDate] = useState<string>(defaultBusinessDate);
   const [toDate, setToDate] = useState<string>(defaultBusinessDate);
   const [selectedAccountId, setSelectedAccountId] = useState<number | ''>('');
+  const [collectionViewMode, setCollectionViewMode] = useState<'details' | 'summary'>('details');
 
   useEffect(() => {
     fetchSansthaDetail();
@@ -305,6 +306,55 @@ export default function PigmyReports() {
 
   const totalRegisterCollection = filteredCollections.reduce((sum, c) => sum + (c.collectionAmount || 0), 0);
 
+  // Day-wise aggregated summary for Daily Collection Register
+  const dayWiseCollections = (() => {
+    const map = new Map<string, {
+      dateKey: string;
+      totalCount: number;
+      remittedCount: number;
+      remittedAmount: number;
+      pendingCount: number;
+      pendingAmount: number;
+      totalAmount: number;
+    }>();
+    filteredCollections.forEach((c) => {
+      const dateKey = c.collectionDate ? String(c.collectionDate).split('T')[0] : 'UNKNOWN';
+      const existing = map.get(dateKey) || {
+        dateKey,
+        totalCount: 0,
+        remittedCount: 0,
+        remittedAmount: 0,
+        pendingCount: 0,
+        pendingAmount: 0,
+        totalAmount: 0,
+      };
+      const amt = Number(c.collectionAmount || 0);
+      existing.totalCount += 1;
+      existing.totalAmount += amt;
+      if (c.isVoucherGenerated) {
+        existing.remittedCount += 1;
+        existing.remittedAmount += amt;
+      } else {
+        existing.pendingCount += 1;
+        existing.pendingAmount += amt;
+      }
+      map.set(dateKey, existing);
+    });
+    return Array.from(map.values()).sort((a, b) => a.dateKey.localeCompare(b.dateKey));
+  })();
+
+  const dayWiseTotals = dayWiseCollections.reduce(
+    (acc, d) => ({
+      totalCount: acc.totalCount + d.totalCount,
+      remittedCount: acc.remittedCount + d.remittedCount,
+      remittedAmount: acc.remittedAmount + d.remittedAmount,
+      pendingCount: acc.pendingCount + d.pendingCount,
+      pendingAmount: acc.pendingAmount + d.pendingAmount,
+      totalAmount: acc.totalAmount + d.totalAmount,
+    }),
+    { totalCount: 0, remittedCount: 0, remittedAmount: 0, pendingCount: 0, pendingAmount: 0, totalAmount: 0 }
+  );
+
   // Filter accounts
   const filteredAccounts = accounts.filter((a) => {
     if (!searchTerm.trim()) return true;
@@ -322,7 +372,10 @@ export default function PigmyReports() {
 
   const getReportTitle = () => {
     switch (reportType) {
-      case 'collection-register': return 'पिग्मी दैनंदिन जमा नोंदवही (Daily Collection Register)';
+      case 'collection-register':
+        return collectionViewMode === 'summary'
+          ? 'पिग्मी दैनंदिन जमा नोंदवही — दिवसवार बेरीज (Day-wise Summary)'
+          : 'पिग्मी दैनंदिन जमा नोंदवही (Daily Collection Register)';
       case 'account-register':
       case 'register':
       case 'accounts': return 'पिग्मी खाती नोंदवही (Pigmy Account Register)';
@@ -334,6 +387,34 @@ export default function PigmyReports() {
 
   const handleExportExcel = () => {
     if (reportType === 'collection-register') {
+      if (collectionViewMode === 'summary') {
+        if (dayWiseCollections.length === 0) return alert('एक्सपोर्ट करण्यासाठी डेटा नाही.');
+        const summaryRows = dayWiseCollections.map((d, i) => ({
+          'अ.क्र.': i + 1,
+          'वसुली दिनांक': d.dateKey === 'UNKNOWN' ? '-' : formatDisplayDate(d.dateKey),
+          'एकूण पावत्या': d.totalCount,
+          'जमा पावत्या': d.remittedCount,
+          'जमा रक्कम (Remitted ₹)': d.remittedAmount,
+          'एजंटकडे बाकी पावत्या': d.pendingCount,
+          'एजंटकडे बाकी रक्कम (Pending ₹)': d.pendingAmount,
+          'एकूण दिवसवार जमा (₹)': d.totalAmount,
+        }));
+        summaryRows.push({
+          'अ.क्र.': '' as any,
+          'वसुली दिनांक': `एकूण बेरीज (${dayWiseCollections.length} दिवस):`,
+          'एकूण पावत्या': dayWiseTotals.totalCount,
+          'जमा पावत्या': dayWiseTotals.remittedCount,
+          'जमा रक्कम (Remitted ₹)': dayWiseTotals.remittedAmount,
+          'एजंटकडे बाकी पावत्या': dayWiseTotals.pendingCount,
+          'एजंटकडे बाकी रक्कम (Pending ₹)': dayWiseTotals.pendingAmount,
+          'एकूण दिवसवार जमा (₹)': dayWiseTotals.totalAmount,
+        });
+        const ws = XLSX.utils.json_to_sheet(summaryRows);
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, ws, 'Day-wise Summary');
+        XLSX.writeFile(wb, `Pigmy_Collection_DayWise_${fromDate}_to_${toDate}.xlsx`);
+        return;
+      }
       if (filteredCollections.length === 0) return alert('एक्सपोर्ट करण्यासाठी डेटा नाही.');
       const excelRows = filteredCollections.map((c, i) => ({
         'अ.क्र.': i + 1,
@@ -568,6 +649,34 @@ export default function PigmyReports() {
                     className="h-6 border border-gray-300 rounded-sm px-1 text-[11px] font-medium bg-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary w-28"
                   />
                 </div>
+
+                {/* Details vs Day-wise Summary Toggle */}
+                <div className="inline-flex items-center rounded-sm border border-gray-300 overflow-hidden bg-gray-50">
+                  <button
+                    type="button"
+                    onClick={() => setCollectionViewMode('details')}
+                    className={`h-6 px-2 text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                      collectionViewMode === 'details'
+                        ? 'bg-primary text-white'
+                        : 'text-gray-700 hover:bg-gray-100'
+                    }`}
+                    title="पावतीनिहाय सविस्तर तपशील पहा"
+                  >
+                    तपशील (Details)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCollectionViewMode('summary')}
+                    className={`h-6 px-2 text-[11px] font-bold border-l border-gray-300 transition-colors cursor-pointer whitespace-nowrap ${
+                      collectionViewMode === 'summary'
+                        ? 'bg-emerald-700 text-white'
+                        : 'text-gray-700 hover:bg-gray-100'
+                    }`}
+                    title="प्रत्येक दिवसाची एकत्रित बेरीज पहा"
+                  >
+                    दिवसवार बेरीज
+                  </button>
+                </div>
               </>
             )}
 
@@ -669,6 +778,11 @@ export default function PigmyReports() {
           <div className="flex items-center gap-2 text-[11px] text-gray-600">
             {reportType === 'collection-register' ? (
               <>
+                {collectionViewMode === 'summary' && (
+                  <span className="bg-blue-50 px-2 py-0.5 rounded text-blue-800 border border-blue-200">
+                    एकूण दिवस: <strong className="font-bold">{dayWiseCollections.length}</strong>
+                  </span>
+                )}
                 <span className="bg-gray-100 px-2 py-0.5 rounded text-gray-700 border border-gray-200">
                   एकूण पावत्या: <strong className="text-primary font-bold">{filteredCollections.length}</strong>
                 </span>
@@ -747,7 +861,106 @@ export default function PigmyReports() {
           </div>
 
           {/* Table 1: Daily Collection Register */}
-          {reportType === 'collection-register' && (() => {
+          {reportType === 'collection-register' && collectionViewMode === 'summary' && (
+            <div className="overflow-x-auto mt-2">
+              <table className="cbs-table w-full border-collapse border border-gray-900 text-[10.5px] leading-tight">
+                <thead>
+                  <tr className="bg-gray-100/90 text-gray-900 border-b border-gray-900 text-center font-bold whitespace-nowrap">
+                    <th className="border border-gray-900 py-1.5 px-1.5 text-center w-10">#</th>
+                    <th className="border border-gray-900 py-1.5 px-2 text-center">वसुली दिनांक</th>
+                    <th className="border border-gray-900 py-1.5 px-2 text-center">एकूण पावत्या</th>
+                    <th className="border border-gray-900 py-1.5 px-2 text-right">जमा (Remitted ₹)</th>
+                    <th className="border border-gray-900 py-1.5 px-2 text-right">एजंटकडे बाकी (Pending ₹)</th>
+                    <th className="border border-gray-900 py-1.5 px-2 text-right font-extrabold">एकूण दिवसवार जमा (₹)</th>
+                    <th className="border border-gray-900 py-1.5 px-2 text-center print:hidden">तपशील</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {loading ? (
+                    <tr>
+                      <td colSpan={7} className="py-6 text-center text-gray-500 font-semibold border border-gray-900">
+                        माहिती लोड होत आहे, कृपया प्रतीक्षा करा...
+                      </td>
+                    </tr>
+                  ) : dayWiseCollections.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-6 text-center text-gray-500 font-semibold border border-gray-900">
+                        निवडलेल्या कालावधीत कोणतीही पिग्मी जमा नोंद आढळली नाही.
+                      </td>
+                    </tr>
+                  ) : (
+                    dayWiseCollections.map((d, idx) => (
+                      <tr
+                        key={d.dateKey}
+                        className={`hover:bg-amber-50/60 text-gray-900 ${
+                          idx % 2 === 1 ? 'bg-slate-50/40' : 'bg-white'
+                        }`}
+                      >
+                        <td className="border border-gray-900 py-1 px-1.5 text-center font-mono">{idx + 1}</td>
+                        <td className="border border-gray-900 py-1 px-2 text-center font-mono font-bold whitespace-nowrap">
+                          {d.dateKey === 'UNKNOWN' ? '-' : formatDisplayDate(d.dateKey)}
+                        </td>
+                        <td className="border border-gray-900 py-1 px-2 text-center font-mono font-semibold">
+                          {d.totalCount}
+                        </td>
+                        <td className="border border-gray-900 py-1 px-2 text-right font-mono text-emerald-800 print:text-slate-950 whitespace-nowrap">
+                          ₹ {fmtCurrency(d.remittedAmount)}{' '}
+                          <span className="text-[9.5px] text-gray-500">({d.remittedCount})</span>
+                        </td>
+                        <td className="border border-gray-900 py-1 px-2 text-right font-mono text-amber-800 print:text-slate-950 whitespace-nowrap">
+                          ₹ {fmtCurrency(d.pendingAmount)}{' '}
+                          <span className="text-[9.5px] text-gray-500">({d.pendingCount})</span>
+                        </td>
+                        <td className="border border-gray-900 py-1 px-2 text-right font-mono font-extrabold text-emerald-950 print:text-slate-950 whitespace-nowrap">
+                          ₹ {fmtCurrency(d.totalAmount)}
+                        </td>
+                        <td className="border border-gray-900 py-1 px-2 text-center print:hidden">
+                          {d.dateKey !== 'UNKNOWN' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setFromDate(d.dateKey);
+                                setToDate(d.dateKey);
+                                setCollectionViewMode('details');
+                              }}
+                              className="px-2 py-0.5 text-[10px] font-bold bg-primary/10 hover:bg-primary/20 text-primary border border-primary/30 rounded-sm cursor-pointer whitespace-nowrap"
+                              title={`${formatDisplayDate(d.dateKey)} चे सविस्तर तपशील पहा`}
+                            >
+                              तपशील पहा
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+                {dayWiseCollections.length > 0 && (
+                  <tfoot>
+                    <tr className="bg-gray-100 font-bold text-gray-950 border-t-2 border-gray-900 text-[11px]">
+                      <td colSpan={2} className="border border-gray-900 py-1.5 px-2 text-right uppercase">
+                        एकूण बेरीज ({dayWiseCollections.length} दिवस):
+                      </td>
+                      <td className="border border-gray-900 py-1.5 px-2 text-center font-mono font-black">
+                        {dayWiseTotals.totalCount}
+                      </td>
+                      <td className="border border-gray-900 py-1.5 px-2 text-right font-mono font-bold text-emerald-900 print:text-slate-950 whitespace-nowrap">
+                        ₹ {fmtCurrency(dayWiseTotals.remittedAmount)}
+                      </td>
+                      <td className="border border-gray-900 py-1.5 px-2 text-right font-mono font-bold text-amber-900 print:text-slate-950 whitespace-nowrap">
+                        ₹ {fmtCurrency(dayWiseTotals.pendingAmount)}
+                      </td>
+                      <td className="border border-gray-900 py-1.5 px-2 text-right font-mono font-black text-emerald-950 print:text-slate-950 bg-emerald-100/50 print:bg-transparent whitespace-nowrap">
+                        ₹ {fmtCurrency(dayWiseTotals.totalAmount)}
+                      </td>
+                      <td className="border border-gray-900 py-1.5 px-2 print:hidden"></td>
+                    </tr>
+                  </tfoot>
+                )}
+              </table>
+            </div>
+          )}
+
+          {reportType === 'collection-register' && collectionViewMode === 'details' && (() => {
             const hasAnyLegacyAcct = filteredCollections.some((c) => Boolean(c.legacyAccountNumber));
             const hasAnyCif = filteredCollections.some((c) => Boolean(c.legacyCustomerNo || c.cifNo));
             const totalCols1 = 9 + (hasAnyLegacyAcct ? 1 : 0) + (hasAnyCif ? 1 : 0);

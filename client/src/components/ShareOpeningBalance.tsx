@@ -85,6 +85,7 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
   const [editAccountId, setEditAccountId] = useState<number | null>(null);
   const [editCertificateId, setEditCertificateId] = useState<number | null>(null);
   const formRef = useRef<HTMLDivElement>(null);
+  const balancesLoadedRef = useRef<boolean>(false);
   
   const [formData, setFormData] = useState({
     shareSchemeId: '',
@@ -119,11 +120,16 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
   useEffect(() => {
     fetchMembers();
     fetchSchemes();
-    fetchBalances();
     fetchLedgers();
     fetchNextMemberCode();
     fetchNextShareConfig();
   }, []);
+
+  useEffect(() => {
+    if (formData.legacyMemberNo.trim() && !balancesLoadedRef.current) {
+      fetchBalances();
+    }
+  }, [formData.legacyMemberNo]);
 
   const fetchSchemes = async () => {
     try {
@@ -230,7 +236,7 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
     }
   };
 
-  const fetchBalances = async () => {
+  const fetchBalances = async (): Promise<ShareOpeningBalance[]> => {
     try {
       const res = await fetch('/api/ShareAccounts/OpeningBalance', {
         headers: getAuthHeaders(),
@@ -240,13 +246,16 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
         const data = await res.json();
         const safeList = Array.isArray(data) ? data : (data?.value || []);
         setBalances(safeList);
+        balancesLoadedRef.current = true;
+        return safeList;
       }
     } catch (error) {
       console.error('Failed to fetch balances', error);
     }
+    return [];
   };
 
-  const handleCustomerSelect = (selectedCustId: number | '') => {
+  const handleCustomerSelect = async (selectedCustId: number | '') => {
     if (!selectedCustId) {
       if (isEditMode) {
         setIsEditMode(false);
@@ -261,8 +270,9 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
       return;
     }
 
+    const activeBalances = balancesLoadedRef.current ? balances : await fetchBalances();
     const selCust = Array.isArray(members) ? members.find(m => (m.customerID || m.id) === Number(selectedCustId)) : undefined;
-    const existingBal = Array.isArray(balances) ? balances.find(b => {
+    const existingBal = Array.isArray(activeBalances) ? activeBalances.find(b => {
       if (!b) return false;
       const bCustId = Number(b.customerId || 0);
       const selId = Number(selectedCustId);
@@ -479,7 +489,8 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
 
       const resolvedCustomerId = selMember ? Number(selMember.customerID || selMember.customerId || selMember.id) : parseInt(formData.memberId);
 
-      const existingBalForMember = Array.isArray(balances) ? balances.find(b => b && (
+      const activeBalances = balancesLoadedRef.current ? balances : await fetchBalances();
+      const existingBalForMember = Array.isArray(activeBalances) ? activeBalances.find(b => b && (
         (b.customerId && Number(b.customerId) === resolvedCustomerId) ||
         (selMember?.cifNo && selMember.cifNo.trim() && b.cifNo && b.cifNo.trim().toLowerCase() === selMember.cifNo.trim().toLowerCase())
       )) : undefined;
@@ -528,7 +539,8 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
         invalidateApiCache('/api/shareaccounts');
         resetForm();
         fetchMembers();
-        fetchBalances();
+        balancesLoadedRef.current = false;
+        if (showListModal) fetchBalances();
         fetchNextMemberCode();
         fetchNextShareConfig();
       } else {
@@ -561,7 +573,8 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
         setMessage(data.message || 'सर्व सभासद कोड सलग रीसेट झाले!');
         setMessageType('success');
         alert(data.message || 'सर्व सभासद कोड सलग रीसेट झाले!');
-        await fetchBalances();
+        balancesLoadedRef.current = false;
+        if (showListModal) await fetchBalances();
         await fetchMembers();
         await fetchNextMemberCode();
         await fetchNextShareConfig();
@@ -597,7 +610,8 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
       if (res.ok) {
         setMessage(data.message || 'सिंक यशस्वी (Sync successful).');
         setMessageType('success');
-        fetchBalances();
+        balancesLoadedRef.current = false;
+        if (showListModal) fetchBalances();
       } else {
         setMessage(data.message || 'त्रुटी (Error syncing).');
         setMessageType('error');
@@ -633,7 +647,8 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
         if (isEditMode && (editAccountId === targetId || editCertificateId === targetId)) {
           resetForm();
         }
-        await fetchBalances();
+        balancesLoadedRef.current = false;
+        if (showListModal) await fetchBalances();
         await fetchMembers();
         await fetchNextMemberCode();
         await fetchNextShareConfig();
@@ -729,10 +744,6 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
       (b.accountNo && b.accountNo.toLowerCase().includes(term))
     );
   });
-
-  const totalSharesCount = balances.reduce((sum, b) => sum + (b.shareQuantity || 0), 0);
-  const totalCapitalAmount = balances.reduce((sum, b) => sum + (b.shareAmount || 0), 0);
-  const totalDividendAmount = balances.reduce((sum, b) => sum + (b.dividendPayable || 0), 0);
 
   const handleExportExcel = () => {
     if (filteredBalances.length === 0) return alert('एक्सपोर्ट करण्यासाठी डेटा नाही.');
@@ -837,55 +848,8 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
             title="नोंदवलेली शेअर्स यादी पॉप-अप मध्ये पहा"
           >
             <List className="w-4 h-4" />
-            <span>📋 नोंदवलेली यादी पहा ({balances.length})</span>
+            <span>📋 नोंदवलेली यादी पहा</span>
           </button>
-        </div>
-      </div>
-
-      {/* Summary KPI Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
-        <div className="cbs-card p-2.5 flex items-center gap-2.5">
-          <div className="p-2 bg-[#FDF4EF] text-[#7C2418] border border-amber-200/80 rounded-lg">
-            <Users className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-[#7A5045] font-bold uppercase tracking-wider">स्थलांतरित सभासद</div>
-            <div className="text-sm font-black text-[#4A1410]">{balances.length}</div>
-          </div>
-        </div>
-
-        <div className="cbs-card p-2.5 flex items-center gap-2.5">
-          <div className="p-2 bg-[#FFF7ED] text-[#9A3412] border border-amber-200/80 rounded-lg">
-            <Award className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-[#7A5045] font-bold uppercase tracking-wider">एकूण शेअर्स संख्या</div>
-            <div className="text-sm font-black text-[#4A1410]">{totalSharesCount.toLocaleString('en-IN')}</div>
-          </div>
-        </div>
-
-        <div className="cbs-card p-2.5 flex items-center gap-2.5">
-          <div className="p-2 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-lg">
-            <Coins className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">एकूण भाग भांडवल (₹)</div>
-            <div className="text-sm font-black text-emerald-800">
-              ₹ {totalCapitalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-            </div>
-          </div>
-        </div>
-
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-amber-50 text-amber-700 border border-amber-200 rounded">
-            <Coins className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">एकूण देणे लाभांश (₹)</div>
-            <div className="text-sm font-black text-amber-800">
-              ₹ {totalDividendAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-            </div>
-          </div>
         </div>
       </div>
 

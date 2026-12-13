@@ -10,15 +10,12 @@ import {
   RotateCcw,
   Edit2,
   Trash2,
-  CheckCircle,
   AlertCircle,
   Search,
   Building,
   Layers,
   Calendar,
   X,
-  IndianRupee,
-  Percent,
   CheckCircle2,
   Tag
 } from 'lucide-react';
@@ -368,8 +365,7 @@ export default function DeadstockOpeningBalance() {
     });
   }, [assets, searchQuery]);
 
-  // Overall KPIs
-  const totalItems = filteredAssets.length;
+  // Overall Totals (for table footer)
   const totalCost = filteredAssets.reduce((sum, a) => sum + (Number(a.originalCost) || 0), 0);
   const totalDepreciation = filteredAssets.reduce((sum, a) => sum + (Number(a.accumulatedDepreciation) || 0), 0);
   const totalBookValue = filteredAssets.reduce((sum, a) => sum + (Number(a.currentBookValue) || 0), 0);
@@ -455,49 +451,6 @@ export default function DeadstockOpeningBalance() {
           </button>
         </div>
       )}
-
-      {/* 2. Top KPI Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mb-3">
-        <div className="cbs-card p-2.5 flex items-center justify-between">
-          <div>
-            <div className="text-[10px] font-bold text-[#7A5045] uppercase">एकूण डेडस्टॉक वस्तू</div>
-            <div className="text-base font-bold text-[#4A1410] mt-0.5">{totalItems} नग</div>
-          </div>
-          <div className="p-2 rounded-lg bg-[#FDF4EF] text-[#7C2418] border border-amber-200/80">
-            <Package size={18} />
-          </div>
-        </div>
-
-        <div className="cbs-card p-2.5 flex items-center justify-between">
-          <div>
-            <div className="text-[10px] font-bold text-[#7A5045] uppercase">एकूण मूळ खरेदी किंमत</div>
-            <div className="text-base font-bold text-[#9A3412] mt-0.5">₹{totalCost.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
-          </div>
-          <div className="p-2 rounded-lg bg-[#FFF7ED] text-[#B44814] border border-amber-200/80">
-            <IndianRupee size={18} />
-          </div>
-        </div>
-
-        <div className="cbs-card p-2.5 flex items-center justify-between">
-          <div>
-            <div className="text-[10px] font-bold text-[#7A5045] uppercase">आजवरचा एकूण घसारा</div>
-            <div className="text-base font-bold text-amber-700 mt-0.5">₹{totalDepreciation.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
-          </div>
-          <div className="p-2 rounded-lg bg-amber-50 text-amber-600 border border-amber-200/80">
-            <Percent size={18} />
-          </div>
-        </div>
-
-        <div className="cbs-card p-2.5 flex items-center justify-between bg-gradient-to-br from-emerald-50/50 to-white">
-          <div>
-            <div className="text-[10px] font-bold text-emerald-700 uppercase">पुस्तकी मूल्य (WDV)</div>
-            <div className="text-base font-bold text-emerald-800 mt-0.5">₹{totalBookValue.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
-          </div>
-          <div className="p-2 rounded-lg bg-emerald-100 text-emerald-700">
-            <CheckCircle size={18} />
-          </div>
-        </div>
-      </div>
 
       {/* 3. Opening Balance Entry Form */}
       <div className="cbs-card mb-3 overflow-hidden transition-all duration-200 animate-in fade-in">

@@ -106,7 +106,12 @@ namespace Bhisi.Api.Controllers
                     v.VoucherNo.Contains(s) ||
                     v.VoucherType.Contains(s) ||
                     (v.Narration != null && v.Narration.Contains(s)) ||
-                    v.TotalAmount.ToString().Contains(s));
+                    v.TotalAmount.ToString().Contains(s) ||
+                    (v.Branch != null && v.Branch.BranchName.Contains(s)) ||
+                    v.VoucherDetails.Any(vd =>
+                        (vd.Ledger != null && vd.Ledger.LedgerName.Contains(s)) ||
+                        (vd.Customer != null && (vd.Customer.FirstName.Contains(s) || vd.Customer.LastName.Contains(s) || (vd.Customer.CIFNo != null && vd.Customer.CIFNo.Contains(s)))) ||
+                        (vd.SavingAccount != null && vd.SavingAccount.AccountNo.Contains(s))));
             }
 
             int totalCount = await query.CountAsync();

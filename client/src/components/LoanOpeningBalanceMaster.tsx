@@ -178,6 +178,7 @@ export default function LoanOpeningBalanceMaster() {
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
   const [allAccounts, setAllAccounts] = useState<LoanOpeningBalance[]>([]);
+  const accountsLoadedRef = useRef(false);
   const [showListModal, setShowListModal] = useState(false);
   const [showInstallmentModal, setShowInstallmentModal] = useState(false);
   const [showGoldModal, setShowGoldModal] = useState(false);
@@ -582,7 +583,8 @@ export default function LoanOpeningBalanceMaster() {
       setIsSyncingGl(true);
       const res = await axios.post('/api/LoanAccounts/SyncAllGlOpeningBalances');
       alert(res.data?.message || 'सर्व खतावणी शिल्लक यशस्वीरित्या सिंक झाली!');
-      fetchBalances();
+      accountsLoadedRef.current = false;
+      if (showListModal) fetchBalances();
       fetchGlReconciliation(formData.branchID, formData.loanRateID);
     } catch (err: any) {
       alert('सिंक करताना त्रुटी आली: ' + (err.response?.data?.message || err.message));
@@ -634,12 +636,17 @@ export default function LoanOpeningBalanceMaster() {
 
   useEffect(() => {
     fetchFinancialYears();
-    fetchBalances();
     fetchCustomers();
     fetchLoanRates();
     fetchBranches();
     fetchNextAccountNo();
   }, []);
+
+  useEffect(() => {
+    if (formData.legacyAccountNumber && formData.legacyAccountNumber.trim() && !accountsLoadedRef.current) {
+      fetchBalances();
+    }
+  }, [formData.legacyAccountNumber]);
 
   const fetchGlReconciliation = async (branchId?: string, loanRateId?: string) => {
     const rawBranch = branchId !== undefined ? branchId : formData.branchID;
@@ -830,18 +837,22 @@ export default function LoanOpeningBalanceMaster() {
     );
   }, [formData.legacyAccountNumber, formData.loanRateID, formData.loanOpeningBalanceID, isEditing, allAccounts]);
 
-  const fetchBalances = async () => {
+  const fetchBalances = async (): Promise<LoanOpeningBalance[]> => {
     try {
       const response = await fetch(GET_API_URL);
       if (response.ok) {
         const data = await response.json();
-        setAllAccounts(safeArray(data));
+        const safeList = safeArray(data);
+        setAllAccounts(safeList);
+        accountsLoadedRef.current = true;
+        return safeList;
       }
     } catch (error) {
       console.error("Error fetching balances", error);
     } finally {
       fetchGlReconciliation(formData.branchID, formData.loanRateID);
     }
+    return [];
   };
 
   const fetchCustomers = async () => {
@@ -1360,9 +1371,10 @@ export default function LoanOpeningBalanceMaster() {
 
     // [RULE-LOAN-LEGACY-DUP] Validation: Prevent duplicate Old Loan Account No under the same loan scheme
     if (formData.legacyAccountNumber && formData.legacyAccountNumber.trim()) {
+      const accountsToCheck = accountsLoadedRef.current ? safeArray(allAccounts) : await fetchBalances();
       const cleanLegacy = formData.legacyAccountNumber.trim().toLowerCase();
       const currentRateId = Number(formData.loanRateID);
-      const duplicateAcc = safeArray(allAccounts).find(
+      const duplicateAcc = safeArray(accountsToCheck).find(
         (acc) =>
           Number(acc.loanRateID) === currentRateId &&
           (acc.legacyAccountNumber || '').trim().toLowerCase() === cleanLegacy &&
@@ -1565,7 +1577,8 @@ export default function LoanOpeningBalanceMaster() {
 
       if (response.ok) {
         alert(isEditMode ? 'कर्ज खाते यशस्वीरित्या अद्यतनित (Updated) झाले असून मुख्य खतावणी (GL) शिल्लक तेरीज व ताळेबंदशी सिंक झाली आहे!' : 'नवीन कर्ज आरंभिक शिल्लक यशस्वीरित्या नोंदवली गेली असून मुख्य खतावणीत (GL) तेरीज व ताळेबंदसाठी शिल्लक थेट जोडली गेली आहे!');
-        fetchBalances();
+        accountsLoadedRef.current = false;
+        if (showListModal) fetchBalances();
         fetchGlReconciliation(formData.branchID, formData.loanRateID);
         handleNew();
       } else {
@@ -1690,7 +1703,8 @@ export default function LoanOpeningBalanceMaster() {
         });
         if(response.ok) {
           alert('खाते यशस्वीरित्या डिलीट झाले असून मुख्य खतावणीतून (GL) शिल्लक वजा करण्यात आली आहे!');
-          fetchBalances();
+          accountsLoadedRef.current = false;
+          if (showListModal) fetchBalances();
           fetchGlReconciliation(formData.branchID, formData.loanRateID);
           handleNew();
         } else {
@@ -1751,11 +1765,7 @@ export default function LoanOpeningBalanceMaster() {
       label: `${r.loanCode} - ${r.shortName || r.loanType}`
   }));
 
-  // KPI Calculations
   const openingAccounts = allAccounts.filter((d: any) => d.isOpeningBalance === true);
-  const totalSanctioned = allAccounts.reduce((sum, a) => sum + (a.sanctionedAmount || 0), 0);
-  const totalPrincipal = allAccounts.reduce((sum, a) => sum + (a.principalBalance || 0), 0);
-  const totalInterest = allAccounts.reduce((sum, a) => sum + (a.interestBalance || 0), 0);
 
   return (
     <div className="cbs-page-canvas p-2 sm:p-3 max-w-6xl mx-auto min-h-screen flex flex-col text-[11px] font-sans">
@@ -1816,59 +1826,10 @@ export default function LoanOpeningBalanceMaster() {
             title="सर्व नोंदवलेली कर्ज बाकी यादी पॉप-अप मध्ये पहा"
           >
             <List className="w-4 h-4" />
-            <span>📋 नोंदवलेली कर्ज यादी पहा ({allAccounts.length})</span>
+            <span>📋 नोंदवलेली कर्ज यादी पहा</span>
           </button>
         </div>
       </div>
-
-      {/* Summary KPI Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
-        <div className="cbs-card p-2.5 flex items-center gap-2.5">
-          <div className="p-2 bg-[#FDF4EF] text-[#7C2418] border border-amber-200/80 rounded-lg">
-            <Users className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-[#7A5045] font-bold uppercase tracking-wider">नोंदवलेली एकूण कर्ज खाती</div>
-            <div className="text-sm font-black text-[#4A1410] flex items-center gap-1.5">
-              <span>{allAccounts.length}</span>
-              <span className="text-[10px] bg-emerald-50 text-emerald-700 px-1 py-0.2 rounded border border-emerald-200 font-normal">आरंभिक बाकी: {openingAccounts.length}</span>
-            </div>
-          </div>
-        </div>
-
-        <div className="cbs-card p-2.5 flex items-center gap-2.5">
-          <div className="p-2 bg-[#FFF7ED] text-[#9A3412] border border-amber-200 rounded-lg">
-            <Award className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-[#7A5045] font-bold uppercase tracking-wider">एकूण मंजूर रक्कम (₹)</div>
-            <div className="text-sm font-black text-[#4A1410]">₹ {totalSanctioned.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
-          </div>
-        </div>
-
-        <div className="cbs-card p-2.5 flex items-center gap-2.5">
-          <div className="p-2 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-lg">
-            <Coins className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-[#7A5045] font-bold uppercase tracking-wider">एकूण मुद्दल बाकी (₹)</div>
-            <div className="text-sm font-black text-emerald-800">₹ {totalPrincipal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
-          </div>
-        </div>
-
-        <div className="cbs-card p-2.5 flex items-center gap-2.5">
-          <div className="p-2 bg-amber-50 text-amber-700 border border-amber-200 rounded-lg">
-            <Wallet className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-[#7A5045] font-bold uppercase tracking-wider">एकूण येणे व्याज बाकी (₹)</div>
-            <div className="text-sm font-black text-amber-800">₹ {totalInterest.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
-          </div>
-        </div>
-      </div>
-
-
-
 
       {/* Main Single Form Container (Full Width Clean Layout) */}
       <div ref={formContainerRef} className="w-full">

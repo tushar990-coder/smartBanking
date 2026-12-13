@@ -81,9 +81,7 @@ const InvestmentOpeningBalance: React.FC = () => {
   const [schemes, setSchemes] = useState<Scheme[]>(() => getCachedMasterArray<Scheme>('/api/InvestmentSchemes'));
   const [filteredSchemes, setFilteredSchemes] = useState<Scheme[]>(() => getCachedMasterArray<Scheme>('/api/InvestmentSchemes'));
   const [branches, setBranches] = useState<any[]>(() => getCachedMasterArray<any>('/api/Branches'));
-  const [migratedAccounts, setMigratedAccounts] = useState<any[]>(() =>
-    getCachedMasterArray<any>('/api/InvestmentAccounts').filter((a: any) => a.isLegacyAccount)
-  );
+  const [migratedAccounts, setMigratedAccounts] = useState<any[]>([]);
   const [showMigratedModal, setShowMigratedModal] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [filterType, setFilterType] = useState<'All' | 'Deposit' | 'Share'>('All');
@@ -134,10 +132,6 @@ const InvestmentOpeningBalance: React.FC = () => {
     fetchSchemes();
     fetchBranches();
     fetchNextAccountNo(formData.branchID, formData.schemeID);
-    const timer = setTimeout(() => {
-      fetchMigratedAccounts();
-    }, 40);
-    return () => clearTimeout(timer);
   }, []);
 
   const fetchNextAccountNo = async (bId?: number, sId?: number) => {
@@ -400,7 +394,7 @@ const InvestmentOpeningBalance: React.FC = () => {
     try {
       await axios.delete(`${API_URL}/InvestmentAccounts/${id}`);
       setSuccess(`गुंतवणूक खाते '${invNo}' यशस्वीरीत्या डिलीट केले.`);
-      fetchMigratedAccounts();
+      if (showMigratedModal) fetchMigratedAccounts();
       if (editingAccountId === id) {
         resetForm();
       }
@@ -509,7 +503,7 @@ const InvestmentOpeningBalance: React.FC = () => {
         setSuccess(`${response.data.message || 'गुंतवणूक खाते यशस्वीरीत्या जतन केले!'} (खाते क्र: ${response.data.investmentNo || ''})`);
       }
       resetForm();
-      fetchMigratedAccounts();
+      if (showMigratedModal) fetchMigratedAccounts();
     } catch (err: any) {
       let errorMsg = 'गुंतवणूक खाते जतन करताना त्रुटी आली.';
       if (typeof err.response?.data === 'string' && err.response.data.trim()) {
@@ -565,11 +559,6 @@ const InvestmentOpeningBalance: React.FC = () => {
   };
 
   const formatCurrency = (n: number) => n?.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) || '0.00';
-
-  // KPI Calculations
-  const totalMigratedPrincipal = migratedAccounts.reduce((acc, a) => acc + (a.principalAmount || 0), 0);
-  const totalMigratedAccrued = migratedAccounts.reduce((acc, a) => acc + (a.accruedInterestTillMigration || 0), 0);
-  const totalMigratedBookValue = migratedAccounts.reduce((acc, a) => acc + (a.bookValue || 0), 0);
 
   const filteredMigratedList = migratedAccounts.filter(a => {
     const isShare = a.investmentType === 'Share' || a.durationMonths === 0;
@@ -670,51 +659,8 @@ const InvestmentOpeningBalance: React.FC = () => {
             title="स्थलांतरित झालेली सर्व खाती पहा"
           >
             <Layers className="w-4 h-4" />
-            <span>📋 स्थलांतरित खाती यादी ({migratedAccounts.length})</span>
+            <span>📋 स्थलांतरित खाती यादी</span>
           </button>
-        </div>
-      </div>
-
-      {/* Summary KPI Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-primary/10 text-primary border border-primary/20 rounded">
-            <Building className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">स्थलांतरित गुंतवणूक खाती</div>
-            <div className="text-sm font-black text-gray-900">{migratedAccounts.length}</div>
-          </div>
-        </div>
-
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-orange-50 text-[#9A3412] border border-amber-200 rounded">
-            <Landmark className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">स्थलांतरित मुद्दल रक्कम</div>
-            <div className="text-sm font-black text-[#5A1A14]">₹{formatCurrency(totalMigratedPrincipal)}</div>
-          </div>
-        </div>
-
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-amber-50 text-amber-700 border border-amber-200 rounded">
-            <Percent className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">३१/३ अखेर संचित व्याज</div>
-            <div className="text-sm font-black text-amber-800">₹{formatCurrency(totalMigratedAccrued)}</div>
-          </div>
-        </div>
-
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded">
-            <CheckCircle className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">एकूण पुस्तकी मूल्य (Book Value)</div>
-            <div className="text-sm font-black text-emerald-900">₹{formatCurrency(totalMigratedBookValue)}</div>
-          </div>
         </div>
       </div>
 

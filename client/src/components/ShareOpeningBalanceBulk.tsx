@@ -914,51 +914,6 @@ const ShareOpeningBalanceBulk: React.FC<ShareOpeningBalanceBulkProps> = ({ onSwi
         </div>
       </div>
 
-      {/* Summary KPI Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
-        <div className="cbs-card p-2.5 flex items-center gap-2.5">
-          <div className="p-2 bg-[#FDF4EF] text-[#7C2418] border border-amber-200/80 rounded-lg">
-            <Users className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-[#7A5045] font-bold uppercase tracking-wider">वैध सभासद नोंदी</div>
-            <div className="text-sm font-black text-[#4A1410] font-mono">
-              {validRows.length} {existingCount > 0 && <span className="text-[10px] text-amber-700 font-sans font-bold">({existingCount} आधीच्या)</span>}
-            </div>
-          </div>
-        </div>
-
-        <div className="cbs-card p-2.5 flex items-center gap-2.5">
-          <div className="p-2 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-lg">
-            <Layers className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-[#7A5045] font-bold uppercase tracking-wider">एकूण शेअर्स संख्या</div>
-            <div className="text-sm font-black text-emerald-700 font-mono">{totalBatchShares.toLocaleString('en-IN')}</div>
-          </div>
-        </div>
-
-        <div className="cbs-card p-2.5 flex items-center gap-2.5">
-          <div className="p-2 bg-[#FFF7ED] text-[#9A3412] border border-amber-200 rounded-lg">
-            <Coins className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-[#7A5045] font-bold uppercase tracking-wider">एकूण शेअर रक्कम</div>
-            <div className="text-sm font-black text-[#9A3412] font-mono">₹{totalBatchAmount.toLocaleString('en-IN')}</div>
-          </div>
-        </div>
-
-        <div className="cbs-card p-2.5 flex items-center gap-2.5">
-          <div className="p-2 bg-amber-50 text-amber-700 border border-amber-200 rounded-lg">
-            <Calculator className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-[#7A5045] font-bold uppercase tracking-wider">येणे लाभांश</div>
-            <div className="text-sm font-black text-amber-700 font-mono">₹{totalBatchDividend.toLocaleString('en-IN')}</div>
-          </div>
-        </div>
-      </div>
-
       {/* Global Batch Controls Bar */}
       <div className="cbs-card p-3 mb-3">
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-12 gap-3 items-end">

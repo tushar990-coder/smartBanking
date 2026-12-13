@@ -13,11 +13,9 @@ import {
   FileSpreadsheet,
   X,
   Plus,
-  IndianRupee,
   Percent,
   Calendar,
-  Building,
-  Scale
+  Building
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 
@@ -217,49 +215,6 @@ export default function LedgerOpeningBalance({ defaultFilter = 'All' }: LedgerOp
         </button>
       </div>
 
-      {/* Summary KPI Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-primary/10 text-primary border border-primary/20 rounded">
-            <BookOpen className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">एकूण खाती</div>
-            <div className="text-sm font-black text-gray-900">{filteredLedgers.length}</div>
-          </div>
-        </div>
-
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-amber-50 text-[#9A3412] border border-amber-200 rounded">
-            <IndianRupee className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">एकूण Dr शिल्लक (नावे)</div>
-            <div className="text-sm font-black text-[#5A1A14]">₹{totalDr.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
-          </div>
-        </div>
-
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded">
-            <IndianRupee className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">एकूण Cr शिल्लक (जमा)</div>
-            <div className="text-sm font-black text-emerald-800">₹{totalCr.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
-          </div>
-        </div>
-
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-amber-50 text-amber-700 border border-amber-200 rounded">
-            <Scale className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">शिल्लक फरक (Net Diff)</div>
-            <div className="text-sm font-black text-amber-900">₹{netDifference.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
-          </div>
-        </div>
-      </div>
-
       {/* Alert Messages */}
       {errorMsg && (
         <div className="mb-3 p-2 bg-rose-50 border border-rose-300 text-rose-800 rounded-sm flex items-center gap-2 text-xs font-bold shadow-2xs">
@@ -363,6 +318,21 @@ export default function LedgerOpeningBalance({ defaultFilter = 'All' }: LedgerOp
                 ))
               )}
             </tbody>
+            {filteredLedgers.length > 0 && (
+              <tfoot className="bg-[#FDF4EF] border-t-2 border-amber-300 font-bold text-[#4A1410]">
+                <tr>
+                  <td colSpan={4} className="px-3 py-2 text-right text-[11px]">
+                    एकूण ({filteredLedgers.length} खाती) | फरक: ₹{netDifference.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                  </td>
+                  <td className="px-3 py-2 text-right font-mono text-[11px] whitespace-nowrap">
+                    <span className="text-[#9A3412]">Dr: ₹{totalDr.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
+                    {' | '}
+                    <span className="text-emerald-800">Cr: ₹{totalCr.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
+                  </td>
+                  <td className="px-3 py-2"></td>
+                </tr>
+              </tfoot>
+            )}
           </table>
         </div>
 

@@ -20,7 +20,6 @@ import {
   X,
   Plus,
   IndianRupee,
-  Percent,
   Calendar,
   UserCheck,
   BookOpen,
@@ -200,7 +199,10 @@ const FdOpeningBalanceMigration: React.FC = () => {
         setSuccess(
           `✅ मुदत ठेव सुरुवातीची शिल्लक व साचलेले व्याज ताळेबंद / तेरीज सह यशस्वीरीत्या सिंक झाले! (मुद्दल: ₹${depStr}, मुद्दलात जमा चक्रवाढ व्याज: ₹${capStr}, देणे व्याज तरतूद: ₹${provStr})`
         );
-        fetchMigratedAccounts();
+        migratedLoadedRef.current = false;
+        if (showMigratedModal) {
+          fetchMigratedAccounts();
+        }
       } else {
         setSuccess(res.data?.message || 'सिंक पूर्ण झाले.');
       }
@@ -235,13 +237,13 @@ const FdOpeningBalanceMigration: React.FC = () => {
   });
 
   const isMountedRef = useRef(true);
+  const migratedLoadedRef = useRef(false);
 
   useEffect(() => {
     isMountedRef.current = true;
     fetchCustomers();
     fetchSchemes();
     fetchBranches();
-    fetchMigratedAccounts();
     fetchNextAccountNo(1);
     return () => {
       isMountedRef.current = false;
@@ -330,18 +332,21 @@ const FdOpeningBalanceMigration: React.FC = () => {
     }
   };
 
-  const fetchMigratedAccounts = async () => {
+  const fetchMigratedAccounts = async (): Promise<any[]> => {
     try {
       const response = await api.get('/FdAccounts');
-      if (!isMountedRef.current) return;
+      if (!isMountedRef.current) return [];
       const list = safeArray(response.data)
         .filter((a: any) => a && a.isLegacyAccount)
         .sort((a: any, b: any) => (a.accountNo || '').localeCompare(b.accountNo || '') || (a.fdAccountID - b.fdAccountID));
       setMigratedAccounts(list);
+      migratedLoadedRef.current = true;
+      return list;
     } catch (err) {
       if (isMountedRef.current) {
         console.error('Error fetching migrated FD accounts', err);
       }
+      return [];
     }
   };
 
@@ -1101,7 +1106,10 @@ const FdOpeningBalanceMigration: React.FC = () => {
       const res = await api.delete(`/FdAccounts/${id}${force ? '?force=true' : ''}`);
       const successMsg = res.data?.message || `मुदत ठेव खाते '${accNo}' यशस्वीरित्या डिलीट केले.`;
       setSuccess(successMsg);
-      await fetchMigratedAccounts();
+      migratedLoadedRef.current = false;
+      if (showMigratedModal) {
+        await fetchMigratedAccounts();
+      }
       fetchNextAccountNo(formData.branchID, formData.fdSchemeID);
       if (editingAccountId === id) {
         resetForm();
@@ -1190,7 +1198,10 @@ const FdOpeningBalanceMigration: React.FC = () => {
     // [RULE-FD-LEGACY-DUP] Validation: Prevent duplicate Old Receipt No under same scheme & branch
     if (formData.legacyAccountNumber && formData.legacyAccountNumber.trim()) {
       const trimmedOldNo = formData.legacyAccountNumber.trim();
-      const duplicateAcc = (Array.isArray(migratedAccounts) ? migratedAccounts : []).find(
+      const accountsForDupCheck = migratedLoadedRef.current
+        ? (Array.isArray(migratedAccounts) ? migratedAccounts : [])
+        : await fetchMigratedAccounts();
+      const duplicateAcc = accountsForDupCheck.find(
         (acc) =>
           Number(acc.fdSchemeID) === Number(formData.fdSchemeID) &&
           (Number(formData.branchID) <= 0 || !acc.branchID || Number(acc.branchID) === Number(formData.branchID)) &&
@@ -1231,7 +1242,10 @@ const FdOpeningBalanceMigration: React.FC = () => {
       }
       invalidateApiCache('/api/Reports');
       resetForm();
-      fetchMigratedAccounts();
+      migratedLoadedRef.current = false;
+      if (showMigratedModal) {
+        fetchMigratedAccounts();
+      }
     } catch (err: any) {
       setError(err.response?.data?.message || err.response?.data || 'माहिती जतन करताना त्रुटी आली.');
     } finally {
@@ -1337,13 +1351,6 @@ const FdOpeningBalanceMigration: React.FC = () => {
   const filteredMaturityTotal = filteredAccounts.reduce((sum, a) => sum + (a.maturityAmount || 0), 0);
   const filteredAccruedTotal = filteredAccounts.reduce((sum, a) => sum + (a.legacyAccruedInt || 0), 0);
 
-  // KPI Calculations
-  const totalDepositAmount = (Array.isArray(migratedAccounts) ? migratedAccounts : []).reduce((sum, a) => sum + (a.depositAmount || 0), 0);
-  const totalAccruedInt = (Array.isArray(migratedAccounts) ? migratedAccounts : []).reduce((sum, a) => sum + (a.legacyAccruedInt || 0), 0);
-  const avgRate = Array.isArray(migratedAccounts) && migratedAccounts.length > 0
-    ? (migratedAccounts.reduce((sum, a) => sum + (a.interestRate || 0), 0) / migratedAccounts.length).toFixed(2)
-    : '0.00';
-
   const selectedCustomer = (Array.isArray(customers) ? customers : []).find((c: any) => 
     Number(c.customerID || c.id || c.customerId) === Number(formData.customerID)
   );
@@ -1431,51 +1438,8 @@ const FdOpeningBalanceMigration: React.FC = () => {
             title="सर्व स्थलांतरित मुदत ठेव यादी पॉप-अप मध्ये पहा"
           >
             <Layers className="w-4 h-4" />
-            <span>📋 नोंदवलेली खाती पहा ({migratedAccounts.length})</span>
+            <span>📋 नोंदवलेली खाती पहा</span>
           </button>
-        </div>
-      </div>
-
-      {/* Summary KPI Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 mb-3">
-        <div className="cbs-card p-2.5 flex items-center gap-2.5">
-          <div className="p-2 bg-orange-50 text-[#9A3412] border border-amber-200 rounded-lg">
-            <Landmark className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-[#7A5243] font-bold uppercase tracking-wider">एकूण स्थलांतरित FD</div>
-            <div className="text-sm font-black text-[#4A1410]">{migratedAccounts.length}</div>
-          </div>
-        </div>
-
-        <div className="cbs-card p-2.5 flex items-center gap-2.5">
-          <div className="p-2 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-lg">
-            <IndianRupee className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-[#7A5243] font-bold uppercase tracking-wider">एकूण ठेव मुद्दल (₹)</div>
-            <div className="text-sm font-black text-emerald-800 font-mono">₹{totalDepositAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
-          </div>
-        </div>
-
-        <div className="cbs-card p-2.5 flex items-center gap-2.5">
-          <div className="p-2 bg-amber-50 text-[#B44814] border border-amber-200 rounded-lg">
-            <Percent className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-[#7A5243] font-bold uppercase tracking-wider">सरासरी व्याजदर</div>
-            <div className="text-sm font-black text-[#4A1410]">{avgRate}% p.a.</div>
-          </div>
-        </div>
-
-        <div className="cbs-card p-2.5 flex items-center gap-2.5">
-          <div className="p-2 bg-amber-50 text-amber-700 border border-amber-200 rounded-lg">
-            <Calendar className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-[#7A5243] font-bold uppercase tracking-wider">साचलेले जुने व्याज (₹)</div>
-            <div className="text-sm font-black text-[#7C2418] font-mono">₹{totalAccruedInt.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
-          </div>
         </div>
       </div>
 

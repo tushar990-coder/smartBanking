@@ -1,8 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
   Receipt, RefreshCw, CheckCircle2, AlertCircle, Plus, RotateCcw, 
-  CheckSquare, FileText, ArrowDownLeft, ArrowUpRight, Calendar, 
-  Search, Printer, Edit2, Trash2, Layers, BookOpen, Building2, 
+  CheckSquare, Search, Printer, Edit2, Trash2, Layers, BookOpen, Building2, 
   CreditCard, UserCheck, X
 } from 'lucide-react';
 import SearchableSelect from './SearchableSelect';
@@ -153,12 +152,21 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
   const [expandedVoucherId, setExpandedVoucherId] = useState<number | null>(null);
   const [printingVoucherId, setPrintingVoucherId] = useState<number | null>(null);
   
-  // List Modal & Search States
+  // List Modal & Search States (Server-side Paginated & Lazy-Loaded)
   const [isListModalOpen, setIsListModalOpen] = useState(false);
+  const [vouchersLoading, setVouchersLoading] = useState(false);
+  const [vouchersTotalCount, setVouchersTotalCount] = useState<number>(0);
   const [listSearchQuery, setListSearchQuery] = useState('');
+  const [debouncedListSearch, setDebouncedListSearch] = useState('');
   const [listTypeFilter, setListTypeFilter] = useState('All');
   const [listPage, setListPage] = useState<number>(1);
-  const [listPageSize, setListPageSize] = useState<number>(100);
+  const [listPageSize, setListPageSize] = useState<number>(50);
+
+  // Lazy-load branch caches to avoid heavy mount requests
+  const loadedCustomerBranchRef = useRef<number | null>(null);
+  const loadedSavingBranchRef = useRef<number | null>(null);
+  const loadedLoanBranchRef = useRef<number | null>(null);
+  const voucherFetchSeqRef = useRef<number>(0);
 
   // 🔒 Core Banking Passing Mode States (तपासणी व मंजुरी मोड)
   const [isPassingMode, setIsPassingMode] = useState(false);
@@ -173,8 +181,6 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
   useEffect(() => {
     if (user?.branchID) {
       setSelectedBranchId(user.branchID);
-      fetchCustomers(user.branchID);
-      fetchSavingAccounts(user.branchID);
     }
   }, [user?.branchID]);
   
@@ -318,14 +324,20 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
     fetchLedgers();
     fetchSavingControlLedgers();
     fetchLoanChargeLedgers();
-    const timer = setTimeout(() => {
-      fetchCustomers(selectedBranchId);
-      fetchSavingAccounts(selectedBranchId);
-      fetchLoanAccountsForCharges(selectedBranchId);
-      fetchVouchers();
-    }, 40);
-    return () => clearTimeout(timer);
   }, []);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedListSearch(listSearchQuery.trim());
+      setListPage(1);
+    }, 250);
+    return () => clearTimeout(t);
+  }, [listSearchQuery]);
+
+  useEffect(() => {
+    if (!isListModalOpen) return;
+    fetchVouchers(listPage, listPageSize, listTypeFilter, debouncedListSearch);
+  }, [isListModalOpen, listPage, listPageSize, listTypeFilter, debouncedListSearch]);
 
   // Check URL params for Passing Mode (उदा. व्हाउचर पासिंग स्क्रीनवरून आलेली तपासणी विनंती)
   useEffect(() => {
@@ -533,13 +545,15 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
     return [];
   };
 
-  const fetchCustomers = async (branchId: number = selectedBranchId) => {
+  const fetchCustomers = async (branchId: number = selectedBranchId, force: boolean = false) => {
+    if (!force && loadedCustomerBranchRef.current === branchId) return;
     try {
       const url = branchId > 0 ? `${CUSTOMER_API}?branchId=${branchId}` : CUSTOMER_API;
       const response = await fetch(url);
       if (response.ok) {
         const data = await response.json();
         setCustomers(Array.isArray(data) ? data : []);
+        loadedCustomerBranchRef.current = branchId;
       }
     } catch (err) {
       console.error(err);
@@ -564,13 +578,15 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
     }
   };
 
-  const fetchSavingAccounts = async (branchId: number = selectedBranchId) => {
+  const fetchSavingAccounts = async (branchId: number = selectedBranchId, force: boolean = false) => {
+    if (!force && loadedSavingBranchRef.current === branchId) return;
     try {
       const url = branchId > 0 ? `${SAVING_ACCOUNTS_API}?branchId=${branchId}` : SAVING_ACCOUNTS_API;
       const response = await fetch(url);
       if (response.ok) {
         const data = await response.json();
         setSavingAccounts(Array.isArray(data) ? data : []);
+        loadedSavingBranchRef.current = branchId;
       }
     } catch (err) {
       console.error('Failed to fetch saving accounts', err);
@@ -591,7 +607,8 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
     }
   };
 
-  const fetchLoanAccountsForCharges = async (branchId: number = selectedBranchId) => {
+  const fetchLoanAccountsForCharges = async (branchId: number = selectedBranchId, force: boolean = false) => {
+    if (!force && loadedLoanBranchRef.current === branchId) return;
     try {
       const url = branchId > 0
         ? `/api/LoanAccounts?branchId=${branchId}&status=Active&lightweight=true`
@@ -600,21 +617,48 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
       if (response.ok) {
         const data = await response.json();
         setLoanAccountsForCharges(Array.isArray(data) ? data : []);
+        loadedLoanBranchRef.current = branchId;
       }
     } catch (err) {
       console.error('Failed to fetch loan accounts for charge link', err);
     }
   };
 
-  const fetchVouchers = async () => {
+  const fetchVouchers = async (
+    page: number = listPage,
+    pageSize: number = listPageSize,
+    typeFilter: string = listTypeFilter,
+    searchQuery: string = debouncedListSearch
+  ) => {
+    const seq = ++voucherFetchSeqRef.current;
+    setVouchersLoading(true);
     try {
-      const response = await fetch(`${API_URL}?pageSize=0`);
+      const params = new URLSearchParams();
+      params.set('page', String(Math.max(1, page)));
+      params.set('pageSize', String(pageSize > 0 ? pageSize : 50));
+      if (typeFilter && typeFilter !== 'All') {
+        params.set('voucherType', typeFilter);
+      }
+      if (searchQuery) {
+        params.set('search', searchQuery);
+      }
+      const response = await fetch(`${API_URL}?${params.toString()}`);
+      if (seq !== voucherFetchSeqRef.current) return;
       if (response.ok) {
         const data = await response.json();
-        setVouchers(Array.isArray(data) ? data : []);
+        const rows = Array.isArray(data) ? data : [];
+        setVouchers(rows);
+        const totalHdr = Number(response.headers.get('X-Total-Count'));
+        setVouchersTotalCount(Number.isFinite(totalHdr) && totalHdr >= 0 ? totalHdr : rows.length);
       }
     } catch (err) {
-      console.error(err);
+      if (seq === voucherFetchSeqRef.current) {
+        console.error(err);
+      }
+    } finally {
+      if (seq === voucherFetchSeqRef.current) {
+        setVouchersLoading(false);
+      }
     }
   };
 
@@ -676,9 +720,18 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
     const newBranchId = parseInt(e.target.value);
     setSelectedBranchId(newBranchId);
     fetchNextVoucherNo(voucherType, newBranchId);
-    fetchCustomers(newBranchId);
-    fetchSavingAccounts(newBranchId);
-    fetchLoanAccountsForCharges(newBranchId);
+    loadedCustomerBranchRef.current = null;
+    loadedSavingBranchRef.current = null;
+    loadedLoanBranchRef.current = null;
+    setCustomers([]);
+    setSavingAccounts([]);
+    setLoanAccountsForCharges([]);
+    if (details.some(d => !d.isLocked && isSavingControlLedger(d.ledgerID))) {
+      fetchSavingAccounts(newBranchId, true);
+    }
+    if (details.some(d => !d.isLocked && isLoanControlLedger(d.ledgerID))) {
+      fetchLoanAccountsForCharges(newBranchId, true);
+    }
 
     // शाखा बदलल्यावर मागील शाखेची बचत, कर्ज व खातेदार लिंक काढून टाका (Same-Branch सुरक्षा)
     setDetails(prev =>
@@ -751,6 +804,7 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
     }
 
     const savLId = defaultSavingControlLedgerId;
+    fetchSavingAccounts(selectedBranchId);
     const savLedger = savLId > 0 ? ledgers.find(l => l.ledgerID === savLId) : undefined;
     const existingDrRows = details
       .filter(d => !d.isLocked && d.drCr === 'Dr' && d.ledgerID > 0)
@@ -786,6 +840,7 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
 
   const handleAddSavingTransferRow = () => {
     const savLId = defaultSavingControlLedgerId;
+    fetchSavingAccounts(selectedBranchId);
     const savLedger = savLId > 0 ? ledgers.find(l => l.ledgerID === savLId) : undefined;
     const curDr = details.filter(d => d.drCr === 'Dr').reduce((s, d) => s + (Number(d.amount) || 0), 0);
     const curCr = details.filter(d => d.drCr === 'Cr').reduce((s, d) => s + (Number(d.amount) || 0), 0);
@@ -818,6 +873,7 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
     }
 
     const defaultLoanLId = loanChargeControlLedgerIds[0] || 0;
+    fetchLoanAccountsForCharges(selectedBranchId);
     const defaultLoanLedger = defaultLoanLId > 0 ? ledgers.find(l => l.ledgerID === defaultLoanLId) : undefined;
     const preferredIncome =
       dynamicIncomeLedgers.find(l => (l.ledgerName || '').includes('इतर उत्पन्न') || (l.ledgerName || '').toLowerCase().includes('other income')) ||
@@ -1092,10 +1148,16 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
 
     if (lId > 0) {
       fetchLedgerBalanceAndPath(lId, index, targetRowId);
+      if (isSavingControlLedger(lId)) {
+        fetchSavingAccounts(selectedBranchId);
+      } else if (isLoanControlLedger(lId)) {
+        fetchLoanAccountsForCharges(selectedBranchId);
+      }
     }
   };
 
   const handleAddCustomerAllocation = (rowIndex: number) => {
+    fetchCustomers(selectedBranchId);
     setDetails(prev => {
       const row = prev[rowIndex];
       if (!row || row.isLocked) return prev;
@@ -1483,7 +1545,9 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
       if (response.ok) {
         alert(editingVoucherId ? "व्हाउचर यशस्वीरित्या अपडेट झाले!" : "व्हाउचर यशस्वीरित्या सेव्ह झाले!");
         cancelEdit();
-        fetchVouchers();
+        if (isListModalOpen) {
+          fetchVouchers();
+        }
       } else {
         alert(resData?.message || resData || "व्हाउचर सेव्ह करण्यात त्रुटी आली.");
       }
@@ -1499,12 +1563,19 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
     setVoucherDate(v.voucherDate.split('T')[0]);
     setVoucherType(v.voucherType);
     setNarration(v.narration || '');
+    const editBranchId = Number((v as any).branchID || selectedBranchId);
     if ((v as any).branchID) {
       setSelectedBranchId((v as any).branchID);
-      if ((v as any).branchID !== selectedBranchId) {
-        fetchCustomers((v as any).branchID);
-        fetchSavingAccounts((v as any).branchID);
-      }
+    }
+    const vDetailsList = v.voucherDetails || [];
+    if (vDetailsList.some(vd => Boolean(vd.savingAccountID ?? (vd as any).SavingAccountID) || isSavingControlLedger(vd.ledgerID))) {
+      fetchSavingAccounts(editBranchId);
+    }
+    if (vDetailsList.some(vd => Boolean(vd.chargeLoanAccountID ?? (vd as any).ChargeLoanAccountID) || isLoanControlLedger(vd.ledgerID))) {
+      fetchLoanAccountsForCharges(editBranchId);
+    }
+    if (vDetailsList.some(vd => Boolean(vd.customerID || vd.customer?.customerID || vd.member?.customerID) && !vd.savingAccountID && !vd.chargeLoanAccountID)) {
+      fetchCustomers(editBranchId);
     }
 
     const cashLId = getCashLedger(ledgers, (v as any).branchID || selectedBranchId, branches);
@@ -1662,48 +1733,12 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
     else setExpandedVoucherId(id);
   };
 
-  const filteredVouchers = vouchers.filter(v => {
-    const matchesType = listTypeFilter === 'All' || v.voucherType === listTypeFilter;
-    const q = listSearchQuery.trim().toLowerCase();
-    if (!q) return matchesType;
-
-    const dateStr = new Date(v.voucherDate).toLocaleDateString('en-GB');
-    const branchName = (v as any).branch?.branchName || '';
-    const matchNo = (v.voucherNo || '').toLowerCase().includes(q);
-    const matchType = (v.voucherType || '').toLowerCase().includes(q);
-    const matchNarration = (v.narration || '').toLowerCase().includes(q);
-    const matchAmount = (v.totalAmount || 0).toString().includes(q);
-    const matchDate = dateStr.includes(q);
-    const matchBranch = branchName.toLowerCase().includes(q);
-
-    const matchLedger = v.voucherDetails?.some(vd => {
-      const cust = vd.customer || vd.member?.customer;
-      const custStr = cust
-        ? `${cust.cifNo || ''} ${cust.legacyCustomerNo || ''} ${cust.firstName || ''} ${cust.middleName || ''} ${cust.lastName || ''}`.toLowerCase()
-        : '';
-      const savStr = vd.savingAccount
-        ? `${vd.savingAccount.accountNo || ''} ${vd.savingAccount.oldAccountNo || ''} ${vd.savingAccount.previousAccountNo || ''} ${vd.savingAccount.legacyAccountNumber || ''}`.toLowerCase()
-        : '';
-      return (vd.ledger?.ledgerName || '').toLowerCase().includes(q) || custStr.includes(q) || savStr.includes(q);
-    });
-
-    return matchesType && (matchNo || matchType || matchNarration || matchAmount || matchDate || matchBranch || matchLedger);
-  });
-
-  const totalVoucherPages = listPageSize === 0 ? 1 : Math.max(1, Math.ceil(filteredVouchers.length / listPageSize));
+  const totalVoucherPages = Math.max(1, Math.ceil(vouchersTotalCount / Math.max(1, listPageSize)));
   const safeVoucherPage = Math.min(listPage, totalVoucherPages);
-  const paginatedVouchers = listPageSize === 0
-    ? filteredVouchers
-    : filteredVouchers.slice((safeVoucherPage - 1) * listPageSize, safeVoucherPage * listPageSize);
 
   if (printingVoucherId) {
     return <VoucherPrint voucherId={printingVoucherId} onBack={() => setPrintingVoucherId(null)} />;
   }
-
-  const todayStr = user?.businessDate ? user.businessDate.split('T')[0] : new Date().toISOString().split('T')[0];
-  const receiptCount = vouchers.filter(v => v.voucherType === 'Receipt').length;
-  const paymentCount = vouchers.filter(v => v.voucherType === 'Payment').length;
-  const todayCount = vouchers.filter(v => (v.voucherDate || '').startsWith(todayStr)).length;
 
   const labelClass = "block text-[11px] font-bold text-gray-700 mb-0.5";
   const inputClass = "w-full text-[11px] border border-gray-300 rounded-sm px-2 py-1 focus:ring-1 focus:ring-primary focus:border-primary focus:outline-none bg-white text-gray-900 font-medium transition duration-150 h-[28px]";
@@ -1792,53 +1827,8 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
               title="नोंदणीकृत व्हाउचर्स यादी पहा"
             >
               <Layers className="w-3.5 h-3.5" />
-              <span>📋 व्हाउचर्स यादी ({vouchers.length})</span>
+              <span>📋 व्हाउचर्स यादी पहा</span>
             </button>
-          </div>
-        </div>
-      )}
-
-      {/* 📊 2. SUMMARY KPI CARDS */}
-      {!isPassingMode && (
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
-          <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-            <div className="p-2 bg-primary/10 text-primary border border-primary/20 rounded">
-              <FileText className="w-4 h-4" />
-            </div>
-            <div>
-              <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">एकूण व्हाउचर्स</div>
-              <div className="text-sm font-black text-gray-900">{vouchers.length}</div>
-            </div>
-          </div>
-
-          <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-            <div className="p-2 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded">
-              <ArrowDownLeft className="w-4 h-4" />
-            </div>
-            <div>
-              <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">रिसिप्ट नोंदी (Receipts)</div>
-              <div className="text-sm font-black text-emerald-800">{receiptCount}</div>
-            </div>
-          </div>
-
-          <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-            <div className="p-2 bg-rose-50 text-rose-700 border border-rose-200 rounded">
-              <ArrowUpRight className="w-4 h-4" />
-            </div>
-            <div>
-              <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">पेमेंट नोंदी (Payments)</div>
-              <div className="text-sm font-black text-rose-800">{paymentCount}</div>
-            </div>
-          </div>
-
-          <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-            <div className="p-2 bg-amber-50 text-amber-700 border border-amber-200 rounded">
-              <Calendar className="w-4 h-4" />
-            </div>
-            <div>
-              <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">आजच्या नोंदी (Today)</div>
-              <div className="text-sm font-black text-amber-800">{todayCount}</div>
-            </div>
           </div>
         </div>
       )}
@@ -2513,7 +2503,7 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
                   <span>नोंदवलेले व्हाउचर्स यादी (Registered Vouchers Directory)</span>
                 </span>
                 <span className="bg-white/20 text-white text-[10px] px-2 py-0.5 rounded-full font-bold">
-                  {filteredVouchers.length} / {vouchers.length}
+                  {vouchersLoading ? '...' : `${vouchersTotalCount} नोंदी`}
                 </span>
               </div>
               <button 
@@ -2573,11 +2563,11 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
                   }}
                   className="border border-gray-300 px-2 py-1 rounded-sm text-[11px] focus:outline-none focus:border-primary bg-white h-[28px] font-bold text-primary"
                 >
+                  <option value={25}>25</option>
                   <option value={50}>50</option>
                   <option value={100}>100</option>
                   <option value={200}>200</option>
                   <option value={500}>500</option>
-                  <option value={0}>सर्व ({filteredVouchers.length})</option>
                 </select>
               </div>
             </div>
@@ -2598,14 +2588,20 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-amber-100 bg-white">
-                    {paginatedVouchers.length === 0 ? (
+                    {vouchersLoading ? (
+                      <tr>
+                        <td colSpan={7} className="p-8 text-center text-gray-500 font-bold">
+                          व्हाउचर्स यादी लोड होत आहे...
+                        </td>
+                      </tr>
+                    ) : vouchers.length === 0 ? (
                       <tr>
                         <td colSpan={7} className="p-8 text-center text-gray-400 italic">
                           कोणतेही व्हाउचर सापडले नाही.
                         </td>
                       </tr>
                     ) : (
-                      paginatedVouchers.map(v => (
+                      vouchers.map(v => (
                         <React.Fragment key={v.voucherID}>
                           <tr className="hover:bg-amber-50/60 cursor-pointer transition-colors" onClick={() => toggleVoucher(v.voucherID)}>
                             <td className="px-2 py-1 border-r border-gray-200 text-left text-gray-700 font-bold align-middle">
@@ -2772,17 +2768,15 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
               <span>
                 दाखवत आहे:{' '}
                 <strong className="text-slate-900">
-                  {filteredVouchers.length === 0
+                  {vouchersTotalCount === 0
                     ? 0
-                    : listPageSize === 0
-                      ? `1 ते ${filteredVouchers.length}`
-                      : `${(safeVoucherPage - 1) * listPageSize + 1} ते ${Math.min(safeVoucherPage * listPageSize, filteredVouchers.length)}`}
+                    : `${(safeVoucherPage - 1) * listPageSize + 1} ते ${Math.min(safeVoucherPage * listPageSize, vouchersTotalCount)}`}
                 </strong>{' '}
-                (एकूण व्हाउचर्स: <strong className="text-primary">{filteredVouchers.length}</strong>)
+                (एकूण व्हाउचर्स: <strong className="text-primary">{vouchersTotalCount}</strong>)
               </span>
 
               <div className="flex items-center gap-1.5">
-                {listPageSize > 0 && totalVoucherPages > 1 && (
+                {totalVoucherPages > 1 && (
                   <>
                     <button
                       type="button"

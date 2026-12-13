@@ -19,7 +19,6 @@ import {
   X,
   List,
   Percent,
-  IndianRupee,
   Edit2,
   Trash2,
   ArrowLeft,
@@ -61,12 +60,10 @@ const SavingOpeningBalance: React.FC = () => {
   const [success, setSuccess] = useState('');
   const [showMigratedModal, setShowMigratedModal] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [migratedAccounts, setMigratedAccounts] = useState<any[]>(() =>
-    getCachedMasterArray<any>('/api/SavingAccounts').filter((a: any) => a.isLegacyAccount)
-  );
-  const [allSavingAccounts, setAllSavingAccounts] = useState<any[]>(
-    () => getCachedMasterArray<any>('/api/SavingAccounts')
-  );
+  const [migratedAccounts, setMigratedAccounts] = useState<any[]>([]);
+  const [customerSavingAccounts, setCustomerSavingAccounts] = useState<any[]>([]);
+  const [editAccountNo, setEditAccountNo] = useState<string>('');
+  const migratedAccountsLoadedRef = useRef<boolean>(false);
   const [showDuplicateConfirmModal, setShowDuplicateConfirmModal] = useState(false);
   const [confirmedCustomerID, setConfirmedCustomerID] = useState<number | null>(null);
   const isHOUser = isHeadOfficeUser(user);
@@ -170,13 +167,33 @@ const SavingOpeningBalance: React.FC = () => {
     const timer = setTimeout(() => {
       if (!isMountedRef.current) return;
       fetchCustomers();
-      fetchMigratedAccounts();
     }, 40);
     return () => {
       isMountedRef.current = false;
       clearTimeout(timer);
     };
   }, []);
+
+  useEffect(() => {
+    const cid = Number(formData.customerID || 0);
+    if (!cid || cid <= 0) {
+      setCustomerSavingAccounts([]);
+      return;
+    }
+    let cancelled = false;
+    axios.get(`${API_URL}/SavingAccounts?customerId=${cid}`)
+      .then((res) => {
+        if (!cancelled && isMountedRef.current) {
+          setCustomerSavingAccounts(safeArray(res.data));
+        }
+      })
+      .catch(() => {
+        if (!cancelled && isMountedRef.current) {
+          setCustomerSavingAccounts([]);
+        }
+      });
+    return () => { cancelled = true; };
+  }, [formData.customerID]);
 
   useEffect(() => {
     if (formData.branchID) {
@@ -234,9 +251,9 @@ const SavingOpeningBalance: React.FC = () => {
       const response = await axios.get(`${API_URL}/SavingAccounts`);
       if (!isMountedRef.current) return;
       const list = safeArray(response.data);
-      setAllSavingAccounts(list);
       const legacyOnly = list.filter((a: any) => a.isLegacyAccount);
       setMigratedAccounts(legacyOnly);
+      migratedAccountsLoadedRef.current = true;
     } catch (err) {
       if (isMountedRef.current) {
         console.error('Error fetching migrated accounts', err);
@@ -319,6 +336,7 @@ const SavingOpeningBalance: React.FC = () => {
   const handleStartEdit = (account: any) => {
     setIsEditMode(true);
     setEditAccountId(account.savingAccountID);
+    setEditAccountNo(account.accountNo || '');
     setConfirmedCustomerID(account.customerID);
 
     const jointIds = (account.jointHolders || []).map((jh: any) => jh.customerID || jh.customerId).filter(Boolean);
@@ -370,7 +388,10 @@ const SavingOpeningBalance: React.FC = () => {
       setLoading(true);
       await axios.delete(`${API_URL}/SavingAccounts/${id}`);
       setSuccess(`बचत खाते '${accNo}' यशस्वीरीत्या हटवले.`);
-      await fetchMigratedAccounts();
+      migratedAccountsLoadedRef.current = false;
+      if (showMigratedModal) {
+        await fetchMigratedAccounts();
+      }
       fetchNextAccountNo(formData.branchID);
       if (editAccountId === id) {
         resetForm();
@@ -386,6 +407,7 @@ const SavingOpeningBalance: React.FC = () => {
   const resetForm = () => {
     setIsEditMode(false);
     setEditAccountId(null);
+    setEditAccountNo('');
     setConfirmedCustomerID(null);
     setJointHolderCustomerIDs([]);
     setSelectedJointCustomerID(null);
@@ -443,7 +465,7 @@ const SavingOpeningBalance: React.FC = () => {
 
     // Check duplicate account
     if (!isEditMode && confirmedCustomerID !== Number(formData.customerID)) {
-      const existing = safeArray(allSavingAccounts).filter((a: any) => 
+      const existing = safeArray(customerSavingAccounts).filter((a: any) => 
         resolvedCustomerId > 0 && a.customerID === resolvedCustomerId
       );
       if (existing.length > 0) {
@@ -492,7 +514,10 @@ const SavingOpeningBalance: React.FC = () => {
       }
 
       resetForm();
-      await fetchMigratedAccounts();
+      migratedAccountsLoadedRef.current = false;
+      if (showMigratedModal) {
+        await fetchMigratedAccounts();
+      }
       fetchNextAccountNo(formData.branchID);
     } catch (err: any) {
       console.error('Error saving saving opening balance', err);
@@ -579,7 +604,7 @@ const SavingOpeningBalance: React.FC = () => {
     return null;
   }, [formData.customerID, customers]);
 
-  const existingCustomerAccounts = safeArray(allSavingAccounts).filter((a: any) => {
+  const existingCustomerAccounts = safeArray(customerSavingAccounts).filter((a: any) => {
     if (a.savingAccountID === editAccountId) return false;
     if (formData.customerID && a.customerID === Number(formData.customerID)) return true;
     return false;
@@ -613,14 +638,6 @@ const SavingOpeningBalance: React.FC = () => {
 
   const filteredOpeningTotal = filteredMigrated.reduce((s, a) => s + Number(a.openingBalance || 0), 0);
   const filteredCurrentTotal = filteredMigrated.reduce((s, a) => s + Number(a.currentBalance ?? a.openingBalance ?? 0), 0);
-
-  // KPI Calculations
-  const safeMigrated = safeArray(migratedAccounts);
-  const totalMigratedBalance = safeMigrated.reduce((sum, a) => sum + (a.openingBalance || 0), 0);
-  const activeCount = safeMigrated.filter(a => a.status === 'Active').length;
-  const avgRate = safeMigrated.length > 0
-    ? (safeMigrated.reduce((sum, a) => sum + (a.interestRate || 4), 0) / safeMigrated.length).toFixed(2)
-    : '4.00';
 
   return (
     <div className="p-2.5 sm:p-3.5 max-w-6xl mx-auto min-h-full flex flex-col cbs-page-canvas text-[11px] font-sans">
@@ -686,51 +703,8 @@ const SavingOpeningBalance: React.FC = () => {
             title="सर्व स्थलांतरित बचत खाती यादी पॉप-अप मध्ये पहा"
           >
             <Layers className="w-4 h-4" />
-            <span>📋 नोंदवलेली खाती पहा ({migratedAccounts.length})</span>
+            <span>📋 नोंदवलेली खाती पहा</span>
           </button>
-        </div>
-      </div>
-
-      {/* Summary KPI Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 mb-3">
-        <div className="cbs-card p-2.5 flex items-center gap-2.5">
-          <div className="p-2 bg-orange-50 text-[#9A3412] border border-amber-200 rounded-lg">
-            <Wallet className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-[#7A5243] font-bold uppercase tracking-wider">एकूण स्थलांतरित खाती</div>
-            <div className="text-sm font-black text-[#4A1410]">{migratedAccounts.length}</div>
-          </div>
-        </div>
-
-        <div className="cbs-card p-2.5 flex items-center gap-2.5">
-          <div className="p-2 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-lg">
-            <IndianRupee className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-[#7A5243] font-bold uppercase tracking-wider">एकूण सुरुवातीची शिल्लक</div>
-            <div className="text-sm font-black text-emerald-800 font-mono">₹{totalMigratedBalance.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
-          </div>
-        </div>
-
-        <div className="cbs-card p-2.5 flex items-center gap-2.5">
-          <div className="p-2 bg-amber-50 text-[#B44814] border border-amber-200 rounded-lg">
-            <Percent className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-[#7A5243] font-bold uppercase tracking-wider">सरासरी व्याजदर</div>
-            <div className="text-sm font-black text-[#4A1410]">{avgRate}% p.a.</div>
-          </div>
-        </div>
-
-        <div className="cbs-card p-2.5 flex items-center gap-2.5">
-          <div className="p-2 bg-amber-50 text-amber-700 border border-amber-200 rounded-lg">
-            <CheckCircle className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-[#7A5243] font-bold uppercase tracking-wider">सक्रिय खाती (Active)</div>
-            <div className="text-sm font-black text-[#7C2418]">{activeCount}</div>
-          </div>
         </div>
       </div>
 
@@ -792,7 +766,7 @@ const SavingOpeningBalance: React.FC = () => {
                   </label>
                   <div className="flex items-center h-[28px] px-2 bg-amber-50/70 border border-amber-200 rounded-md font-mono font-bold text-xs text-[#7C2418] shadow-2xs">
                     {isEditMode
-                      ? (safeArray(allSavingAccounts).find(a => a.savingAccountID === editAccountId)?.accountNo || 'नोंद झालेले')
+                      ? (editAccountNo || 'नोंद झालेले')
                       : (nextAccountNoPreview || 'HO10100001')}
                     <span className="ml-auto text-[9px] text-[#8C5E4F] font-sans font-normal">
                       {isEditMode ? '(अद्ययावत)' : '(ऑटो जनरेट)'}

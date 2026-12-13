@@ -17,7 +17,6 @@ import {
   X,
   Plus,
   IndianRupee,
-  Percent,
   Calendar,
   UserCheck,
   BookOpen
@@ -161,7 +160,9 @@ export default function RdOpeningBalanceMigration() {
       setModalMessage(delMsg);
       setModalIsSuccess(true);
       setDeleteTarget(null);
-      fetchMigratedAccounts();
+      if (showMigratedModal) {
+        fetchMigratedAccounts();
+      }
       fetchNextAccountNo(formData.branchID || 1, formData.rdSchemeID);
       if (editingAccountId === id) {
         resetForm(true);
@@ -220,7 +221,6 @@ export default function RdOpeningBalanceMigration() {
             const mRaw = mRes.data;
             const mList = Array.isArray(mRaw) ? mRaw : (Array.isArray(mRaw?.value) ? mRaw.value : (Array.isArray(mRaw?.data) ? mRaw.data : []));
             setCustomers(mList);
-            fetchMigratedAccounts();
 
             const params = new URLSearchParams(window.location.search);
             const customerIdStr = params.get('customerId') || params.get('memberId');
@@ -570,7 +570,9 @@ export default function RdOpeningBalanceMigration() {
       resetForm(true);
       setMessage(successMsg);
       setIsSuccess(true);
-      fetchMigratedAccounts();
+      if (showMigratedModal) {
+        fetchMigratedAccounts();
+      }
       fetchNextAccountNo(formData.branchID || 1, formData.rdSchemeID);
 
       if (formContainerRef.current) {
@@ -677,13 +679,6 @@ export default function RdOpeningBalanceMigration() {
   const filteredCurrentTotal = filteredAccounts.reduce((s, a) => s + Number(a.totalDepositedAmount || 0), 0);
   const filteredMaturityTotal = filteredAccounts.reduce((s, a) => s + Number(a.maturityAmount || 0), 0);
 
-  // KPI Calculations (strictly based on immutable 31/03 opening balance)
-  const totalDeposited = migratedAccounts.reduce((sum, a) => sum + getRdOpeningAmount(a), 0);
-  const totalAccrued = migratedAccounts.reduce((sum, a) => sum + (a.legacyAccruedInt || 0), 0);
-  const avgRate = migratedAccounts.length > 0
-    ? (migratedAccounts.reduce((sum, a) => sum + (a.interestRate || 0), 0) / migratedAccounts.length).toFixed(2)
-    : '0.00';
-
   const labelClass = 'block text-[11px] font-bold text-[#5A1A14] mb-0.5';
   const inputClass = 'w-full text-[11px] border border-amber-300/80 rounded-md px-2 py-1 focus:ring-2 focus:ring-[#B44814]/20 focus:border-[#B44814] focus:outline-none bg-white text-[#4A1410] font-medium transition duration-150 h-[28px]';
 
@@ -753,51 +748,8 @@ export default function RdOpeningBalanceMigration() {
             title="सर्व स्थलांतरित आरडी यादी पॉप-अप मध्ये पहा"
           >
             <Layers className="w-4 h-4" />
-            <span>📋 नोंदवलेली खाती पहा ({migratedAccounts.length})</span>
+            <span>📋 नोंदवलेली खाती पहा</span>
           </button>
-        </div>
-      </div>
-
-      {/* Summary KPI Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 mb-3">
-        <div className="cbs-card p-2.5 flex items-center gap-2.5">
-          <div className="p-2 bg-orange-50 text-[#9A3412] border border-amber-200 rounded-lg">
-            <Repeat className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-[#7A5243] font-bold uppercase tracking-wider">एकूण स्थलांतरित RD</div>
-            <div className="text-sm font-black text-[#4A1410]">{migratedAccounts.length}</div>
-          </div>
-        </div>
-
-        <div className="cbs-card p-2.5 flex items-center gap-2.5">
-          <div className="p-2 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-lg">
-            <IndianRupee className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-[#7A5243] font-bold uppercase tracking-wider">एकूण जमा मुद्दल (₹)</div>
-            <div className="text-sm font-black text-emerald-800 font-mono">₹{totalDeposited.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
-          </div>
-        </div>
-
-        <div className="cbs-card p-2.5 flex items-center gap-2.5">
-          <div className="p-2 bg-amber-50 text-[#B44814] border border-amber-200 rounded-lg">
-            <Percent className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-[#7A5243] font-bold uppercase tracking-wider">सरासरी व्याजदर</div>
-            <div className="text-sm font-black text-[#4A1410]">{avgRate}% p.a.</div>
-          </div>
-        </div>
-
-        <div className="cbs-card p-2.5 flex items-center gap-2.5">
-          <div className="p-2 bg-amber-50 text-amber-700 border border-amber-200 rounded-lg">
-            <Calendar className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">साचलेले जुने व्याज (₹)</div>
-            <div className="text-sm font-black text-amber-800">₹{totalAccrued.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
-          </div>
         </div>
       </div>
 

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Wallet, Search, PlusCircle, Save, Trash2, RefreshCw, BookOpen, Layers, ArrowUpRight, ArrowDownLeft, AlertCircle } from 'lucide-react';
+import { Wallet, Search, PlusCircle, Save, Trash2, RefreshCw, BookOpen, Layers, AlertCircle } from 'lucide-react';
 import MemberSearchSelect, { MemberOption } from './common/MemberSearchSelect';
 import { useOpeningBalanceLock } from '../hooks/useOpeningBalanceLock';
 import OpeningBalanceLockBanner from './OpeningBalanceLockBanner';
@@ -263,39 +263,6 @@ export default function MemberOpeningBalanceForm() {
             <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
             <span>{isSyncing ? 'सिंक होत आहे...' : 'लेजर सिंक करा'}</span>
           </button>
-        </div>
-      </div>
-
-      {/* Summary KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
-        <div className="bg-white p-3 rounded-lg border border-slate-200 shadow-xs flex items-center justify-between">
-          <div>
-            <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">एकूण नोंदी</span>
-            <span className="text-lg font-black text-slate-800">{filteredBalances.length}</span>
-          </div>
-          <div className="p-2 bg-amber-50 text-[#B44814] rounded-md">
-            <Layers className="w-5 h-5" />
-          </div>
-        </div>
-
-        <div className="bg-white p-3 rounded-lg border border-slate-200 shadow-xs flex items-center justify-between">
-          <div>
-            <span className="text-[11px] font-bold text-emerald-600 uppercase tracking-wider block">एकूण येणे बाकी (Total Dr)</span>
-            <span className="text-lg font-black text-emerald-700">₹ {totalDrAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
-          </div>
-          <div className="p-2 bg-emerald-50 text-emerald-600 rounded-md">
-            <ArrowUpRight className="w-5 h-5" />
-          </div>
-        </div>
-
-        <div className="bg-white p-3 rounded-lg border border-slate-200 shadow-xs flex items-center justify-between">
-          <div>
-            <span className="text-[11px] font-bold text-amber-600 uppercase tracking-wider block">एकूण देणे बाकी (Total Cr)</span>
-            <span className="text-lg font-black text-amber-700">₹ {totalCrAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
-          </div>
-          <div className="p-2 bg-amber-50 text-amber-600 rounded-md">
-            <ArrowDownLeft className="w-5 h-5" />
-          </div>
         </div>
       </div>
 

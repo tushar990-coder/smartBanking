@@ -15,7 +15,6 @@ import {
   X,
   Plus,
   IndianRupee,
-  Percent,
   Calendar,
   UserCheck,
   BookOpen,
@@ -110,7 +109,6 @@ export default function PigmyOpeningBalance() {
   useEffect(() => {
     fetchMasters();
     const timer = setTimeout(() => {
-      fetchMigratedAccounts();
       fetchGlReconciliation();
     }, 40);
     return () => clearTimeout(timer);
@@ -137,7 +135,11 @@ export default function PigmyOpeningBalance() {
       setReconciling(true);
       const res = await api.post('/api/PigmyAccounts/SyncAllGlOpeningBalances');
       toast.success(res.data?.message || 'पिग्मी खतावणी यशस्वीरीत्या सिंक झाली!');
-      await Promise.all([fetchGlReconciliation(), fetchMigratedAccounts()]);
+      if (showMigratedModal) {
+        await Promise.all([fetchGlReconciliation(), fetchMigratedAccounts()]);
+      } else {
+        await fetchGlReconciliation();
+      }
     } catch (error: any) {
       toast.error(error.response?.data?.message || 'सिंक करताना त्रुटी आली.');
     } finally {
@@ -397,7 +399,9 @@ export default function PigmyOpeningBalance() {
           openingDate: formData.openingDate
         });
         toast.success(`पिग्मी खाते यशस्वीरीत्या स्थलांतरित झाले! खाते क्र.: ${displayAccNo}`);
-        fetchMigratedAccounts();
+        if (showMigratedModal) {
+          fetchMigratedAccounts();
+        }
       }
 
       resetForm();
@@ -707,7 +711,11 @@ export default function PigmyOpeningBalance() {
       toast.success(res.data?.message || 'पिग्मी खाती यशस्वीरीत्या आयात झाली!');
       setShowImportModal(false);
       setExcelImportPreview(null);
-      await Promise.all([fetchMigratedAccounts(), fetchGlReconciliation()]);
+      if (showMigratedModal) {
+        await Promise.all([fetchMigratedAccounts(), fetchGlReconciliation()]);
+      } else {
+        await fetchGlReconciliation();
+      }
     } catch (err: any) {
       const msg = err.response?.data?.message || err.response?.data || 'एक्सेल आयात करताना त्रुटी आली.';
       toast.error(msg, { duration: 6000 });
@@ -761,10 +769,6 @@ export default function PigmyOpeningBalance() {
 
   const filteredOpeningTotal = filteredAccounts.reduce((s, a) => s + Number(a.openingBalance ?? 0), 0);
   const filteredCurrentTotal = filteredAccounts.reduce((s, a) => s + Number(a.totalDepositedAmount ?? 0), 0);
-
-  // KPI Calculations (strictly immutable Opening Balance, never falling back to live TotalDepositedAmount)
-  const totalBalance = migratedAccounts.reduce((sum, a) => sum + Number(a.openingBalance ?? 0), 0);
-  const activeAgentsCount = new Set(migratedAccounts.map(a => a.pigmyAgentID).filter(Boolean)).size;
 
   const labelClass = 'block text-[11px] font-bold text-[#5A1A14] mb-0.5';
   const inputClass = 'w-full text-[11px] border border-amber-300/80 rounded-md px-2 py-1 focus:ring-2 focus:ring-[#B44814]/20 focus:border-[#B44814] focus:outline-none bg-white text-[#4A1410] font-medium transition duration-150 h-[28px]';
@@ -860,53 +864,8 @@ export default function PigmyOpeningBalance() {
             title="सर्व स्थलांतरित पिग्मी यादी पॉप-अप मध्ये पहा"
           >
             <Layers className="w-4 h-4" />
-            <span>📋 नोंदवलेली खाती पहा ({migratedAccounts.length})</span>
+            <span>📋 नोंदवलेली खाती पहा</span>
           </button>
-        </div>
-      </div>
-
-      {/* Summary KPI Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-primary/10 text-primary border border-primary/20 rounded">
-            <Coins className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">एकूण स्थलांतरित पिग्मी</div>
-            <div className="text-sm font-black text-gray-900">{migratedAccounts.length}</div>
-          </div>
-        </div>
-
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded">
-            <IndianRupee className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">एकूण आरंभिक शिल्लक</div>
-            <div className="text-sm font-black text-emerald-800">₹{totalBalance.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
-          </div>
-        </div>
-
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-orange-50 text-[#9A3412] border border-amber-200 rounded">
-            <User className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">सक्रिय एजंट्स (Active Agents)</div>
-            <div className="text-sm font-black text-[#4A1410]">{activeAgentsCount}</div>
-          </div>
-        </div>
-
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-amber-50 text-amber-700 border border-amber-200 rounded">
-            <Calendar className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">आर्थिक वर्ष व शिल्लक तारीख</div>
-            <div className="text-xs font-black text-amber-800">
-              {formData.financialYear} {formData.asOfDate ? `(${formData.asOfDate.split('-').reverse().join('/')} अखेर)` : ''}
-            </div>
-          </div>
         </div>
       </div>
 

@@ -690,10 +690,10 @@ export default function BranchLedgerOpeningMaster({ initialBranchId }: BranchLed
         </div>
       )}
 
-      {/* 📊 2. SELECTOR & KPI SUMMARY BAR */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 mb-3">
-        {/* Selector Card (4 cols) */}
-        <div className="lg:col-span-4 bg-white p-3 rounded-sm border border-slate-200 shadow-xs flex flex-col justify-between">
+      {/* 📊 2. BRANCH & FINANCIAL YEAR SELECTOR */}
+      <div className="mb-3">
+        {/* Selector Card */}
+        <div className="bg-white p-3 rounded-sm border border-slate-200 shadow-xs flex flex-col justify-between">
           <div className="text-[10px] font-bold text-gray-500 uppercase tracking-wider mb-2 flex items-center gap-1.5">
             <Building2 className="w-3.5 h-3.5 text-primary" />
             <span>शाखा व आर्थिक वर्ष निवड</span>
@@ -745,71 +745,6 @@ export default function BranchLedgerOpeningMaster({ initialBranchId }: BranchLed
               </span>
             </div>
           )}
-        </div>
-
-        {/* Financial KPI Summary Cards (8 cols) */}
-        <div className="lg:col-span-8 grid grid-cols-2 sm:grid-cols-4 gap-2">
-          {/* Total Dr Card */}
-          <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex flex-col justify-between">
-            <div className="text-[10px] font-bold text-gray-500 uppercase tracking-wider flex items-center justify-between">
-              <span>एकूण नावे शिल्लक (Dr)</span>
-              <span className="w-2 h-2 rounded-full bg-[#D97706]"></span>
-            </div>
-            <div className="text-sm font-black text-[#5A1A14] mt-1">{fmtCurrency(metrics.totalDr)}</div>
-            <div className="text-[10px] text-gray-400 mt-0.5">मालमत्ता / खर्च खाती</div>
-          </div>
-
-          {/* Total Cr Card */}
-          <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex flex-col justify-between">
-            <div className="text-[10px] font-bold text-gray-500 uppercase tracking-wider flex items-center justify-between">
-              <span>एकूण जमा शिल्लक (Cr)</span>
-              <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
-            </div>
-            <div className="text-sm font-black text-emerald-900 mt-1">{fmtCurrency(metrics.totalCr)}</div>
-            <div className="text-[10px] text-gray-400 mt-0.5">देयता / उत्पन्न खाती</div>
-          </div>
-
-          {/* Tally / Difference Card */}
-          <div className={`p-2.5 rounded-sm border shadow-xs flex flex-col justify-between ${
-            metrics.isBalanced ? 'bg-emerald-50/60 border-emerald-300' : 'bg-rose-50/70 border-rose-300'
-          }`}>
-            <div className="text-[10px] font-bold uppercase tracking-wider flex items-center justify-between">
-              <span className={metrics.isBalanced ? 'text-emerald-800' : 'text-rose-800'}>ताळेबंद ताळमेळ</span>
-              {metrics.isBalanced ? (
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-              ) : (
-                <AlertTriangle className="w-3.5 h-3.5 text-rose-600" />
-              )}
-            </div>
-            <div className={`text-sm font-black mt-1 ${metrics.isBalanced ? 'text-emerald-900' : 'text-rose-900'}`}>
-              {metrics.isBalanced ? '⚖️ संतुलित (0.00)' : fmtCurrency(metrics.diff)}
-            </div>
-            <div className="text-[10px] font-bold mt-0.5">
-              {metrics.isBalanced ? (
-                <span className="text-emerald-700">Dr व Cr तंतोतंत जुळले</span>
-              ) : (
-                <span className="text-rose-700">तफावत: {metrics.diffType} शिल्लक जास्त</span>
-              )}
-            </div>
-          </div>
-
-          {/* Accounts Count Card */}
-          <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex flex-col justify-between">
-            <div className="text-[10px] font-bold text-gray-500 uppercase tracking-wider flex items-center justify-between">
-              <span>खाती संख्या (Accounts)</span>
-              <Layers className="w-3.5 h-3.5 text-primary" />
-            </div>
-            <div className="text-sm font-black text-gray-900 mt-1">
-              {metrics.nonZeroCount} <span className="text-[10px] text-gray-500 font-normal">/ {metrics.totalCount}</span>
-            </div>
-            <div className="text-[10px] text-gray-400 mt-0.5">
-              {metrics.modifiedCount > 0 ? (
-                <span className="text-amber-600 font-bold">✏️ {metrics.modifiedCount} बदल सेव्ह करणे बाकी</span>
-              ) : (
-                'सुरुवातीची शिल्लक असलेली खाती'
-              )}
-            </div>
-          </div>
         </div>
       </div>
 

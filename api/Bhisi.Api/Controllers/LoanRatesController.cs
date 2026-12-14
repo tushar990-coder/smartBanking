@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using Bhisi.Api.Data;
 using Bhisi.Api.Models;
 using Bhisi.Api.Helpers;
@@ -18,10 +19,12 @@ namespace Bhisi.Api.Controllers
     public class LoanRatesController : ControllerBase
     {
         private readonly AppDbContext _context;
+        private readonly IMemoryCache? _cache;
 
-        public LoanRatesController(AppDbContext context)
+        public LoanRatesController(AppDbContext context, IMemoryCache? cache = null)
         {
             _context = context;
+            _cache = cache;
         }
 
         private (int userId, string username, int branchId, string role, bool isHeadOfficeAdmin) GetCurrentUserContext()
@@ -71,6 +74,7 @@ namespace Bhisi.Api.Controllers
         public async Task<ActionResult<IEnumerable<LoanRate>>> GetLoanRates()
         {
             return await _context.LoanRates
+                .AsNoTracking()
                 .OrderBy(r => r.LoanCode)
                 .ToListAsync();
         }
@@ -271,6 +275,7 @@ namespace Bhisi.Api.Controllers
             {
                 _context.LoanRates.Add(loanRate);
                 await _context.SaveChangesAsync();
+                LoanCollectionsController.InvalidateFeeLedgerCache(_cache);
             }
             catch (DbUpdateException ex)
             {
@@ -500,6 +505,7 @@ namespace Bhisi.Api.Controllers
             try
             {
                 await _context.SaveChangesAsync();
+                LoanCollectionsController.InvalidateFeeLedgerCache(_cache);
             }
             catch (DbUpdateConcurrencyException)
             {
@@ -848,6 +854,7 @@ namespace Bhisi.Api.Controllers
 
             _context.LoanRates.Remove(loanRate);
             await _context.SaveChangesAsync();
+            LoanCollectionsController.InvalidateFeeLedgerCache(_cache);
 
             // Audit Trail for Loan Scheme Deletion
             await LogAuditAsync(

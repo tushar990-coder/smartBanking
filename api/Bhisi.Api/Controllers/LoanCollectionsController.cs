@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using Bhisi.Api.Data;
 using Bhisi.Api.Models;
 using Bhisi.Api.Helpers;
@@ -20,11 +21,16 @@ namespace Bhisi.Api.Controllers
     {
         private readonly AppDbContext _context;
         private readonly Services.VoucherRollbackAndDeleteService _rollbackService;
+        private readonly IMemoryCache? _cache;
 
-        public LoanCollectionsController(AppDbContext context, Services.VoucherRollbackAndDeleteService rollbackService)
+        public LoanCollectionsController(
+            AppDbContext context,
+            Services.VoucherRollbackAndDeleteService rollbackService,
+            IMemoryCache? cache = null)
         {
             _context = context;
             _rollbackService = rollbackService;
+            _cache = cache;
         }
 
         private (int? userId, string userRole, int userBranchId, bool isHOUser) GetCurrentUserInfo()
@@ -49,34 +55,54 @@ namespace Bhisi.Api.Controllers
             return (uid > 0 ? uid : (int?)null, role, branchId, isHO);
         }
 
+        public const string FeeIncomeLedgersCacheKey = "loan_collections_fee_income_ledgers_v1";
+        public const string PersonalControlLedgerIdsCacheKey = "loan_collections_personal_control_ledger_ids_v1";
+
+        public static void InvalidateFeeLedgerCache(IMemoryCache? cache)
+        {
+            if (cache == null) return;
+            cache.Remove(FeeIncomeLedgersCacheKey);
+            cache.Remove(PersonalControlLedgerIdsCacheKey);
+        }
+
         private async Task<HashSet<int>> GetPersonalOrControlLedgerIdsAsync()
         {
-            var blocked = new HashSet<int>();
-
-            void AddIds(IEnumerable<int?> ids)
+            const string cacheKey = PersonalControlLedgerIdsCacheKey;
+            if (_cache != null && _cache.TryGetValue(cacheKey, out HashSet<int>? cachedBlocked) && cachedBlocked != null)
             {
-                foreach (var id in ids)
-                {
-                    if (id.HasValue && id.Value > 0) blocked.Add(id.Value);
-                }
+                return cachedBlocked;
             }
 
-            AddIds(await _context.LoanRates.AsNoTracking().Select(r => r.LoanLedgerID).ToListAsync());
-            AddIds(await _context.LoanRates.AsNoTracking().Select(r => r.ReceivableInterestLedgerID).ToListAsync());
-            AddIds(await _context.FdSchemes.AsNoTracking().Select(f => f.FdLiabilityLedgerID).ToListAsync());
-            AddIds(await _context.FdSchemes.AsNoTracking().Select(f => f.InterestPayableLedgerID).ToListAsync());
-            AddIds(await _context.RdSchemes.AsNoTracking().Select(r => r.RdLiabilityLedgerID).ToListAsync());
-            AddIds(await _context.RdSchemes.AsNoTracking().Select(r => r.InterestPayableLedgerID).ToListAsync());
-            AddIds(await _context.PigmySchemes.AsNoTracking().Select(p => p.PigmyLiabilityLedgerID).ToListAsync());
-            AddIds(await _context.PigmySchemes.AsNoTracking().Select(p => p.InterestPayableLedgerID).ToListAsync());
-            AddIds(await _context.SavingInterestSettings.AsNoTracking().Select(s => s.LedgerID).ToListAsync());
-            AddIds(await _context.SavingInterestSettings.AsNoTracking().Select(s => s.SavingLiabilityLedgerID).ToListAsync());
-            AddIds(await _context.SavingInterestSettings.AsNoTracking().Select(s => s.InterestPayableLedgerID).ToListAsync());
-            AddIds(await _context.ShareSchemes.AsNoTracking().Select(s => s.ShareCapitalLedgerID).ToListAsync());
-            AddIds(await _context.ShareSchemes.AsNoTracking().Select(s => s.DividendPayableLedgerID).ToListAsync());
-            AddIds(await _context.LockerTypes.AsNoTracking().Select(l => l.DepositLiabilityLedgerID).ToListAsync());
-            AddIds(await _context.InvestmentSchemes.AsNoTracking().Select(i => i.InvestmentAssetLedgerID).ToListAsync());
-            AddIds(await _context.InvestmentSchemes.AsNoTracking().Select(i => i.InterestReceivableLedgerID).ToListAsync());
+            var blocked = new HashSet<int>();
+
+            void AddId(int? id)
+            {
+                if (id.HasValue && id.Value > 0) blocked.Add(id.Value);
+            }
+
+            foreach (var r in await _context.LoanRates.AsNoTracking().Select(r => new { r.LoanLedgerID, r.ReceivableInterestLedgerID }).ToListAsync())
+            { AddId(r.LoanLedgerID); AddId(r.ReceivableInterestLedgerID); }
+
+            foreach (var f in await _context.FdSchemes.AsNoTracking().Select(f => new { f.FdLiabilityLedgerID, f.InterestPayableLedgerID }).ToListAsync())
+            { AddId(f.FdLiabilityLedgerID); AddId(f.InterestPayableLedgerID); }
+
+            foreach (var r in await _context.RdSchemes.AsNoTracking().Select(r => new { r.RdLiabilityLedgerID, r.InterestPayableLedgerID }).ToListAsync())
+            { AddId(r.RdLiabilityLedgerID); AddId(r.InterestPayableLedgerID); }
+
+            foreach (var p in await _context.PigmySchemes.AsNoTracking().Select(p => new { p.PigmyLiabilityLedgerID, p.InterestPayableLedgerID }).ToListAsync())
+            { AddId(p.PigmyLiabilityLedgerID); AddId(p.InterestPayableLedgerID); }
+
+            foreach (var s in await _context.SavingInterestSettings.AsNoTracking().Select(s => new { s.LedgerID, s.SavingLiabilityLedgerID, s.InterestPayableLedgerID }).ToListAsync())
+            { AddId(s.LedgerID); AddId(s.SavingLiabilityLedgerID); AddId(s.InterestPayableLedgerID); }
+
+            foreach (var s in await _context.ShareSchemes.AsNoTracking().Select(s => new { s.ShareCapitalLedgerID, s.DividendPayableLedgerID }).ToListAsync())
+            { AddId(s.ShareCapitalLedgerID); AddId(s.DividendPayableLedgerID); }
+
+            foreach (var l in await _context.LockerTypes.AsNoTracking().Select(l => l.DepositLiabilityLedgerID).ToListAsync())
+                AddId(l);
+
+            foreach (var i in await _context.InvestmentSchemes.AsNoTracking().Select(i => new { i.InvestmentAssetLedgerID, i.InterestReceivableLedgerID }).ToListAsync())
+            { AddId(i.InvestmentAssetLedgerID); AddId(i.InterestReceivableLedgerID); }
 
             foreach (var id in await _context.SavingAccountMasters.AsNoTracking().Select(s => s.LedgerID).Distinct().ToListAsync())
                 if (id > 0) blocked.Add(id);
@@ -90,6 +116,7 @@ namespace Bhisi.Api.Controllers
             foreach (var id in await _context.MemberOpeningBalances.AsNoTracking().Select(o => o.LedgerID).Distinct().ToListAsync())
                 if (id > 0) blocked.Add(id);
 
+            _cache?.Set(cacheKey, blocked, TimeSpan.FromMinutes(5));
             return blocked;
         }
 
@@ -150,6 +177,12 @@ namespace Bhisi.Api.Controllers
         [HttpGet("fee-ledgers")]
         public async Task<ActionResult<IEnumerable<Ledger>>> GetFeeIncomeLedgers()
         {
+            const string cacheKey = FeeIncomeLedgersCacheKey;
+            if (_cache != null && _cache.TryGetValue(cacheKey, out List<Ledger>? cachedLedgers) && cachedLedgers != null)
+            {
+                return Ok(cachedLedgers);
+            }
+
             var blockedControlIds = await GetPersonalOrControlLedgerIdsAsync();
             var allLedgers = await _context.Ledgers
                 .AsNoTracking()
@@ -162,14 +195,94 @@ namespace Bhisi.Api.Controllers
                 .Where(l => IsStrictIncomeFeeLedger(l, blockedControlIds, out _))
                 .ToList();
 
+            _cache?.Set(cacheKey, validIncomeLedgers, TimeSpan.FromMinutes(5));
             return Ok(validIncomeLedgers);
+        }
+
+        // GET: api/LoanCollections/today-summary?branchId=1&date=2026-12-13
+        // Ultra-fast SQL aggregation replacing full-history pageSize=0 download on LoanCollectionMaster mount!
+        [HttpGet("today-summary")]
+        public async Task<ActionResult<object>> GetTodaySummary(
+            [FromQuery] int? branchId = null,
+            [FromQuery] DateTime? date = null)
+        {
+            var (_, _, userBranchId, isHOUser) = GetCurrentUserInfo();
+            var sessionDate = User.GetSessionBusinessDate(Request);
+            DateTime targetDay = (date ?? sessionDate ?? DateTime.Today).Date;
+            DateTime dayEnd = targetDay.AddDays(1);
+
+            var baseQ = _context.LoanCollections.AsNoTracking().AsQueryable();
+            if (!isHOUser)
+            {
+                baseQ = baseQ.Where(c => c.BranchID == userBranchId);
+            }
+            else if (branchId.HasValue && branchId.Value > 0)
+            {
+                baseQ = baseQ.Where(c => c.BranchID == branchId.Value);
+            }
+
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                baseQ = baseQ.Where(c => c.CollectionDate <= cutoff);
+            }
+
+            int totalCount = await baseQ.CountAsync();
+
+            var todayRows = await baseQ
+                .Where(c => c.CollectionDate >= targetDay && c.CollectionDate < dayEnd)
+                .Select(c => new
+                {
+                    c.LoanCollectionID,
+                    c.PaymentMode,
+                    c.TotalAmountReceived
+                })
+                .ToListAsync();
+
+            decimal cashTotal = 0m;
+            decimal bankTotal = 0m;
+
+            if (todayRows.Count > 0)
+            {
+                var todayIds = todayRows.Select(r => r.LoanCollectionID).ToList();
+                var feeMap = await _context.LoanCollectionFees
+                    .AsNoTracking()
+                    .Where(f => todayIds.Contains(f.LoanCollectionID))
+                    .GroupBy(f => f.LoanCollectionID)
+                    .Select(g => new { LoanCollectionID = g.Key, FeeSum = g.Sum(x => x.Amount) })
+                    .ToDictionaryAsync(x => x.LoanCollectionID, x => x.FeeSum);
+
+                foreach (var r in todayRows)
+                {
+                    decimal feeAmt = feeMap.TryGetValue(r.LoanCollectionID, out var f) ? f : 0m;
+                    decimal receiptAmt = r.TotalAmountReceived + feeAmt;
+                    if (string.Equals(r.PaymentMode, "Cash", StringComparison.OrdinalIgnoreCase))
+                        cashTotal += receiptAmt;
+                    else
+                        bankTotal += receiptAmt;
+                }
+            }
+
+            return Ok(new
+            {
+                date = targetDay.ToString("yyyy-MM-dd"),
+                todayCash = Math.Round(cashTotal, 2, MidpointRounding.AwayFromZero),
+                todayBank = Math.Round(bankTotal, 2, MidpointRounding.AwayFromZero),
+                todayCount = todayRows.Count,
+                totalCount
+            });
         }
 
         [HttpGet]
         public async Task<ActionResult<IEnumerable<LoanCollection>>> GetLoanCollections(
             [FromQuery] int? branchId = null,
-            [FromQuery] int? page = null, 
-            [FromQuery] int? pageSize = null)
+            [FromQuery] int? page = null,
+            [FromQuery] int? pageSize = null,
+            [FromQuery] string? search = null,
+            [FromQuery] DateTime? fromDate = null,
+            [FromQuery] DateTime? toDate = null,
+            [FromQuery] bool onlyWaivers = false)
         {
             try
             {
@@ -210,6 +323,39 @@ namespace Bhisi.Api.Controllers
                     query = query.Where(c => c.CollectionDate <= cutoff);
                 }
 
+                if (onlyWaivers)
+                {
+                    query = query.Where(c => c.IsOTS || c.InterestWaived > 0m || c.PenaltyWaived > 0m);
+                }
+
+                if (fromDate.HasValue)
+                {
+                    var fd = fromDate.Value.Date;
+                    query = query.Where(c => c.CollectionDate >= fd);
+                }
+                if (toDate.HasValue)
+                {
+                    var tdEnd = toDate.Value.Date.AddDays(1);
+                    query = query.Where(c => c.CollectionDate < tdEnd);
+                }
+                if (!string.IsNullOrWhiteSpace(search))
+                {
+                    string s = search.Trim().ToLower();
+                    query = query.Where(c =>
+                        (c.ReceiptNo != null && c.ReceiptNo.ToLower().Contains(s)) ||
+                        (c.LoanAccount != null && c.LoanAccount.LoanAccountNo != null && c.LoanAccount.LoanAccountNo.ToLower().Contains(s)) ||
+                        (c.LoanAccount != null && c.LoanAccount.LegacyAccountNumber != null && c.LoanAccount.LegacyAccountNumber.ToLower().Contains(s)) ||
+                        (c.LoanAccount != null && c.LoanAccount.Member != null && c.LoanAccount.Member.MemberCode != null && c.LoanAccount.Member.MemberCode.ToLower().Contains(s)) ||
+                        (c.LoanAccount != null && c.LoanAccount.Customer != null && (
+                            (c.LoanAccount.Customer.FirstName != null && c.LoanAccount.Customer.FirstName.ToLower().Contains(s)) ||
+                            (c.LoanAccount.Customer.MiddleName != null && c.LoanAccount.Customer.MiddleName.ToLower().Contains(s)) ||
+                            (c.LoanAccount.Customer.LastName != null && c.LoanAccount.Customer.LastName.ToLower().Contains(s)) ||
+                            (((c.LoanAccount.Customer.FirstName ?? "") + " " + (c.LoanAccount.Customer.LastName ?? "")).ToLower().Contains(s)) ||
+                            (((c.LoanAccount.Customer.FirstName ?? "") + " " + (c.LoanAccount.Customer.MiddleName ?? "") + " " + (c.LoanAccount.Customer.LastName ?? "")).ToLower().Contains(s)) ||
+                            (c.LoanAccount.Customer.CIFNo != null && c.LoanAccount.Customer.CIFNo.ToLower().Contains(s))
+                        )));
+                }
+
                 int totalCount = await query.CountAsync();
                 Response.Headers["X-Total-Count"] = totalCount.ToString();
 
@@ -221,9 +367,9 @@ namespace Bhisi.Api.Controllers
                 }
 
                 int p = page ?? 1;
-                int ps = pageSize ?? 200;
+                int ps = pageSize ?? 50;
                 if (p < 1) p = 1;
-                if (ps < 1 || ps > 5000) ps = 200;
+                if (ps < 1 || ps > 5000) ps = 50;
 
                 return await query.Skip((p - 1) * ps).Take(ps).ToListAsync();
             }
@@ -261,6 +407,35 @@ namespace Bhisi.Api.Controllers
                         fallbackQuery = fallbackQuery.Where(c => c.CollectionDate <= cutoff);
                     }
 
+                    if (onlyWaivers)
+                    {
+                        fallbackQuery = fallbackQuery.Where(c => c.IsOTS || c.InterestWaived > 0m || c.PenaltyWaived > 0m);
+                    }
+                    if (fromDate.HasValue)
+                    {
+                        var fd = fromDate.Value.Date;
+                        fallbackQuery = fallbackQuery.Where(c => c.CollectionDate >= fd);
+                    }
+                    if (toDate.HasValue)
+                    {
+                        var tdEnd = toDate.Value.Date.AddDays(1);
+                        fallbackQuery = fallbackQuery.Where(c => c.CollectionDate < tdEnd);
+                    }
+                    if (!string.IsNullOrWhiteSpace(search))
+                    {
+                        string s = search.Trim().ToLower();
+                        fallbackQuery = fallbackQuery.Where(c =>
+                            (c.ReceiptNo != null && c.ReceiptNo.ToLower().Contains(s)) ||
+                            (c.LoanAccount != null && c.LoanAccount.LoanAccountNo != null && c.LoanAccount.LoanAccountNo.ToLower().Contains(s)) ||
+                            (c.LoanAccount != null && c.LoanAccount.LegacyAccountNumber != null && c.LoanAccount.LegacyAccountNumber.ToLower().Contains(s)) ||
+                            (c.LoanAccount != null && c.LoanAccount.Customer != null && (
+                                (c.LoanAccount.Customer.FirstName != null && c.LoanAccount.Customer.FirstName.ToLower().Contains(s)) ||
+                                (c.LoanAccount.Customer.LastName != null && c.LoanAccount.Customer.LastName.ToLower().Contains(s)) ||
+                                (((c.LoanAccount.Customer.FirstName ?? "") + " " + (c.LoanAccount.Customer.LastName ?? "")).ToLower().Contains(s)) ||
+                                (c.LoanAccount.Customer.CIFNo != null && c.LoanAccount.Customer.CIFNo.ToLower().Contains(s))
+                            )));
+                    }
+
                     int totalCount = await fallbackQuery.CountAsync();
                     Response.Headers["X-Total-Count"] = totalCount.ToString();
 
@@ -271,9 +446,9 @@ namespace Bhisi.Api.Controllers
                     }
 
                     int p = page ?? 1;
-                    int ps = pageSize ?? 200;
+                    int ps = pageSize ?? 50;
                     if (p < 1) p = 1;
-                    if (ps < 1 || ps > 5000) ps = 200;
+                    if (ps < 1 || ps > 5000) ps = 50;
 
                     return await orderedFallback.Skip((p - 1) * ps).Take(ps).ToListAsync();
                 }

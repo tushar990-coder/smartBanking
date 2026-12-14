@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { setupAxiosCacheAdapter } from './apiCache';
+import { getStoredAuthUser, clearStoredAuthSession } from './authStorage';
 
 export const getApiBaseUrl = (): string => {
   if (import.meta.env.VITE_API_BASE_URL) {
@@ -77,9 +78,8 @@ api.interceptors.request.use((config) => {
         delete config.headers['Content-Type'];
       }
     } else {
-      const savedUser = sessionStorage.getItem('bhisi_user') || localStorage.getItem('bhisi_user');
-      if (savedUser) {
-        const user = JSON.parse(savedUser);
+      const user = getStoredAuthUser();
+      if (user) {
         if (user?.token) {
           config.headers.Authorization = `Bearer ${user.token}`;
         }
@@ -102,10 +102,7 @@ api.interceptors.response.use(
   (error) => {
     if (error.response?.status === 401) {
       // Force instant logout across application
-      sessionStorage.removeItem('bhisi_user');
-      sessionStorage.removeItem('globalBranchId');
-      localStorage.removeItem('bhisi_user');
-      localStorage.removeItem('globalBranchId');
+      clearStoredAuthSession(false);
       window.dispatchEvent(new CustomEvent('auth-unauthorized'));
     }
     if (error.response?.status === 423) {

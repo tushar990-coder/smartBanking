@@ -1763,6 +1763,11 @@ BEGIN
         ALTER TABLE [ShareSchemes] ADD [IsPanCompulsory] BIT NOT NULL CONSTRAINT DF_ShareSchemes_IsPanCompulsory DEFAULT 0;
         PRINT 'Added IsPanCompulsory to ShareSchemes';
     END
+    IF COL_LENGTH('ShareSchemes', 'RequireMultipleOfFaceValue') IS NULL
+    BEGIN
+        ALTER TABLE [ShareSchemes] ADD [RequireMultipleOfFaceValue] BIT NOT NULL CONSTRAINT DF_ShareSchemes_RequireMultipleOfFaceValue DEFAULT 0;
+        PRINT 'Added RequireMultipleOfFaceValue to ShareSchemes';
+    END
 END
 GO
 
@@ -2535,6 +2540,7 @@ BEGIN
         [IsMobileCompulsory] bit NOT NULL DEFAULT 1,
         [IsAadhaarCompulsory] bit NOT NULL DEFAULT 1,
         [IsPanCompulsory] bit NOT NULL DEFAULT 0,
+        [RequireMultipleOfFaceValue] bit NOT NULL DEFAULT 0,
         [LoanEligibilityMultiplier] int NOT NULL DEFAULT 10,
         [EffectiveDate] datetime2 NOT NULL DEFAULT GETDATE(),
         [IsActive] bit NOT NULL DEFAULT 1,
@@ -2563,6 +2569,7 @@ BEGIN
     IF COL_LENGTH('ShareSchemes', 'IsMobileCompulsory') IS NULL ALTER TABLE [ShareSchemes] ADD [IsMobileCompulsory] bit NOT NULL DEFAULT 1;
     IF COL_LENGTH('ShareSchemes', 'IsAadhaarCompulsory') IS NULL ALTER TABLE [ShareSchemes] ADD [IsAadhaarCompulsory] bit NOT NULL DEFAULT 1;
     IF COL_LENGTH('ShareSchemes', 'IsPanCompulsory') IS NULL ALTER TABLE [ShareSchemes] ADD [IsPanCompulsory] bit NOT NULL DEFAULT 0;
+    IF COL_LENGTH('ShareSchemes', 'RequireMultipleOfFaceValue') IS NULL ALTER TABLE [ShareSchemes] ADD [RequireMultipleOfFaceValue] bit NOT NULL DEFAULT 0;
     IF COL_LENGTH('ShareSchemes', 'LoanEligibilityMultiplier') IS NULL ALTER TABLE [ShareSchemes] ADD [LoanEligibilityMultiplier] int NOT NULL DEFAULT 10;
     IF COL_LENGTH('ShareSchemes', 'EffectiveDate') IS NULL ALTER TABLE [ShareSchemes] ADD [EffectiveDate] datetime2 NOT NULL DEFAULT GETDATE();
     IF COL_LENGTH('ShareSchemes', 'IsActive') IS NULL ALTER TABLE [ShareSchemes] ADD [IsActive] bit NOT NULL DEFAULT 1;
@@ -8307,6 +8314,162 @@ BEGIN
         ALTER TABLE [dbo].[InvestmentAccounts] ADD [FundPurpose] NVARCHAR(40) NOT NULL CONSTRAINT [DF_InvestmentAccounts_FundPurpose] DEFAULT N'GENERAL';
     PRINT '-> Verified [FundPurpose] column on [dbo].[InvestmentAccounts].';
 END
+GO
+
+-- [v2.6.87] 3-Stage Loan Workflow (Application -> Sanction -> Disbursement) Schema & Legacy Backfill
+IF OBJECT_ID(N'[dbo].[LoanApplications]', N'U') IS NOT NULL
+BEGIN
+    IF COL_LENGTH(N'[dbo].[LoanApplications]', N'SanctionStatus') IS NULL
+        ALTER TABLE [dbo].[LoanApplications] ADD [SanctionStatus] NVARCHAR(30) NOT NULL CONSTRAINT [DF_LoanApplications_SanctionStatus] DEFAULT N'Pending';
+    IF COL_LENGTH(N'[dbo].[LoanApplications]', N'SanctionNo') IS NULL
+        ALTER TABLE [dbo].[LoanApplications] ADD [SanctionNo] NVARCHAR(50) NULL;
+    IF COL_LENGTH(N'[dbo].[LoanApplications]', N'SanctionDate') IS NULL
+        ALTER TABLE [dbo].[LoanApplications] ADD [SanctionDate] DATETIME2 NULL;
+    IF COL_LENGTH(N'[dbo].[LoanApplications]', N'SanctionAuthority') IS NULL
+        ALTER TABLE [dbo].[LoanApplications] ADD [SanctionAuthority] NVARCHAR(100) NULL;
+    IF COL_LENGTH(N'[dbo].[LoanApplications]', N'ResolutionNo') IS NULL
+        ALTER TABLE [dbo].[LoanApplications] ADD [ResolutionNo] NVARCHAR(100) NULL;
+    IF COL_LENGTH(N'[dbo].[LoanApplications]', N'BoardMeetingDate') IS NULL
+        ALTER TABLE [dbo].[LoanApplications] ADD [BoardMeetingDate] DATETIME2 NULL;
+    IF COL_LENGTH(N'[dbo].[LoanApplications]', N'IsRatificationPending') IS NULL
+        ALTER TABLE [dbo].[LoanApplications] ADD [IsRatificationPending] BIT NOT NULL CONSTRAINT [DF_LoanApplications_IsRatificationPending] DEFAULT 0;
+    IF COL_LENGTH(N'[dbo].[LoanApplications]', N'RecommendedAmount') IS NULL
+        ALTER TABLE [dbo].[LoanApplications] ADD [RecommendedAmount] DECIMAL(18,2) NULL;
+    IF COL_LENGTH(N'[dbo].[LoanApplications]', N'SanctionedAmount') IS NULL
+        ALTER TABLE [dbo].[LoanApplications] ADD [SanctionedAmount] DECIMAL(18,2) NULL;
+    IF COL_LENGTH(N'[dbo].[LoanApplications]', N'SanctionedInterestRate') IS NULL
+        ALTER TABLE [dbo].[LoanApplications] ADD [SanctionedInterestRate] DECIMAL(18,2) NULL;
+    IF COL_LENGTH(N'[dbo].[LoanApplications]', N'SanctionedDurationMonths') IS NULL
+        ALTER TABLE [dbo].[LoanApplications] ADD [SanctionedDurationMonths] INT NULL;
+    IF COL_LENGTH(N'[dbo].[LoanApplications]', N'SanctionedNoOfInstallments') IS NULL
+        ALTER TABLE [dbo].[LoanApplications] ADD [SanctionedNoOfInstallments] INT NULL;
+    IF COL_LENGTH(N'[dbo].[LoanApplications]', N'SanctionedInstallmentAmount') IS NULL
+        ALTER TABLE [dbo].[LoanApplications] ADD [SanctionedInstallmentAmount] DECIMAL(18,2) NULL;
+    IF COL_LENGTH(N'[dbo].[LoanApplications]', N'MoratoriumMonths') IS NULL
+        ALTER TABLE [dbo].[LoanApplications] ADD [MoratoriumMonths] INT NOT NULL CONSTRAINT [DF_LoanApplications_MoratoriumMonths] DEFAULT 0;
+    IF COL_LENGTH(N'[dbo].[LoanApplications]', N'DisbursementModeAllowed') IS NULL
+        ALTER TABLE [dbo].[LoanApplications] ADD [DisbursementModeAllowed] NVARCHAR(40) NULL CONSTRAINT [DF_LoanApplications_DisbModeAllowed] DEFAULT N'Single';
+    IF COL_LENGTH(N'[dbo].[LoanApplications]', N'SanctionValidityDays') IS NULL
+        ALTER TABLE [dbo].[LoanApplications] ADD [SanctionValidityDays] INT NULL CONSTRAINT [DF_LoanApplications_SanctionValidityDays] DEFAULT 30;
+    IF COL_LENGTH(N'[dbo].[LoanApplications]', N'SanctionExpiryDate') IS NULL
+        ALTER TABLE [dbo].[LoanApplications] ADD [SanctionExpiryDate] DATETIME2 NULL;
+    IF COL_LENGTH(N'[dbo].[LoanApplications]', N'MonthlyIncome') IS NULL
+        ALTER TABLE [dbo].[LoanApplications] ADD [MonthlyIncome] DECIMAL(18,2) NULL;
+    IF COL_LENGTH(N'[dbo].[LoanApplications]', N'ExistingMonthlyObligations') IS NULL
+        ALTER TABLE [dbo].[LoanApplications] ADD [ExistingMonthlyObligations] DECIMAL(18,2) NULL;
+    IF COL_LENGTH(N'[dbo].[LoanApplications]', N'SanctionConditions') IS NULL
+        ALTER TABLE [dbo].[LoanApplications] ADD [SanctionConditions] NVARCHAR(1000) NULL;
+    IF COL_LENGTH(N'[dbo].[LoanApplications]', N'ScrutinyRemarks') IS NULL
+        ALTER TABLE [dbo].[LoanApplications] ADD [ScrutinyRemarks] NVARCHAR(500) NULL;
+    IF COL_LENGTH(N'[dbo].[LoanApplications]', N'RejectionReason') IS NULL
+        ALTER TABLE [dbo].[LoanApplications] ADD [RejectionReason] NVARCHAR(500) NULL;
+    IF COL_LENGTH(N'[dbo].[LoanApplications]', N'SanctionedByUserID') IS NULL
+        ALTER TABLE [dbo].[LoanApplications] ADD [SanctionedByUserID] INT NULL;
+    IF COL_LENGTH(N'[dbo].[LoanApplications]', N'SanctionedByName') IS NULL
+        ALTER TABLE [dbo].[LoanApplications] ADD [SanctionedByName] NVARCHAR(100) NULL;
+    PRINT '-> Verified Loan Sanction workflow columns on [dbo].[LoanApplications].';
+END
+GO
+
+IF OBJECT_ID(N'[dbo].[LoanAccounts]', N'U') IS NOT NULL
+BEGIN
+    IF COL_LENGTH(N'[dbo].[LoanAccounts]', N'SanctionDate') IS NULL
+        ALTER TABLE [dbo].[LoanAccounts] ADD [SanctionDate] DATETIME2 NULL;
+    IF COL_LENGTH(N'[dbo].[LoanAccounts]', N'ResolutionNo') IS NULL
+        ALTER TABLE [dbo].[LoanAccounts] ADD [ResolutionNo] NVARCHAR(100) NULL;
+    PRINT '-> Verified [SanctionDate] and [ResolutionNo] columns on [dbo].[LoanAccounts].';
+END
+GO
+
+IF OBJECT_ID(N'[dbo].[LoanApplications]', N'U') IS NOT NULL AND OBJECT_ID(N'[dbo].[LoanAccounts]', N'U') IS NOT NULL
+BEGIN
+    EXEC(N'
+        UPDATE app
+        SET app.[SanctionStatus] = N''Sanctioned'',
+            app.[SanctionedAmount] = CASE WHEN ISNULL(la.[SanctionedAmount], 0) > 0 THEN la.[SanctionedAmount] ELSE app.[RequestedAmount] END,
+            app.[SanctionDate] = COALESCE(la.[LoanDisbursementDate], la.[OpeningDate], app.[ApplicationDate]),
+            app.[SanctionedInterestRate] = CASE WHEN ISNULL(la.[InterestRate], 0) > 0 THEN la.[InterestRate] ELSE app.[InterestRate] END,
+            app.[SanctionedDurationMonths] = CASE WHEN ISNULL(la.[DurationMonths], 0) > 0 THEN la.[DurationMonths] ELSE app.[DurationMonths] END,
+            app.[SanctionedNoOfInstallments] = CASE WHEN ISNULL(la.[NoOfInstallments], 0) > 0 THEN la.[NoOfInstallments] ELSE app.[NoOfInstallments] END,
+            app.[SanctionedInstallmentAmount] = CASE WHEN ISNULL(la.[InstallmentAmount], 0) > 0 THEN la.[InstallmentAmount] ELSE app.[InstallmentAmount] END,
+            app.[ScrutinyRemarks] = ISNULL(app.[ScrutinyRemarks], N''स्वयंचलित स्थलांतर (Legacy Auto-Sanctioned)'')
+        FROM [dbo].[LoanApplications] app
+        CROSS APPLY (
+            SELECT TOP 1 l.[SanctionedAmount], l.[LoanDisbursementDate], l.[OpeningDate],
+                         l.[InterestRate], l.[DurationMonths], l.[NoOfInstallments], l.[InstallmentAmount]
+            FROM [dbo].[LoanAccounts] l
+            WHERE l.[LoanApplicationID] = app.[LoanApplicationID]
+               OR (ISNULL(app.[LoanAccountNo], N'''') <> N'''' AND l.[LoanAccountNo] = app.[LoanAccountNo])
+            ORDER BY l.[LoanAccountID] DESC
+        ) la
+        WHERE ISNULL(app.[SanctionStatus], N''Pending'') = N''Pending''
+          AND app.[SanctionedAmount] IS NULL;
+
+        UPDATE l
+        SET l.[SanctionDate] = COALESCE(l.[SanctionDate], app.[SanctionDate]),
+            l.[ResolutionNo] = COALESCE(l.[ResolutionNo], app.[ResolutionNo])
+        FROM [dbo].[LoanAccounts] l
+        INNER JOIN [dbo].[LoanApplications] app ON l.[LoanApplicationID] = app.[LoanApplicationID]
+        WHERE (l.[SanctionDate] IS NULL AND app.[SanctionDate] IS NOT NULL)
+           OR (l.[ResolutionNo] IS NULL AND app.[ResolutionNo] IS NOT NULL);
+    ');
+    PRINT '-> Backfilled legacy already-disbursed LoanApplications as Sanctioned with zero data loss.';
+END
+GO
+
+-- =========================================================================================
+-- PERFORMANCE COMPOSITE INDEXES FOR LOAN MODULE & AUDIT LOGS (Idempotent, Zero Data Loss)
+-- =========================================================================================
+IF OBJECT_ID(N'[dbo].[LoanAccounts]', N'U') IS NOT NULL
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_LoanAccounts_Branch_Status_OpeningDate' AND object_id = OBJECT_ID(N'[dbo].[LoanAccounts]'))
+        CREATE NONCLUSTERED INDEX [IX_LoanAccounts_Branch_Status_OpeningDate] ON [dbo].[LoanAccounts] ([BranchID], [Status], [OpeningDate] DESC);
+    IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_LoanAccounts_Branch_OpeningBal_LoanRate' AND object_id = OBJECT_ID(N'[dbo].[LoanAccounts]'))
+        CREATE NONCLUSTERED INDEX [IX_LoanAccounts_Branch_OpeningBal_LoanRate] ON [dbo].[LoanAccounts] ([BranchID], [IsOpeningBalance], [LoanRateID]);
+    IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_LoanAccounts_CustomerID' AND object_id = OBJECT_ID(N'[dbo].[LoanAccounts]'))
+        CREATE NONCLUSTERED INDEX [IX_LoanAccounts_CustomerID] ON [dbo].[LoanAccounts] ([CustomerID]);
+END
+GO
+
+IF OBJECT_ID(N'[dbo].[LoanApplications]', N'U') IS NOT NULL
+BEGIN
+    IF COL_LENGTH(N'[dbo].[LoanApplications]', N'SanctionStatus') IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_LoanApplications_Branch_Status_AppDate' AND object_id = OBJECT_ID(N'[dbo].[LoanApplications]'))
+        CREATE NONCLUSTERED INDEX [IX_LoanApplications_Branch_Status_AppDate] ON [dbo].[LoanApplications] ([BranchID], [SanctionStatus], [ApplicationDate] DESC);
+    IF COL_LENGTH(N'[dbo].[LoanApplications]', N'LoanAccountNo') IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_LoanApplications_LoanAccountNo' AND object_id = OBJECT_ID(N'[dbo].[LoanApplications]'))
+        CREATE NONCLUSTERED INDEX [IX_LoanApplications_LoanAccountNo] ON [dbo].[LoanApplications] ([LoanAccountNo]);
+END
+GO
+
+IF OBJECT_ID(N'[dbo].[LoanCollections]', N'U') IS NOT NULL
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_LoanCollections_Branch_CollectionDate' AND object_id = OBJECT_ID(N'[dbo].[LoanCollections]'))
+        CREATE NONCLUSTERED INDEX [IX_LoanCollections_Branch_CollectionDate] ON [dbo].[LoanCollections] ([BranchID], [CollectionDate] DESC);
+    IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_LoanCollections_LoanAccount_CollectionDate' AND object_id = OBJECT_ID(N'[dbo].[LoanCollections]'))
+        CREATE NONCLUSTERED INDEX [IX_LoanCollections_LoanAccount_CollectionDate] ON [dbo].[LoanCollections] ([LoanAccountID], [CollectionDate] DESC);
+    IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_LoanCollections_ReceiptNo' AND object_id = OBJECT_ID(N'[dbo].[LoanCollections]'))
+        CREATE NONCLUSTERED INDEX [IX_LoanCollections_ReceiptNo] ON [dbo].[LoanCollections] ([ReceiptNo]);
+END
+GO
+
+IF OBJECT_ID(N'[dbo].[LoanDisbursements]', N'U') IS NOT NULL
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_LoanDisbursements_Branch_DisbursementDate' AND object_id = OBJECT_ID(N'[dbo].[LoanDisbursements]'))
+        CREATE NONCLUSTERED INDEX [IX_LoanDisbursements_Branch_DisbursementDate] ON [dbo].[LoanDisbursements] ([BranchID], [DisbursementDate] DESC);
+    IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_LoanDisbursements_LoanAccount_DisbursementDate' AND object_id = OBJECT_ID(N'[dbo].[LoanDisbursements]'))
+        CREATE NONCLUSTERED INDEX [IX_LoanDisbursements_LoanAccount_DisbursementDate] ON [dbo].[LoanDisbursements] ([LoanAccountID], [DisbursementDate] DESC);
+END
+GO
+
+IF OBJECT_ID(N'[dbo].[AuditLogs]', N'U') IS NOT NULL
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_AuditLogs_Action_Timestamp' AND object_id = OBJECT_ID(N'[dbo].[AuditLogs]'))
+        CREATE NONCLUSTERED INDEX [IX_AuditLogs_Action_Timestamp] ON [dbo].[AuditLogs] ([Action], [Timestamp] DESC);
+END
+GO
+
+PRINT '-> Verified Loan Module & AuditLogs performance composite indexes.';
 GO
 
 PRINT '  [SUCCESS] SMARTBANKING VPS DATABASE UPDATE COMPLETED WITH ZERO LOSS!  ';

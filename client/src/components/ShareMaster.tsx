@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { getStoredAuthToken } from '../utils/authStorage';
 import MemberSearchSelect from './common/MemberSearchSelect';
 import ShareCertificatePreview from './ShareCertificatePreview';
 import VoucherPrint from './VoucherPrint';
@@ -377,7 +378,7 @@ export default function ShareMaster({ initialMemberId, onNavigate, voucherId, is
 
   const fetchPendingMembers = async () => {
     try {
-      const token = localStorage.getItem('token');
+      const token = getStoredAuthToken();
       const res = await fetch('/api/Members/pending-allotment', {
         headers: token ? { 'Authorization': `Bearer ${token}` } : {}
       });
@@ -404,7 +405,7 @@ export default function ShareMaster({ initialMemberId, onNavigate, voucherId, is
 
   const fetchShareSchemes = async () => {
     try {
-      const token = localStorage.getItem('token');
+      const token = getStoredAuthToken();
       const res = await fetch('/api/ShareSchemes', {
         headers: token ? { 'Authorization': `Bearer ${token}` } : {}
       });
@@ -503,7 +504,7 @@ export default function ShareMaster({ initialMemberId, onNavigate, voucherId, is
 
   const fetchMembers = async () => {
     try {
-      const token = localStorage.getItem('token');
+      const token = getStoredAuthToken();
       const membersRes = await fetch('/api/Members', {
         headers: token ? { 'Authorization': `Bearer ${token}` } : {}
       });

@@ -516,12 +516,12 @@ export default function TodaysTasksDashboard({
           details: n.description || '',
           amount: Number(n.amount || 0),
           dueDate: formatDateSafe(n.dueDate, 'आज'),
-          status: 'मंजुरी / कर्ज वाटप प्रलंबित',
+          status: n.notificationType === 'LoanDisbursementPending' ? 'मंजूर — कर्ज वाटप बाकी' : 'कर्ज मंजुरी प्रलंबित',
           targetTab: n.targetTab || 'loan-process',
           entityId: n.entityID ? String(n.entityID) : undefined,
           priority: n.priority || 'HIGH',
           moduleName: 'LoanApplications',
-          sectionTitleMr: 'कर्ज मागणी अर्ज',
+          sectionTitleMr: 'कर्ज मागणी व मंजुरी',
           roleName: n.roleName,
           canComplete: true
         }))
@@ -952,9 +952,14 @@ export default function TodaysTasksDashboard({
   const handleActionClick = (targetTab: string, entityId?: string) => {
     if (onNavigate) {
       if (entityId) {
+        const matchedLoanNotif = targetTab === 'loan-process'
+          ? liveNotifications.find((n: any) => normalizeModule(n.moduleName) === 'loanapplications' && String(n.entityID) === String(entityId))
+          : null;
+        const loanSubTab = matchedLoanNotif?.notificationType === 'LoanDisbursementPending' ? '3' : '2';
         onNavigate(targetTab, {
           entityId,
           id: entityId,
+          ...(targetTab === 'loan-process' ? { applicationId: entityId, subTab: loanSubTab } : {}),
           ...(targetTab.startsWith('borrowing-') ? { borrowingId: entityId } : {}),
           ...(targetTab.startsWith('inv-') ? { investmentAccountId: entityId } : {})
         });

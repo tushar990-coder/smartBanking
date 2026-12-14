@@ -84,6 +84,7 @@ interface CollectionHistory {
   paymentMode?: string;
   isVoucherGenerated?: boolean;
   voucherId?: number | null;
+  remittanceDepositId?: number | null;
   voucherNo?: string | null;
   voucherStatus?: string | null;
   pigmyAccountNo: string;
@@ -376,6 +377,20 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
   const [batchDeleteReason, setBatchDeleteReason] = useState<string>('');
   const [batchDeleteConfirmed, setBatchDeleteConfirmed] = useState<boolean>(false);
   const [batchDeleting, setBatchDeleting] = useState<boolean>(false);
+
+  // Single Unvouchered Receipt Safe Delete Modal State
+  const [singleDeleteTarget, setSingleDeleteTarget] = useState<{
+    collectionId: number;
+    receiptNo: string;
+    collectionDate?: string;
+    pigmyAccountNo: string;
+    customerName?: string;
+    agentName?: string;
+    collectionAmount: number;
+  } | null>(null);
+  const [singleDeleteReason, setSingleDeleteReason] = useState<string>('');
+  const [singleDeleteConfirmed, setSingleDeleteConfirmed] = useState<boolean>(false);
+  const [singleDeleting, setSingleDeleting] = useState<boolean>(false);
   const [previewFilter, setPreviewFilter] = useState<'all' | 'valid' | 'invalid'>('all');
   const [dailyInvalidImports, setDailyInvalidImports] = useState<Array<{ rawAcc: string; rawAmt: number; reason: string }>>([]);
   const [monthlySaving, setMonthlySaving] = useState(false);
@@ -1618,6 +1633,40 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
       fetchMonthlyBatches(selectedMonthlyAgentId, selectedMonthlySchemeId);
     }
   }, [activeTab, selectedMonthlyAgentId, selectedMonthlySchemeId]);
+
+  const handleConfirmSingleDelete = async () => {
+    if (!singleDeleteTarget) return;
+    if (!singleDeleteReason.trim() || singleDeleteReason.trim().length < 5) {
+      toast.error('पावती डिलीट करण्यासाठी किमान ५ अक्षरांचे स्पष्ट कारण नमूद करा.');
+      return;
+    }
+    if (!singleDeleteConfirmed) {
+      toast.error('कृपया डिलीट कन्फर्मेशन चेकबॉक्स टिक करा.');
+      return;
+    }
+    setSingleDeleting(true);
+    try {
+      const res = await api.delete(
+        `/api/PigmyCollections/${singleDeleteTarget.collectionId}?reason=${encodeURIComponent(singleDeleteReason.trim())}`
+      );
+      toast.success(res.data?.message || 'बिना-व्हाउचर पावती यशस्वीरीत्या डिलीट झाली!', { duration: 6000 });
+      invalidateApiCache('/api/PigmyCollections');
+      invalidateApiCache('/api/PigmyAccounts');
+      setSingleDeleteTarget(null);
+      setSingleDeleteReason('');
+      setSingleDeleteConfirmed(false);
+      await fetchHistory();
+      if (activeTab === 'app') {
+        await fetchMobileSyncQueue(selectedQueueAgent || undefined);
+      }
+      await fetchInitialData();
+    } catch (err: any) {
+      const msg = err?.response?.data?.message || (typeof err?.response?.data === 'string' ? err.response.data : null) || 'पावती डिलीट करताना त्रुटी आली.';
+      toast.error(msg, { duration: 7000 });
+    } finally {
+      setSingleDeleting(false);
+    }
+  };
 
   const handleConfirmBatchDelete = async () => {
     if (!batchDeleteTarget) return;
@@ -3889,9 +3938,33 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
                                 <CheckCircleIcon className="w-3 h-3 text-emerald-600" /> सिंक व व्हाउचर पूर्ण
                               </span>
                             ) : (
-                              <span className="text-[10px] bg-amber-100 text-amber-800 font-bold px-1.5 py-0.5 rounded border border-amber-200">
-                                प्रलंबित
-                              </span>
+                              <div className="inline-flex items-center gap-1.5 justify-center">
+                                <span className="text-[10px] bg-amber-100 text-amber-800 font-bold px-1.5 py-0.5 rounded border border-amber-200">
+                                  प्रलंबित
+                                </span>
+                                {canDeleteMonthlyBatch && !item.voucherId && !(item as any).remittanceDepositId && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setSingleDeleteTarget({
+                                        collectionId: item.collectionId,
+                                        receiptNo: item.receiptNo,
+                                        collectionDate: item.collectionDate,
+                                        pigmyAccountNo: item.pigmyAccountNo,
+                                        customerName: item.customerName,
+                                        agentName: item.agentName,
+                                        collectionAmount: item.collectionAmount
+                                      });
+                                      setSingleDeleteReason('');
+                                      setSingleDeleteConfirmed(false);
+                                    }}
+                                    title="ही बिना-व्हाउचर पावती सुरक्षितपणे डिलीट करा"
+                                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded text-[10px] font-bold cursor-pointer transition-colors"
+                                  >
+                                    <TrashIcon className="w-3 h-3" /> डिलीट
+                                  </button>
+                                )}
+                              </div>
                             )}
                           </td>
                         </tr>
@@ -4067,7 +4140,33 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
                             </span>
                           </div>
                         ) : (
-                          <span className="text-[10px] text-gray-400">एजंट डे-बुक प्रलंबित</span>
+                          <div className="inline-flex items-center gap-1.5 justify-center">
+                            <span className="text-[10px] text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded font-semibold">
+                              एजंटकडे (बिना-व्हाउचर)
+                            </span>
+                            {canDeleteMonthlyBatch && !item.isVoucherGenerated && !item.voucherId && !item.remittanceDepositId && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSingleDeleteTarget({
+                                    collectionId: item.collectionId,
+                                    receiptNo: item.receiptNo,
+                                    collectionDate: item.collectionDate,
+                                    pigmyAccountNo: item.pigmyAccountNo,
+                                    customerName: item.customerName,
+                                    agentName: item.agentName,
+                                    collectionAmount: item.collectionAmount
+                                  });
+                                  setSingleDeleteReason('');
+                                  setSingleDeleteConfirmed(false);
+                                }}
+                                title="ही बिना-व्हाउचर पावती सुरक्षितपणे डिलीट करा"
+                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded text-[10px] font-bold cursor-pointer transition-colors"
+                              >
+                                <TrashIcon className="w-3 h-3" /> डिलीट
+                              </button>
+                            )}
+                          </div>
                         )}
                       </td>
                       <td className="py-1 px-2.5 text-center align-middle">
@@ -4344,6 +4443,105 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
                 className="px-3.5 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded font-bold cursor-pointer transition-colors"
               >
                 बंद करा (Close)
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Safe Delete Confirmation Modal for Single Unvouchered Pigmy Receipt */}
+      {singleDeleteTarget && (
+        <div className="fixed inset-0 z-[100] bg-slate-900/60 backdrop-blur-[2px] flex items-center justify-center p-3">
+          <div className="bg-white rounded-md shadow-2xl border border-rose-200 w-full max-w-md overflow-hidden">
+            <div className="bg-gradient-to-r from-rose-700 to-rose-600 text-white px-4 py-2.5 flex items-center justify-between">
+              <div className="flex items-center gap-2 font-bold text-xs">
+                <TrashIcon className="w-4 h-4" />
+                <span>बिना-व्हाउचर पिग्मी पावती सुरक्षित डिलीट</span>
+              </div>
+              <button
+                type="button"
+                disabled={singleDeleting}
+                onClick={() => setSingleDeleteTarget(null)}
+                className="text-white/80 hover:text-white font-bold text-sm cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3 text-xs">
+              <div className="bg-amber-50 border border-amber-200 rounded p-2.5 space-y-1 text-[#4A1410]">
+                <div className="flex justify-between">
+                  <span className="text-slate-600">पावती क्र.:</span>
+                  <strong className="font-mono">{singleDeleteTarget.receiptNo}</strong>
+                </div>
+                {singleDeleteTarget.collectionDate && (
+                  <div className="flex justify-between">
+                    <span className="text-slate-600">वसुली दिनांक:</span>
+                    <strong>{new Date(singleDeleteTarget.collectionDate).toLocaleDateString('en-GB')}</strong>
+                  </div>
+                )}
+                <div className="flex justify-between">
+                  <span className="text-slate-600">पिग्मी खाते क्र.:</span>
+                  <strong className="font-mono">{singleDeleteTarget.pigmyAccountNo}</strong>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-600">सभासद / एजंट:</span>
+                  <strong>{singleDeleteTarget.customerName || '-'} ({singleDeleteTarget.agentName || '-'})</strong>
+                </div>
+                <div className="flex justify-between border-t border-amber-200 pt-1">
+                  <span className="text-slate-600 font-bold">रिव्हर्स होणारी रक्कम:</span>
+                  <strong className="font-mono text-rose-700 text-sm">
+                    ₹ {singleDeleteTarget.collectionAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                  </strong>
+                </div>
+              </div>
+
+              <p className="text-[11px] text-slate-600 leading-relaxed">
+                ही पावती काढल्यावर संबंधित खात्याची शिल्लक व पुढील सर्व पावत्यांची शिल्लक साखळी आपोआप अचूक री-कॅल्क्युलेट होईल आणि ऑडिट लॉगमध्ये नोंद होईल.
+              </p>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                  डिलीट करण्याचे स्पष्ट कारण (किमान ५ अक्षरे) *
+                </label>
+                <input
+                  type="text"
+                  value={singleDeleteReason}
+                  onChange={(e) => setSingleDeleteReason(e.target.value)}
+                  placeholder="उदा. चुकीची / डुप्लिकेट बिना-व्हाउचर नोंद रद्द केली"
+                  className="w-full border border-slate-300 rounded px-2.5 py-1.5 text-xs focus:outline-none focus:border-rose-500"
+                />
+              </div>
+
+              <label className="flex items-start gap-2 cursor-pointer select-none bg-rose-50/70 border border-rose-200 rounded p-2">
+                <input
+                  type="checkbox"
+                  checked={singleDeleteConfirmed}
+                  onChange={(e) => setSingleDeleteConfirmed(e.target.checked)}
+                  className="mt-0.5 accent-rose-600 cursor-pointer"
+                />
+                <span className="text-[11px] font-semibold text-rose-900">
+                  मी खात्री केली आहे की ही पावती चुकीची व बिना-व्हाउचर आहे आणि ती कायमची डिलीट करायची आहे.
+                </span>
+              </label>
+            </div>
+
+            <div className="bg-slate-50 px-4 py-2.5 border-t border-slate-200 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={singleDeleting}
+                onClick={() => setSingleDeleteTarget(null)}
+                className="px-3 py-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded text-xs font-bold cursor-pointer"
+              >
+                रद्द करा
+              </button>
+              <button
+                type="button"
+                disabled={singleDeleting || singleDeleteReason.trim().length < 5 || !singleDeleteConfirmed}
+                onClick={handleConfirmSingleDelete}
+                className="px-3.5 py-1.5 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white rounded text-xs font-bold flex items-center gap-1 cursor-pointer"
+              >
+                <TrashIcon className="w-3.5 h-3.5" />
+                <span>{singleDeleting ? 'डिलीट होत आहे...' : 'कायमचे डिलीट करा'}</span>
               </button>
             </div>
           </div>

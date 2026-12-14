@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using Bhisi.Api.Data;
 using Bhisi.Api.Models;
 
@@ -16,10 +17,12 @@ namespace Bhisi.Api.Controllers
     public class ShareSchemesController : ControllerBase
     {
         private readonly AppDbContext _context;
+        private readonly IMemoryCache? _cache;
 
-        public ShareSchemesController(AppDbContext context)
+        public ShareSchemesController(AppDbContext context, IMemoryCache? cache = null)
         {
             _context = context;
+            _cache = cache;
         }
 
         // GET: api/ShareSchemes
@@ -160,6 +163,7 @@ namespace Bhisi.Api.Controllers
 
                 _context.ShareSchemes.Add(scheme);
                 await _context.SaveChangesAsync();
+                LoanCollectionsController.InvalidateFeeLedgerCache(_cache);
 
                 // Core Banking Real-time Sync: Sync selected scheme ledgers to Voucher Mappings table
                 await Helpers.ShareLedgerHelper.SyncSchemeToVoucherMappingsAsync(_context, scheme);
@@ -203,6 +207,7 @@ namespace Bhisi.Api.Controllers
             existing.IsMobileCompulsory = scheme.IsMobileCompulsory;
             existing.IsAadhaarCompulsory = scheme.IsAadhaarCompulsory;
             existing.IsPanCompulsory = scheme.IsPanCompulsory;
+            existing.RequireMultipleOfFaceValue = scheme.RequireMultipleOfFaceValue;
             existing.LoanEligibilityMultiplier = scheme.LoanEligibilityMultiplier;
             existing.EffectiveDate = scheme.EffectiveDate;
             existing.IsActive = scheme.IsActive;
@@ -215,6 +220,7 @@ namespace Bhisi.Api.Controllers
             try
             {
                 await _context.SaveChangesAsync();
+                LoanCollectionsController.InvalidateFeeLedgerCache(_cache);
 
                 // Core Banking Real-time Sync: Sync selected scheme ledgers to Voucher Mappings table
                 await Helpers.ShareLedgerHelper.SyncSchemeToVoucherMappingsAsync(_context, existing);
@@ -254,6 +260,7 @@ namespace Bhisi.Api.Controllers
 
                 _context.ShareSchemes.Remove(scheme);
                 await _context.SaveChangesAsync();
+                LoanCollectionsController.InvalidateFeeLedgerCache(_cache);
 
                 return Ok(new { message = "भागभांडवल योजना यशस्वीरित्या डिलीट केली." });
             }

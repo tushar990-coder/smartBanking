@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { getStoredAuthToken } from '../utils/authStorage';
 import {
   Users, RefreshCw, CheckCircle2, ShieldCheck, ShieldAlert, Lock,
   Unlock, KeyRound, Edit2, Plus, RotateCcw, CheckSquare, Layers,
@@ -115,18 +116,13 @@ export default function UserMaster() {
   }, []);
 
   const getAuthHeaders = (): HeadersInit => {
-    try {
-      const saved = sessionStorage.getItem('bhisi_user') || localStorage.getItem('bhisi_user');
-      if (saved) {
-        const u = JSON.parse(saved);
-        if (u?.token) {
-          return {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${u.token}`
-          };
-        }
-      }
-    } catch {}
+    const token = getStoredAuthToken();
+    if (token) {
+      return {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${token}`
+      };
+    }
     return { 'Content-Type': 'application/json' };
   };
 

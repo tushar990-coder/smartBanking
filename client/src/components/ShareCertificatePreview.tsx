@@ -2,6 +2,7 @@ import React, { useRef, useState, useEffect } from 'react';
 import axios from 'axios';
 import { getAmountInWordsMarathi } from '../utils/marathiWords';
 import { Printer, X, Award, ShieldCheck, Copy } from 'lucide-react';
+import { getStoredAuthToken } from '../utils/authStorage';
 
 export interface CertificateData {
   certificateId: number;
@@ -55,7 +56,7 @@ const ShareCertificatePreview: React.FC<Props> = ({ certificate, onClose, onPrin
   const [paperBgColor, setPaperBgColor] = useState<string>('#fffdf5'); // Default: Royal Ivory Cream
 
   useEffect(() => {
-    const token = localStorage.getItem('token');
+    const token = getStoredAuthToken();
     axios
       .get('/api/SansthaDetails', {
         headers: token ? { Authorization: `Bearer ${token}` } : undefined
@@ -71,7 +72,7 @@ const ShareCertificatePreview: React.FC<Props> = ({ certificate, onClose, onPrin
   const handlePrint = async () => {
     try {
       if (certificate.certificateId && certificate.certificateId > 0) {
-        const token = localStorage.getItem('token');
+        const token = getStoredAuthToken();
         const res = await axios.post(
           `/api/ShareCertificates/${certificate.certificateId}/print`,
           {},

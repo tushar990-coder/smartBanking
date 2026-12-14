@@ -806,6 +806,7 @@ namespace Bhisi.Api.Controllers
                 userRole = dto!.UserRole.Trim();
             }
 
+            var activeLoginDate = ResolveActiveLoginDate(null);
             var result = await _rollbackService.DeleteVoucherWithRollbackAsync(
                 id,
                 new VoucherDeleteRequestContext
@@ -818,6 +819,7 @@ namespace Bhisi.Api.Controllers
                     Reason = effectiveReason,
                     ActionSource = "VOUCHER_DELETED",
                     EnforceSameBusinessDateForBranchUser = true,
+                    SessionBusinessDate = activeLoginDate,
                     RequireMinTenCharReason = true,
                     ClientIpAddress = HttpContext?.Connection?.RemoteIpAddress?.ToString()
                 });
@@ -1064,6 +1066,7 @@ namespace Bhisi.Api.Controllers
             int rejecterId = User.GetUserId();
             if (rejecterId <= 0 && dto != null && dto.RejectedBy > 0) rejecterId = dto.RejectedBy;
 
+            var rejectLoginDate = ResolveActiveLoginDate(null);
             var result = await _rollbackService.DeleteVoucherWithRollbackAsync(
                 id,
                 new VoucherDeleteRequestContext
@@ -1075,7 +1078,8 @@ namespace Bhisi.Api.Controllers
                     IsHeadOfficeAdmin = User.IsHeadOfficeAdmin(),
                     Reason = effectiveReason,
                     ActionSource = "VOUCHER_REJECTED_HARD_DELETE",
-                    EnforceSameBusinessDateForBranchUser = false,
+                    EnforceSameBusinessDateForBranchUser = true,
+                    SessionBusinessDate = rejectLoginDate,
                     RequireMinTenCharReason = false,
                     ClientIpAddress = HttpContext?.Connection?.RemoteIpAddress?.ToString()
                 });
@@ -1110,6 +1114,7 @@ namespace Bhisi.Api.Controllers
             int cancelUserId = User.GetUserId();
             if (cancelUserId <= 0 && dto != null && dto.RejectedBy > 0) cancelUserId = dto.RejectedBy;
 
+            var cancelLoginDate = ResolveActiveLoginDate(null);
             var result = await _rollbackService.DeleteVoucherWithRollbackAsync(
                 id,
                 new VoucherDeleteRequestContext
@@ -1121,7 +1126,8 @@ namespace Bhisi.Api.Controllers
                     IsHeadOfficeAdmin = User.IsHeadOfficeAdmin(),
                     Reason = effectiveReason,
                     ActionSource = "VOUCHER_CANCELLED_HARD_DELETE",
-                    EnforceSameBusinessDateForBranchUser = false,
+                    EnforceSameBusinessDateForBranchUser = true,
+                    SessionBusinessDate = cancelLoginDate,
                     RequireMinTenCharReason = false,
                     ClientIpAddress = HttpContext?.Connection?.RemoteIpAddress?.ToString()
                 });

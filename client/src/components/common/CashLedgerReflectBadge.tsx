@@ -8,13 +8,15 @@ interface CashLedgerReflectBadgeProps {
   transactionType?: 'Receipt' | 'Payment' | 'Deposit' | 'Withdrawal' | 'Disbursement' | 'Collection' | 'General';
   className?: string;
   customTitle?: string;
+  compact?: boolean;
 }
 
 const CashLedgerReflectBadge: React.FC<CashLedgerReflectBadgeProps> = ({
   branchId,
   transactionType = 'General',
   className = '',
-  customTitle
+  customTitle,
+  compact = false
 }) => {
   const { user, globalBranchId } = useAuth();
   const [cashLedger, setCashLedger] = useState<{ id: number; name: string; branchName: string } | null>(null);
@@ -141,6 +143,36 @@ const CashLedgerReflectBadge: React.FC<CashLedgerReflectBadgeProps> = ({
     }
   };
 
+  if (compact) {
+    return (
+      <div
+        className={`px-2.5 py-1.5 bg-gradient-to-r from-emerald-50/90 via-slate-50 to-teal-50 border border-emerald-300 rounded flex flex-wrap items-center justify-between gap-2 text-xs shadow-2xs ${className}`}
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="text-sm shrink-0">💵</span>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+            <span className="text-[10.5px] font-bold text-emerald-800 whitespace-nowrap">
+              {customTitle || 'रोख खाते'}:
+            </span>
+            <span className="text-[11.5px] font-black text-emerald-950 truncate">
+              {cashLedger?.id} - {cashLedger?.name}
+            </span>
+          </div>
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <span className="text-[10px] bg-emerald-100 text-emerald-900 font-bold px-2 py-0.5 rounded border border-emerald-300 whitespace-nowrap">
+            📍 {cashLedger?.branchName}
+          </span>
+          {transactionType !== 'General' && (
+            <span className="text-[10px] bg-white text-emerald-800 font-extrabold px-2 py-0.5 rounded border border-emerald-200 shadow-2xs whitespace-nowrap">
+              {getTxnTypeText()}
+            </span>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       className={`p-2 bg-gradient-to-r from-emerald-50/90 via-slate-50 to-teal-50 border border-emerald-300 rounded-sm flex flex-wrap items-center justify-between gap-2 text-xs shadow-2xs ${className}`}
@@ -157,11 +189,11 @@ const CashLedgerReflectBadge: React.FC<CashLedgerReflectBadgeProps> = ({
         </div>
       </div>
       <div className="flex items-center gap-2">
-        <span className="text-[10px] bg-emerald-100 text-emerald-900 font-bold px-2 py-0.5 rounded border border-emerald-300">
+        <span className="text-[10px] bg-emerald-100 text-emerald-900 font-bold px-2 py-0.5 rounded border border-emerald-300 whitespace-nowrap">
           📍 {cashLedger?.branchName}
         </span>
         {transactionType !== 'General' && (
-          <span className="text-[10px] bg-white text-emerald-800 font-extrabold px-2 py-0.5 rounded border border-emerald-200 shadow-2xs">
+          <span className="text-[10px] bg-white text-emerald-800 font-extrabold px-2 py-0.5 rounded border border-emerald-200 shadow-2xs whitespace-nowrap">
             {getTxnTypeText()}
           </span>
         )}

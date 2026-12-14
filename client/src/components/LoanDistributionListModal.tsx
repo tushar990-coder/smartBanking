@@ -69,28 +69,44 @@ const LoanDistributionListModal: React.FC<Props> = ({ onClose, onEdit, onDelete 
     const [selectedPaymentMode, setSelectedPaymentMode] = useState('');
     const [selectedCertificate, setSelectedCertificate] = useState<any | null>(null);
     const [fetchingCertId, setFetchingCertId] = useState<number | null>(null);
+    const [page, setPage] = useState<number>(1);
+    const pageSize = 50;
+    const [totalCount, setTotalCount] = useState<number>(0);
 
     useEffect(() => {
         axios.get('/api/Branches').then(res => setBranches(res.data || [])).catch(console.error);
     }, []);
 
     useEffect(() => {
-        fetchData(selectedBranchId);
-    }, [selectedBranchId]);
+        const timer = setTimeout(() => {
+            fetchData(selectedBranchId, page);
+        }, searchTerm ? 250 : 0);
+        return () => clearTimeout(timer);
+    }, [selectedBranchId, page, searchTerm, selectedLoanType, selectedPaymentMode]);
 
-    const fetchData = async (targetBranch?: string) => {
+    const buildQueryParams = (targetBranch?: string, targetPage?: number, overridePageSize?: number) => {
+        const b = targetBranch !== undefined ? targetBranch : selectedBranchId;
+        const params: Record<string, any> = {
+            page: targetPage ?? page,
+            pageSize: overridePageSize !== undefined ? overridePageSize : pageSize
+        };
+        if (b && b !== 'all') params.branchId = b;
+        if (searchTerm.trim()) params.search = searchTerm.trim();
+        if (selectedLoanType.trim()) params.loanType = selectedLoanType.trim();
+        if (selectedPaymentMode.trim()) params.paymentMode = selectedPaymentMode.trim();
+        return params;
+    };
+
+    const fetchData = async (targetBranch?: string, targetPage?: number) => {
         try {
             setLoading(true);
-            const b = targetBranch !== undefined ? targetBranch : selectedBranchId;
-            const url = b && b !== 'all' ? `/api/LoanDisbursements?branchId=${b}` : '/api/LoanDisbursements';
-            const res = await axios.get(url);
-            const sortedData = (res.data || []).sort((a: any, b: any) => {
-                const dateA = new Date(a.disbursementDate).getTime() || 0;
-                const dateB = new Date(b.disbursementDate).getTime() || 0;
-                if (dateB !== dateA) return dateB - dateA;
-                return (b.loanDisbursementID || 0) - (a.loanDisbursementID || 0);
-            });
-            setDisbursements(sortedData);
+            const params = buildQueryParams(targetBranch, targetPage);
+            const res = await axios.get('/api/LoanDisbursements', { params });
+            const list = Array.isArray(res.data) ? res.data : [];
+            const rawHeader = res.headers?.['x-total-count'];
+            const headerCount = rawHeader !== undefined && rawHeader !== null && String(rawHeader).trim() !== '' ? Number(rawHeader) : NaN;
+            setTotalCount(Number.isFinite(headerCount) && headerCount >= 0 ? headerCount : list.length);
+            setDisbursements(list);
         } catch (error) {
             console.error('Error fetching disbursements:', error);
         } finally {
@@ -205,13 +221,26 @@ const LoanDistributionListModal: React.FC<Props> = ({ onClose, onEdit, onDelete 
         }
     };
 
-    const handleExportExcel = () => {
-        if (filteredData.length === 0) {
+    const handleExportExcel = async () => {
+        let rowsToExport = filteredData;
+        if (totalCount > filteredData.length) {
+            try {
+                const res = await axios.get('/api/LoanDisbursements', {
+                    params: buildQueryParams(selectedBranchId, 1, 0)
+                });
+                if (Array.isArray(res.data) && res.data.length > 0) {
+                    rowsToExport = res.data;
+                }
+            } catch (err) {
+                console.error('Full export fetch failed, exporting current page:', err);
+            }
+        }
+        if (rowsToExport.length === 0) {
             alert('एक्सपोर्ट करण्यासाठी कोणतीही माहिती उपलब्ध नाही.');
             return;
         }
 
-        const exportRows = filteredData.map((d, index) => {
+        const exportRows = rowsToExport.map((d, index) => {
             const acc = d.loanAccount || {};
             const totalDeds = (d.deductions || []).reduce((s: number, item: any) => s + (item.amount || 0), 0);
             return {
@@ -259,7 +288,7 @@ const LoanDistributionListModal: React.FC<Props> = ({ onClose, onEdit, onDelete 
                         <h2 className="text-sm font-bold flex items-center gap-2">
                             <span>नोंदवलेली कर्ज वितरण यादी (Loan Disbursement Register)</span>
                             <span className="bg-white/20 text-white text-[10px] px-2 py-0.5 rounded-full font-mono">
-                                {filteredData.length} नोंदी
+                                {totalCount || filteredData.length} नोंदी
                             </span>
                         </h2>
                     </div>
@@ -267,7 +296,7 @@ const LoanDistributionListModal: React.FC<Props> = ({ onClose, onEdit, onDelete 
                     <div className="flex items-center gap-2">
                         <button
                             type="button"
-                            onClick={fetchData}
+                            onClick={() => fetchData(selectedBranchId, page)}
                             className="text-white/80 hover:text-white hover:bg-white/10 p-1 rounded-sm transition-colors cursor-pointer"
                             title="रिफ्रेश करा"
                         >
@@ -293,12 +322,12 @@ const LoanDistributionListModal: React.FC<Props> = ({ onClose, onEdit, onDelete 
                                 type="text" 
                                 placeholder="खाते क्र., सभासद नाव, कोड किंवा CIF शोधा..." 
                                 value={searchTerm}
-                                onChange={(e) => setSearchTerm(e.target.value)}
+                                onChange={(e) => { setSearchTerm(e.target.value); setPage(1); }}
                                 className="pl-8 pr-6 py-1 border border-gray-300 rounded-sm text-xs h-[30px] w-64 lg:w-80 focus:outline-none focus:border-primary bg-white shadow-2xs"
                             />
                             {searchTerm && (
                                 <button 
-                                    onClick={() => setSearchTerm('')} 
+                                    onClick={() => { setSearchTerm(''); setPage(1); }} 
                                     className="absolute right-2.5 top-1.5 text-gray-400 hover:text-gray-600 text-xs cursor-pointer"
                                 >
                                     ✕
@@ -311,7 +340,7 @@ const LoanDistributionListModal: React.FC<Props> = ({ onClose, onEdit, onDelete 
                             <select 
                                 className="border border-gray-300 px-2 py-1 rounded-sm text-xs h-[30px] bg-white focus:outline-none focus:border-primary shadow-2xs font-medium"
                                 value={selectedBranchId}
-                                onChange={(e) => setSelectedBranchId(e.target.value)}
+                                onChange={(e) => { setSelectedBranchId(e.target.value); setPage(1); }}
                                 disabled={!isHOUser}
                             >
                                 {isHOUser && <option value="all">सर्व शाखा (All Branches)</option>}
@@ -328,7 +357,7 @@ const LoanDistributionListModal: React.FC<Props> = ({ onClose, onEdit, onDelete 
                             <select 
                                 className="border border-gray-300 px-2 py-1 rounded-sm text-xs h-[30px] bg-white focus:outline-none focus:border-primary shadow-2xs font-medium"
                                 value={selectedLoanType}
-                                onChange={(e) => setSelectedLoanType(e.target.value)}
+                                onChange={(e) => { setSelectedLoanType(e.target.value); setPage(1); }}
                             >
                                 <option value="">सर्व कर्ज प्रकार (All)</option>
                                 <option value="वैयक्तिक">वैयक्तिक कर्ज</option>
@@ -344,7 +373,7 @@ const LoanDistributionListModal: React.FC<Props> = ({ onClose, onEdit, onDelete 
                             <select 
                                 className="border border-gray-300 px-2 py-1 rounded-sm text-xs h-[30px] bg-white focus:outline-none focus:border-primary shadow-2xs font-medium"
                                 value={selectedPaymentMode}
-                                onChange={(e) => setSelectedPaymentMode(e.target.value)}
+                                onChange={(e) => { setSelectedPaymentMode(e.target.value); setPage(1); }}
                             >
                                 <option value="">सर्व पद्धती</option>
                                 <option value="Cash">Cash (रोख)</option>
@@ -356,7 +385,7 @@ const LoanDistributionListModal: React.FC<Props> = ({ onClose, onEdit, onDelete 
 
                         {(searchTerm || selectedLoanType || selectedPaymentMode || (isHOUser && selectedBranchId !== 'all')) && (
                             <button 
-                                onClick={() => { setSearchTerm(''); setSelectedLoanType(''); setSelectedPaymentMode(''); if (isHOUser) setSelectedBranchId('all'); }} 
+                                onClick={() => { setSearchTerm(''); setSelectedLoanType(''); setSelectedPaymentMode(''); if (isHOUser) setSelectedBranchId('all'); setPage(1); }} 
                                 className="text-gray-500 hover:text-gray-800 text-xs font-semibold px-2 py-1 bg-gray-200 hover:bg-gray-300 rounded-sm transition cursor-pointer"
                             >
                                 ✕ फिल्टर काढा
@@ -366,9 +395,9 @@ const LoanDistributionListModal: React.FC<Props> = ({ onClose, onEdit, onDelete 
 
                     <div className="flex items-center gap-2">
                         <div className="hidden sm:flex items-center gap-3 text-gray-700 text-[11px] font-medium bg-white px-2.5 py-1 border border-gray-200 rounded-sm shadow-2xs">
-                            <span>एकूण वाटप: <strong className="text-[#5A1A14] font-mono font-bold">₹{totalFilteredDisbursed.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</strong></span>
+                            <span>वाटप{totalCount > pageSize ? ' (या पानावर)' : ''}: <strong className="text-[#5A1A14] font-mono font-bold">₹{totalFilteredDisbursed.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</strong></span>
                             <span className="text-gray-300">|</span>
-                            <span>एकूण निव्वळ अदा: <strong className="text-emerald-800 font-mono font-bold">₹{totalFilteredNetPaid.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</strong></span>
+                            <span>निव्वळ अदा{totalCount > pageSize ? ' (या पानावर)' : ''}: <strong className="text-emerald-800 font-mono font-bold">₹{totalFilteredNetPaid.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</strong></span>
                         </div>
 
                         <button
@@ -477,7 +506,7 @@ const LoanDistributionListModal: React.FC<Props> = ({ onClose, onEdit, onDelete 
                                                     </div>
                                                 </td>
                                                 <td className="px-2 py-1 text-center text-gray-500 font-mono text-[11px] border-r border-gray-200 align-middle">
-                                                    {index + 1}
+                                                    {(page - 1) * pageSize + index + 1}
                                                 </td>
                                                 <td className="px-2 py-1 border-r border-gray-200 whitespace-nowrap align-middle">
                                                     <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-[#7C2418] border border-amber-200">
@@ -552,17 +581,42 @@ const LoanDistributionListModal: React.FC<Props> = ({ onClose, onEdit, onDelete 
                 </div>
 
                 {/* Modal Footer (Matching LoanApplicationMaster.tsx) */}
-                <div className="bg-slate-50 px-4 py-2 border-t border-gray-200 flex justify-between items-center text-xs shrink-0">
+                <div className="bg-slate-50 px-4 py-2 border-t border-gray-200 flex flex-wrap justify-between items-center gap-2 text-xs shrink-0">
                     <span className="text-gray-500 font-medium">
-                        नोंदी: <strong>{filteredData.length}</strong> पैकी <strong>{disbursements.length}</strong>
+                        दाखवलेल्या नोंदी: <strong>{filteredData.length}</strong> / एकूण <strong>{totalCount || filteredData.length}</strong>
                     </span>
-                    <button
-                        type="button"
-                        onClick={onClose}
-                        className="px-4 py-1 bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold rounded-sm text-xs transition cursor-pointer"
-                    >
-                        बंद करा (Close)
-                    </button>
+                    <div className="flex items-center gap-2">
+                        {totalCount > pageSize && (
+                            <div className="flex items-center gap-1.5 mr-2">
+                                <button
+                                    type="button"
+                                    disabled={page <= 1 || loading}
+                                    onClick={() => setPage(p => Math.max(1, p - 1))}
+                                    className="px-2.5 py-1 bg-white border border-gray-300 rounded-sm text-xs font-bold text-gray-700 hover:bg-gray-100 disabled:opacity-40 cursor-pointer"
+                                >
+                                    मागील
+                                </button>
+                                <span className="text-[11px] font-mono font-bold text-gray-700 px-1">
+                                    पृष्ठ {page} / {Math.max(1, Math.ceil(totalCount / pageSize))}
+                                </span>
+                                <button
+                                    type="button"
+                                    disabled={page >= Math.ceil(totalCount / pageSize) || loading}
+                                    onClick={() => setPage(p => p + 1)}
+                                    className="px-2.5 py-1 bg-white border border-gray-300 rounded-sm text-xs font-bold text-gray-700 hover:bg-gray-100 disabled:opacity-40 cursor-pointer"
+                                >
+                                    पुढील
+                                </button>
+                            </div>
+                        )}
+                        <button
+                            type="button"
+                            onClick={onClose}
+                            className="px-4 py-1 bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold rounded-sm text-xs transition cursor-pointer"
+                        >
+                            बंद करा (Close)
+                        </button>
+                    </div>
                 </div>
             </div>
 

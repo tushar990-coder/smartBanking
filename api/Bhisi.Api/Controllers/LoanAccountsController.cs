@@ -509,30 +509,12 @@ namespace Bhisi.Api.Controllers
             [FromQuery] int? customerId = null,
             [FromQuery] int? memberId = null,
             [FromQuery] string? status = null,
-            [FromQuery] bool lightweight = false)
+            [FromQuery] bool lightweight = false,
+            [FromQuery] bool? isOpeningBalance = null)
         {
             var sessionDate = User.GetSessionBusinessDate(Request);
             var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
 
-            IQueryable<LoanAccount> query = _context.LoanAccounts
-                .AsNoTracking()
-                .AsSplitQuery()
-                .Include(l => l.Customer)
-                .Include(l => l.Member)
-                .Include(l => l.LoanRate)
-                .Include(l => l.Branch)
-                .Include(l => l.LoanDisbursements);
-
-            if (!lightweight)
-            {
-                query = query
-                    .Include(l => l.CoCustomer)
-                    .Include(l => l.CoCustomer2)
-                    .Include(l => l.Guarantor1Customer)
-                    .Include(l => l.Guarantor2Customer);
-            }
-
-            string? roleClaim = User.FindFirst(ClaimTypes.Role)?.Value ?? User.FindFirst("role")?.Value;
             string? branchClaim = User.FindFirst("BranchID")?.Value ?? User.FindFirst("branchId")?.Value;
             int.TryParse(branchClaim, out int userBranchId);
             bool isHO = User.IsHeadOfficeAdmin();
@@ -544,31 +526,189 @@ namespace Bhisi.Api.Controllers
                 effectiveBranchId = userBranchId > 0 ? userBranchId : User.GetOperatingBranchId();
             }
 
+            IQueryable<LoanAccount> baseQuery = _context.LoanAccounts.AsNoTracking();
+
             if (effectiveBranchId.HasValue && effectiveBranchId.Value > 0)
             {
-                query = query.Where(l => l.BranchID == effectiveBranchId.Value);
+                baseQuery = baseQuery.Where(l => l.BranchID == effectiveBranchId.Value);
+            }
+            if (isOpeningBalance.HasValue)
+            {
+                bool obFlag = isOpeningBalance.Value;
+                baseQuery = baseQuery.Where(l => l.IsOpeningBalance == obFlag);
             }
             if (sessionCutoffEnd.HasValue)
             {
                 var cutoffEnd = sessionCutoffEnd.Value;
-                query = query.Where(l => (l.LoanDisbursementDate ?? l.OpeningDate) <= cutoffEnd);
+                baseQuery = baseQuery.Where(l => (l.LoanDisbursementDate ?? l.OpeningDate) <= cutoffEnd);
             }
             else if (!string.IsNullOrWhiteSpace(status) && !status.Equals("all", StringComparison.OrdinalIgnoreCase))
             {
-                query = query.Where(l => l.Status == status);
+                baseQuery = baseQuery.Where(l => l.Status == status);
             }
             if (customerId.HasValue && customerId.Value > 0)
             {
-                query = query.Where(l => l.CustomerID == customerId.Value);
+                baseQuery = baseQuery.Where(l => l.CustomerID == customerId.Value);
             }
             else if (memberId.HasValue && memberId.Value > 0)
             {
-                query = query.Where(l => l.MemberID == memberId.Value);
+                baseQuery = baseQuery.Where(l => l.MemberID == memberId.Value);
             }
 
-            var accounts = await query
-                .OrderByDescending(l => l.OpeningDate)
-                .ToListAsync();
+            List<LoanAccount> accounts;
+            if (lightweight)
+            {
+                // Ultra-fast single SQL query projection (skips LoanDisbursements, Member, CoCustomer & Guarantor split queries!)
+                accounts = await baseQuery
+                    .OrderByDescending(l => l.OpeningDate)
+                    .Select(l => new LoanAccount
+                    {
+                        LoanAccountID = l.LoanAccountID,
+                        BranchID = l.BranchID,
+                        CustomerID = l.CustomerID,
+                        MemberID = l.MemberID,
+                        LoanRateID = l.LoanRateID,
+                        LoanApplicationID = l.LoanApplicationID,
+                        LoanAccountNo = l.LoanAccountNo,
+                        LegacyAccountNumber = l.LegacyAccountNumber,
+                        OpeningDate = l.OpeningDate,
+                        LoanDisbursementDate = l.LoanDisbursementDate,
+                        MaturityDate = l.MaturityDate,
+                        FirstInstallmentDate = l.FirstInstallmentDate,
+                        LastInstallmentPaidDate = l.LastInstallmentPaidDate,
+                        SanctionedAmount = l.SanctionedAmount,
+                        PrincipalBalance = l.PrincipalBalance,
+                        PurePrincipalBalance = l.PurePrincipalBalance,
+                        CapitalizedInterestAmount = l.CapitalizedInterestAmount,
+                        InterestBalance = l.InterestBalance,
+                        OverdueInterestBalance = l.OverdueInterestBalance,
+                        InterestProvisionBalance = l.InterestProvisionBalance,
+                        OpeningPrincipalBalance = l.OpeningPrincipalBalance,
+                        OpeningPurePrincipalBalance = l.OpeningPurePrincipalBalance,
+                        OpeningCapitalizedInterestAmount = l.OpeningCapitalizedInterestAmount,
+                        OpeningInterestBalance = l.OpeningInterestBalance,
+                        OpeningOverdueInterestBalance = l.OpeningOverdueInterestBalance,
+                        OpeningInterestProvisionBalance = l.OpeningInterestProvisionBalance,
+                        InterestRate = l.InterestRate,
+                        DurationMonths = l.DurationMonths,
+                        NoOfInstallments = l.NoOfInstallments,
+                        InstallmentAmount = l.InstallmentAmount,
+                        InstallmentFrequency = l.InstallmentFrequency,
+                        InitialNpaClassification = l.InitialNpaClassification,
+                        ChargeInterestOnCapitalizedAmount = l.ChargeInterestOnCapitalizedAmount,
+                        Status = l.Status,
+                        IsOpeningBalance = l.IsOpeningBalance,
+                        SecurityDetails = l.SecurityDetails,
+                        SecurityValue = l.SecurityValue,
+                        Guarantor1CustomerID = l.Guarantor1CustomerID,
+                        Guarantor2CustomerID = l.Guarantor2CustomerID,
+                        Customer = l.Customer == null ? null : new Customer
+                        {
+                            CustomerID = l.Customer.CustomerID,
+                            BranchID = l.Customer.BranchID,
+                            CIFNo = l.Customer.CIFNo,
+                            LegacyCustomerNo = l.Customer.LegacyCustomerNo,
+                            FirstName = l.Customer.FirstName,
+                            MiddleName = l.Customer.MiddleName,
+                            LastName = l.Customer.LastName,
+                            MobileNo = l.Customer.MobileNo,
+                            Village = l.Customer.Village,
+                            Address = l.Customer.Address,
+                            Status = l.Customer.Status
+                        },
+                        LoanRate = l.LoanRate == null ? null : new LoanRate
+                        {
+                            LoanRateID = l.LoanRate.LoanRateID,
+                            LoanCode = l.LoanRate.LoanCode,
+                            LoanType = l.LoanRate.LoanType,
+                            ShortName = l.LoanRate.ShortName,
+                            InterestRate = l.LoanRate.InterestRate,
+                            InterestCalculationMethod = l.LoanRate.InterestCalculationMethod,
+                            LoanInstallmentType = l.LoanRate.LoanInstallmentType,
+                            LoanLedgerID = l.LoanRate.LoanLedgerID,
+                            CollateralCategory = l.LoanRate.CollateralCategory
+                        },
+                        Branch = l.Branch == null ? null : new Branch
+                        {
+                            BranchID = l.Branch.BranchID,
+                            BranchCode = l.Branch.BranchCode,
+                            BranchName = l.Branch.BranchName
+                        }
+                    })
+                    .ToListAsync();
+
+                // Populate scalar DisbursedAmount cleanly in 1000-ID chunks (no heavy split query!)
+                if (accounts.Count > 0)
+                {
+                    var accIds = accounts.Select(a => a.LoanAccountID).Distinct().ToList();
+                    var obDisbMap = new Dictionary<int, decimal>();
+                    var totalDisbMap = new Dictionary<int, decimal>();
+
+                    for (int i = 0; i < accIds.Count; i += 1000)
+                    {
+                        var chunk = accIds.Skip(i).Take(1000).ToList();
+                        var dq = _context.LoanDisbursements
+                            .AsNoTracking()
+                            .Where(d => chunk.Contains(d.LoanAccountID) &&
+                                        (d.Voucher == null || (d.Voucher.Status != "Rejected" && d.Voucher.Status != "Cancelled")));
+                        if (sessionCutoffEnd.HasValue)
+                        {
+                            var cutoff = sessionCutoffEnd.Value;
+                            dq = dq.Where(d => d.DisbursementDate <= cutoff);
+                        }
+                        var rows = await dq
+                            .Select(d => new
+                            {
+                                d.LoanAccountID,
+                                d.DisbursementAmount,
+                                IsOb = d.PaymentMode == "Opening Balance" || (d.Remarks != null && d.Remarks.Contains("Opening Balance"))
+                            })
+                            .ToListAsync();
+
+                        foreach (var r in rows)
+                        {
+                            if (r.DisbursementAmount <= 0m) continue;
+                            if (r.IsOb && !obDisbMap.ContainsKey(r.LoanAccountID))
+                            {
+                                obDisbMap[r.LoanAccountID] = r.DisbursementAmount;
+                            }
+                            totalDisbMap[r.LoanAccountID] = (totalDisbMap.TryGetValue(r.LoanAccountID, out var prev) ? prev : 0m) + r.DisbursementAmount;
+                        }
+                    }
+
+                    foreach (var acc in accounts)
+                    {
+                        if (acc.IsOpeningBalance && obDisbMap.TryGetValue(acc.LoanAccountID, out var obAmt) && obAmt > 0m)
+                        {
+                            acc.DisbursedAmount = obAmt;
+                        }
+                        else if (totalDisbMap.TryGetValue(acc.LoanAccountID, out var sumAmt) && sumAmt > 0m)
+                        {
+                            acc.DisbursedAmount = sumAmt;
+                        }
+                        else
+                        {
+                            acc.DisbursedAmount = acc.SanctionedAmount;
+                        }
+                    }
+                }
+            }
+            else
+            {
+                accounts = await baseQuery
+                    .AsSplitQuery()
+                    .Include(l => l.Customer)
+                    .Include(l => l.Member)
+                    .Include(l => l.LoanRate)
+                    .Include(l => l.Branch)
+                    .Include(l => l.LoanDisbursements)
+                    .Include(l => l.CoCustomer)
+                    .Include(l => l.CoCustomer2)
+                    .Include(l => l.Guarantor1Customer)
+                    .Include(l => l.Guarantor2Customer)
+                    .OrderByDescending(l => l.OpeningDate)
+                    .ToListAsync();
+            }
 
             if (sessionDate.HasValue && sessionCutoffEnd.HasValue)
             {
@@ -792,24 +932,12 @@ namespace Bhisi.Api.Controllers
             else if (!loanBearingCollections.Any() && account.LastInstallmentPaidDate.HasValue &&
                 !(account.IsOpeningBalance && account.LastInstallmentPaidDate.Value.Date <= account.OpeningDate.Date))
             {
-                var trackedAcc = await _context.LoanAccounts.FindAsync(id);
-                if (trackedAcc != null)
-                {
-                    trackedAcc.LastInstallmentPaidDate = null;
-                    await _context.SaveChangesAsync();
-                }
+                // Pure read-only calculation on GET (never acquire DB write locks during read!)
                 effectiveLastInstallmentPaidDate = null;
             }
             else if (loanBearingCollections.Any() && account.LastInstallmentPaidDate != loanBearingCollections.Last().CollectionDate)
             {
-                var latestColDate = loanBearingCollections.Last().CollectionDate;
-                var trackedAcc = await _context.LoanAccounts.FindAsync(id);
-                if (trackedAcc != null)
-                {
-                    trackedAcc.LastInstallmentPaidDate = latestColDate;
-                    await _context.SaveChangesAsync();
-                }
-                effectiveLastInstallmentPaidDate = latestColDate;
+                effectiveLastInstallmentPaidDate = loanBearingCollections.Last().CollectionDate;
             }
 
             // Determine As-Of principal/interest balances when post-cutoff transactions exist

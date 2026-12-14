@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { getStoredAuthToken } from '../utils/authStorage';
 import { 
   X, ShieldCheck, ShieldAlert, CheckCircle2, User, 
   Lock, Unlock, Save, AlertCircle, RefreshCw, Smartphone, 
@@ -69,7 +70,7 @@ export default function DoorstepPermissionsModal({
   const [selectedBulkAgentId, setSelectedBulkAgentId] = useState<number | ''>('');
 
   const getAuthHeaders = (): Record<string, string> => {
-    const token = user?.token || localStorage.getItem('token');
+    const token = user?.token || getStoredAuthToken();
     return token ? { 'Authorization': `Bearer ${token}` } : {};
   };
 

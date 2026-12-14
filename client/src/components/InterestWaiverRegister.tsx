@@ -102,7 +102,7 @@ export default function InterestWaiverRegister() {
   const fetchWaiverRecords = async () => {
     setLoading(true);
     try {
-      const response = await axios.get('/api/LoanCollections');
+      const response = await axios.get('/api/LoanCollections?onlyWaivers=true&pageSize=0');
       const filtered = (response.data || []).filter((c: any) => 
         c.isOTS || (c.interestWaived && c.interestWaived > 0) || (c.penaltyWaived && c.penaltyWaived > 0)
       );

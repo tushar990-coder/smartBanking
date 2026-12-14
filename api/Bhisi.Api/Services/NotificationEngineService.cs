@@ -126,19 +126,24 @@ namespace Bhisi.Api.Services
                     else if (notif.ModuleName == "LoanApplications" && notif.EntityName == "LoanApplication" && int.TryParse(notif.EntityID, out int laId))
                     {
                         var app = await _db.LoanApplications.FindAsync(laId);
-                        if (app == null)
+                        if (app == null ||
+                            string.Equals(app.SanctionStatus, "Rejected", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(app.SanctionStatus, "Cancelled", StringComparison.OrdinalIgnoreCase))
                         {
                             shouldComplete = true;
                         }
                         else
                         {
+                            decimal effLimit = (app.SanctionedAmount.HasValue && app.SanctionedAmount.Value > 0m)
+                                ? app.SanctionedAmount.Value
+                                : app.RequestedAmount;
                             var linkedAcc = await _db.LoanAccounts.FirstOrDefaultAsync(l => l.LoanApplicationID == laId);
                             if (linkedAcc != null)
                             {
                                 var totalDisb = await _db.LoanDisbursements
                                     .Where(d => d.LoanAccountID == linkedAcc.LoanAccountID)
                                     .SumAsync(d => (decimal?)d.DisbursementAmount) ?? 0;
-                                if (totalDisb >= app.RequestedAmount && app.RequestedAmount > 0)
+                                if (totalDisb >= effLimit && effLimit > 0)
                                 {
                                     shouldComplete = true;
                                 }
@@ -341,7 +346,7 @@ namespace Bhisi.Api.Services
             // --- 3. Loan Applications (नवीन कर्ज मागणी अर्ज मंजुरी / वाटप प्रलंबित) ---
             var recentLoanApps = await _db.LoanApplications
                 .Include(a => a.Customer)
-                .Where(a => a.BranchID == branchId)
+                .Where(a => a.BranchID == branchId && a.SanctionStatus != "Rejected" && a.SanctionStatus != "Cancelled")
                 .OrderByDescending(a => a.ApplicationDate)
                 .Take(40)
                 .ToListAsync();
@@ -362,8 +367,11 @@ namespace Bhisi.Api.Services
                 decimal disbursed = linkedAcc != null
                     ? allDisb.Where(d => d.LoanAccountID == linkedAcc.LoanAccountID).Sum(d => d.DisbursementAmount)
                     : 0;
+                decimal effLimit = (app.SanctionedAmount.HasValue && app.SanctionedAmount.Value > 0m)
+                    ? app.SanctionedAmount.Value
+                    : app.RequestedAmount;
 
-                if (disbursed < app.RequestedAmount)
+                if (disbursed < effLimit)
                 {
                     pendingLoanApps.Add(app);
                 }
@@ -371,37 +379,57 @@ namespace Bhisi.Api.Services
 
             foreach (var app in pendingLoanApps)
             {
-                bool exists = await _db.SystemNotifications.AnyAsync(n =>
+                string applicantName = app.Customer != null
+                    ? $"{app.Customer.FirstName} {app.Customer.MiddleName} {app.Customer.LastName}".Replace("  ", " ").Trim()
+                    : "अर्जदार";
+
+                bool isSanctionedStage = string.Equals(app.SanctionStatus, "Sanctioned", StringComparison.OrdinalIgnoreCase);
+                decimal effAmount = (app.SanctionedAmount.HasValue && app.SanctionedAmount.Value > 0m)
+                    ? app.SanctionedAmount.Value
+                    : app.RequestedAmount;
+                string notifType = isSanctionedStage ? "LoanDisbursementPending" : "LoanSanctionPending";
+                string titleText = isSanctionedStage
+                    ? $"३. मंजूर कर्ज वाटप प्रलंबित - {applicantName}"
+                    : $"३. नवीन कर्ज मागणी अर्ज (मंजुरी बाकी) - {applicantName}";
+                string descText = isSanctionedStage
+                    ? $"अर्ज क्र.: {app.ApplicationNo} | अर्जदार: {applicantName} | मंजूर रक्कम: ₹ {effAmount:N2} | कर्ज वितरण (Disbursement) बाकी."
+                    : $"अर्ज क्र.: {app.ApplicationNo} | अर्जदार: {applicantName} | मागणी रक्कम: ₹ {app.RequestedAmount:N2} | कर्ज मंजुरी प्रलंबित.";
+
+                var existingNotif = await _db.SystemNotifications.FirstOrDefaultAsync(n =>
                     n.BranchID == branchId &&
                     n.ModuleName == "LoanApplications" &&
                     n.EntityName == "LoanApplication" &&
                     n.EntityID == app.LoanApplicationID.ToString() &&
                     n.Status == "Active");
 
-                if (!exists)
+                if (existingNotif == null)
                 {
-                    string applicantName = app.Customer != null
-                        ? $"{app.Customer.FirstName} {app.Customer.MiddleName} {app.Customer.LastName}".Replace("  ", " ").Trim()
-                        : "अर्जदार";
-
                     _db.SystemNotifications.Add(new SystemNotification
                     {
                         BranchID = branchId,
                         ModuleName = "LoanApplications",
-                        NotificationType = "LoanApplicationPending",
-                        Title = $"३. नवीन कर्ज मागणी अर्ज - {applicantName}",
-                        Description = $"अर्ज क्र.: {app.ApplicationNo} | अर्जदार: {applicantName} | मागणी रक्कम: ₹ {app.RequestedAmount:N2} | समिती मंजुरी प्रलंबित.",
+                        NotificationType = notifType,
+                        Title = titleText,
+                        Description = descText,
                         Priority = "HIGH",
                         TargetTab = "loan-process",
                         EntityName = "LoanApplication",
                         EntityID = app.LoanApplicationID.ToString(),
-                        Amount = app.RequestedAmount,
-                        DueDate = app.ApplicationDate,
+                        Amount = effAmount,
+                        DueDate = app.SanctionDate ?? app.ApplicationDate,
                         Status = "Active",
                         RoleName = "Manager",
                         CreatedOn = DateTime.Now
                     });
                     createdCount++;
+                }
+                else if (existingNotif.NotificationType != notifType || existingNotif.Amount != effAmount)
+                {
+                    existingNotif.NotificationType = notifType;
+                    existingNotif.Title = titleText;
+                    existingNotif.Description = descText;
+                    existingNotif.Amount = effAmount;
+                    _db.Entry(existingNotif).State = EntityState.Modified;
                 }
             }
 

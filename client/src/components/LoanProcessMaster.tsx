@@ -1,8 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, Suspense } from 'react';
 import axios from 'axios';
-import { FileText, Banknote, ChevronRight } from 'lucide-react';
-import LoanApplicationMaster from './LoanApplicationMaster';
-import LoanDisbursementMaster from './LoanDisbursementMaster';
+import { FileText, Award, Banknote, ChevronRight } from 'lucide-react';
+const LoanApplicationMaster = React.lazy(() => import('./LoanApplicationMaster'));
+const LoanSanctionMaster = React.lazy(() => import('./LoanSanctionMaster'));
+const LoanDisbursementMaster = React.lazy(() => import('./LoanDisbursementMaster'));
 
 interface LoanProcessMasterProps {
     onNavigate?: (tab: string, params?: any) => void;
@@ -12,14 +13,29 @@ const LoanProcessMaster: React.FC<LoanProcessMasterProps> = ({ onNavigate }) => 
     const [activeTab, setActiveTab] = useState(() => {
         const params = new URLSearchParams(window.location.search);
         const subTab = params.get('subTab');
-        if (subTab) return parseInt(subTab, 10);
-        if (params.get('passingMode') === 'true' && params.get('voucherId')) return 2;
+        const isPass = params.get('passingMode') === 'true' && Boolean(params.get('voucherId'));
+        if (isPass) {
+            if (subTab === '1') return 1;
+            return 3;
+        }
+        if (subTab) {
+            const parsed = parseInt(subTab, 10);
+            if (parsed >= 1 && parsed <= 3) return parsed;
+        }
         return 1;
     });
+
+    const [sanctionTargetApp, setSanctionTargetApp] = useState<any>(null);
     const [draftApplication, setDraftApplication] = useState<any>(null);
+    const [editingApplicationId, setEditingApplicationId] = useState<number | undefined>(() => {
+        const params = new URLSearchParams(window.location.search);
+        const appId = params.get('applicationId');
+        return appId && !params.get('subTab') ? parseInt(appId, 10) : undefined;
+    });
     const [editingDisbursement, setEditingDisbursement] = useState<any>(null);
     const [applicationKey, setApplicationKey] = useState<number>(0);
-    const [hasVisitedDisbursementTab, setHasVisitedDisbursementTab] = useState<boolean>(() => activeTab === 2);
+    const [hasVisitedSanctionTab, setHasVisitedSanctionTab] = useState<boolean>(() => activeTab === 2);
+    const [hasVisitedDisbursementTab, setHasVisitedDisbursementTab] = useState<boolean>(() => activeTab === 3);
     const [lastGoldDisbursement, setLastGoldDisbursement] = useState<{
         loanAccountID: number;
         loanAccountNo: string;
@@ -32,7 +48,13 @@ const LoanProcessMaster: React.FC<LoanProcessMasterProps> = ({ onNavigate }) => 
     const [passingDisbursement, setPassingDisbursement] = useState<any>(null);
 
     useEffect(() => {
-        if (activeTab === 2 || draftApplication || editingDisbursement || isPassingMode) {
+        if (activeTab === 2 || sanctionTargetApp || isPassingMode) {
+            setHasVisitedSanctionTab(true);
+        }
+    }, [activeTab, sanctionTargetApp, isPassingMode]);
+
+    useEffect(() => {
+        if (activeTab === 3 || draftApplication || editingDisbursement || isPassingMode) {
             setHasVisitedDisbursementTab(true);
         }
     }, [activeTab, draftApplication, editingDisbursement, isPassingMode]);
@@ -40,10 +62,13 @@ const LoanProcessMaster: React.FC<LoanProcessMasterProps> = ({ onNavigate }) => 
     useEffect(() => {
         const params = new URLSearchParams(window.location.search);
         const subTab = params.get('subTab');
-        if (subTab) {
-            setActiveTab(parseInt(subTab, 10));
-        } else if (params.get('passingMode') === 'true' && params.get('voucherId')) {
-            setActiveTab(2);
+        if (isPassingMode) {
+            if (subTab === '1') setActiveTab(1);
+            else if (subTab === '2' && params.get('explicitSanctionView') === 'true') setActiveTab(2);
+            else setActiveTab(3);
+        } else if (subTab) {
+            const parsed = parseInt(subTab, 10);
+            if (parsed >= 1 && parsed <= 3) setActiveTab(parsed);
         }
 
         if (isPassingMode && voucherIdParam) {
@@ -51,24 +76,48 @@ const LoanProcessMaster: React.FC<LoanProcessMasterProps> = ({ onNavigate }) => 
                 .then(res => {
                     if (res.data) setPassingDisbursement(res.data);
                 })
-                .catch(err => console.error("LoanProcessMaster failed to load passing disbursement:", err));
+                .catch(err => console.error('LoanProcessMaster failed to load passing disbursement:', err));
         }
     }, [isPassingMode, voucherIdParam]);
 
-    const passingApplicationId = 
-        passingDisbursement?.loanAccount?.loanApplicationID || 
-        passingDisbursement?.loanAccount?.loanApplicationId || 
+    const passingApplicationId =
+        passingDisbursement?.loanAccount?.loanApplicationID ||
+        passingDisbursement?.loanAccount?.loanApplicationId ||
         passingDisbursement?.loanAccount?.LoanApplicationID ||
         passingDisbursement?.loanAccount?.loanApplication?.loanApplicationID ||
         passingDisbursement?.loanAccount?.loanApplication?.loanApplicationId;
 
-    const handleNext = (appData: any) => {
+    // Stage 1 -> Stage 2 (Application saved -> open in Loan Sanction)
+    const handleApplicationNext = (appData: any) => {
         if (isPassingMode) {
+            setHasVisitedSanctionTab(true);
             setActiveTab(2);
             return;
         }
-        setDraftApplication({...appData});
+        setSanctionTargetApp({ ...appData });
+        setHasVisitedSanctionTab(true);
         setActiveTab(2);
+    };
+
+    // Stage 2 -> Stage 1 (Back to edit application)
+    const handleBackToApplication = (appData?: any) => {
+        const appId = appData?.loanApplicationID || appData?.loanApplicationId;
+        if (appId) {
+            setEditingApplicationId(Number(appId));
+        }
+        setActiveTab(1);
+    };
+
+    // Stage 2 -> Stage 3 (Sanctioned -> open in Loan Disbursement)
+    const handleProceedToDisbursement = (sanctionedApp: any) => {
+        if (isPassingMode) {
+            setHasVisitedDisbursementTab(true);
+            setActiveTab(3);
+            return;
+        }
+        setDraftApplication({ ...sanctionedApp });
+        setHasVisitedDisbursementTab(true);
+        setActiveTab(3);
     };
 
     const handleRequestEditApplication = (disbursement: any) => {
@@ -92,6 +141,8 @@ const LoanProcessMaster: React.FC<LoanProcessMasterProps> = ({ onNavigate }) => 
             setLastGoldDisbursement(null);
         }
         setDraftApplication(null);
+        setSanctionTargetApp(null);
+        setEditingApplicationId(undefined);
         setEditingDisbursement(null);
         setApplicationKey(prev => prev + 1);
         setActiveTab(1);
@@ -99,37 +150,64 @@ const LoanProcessMaster: React.FC<LoanProcessMasterProps> = ({ onNavigate }) => 
 
     return (
         <div className="flex flex-col h-full bg-slate-50 font-sans">
-            {/* Top Modern CBS Workflow Tab Navigation */}
-            <div className="bg-white shadow-2xs border-b border-gray-200 z-10 flex px-3 pt-2 gap-2 text-xs font-semibold">
-                <button 
+            {/* Top Modern 3-Stage CBS Workflow Tab Navigation */}
+            <div className="bg-white shadow-2xs border-b border-gray-200 z-10 flex flex-wrap px-3 pt-2 gap-1.5 text-xs font-semibold">
+                <button
+                    type="button"
                     onClick={() => setActiveTab(1)}
-                    className={`flex items-center justify-center gap-2 py-2.5 px-4 rounded-t-sm border-t-2 transition-all cursor-pointer ${
-                        activeTab === 1 
-                            ? 'border-t-primary border-x border-b-0 border-gray-200 text-primary bg-white font-bold shadow-2xs' 
+                    className={`flex items-center justify-center gap-2 py-2.5 px-3.5 rounded-t-sm border-t-2 transition-all cursor-pointer ${
+                        activeTab === 1
+                            ? 'border-t-primary border-x border-b-0 border-gray-200 text-primary bg-white font-bold shadow-2xs'
                             : 'border-t-transparent text-gray-500 hover:text-gray-800 hover:bg-gray-50'
                     }`}
                 >
-                    <FileText size={15} className={activeTab === 1 ? "text-primary" : "text-gray-400"} />
+                    <FileText size={15} className={activeTab === 1 ? 'text-primary' : 'text-gray-400'} />
                     <span>१. कर्ज मागणी / अर्ज (Loan Application)</span>
                     {isPassingMode && (
                         <span className="bg-amber-100 text-amber-900 border border-amber-300 text-[9.5px] px-1.5 py-0.2 rounded-full font-bold">
-                            फक्त वाचन (Read-Only)
+                            वाचन
                         </span>
                     )}
                 </button>
-                <button 
-                    onClick={() => setActiveTab(2)}
-                    className={`flex items-center justify-center gap-2 py-2.5 px-4 rounded-t-sm border-t-2 transition-all cursor-pointer ${
-                        activeTab === 2 
-                            ? 'border-t-primary border-x border-b-0 border-gray-200 text-primary bg-white font-bold shadow-2xs' 
+
+                <button
+                    type="button"
+                    onClick={() => {
+                        setHasVisitedSanctionTab(true);
+                        setActiveTab(2);
+                    }}
+                    className={`flex items-center justify-center gap-2 py-2.5 px-3.5 rounded-t-sm border-t-2 transition-all cursor-pointer ${
+                        activeTab === 2
+                            ? 'border-t-primary border-x border-b-0 border-gray-200 text-primary bg-white font-bold shadow-2xs'
                             : 'border-t-transparent text-gray-500 hover:text-gray-800 hover:bg-gray-50'
                     }`}
                 >
-                    <Banknote size={15} className={activeTab === 2 ? "text-primary" : "text-gray-400"} />
-                    <span>२. कर्ज वितरण / वाटप (Loan Disbursement)</span>
+                    <Award size={15} className={activeTab === 2 ? 'text-primary' : 'text-gray-400'} />
+                    <span>२. कर्ज मंजुरी (Loan Sanction)</span>
+                    {isPassingMode && (
+                        <span className="bg-amber-100 text-amber-900 border border-amber-300 text-[9.5px] px-1.5 py-0.2 rounded-full font-bold">
+                            वाचन
+                        </span>
+                    )}
+                </button>
+
+                <button
+                    type="button"
+                    onClick={() => {
+                        setHasVisitedDisbursementTab(true);
+                        setActiveTab(3);
+                    }}
+                    className={`flex items-center justify-center gap-2 py-2.5 px-3.5 rounded-t-sm border-t-2 transition-all cursor-pointer ${
+                        activeTab === 3
+                            ? 'border-t-primary border-x border-b-0 border-gray-200 text-primary bg-white font-bold shadow-2xs'
+                            : 'border-t-transparent text-gray-500 hover:text-gray-800 hover:bg-gray-50'
+                    }`}
+                >
+                    <Banknote size={15} className={activeTab === 3 ? 'text-primary' : 'text-gray-400'} />
+                    <span>३. कर्ज वितरण / वाटप (Loan Disbursement)</span>
                     {isPassingMode && (
                         <span className="bg-emerald-100 text-emerald-900 border border-emerald-300 text-[9.5px] px-1.5 py-0.2 rounded-full font-bold">
-                            पासिंग मोड (Passing)
+                            पासिंग मोड
                         </span>
                     )}
                 </button>
@@ -168,29 +246,50 @@ const LoanProcessMaster: React.FC<LoanProcessMasterProps> = ({ onNavigate }) => 
                     </div>
                 </div>
             )}
-            
+
             <div className="flex-1 overflow-y-auto relative">
-                <div className={`${activeTab === 1 ? 'block' : 'hidden'}`}>
-                    <LoanApplicationMaster 
-                        onNext={handleNext} 
-                        editingApplicationId={passingApplicationId || editingDisbursement?.loanAccount?.loanApplicationID}
-                        isReadOnly={isPassingMode}
-                        onNavigate={onNavigate}
-                        resetTrigger={applicationKey}
-                        initialSuccessMessage={applicationKey > 0 ? "✅ मागील कर्ज वाटप नोंद यशस्वीरीत्या पूर्ण झाली आहे. नवीन कर्ज अर्जासाठी कोरा फॉर्म तयार आहे." : undefined}
-                    />
-                </div>
-                {hasVisitedDisbursementTab && (
-                    <div className={`${activeTab === 2 ? 'block' : 'hidden'}`}>
-                        <LoanDisbursementMaster 
-                            draftApplication={draftApplication} 
-                            editingDisbursement={editingDisbursement}
-                            onRequestEditApplication={handleRequestEditApplication}
-                            onSaveSuccess={handleDisbursementSaved}
+                <Suspense fallback={
+                    <div className="flex items-center justify-center p-12 text-slate-500 text-xs font-semibold gap-2">
+                        <span className="w-4 h-4 border-2 border-primary border-t-transparent rounded-full animate-spin"></span>
+                        <span>कर्ज फॉर्म लोड होत आहे...</span>
+                    </div>
+                }>
+                    <div className={`${activeTab === 1 ? 'block' : 'hidden'}`}>
+                        <LoanApplicationMaster
+                            onNext={handleApplicationNext}
+                            editingApplicationId={passingApplicationId || editingDisbursement?.loanAccount?.loanApplicationID || editingApplicationId}
+                            isReadOnly={isPassingMode}
                             onNavigate={onNavigate}
+                            resetTrigger={applicationKey}
+                            initialSuccessMessage={applicationKey > 0 ? '✅ मागील कर्ज वाटप नोंद यशस्वीरीत्या पूर्ण झाली आहे. नवीन कर्ज अर्जासाठी कोरा फॉर्म तयार आहे.' : undefined}
                         />
                     </div>
-                )}
+
+                    {hasVisitedSanctionTab && (
+                        <div className={`${activeTab === 2 ? 'block' : 'hidden'}`}>
+                            <LoanSanctionMaster
+                                draftApplication={sanctionTargetApp}
+                                passingApplicationId={passingApplicationId}
+                                isReadOnly={isPassingMode}
+                                onProceedToDisbursement={handleProceedToDisbursement}
+                                onBackToApplication={handleBackToApplication}
+                                onNavigate={onNavigate}
+                            />
+                        </div>
+                    )}
+
+                    {hasVisitedDisbursementTab && (
+                        <div className={`${activeTab === 3 ? 'block' : 'hidden'}`}>
+                            <LoanDisbursementMaster
+                                draftApplication={draftApplication}
+                                editingDisbursement={editingDisbursement}
+                                onRequestEditApplication={handleRequestEditApplication}
+                                onSaveSuccess={handleDisbursementSaved}
+                                onNavigate={onNavigate}
+                            />
+                        </div>
+                    )}
+                </Suspense>
             </div>
         </div>
     );

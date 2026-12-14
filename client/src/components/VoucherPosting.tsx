@@ -19,7 +19,8 @@ import {
   Clock,
   Printer,
   Eye,
-  BookOpen
+  BookOpen,
+  Lock
 } from 'lucide-react';
 import VoucherPrint from './VoucherPrint';
 
@@ -170,10 +171,22 @@ const VoucherPosting: React.FC<VoucherPostingProps> = ({ onNavigate }) => {
   const [unpassReason, setUnpassReason] = useState('माहिती सुधारण्यासाठी मंजुरी रद्द केली (Reverted to Pending for correction)');
   const [unpassError, setUnpassError] = useState('');
 
-  const getOperatingBranchQuery = () => {
+  // Audited Delete Confirmation Modal States (Single & Bulk — strictly active login date only)
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
+  const [deleteModalMode, setDeleteModalMode] = useState<'SINGLE' | 'BULK'>('SINGLE');
+  const [targetVoucherToDelete, setTargetVoucherToDelete] = useState<Voucher | null>(null);
+  const [deleteReason, setDeleteReason] = useState('');
+  const [deleteError, setDeleteError] = useState('');
+
+  const isVoucherOnLoginDate = (v: Voucher) => {
+    const vDateStr = v.voucherDate ? v.voucherDate.split('T')[0] : '';
+    return vDateStr === activeBusinessDate;
+  };
+
+  const getOperatingBranchQuery = (allowAllDates: boolean = false) => {
     const params = new URLSearchParams();
     params.set('voucherDate', activeBusinessDate);
-    params.set('allDates', isAllDates ? 'true' : 'false');
+    params.set('allDates', allowAllDates && isAllDates ? 'true' : 'false');
 
     const globalBranchStr = localStorage.getItem('globalBranchId');
     const isHO = isHeadOfficeUser(user);
@@ -235,14 +248,15 @@ const VoucherPosting: React.FC<VoucherPostingProps> = ({ onNavigate }) => {
   const fetchApprovedVouchers = async () => {
     setLoadingApproved(true);
     try {
-      const branchQuery = getOperatingBranchQuery();
+      // Security Policy: Approved tab in Voucher Passing is ALWAYS strictly scoped to active Login Business Date
+      const branchQuery = getOperatingBranchQuery(false);
       const res = await fetch(`/api/VoucherPosting/Approved${branchQuery}`);
       if (res.ok) {
         const data = await res.json();
         const safeList: Voucher[] = (Array.isArray(data) ? data : []).filter(
           (v: Voucher) =>
             !isOpeningMigrationVoucher(v) &&
-            (isAllDates || (v.voucherDate ? v.voucherDate.split('T')[0] : '') === activeBusinessDate)
+            (v.voucherDate ? v.voucherDate.split('T')[0] : '') === activeBusinessDate
         );
         setApprovedVouchers(safeList);
       } else {
@@ -264,7 +278,7 @@ const VoucherPosting: React.FC<VoucherPostingProps> = ({ onNavigate }) => {
     setMessage('');
     setError('');
     try {
-      const branchQuery = getOperatingBranchQuery();
+      const branchQuery = getOperatingBranchQuery(true);
       const res = await fetch(`/api/VoucherPosting/Unposted${branchQuery}`);
       if (res.ok) {
         const data = await res.json();
@@ -307,6 +321,10 @@ const VoucherPosting: React.FC<VoucherPostingProps> = ({ onNavigate }) => {
   };
 
   const toggleSelection = (id: number) => {
+    const target = currentDataset.find((v) => v.voucherID === id);
+    if (target && !isVoucherOnLoginDate(target)) {
+      return;
+    }
     const newSelection = new Set(selectedVouchers);
     if (newSelection.has(id)) {
       newSelection.delete(id);
@@ -317,10 +335,15 @@ const VoucherPosting: React.FC<VoucherPostingProps> = ({ onNavigate }) => {
   };
 
   const selectAllFiltered = () => {
-    if (selectedVouchers.size === filteredVouchers.length && filteredVouchers.length > 0) {
+    const actionable = filteredVouchers.filter(isVoucherOnLoginDate);
+    if (actionable.length === 0) {
+      setSelectedVouchers(new Set());
+      return;
+    }
+    if (selectedVouchers.size === actionable.length) {
       setSelectedVouchers(new Set());
     } else {
-      setSelectedVouchers(new Set(filteredVouchers.map((v) => v.voucherID)));
+      setSelectedVouchers(new Set(actionable.map((v) => v.voucherID)));
     }
   };
 
@@ -424,17 +447,29 @@ const VoucherPosting: React.FC<VoucherPostingProps> = ({ onNavigate }) => {
     }
   };
 
-  // Open Single Unpass Modal
+  // Open Single Unpass Modal (strictly active login business date only)
   const openSingleUnpassModal = (voucher: Voucher) => {
+    if (!isVoucherOnLoginDate(voucher)) {
+      const loginDisplay = activeBusinessDate.split('-').reverse().join('/');
+      setError(`सुरक्षा नियम: फक्त चालू लॉगिन तारखेचेच (${loginDisplay}) मंजूर व्हाउचर अन-पास करता येतात. व्हाउचर क्र. ${voucher.voucherNo} ची तारीख वेगळी आहे.`);
+      return;
+    }
     setTargetVoucherToUnpass(voucher);
     setUnpassReason('माहिती सुधारण्यासाठी मंजुरी रद्द केली (Reverted to Pending for correction)');
     setUnpassError('');
     setUnpassModalOpen(true);
   };
 
-  // Open Bulk Unpass Modal
+  // Open Bulk Unpass Modal (strictly active login business date only)
   const openBulkUnpassModal = () => {
     if (selectedVouchers.size === 0) return;
+    const selectedObjs = approvedVouchers.filter((v) => selectedVouchers.has(v.voucherID));
+    const offDate = selectedObjs.find((v) => !isVoucherOnLoginDate(v));
+    if (offDate) {
+      const loginDisplay = activeBusinessDate.split('-').reverse().join('/');
+      setError(`सुरक्षा नियम: फक्त चालू लॉगिन तारखेचेच (${loginDisplay}) मंजूर व्हाउचर अन-पास करता येतात. व्हाउचर क्र. ${offDate.voucherNo} ची तारीख वेगळी आहे.`);
+      return;
+    }
     setUnpassReason('माहिती सुधारण्यासाठी मंजुरी रद्द केली (Reverted to Pending for correction)');
     setUnpassError('');
     setBulkUnpassModalOpen(true);
@@ -636,9 +671,9 @@ const VoucherPosting: React.FC<VoucherPostingProps> = ({ onNavigate }) => {
       }
     } else if (isLoanDisbursement) {
       if (onNavigate) {
-        onNavigate('loan-process', { subTab: '2', voucherId: v.voucherID, passingMode: 'true' });
+        onNavigate('loan-process', { subTab: '3', voucherId: v.voucherID, passingMode: 'true' });
       } else {
-        window.location.href = `/karjvibhag/karjmagni?subTab=2&voucherId=${v.voucherID}&passingMode=true`;
+        window.location.href = `/karjvibhag/karjmagni?subTab=3&voucherId=${v.voucherID}&passingMode=true`;
       }
     } else if (isSavingClosing) {
       if (onNavigate) {
@@ -769,48 +804,15 @@ const VoucherPosting: React.FC<VoucherPostingProps> = ({ onNavigate }) => {
     }
   };
 
-  // Direct Single Delete (१७ मॉड्यूल्स स्टेट रोलबॅकसह थेट डिलीट)
-  const handleDirectSingleDelete = async (voucher: Voucher) => {
-    if (!voucher) return;
-    const confirmMsg = `व्हाउचर क्र. ${voucher.voucherNo} (${voucher.voucherType} - ₹${voucher.totalAmount.toLocaleString('en-IN')}) खरोखर रद्द व डिलीट करायचे आहे का?`;
-    if (!window.confirm(confirmMsg)) return;
-
-    setActionLoading(true);
-    setError('');
-    setMessage('');
-    try {
-      const res = await fetch(`/api/VoucherPosting/${voucher.voucherID}`, {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          reason: 'नोंद थेट रद्द / डिलीट (Direct Deleted from Database)',
-          userId: user?.userID || 1,
-          username: user?.username || 'Admin',
-          userRole: user?.roleName || user?.role || 'Admin',
-        }),
-      });
-
-      const resData = await res.json().catch(() => null);
-
-      if (res.ok) {
-        invalidateApiCache('/api/members');
-        invalidateApiCache('/api/customers');
-        invalidateApiCache('/api/shareaccounts');
-        setMessage(resData?.message || `व्हाउचर क्र. ${voucher.voucherNo} यशस्वीरीत्या रद्द व हटवले गेले.`);
-        setSelectedVouchers(new Set());
-        refreshAll();
-      } else {
-        setError(resData?.message || resData || 'व्हाउचर हटवताना त्रुटी आली.');
-      }
-    } catch {
-      setError('सर्व्हरशी संपर्क साधता आला नाही. कृपया पुन्हा प्रयत्न करा.');
-    } finally {
-      setActionLoading(false);
-    }
+  const closeDeleteModal = () => {
+    setDeleteModalOpen(false);
+    setTargetVoucherToDelete(null);
+    setDeleteReason('');
+    setDeleteError('');
   };
 
-  // Guarded Action Delete (मंजूर व्हाउचरसाठी सुरक्षा तपासणीसह डिलीट)
-  const handleActionDelete = async (voucher: Voucher) => {
+  // Guarded Action Delete (फक्त चालू लॉगिन तारखेचे प्रलंबित व्हाउचर — ऑडिट कारण मोडलसह)
+  const handleActionDelete = (voucher: Voucher) => {
     if (!voucher) return;
     if (voucher.status === 'Approved' || activeTab === 'APPROVED') {
       alert(
@@ -820,44 +822,107 @@ const VoucherPosting: React.FC<VoucherPostingProps> = ({ onNavigate }) => {
       );
       return;
     }
-    await handleDirectSingleDelete(voucher);
+    if (!isVoucherOnLoginDate(voucher)) {
+      const loginDisplay = activeBusinessDate.split('-').reverse().join('/');
+      setError(
+        `सुरक्षा नियम: फक्त चालू लॉगिन तारखेचेच (${loginDisplay}) प्रलंबित व्हाउचर डिलीट करता येतात. व्हाउचर क्र. ${voucher.voucherNo} इतर तारखेचे असल्यामुळे येथे डिलीट प्रतिबंधित आहे.`
+      );
+      return;
+    }
+    setTargetVoucherToDelete(voucher);
+    setDeleteModalMode('SINGLE');
+    setDeleteReason('');
+    setDeleteError('');
+    setDeleteModalOpen(true);
   };
 
-  // Direct Bulk Delete (निवडलेले व्हाउचर थेट डिलीट करणे)
-  const handleDirectBulkDelete = async () => {
+  // Open Audited Bulk Delete Modal (फक्त चालू लॉगिन तारखेचे निवडलेले प्रलंबित व्हाउचर्स)
+  const handleDirectBulkDelete = () => {
     if (selectedVouchers.size === 0) return;
-    if (!window.confirm(`तुम्हाला खात्री आहे का की तुम्ही निवडलेले ${selectedVouchers.size} व्हाउचर्स थेट रद्द व डिलीट करू इच्छिता?`)) return;
+    const selectedObjs = vouchers.filter((v) => selectedVouchers.has(v.voucherID));
+    const offDate = selectedObjs.find((v) => !isVoucherOnLoginDate(v));
+    if (offDate) {
+      const loginDisplay = activeBusinessDate.split('-').reverse().join('/');
+      setError(
+        `सुरक्षा नियम: फक्त चालू लॉगिन तारखेचेच (${loginDisplay}) प्रलंबित व्हाउचर डिलीट करता येतात. व्हाउचर क्र. ${offDate.voucherNo} ची तारीख वेगळी आहे.`
+      );
+      return;
+    }
+    setTargetVoucherToDelete(null);
+    setDeleteModalMode('BULK');
+    setDeleteReason('');
+    setDeleteError('');
+    setDeleteModalOpen(true);
+  };
+
+  // Execute Audited Single / Bulk Delete after validating >= 10 char reason
+  const handleConfirmDelete = async () => {
+    const cleanReason = deleteReason.trim();
+    if (cleanReason.length < 10) {
+      setDeleteError('ऑडिट नियमांनुसार व्हाउचर डिलीट करण्याचे किमान १० अक्षरांचे स्पष्ट कारण लिहा.');
+      return;
+    }
 
     setActionLoading(true);
+    setDeleteError('');
     setError('');
     setMessage('');
+
     try {
-      const res = await fetch('/api/VoucherPosting/BulkReject', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          voucherIds: Array.from(selectedVouchers),
-          reason: 'नोंद थेट रद्द / डिलीट (Direct Deleted from Database)',
-          userId: user?.userID || 1,
-          username: user?.username || 'Admin',
-          userRole: user?.roleName || user?.role || 'Admin',
-        }),
-      });
+      if (deleteModalMode === 'SINGLE' && targetVoucherToDelete) {
+        const res = await fetch(`/api/VoucherPosting/${targetVoucherToDelete.voucherID}`, {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            reason: cleanReason,
+            userId: user?.userID || 1,
+            username: user?.username || 'Admin',
+            userRole: user?.roleName || user?.role || 'Admin',
+            businessDate: activeBusinessDate,
+          }),
+        });
 
-      const resData = await res.json().catch(() => null);
+        const resData = await res.json().catch(() => null);
+        if (res.ok) {
+          invalidateApiCache('/api/members');
+          invalidateApiCache('/api/customers');
+          invalidateApiCache('/api/shareaccounts');
+          setMessage(resData?.message || `व्हाउचर क्र. ${targetVoucherToDelete.voucherNo} यशस्वीरीत्या रद्द व हटवले गेले.`);
+          closeDeleteModal();
+          setSelectedVouchers(new Set());
+          refreshAll();
+        } else {
+          setDeleteError(resData?.message || resData || 'व्हाउचर हटवताना त्रुटी आली.');
+        }
+      } else if (deleteModalMode === 'BULK' && selectedVouchers.size > 0) {
+        const res = await fetch('/api/VoucherPosting/BulkReject', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            voucherIds: Array.from(selectedVouchers),
+            reason: cleanReason,
+            userId: user?.userID || 1,
+            username: user?.username || 'Admin',
+            userRole: user?.roleName || user?.role || 'Admin',
+            businessDate: activeBusinessDate,
+          }),
+        });
 
-      if (res.ok) {
-        invalidateApiCache('/api/members');
-        invalidateApiCache('/api/customers');
-        invalidateApiCache('/api/shareaccounts');
-        setMessage(resData?.message || `${selectedVouchers.size} व्हाउचर्स यशस्वीरीत्या रद्द व हटवले गेले.`);
-        setSelectedVouchers(new Set());
-        refreshAll();
-      } else {
-        setError(resData?.message || resData || 'एकत्रित व्हाउचर्स हटवताना त्रुटी आली.');
+        const resData = await res.json().catch(() => null);
+        if (res.ok) {
+          invalidateApiCache('/api/members');
+          invalidateApiCache('/api/customers');
+          invalidateApiCache('/api/shareaccounts');
+          setMessage(resData?.message || `${selectedVouchers.size} व्हाउचर्स यशस्वीरीत्या रद्द व हटवले गेले.`);
+          closeDeleteModal();
+          setSelectedVouchers(new Set());
+          refreshAll();
+        } else {
+          setDeleteError(resData?.message || resData || 'एकत्रित व्हाउचर्स हटवताना त्रुटी आली.');
+        }
       }
     } catch {
-      setError('सर्व्हरशी संपर्क साधता आला नाही. कृपया पुन्हा प्रयत्न करा.');
+      setDeleteError('सर्व्हरशी संपर्क साधता आला नाही. कृपया पुन्हा प्रयत्न करा.');
     } finally {
       setActionLoading(false);
     }
@@ -879,6 +944,7 @@ const VoucherPosting: React.FC<VoucherPostingProps> = ({ onNavigate }) => {
           unpassedBy: user?.userID || 1,
           username: user?.username || 'Admin',
           userRole: user?.roleName || user?.role || 'Admin',
+          businessDate: activeBusinessDate,
         }),
       });
 
@@ -915,6 +981,7 @@ const VoucherPosting: React.FC<VoucherPostingProps> = ({ onNavigate }) => {
           unpassedBy: user?.userID || 1,
           username: user?.username || 'Admin',
           userRole: user?.roleName || user?.role || 'Admin',
+          businessDate: activeBusinessDate,
         }),
       });
 
@@ -1228,18 +1295,35 @@ const VoucherPosting: React.FC<VoucherPostingProps> = ({ onNavigate }) => {
                 {activeBusinessDate.split('-').reverse().join('/')}
               </span>
             </div>
-            <label
-              className="px-2 py-1 rounded-sm text-[11px] bg-white border border-gray-300 text-slate-700 font-bold shadow-2xs h-[26px] flex items-center gap-1.5 cursor-pointer hover:border-primary/50 select-none"
-              title="इतर तारखांवरील प्रलंबित किंवा मंजूर व्हाउचर्स तपासण्यासाठी सर्व तारखा पहा"
-            >
-              <input
-                type="checkbox"
-                checked={isAllDates}
-                onChange={(e) => setIsAllDates(e.target.checked)}
-                className="w-3.5 h-3.5 text-primary rounded cursor-pointer"
-              />
-              <span>सर्व तारखा पहा</span>
-            </label>
+            {activeTab === 'PENDING' ? (
+              <label
+                className={`px-2 py-1 rounded-sm text-[11px] border font-bold shadow-2xs h-[26px] flex items-center gap-1.5 cursor-pointer select-none transition-colors ${
+                  isAllDates
+                    ? 'bg-amber-50 border-amber-400 text-amber-900'
+                    : 'bg-white border-gray-300 text-slate-700 hover:border-primary/50'
+                }`}
+                title="इतर तारखांवरील प्रलंबित व्हाउचर्स फक्त पाहण्यासाठी (Read-Only) — त्यावर डिलीट किंवा पास करता येणार नाही"
+              >
+                <input
+                  type="checkbox"
+                  checked={isAllDates}
+                  onChange={(e) => {
+                    setIsAllDates(e.target.checked);
+                    setSelectedVouchers(new Set());
+                  }}
+                  className="w-3.5 h-3.5 text-primary rounded cursor-pointer"
+                />
+                <span>इतर तारखांचे प्रलंबित पहा (फक्त निरीक्षण)</span>
+              </label>
+            ) : (
+              <div
+                className="px-2 py-1 rounded-sm text-[10.5px] bg-slate-100 border border-slate-300 text-slate-600 font-semibold h-[26px] flex items-center gap-1 select-none"
+                title="मंजूर टॅब फक्त चालू लॉगिन तारखेपुरता मर्यादित आहे; जुन्या मंजूर नोंदींसाठी पक्की रोजकीर्द (Daybook) पहा"
+              >
+                <Lock className="w-3 h-3 text-slate-500 shrink-0" />
+                <span>फक्त चालू लॉगिन दिनांक (जुन्या नोंदींसाठी डेबुक पहा)</span>
+              </div>
+            )}
           </div>
 
           {/* Center: Interactive Type Filter Pills (Replaces 5 bulky KPI cards & dropdown) */}
@@ -1336,6 +1420,28 @@ const VoucherPosting: React.FC<VoucherPostingProps> = ({ onNavigate }) => {
           </div>
         </div>
 
+        {/* READ-ONLY INSPECTION SECURITY BANNER (When viewing off-date pending vouchers) */}
+        {activeTab === 'PENDING' && isAllDates && (
+          <div className="px-3 py-1.5 bg-amber-50 border-b border-amber-300 text-amber-950 text-[11px] font-semibold flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <Lock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+              <span>
+                निरीक्षण मोड (Read-Only Audit View): चालू लॉगिन तारखेव्यतिरिक्त ({activeBusinessDate.split('-').reverse().join('/')}) इतर तारखांवरील व्हाउचर्स फक्त पाहण्यासाठी व प्रिंटसाठी आहेत — त्यावर पास, अन-पास किंवा डिलीट पूर्णपणे प्रतिबंधित आहे.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setIsAllDates(false);
+                setSelectedVouchers(new Set());
+              }}
+              className="text-[10.5px] font-bold text-amber-900 bg-white hover:bg-amber-100 border border-amber-300 px-2 py-0.5 rounded-sm cursor-pointer shrink-0"
+            >
+              फक्त चालू तारीख पहा
+            </button>
+          </div>
+        )}
+
         {/* CONTEXTUAL BULK ACTION BAR (Shown ONLY when 1+ vouchers are selected) */}
         {selectedVouchers.size > 0 && (
           <div className="px-3 py-1.5 bg-primary/10 border-b border-primary/25 flex flex-wrap items-center justify-between gap-2">
@@ -1399,13 +1505,23 @@ const VoucherPosting: React.FC<VoucherPostingProps> = ({ onNavigate }) => {
             <thead className="bg-[#5A1A14] text-amber-50 sticky top-0 z-10 border-b border-amber-400/30 font-bold whitespace-nowrap">
               <tr>
                 <th className="px-1.5 py-1.5 border-r border-amber-400/25 w-8 text-center whitespace-nowrap">
-                  <input
-                    type="checkbox"
-                    className="w-3.5 h-3.5 accent-primary rounded-sm cursor-pointer align-middle"
-                    checked={filteredVouchers.length > 0 && selectedVouchers.size === filteredVouchers.length}
-                    onChange={selectAllFiltered}
-                    title={`सर्व ${filteredVouchers.length} व्हाउचर्स निवडा (Select All)`}
-                  />
+                  {(() => {
+                    const actionableCount = filteredVouchers.filter(isVoucherOnLoginDate).length;
+                    return (
+                      <input
+                        type="checkbox"
+                        className="w-3.5 h-3.5 accent-primary rounded-sm cursor-pointer align-middle disabled:opacity-40 disabled:cursor-not-allowed"
+                        checked={actionableCount > 0 && selectedVouchers.size === actionableCount}
+                        disabled={actionableCount === 0}
+                        onChange={selectAllFiltered}
+                        title={
+                          actionableCount > 0
+                            ? `चालू लॉगिन तारखेचे सर्व ${actionableCount} व्हाउचर्स निवडा`
+                            : 'चालू लॉगिन तारखेचे कोणतेही व्हाउचर उपलब्ध नाही'
+                        }
+                      />
+                    );
+                  })()}
                 </th>
                 <th className="px-2 py-1.5 border-r border-amber-400/25 w-[92px] text-left whitespace-nowrap">तारीख</th>
                 <th className="px-2 py-1.5 border-r border-amber-400/25 text-left whitespace-nowrap">व्हाउचर क्र.</th>
@@ -1467,6 +1583,7 @@ const VoucherPosting: React.FC<VoucherPostingProps> = ({ onNavigate }) => {
                 filteredVouchers.map((v, rowIdx) => {
                   const isSelected = selectedVouchers.has(v.voucherID);
                   const isExpanded = expandedVoucherId === v.voucherID;
+                  const isOnLoginDate = isVoucherOnLoginDate(v);
                   const { cif, legacyCustomerNo, fullName, ledgerSummary, linkedAccounts } = getVoucherPartySummary(v);
 
                   let typeBadgeStyle = 'bg-slate-100 text-slate-700 border-slate-200';
@@ -1514,12 +1631,21 @@ const VoucherPosting: React.FC<VoucherPostingProps> = ({ onNavigate }) => {
                           className="px-1.5 py-1 border-r border-gray-200 text-center align-middle whitespace-nowrap"
                           onClick={(e) => e.stopPropagation()}
                         >
-                          <input
-                            type="checkbox"
-                            className="w-3.5 h-3.5 accent-primary rounded-sm cursor-pointer align-middle"
-                            checked={isSelected}
-                            onChange={() => toggleSelection(v.voucherID)}
-                          />
+                          {isOnLoginDate ? (
+                            <input
+                              type="checkbox"
+                              className="w-3.5 h-3.5 accent-primary rounded-sm cursor-pointer align-middle"
+                              checked={isSelected}
+                              onChange={() => toggleSelection(v.voucherID)}
+                            />
+                          ) : (
+                            <span
+                              className="inline-flex items-center justify-center text-slate-400"
+                              title="इतर तारखेचे व्हाउचर — सुरक्षा नियमांनुसार निवड व डिलीट/पास लॉक आहे (Read-Only)"
+                            >
+                              <Lock className="w-3.5 h-3.5" />
+                            </span>
+                          )}
                         </td>
 
                         <td className="px-2 py-1 border-r border-gray-200 text-left font-medium whitespace-nowrap align-middle text-gray-800">
@@ -1644,28 +1770,38 @@ const VoucherPosting: React.FC<VoucherPostingProps> = ({ onNavigate }) => {
                           onClick={(e) => e.stopPropagation()}
                         >
                           <div className="inline-flex items-center justify-center gap-1">
-                            {activeTab === 'PENDING' ? (
-                              <button
-                                type="button"
-                                onClick={() => handleSinglePass(v)}
-                                disabled={actionLoading}
-                                className="bg-primary hover:opacity-90 text-white px-2 py-0.5 rounded-sm text-[10px] font-bold transition-all cursor-pointer flex items-center gap-0.5 shadow-2xs disabled:opacity-50"
-                                title="व्हाउचर मंजूर व पास करा"
-                              >
-                                <CheckCircle2 className="w-3 h-3" />
-                                <span>पास</span>
-                              </button>
+                            {isOnLoginDate ? (
+                              activeTab === 'PENDING' ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleSinglePass(v)}
+                                  disabled={actionLoading}
+                                  className="bg-primary hover:opacity-90 text-white px-2 py-0.5 rounded-sm text-[10px] font-bold transition-all cursor-pointer flex items-center gap-0.5 shadow-2xs disabled:opacity-50"
+                                  title="व्हाउचर मंजूर व पास करा"
+                                >
+                                  <CheckCircle2 className="w-3 h-3" />
+                                  <span>पास</span>
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => openSingleUnpassModal(v)}
+                                  disabled={actionLoading}
+                                  className="bg-amber-600 hover:bg-amber-700 text-white px-2 py-0.5 rounded-sm text-[10px] font-bold transition-all cursor-pointer flex items-center gap-0.5 shadow-2xs disabled:opacity-50"
+                                  title="मंजूर व्हाउचर अन-पास करा"
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                  <span>अन-पास</span>
+                                </button>
+                              )
                             ) : (
-                              <button
-                                type="button"
-                                onClick={() => openSingleUnpassModal(v)}
-                                disabled={actionLoading}
-                                className="bg-amber-600 hover:bg-amber-700 text-white px-2 py-0.5 rounded-sm text-[10px] font-bold transition-all cursor-pointer flex items-center gap-0.5 shadow-2xs disabled:opacity-50"
-                                title="मंजूर व्हाउचर अन-पास करा"
+                              <span
+                                className="px-1.5 py-0.5 rounded-sm text-[9.5px] font-bold bg-slate-100 text-slate-600 border border-slate-300 inline-flex items-center gap-0.5 select-none"
+                                title={`इतर तारीख — फक्त चालू लॉगिन तारखेचे (${activeBusinessDate.split('-').reverse().join('/')}) व्हाउचर पास/अन-पास/डिलीट करता येतात`}
                               >
-                                <RotateCcw className="w-3 h-3" />
-                                <span>अन-पास</span>
-                              </button>
+                                <Lock className="w-2.5 h-2.5 text-slate-500" />
+                                <span>इतर तारीख</span>
+                              </span>
                             )}
 
                             <button
@@ -1687,13 +1823,13 @@ const VoucherPosting: React.FC<VoucherPostingProps> = ({ onNavigate }) => {
                               <Printer className="w-3 h-3 text-slate-600" />
                             </button>
 
-                            {activeTab === 'PENDING' && (
+                            {activeTab === 'PENDING' && isOnLoginDate && (
                               <button
                                 type="button"
                                 onClick={() => handleActionDelete(v)}
                                 disabled={actionLoading}
                                 className="bg-white hover:bg-rose-50 text-slate-400 hover:text-rose-600 border border-gray-300 hover:border-rose-300 p-0.5 rounded-sm transition-colors cursor-pointer flex items-center justify-center disabled:opacity-50"
-                                title="व्हाउचर रद्द व डिलीट करा (Delete & Rollback)"
+                                title="चालू लॉगिन तारखेचे व्हाउचर रद्द व डिलीट करा (Audited Delete & Rollback)"
                               >
                                 <Trash2 className="w-3 h-3" />
                               </button>
@@ -2038,6 +2174,117 @@ const VoucherPosting: React.FC<VoucherPostingProps> = ({ onNavigate }) => {
                   <>
                     <RotateCcw className="w-3.5 h-3.5" />
                     <span>सर्व ({selectedVouchers.size}) अन-पास करा</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================
+          AUDITED DELETE CONFIRMATION MODAL (SINGLE & BULK)
+          ======================================================== */}
+      {deleteModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-3">
+          <div className="bg-white rounded-sm shadow-xl border border-rose-300 w-full max-w-md overflow-hidden">
+            <div className="bg-rose-700 text-white px-4 py-2.5 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Trash2 className="w-4 h-4 text-white" />
+                <h3 className="font-bold text-xs">
+                  {deleteModalMode === 'SINGLE'
+                    ? 'प्रलंबित व्हाउचर रद्द व डिलीट करा (Audited Delete)'
+                    : `निवडलेले ${selectedVouchers.size} व्हाउचर्स रद्द व डिलीट करा`}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={closeDeleteModal}
+                disabled={actionLoading}
+                className="text-white/80 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3 text-xs">
+              {deleteModalMode === 'SINGLE' && targetVoucherToDelete ? (
+                <div className="bg-rose-50/70 border border-rose-200 rounded-sm p-3 space-y-1.5">
+                  <div className="flex justify-between items-center border-b border-rose-200 pb-1.5 font-bold">
+                    <span className="font-mono text-rose-900">{targetVoucherToDelete.voucherNo}</span>
+                    <span className="font-mono font-black text-rose-950">
+                      ₹{targetVoucherToDelete.totalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-[11px] text-gray-700">
+                    <span>तारीख: <strong className="text-gray-900">{new Date(targetVoucherToDelete.voucherDate).toLocaleDateString('en-GB')}</strong></span>
+                    <span>प्रकार: <strong className="text-gray-900">{targetVoucherToDelete.voucherType}</strong></span>
+                  </div>
+                </div>
+              ) : (
+                <div className="bg-rose-50/70 border border-rose-200 rounded-sm p-3 flex justify-between items-center font-bold text-rose-900">
+                  <span>निवडलेले व्हाउचर्स: {selectedVouchers.size}</span>
+                  <span className="font-mono font-black">
+                    ₹{selectedTotalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                  </span>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-[11px] font-bold text-gray-800 mb-1">
+                  डिलीट करण्याचे स्पष्ट कारण (किमान १० अक्षरे अनिवार्य) <span className="text-rose-600">*</span>
+                </label>
+                <textarea
+                  rows={3}
+                  value={deleteReason}
+                  onChange={(e) => {
+                    setDeleteReason(e.target.value);
+                    if (deleteError) setDeleteError('');
+                  }}
+                  placeholder="उदा. चुकीची रक्कम/खाते निवडल्यामुळे चालू तारखेची प्रलंबित नोंद रद्द केली..."
+                  className="w-full text-xs border border-gray-300 rounded-sm px-2.5 py-1.5 focus:outline-none focus:border-rose-500 focus:ring-1 focus:ring-rose-500 bg-white text-gray-900"
+                  autoFocus
+                />
+                <div className="flex justify-between items-center mt-0.5 text-[10px] text-gray-500">
+                  <span>हे कारण कायमस्वरूपी AuditLog मध्ये नोंदवले जाईल.</span>
+                  <span className={deleteReason.trim().length >= 10 ? 'text-emerald-700 font-bold' : 'text-rose-600 font-bold'}>
+                    {deleteReason.trim().length}/10+ अक्षरे
+                  </span>
+                </div>
+              </div>
+
+              {deleteError && (
+                <div className="p-2 bg-rose-50 text-rose-800 border border-rose-200 text-xs rounded-sm font-bold flex items-center gap-1.5">
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span>{deleteError}</span>
+                </div>
+              )}
+            </div>
+
+            <div className="bg-slate-50 px-4 py-2.5 border-t border-gray-200 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={closeDeleteModal}
+                disabled={actionLoading}
+                className="px-3 py-1.5 bg-white hover:bg-gray-50 text-gray-700 font-bold rounded-sm text-xs border border-gray-300 cursor-pointer disabled:opacity-50"
+              >
+                रद्द करा
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDelete}
+                disabled={actionLoading || deleteReason.trim().length < 10}
+                className="px-3.5 py-1.5 bg-rose-700 hover:bg-rose-800 text-white font-bold rounded-sm text-xs cursor-pointer flex items-center gap-1.5 disabled:opacity-50 shadow-xs"
+              >
+                {actionLoading ? (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    <span>डिलीट होत आहे...</span>
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>डिलीट निश्चित करा</span>
                   </>
                 )}
               </button>

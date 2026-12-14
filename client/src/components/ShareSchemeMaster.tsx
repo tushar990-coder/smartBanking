@@ -55,6 +55,7 @@ interface ShareScheme {
   isMobileCompulsory?: boolean;
   isAadhaarCompulsory?: boolean;
   isPanCompulsory?: boolean;
+  requireMultipleOfFaceValue?: boolean;
   loanEligibilityMultiplier: number;
   effectiveDate: string;
   isActive: boolean;
@@ -86,6 +87,7 @@ interface ShareSchemeFormData {
   isMobileCompulsory: boolean;
   isAadhaarCompulsory: boolean;
   isPanCompulsory: boolean;
+  requireMultipleOfFaceValue: boolean;
   loanEligibilityMultiplier: number | string;
   effectiveDate: string;
   isActive: boolean;
@@ -139,6 +141,7 @@ const ShareSchemeMaster: React.FC = () => {
     isMobileCompulsory: true,
     isAadhaarCompulsory: true,
     isPanCompulsory: false,
+    requireMultipleOfFaceValue: false,
     loanEligibilityMultiplier: 10,
     effectiveDate: getTodayStr(),
     isActive: true,
@@ -332,6 +335,7 @@ const ShareSchemeMaster: React.FC = () => {
       isMobileCompulsory: scheme.isMobileCompulsory ?? true,
       isAadhaarCompulsory: scheme.isAadhaarCompulsory ?? true,
       isPanCompulsory: scheme.isPanCompulsory ?? false,
+      requireMultipleOfFaceValue: scheme.requireMultipleOfFaceValue ?? false,
       loanEligibilityMultiplier: scheme.loanEligibilityMultiplier || 10,
       effectiveDate: scheme.effectiveDate ? scheme.effectiveDate.split('T')[0] : getTodayStr(),
       isActive: scheme.isActive ?? true,
@@ -387,6 +391,7 @@ const ShareSchemeMaster: React.FC = () => {
       isMobileCompulsory: true,
       isAadhaarCompulsory: true,
       isPanCompulsory: false,
+      requireMultipleOfFaceValue: false,
       loanEligibilityMultiplier: 10,
       effectiveDate: getTodayStr(),
       isActive: true,
@@ -432,6 +437,7 @@ const ShareSchemeMaster: React.FC = () => {
       isMobileCompulsory: formData.isMobileCompulsory,
       isAadhaarCompulsory: formData.isAadhaarCompulsory,
       isPanCompulsory: formData.isPanCompulsory,
+      requireMultipleOfFaceValue: formData.requireMultipleOfFaceValue,
       loanEligibilityMultiplier: parseInt(formData.loanEligibilityMultiplier.toString(), 10) || 10,
       effectiveDate: formData.effectiveDate || getTodayStr(),
       isActive: formData.isActive,
@@ -479,6 +485,7 @@ const ShareSchemeMaster: React.FC = () => {
       'कमाल शेअर्स': s.maxSharesCount,
       'लाभांश दर (%)': s.dividendRate,
       'कर्ज पात्रता पट': `${s.loanEligibilityMultiplier}x`,
+      'पटीत कपात सक्ती': s.requireMultipleOfFaceValue ? 'सक्ती (Strict)' : 'ऐच्छिक (Flexible)',
       'भाग भांडवल खाते': s.shareCapitalLedger?.ledgerName || 'डिफॉल्ट',
       'स्थिती': s.isActive ? 'सक्रिय' : 'बंद'
     }));
@@ -934,6 +941,27 @@ const ShareSchemeMaster: React.FC = () => {
               <span className="text-[11px] font-bold text-gray-800">
                 मतदानाचा हक्क (Voting Rights)
               </span>
+            </label>
+          </div>
+
+          {/* Share Deduction Multiple Validation Policy */}
+          <div className="pt-1.5 border-t border-gray-200">
+            <label className="flex items-start space-x-2.5 cursor-pointer bg-amber-50/70 p-2.5 rounded-sm border border-amber-200/80 hover:bg-amber-50 transition-colors">
+              <input
+                type="checkbox"
+                name="requireMultipleOfFaceValue"
+                checked={formData.requireMultipleOfFaceValue}
+                onChange={handleChange}
+                className="h-4 w-4 mt-0.5 text-primary focus:ring-primary border-gray-300 rounded cursor-pointer shrink-0"
+              />
+              <div className="leading-snug">
+                <span className="text-[11px] font-bold text-[#4A1410] block">
+                  कर्ज/शेअर कपात दर्शनी मूल्याच्या (Face Value) पूर्ण पटीत अनिवार्य करा (Strict Multiple)
+                </span>
+                <span className="text-[10px] text-[#7A5045] block mt-0.5">
+                  बंद (Unchecked) ठेवल्यास संस्थेला % नुसार कोणतीही रक्कम (उदा. ₹9,900) स्वीकारता येते व अपूर्णांक भाग भांडवल GL आणि सभासद शेअर खात्यात अचूक जमा होते.
+                </span>
+              </div>
             </label>
           </div>
         </div>

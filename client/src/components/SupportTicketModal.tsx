@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { getStoredAuthToken } from '../utils/authStorage';
 import { 
   X, Headset, Upload, Image as ImageIcon, CheckCircle, Clock, 
   AlertTriangle, AlertCircle, RefreshCw, Paperclip, Send, 
@@ -158,7 +159,7 @@ export const SupportTicketModal: React.FC<SupportTicketModalProps> = ({ isOpen, 
   const fetchTickets = async () => {
     setIsLoadingHistory(true);
     try {
-      const token = localStorage.getItem('token');
+      const token = getStoredAuthToken();
       const params = new URLSearchParams();
       if (currentBranchId) params.append('branchId', currentBranchId.toString());
       if (statusFilter !== 'ALL') params.append('status', statusFilter);
@@ -196,7 +197,7 @@ export const SupportTicketModal: React.FC<SupportTicketModalProps> = ({ isOpen, 
 
     setIsSubmitting(true);
     try {
-      const token = localStorage.getItem('token');
+      const token = getStoredAuthToken();
       const formData = new FormData();
 
       formData.append('BranchID', currentBranchId.toString());

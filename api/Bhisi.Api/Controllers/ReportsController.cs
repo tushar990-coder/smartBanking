@@ -7356,10 +7356,10 @@ namespace Bhisi.Api.Controllers
             var voucherDetails = await voucherQuery.ToListAsync();
 
             var activeShareMemberIds = isShareLedger 
-                ? await _context.ShareAccounts.Where(s => s.TotalShareCount > 0 && s.OpeningDate <= asOfEnd).Select(s => s.MemberId).ToHashSetAsync()
+                ? await _context.ShareAccounts.Where(s => (s.TotalShareCount > 0 || s.TotalShareAmount > 0m) && s.OpeningDate <= asOfEnd).Select(s => s.MemberId).ToHashSetAsync()
                 : null;
             var activeShareCustomerIds = isShareLedger
-                ? await _context.ShareAccounts.Where(s => s.TotalShareCount > 0 && s.CustomerID > 0 && s.OpeningDate <= asOfEnd).Select(s => s.CustomerID).ToHashSetAsync()
+                ? await _context.ShareAccounts.Where(s => (s.TotalShareCount > 0 || s.TotalShareAmount > 0m) && s.CustomerID > 0 && s.OpeningDate <= asOfEnd).Select(s => s.CustomerID).ToHashSetAsync()
                 : null;
 
             var referencedMemberIds = openingBalances.Select(ob => ob.MemberID)
@@ -8579,6 +8579,7 @@ namespace Bhisi.Api.Controllers
                 .Include(a => a.Guarantor1Customer)
                 .Include(a => a.Guarantor2Customer)
                 .Include(a => a.LoanRate)
+                .Where(a => a.SanctionStatus != "Rejected" && a.SanctionStatus != "Cancelled")
                 .AsQueryable();
 
             if (branchId.HasValue && branchId.Value > 0)
@@ -8741,9 +8742,9 @@ namespace Bhisi.Api.Controllers
                         borrowerCode = a.Customer?.CIFNo ?? "",
                         borrowerCIF = a.Customer?.CIFNo ?? "",
                         loanType = a.LoanRate?.ShortName ?? a.LoanRate?.LoanType ?? "",
-                        requestedAmount = a.RequestedAmount,
+                        requestedAmount = (a.SanctionedAmount.HasValue && a.SanctionedAmount.Value > 0) ? a.SanctionedAmount.Value : a.RequestedAmount,
                         guarantorType = MatchesAppG1(a) ? "जामीनदार १" : "जामीनदार २",
-                        status = "Pending"
+                        status = string.Equals(a.SanctionStatus, "Sanctioned", StringComparison.OrdinalIgnoreCase) ? "Sanctioned" : (a.SanctionStatus ?? "Pending")
                     }).ToList();
 
                 if (!memberId.HasValue && !customerId.HasValue && gActiveLoans.Count == 0 && gPendingApps.Count == 0) continue;
@@ -9124,12 +9125,6 @@ namespace Bhisi.Api.Controllers
             {
                 SansthaDetail = sanstha,
                 AccountNo = account.AccountNo,
-                OldAccountNo = account.OldAccountNo ?? account.LegacyAccountNumber,
-                MemberCode = memberCode,
-                CIFNo = cifNo,
-                CustomerName = holderName,
-                MemberName = holderName,
-                AccountType = account.AccountType,
                 LedgerName = account.Ledger?.LedgerName ?? "बचत ठेव",
                 SchemeName = resolvedSchemeName,
                 OpeningDate = account.OpeningDate,
@@ -9966,6 +9961,12 @@ namespace Bhisi.Api.Controllers
                 {
                     accountsWithGoldDetails.Add(l.LoanAccountID);
                 }
+                else if (app != null &&
+                         (string.Equals(app.SanctionStatus, "Rejected", StringComparison.OrdinalIgnoreCase) ||
+                          string.Equals(app.SanctionStatus, "Cancelled", StringComparison.OrdinalIgnoreCase)))
+                {
+                    continue;
+                }
 
                 int? effectiveBranchId = l?.BranchID ?? app?.BranchID;
                 if (branchId.HasValue && branchId.Value > 0 && effectiveBranchId != branchId.Value)
@@ -10063,9 +10064,11 @@ namespace Bhisi.Api.Controllers
                     SecurityValue = l?.SecurityValue ?? app?.SecurityValue ?? 0,
                     IsCollateralDetailPending = false,
                     VoucherStatus = ResolveVoucherStatus(l, app),
-                    LoanStatus = l?.Status ?? (l == null && app != null ? "Pending Disbursement" : "Active"),
-                    SanctionedAmount = l?.SanctionedAmount ?? (app?.RequestedAmount ?? 0),
-                    PrincipalBalance = l?.PrincipalBalance ?? (app?.RequestedAmount ?? 0),
+                    LoanStatus = l?.Status ?? (l == null && app != null
+                        ? (string.Equals(app.SanctionStatus, "Sanctioned", StringComparison.OrdinalIgnoreCase) ? "Pending Disbursement" : "Pending Sanction")
+                        : "Active"),
+                    SanctionedAmount = l?.SanctionedAmount ?? ((app?.SanctionedAmount.HasValue == true && app.SanctionedAmount.Value > 0) ? app.SanctionedAmount.Value : (app?.RequestedAmount ?? 0)),
+                    PrincipalBalance = l?.PrincipalBalance ?? ((app?.SanctionedAmount.HasValue == true && app.SanctionedAmount.Value > 0) ? app.SanctionedAmount.Value : (app?.RequestedAmount ?? 0)),
                     LoanDisbursementDate = l?.LoanDisbursementDate ?? l?.OpeningDate ?? app?.ApplicationDate,
                     PacketNumber = custForRow?.PacketNumber,
                     CustodyStatus = custForRow?.CustodyStatus ?? (resolvedAccId > 0 ? "BRANCH_SAFE" : "PENDING_DISBURSEMENT"),
@@ -10175,6 +10178,7 @@ namespace Bhisi.Api.Controllers
                     .Include(a => a.Customer)
                     .Include(a => a.LoanRate)
                     .Include(a => a.Branch)
+                    .Where(a => a.SanctionStatus != "Rejected" && a.SanctionStatus != "Cancelled")
                     .AsQueryable();
 
                 if (branchId.HasValue && branchId.Value > 0)
@@ -10269,10 +10273,10 @@ namespace Bhisi.Api.Controllers
                         SecurityValue = app.SecurityValue,
                         IsCollateralDetailPending = true,
                         VoucherStatus = "PendingDisbursement",
-                        LoanStatus = "Pending Disbursement",
-                        SanctionedAmount = app.RequestedAmount,
-                        PrincipalBalance = app.RequestedAmount,
-                        LoanDisbursementDate = app.ApplicationDate
+                        LoanStatus = string.Equals(app.SanctionStatus, "Sanctioned", StringComparison.OrdinalIgnoreCase) ? "Pending Disbursement" : "Pending Sanction",
+                        SanctionedAmount = (app.SanctionedAmount.HasValue && app.SanctionedAmount.Value > 0) ? app.SanctionedAmount.Value : app.RequestedAmount,
+                        PrincipalBalance = (app.SanctionedAmount.HasValue && app.SanctionedAmount.Value > 0) ? app.SanctionedAmount.Value : app.RequestedAmount,
+                        LoanDisbursementDate = app.SanctionDate ?? app.ApplicationDate
                     });
                 }
             }

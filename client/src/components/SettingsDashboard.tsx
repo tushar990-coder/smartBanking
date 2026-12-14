@@ -26,7 +26,6 @@ import ShareOpeningBalanceBulk from './ShareOpeningBalanceBulk';
 import LedgerOpeningBalance from './LedgerOpeningBalance';
 import DataImportMaster from './DataImportMaster';
 import CommitteeMaster from './CommitteeMaster';
-import YearEndClosure from './YearEndClosure';
 import DatabaseBackup from './DatabaseBackup';
 import LicenseMaster from './LicenseMaster';
 import SystemUpdateMaster from './SystemUpdateMaster';
@@ -54,14 +53,29 @@ const SettingsDashboard: React.FC<SettingsDashboardProps> = ({ defaultCategory, 
 
   const [activeTab, setActiveTab] = useState(() => {
     const params = new URLSearchParams(window.location.search);
+    const subParam = defaultSub || params.get('sub');
+    if (subParam === 'year-end') return 'general';
+    if (subParam === 'branch-ledger-ob') return 'opening-balance';
     return defaultCategory || params.get('category') || 'general';
   });
   const [activeSubTab, setActiveSubTab] = useState(() => {
     const params = new URLSearchParams(window.location.search);
-    return defaultSub || params.get('sub') || 'sanstha';
+    const subParam = defaultSub || params.get('sub');
+    if (subParam === 'year-end') return 'financial-year';
+    return subParam || 'sanstha';
   });
 
   useEffect(() => {
+    if (defaultSub === 'year-end') {
+      setActiveTab('general');
+      setActiveSubTab('financial-year');
+      return;
+    }
+    if (defaultSub === 'branch-ledger-ob') {
+      setActiveTab('opening-balance');
+      setActiveSubTab('branch-ledger-ob');
+      return;
+    }
     if (defaultCategory) setActiveTab(defaultCategory);
     if (defaultSub) setActiveSubTab(defaultSub);
   }, [defaultCategory, defaultSub]);
@@ -79,10 +93,9 @@ const SettingsDashboard: React.FC<SettingsDashboardProps> = ({ defaultCategory, 
     'general': [
       { id: 'sanstha', label: 'संस्था माहिती (Sanstha Profile)', icon: '🏛️' },
       { id: 'branch', label: 'शाखा माहिती (Branch Master)', icon: '🏢' },
-      { id: 'branch-ledger-ob', label: 'शाखानिहाय लेजर शिल्लक (Branch Ledger OB)', icon: '⚖️' },
       { id: 'department', label: 'विभाग माहिती (Department Master)', icon: '📁' },
       { id: 'company-branch', label: 'कंपनी शाखा (Company Branch)', icon: '🏬' },
-      { id: 'financial-year', label: 'आर्थिक वर्ष (Financial Year)', icon: '📅' },
+      { id: 'financial-year', label: 'आर्थिक वर्ष व वार्षिक अखेर (Financial Year)', icon: '📅' },
       { id: 'committee', label: 'पंच कमिटी (Committee Master)', icon: '👥' }
     ],
     'schemes': [
@@ -124,7 +137,6 @@ const SettingsDashboard: React.FC<SettingsDashboardProps> = ({ defaultCategory, 
     ],
     'admin': [
       { id: 'system-update', label: 'सिस्टीम अपडेट व आवृत्ती (System Update)', icon: '🚀' },
-      { id: 'year-end', label: 'आर्थिक वर्ष बंद (Year End Closure)', icon: '🔒' },
       { id: 'backup', label: 'डेटाबेस बॅकअप (Database Backup)', icon: '💾' },
       { id: 'license', label: 'लायसन्स व नोंदणी (License & Machine)', icon: '🔑' }
     ]
@@ -140,6 +152,7 @@ const SettingsDashboard: React.FC<SettingsDashboardProps> = ({ defaultCategory, 
       }} />;
       case 'department': return <DepartmentMaster />;
       case 'company-branch': return <CompanyBranchMaster />;
+      case 'year-end':
       case 'financial-year': return <FinancialYearMaster />;
       case 'committee': return <CommitteeMaster />;
       case 'cash-scheme-sub':
@@ -189,7 +202,6 @@ const SettingsDashboard: React.FC<SettingsDashboardProps> = ({ defaultCategory, 
       case 'ledger': return <LedgerMaster />;
       case 'mapping': return <VoucherMappingMaster />;
       case 'data-import': return <DataImportMaster />;
-      case 'year-end': return <YearEndClosure />;
       case 'backup': return <DatabaseBackup />;
       case 'license': return <LicenseMaster />;
       default: return <CbsLoader variant="panel" />;

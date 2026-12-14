@@ -2185,13 +2185,17 @@ namespace Bhisi.Api.Controllers
                 .AsNoTracking()
                 .Include(a => a.Customer)
                 .Include(a => a.LoanRate)
-                .Where(a => (a.CustomerID == targetCustId || a.CoCustomerID == targetCustId || a.CoCustomer2ID == targetCustId) && !disbursedLoanAppIds.Contains(a.LoanApplicationID));
+                .Where(a => (a.CustomerID == targetCustId || a.CoCustomerID == targetCustId || a.CoCustomer2ID == targetCustId) &&
+                            a.SanctionStatus != "Rejected" && a.SanctionStatus != "Cancelled" &&
+                            !disbursedLoanAppIds.Contains(a.LoanApplicationID));
 
             var pendingGuaranteedAppsQ = _context.LoanApplications
                 .AsNoTracking()
                 .Include(a => a.Customer)
                 .Include(a => a.LoanRate)
-                .Where(a => (a.Guarantor1CustomerID == targetCustId || a.Guarantor2CustomerID == targetCustId) && !disbursedLoanAppIds.Contains(a.LoanApplicationID));
+                .Where(a => (a.Guarantor1CustomerID == targetCustId || a.Guarantor2CustomerID == targetCustId) &&
+                            a.SanctionStatus != "Rejected" && a.SanctionStatus != "Cancelled" &&
+                            !disbursedLoanAppIds.Contains(a.LoanApplicationID));
 
             if (sessionCutoffEnd.HasValue)
             {
@@ -2224,8 +2228,8 @@ namespace Bhisi.Api.Controllers
                 borrowerName = a.Customer != null ? $"{a.Customer.FirstName} {a.Customer.MiddleName} {a.Customer.LastName}".Replace("  ", " ").Trim() : "",
                 borrowerCode = a.Customer?.CIFNo ?? "",
                 loanType = a.LoanRate?.ShortName ?? a.LoanRate?.LoanType ?? "",
-                requestedAmount = a.RequestedAmount,
-                status = "Pending"
+                requestedAmount = (a.SanctionedAmount.HasValue && a.SanctionedAmount.Value > 0) ? a.SanctionedAmount.Value : a.RequestedAmount,
+                status = string.Equals(a.SanctionStatus, "Sanctioned", StringComparison.OrdinalIgnoreCase) ? "Sanctioned" : (a.SanctionStatus ?? "Pending")
             }).ToList();
 
             var guaranteedLoansList = activeGuaranteedLoans.Select(l => new
@@ -2249,8 +2253,8 @@ namespace Bhisi.Api.Controllers
                 borrowerName = a.Customer != null ? $"{a.Customer.FirstName} {a.Customer.MiddleName} {a.Customer.LastName}".Replace("  ", " ").Trim() : "",
                 borrowerCode = a.Customer?.CIFNo ?? "",
                 loanType = a.LoanRate?.ShortName ?? a.LoanRate?.LoanType ?? "",
-                requestedAmount = a.RequestedAmount,
-                status = "Pending"
+                requestedAmount = (a.SanctionedAmount.HasValue && a.SanctionedAmount.Value > 0) ? a.SanctionedAmount.Value : a.RequestedAmount,
+                status = string.Equals(a.SanctionStatus, "Sanctioned", StringComparison.OrdinalIgnoreCase) ? "Sanctioned" : (a.SanctionStatus ?? "Pending")
             }).ToList();
 
             var cust = customer ?? member?.Customer;
@@ -2365,7 +2369,9 @@ namespace Bhisi.Api.Controllers
                 .AsNoTracking()
                 .Include(a => a.Customer)
                 .Include(a => a.LoanRate)
-                .Where(a => (a.RecommendedByDirectorID == targetCustId || (targetMemberId.HasValue && a.RecommendedByDirectorID == targetMemberId.Value)) && !disbursedLoanAppIds.Contains(a.LoanApplicationID));
+                .Where(a => (a.RecommendedByDirectorID == targetCustId || (targetMemberId.HasValue && a.RecommendedByDirectorID == targetMemberId.Value)) &&
+                            a.SanctionStatus != "Rejected" && a.SanctionStatus != "Cancelled" &&
+                            !disbursedLoanAppIds.Contains(a.LoanApplicationID));
             if (sessionCutoffEnd.HasValue)
             {
                 var cutoff = sessionCutoffEnd.Value;
@@ -2394,8 +2400,8 @@ namespace Bhisi.Api.Controllers
                 borrowerName = a.Customer != null ? $"{a.Customer.FirstName} {a.Customer.MiddleName} {a.Customer.LastName}".Replace("  ", " ").Trim() : "",
                 borrowerCode = a.Customer?.CIFNo ?? "",
                 loanType = a.LoanRate?.ShortName ?? a.LoanRate?.LoanType ?? "",
-                requestedAmount = a.RequestedAmount,
-                status = "Pending"
+                requestedAmount = (a.SanctionedAmount.HasValue && a.SanctionedAmount.Value > 0) ? a.SanctionedAmount.Value : a.RequestedAmount,
+                status = string.Equals(a.SanctionStatus, "Sanctioned", StringComparison.OrdinalIgnoreCase) ? "Sanctioned" : (a.SanctionStatus ?? "Pending")
             }).ToList();
 
             var dCust = customer ?? director?.Customer;
@@ -2411,7 +2417,8 @@ namespace Bhisi.Api.Controllers
                 mobileNo = string.IsNullOrWhiteSpace(dCust?.MobileNo) || dCust.MobileNo == "0000000000" ? "-" : dCust.MobileNo,
                 activeRecommendedLoansCount = activeRecommendedLoans.Count,
                 pendingRecommendedAppsCount = pendingRecommendedApps.Count,
-                totalRecommendedSanctionedAmount = activeRecommendedLoans.Sum(l => l.SanctionedAmount) + pendingRecommendedApps.Sum(a => a.RequestedAmount),
+                totalRecommendedSanctionedAmount = activeRecommendedLoans.Sum(l => l.SanctionedAmount) +
+                    pendingRecommendedApps.Sum(a => (a.SanctionedAmount.HasValue && a.SanctionedAmount.Value > 0) ? a.SanctionedAmount.Value : a.RequestedAmount),
                 totalRecommendedCurrentBalance = activeRecommendedLoans.Sum(l => l.PrincipalBalance + l.InterestBalance + l.OverdueInterestBalance),
                 recommendedLoans = recommendedLoansList,
                 recommendedApplications = recommendedAppsList

@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import axios from 'axios';
 import {
   Bell,
@@ -140,6 +141,15 @@ export default function NotificationCenter({ onNavigate, branchId = 1 }: Notific
 
   const totalActive = counts['ALL'] || 0;
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsOpen(false);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen]);
+
   return (
     <div className="relative inline-block text-left">
       {/* Top Bar Notification Bell Trigger */}
@@ -159,10 +169,16 @@ export default function NotificationCenter({ onNavigate, branchId = 1 }: Notific
         )}
       </button>
 
-      {/* Dropdown Popover Drawer */}
-      {isOpen && (
-        <div className="fixed inset-0 z-50 overflow-hidden bg-stone-950/40 backdrop-blur-xs flex justify-end">
-          <div className="w-full max-w-md bg-white h-full shadow-2xl border-l border-amber-200/90 flex flex-col animate-slide-in-right">
+      {/* Dropdown Popover Drawer (Rendered via Portal on document.body so header backdrop-blur never clips or traps it) */}
+      {isOpen && typeof document !== 'undefined' && createPortal(
+        <div
+          onClick={() => setIsOpen(false)}
+          className="fixed inset-0 z-[9999] overflow-hidden bg-stone-950/45 backdrop-blur-[2px] flex justify-end"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white h-full shadow-2xl border-l border-amber-200/90 flex flex-col animate-slide-in-right"
+          >
             {/* Drawer Header */}
             <div className="cbs-top-banner p-4 pt-4.5 flex justify-between items-center border-b border-amber-200/80">
               <div className="flex items-center gap-2.5">
@@ -306,13 +322,14 @@ export default function NotificationCenter({ onNavigate, branchId = 1 }: Notific
               <span>एकूण प्रलंबित: <strong>{totalActive}</strong></span>
               <button
                 onClick={() => setIsOpen(false)}
-                className="px-3 py-1.5 bg-slate-900 text-white font-semibold rounded-xl text-xs"
+                className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-semibold rounded-xl text-xs cursor-pointer"
               >
                 बंद करा (Close)
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

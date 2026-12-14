@@ -112,6 +112,7 @@ export default function FinancialYearMaster() {
     normalizeFinancialYears(getCachedMasterData<any>('/api/FinancialYears'), user)
   );
   const [editingId, setEditingId] = useState<number | null>(null);
+  const [showForm, setShowForm] = useState<boolean>(false);
   const formContainerRef = useRef<HTMLDivElement>(null);
   const wizardRef = useRef<HTMLDivElement>(null);
   const yearCodeInputRef = useRef<HTMLInputElement>(null);
@@ -233,6 +234,7 @@ export default function FinancialYearMaster() {
 
   const handleEdit = (year: FinancialYear) => {
     setEditingId(year.financialYearID);
+    setShowForm(true);
     setFormData({
       yearCode: year.yearCode,
       startDate: year.startDate ? year.startDate.split('T')[0] : '',
@@ -242,22 +244,30 @@ export default function FinancialYearMaster() {
     });
     setStatusMessage(null);
 
-    if (formContainerRef.current) {
-      formContainerRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    } else {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    }
-
     setTimeout(() => {
+      if (formContainerRef.current) {
+        formContainerRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
       if (yearCodeInputRef.current) {
         yearCodeInputRef.current.focus();
         yearCodeInputRef.current.select();
       }
-    }, 120);
+    }, 80);
+  };
+
+  const handleOpenNewForm = () => {
+    setEditingId(null);
+    setFormData({ yearCode: '', startDate: '', endDate: '', isActive: false, isClosed: false });
+    setShowForm(true);
+    setStatusMessage(null);
+    setTimeout(() => {
+      yearCodeInputRef.current?.focus();
+    }, 80);
   };
 
   const handleCancelEdit = () => {
     setEditingId(null);
+    setShowForm(false);
     setFormData({ yearCode: '', startDate: '', endDate: '', isActive: false, isClosed: false });
   };
 
@@ -591,59 +601,57 @@ export default function FinancialYearMaster() {
     'w-full text-xs border border-gray-300 rounded-sm px-2.5 py-1 focus:ring-1 focus:ring-primary focus:border-primary focus:outline-none bg-white text-gray-900 font-semibold transition duration-150 h-7';
 
   return (
-    <div className="cbs-page-canvas p-2 sm:p-3 max-w-6xl mx-auto min-h-screen flex flex-col text-xs font-sans pb-8">
-      {/* 🌟 1. TOP SLEEK CBS HEADER BANNER */}
-      <div className="cbs-top-banner px-3.5 py-2.5 mb-3 flex flex-wrap justify-between items-center gap-2">
+    <div className="cbs-page-canvas p-2 sm:p-3 max-w-6xl mx-auto flex flex-col text-xs font-sans pb-8">
+      {/* 🌟 1. CLEAN COMPACT HEADER */}
+      <div className="cbs-top-banner px-3.5 py-2.5 mb-2.5 flex flex-wrap justify-between items-center gap-2">
         <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-lg bg-[#FDF4EF] border border-amber-300/80 flex items-center justify-center text-[#7C2418] shadow-2xs shrink-0">
+          <div className="w-8 h-8 rounded-lg bg-[#FDF4EF] border border-amber-300/80 flex items-center justify-center text-[#7C2418] shrink-0">
             <Calendar className="w-4 h-4 stroke-[2.2]" />
           </div>
           <div>
             <h1 className="text-sm font-bold text-[#4A1410] tracking-tight flex items-center gap-2">
               <span>आर्थिक वर्ष व ३१ मार्च वार्षिक अखेर नियंत्रण</span>
-              <span className="text-xs font-semibold text-[#9A3412] font-mono hidden sm:inline">
-                (Financial Year & Year-End Closing)
-              </span>
               {editingId && (
-                <span className="bg-amber-100 text-amber-900 text-xs font-bold px-2 py-0.5 rounded-full border border-amber-300">
-                  ✏️ संपादन चालू (#{editingId})
+                <span className="bg-amber-100 text-amber-900 text-[11px] font-bold px-2 py-0.5 rounded-full border border-amber-300">
+                  संपादन (#{editingId})
                 </span>
               )}
             </h1>
-            <p className="text-xs text-[#7A5045] font-medium">
-              नवीन आर्थिक वर्ष नोंदणी, ३१ मार्चची शिल्लक व नफा-तोटा १ एप्रिलला पुढे ओढणे (Carry Forward) आणि ऑडिट लॉक
-            </p>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-[#7A5045] font-medium mt-0.5">
+              <span>
+                एकूण: <strong className="text-[#4A1410]">{years.length}</strong>
+              </span>
+              <span className="text-amber-300">|</span>
+              <span>
+                सक्रिय: <strong className="text-emerald-700 font-mono">{activeYearDisplay}</strong>
+              </span>
+              <span className="text-amber-300">|</span>
+              <span>
+                चालू (Open): <strong className="text-[#4A1410]">{openYearsCount}</strong>
+              </span>
+              <span className="text-amber-300">|</span>
+              <span>
+                बंद / लॉक: <strong className="text-rose-700">{closedYearsCount}</strong>
+              </span>
+            </div>
           </div>
         </div>
 
         {/* Action Controls */}
         <div className="flex items-center gap-2">
-          {editingId && (
-            <button
-              type="button"
-              onClick={handleCancelEdit}
-              className="px-2.5 py-1 bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-sm text-xs font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
-              title="संपादन रद्द करा"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>संपादन रद्द करा</span>
-            </button>
-          )}
-
           <button
             type="button"
-            onClick={handleCancelEdit}
-            className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-sm text-xs font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
-            title="नवीन नोंद (Reset)"
+            onClick={showForm && !editingId ? handleCancelEdit : handleOpenNewForm}
+            className="px-3 py-1.5 bg-primary hover:opacity-90 text-white rounded-sm text-xs font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>नवीन नोंद</span>
+            <span>{showForm && !editingId ? 'फॉर्म बंद करा' : 'नवीन वर्ष जोडा'}</span>
           </button>
 
           <button
             type="button"
             onClick={() => fetchYears(true)}
-            className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-sm text-xs font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
+            className="px-2.5 py-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-sm text-xs font-bold flex items-center gap-1 transition-all cursor-pointer"
             title="यादी ताजी करा (Refresh)"
           >
             <RefreshCw className="w-3.5 h-3.5" />
@@ -652,62 +660,10 @@ export default function FinancialYearMaster() {
         </div>
       </div>
 
-      {/* 📊 2. SUMMARY KPI CARDS (Matches SansthaMaster & BranchMaster) */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-primary/10 text-primary border border-primary/20 rounded">
-            <Calendar className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-xs text-gray-500 font-bold">एकूण आर्थिक वर्षे</div>
-            <div className="text-sm font-black text-gray-900">{years.length}</div>
-          </div>
-        </div>
-
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded shrink-0">
-            <CheckCircle2 className="w-4 h-4" />
-          </div>
-          <div className="min-w-0">
-            <div className="text-xs text-gray-500 font-bold flex items-center gap-1.5">
-              <span>सध्याची सक्रिय वर्षे</span>
-              {activeYears.length > 1 && (
-                <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.2 rounded-full font-bold">
-                  {activeYears.length} सक्रिय
-                </span>
-              )}
-            </div>
-            <div className="text-xs sm:text-sm font-black text-emerald-800 truncate" title={activeYearDisplay}>
-              {activeYearDisplay}
-            </div>
-          </div>
-        </div>
-
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-amber-50 text-[#9A3412] border border-amber-200 rounded">
-            <Unlock className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-xs text-gray-500 font-bold">चालू (Open) वर्षे</div>
-            <div className="text-sm font-black text-[#5A1A14]">{openYearsCount}</div>
-          </div>
-        </div>
-
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-rose-50 text-rose-700 border border-rose-200 rounded">
-            <Lock className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-xs text-gray-500 font-bold">ऑडिट लॉक / बंद वर्षे</div>
-            <div className="text-sm font-black text-rose-800">{closedYearsCount}</div>
-          </div>
-        </div>
-      </div>
-
       {/* STATUS FEEDBACK BANNER */}
       {statusMessage && (
         <div
-          className={`mb-3 px-3.5 py-2 rounded-sm border border-l-4 flex items-center justify-between gap-2 text-xs font-bold shadow-2xs ${
+          className={`mb-2.5 px-3 py-2 rounded-sm border border-l-4 flex items-center justify-between gap-2 text-xs font-semibold ${
             statusMessage.type === 'success'
               ? 'bg-emerald-50 border-emerald-300 border-l-emerald-600 text-emerald-800'
               : 'bg-rose-50 border-rose-300 border-l-rose-600 text-rose-800'
@@ -731,140 +687,133 @@ export default function FinancialYearMaster() {
         </div>
       )}
 
-      {/* 📝 3. SECTION 1: ADD / EDIT FINANCIAL YEAR (Matches SansthaMaster & BranchMaster) */}
-      <div
-        ref={formContainerRef}
-        className={`bg-white p-3.5 rounded-sm shadow-xs border border-t-2 border-t-primary transition-all duration-300 mb-3 ${
-          editingId ? 'border-primary ring-2 ring-primary/20 bg-primary/5' : 'border-gray-200'
-        }`}
-      >
-        <div className="flex items-center justify-between border-b border-gray-200 pb-1.5 mb-2.5">
-          <div className="flex items-center gap-1.5">
-            {editingId ? (
-              <Edit3 className="w-4 h-4 text-primary" />
-            ) : (
-              <Calendar className="w-4 h-4 text-primary" />
-            )}
-            <h2 className="text-xs font-bold text-primary">
-              {editingId
-                ? `१. आर्थिक वर्ष माहिती सुधारणा (संपादन मोड - आयडी: ${editingId})`
-                : '१. नवीन आर्थिक वर्ष जोडा (Add Financial Year)'}
+      {/* 📝 2. CLEAN COLLAPSIBLE ADD / EDIT FORM */}
+      {showForm && (
+        <div
+          ref={formContainerRef}
+          className={`bg-white p-3 rounded-sm shadow-xs border border-t-2 border-t-primary mb-2.5 ${
+            editingId ? 'border-primary/60 bg-amber-50/20' : 'border-gray-200'
+          }`}
+        >
+          <div className="flex items-center justify-between border-b border-gray-200 pb-1.5 mb-2.5">
+            <h2 className="text-xs font-bold text-primary flex items-center gap-1.5">
+              {editingId ? <Edit3 className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+              <span>
+                {editingId
+                  ? `आर्थिक वर्ष संपादन (आयडी: ${editingId})`
+                  : 'नवीन आर्थिक वर्ष नोंदणी (Add Financial Year)'}
+              </span>
             </h2>
-          </div>
-          {editingId && (
             <button
               type="button"
               onClick={handleCancelEdit}
-              className="text-xs text-rose-700 hover:text-rose-900 font-bold cursor-pointer"
+              className="text-[11px] text-slate-500 hover:text-rose-700 font-bold cursor-pointer"
             >
-              ✕ संपादन रद्द करा
+              ✕ बंद करा
             </button>
-          )}
-        </div>
-
-        <div className="mb-2.5 px-2.5 py-1.5 bg-amber-50/70 border border-amber-200/80 rounded-sm text-[11px] font-semibold text-[#5A1A14]">
-          💡 नियम: एकाच वेळी एकापेक्षा जास्त खुली (Open) आर्थिक वर्षे सक्रिय ठेवता येतात. कोणतेही वर्ष मॅन्युअली <b>&lsquo;वर्ष लॉक करा&rsquo;</b> केल्याशिवाय बंद किंवा निष्क्रिय होणार नाही.
-        </div>
-
-        <form onSubmit={handleSubmit} className="grid grid-cols-1 md:grid-cols-5 gap-3 items-end">
-          <div>
-            <label className={labelClass}>
-              वर्षाचा कोड (Year Code) <span className="text-red-500">*</span>
-            </label>
-            <input
-              ref={yearCodeInputRef}
-              type="text"
-              name="yearCode"
-              value={formData.yearCode}
-              onChange={handleChange}
-              required
-              placeholder="उदा. 2026-2027"
-              className={`${inputClass} font-bold text-primary font-mono`}
-            />
           </div>
 
-          <div>
-            <label className={labelClass}>
-              सुरुवात तारीख (Start Date) <span className="text-red-500">*</span>
-            </label>
-            <CbsDateInput
-              name="startDate"
-              value={formData.startDate}
-              onChange={handleChange}
-              required
-              className={inputClass}
-            />
-          </div>
-
-          <div>
-            <label className={labelClass}>
-              शेवटची तारीख (End Date) <span className="text-red-500">*</span>
-            </label>
-            <CbsDateInput
-              name="endDate"
-              value={formData.endDate}
-              onChange={handleChange}
-              required
-              className={inputClass}
-            />
-          </div>
-
-          <div className="flex flex-col gap-1.5 pb-0.5">
-            <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+          <form onSubmit={handleSubmit} className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+            <div className="md:col-span-3">
+              <label className={labelClass}>
+                वर्षाचा कोड <span className="text-red-500">*</span>
+              </label>
               <input
-                type="checkbox"
-                name="isActive"
-                checked={formData.isActive}
+                ref={yearCodeInputRef}
+                type="text"
+                name="yearCode"
+                value={formData.yearCode}
                 onChange={handleChange}
-                className="h-3.5 w-3.5 text-primary rounded border-gray-300 focus:ring-primary cursor-pointer"
+                required
+                placeholder="उदा. 2026-2027"
+                className={`${inputClass} font-bold text-primary font-mono`}
               />
-              <span className="text-xs font-bold text-gray-800">सध्याचे सक्रिय (Active) वर्ष</span>
-            </label>
-            <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                name="isClosed"
-                checked={formData.isClosed}
-                onChange={handleChange}
-                className="h-3.5 w-3.5 text-rose-600 rounded border-gray-300 focus:ring-rose-500 cursor-pointer"
-              />
-              <span className="text-xs font-bold text-gray-800">ऑडिट लॉक / बंद (Closed)</span>
-            </label>
-          </div>
+            </div>
 
-          <div className="flex justify-end gap-2">
-            {editingId && (
+            <div className="md:col-span-2">
+              <label className={labelClass}>
+                सुरुवात तारीख <span className="text-red-500">*</span>
+              </label>
+              <CbsDateInput
+                name="startDate"
+                value={formData.startDate}
+                onChange={handleChange}
+                required
+                className={inputClass}
+              />
+            </div>
+
+            <div className="md:col-span-2">
+              <label className={labelClass}>
+                शेवटची तारीख <span className="text-red-500">*</span>
+              </label>
+              <CbsDateInput
+                name="endDate"
+                value={formData.endDate}
+                onChange={handleChange}
+                required
+                className={inputClass}
+              />
+            </div>
+
+            <div className="md:col-span-3 flex items-center gap-4 pb-1">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  name="isActive"
+                  checked={formData.isActive}
+                  onChange={handleChange}
+                  className="h-3.5 w-3.5 text-primary rounded border-gray-300 focus:ring-primary cursor-pointer"
+                />
+                <span className="text-xs font-semibold text-gray-800">सक्रिय (Active)</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  name="isClosed"
+                  checked={formData.isClosed}
+                  onChange={handleChange}
+                  className="h-3.5 w-3.5 text-rose-600 rounded border-gray-300 focus:ring-rose-500 cursor-pointer"
+                />
+                <span className="text-xs font-semibold text-gray-800">बंद / लॉक</span>
+              </label>
+            </div>
+
+            <div className="md:col-span-2 flex justify-end gap-1.5">
               <button
                 type="button"
                 onClick={handleCancelEdit}
-                className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold rounded-sm text-xs border border-slate-300 cursor-pointer shadow-2xs flex items-center gap-1"
+                className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-sm text-xs border border-slate-300 cursor-pointer"
               >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>रद्द करा</span>
+                रद्द
               </button>
-            )}
-            <button
-              type="submit"
-              className={`px-4 py-1.5 ${
-                editingId ? 'bg-amber-600 hover:bg-amber-700' : 'bg-primary hover:opacity-90'
-              } text-white font-bold rounded-sm text-xs cursor-pointer shadow-xs flex items-center gap-1.5 transition-all`}
-            >
-              <CheckSquare className="w-3.5 h-3.5" />
-              <span>{editingId ? 'अपडेट करा (Update)' : 'सेव्ह करा (Save)'}</span>
-            </button>
-          </div>
-        </form>
-      </div>
+              <button
+                type="submit"
+                className={`px-3.5 py-1.5 ${
+                  editingId ? 'bg-amber-600 hover:bg-amber-700' : 'bg-primary hover:opacity-90'
+                } text-white font-bold rounded-sm text-xs cursor-pointer flex items-center gap-1`}
+              >
+                <CheckSquare className="w-3.5 h-3.5" />
+                <span>{editingId ? 'अपडेट' : 'सेव्ह'}</span>
+              </button>
+            </div>
+          </form>
 
-      {/* 📜 4. SECTION 2: REGISTERED FINANCIAL YEARS & YEAR-END ACTIONS */}
+          <p className="mt-2 text-[10.5px] text-slate-500">
+            टीप: एकापेक्षा जास्त खुली (Open) आर्थिक वर्षे सक्रिय ठेवता येतात; कोणतेही वर्ष मॅन्युअली लॉक केल्याशिवाय बंद होणार नाही.
+          </p>
+        </div>
+      )}
+
+      {/* 📜 3. CLEAN SINGLE-LINE FINANCIAL YEARS TABLE */}
       <div className="cbs-card overflow-hidden mb-3">
-        <div className="cbs-card-header px-3.5 py-2 font-bold text-[#4A1410] flex justify-between items-center text-xs flex-wrap gap-2">
+        <div className="cbs-card-header px-3.5 py-2 font-bold text-[#4A1410] flex justify-between items-center text-xs">
           <span className="flex items-center gap-1.5 text-[#7C2418]">
-            <Layers className="w-4 h-4 text-[#9A3412]" />
-            <span>२. नोंदवलेली आर्थिक वर्षे व वार्षिक अखेर नियंत्रण (Financial Years List)</span>
+            <Layers className="w-3.5 h-3.5 text-[#9A3412]" />
+            <span>नोंदवलेली आर्थिक वर्षे (Financial Years)</span>
           </span>
-          <span className="bg-[#FDF4EF] text-[#7C2418] border border-amber-300/80 text-xs font-bold px-2.5 py-0.5 rounded-full">
-            एकूण: {years.length} वर्षे
+          <span className="text-[11px] font-semibold text-[#7A5045]">
+            एकूण {years.length} वर्षे
           </span>
         </div>
 
@@ -872,34 +821,37 @@ export default function FinancialYearMaster() {
           <table className="cbs-list-table w-full text-left border-collapse whitespace-nowrap">
             <thead>
               <tr>
-                <th className="text-left whitespace-nowrap">वर्षाचा कोड (Year Code)</th>
-                <th className="text-left whitespace-nowrap">सुरुवात तारीख</th>
-                <th className="text-left whitespace-nowrap">शेवटची तारीख</th>
-                <th className="text-center whitespace-nowrap">सक्रिय स्थिती</th>
-                <th className="text-center whitespace-nowrap">ऑडिट लॉक स्थिती</th>
-                <th className="text-center whitespace-nowrap">वार्षिक अखेर व कृती</th>
+                <th className="text-left px-3 py-2">आर्थिक वर्ष</th>
+                <th className="text-left px-3 py-2">कालावधी (Start – End)</th>
+                <th className="text-center px-3 py-2">सक्रिय स्थिती</th>
+                <th className="text-center px-3 py-2">ऑडिट लॉक</th>
+                <th className="text-right px-3 py-2">वार्षिक अखेर व कृती</th>
               </tr>
             </thead>
             <tbody>
               {years.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="p-6 text-center text-gray-400 italic">
-                    कोणतेही आर्थिक वर्ष आढळले नाही.
+                  <td colSpan={5} className="p-6 text-center text-gray-400 italic">
+                    कोणतेही आर्थिक वर्ष आढळले नाही. वरील &lsquo;+ नवीन वर्ष जोडा&rsquo; बटनावर क्लिक करा.
                   </td>
                 </tr>
               ) : (
                 years.map(year => (
-                  <tr key={year.financialYearID} className="hover:bg-primary/5 transition-colors">
-                    <td className="px-2 py-1 border-r border-gray-200 text-left font-bold text-primary font-mono align-middle">
+                  <tr
+                    key={year.financialYearID}
+                    className={`hover:bg-amber-50/40 transition-colors ${
+                      selectedFyForYearEnd?.financialYearID === year.financialYearID ? 'bg-amber-50/70' : ''
+                    }`}
+                  >
+                    <td className="px-3 py-2 border-r border-gray-200 font-bold text-[#4A1410] font-mono text-[13px] align-middle">
                       {year.yearCode}
                     </td>
-                    <td className="px-2 py-1 border-r border-gray-200 text-left font-semibold text-gray-800 align-middle">
+                    <td className="px-3 py-2 border-r border-gray-200 text-slate-700 font-medium font-mono text-[11.5px] align-middle">
                       {formatDisplayDate(year.startDate)}
-                    </td>
-                    <td className="px-2 py-1 border-r border-gray-200 text-left font-semibold text-gray-800 align-middle">
+                      <span className="mx-1.5 text-slate-400">ते</span>
                       {formatDisplayDate(year.endDate)}
                     </td>
-                    <td className="px-2 py-1 border-r border-gray-200 text-center align-middle">
+                    <td className="px-3 py-2 border-r border-gray-200 text-center align-middle">
                       <button
                         type="button"
                         onClick={() => handleToggleActive(year)}
@@ -908,68 +860,74 @@ export default function FinancialYearMaster() {
                           year.isClosed
                             ? 'बंद केलेले वर्ष सक्रिय करता येत नाही (प्रथम अनलॉक करा)'
                             : year.isActive
-                            ? 'मॅन्युअली निष्क्रिय करा (इतर वर्षांवर परिणाम होणार नाही)'
-                            : 'हे वर्ष सक्रिय करा (मागील वर्षे बंद न करता)'
+                            ? 'निष्क्रिय करण्यासाठी क्लिक करा'
+                            : 'सक्रिय करण्यासाठी क्लिक करा'
                         }
-                        className={`px-2 py-0.5 inline-flex items-center gap-1 text-xs font-bold rounded-sm border transition-colors ${
+                        className={`px-2.5 py-0.5 inline-flex items-center gap-1.5 text-[11px] font-bold rounded-full border transition-colors ${
                           year.isClosed
                             ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
                             : year.isActive
-                            ? 'bg-emerald-100 hover:bg-emerald-200 text-emerald-800 border-emerald-300 cursor-pointer'
-                            : 'bg-slate-100 hover:bg-emerald-50 text-slate-700 hover:text-emerald-800 border-slate-300 cursor-pointer'
+                            ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-300 cursor-pointer'
+                            : 'bg-white hover:bg-emerald-50 text-slate-600 hover:text-emerald-800 border-slate-300 cursor-pointer'
                         }`}
                       >
-                        {year.isActive && !year.isClosed ? '✅ सक्रिय (Active)' : year.isClosed ? 'निष्क्रिय (बंद)' : 'निष्क्रिय (सक्रिय करा)'}
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            year.isActive && !year.isClosed ? 'bg-emerald-600' : 'bg-slate-400'
+                          }`}
+                        />
+                        {year.isActive && !year.isClosed ? 'सक्रिय' : year.isClosed ? 'बंद' : 'निष्क्रिय'}
                       </button>
                     </td>
-                    <td className="px-2 py-1 border-r border-gray-200 text-center align-middle">
+                    <td className="px-3 py-2 border-r border-gray-200 text-center align-middle">
                       <span
-                        className={`px-2 py-0.5 inline-flex items-center gap-1 text-xs font-bold rounded-sm border ${
+                        className={`px-2.5 py-0.5 inline-flex items-center gap-1 text-[11px] font-bold rounded-full border ${
                           year.isClosed
-                            ? 'bg-rose-100 text-rose-800 border-rose-300'
-                            : 'bg-amber-50 text-[#5A1A14] border-amber-300'
+                            ? 'bg-rose-50 text-rose-700 border-rose-200'
+                            : 'bg-amber-50 text-[#7C2418] border-amber-200'
                         }`}
                       >
                         {year.isClosed ? (
                           <>
-                            <Lock className="w-3 h-3" /> बंद (Closed)
+                            <Lock className="w-3 h-3" /> बंद
                           </>
                         ) : (
                           <>
-                            <Unlock className="w-3 h-3" /> चालू (Open)
+                            <Unlock className="w-3 h-3" /> चालू
                           </>
                         )}
                       </span>
                     </td>
-                    <td className="px-2 py-1 text-center align-middle">
-                      <div className="flex flex-wrap items-center justify-center gap-1.5">
+                    <td className="px-3 py-2 text-right align-middle">
+                      <div className="inline-flex flex-nowrap items-center justify-end gap-1.5">
                         <button
                           type="button"
                           onClick={() => handleOpenYearEndWizard(year)}
-                          className="bg-primary/10 hover:bg-primary/20 text-primary border border-primary/30 px-2.5 py-1 rounded-sm font-bold text-xs inline-flex items-center gap-1 cursor-pointer shadow-2xs transition-colors"
+                          className="bg-[#FDF4EF] hover:bg-amber-100 text-[#7C2418] border border-amber-300 px-2.5 py-1 rounded-sm font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer transition-colors"
                           title="३१ मार्चची अखेरची शिल्लक व नफा-तोटा पुढील वर्षात पुढे ओढा"
                         >
-                          <ArrowRightLeft className="w-3.5 h-3.5 text-primary" />
-                          <span>वार्षिक अखेर / शिल्लक पुढे ओढा</span>
+                          <ArrowRightLeft className="w-3 h-3" />
+                          <span>वार्षिक अखेर</span>
                         </button>
 
                         <button
                           type="button"
                           onClick={() => handleToggleLock(year)}
                           disabled={lockingYearId === year.financialYearID}
-                          className={`px-2.5 py-1 rounded-sm font-bold text-xs inline-flex items-center gap-1 border cursor-pointer shadow-2xs transition-colors ${
+                          title={year.isClosed ? 'आर्थिक वर्ष अनलॉक करा' : 'आर्थिक वर्ष ऑडिट लॉक करा'}
+                          className={`px-2.5 py-1 rounded-sm font-bold text-[11px] inline-flex items-center gap-1 border cursor-pointer transition-colors ${
                             year.isClosed
                               ? 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300'
-                              : 'bg-rose-50 hover:bg-rose-100 text-rose-800 border-rose-200'
+                              : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200'
                           }`}
                         >
                           {year.isClosed ? (
                             <>
-                              <Unlock className="w-3 h-3" /> अनलॉक करा
+                              <Unlock className="w-3 h-3" /> अनलॉक
                             </>
                           ) : (
                             <>
-                              <Lock className="w-3 h-3" /> वर्ष लॉक करा
+                              <Lock className="w-3 h-3" /> लॉक
                             </>
                           )}
                         </button>
@@ -977,9 +935,10 @@ export default function FinancialYearMaster() {
                         <button
                           type="button"
                           onClick={() => handleEdit(year)}
-                          className="px-2.5 py-1 bg-primary/10 text-primary hover:bg-primary/20 border border-primary/30 rounded-sm font-bold text-xs inline-flex items-center gap-1 transition-colors cursor-pointer"
+                          title="आर्थिक वर्ष संपादन करा"
+                          className="p-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-sm inline-flex items-center justify-center transition-colors cursor-pointer"
                         >
-                          <Edit3 className="w-3 h-3" /> संपादन
+                          <Edit3 className="w-3.5 h-3.5" />
                         </button>
 
                         <button
@@ -993,9 +952,9 @@ export default function FinancialYearMaster() {
                               ? 'चालू सक्रिय (Active) आर्थिक वर्ष डिलीट करता येत नाही'
                               : 'आर्थिक वर्ष डिलीट करा'
                           }
-                          className="px-2.5 py-1 bg-red-50 text-red-700 hover:bg-red-100 border border-red-200 rounded-sm font-bold text-xs inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                          className="p-1.5 bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 rounded-sm inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
                         >
-                          <Trash2 className="w-3 h-3" /> डिलीट
+                          <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </div>
                     </td>

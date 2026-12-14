@@ -15,6 +15,7 @@ import {
   AlertCircle 
 } from 'lucide-react';
 import CbsDateInput from './common/CbsDateInput';
+import { consumeAutoLogoutNotice } from '../utils/authStorage';
 
 export default function LoginForm() {
   const { login } = useAuth();
@@ -41,6 +42,7 @@ export default function LoginForm() {
 
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
+  const [autoLogoutNotice, setAutoLogoutNotice] = useState<boolean>(() => consumeAutoLogoutNotice());
   const [loading, setLoading] = useState(false);
   const cachedSansthaName = typeof window !== 'undefined' ? (localStorage.getItem('cbs_sanstha_name') || '') : '';
 
@@ -245,6 +247,7 @@ export default function LoginForm() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setAutoLogoutNotice(false);
     
     // Strict Validation Gate
     const currentFy = financialYears.find(f => 
@@ -451,6 +454,16 @@ export default function LoginForm() {
               <span>सुरक्षित बँकिंग पोर्टल (Secure Portal)</span>
             </div>
           </div>
+
+          {/* Auto-Logout Security Notice (Shown when previous tab/browser was closed) */}
+          {autoLogoutNotice && !error && (
+            <div className="relative z-10 mb-3.5 p-2.5 rounded-xl bg-amber-50/95 border border-amber-300 text-amber-900 text-[11px] font-semibold flex items-start gap-2 shadow-xs">
+              <ShieldCheck size={14} className="text-amber-700 shrink-0 mt-0.5" />
+              <span className="leading-tight">
+                सुरक्षिततेसाठी तुमचे मागील सेशन समाप्त झाले आहे. कृपया पुन्हा लॉगिन करा.
+              </span>
+            </div>
+          )}
 
           {/* Error Alert Box */}
           {error && (

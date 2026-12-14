@@ -43,7 +43,13 @@ namespace Bhisi.Api.Controllers
         }
 
         [HttpGet]
-        public async Task<ActionResult<IEnumerable<LoanDisbursement>>> GetLoanDisbursements([FromQuery] int? branchId = null)
+        public async Task<ActionResult<IEnumerable<LoanDisbursement>>> GetLoanDisbursements(
+            [FromQuery] int? branchId = null,
+            [FromQuery] int? page = null,
+            [FromQuery] int? pageSize = null,
+            [FromQuery] string? search = null,
+            [FromQuery] string? paymentMode = null,
+            [FromQuery] string? loanType = null)
         {
             var (userId, username, userBranchId) = GetCurrentUserContext();
             bool isHO = User.IsHeadOfficeAdmin();
@@ -58,30 +64,27 @@ namespace Bhisi.Api.Controllers
                 effectiveBranchId = branchId.Value;
             }
 
+            // Optimized query: removed 5 duplicate LoanApplication.* Customer joins already loaded via LoanAccount
             var query = _context.LoanDisbursements
                 .AsNoTracking()
                 .AsSplitQuery()
                 .Include(d => d.Branch)
                 .Include(d => d.LoanAccount!).ThenInclude(l => l.Branch)
                 .Include(d => d.LoanAccount!).ThenInclude(l => l.Customer)
-                .Include(d => d.LoanAccount!).ThenInclude(l => l.Member!).ThenInclude(m => m.Customer)
+                .Include(d => d.LoanAccount!).ThenInclude(l => l.Member)
                 .Include(d => d.LoanAccount!).ThenInclude(l => l.CoCustomer)
                 .Include(d => d.LoanAccount!).ThenInclude(l => l.CoCustomer2)
                 .Include(d => d.LoanAccount!).ThenInclude(l => l.Guarantor1Customer)
                 .Include(d => d.LoanAccount!).ThenInclude(l => l.Guarantor2Customer)
                 .Include(d => d.LoanAccount!).ThenInclude(l => l.LoanRate)
-                .Include(d => d.LoanAccount!).ThenInclude(l => l.LoanApplication!).ThenInclude(a => a.Customer)
-                .Include(d => d.LoanAccount!).ThenInclude(l => l.LoanApplication!).ThenInclude(a => a.CoCustomer)
-                .Include(d => d.LoanAccount!).ThenInclude(l => l.LoanApplication!).ThenInclude(a => a.CoCustomer2)
-                .Include(d => d.LoanAccount!).ThenInclude(l => l.LoanApplication!).ThenInclude(a => a.Guarantor1Customer)
-                .Include(d => d.LoanAccount!).ThenInclude(l => l.LoanApplication!).ThenInclude(a => a.Guarantor2Customer)
+                .Include(d => d.LoanAccount!).ThenInclude(l => l.LoanApplication)
                 .Include(d => d.Deductions).ThenInclude(d => d.Ledger)
                 .Include(d => d.BankAccountLedger)
                 .AsQueryable();
 
             if (effectiveBranchId.HasValue && effectiveBranchId.Value > 0)
             {
-                query = query.Where(d => d.BranchID == effectiveBranchId.Value || 
+                query = query.Where(d => d.BranchID == effectiveBranchId.Value ||
                                         (d.BranchID == 0 && d.LoanAccount != null && d.LoanAccount.BranchID == effectiveBranchId.Value));
             }
 
@@ -92,10 +95,77 @@ namespace Bhisi.Api.Controllers
                 query = query.Where(d => d.DisbursementDate <= cutoff);
             }
 
-            var disbs = await query
+            if (!string.IsNullOrWhiteSpace(paymentMode))
+            {
+                string pm = paymentMode.Trim();
+                query = query.Where(d => d.PaymentMode == pm);
+            }
+
+            if (!string.IsNullOrWhiteSpace(loanType))
+            {
+                string lt = loanType.Trim().ToLower();
+                query = query.Where(d => d.LoanAccount != null && d.LoanAccount.LoanRate != null && (
+                    (d.LoanAccount.LoanRate.LoanType != null && d.LoanAccount.LoanRate.LoanType.ToLower().Contains(lt)) ||
+                    (d.LoanAccount.LoanRate.ShortName != null && d.LoanAccount.LoanRate.ShortName.ToLower().Contains(lt))));
+            }
+
+            if (!string.IsNullOrWhiteSpace(search))
+            {
+                string s = search.Trim().ToLower();
+                query = query.Where(d =>
+                    (d.LoanAccount != null && d.LoanAccount.LoanAccountNo != null && d.LoanAccount.LoanAccountNo.ToLower().Contains(s)) ||
+                    (d.LoanAccount != null && d.LoanAccount.LegacyAccountNumber != null && d.LoanAccount.LegacyAccountNumber.ToLower().Contains(s)) ||
+                    (d.LoanAccount != null && d.LoanAccount.LoanApplication != null && d.LoanAccount.LoanApplication.ApplicationNo != null && d.LoanAccount.LoanApplication.ApplicationNo.ToLower().Contains(s)) ||
+                    (d.LoanAccount != null && d.LoanAccount.Member != null && d.LoanAccount.Member.MemberCode != null && d.LoanAccount.Member.MemberCode.ToLower().Contains(s)) ||
+                    (d.LoanAccount != null && d.LoanAccount.Customer != null && (
+                        (d.LoanAccount.Customer.FirstName != null && d.LoanAccount.Customer.FirstName.ToLower().Contains(s)) ||
+                        (d.LoanAccount.Customer.MiddleName != null && d.LoanAccount.Customer.MiddleName.ToLower().Contains(s)) ||
+                        (d.LoanAccount.Customer.LastName != null && d.LoanAccount.Customer.LastName.ToLower().Contains(s)) ||
+                        (((d.LoanAccount.Customer.FirstName ?? "") + " " + (d.LoanAccount.Customer.LastName ?? "")).ToLower().Contains(s)) ||
+                        (((d.LoanAccount.Customer.FirstName ?? "") + " " + (d.LoanAccount.Customer.MiddleName ?? "") + " " + (d.LoanAccount.Customer.LastName ?? "")).ToLower().Contains(s)) ||
+                        (d.LoanAccount.Customer.CIFNo != null && d.LoanAccount.Customer.CIFNo.ToLower().Contains(s))
+                    )) ||
+                    (d.LoanAccount != null && d.LoanAccount.Guarantor1Customer != null && (
+                        (d.LoanAccount.Guarantor1Customer.FirstName != null && d.LoanAccount.Guarantor1Customer.FirstName.ToLower().Contains(s)) ||
+                        (d.LoanAccount.Guarantor1Customer.LastName != null && d.LoanAccount.Guarantor1Customer.LastName.ToLower().Contains(s)) ||
+                        (((d.LoanAccount.Guarantor1Customer.FirstName ?? "") + " " + (d.LoanAccount.Guarantor1Customer.LastName ?? "")).ToLower().Contains(s))
+                    )) ||
+                    (d.LoanAccount != null && d.LoanAccount.Guarantor2Customer != null && (
+                        (d.LoanAccount.Guarantor2Customer.FirstName != null && d.LoanAccount.Guarantor2Customer.FirstName.ToLower().Contains(s)) ||
+                        (d.LoanAccount.Guarantor2Customer.LastName != null && d.LoanAccount.Guarantor2Customer.LastName.ToLower().Contains(s)) ||
+                        (((d.LoanAccount.Guarantor2Customer.FirstName ?? "") + " " + (d.LoanAccount.Guarantor2Customer.LastName ?? "")).ToLower().Contains(s))
+                    )) ||
+                    (d.LoanAccount != null && d.LoanAccount.CoCustomer != null && (
+                        (d.LoanAccount.CoCustomer.FirstName != null && d.LoanAccount.CoCustomer.FirstName.ToLower().Contains(s)) ||
+                        (d.LoanAccount.CoCustomer.LastName != null && d.LoanAccount.CoCustomer.LastName.ToLower().Contains(s)) ||
+                        (((d.LoanAccount.CoCustomer.FirstName ?? "") + " " + (d.LoanAccount.CoCustomer.LastName ?? "")).ToLower().Contains(s))
+                    )) ||
+                    (d.LoanAccount != null && d.LoanAccount.CoCustomer2 != null && (
+                        (d.LoanAccount.CoCustomer2.FirstName != null && d.LoanAccount.CoCustomer2.FirstName.ToLower().Contains(s)) ||
+                        (d.LoanAccount.CoCustomer2.LastName != null && d.LoanAccount.CoCustomer2.LastName.ToLower().Contains(s)) ||
+                        (((d.LoanAccount.CoCustomer2.FirstName ?? "") + " " + (d.LoanAccount.CoCustomer2.LastName ?? "")).ToLower().Contains(s))
+                    )));
+            }
+
+            var orderedQuery = query
                 .OrderByDescending(d => d.DisbursementDate)
-                .ThenByDescending(d => d.LoanDisbursementID)
-                .ToListAsync();
+                .ThenByDescending(d => d.LoanDisbursementID);
+
+            if (page.HasValue || pageSize.HasValue)
+            {
+                int totalCount = await orderedQuery.CountAsync();
+                Response.Headers["X-Total-Count"] = totalCount.ToString();
+                int p = page ?? 1;
+                int ps = pageSize ?? 50;
+                if (p < 1) p = 1;
+                if (ps > 0 && ps < 10000)
+                {
+                    if (ps > 5000) ps = 5000;
+                    orderedQuery = (IOrderedQueryable<LoanDisbursement>)orderedQuery.Skip((p - 1) * ps).Take(ps);
+                }
+            }
+
+            var disbs = await orderedQuery.ToListAsync();
 
             foreach (var item in disbs)
             {
@@ -141,7 +211,10 @@ namespace Bhisi.Api.Controllers
                         if (validLedgerDict.TryGetValue(ded.LedgerID, out var l))
                         {
                             var name = (l.LedgerName ?? "").ToLower();
-                            if(name.Contains("share") || name.Contains("भाग")) shareDed += ded.Amount;
+                            bool isShareLedger = (shareCapitalLedger != null && ded.LedgerID == shareCapitalLedger.LedgerID) ||
+                                string.Equals(l.AccountType, "Share Capital", StringComparison.OrdinalIgnoreCase) ||
+                                name.Contains("share") || name.Contains("भाग") || name.Contains("शेअर");
+                            if (isShareLedger) shareDed += ded.Amount;
                             else if(name.Contains("processing") || name.Contains("fee") || name.Contains("प्रोसेसिंग")) procFee += ded.Amount;
                             else if(name.Contains("insurance") || name.Contains("विमा")) insDed += ded.Amount;
                             else if(name.Contains("stationery") || name.Contains("form") || name.Contains("स्टेशनरी") || name.Contains("फॉर्म")) statCharges += ded.Amount;
@@ -216,14 +289,33 @@ namespace Bhisi.Api.Controllers
                     return BadRequest(new { message = $"निवडलेली तारीख बंद झालेल्या आर्थिक वर्षात ({closedFy.YearCode}) मोडत असल्याने या तारखेवर कर्ज वाटप करता येत नाही." });
                 }
 
+                // Enforce Stage 2 Sanction Gate before first disbursement of a LoanApplication
+                if (existingLoanAcc == null && app != null)
+                {
+                    string appSancStatus = string.IsNullOrWhiteSpace(app.SanctionStatus) ? "Pending" : app.SanctionStatus.Trim();
+                    if (!string.Equals(appSancStatus, "Sanctioned", StringComparison.OrdinalIgnoreCase))
+                    {
+                        await transaction.RollbackAsync();
+                        return BadRequest(new { message = $"कर्ज अर्ज क्र. '{app.ApplicationNo}' अद्याप मंजूर (Sanctioned) झालेला नाही (सध्याची स्थिती: {appSancStatus}). कृपया आधी '२. कर्ज मंजुरी' टॅबमधून कर्ज मंजूर करा." });
+                    }
+
+                    if (app.SanctionDate.HasValue && disbursement.DisbursementDate.Date < app.SanctionDate.Value.Date)
+                    {
+                        await transaction.RollbackAsync();
+                        return BadRequest(new { message = $"कर्ज वाटप दिनांक ({disbursement.DisbursementDate:dd/MM/yyyy}) हा कर्ज मंजुरी दिनांकाच्या ({app.SanctionDate.Value:dd/MM/yyyy}) आधीचा असू शकत नाही." });
+                    }
+                }
+
                 decimal sanctionedLimit = 0;
                 if (existingLoanAcc != null && existingLoanAcc.SanctionedAmount > 0)
                 {
                     sanctionedLimit = existingLoanAcc.SanctionedAmount;
                 }
-                else if (app != null && app.RequestedAmount > 0)
+                else if (app != null && ((app.SanctionedAmount.HasValue && app.SanctionedAmount.Value > 0) || app.RequestedAmount > 0))
                 {
-                    sanctionedLimit = app.RequestedAmount;
+                    sanctionedLimit = (app.SanctionedAmount.HasValue && app.SanctionedAmount.Value > 0)
+                        ? app.SanctionedAmount.Value
+                        : app.RequestedAmount;
                 }
                 else if (disbursement.SanctionedAmount > 0)
                 {
@@ -285,24 +377,16 @@ namespace Bhisi.Api.Controllers
                     return BadRequest($"वाटप रक्कम (₹{disbursement.DisbursementAmount:N2}) ही शिल्लक मंजूर मर्यादेपेक्षा (₹{pendingLimit:N2}) जास्त असू शकत नाही! एकूण मंजूर मर्यादा: ₹{sanctionedLimit:N2}, यापूर्वीचे वाटप: ₹{alreadyDisbursed:N2}.");
                 }
 
-                // Strict Share Deduction Face-Value Multiple Validation (prevents ₹50 GL vs Share Sub-Ledger drift!)
+                // Configurable Share Deduction Face-Value Multiple Validation:
+                // Enforced ONLY when the active Regular ShareScheme explicitly sets RequireMultipleOfFaceValue == true.
+                // In default Flexible Mode (false), fractional amounts (e.g. ₹9,900 or ₹400) are recorded with 100% GL parity.
                 if (disbursement.ShareDeduction > 0m)
                 {
-                    decimal earlyShareFaceVal = await Helpers.ShareLedgerHelper.GetEffectiveShareFaceValueAsync(_context, memberType: "Regular");
-                    if (earlyShareFaceVal <= 0m)
+                    string? shareMultipleError = await ValidateShareDeductionMultiplePolicyAsync(disbursement.ShareDeduction);
+                    if (!string.IsNullOrEmpty(shareMultipleError))
                     {
                         await transaction.RollbackAsync();
-                        return BadRequest(new { message = "शेअर योजनेचे दर्शनी मूल्य (Face Value) वैध नाही. कृपया शेअर योजना मास्टर तपासा." });
-                    }
-
-                    decimal remainder = Math.Round(disbursement.ShareDeduction % earlyShareFaceVal, 2, MidpointRounding.AwayFromZero);
-                    if (remainder > 0.001m && Math.Abs(remainder - earlyShareFaceVal) > 0.001m)
-                    {
-                        await transaction.RollbackAsync();
-                        return BadRequest(new
-                        {
-                            message = $"शेअर कपात रक्कम (₹{disbursement.ShareDeduction:N2}) ही शेअर दर्शनी मूल्याच्या (₹{earlyShareFaceVal:N2}) पूर्ण पटीत असणे आवश्यक आहे. अपूर्णांक रक्कम (₹{remainder:N2}) असल्यास GL व शेअर खात्यात तफावत येते — कृपया ₹{earlyShareFaceVal:N0} च्या पटीत रक्कम भरा."
-                        });
+                        return BadRequest(new { message = shareMultipleError });
                     }
                 }
 
@@ -481,6 +565,24 @@ namespace Bhisi.Api.Controllers
 
                         if (disbursement.LoanAccount.SecurityValue == 0 && app.SecurityValue > 0)
                             disbursement.LoanAccount.SecurityValue = app.SecurityValue;
+
+                        if (!disbursement.LoanAccount.SanctionDate.HasValue && app.SanctionDate.HasValue)
+                            disbursement.LoanAccount.SanctionDate = app.SanctionDate;
+
+                        if (string.IsNullOrWhiteSpace(disbursement.LoanAccount.ResolutionNo) && !string.IsNullOrWhiteSpace(app.ResolutionNo))
+                            disbursement.LoanAccount.ResolutionNo = app.ResolutionNo;
+
+                        if (disbursement.LoanAccount.InterestRate <= 0 && (app.SanctionedInterestRate ?? app.InterestRate) > 0)
+                            disbursement.LoanAccount.InterestRate = app.SanctionedInterestRate ?? app.InterestRate;
+
+                        if (disbursement.LoanAccount.DurationMonths <= 0 && (app.SanctionedDurationMonths ?? app.DurationMonths) > 0)
+                            disbursement.LoanAccount.DurationMonths = app.SanctionedDurationMonths ?? app.DurationMonths;
+
+                        if (disbursement.LoanAccount.NoOfInstallments <= 0 && (app.SanctionedNoOfInstallments ?? app.NoOfInstallments) > 0)
+                            disbursement.LoanAccount.NoOfInstallments = app.SanctionedNoOfInstallments ?? app.NoOfInstallments;
+
+                        if (disbursement.LoanAccount.InstallmentAmount <= 0 && (app.SanctionedInstallmentAmount ?? app.InstallmentAmount) > 0)
+                            disbursement.LoanAccount.InstallmentAmount = app.SanctionedInstallmentAmount ?? app.InstallmentAmount;
                     }
 
                     // Sanitize 0 values to null for nullable foreign keys
@@ -855,161 +957,20 @@ namespace Bhisi.Api.Controllers
                 await _context.SaveChangesAsync();
 
                 await Helpers.VoucherBalanceHelper.EnsureBalancedInContextAsync(_context, voucher.VoucherID, voucher.VoucherNo);
-                // Auto-allocate shares in Share Module ONLY when ShareDeduction actually yields >= 1 share!
-                // (Prevents creating 0-share orphan Members & premature MemberCode leaks when ShareDeduction < ShareFaceValue)
-                if (disbursement.ShareDeduction > 0)
+                // Auto-allocate shares in Share Module for ANY ShareDeduction > 0 with Zero GL Drift:
+                // Credits exact ShareDeduction to ShareAccount.TotalShareAmount & ShareTransaction.Amount,
+                // and issues a ShareCertificate ONLY when whole shares (numShares > 0) are formed.
+                if (disbursement.ShareDeduction > 0m)
                 {
-                    decimal shareDeductionAmt = disbursement.ShareDeduction;
-                    decimal effectiveShareFaceVal = await Helpers.ShareLedgerHelper.GetEffectiveShareFaceValueAsync(_context, memberType: "Regular");
-                    int numShares = effectiveShareFaceVal > 0m ? (int)Math.Floor(shareDeductionAmt / effectiveShareFaceVal) : 0;
-                    decimal allottedShareAmt = Math.Round(numShares * effectiveShareFaceVal, 2, MidpointRounding.AwayFromZero);
-
-                    if (numShares > 0)
-                    {
-                        Member? targetMember = null;
-                        if (memberId.HasValue && memberId.Value > 0)
-                        {
-                            targetMember = await _context.Members.Include(m => m.Customer).FirstOrDefaultAsync(m => m.MemberID == memberId.Value && !m.IsDeleted);
-                        }
-                        else if (loanAccFetched?.CustomerID.HasValue == true && loanAccFetched.CustomerID.Value > 0)
-                        {
-                            targetMember = await _context.Members.Include(m => m.Customer).FirstOrDefaultAsync(m => m.CustomerID == loanAccFetched.CustomerID.Value && !m.IsDeleted);
-                            if (targetMember == null)
-                            {
-                                var cust = await _context.Customers.FindAsync(loanAccFetched.CustomerID.Value);
-                                if (cust != null)
-                                {
-                                    string safeMemCode = await Helpers.ShareCleanupHelper.GenerateSafeNextMemberCodeAsync(_context, autoHealOrphanConflicts: true);
-                                    targetMember = new Member
-                                    {
-                                        CustomerID = cust.CustomerID,
-                                        BranchID = loanAccFetched.BranchID,
-                                        MemberCode = safeMemCode,
-                                        MembershipType = "Regular", // Strictly Regular Member (Class A) when purchasing shares
-                                        JoiningDate = DateTime.Today,
-                                        Status = "Active"
-                                    };
-                                    _context.Members.Add(targetMember);
-                                    await _context.SaveChangesAsync();
-
-                                    loanAccFetched.MemberID = targetMember.MemberID;
-                                    memberId = targetMember.MemberID;
-                                    _context.Entry(loanAccFetched).State = EntityState.Modified;
-                                    await _context.SaveChangesAsync();
-                                }
-                            }
-                            else
-                            {
-                                loanAccFetched.MemberID = targetMember.MemberID;
-                                memberId = targetMember.MemberID;
-                                _context.Entry(loanAccFetched).State = EntityState.Modified;
-                                await _context.SaveChangesAsync();
-                            }
-                        }
-
-                        if (targetMember != null && memberId.HasValue && memberId.Value > 0)
-                        {
-                            // 1. Auto-upgrade to Regular (Class A) if existing member was Nominal
-                            if (targetMember.MembershipType != "Regular")
-                            {
-                                targetMember.MembershipType = "Regular";
-                                _context.Entry(targetMember).State = EntityState.Modified;
-                            }
-
-                            // 2. Assign official Member Code (MEM0001 format) upon Loan Share Deduction if missing or temporary
-                            if (string.IsNullOrWhiteSpace(targetMember.MemberCode) || targetMember.MemberCode.StartsWith("TEMP", StringComparison.OrdinalIgnoreCase))
-                            {
-                                targetMember.MemberCode = await Helpers.ShareCleanupHelper.GenerateSafeNextMemberCodeAsync(_context, autoHealOrphanConflicts: true);
-                                _context.Entry(targetMember).State = EntityState.Modified;
-                            }
-
-                            // 3. Ensure borrower's voucher details reflect newly created MemberID (never overwrite third-party Saving Transfer holder!)
-                            var detailsToUpdate = await _context.VoucherDetails
-                                .Where(vd => vd.VoucherID == voucher.VoucherID &&
-                                             vd.MemberID == null &&
-                                             (!isSavingTransfer || vd.CustomerID == borrowerCustomerId))
-                                .ToListAsync();
-                            if (detailsToUpdate.Any())
-                            {
-                                foreach (var d in detailsToUpdate)
-                                {
-                                    d.MemberID = memberId.Value;
-                                }
-                                await _context.SaveChangesAsync();
-                            }
-
-                            var shAcc = await _context.ShareAccounts.FirstOrDefaultAsync(s => s.MemberId == memberId.Value);
-                            if (shAcc == null)
-                            {
-                                string uniqueShAccNo = await Helpers.ShareCleanupHelper.GenerateUniqueShareAccountNoAsync(_context, targetMember.MemberCode, memberId.Value);
-                                shAcc = new ShareAccount
-                                {
-                                    MemberId = memberId.Value,
-                                    CustomerID = targetMember.CustomerID ?? borrowerCustomerId ?? 0,
-                                    AccountNo = uniqueShAccNo,
-                                    OpeningDate = cleanDate,
-                                    TotalShareCount = 0,
-                                    TotalShareAmount = 0m,
-                                    DividendPayableBalance = 0m,
-                                    Status = "Active"
-                                };
-                                _context.ShareAccounts.Add(shAcc);
-                                await _context.SaveChangesAsync();
-                            }
-
-                            if (voucher.VoucherID <= 0)
-                            {
-                                throw new InvalidOperationException("कर्ज वाटप व्हाउचर आयडी तयार न झाल्यामुळे शेअर कपात नोंदवता येत नाही.");
-                            }
-
-                            bool alreadyAllottedForVoucher = await _context.ShareTransactions
-                                .AsNoTracking()
-                                .AnyAsync(t => t.ShareAccountId == shAcc.ShareAccountId &&
-                                               t.VoucherId == voucher.VoucherID &&
-                                               t.TransactionType == "Allotment");
-                            if (!alreadyAllottedForVoucher)
-                            {
-                                shAcc.TotalShareCount += numShares;
-                                shAcc.TotalShareAmount += allottedShareAmt;
-                                _context.Entry(shAcc).State = EntityState.Modified;
-
-                                int nextCertCount = await _context.ShareCertificates.CountAsync() + 1;
-                                int maxToShareNo = await _context.ShareCertificates.MaxAsync(c => (int?)c.ToShareNo) ?? 0;
-                                int nextFromShareNo = maxToShareNo + 1;
-                                int nextToShareNo = nextFromShareNo + numShares - 1;
-                                string certNo = $"CERT-{cleanDate.Year}-{nextCertCount:D5}";
-                                int certCustomerId = borrowerCustomerId ?? targetMember?.CustomerID ?? memberId.Value;
-
-                                var cert = new ShareCertificate
-                                {
-                                    ShareAccountId = shAcc.ShareAccountId,
-                                    CustomerID = certCustomerId,
-                                    CertificateNo = certNo,
-                                    FromShareNo = nextFromShareNo,
-                                    ToShareNo = nextToShareNo,
-                                    NumberOfShares = numShares,
-                                    FaceValue = effectiveShareFaceVal,
-                                    IssueDate = cleanDate,
-                                    Status = vStatus == "Approved" ? "Active" : "PendingApproval"
-                                };
-                                _context.ShareCertificates.Add(cert);
-
-                                var shareTx = new ShareTransaction
-                                {
-                                    ShareAccountId = shAcc.ShareAccountId,
-                                    CustomerID = certCustomerId,
-                                    TransactionDate = cleanDate,
-                                    TransactionType = "Allotment",
-                                    NumberOfShares = numShares,
-                                    Amount = allottedShareAmt,
-                                    Narration = $"Loan Disbursement Share Deduction (Cert: {certNo})",
-                                    VoucherId = voucher.VoucherID
-                                };
-                                _context.ShareTransactions.Add(shareTx);
-                                await _context.SaveChangesAsync();
-                            }
-                        }
-                    }
+                    memberId = await AllocateLoanDisbursementSharesAsync(
+                        disbursement.ShareDeduction,
+                        loanAccFetched,
+                        memberId,
+                        borrowerCustomerId,
+                        voucher,
+                        cleanDate,
+                        vStatus,
+                        isSavingTransfer);
                 }
 
                 // Maker-Checker Rule: Credit Saving Account ONLY if Voucher is auto-approved (Status == "Approved").
@@ -1274,12 +1235,27 @@ namespace Bhisi.Api.Controllers
                         if (validLedgerDict.TryGetValue(ded.LedgerID, out var l))
                         {
                             var name = (l.LedgerName ?? "").ToLower();
-                            if(name.Contains("share") || name.Contains("भाग")) shareDed += ded.Amount;
+                            bool isShareLedger = (shareCapitalLedger != null && ded.LedgerID == shareCapitalLedger.LedgerID) ||
+                                string.Equals(l.AccountType, "Share Capital", StringComparison.OrdinalIgnoreCase) ||
+                                name.Contains("share") || name.Contains("भाग") || name.Contains("शेअर");
+                            if (isShareLedger) shareDed += ded.Amount;
                             else if(name.Contains("processing") || name.Contains("fee") || name.Contains("प्रोसेसिंग")) procFee += ded.Amount;
                             else if(name.Contains("insurance") || name.Contains("विमा")) insDed += ded.Amount;
                             else if(name.Contains("stationery") || name.Contains("form") || name.Contains("स्टेशनरी") || name.Contains("फॉर्म")) statCharges += ded.Amount;
                             else if(!name.Contains("deposit") && !name.Contains("ठेव")) otherDed += ded.Amount;
                         }
+                    }
+                }
+
+                decimal previousShareDeduction = existingDisbursement.ShareDeduction;
+
+                if (shareDed > 0m)
+                {
+                    string? putShareMultipleError = await ValidateShareDeductionMultiplePolicyAsync(shareDed);
+                    if (!string.IsNullOrEmpty(putShareMultipleError))
+                    {
+                        await transaction.RollbackAsync();
+                        return BadRequest(new { message = putShareMultipleError });
                     }
                 }
 
@@ -1520,6 +1496,33 @@ namespace Bhisi.Api.Controllers
                     await _context.SaveChangesAsync();
 
                     Helpers.VoucherBalanceHelper.EnsureBalanced(existingDisbursement.Voucher);
+
+                    // Keep Share Module 100% synced with updated Voucher when ShareDeduction changes on PUT
+                    bool hasExistingShareTxForVoucher = await _context.ShareTransactions
+                        .AsNoTracking()
+                        .AnyAsync(st => st.VoucherId == existingDisbursement.Voucher.VoucherID);
+                    bool shareDedChanged = Math.Abs(previousShareDeduction - shareDed) > 0.001m;
+                    if (shareDedChanged || (shareDed > 0m && !hasExistingShareTxForVoucher))
+                    {
+                        await Helpers.LoanDisbursementReversalHelper.ReverseLinkedShareAllotmentsForVoucherAsync(
+                            _context,
+                            existingDisbursement.Voucher.VoucherID);
+                        await _context.SaveChangesAsync();
+
+                        if (shareDed > 0m)
+                        {
+                            await AllocateLoanDisbursementSharesAsync(
+                                shareDed,
+                                loanAccFetched,
+                                borrowerMemberId,
+                                borrowerCustomerId,
+                                existingDisbursement.Voucher,
+                                cleanDate,
+                                vStatus,
+                                isSavingTransfer);
+                        }
+                    }
+
                     if (isSavingTransfer && vStatus == "Approved" && savingTransferTarget != null)
                     {
                         await Helpers.LoanDisbursementReversalHelper.ApplyApprovedSavingTransferCreditAsync(
@@ -1601,6 +1604,220 @@ namespace Bhisi.Api.Controllers
                 var msg = ex.Message + (ex.InnerException != null ? " | " + ex.InnerException.Message : "");
                 return BadRequest(new { message = "कर्ज वाटप डिलीट करताना त्रुटी आली: " + msg });
             }
+        }
+
+        private async Task<string?> ValidateShareDeductionMultiplePolicyAsync(decimal shareDeductionAmt)
+        {
+            if (shareDeductionAmt <= 0m) return null;
+
+            var activeShareScheme = await Helpers.ShareLedgerHelper.GetActiveShareSchemeAsync(_context, memberType: "Regular");
+            bool requireMultiple = activeShareScheme?.RequireMultipleOfFaceValue == true;
+            if (!requireMultiple)
+            {
+                return null;
+            }
+
+            decimal earlyShareFaceVal = (activeShareScheme != null && activeShareScheme.ShareFaceValue > 0m)
+                ? activeShareScheme.ShareFaceValue
+                : await Helpers.ShareLedgerHelper.GetEffectiveShareFaceValueAsync(_context, memberType: "Regular");
+            if (earlyShareFaceVal <= 0m)
+            {
+                return "शेअर योजनेचे दर्शनी मूल्य (Face Value) वैध नाही. कृपया शेअर योजना मास्टर तपासा.";
+            }
+
+            decimal remainder = Math.Round(shareDeductionAmt % earlyShareFaceVal, 2, MidpointRounding.AwayFromZero);
+            if (remainder > 0.001m && Math.Abs(remainder - earlyShareFaceVal) > 0.001m)
+            {
+                return $"शेअर कपात रक्कम (₹{shareDeductionAmt:N2}) ही शेअर दर्शनी मूल्याच्या (₹{earlyShareFaceVal:N2}) पूर्ण पटीत असणे आवश्यक आहे. सक्रिय शेअर योजनेनुसार पटीत कपात अनिवार्य (Strict Multiple) आहे — कृपया ₹{earlyShareFaceVal:N0} च्या पटीत रक्कम भरा (अपूर्णांक: ₹{remainder:N2}).";
+            }
+
+            return null;
+        }
+
+        private async Task<int?> AllocateLoanDisbursementSharesAsync(
+            decimal rawShareDeductionAmt,
+            LoanAccount? loanAccFetched,
+            int? memberId,
+            int? borrowerCustomerId,
+            Voucher voucher,
+            DateTime cleanDate,
+            string vStatus,
+            bool isSavingTransfer)
+        {
+            decimal shareDeductionAmt = Math.Round(rawShareDeductionAmt, 2, MidpointRounding.AwayFromZero);
+            if (shareDeductionAmt <= 0m) return memberId;
+
+            decimal effectiveShareFaceVal = await Helpers.ShareLedgerHelper.GetEffectiveShareFaceValueAsync(_context, memberType: "Regular");
+            int numShares = effectiveShareFaceVal > 0m ? (int)Math.Floor(shareDeductionAmt / effectiveShareFaceVal) : 0;
+            decimal allottedShareAmt = Math.Round(numShares * effectiveShareFaceVal, 2, MidpointRounding.AwayFromZero);
+            decimal fractionalAmt = Math.Round(shareDeductionAmt - allottedShareAmt, 2, MidpointRounding.AwayFromZero);
+
+            Member? targetMember = null;
+            if (memberId.HasValue && memberId.Value > 0)
+            {
+                targetMember = await _context.Members.Include(m => m.Customer).FirstOrDefaultAsync(m => m.MemberID == memberId.Value && !m.IsDeleted);
+            }
+            else if (loanAccFetched?.CustomerID.HasValue == true && loanAccFetched.CustomerID.Value > 0)
+            {
+                targetMember = await _context.Members.Include(m => m.Customer).FirstOrDefaultAsync(m => m.CustomerID == loanAccFetched.CustomerID.Value && !m.IsDeleted);
+                if (targetMember == null)
+                {
+                    var cust = await _context.Customers.FindAsync(loanAccFetched.CustomerID.Value);
+                    if (cust != null)
+                    {
+                        string safeMemCode = await Helpers.ShareCleanupHelper.GenerateSafeNextMemberCodeAsync(_context, autoHealOrphanConflicts: true);
+                        targetMember = new Member
+                        {
+                            CustomerID = cust.CustomerID,
+                            BranchID = loanAccFetched.BranchID,
+                            MemberCode = safeMemCode,
+                            MembershipType = "Regular", // Strictly Regular Member (Class A) when holding share capital
+                            JoiningDate = DateTime.Today,
+                            Status = "Active"
+                        };
+                        _context.Members.Add(targetMember);
+                        await _context.SaveChangesAsync();
+
+                        loanAccFetched.MemberID = targetMember.MemberID;
+                        memberId = targetMember.MemberID;
+                        _context.Entry(loanAccFetched).State = EntityState.Modified;
+                        await _context.SaveChangesAsync();
+                    }
+                }
+                else
+                {
+                    loanAccFetched.MemberID = targetMember.MemberID;
+                    memberId = targetMember.MemberID;
+                    _context.Entry(loanAccFetched).State = EntityState.Modified;
+                    await _context.SaveChangesAsync();
+                }
+            }
+
+            if (targetMember != null && memberId.HasValue && memberId.Value > 0)
+            {
+                // 1. Auto-upgrade to Regular (Class A) if existing member was Nominal
+                if (targetMember.MembershipType != "Regular")
+                {
+                    targetMember.MembershipType = "Regular";
+                    _context.Entry(targetMember).State = EntityState.Modified;
+                }
+
+                // 2. Assign official Member Code (MEM0001 format) upon Loan Share Deduction if missing or temporary
+                if (string.IsNullOrWhiteSpace(targetMember.MemberCode) || targetMember.MemberCode.StartsWith("TEMP", StringComparison.OrdinalIgnoreCase))
+                {
+                    targetMember.MemberCode = await Helpers.ShareCleanupHelper.GenerateSafeNextMemberCodeAsync(_context, autoHealOrphanConflicts: true);
+                    _context.Entry(targetMember).State = EntityState.Modified;
+                }
+
+                // 3. Ensure borrower's voucher details reflect newly created MemberID (never overwrite third-party Saving Transfer holder!)
+                var detailsToUpdate = await _context.VoucherDetails
+                    .Where(vd => vd.VoucherID == voucher.VoucherID &&
+                                 vd.MemberID == null &&
+                                 (!isSavingTransfer || vd.CustomerID == borrowerCustomerId))
+                    .ToListAsync();
+                if (detailsToUpdate.Any())
+                {
+                    foreach (var d in detailsToUpdate)
+                    {
+                        d.MemberID = memberId.Value;
+                    }
+                    await _context.SaveChangesAsync();
+                }
+
+                var shAcc = await _context.ShareAccounts.FirstOrDefaultAsync(s => s.MemberId == memberId.Value);
+                if (shAcc == null)
+                {
+                    string uniqueShAccNo = await Helpers.ShareCleanupHelper.GenerateUniqueShareAccountNoAsync(_context, targetMember.MemberCode, memberId.Value);
+                    shAcc = new ShareAccount
+                    {
+                        MemberId = memberId.Value,
+                        CustomerID = targetMember.CustomerID ?? borrowerCustomerId ?? 0,
+                        AccountNo = uniqueShAccNo,
+                        OpeningDate = cleanDate,
+                        TotalShareCount = 0,
+                        TotalShareAmount = 0m,
+                        DividendPayableBalance = 0m,
+                        Status = "Active"
+                    };
+                    _context.ShareAccounts.Add(shAcc);
+                    await _context.SaveChangesAsync();
+                }
+
+                if (voucher.VoucherID <= 0)
+                {
+                    throw new InvalidOperationException("कर्ज वाटप व्हाउचर आयडी तयार न झाल्यामुळे शेअर कपात नोंदवता येत नाही.");
+                }
+
+                bool alreadyAllottedForVoucher = await _context.ShareTransactions
+                    .AsNoTracking()
+                    .AnyAsync(t => t.ShareAccountId == shAcc.ShareAccountId &&
+                                   t.VoucherId == voucher.VoucherID &&
+                                   t.TransactionType == "Allotment");
+                if (!alreadyAllottedForVoucher)
+                {
+                    // Zero-Drift Rule: TotalShareAmount ALWAYS receives full shareDeductionAmt matching GL Voucher Credit 100%
+                    shAcc.TotalShareCount += numShares;
+                    shAcc.TotalShareAmount = Math.Round(shAcc.TotalShareAmount + shareDeductionAmt, 2, MidpointRounding.AwayFromZero);
+                    _context.Entry(shAcc).State = EntityState.Modified;
+
+                    int certCustomerId = borrowerCustomerId ?? targetMember.CustomerID ?? memberId.Value;
+                    string? certNo = null;
+
+                    // Issue a ShareCertificate ONLY for whole shares (never issue a 0-share certificate)
+                    if (numShares > 0)
+                    {
+                        int nextCertCount = await _context.ShareCertificates.CountAsync() + 1;
+                        int maxToShareNo = await _context.ShareCertificates.MaxAsync(c => (int?)c.ToShareNo) ?? 0;
+                        int nextFromShareNo = maxToShareNo + 1;
+                        int nextToShareNo = nextFromShareNo + numShares - 1;
+                        certNo = $"CERT-{cleanDate.Year}-{nextCertCount:D5}";
+
+                        var cert = new ShareCertificate
+                        {
+                            ShareAccountId = shAcc.ShareAccountId,
+                            CustomerID = certCustomerId,
+                            CertificateNo = certNo,
+                            FromShareNo = nextFromShareNo,
+                            ToShareNo = nextToShareNo,
+                            NumberOfShares = numShares,
+                            FaceValue = effectiveShareFaceVal,
+                            IssueDate = cleanDate,
+                            Status = vStatus == "Approved" ? "Active" : "PendingApproval"
+                        };
+                        _context.ShareCertificates.Add(cert);
+                    }
+
+                    string shareNarration;
+                    if (numShares > 0 && fractionalAmt > 0.001m)
+                    {
+                        shareNarration = $"Loan Disbursement Share Deduction ({numShares} शेअर्स + ₹{fractionalAmt:N2} अपूर्णांक भाग भांडवल | Cert: {certNo})";
+                    }
+                    else if (numShares > 0)
+                    {
+                        shareNarration = $"Loan Disbursement Share Deduction (Cert: {certNo})";
+                    }
+                    else
+                    {
+                        shareNarration = $"Loan Disbursement Fractional Share Capital (₹{shareDeductionAmt:N2} अपूर्णांक भाग भांडवल)";
+                    }
+
+                    var shareTx = new ShareTransaction
+                    {
+                        ShareAccountId = shAcc.ShareAccountId,
+                        CustomerID = certCustomerId,
+                        TransactionDate = cleanDate,
+                        TransactionType = "Allotment",
+                        NumberOfShares = numShares,
+                        Amount = shareDeductionAmt,
+                        Narration = shareNarration,
+                        VoucherId = voucher.VoucherID
+                    };
+                    _context.ShareTransactions.Add(shareTx);
+                    await _context.SaveChangesAsync();
+                }
+            }
+
+            return memberId;
         }
     }
 }

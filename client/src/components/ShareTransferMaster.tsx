@@ -3,6 +3,7 @@ import MemberSearchSelect, { MemberOption } from './common/MemberSearchSelect';
 import BankLedgerSelect from './common/BankLedgerSelect';
 import { useAuth } from '../context/AuthContext';
 import { resolveWriteBranchId } from '../utils/branchAccess';
+import { getStoredAuthToken } from '../utils/authStorage';
 import { 
   ArrowRight, ArrowLeft, RefreshCw, CheckCircle, XCircle, AlertCircle, Award, FileText, UserCheck, 
   ShieldCheck, Printer, List, Trash2, X, Search, Users, CheckCircle2, RotateCcw, 
@@ -201,7 +202,7 @@ export default function ShareTransferMaster({ onNavigate, voucherId, isPassingMo
   }, []);
 
   const getAuthHeaders = (): Record<string, string> => {
-    const token = localStorage.getItem('token');
+    const token = getStoredAuthToken();
     return token ? { 'Authorization': `Bearer ${token}` } : {};
   };
 

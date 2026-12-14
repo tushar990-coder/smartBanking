@@ -186,7 +186,9 @@ namespace Bhisi.Api.Controllers
             }
 
             var targetLoginDate = ResolveActiveLoginDate(voucherDate);
-            if (!allDates && targetLoginDate.HasValue)
+            // Security Policy: Approved tab in Voucher Passing is ALWAYS strictly scoped to active Login Business Date
+            // (historical approved vouchers must be inspected via Daybook / Reports, never unpassed/modified from Passing queue)
+            if (targetLoginDate.HasValue)
             {
                 DateTime dayStart = targetLoginDate.Value.Date;
                 DateTime dayEnd = dayStart.AddDays(1);
@@ -468,6 +470,7 @@ namespace Bhisi.Api.Controllers
             public int UnpassedBy { get; set; } = 1;
             public string Username { get; set; } = "Admin";
             public string UserRole { get; set; } = "Admin";
+            public DateTime? BusinessDate { get; set; }
         }
 
         // POST: api/VoucherPosting/Unpass
@@ -485,6 +488,7 @@ namespace Bhisi.Api.Controllers
             string reason = !string.IsNullOrWhiteSpace(request.Reason) ? request.Reason.Trim() : "मंजुरी रद्द व प्रलंबित केले (Reverted to Pending)";
 
             bool isHOUser = User.IsHeadOfficeAdmin();
+            var targetLoginDate = ResolveActiveLoginDate(request.BusinessDate);
 
             using var dbTransaction = await _context.Database.BeginTransactionAsync();
             try
@@ -493,7 +497,7 @@ namespace Bhisi.Api.Controllers
                 var seedVouchers = await _context.Vouchers
                     .AsNoTracking()
                     .Where(v => seedIds.Contains(v.VoucherID) && v.Status == "Approved")
-                    .Select(v => new { v.VoucherID, v.BranchID })
+                    .Select(v => new { v.VoucherID, v.BranchID, v.VoucherDate, v.VoucherNo })
                     .ToListAsync();
 
                 if (!seedVouchers.Any())
@@ -506,6 +510,22 @@ namespace Bhisi.Api.Controllers
                 {
                     await dbTransaction.RollbackAsync();
                     return StatusCode(403, "आपल्याला इतर शाखेतील व्हाउचर अन-पास करण्याची परवानगी नाही.");
+                }
+
+                // Strict Login Business Date Lock for Unpass (ALL roles including Admin/HO):
+                // Historical / off-date approved vouchers cannot be unpassed from another day's session.
+                if (targetLoginDate.HasValue)
+                {
+                    DateTime loginDay = targetLoginDate.Value.Date;
+                    var offDateUnpass = seedVouchers.FirstOrDefault(v => v.VoucherDate.Date != loginDay);
+                    if (offDateUnpass != null)
+                    {
+                        await dbTransaction.RollbackAsync();
+                        return StatusCode(StatusCodes.Status403Forbidden, new
+                        {
+                            message = $"सुरक्षा नियम: फक्त चालू लॉगिन तारखेचेच ({loginDay:dd/MM/yyyy}) मंजूर व्हाउचर अन-पास करता येतात. व्हाउचर क्र. {offDateUnpass.VoucherNo} ची तारीख ({offDateUnpass.VoucherDate:dd/MM/yyyy}) वेगळी आहे."
+                        });
+                    }
                 }
 
                 // Expand selection to include paired IBT / dual-voucher siblings so pairs never end up half-approved
@@ -559,11 +579,18 @@ namespace Bhisi.Api.Controllers
                         return BadRequest($"व्हाउचर क्र. {voucher.VoucherNo} ची तारीख ({voucher.VoucherDate:dd/MM/yyyy}) बंद केलेल्या आर्थिक वर्षात ({closedFyOnUnpass.YearCode}) येते. बंद आर्थिक वर्षातील व्हाउचर अन-पास करता येणार नाही.");
                     }
 
-                    var dayStatus = await _context.BranchDayEndStatuses
-                        .Where(b => b.BranchID == voucher.BranchID && b.BusinessDate.Date == voucher.VoucherDate.Date)
+                    bool exactClosedOnUnpass = await _context.BranchDayEndStatuses
+                        .AsNoTracking()
+                        .AnyAsync(b => b.BranchID == voucher.BranchID && b.BusinessDate.Date == voucher.VoucherDate.Date && b.IsDayClosed);
+
+                    DateTime? latestClosedOnUnpass = await _context.BranchDayEndStatuses
+                        .AsNoTracking()
+                        .Where(b => b.BranchID == voucher.BranchID && b.IsDayClosed)
+                        .OrderByDescending(b => b.BusinessDate)
+                        .Select(b => (DateTime?)b.BusinessDate)
                         .FirstOrDefaultAsync();
 
-                    if (dayStatus != null && dayStatus.IsDayClosed && !isHOUser)
+                    if (exactClosedOnUnpass || (latestClosedOnUnpass.HasValue && voucher.VoucherDate.Date <= latestClosedOnUnpass.Value.Date))
                     {
                         await dbTransaction.RollbackAsync();
                         return BadRequest($"व्हाउचर क्र. {voucher.VoucherNo} च्या तारखेची ({voucher.VoucherDate:dd/MM/yyyy}) दिवसअखेर (EOD) पूर्ण झाली आहे. बंद झालेल्या तारखेचा व्हाउचर अन-पास करता येणार नाही.");
@@ -653,6 +680,7 @@ namespace Bhisi.Api.Controllers
             public int UserID { get; set; } = 1;
             public string Username { get; set; } = "Admin";
             public string UserRole { get; set; } = "Admin";
+            public DateTime? BusinessDate { get; set; }
         }
 
         public class BulkRejectVouchersRequest
@@ -662,6 +690,7 @@ namespace Bhisi.Api.Controllers
             public int UserID { get; set; } = 1;
             public string Username { get; set; } = "Admin";
             public string UserRole { get; set; } = "Admin";
+            public DateTime? BusinessDate { get; set; }
         }
 
         // DELETE: api/VoucherPosting/5
@@ -682,7 +711,8 @@ namespace Bhisi.Api.Controllers
                 dto?.UserID ?? 0,
                 dto?.Username,
                 dto?.UserRole,
-                "VOUCHER_REJECTED_DELETED_POSTING");
+                "VOUCHER_REJECTED_DELETED_POSTING",
+                dto?.BusinessDate);
 
             var result = await _rollbackService.DeleteVoucherWithRollbackAsync(id, reqCtx);
             if (!result.Success)
@@ -718,7 +748,8 @@ namespace Bhisi.Api.Controllers
                 request.UserID,
                 request.Username,
                 request.UserRole,
-                "VOUCHER_BULK_REJECTED_DELETED_POSTING");
+                "VOUCHER_BULK_REJECTED_DELETED_POSTING",
+                request.BusinessDate);
 
             await using var dbTransaction = await _context.Database.BeginTransactionAsync();
             var deletedVoucherNumbers = new List<string>();
@@ -775,13 +806,15 @@ namespace Bhisi.Api.Controllers
             int dtoUserId,
             string? dtoUsername,
             string? dtoUserRole,
-            string actionSource)
+            string actionSource,
+            DateTime? explicitBusinessDate = null)
         {
             int effectiveUserId = User.GetUserId();
             string effectiveUsername = User.GetUsername();
             string effectiveRole = User.GetUserRole();
             int userBranchId = User.GetOperatingBranchId();
             bool isHoAdmin = User.IsHeadOfficeAdmin();
+            var targetLoginDate = ResolveActiveLoginDate(explicitBusinessDate);
 
             return new VoucherDeleteRequestContext
             {
@@ -792,7 +825,9 @@ namespace Bhisi.Api.Controllers
                 IsHeadOfficeAdmin = isHoAdmin,
                 Reason = reason,
                 ActionSource = actionSource,
-                EnforceSameBusinessDateForBranchUser = false,
+                EnforceSameBusinessDateForBranchUser = true,
+                SessionBusinessDate = targetLoginDate,
+                EnforceSessionBusinessDateForAllUsers = targetLoginDate.HasValue,
                 RequireMinTenCharReason = false,
                 ClientIpAddress = HttpContext?.Connection?.RemoteIpAddress?.ToString()
             };

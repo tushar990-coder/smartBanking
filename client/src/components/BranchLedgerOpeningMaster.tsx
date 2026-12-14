@@ -107,8 +107,13 @@ export default function BranchLedgerOpeningMaster({ initialBranchId }: BranchLed
   
   // Filter & Search states
   const [searchTerm, setSearchTerm] = useState('');
-  const [natureFilter, setNatureFilter] = useState<string>('All');
-  const [balanceFilter, setBalanceFilter] = useState<'All' | 'WithBalance' | 'ZeroBalance'>('All');
+  const [natureFilter, setNatureFilter] = useState<string>('BalanceSheet');
+  const [balanceFilter, setBalanceFilter] = useState<'All' | 'WithBalance' | 'ZeroBalance' | 'Modified'>('All');
+  const [showLegacyColumn, setShowLegacyColumn] = useState<boolean>(false);
+
+  // Smooth decimal typing state & keyboard cell refs
+  const [rawInputs, setRawInputs] = useState<Record<string, string>>({});
+  const cellInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   
   // UI states
   const [loading, setLoading] = useState(false);
@@ -232,6 +237,7 @@ export default function BranchLedgerOpeningMaster({ initialBranchId }: BranchLed
         masterOpeningBalanceType: r.masterOpeningBalanceType ?? r.legacyMasterBalanceType ?? 'Dr',
       }));
       setRows(data);
+      setRawInputs({});
 
       // Save initial state to detect modified rows
       const initMap: Record<number, { openingBalance: number; openingBalanceType: string; remarks?: string }> = {};
@@ -251,32 +257,46 @@ export default function BranchLedgerOpeningMaster({ initialBranchId }: BranchLed
     }
   };
 
-  // 3. Row Change Handlers
-  const handleAmountChange = (ledgerId: number, val: string) => {
-    const num = parseFloat(val) || 0;
+  // 3. Row Change Handlers (Independent Dr / Cr Columns + Smooth Decimal Typing)
+  const sanitizeDecimalText = (val: string): string => {
+    const cleaned = val.replace(/[^0-9.]/g, '');
+    const firstDot = cleaned.indexOf('.');
+    if (firstDot === -1) return cleaned;
+    return cleaned.slice(0, firstDot + 1) + cleaned.slice(firstDot + 1).replace(/\./g, '');
+  };
+
+  const handleDrCrInputChange = (ledgerId: number, side: 'Dr' | 'Cr', rawVal: string) => {
+    const sanitized = sanitizeDecimalText(rawVal);
+    const otherSide: 'Dr' | 'Cr' = side === 'Dr' ? 'Cr' : 'Dr';
+    setRawInputs(prev => ({
+      ...prev,
+      [`${ledgerId}_${side}`]: sanitized,
+      [`${ledgerId}_${otherSide}`]: ''
+    }));
+
+    const num = sanitized === '' || sanitized === '.' ? 0 : (parseFloat(sanitized) || 0);
     setRows(prev => prev.map(r => {
       if (r.ledgerID !== ledgerId) return r;
+      const nextType = num > 0 ? side : r.openingBalanceType;
       const initial = initialRowsMap[ledgerId];
-      const isModified = initial ? (initial.openingBalance !== num || initial.openingBalanceType !== r.openingBalanceType || (initial.remarks || '') !== (r.remarks || '')) : true;
+      const isModified = initial
+        ? (initial.openingBalance !== num || (num > 0 && initial.openingBalanceType !== nextType) || (initial.remarks || '') !== (r.remarks || ''))
+        : num > 0;
       return {
         ...r,
         openingBalance: num,
+        openingBalanceType: nextType,
         isModified
       };
     }));
   };
 
-  const handleTypeChange = (ledgerId: number, balanceType: string) => {
-    setRows(prev => prev.map(r => {
-      if (r.ledgerID !== ledgerId) return r;
-      const initial = initialRowsMap[ledgerId];
-      const isModified = initial ? (initial.openingBalance !== r.openingBalance || initial.openingBalanceType !== balanceType || (initial.remarks || '') !== (r.remarks || '')) : true;
-      return {
-        ...r,
-        openingBalanceType: balanceType,
-        isModified
-      };
-    }));
+  const handleDrCrInputBlur = (ledgerId: number, side: 'Dr' | 'Cr') => {
+    setRawInputs(prev => {
+      const next = { ...prev };
+      delete next[`${ledgerId}_${side}`];
+      return next;
+    });
   };
 
   const handleRemarksChange = (ledgerId: number, remarks: string) => {
@@ -294,6 +314,12 @@ export default function BranchLedgerOpeningMaster({ initialBranchId }: BranchLed
 
   // Quick Action: Copy master balance to branch row
   const handleCopyMaster = (ledgerId: number) => {
+    setRawInputs(prev => {
+      const next = { ...prev };
+      delete next[`${ledgerId}_Dr`];
+      delete next[`${ledgerId}_Cr`];
+      return next;
+    });
     setRows(prev => prev.map(r => {
       if (r.ledgerID !== ledgerId) return r;
       return {
@@ -309,6 +335,12 @@ export default function BranchLedgerOpeningMaster({ initialBranchId }: BranchLed
   const handleResetRow = (ledgerId: number) => {
     const init = initialRowsMap[ledgerId];
     if (!init) return;
+    setRawInputs(prev => {
+      const next = { ...prev };
+      delete next[`${ledgerId}_Dr`];
+      delete next[`${ledgerId}_Cr`];
+      return next;
+    });
     setRows(prev => prev.map(r => {
       if (r.ledgerID !== ledgerId) return r;
       return {
@@ -319,6 +351,48 @@ export default function BranchLedgerOpeningMaster({ initialBranchId }: BranchLed
         isModified: false
       };
     }));
+  };
+
+  const handleBranchSwitch = (nextBranchId: number) => {
+    if (nextBranchId === selectedBranchId) return;
+    if (metrics.modifiedCount > 0) {
+      const ok = window.confirm(`सध्या ${metrics.modifiedCount} खात्यांचे बदल सेव्ह केलेले नाहीत. शाखा बदलल्यास ते बदल पुसले जातील. पुढे जायचे का?`);
+      if (!ok) return;
+    }
+    setSelectedBranchId(nextBranchId);
+  };
+
+  const handleFySwitch = (nextFyId: number) => {
+    if (nextFyId === selectedFyId) return;
+    if (metrics.modifiedCount > 0) {
+      const ok = window.confirm(`सध्या ${metrics.modifiedCount} खात्यांचे बदल सेव्ह केलेले नाहीत. आर्थिक वर्ष बदलल्यास ते बदल पुसले जातील. पुढे जायचे का?`);
+      if (!ok) return;
+    }
+    setSelectedFyId(nextFyId);
+  };
+
+  const handleGridKeyDown = (e: React.KeyboardEvent<HTMLInputElement>, rowIndex: number, side: 'Dr' | 'Cr') => {
+    if (e.key === 'Enter' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      const nextRow = filteredRows[rowIndex + 1];
+      if (nextRow) {
+        const nextEl = cellInputRefs.current[`${nextRow.ledgerID}_${side}`];
+        if (nextEl) {
+          nextEl.focus();
+          nextEl.select();
+        }
+      }
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      const prevRow = filteredRows[rowIndex - 1];
+      if (prevRow) {
+        const prevEl = cellInputRefs.current[`${prevRow.ledgerID}_${side}`];
+        if (prevEl) {
+          prevEl.focus();
+          prevEl.select();
+        }
+      }
+    }
   };
 
   // 4. Save Bulk Modified Rows
@@ -515,15 +589,19 @@ export default function BranchLedgerOpeningMaster({ initialBranchId }: BranchLed
       // Nature Filter
       if (natureFilter !== 'All') {
         const nature = (r.accountNature || (r as any).natureOfGroup || '').toLowerCase();
-        if (natureFilter === 'Asset' && !nature.includes('asset') && !nature.includes('मालमत्ता')) return false;
-        if (natureFilter === 'Liability' && !nature.includes('liability') && !nature.includes('देयता')) return false;
+        const isAsset = nature.includes('asset') || nature.includes('मालमत्ता');
+        const isLiability = nature.includes('liabilit') || nature.includes('देयता') || nature.includes('जवाबदारी');
+        if (natureFilter === 'BalanceSheet' && !isAsset && !isLiability) return false;
+        if (natureFilter === 'Asset' && !isAsset) return false;
+        if (natureFilter === 'Liability' && !isLiability) return false;
         if (natureFilter === 'Income' && !nature.includes('income') && !nature.includes('उत्पन्न')) return false;
-        if (natureFilter === 'Expense' && !nature.includes('expense') && !nature.includes('खर्च')) return false;
+        if (natureFilter === 'Expense' && !nature.includes('expens') && !nature.includes('खर्च')) return false;
       }
 
       // Balance Filter
       if (balanceFilter === 'WithBalance' && (!r.openingBalance || r.openingBalance === 0)) return false;
       if (balanceFilter === 'ZeroBalance' && (r.openingBalance && r.openingBalance > 0)) return false;
+      if (balanceFilter === 'Modified' && !r.isModified) return false;
 
       return true;
     });
@@ -565,6 +643,26 @@ export default function BranchLedgerOpeningMaster({ initialBranchId }: BranchLed
     };
   }, [rows]);
 
+  const hasAnyMasterBalance = useMemo(() => {
+    return rows.some(r => (r.masterOpeningBalance || 0) > 0);
+  }, [rows]);
+
+  const effectiveShowLegacy = showLegacyColumn || Boolean(legacyMigrationStatus && legacyMigrationStatus.unmigratedCount > 0);
+
+  // Ctrl+S keyboard shortcut to save modified balances
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        if (!saving && !isOpeningLocked && metrics.modifiedCount > 0) {
+          handleBulkSave();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [saving, isOpeningLocked, metrics.modifiedCount, rows, selectedBranchId, selectedFyId, requireBalancedSave]);
+
   const fmtCurrency = (val: number) => {
     return '₹ ' + (val || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   };
@@ -572,67 +670,144 @@ export default function BranchLedgerOpeningMaster({ initialBranchId }: BranchLed
   return (
     <div className="cbs-page-canvas p-2 sm:p-3 max-w-7xl mx-auto min-h-screen flex flex-col text-[11px] font-sans pb-10">
       
-      {/* 🌟 1. CBS HEADER BANNER */}
-      <div className="cbs-top-banner px-3.5 py-2.5 mb-3 flex flex-wrap justify-between items-center gap-2">
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-lg bg-[#FDF4EF] border border-amber-300/80 flex items-center justify-center text-[#7C2418] shadow-2xs">
-            <Scale size={18} className="stroke-[2.5]" />
+      {/* 🌟 1. COMPACT CBS HEADER WITH INLINE BRANCH & FY SELECTORS */}
+      <div className="cbs-top-banner px-3 py-2 mb-2 flex flex-wrap justify-between items-center gap-2">
+        <div className="flex items-center gap-2.5 flex-wrap">
+          <div className="w-8 h-8 rounded-lg bg-[#FDF4EF] border border-amber-300/80 flex items-center justify-center text-[#7C2418] shrink-0">
+            <Scale size={17} className="stroke-[2.4]" />
           </div>
           <div>
             <h1 className="text-sm font-bold text-[#4A1410] tracking-tight flex items-center gap-2">
-              <span>शाखानिहाय लेजर सुरुवातीची शिल्लक मास्टर</span>
-              <span className="text-[10px] font-semibold text-[#9A3412] font-mono hidden sm:inline">(Branch Ledger Opening Balance)</span>
+              <span>शाखानिहाय लेजर सुरुवातीची शिल्लक</span>
               {selectedBranch && (
-                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
-                  (selectedBranch.branchType || '').toLowerCase() === 'headoffice'
-                    ? 'bg-amber-100 text-[#5A1A14] border-amber-300'
-                    : 'bg-[#FFF7ED] text-[#9A3412] border-amber-300'
-                }`}>
-                  {(selectedBranch.branchType || '').toLowerCase() === 'headoffice' ? '👑 मुख्य कार्यालय (HO)' : '🏢 शाखा'}
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-[#5A1A14] border border-amber-300">
+                  {(selectedBranch.branchType || '').toLowerCase() === 'headoffice' ? 'मुख्य कार्यालय (HO)' : selectedBranch.branchName}
                 </span>
               )}
             </h1>
-            <p className="text-[11px] text-[#7A5045] font-medium">
-              प्रत्येक शाखेसाठी स्वतंत्र लेजर शिल्लक नोंदणी, शाखा ताळेबंद ताळमेळ आणि संस्थास्तरीय विभागणी व्यवस्थापन
+            <p className="text-[10.5px] text-[#7A5045] font-medium">
+              रोख, बँक, निधी व थेट GL खात्यांची शाखानिहाय शिल्लक — नावे (Dr) व जमा (Cr) रकान्यात थेट रक्कम भरा (Enter ने पुढच्या ओळीवर जा)
             </p>
           </div>
         </div>
 
-        {/* Action Controls */}
-        <div className="flex items-center gap-2 flex-wrap">
+        {/* Inline Branch + FY + Secondary Controls */}
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <select
+            value={selectedBranchId}
+            onChange={(e) => handleBranchSwitch(Number(e.target.value))}
+            disabled={!isHOUser && !!lockedBranchId}
+            title="शाखा निवडा"
+            className={`text-[11px] font-bold border border-amber-300 rounded-sm px-2 py-1 text-[#4A1410] focus:ring-1 focus:ring-primary h-[28px] ${
+              !isHOUser && !!lockedBranchId ? 'bg-slate-100 cursor-not-allowed' : 'bg-white'
+            }`}
+          >
+            {(!isHOUser && lockedBranchId
+              ? branches.filter(b => Number(b.branchID) === Number(lockedBranchId))
+              : branches
+            ).map(b => (
+              <option key={b.branchID} value={b.branchID}>
+                {b.branchCode} - {b.branchName} {(b.branchType || '').toLowerCase() === 'headoffice' ? '(HO)' : ''}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={selectedFyId}
+            onChange={(e) => handleFySwitch(Number(e.target.value))}
+            title="आर्थिक वर्ष निवडा"
+            className="text-[11px] font-bold border border-amber-300 rounded-sm px-2 py-1 bg-white text-[#4A1410] focus:ring-1 focus:ring-primary h-[28px]"
+          >
+            {financialYears.map(f => (
+              <option key={f.financialYearID} value={f.financialYearID}>
+                {f.yearCode || f.yearName || `FY #${f.financialYearID}`} {(f.isActive || f.isCurrent) ? '★' : ''}
+              </option>
+            ))}
+          </select>
+
           <button
             type="button"
             onClick={fetchSplitSummary}
             disabled={loadingSplitSummary}
-            className="px-2.5 py-1 bg-purple-50 hover:bg-purple-100 text-purple-800 border border-purple-200 rounded-sm text-[11px] font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-2xs"
-            title="सर्व शाखा विभागणी विहंगावलोकन पहा"
+            className="px-2 py-1 bg-white hover:bg-amber-50 text-[#7C2418] border border-amber-300 rounded-sm text-[11px] font-bold flex items-center gap-1 cursor-pointer h-[28px]"
+            title="सर्व शाखा विभागणी ताळेबंद पहा"
           >
-            <Eye className="w-3.5 h-3.5 text-purple-600" />
-            <span>📊 सर्व शाखा विभागणी ताळेबंद</span>
+            <Eye className="w-3.5 h-3.5" />
+            <span className="hidden md:inline">शाखा विभागणी</span>
           </button>
 
           <button
             type="button"
             onClick={handleExportExcel}
-            className="px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-sm text-[11px] font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-2xs"
+            className="px-2 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-sm text-[11px] font-bold flex items-center gap-1 cursor-pointer h-[28px]"
             title="एक्सेलमध्ये एक्सपोर्ट करा"
           >
             <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
-            <span>एक्सेल</span>
+            <span className="hidden sm:inline">एक्सेल</span>
           </button>
+
+          {isHOUser && (
+            <button
+              type="button"
+              onClick={handleToggleLock}
+              disabled={togglingLock || !selectedFyId}
+              className={`px-2 py-1 text-[11px] font-bold rounded-sm border flex items-center gap-1 cursor-pointer h-[28px] disabled:opacity-50 ${
+                isOpeningLocked
+                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700'
+                  : 'bg-amber-50 hover:bg-amber-100 text-[#7C2418] border-amber-300'
+              }`}
+              title={isOpeningLocked ? 'आरंभिक शिल्लक अनलॉक करा' : 'आरंभिक शिल्लक लॉक (Freeze) करा'}
+            >
+              {isOpeningLocked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+              <span>{togglingLock ? '...' : isOpeningLocked ? 'अनलॉक' : 'लॉक'}</span>
+            </button>
+          )}
 
           <button
             type="button"
             onClick={fetchLedgerRows}
             disabled={loading}
-            className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-sm text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs disabled:opacity-50"
+            className="p-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-sm cursor-pointer h-[28px] w-[28px] flex items-center justify-center disabled:opacity-50"
             title="रिफ्रेश करा"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>रिफ्रेश</span>
           </button>
+        </div>
+      </div>
 
-          <label className="flex items-center gap-1 text-[10px] font-bold text-slate-700 bg-slate-100 border border-slate-300 px-2 py-1 rounded-sm cursor-pointer" title="संतुलित (Dr = Cr) असल्यासच सेव्ह होऊ द्या">
+      {/* 📊 2. STICKY LIVE TALLY BAR (Always visible while scrolling!) */}
+      <div className="sticky top-0 z-20 mb-2 bg-[#FFFBF7]/95 backdrop-blur-xs border border-amber-300/90 rounded-sm px-3 py-2 shadow-sm flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-3 sm:gap-5 flex-wrap">
+          <div>
+            <div className="text-[9.5px] font-bold text-[#7A5045] uppercase">एकूण नावे (Total Dr)</div>
+            <div className="text-xs sm:text-sm font-black font-mono text-[#7C2418]">{fmtCurrency(metrics.totalDr)}</div>
+          </div>
+
+          <div className="h-6 w-px bg-amber-200 hidden sm:block" />
+
+          <div>
+            <div className="text-[9.5px] font-bold text-[#7A5045] uppercase">एकूण जमा (Total Cr)</div>
+            <div className="text-xs sm:text-sm font-black font-mono text-emerald-800">{fmtCurrency(metrics.totalCr)}</div>
+          </div>
+
+          <div className="h-6 w-px bg-amber-200 hidden sm:block" />
+
+          <div>
+            <div className="text-[9.5px] font-bold text-[#7A5045] uppercase">ताळमेळ स्थिती</div>
+            {metrics.isBalanced ? (
+              <span className="inline-flex items-center gap-1 text-xs font-black text-emerald-700">
+                <CheckCircle2 className="w-3.5 h-3.5" /> ताळेबंद तंतोतंत जुळले (₹ 0.00)
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 text-xs font-black text-rose-700 font-mono">
+                <AlertTriangle className="w-3.5 h-3.5" /> तफावत: {fmtCurrency(metrics.diff)} ({metrics.diffType} जास्त)
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 flex-wrap">
+          <label className="flex items-center gap-1 text-[10.5px] font-bold text-slate-700 bg-white border border-slate-300 px-2 py-1 rounded-sm cursor-pointer" title="संतुलित (Dr = Cr) असल्यासच सेव्ह होऊ द्या">
             <input
               type="checkbox"
               checked={requireBalancedSave}
@@ -642,115 +817,56 @@ export default function BranchLedgerOpeningMaster({ initialBranchId }: BranchLed
             <span>Dr=Cr सक्ती</span>
           </label>
 
-          {isHOUser && (
-            <button
-              type="button"
-              onClick={handleToggleLock}
-              disabled={togglingLock || !selectedFyId}
-              className={`px-2.5 py-1 text-[11px] font-bold rounded-sm border flex items-center gap-1.5 transition-all cursor-pointer shadow-2xs disabled:opacity-50 ${
-                isOpeningLocked
-                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700'
-                  : 'bg-amber-50 hover:bg-amber-100 text-[#7C2418] border-amber-300'
-              }`}
-              title={isOpeningLocked ? 'आरंभिक शिल्लक अनलॉक करा' : 'आरंभिक शिल्लक कायमची लॉक (Freeze) करा'}
-            >
-              {isOpeningLocked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
-              <span>{togglingLock ? 'प्रक्रिया सुरू...' : isOpeningLocked ? '🔒 लॉक सुरू (अनलॉक करा)' : '🔒 आरंभिक शिल्लक लॉक करा'}</span>
-            </button>
-          )}
-
           <button
             type="button"
             onClick={handleBulkSave}
             disabled={saving || isOpeningLocked || metrics.modifiedCount === 0}
-            className={`px-3 py-1 text-[11px] font-bold rounded-sm shadow-xs flex items-center gap-1.5 transition-all cursor-pointer ${
+            title="बदल सेव्ह करा (Ctrl + S)"
+            className={`px-3.5 py-1.5 text-xs font-bold rounded-sm shadow-xs flex items-center gap-1.5 transition-all cursor-pointer ${
               !isOpeningLocked && metrics.modifiedCount > 0
-                ? 'bg-primary hover:bg-primary/95 text-white animate-pulse'
+                ? 'bg-primary hover:bg-primary/95 text-white'
                 : 'bg-gray-200 text-gray-400 cursor-not-allowed'
             }`}
           >
             <Save className="w-3.5 h-3.5" />
-            <span>{saving ? 'जतन करत आहे...' : isOpeningLocked ? 'लॉक (Read-Only)' : `बदल सेव्ह करा (${metrics.modifiedCount})`}</span>
+            <span>
+              {saving
+                ? 'जतन करत आहे...'
+                : isOpeningLocked
+                ? 'लॉक (Read-Only)'
+                : metrics.modifiedCount > 0
+                ? `बदल सेव्ह करा (${metrics.modifiedCount})`
+                : 'सेव्ह करा'}
+            </span>
           </button>
         </div>
       </div>
 
       {isOpeningLocked && (
-        <div className="mb-3 px-3 py-2 rounded-sm bg-emerald-50 border border-emerald-300 text-emerald-900 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <div className="mb-2 px-3 py-1.5 rounded-sm bg-emerald-50 border border-emerald-300 text-emerald-900 flex flex-wrap items-center justify-between gap-2 text-[11px]">
           <div className="flex items-center gap-2 font-bold">
-            <Lock className="w-4 h-4 text-emerald-700 shrink-0" />
+            <Lock className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
             <span>
-              या आर्थिक वर्षाची ३१/०३ आरंभिक शिल्लक लॉक (Freeze) केलेली आहे — कोणताही ऑटो-सिंक किंवा एडिट ताळेबंदातील आरंभिक शिल्लक बदलू शकणार नाही.
+              या आर्थिक वर्षाची ३१/०३ आरंभिक शिल्लक लॉक (Freeze) केलेली आहे — बदल करण्यासाठी आधी अनलॉक करा.
               {lockStatus?.lockedByName ? ` (लॉक करणारे: ${lockStatus.lockedByName})` : ''}
             </span>
           </div>
           <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-emerald-100 border border-emerald-300 text-emerald-800">
-            READ-ONLY PROTECTED
+            READ-ONLY
           </span>
         </div>
       )}
 
-      {/* 📊 2. BRANCH & FINANCIAL YEAR SELECTOR */}
-      <div className="mb-3">
-        {/* Selector Card */}
-        <div className="bg-white p-3 rounded-sm border border-slate-200 shadow-xs flex flex-col justify-between">
-          <div className="text-[10px] font-bold text-gray-500 uppercase tracking-wider mb-2 flex items-center gap-1.5">
-            <Building2 className="w-3.5 h-3.5 text-primary" />
-            <span>शाखा व आर्थिक वर्ष निवड</span>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <div>
-              <label className="block text-[10px] font-bold text-gray-700 mb-0.5">शाखा (Branch) *</label>
-              <select
-                value={selectedBranchId}
-                onChange={(e) => setSelectedBranchId(Number(e.target.value))}
-                disabled={!isHOUser && !!lockedBranchId}
-                className={`w-full text-[11px] font-bold border border-gray-300 rounded-sm px-2 py-1 text-gray-900 focus:ring-1 focus:ring-primary focus:border-primary h-[28px] ${
-                  !isHOUser && !!lockedBranchId ? 'bg-slate-100 cursor-not-allowed' : 'bg-white'
-                }`}
-              >
-                {(!isHOUser && lockedBranchId
-                  ? branches.filter(b => Number(b.branchID) === Number(lockedBranchId))
-                  : branches
-                ).map(b => (
-                  <option key={b.branchID} value={b.branchID}>
-                    {b.branchCode} - {b.branchName} {(b.branchType || '').toLowerCase() === 'headoffice' ? '(HO)' : ''}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-[10px] font-bold text-gray-700 mb-0.5">आर्थिक वर्ष (Financial Year) *</label>
-              <select
-                value={selectedFyId}
-                onChange={(e) => setSelectedFyId(Number(e.target.value))}
-                className="w-full text-[11px] font-bold border border-gray-300 rounded-sm px-2 py-1 bg-white text-gray-900 focus:ring-1 focus:ring-primary focus:border-primary h-[28px]"
-              >
-                {financialYears.map(f => (
-                  <option key={f.financialYearID} value={f.financialYearID}>
-                    {f.yearCode || f.yearName || `FY #${f.financialYearID}`} {(f.isActive || f.isCurrent) ? '⭐ (चालू)' : ''}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          {selectedBranch && (
-            <div className="mt-2 pt-2 border-t border-gray-100 flex items-center justify-between text-[10px]">
-              <span className="text-gray-500">डिफॉल्ट रोख खाते:</span>
-              <span className="font-semibold text-gray-800">
-                {selectedBranch.defaultCashLedger?.ledgerName || (selectedBranch.defaultCashLedgerID ? `ID: ${selectedBranch.defaultCashLedgerID}` : 'अनिर्धारित (Auto)')}
-              </span>
-            </div>
-          )}
-        </div>
+      <div className="mb-2 px-3 py-1.5 rounded-sm bg-amber-50/70 border border-amber-200/80 text-[#5A1A14] flex items-center gap-2 text-[11px]">
+        <Info className="w-3.5 h-3.5 text-[#9A3412] shrink-0" />
+        <span>
+          <strong>टीप:</strong> Loan, FD, RD, Saving, Pigmy, Share व Investment खाती त्यांच्या-त्यांच्या ओपनिंग फॉर्ममधून आपोआप (Auto-Sync) येथे येतात; येथे प्रामुख्याने <strong>रोख (Cash), बँक, निधी (Funds), नफा-तोटा व इतर थेट GL खात्यांची</strong> शिल्लक भरा.
+        </span>
       </div>
 
       {/* Notifications */}
       {successMsg && (
-        <div className="mb-3 p-2 bg-emerald-50 text-emerald-800 border border-emerald-300 rounded-sm text-xs font-bold flex justify-between items-center shadow-2xs animate-in fade-in">
+        <div className="mb-2 p-2 bg-emerald-50 text-emerald-800 border border-emerald-300 rounded-sm text-xs font-bold flex justify-between items-center">
           <div className="flex items-center gap-1.5">
             <CheckCircle2 className="w-4 h-4 text-emerald-600" />
             <span>{successMsg}</span>
@@ -760,7 +876,7 @@ export default function BranchLedgerOpeningMaster({ initialBranchId }: BranchLed
       )}
 
       {errorMsg && (
-        <div className="mb-3 p-2 bg-red-50 text-red-800 border border-red-300 rounded-sm text-xs font-bold flex justify-between items-center shadow-2xs animate-in fade-in">
+        <div className="mb-2 p-2 bg-red-50 text-red-800 border border-red-300 rounded-sm text-xs font-bold flex justify-between items-center">
           <div className="flex items-center gap-1.5">
             <AlertTriangle className="w-4 h-4 text-red-600" />
             <span>{errorMsg}</span>
@@ -771,15 +887,15 @@ export default function BranchLedgerOpeningMaster({ initialBranchId }: BranchLed
 
       {/* HO Legacy Cutover Migration Banner */}
       {isHOUser && legacyMigrationStatus && legacyMigrationStatus.unmigratedCount > 0 && (
-        <div className="mb-3 p-3 bg-amber-50 border border-amber-300 rounded-sm shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-amber-950">
+        <div className="mb-2 p-2.5 bg-amber-50 border border-amber-300 rounded-sm flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-amber-950">
           <div className="flex items-start gap-2">
             <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
             <div>
               <div className="text-xs font-extrabold">
-                जुनी मास्टर ओपनिंग शिल्लक (Legacy Ledgers.OpeningBalance) आढळली: {legacyMigrationStatus.unmigratedCount} खाती
+                जुनी मास्टर ओपनिंग शिल्लक आढळली: {legacyMigrationStatus.unmigratedCount} खाती
               </div>
               <div className="text-[11px] text-amber-900 mt-0.5">
-                एकूण Dr: <strong>{fmtCurrency(legacyMigrationStatus.legacyTotalDr)}</strong> | एकूण Cr: <strong>{fmtCurrency(legacyMigrationStatus.legacyTotalCr)}</strong> — बहु-शाखा (Consolidated) आणि HO तेरीज तंतोतंत जुळण्यासाठी ही शिल्लक <strong>BranchLedgerOpeningBalances (HO)</strong> मध्ये स्थलांतरित करा.
+                एकूण Dr: <strong>{fmtCurrency(legacyMigrationStatus.legacyTotalDr)}</strong> | एकूण Cr: <strong>{fmtCurrency(legacyMigrationStatus.legacyTotalCr)}</strong> — ही शिल्लक <strong>BranchLedgerOpeningBalances (HO)</strong> मध्ये स्थलांतरित करा.
               </div>
             </div>
           </div>
@@ -787,49 +903,47 @@ export default function BranchLedgerOpeningMaster({ initialBranchId }: BranchLed
             type="button"
             onClick={handleMigrateHoLegacy}
             disabled={migratingLegacy}
-            className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white rounded-sm text-[11px] font-bold shrink-0 cursor-pointer shadow-2xs"
+            className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white rounded-sm text-[11px] font-bold shrink-0 cursor-pointer"
           >
-            {migratingLegacy ? 'स्थलांतरित होत आहे...' : 'HO शाखेत स्थलांतरित करा (Migrate HO OB)'}
+            {migratingLegacy ? 'स्थलांतरित होत आहे...' : 'HO शाखेत स्थलांतरित करा'}
           </button>
         </div>
       )}
 
-      {/* 🔍 3. FILTERS & SEARCH CONTROLS */}
-      <div className="bg-white p-2.5 rounded-sm border border-gray-200 shadow-xs mb-3 flex flex-wrap items-center justify-between gap-2">
+      {/* 🔍 3. CLEAN QUICK FILTERS & SEARCH */}
+      <div className="bg-white p-2 rounded-sm border border-gray-200 shadow-2xs mb-2 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 flex-wrap">
-          {/* Search Box */}
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
-              placeholder="लेजर कोड, नाव किंवा खाते गट शोधा..."
+              placeholder="खात्याचे नाव, कोड किंवा गट शोधा..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              className="pl-8 pr-3 py-1 text-[11px] border border-slate-300 rounded-sm bg-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary h-[28px] w-64"
+              className="pl-8 pr-6 py-1 text-[11px] border border-slate-300 rounded-sm bg-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary h-[28px] w-56 sm:w-64"
             />
             {searchTerm && (
               <button
                 onClick={() => setSearchTerm('')}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 text-xs font-bold"
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 text-xs font-bold cursor-pointer"
               >
                 ✕
               </button>
             )}
           </div>
 
-          {/* Nature Filter Tabs */}
-          <div className="flex items-center bg-slate-100 p-0.5 rounded-sm border border-slate-200">
+          <div className="flex items-center bg-slate-100 p-0.5 rounded-sm border border-slate-200 flex-wrap">
             {[
-              { id: 'All', label: 'सर्व (All)' },
-              { id: 'Asset', label: 'मालमत्ता (Assets)' },
-              { id: 'Liability', label: 'देयता (Liabilities)' },
-              { id: 'Income', label: 'उत्पन्न (Income)' },
-              { id: 'Expense', label: 'खर्च (Expenses)' }
+              { id: 'BalanceSheet', label: 'ताळेबंद खाती' },
+              { id: 'Asset', label: 'मालमत्ता' },
+              { id: 'Liability', label: 'देयता' },
+              { id: 'All', label: 'सर्व (उत्पन्न/खर्च सह)' }
             ].map(tab => (
               <button
                 key={tab.id}
+                type="button"
                 onClick={() => setNatureFilter(tab.id)}
-                className={`px-2 py-0.5 text-[10px] font-bold rounded-xs transition-all cursor-pointer ${
+                className={`px-2 py-0.5 text-[10.5px] font-bold rounded-xs transition-all cursor-pointer ${
                   natureFilter === tab.id
                     ? 'bg-white text-primary shadow-2xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -840,54 +954,62 @@ export default function BranchLedgerOpeningMaster({ initialBranchId }: BranchLed
             ))}
           </div>
 
-          {/* Balance Filter */}
           <select
             value={balanceFilter}
             onChange={(e) => setBalanceFilter(e.target.value as any)}
-            className="text-[11px] font-medium border border-slate-300 rounded-sm px-2 py-1 bg-white text-gray-800 h-[28px]"
+            className="text-[11px] font-semibold border border-slate-300 rounded-sm px-2 py-1 bg-white text-gray-800 h-[28px]"
           >
-            <option value="All">सर्व नोंदी (All Records)</option>
-            <option value="WithBalance">फक्त शिल्लक असलेली खाती (&gt; 0)</option>
-            <option value="ZeroBalance">फक्त 0 शिल्लक खाती (0.00)</option>
+            <option value="All">सर्व खाती ({rows.length})</option>
+            <option value="WithBalance">फक्त शिल्लक असलेली ({metrics.nonZeroCount})</option>
+            <option value="ZeroBalance">फक्त 0 शिल्लक</option>
+            <option value="Modified">फक्त बदललेली ({metrics.modifiedCount})</option>
           </select>
+
+          {hasAnyMasterBalance && (
+            <label className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-purple-800 bg-purple-50 border border-purple-200 px-2 py-1 rounded-sm cursor-pointer">
+              <input
+                type="checkbox"
+                checked={effectiveShowLegacy}
+                onChange={(e) => setShowLegacyColumn(e.target.checked)}
+                className="accent-purple-700"
+              />
+              <span>जुनी शिल्लक दाखवा</span>
+            </label>
+          )}
         </div>
 
-        <div className="text-[10px] text-gray-500 font-bold">
+        <div className="text-[10.5px] text-gray-500 font-bold">
           दाखवत आहे: <span className="text-gray-900">{filteredRows.length}</span> / {rows.length} खाती
         </div>
       </div>
 
-      {/* 📜 4. SPREADSHEET-LIKE DATA TABLE */}
+      {/* 📜 4. CLEAN 6-COLUMN EXCEL-FAST DATA TABLE (NO HORIZONTAL SCROLL) */}
       <div className="cbs-card overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="cbs-list-table w-full text-left border-collapse whitespace-nowrap">
+          <table className="cbs-list-table w-full text-left border-collapse">
             <thead>
               <tr className="bg-[#5A1A14] text-amber-50 font-bold border-b border-amber-400/30">
-                <th className="px-2 py-1.5 border-r border-amber-400/25 w-12 text-center whitespace-nowrap">अ.क्र.</th>
-                <th className="px-2 py-1.5 border-r border-amber-400/25 w-20 whitespace-nowrap">कोड</th>
-                <th className="px-2 py-1.5 border-r border-amber-400/25 min-w-[200px] whitespace-nowrap">खात्याचे नाव (Ledger Name)</th>
-                <th className="px-2 py-1.5 border-r border-amber-400/25 w-36 whitespace-nowrap">खाते गट (Group)</th>
-                <th className="px-2 py-1.5 border-r border-amber-400/25 w-24 text-center whitespace-nowrap">गट स्वरूप</th>
-                <th
-                  className="px-2 py-1.5 border-r border-amber-400/25 w-36 text-right bg-purple-50/60 text-purple-900 whitespace-nowrap"
-                  title="जुन्या Ledgers मास्टरमधील डेप्रिकेटेड शिल्लक (फक्त संदर्भासाठी — अधिकृत ३१/०३ शिल्लक 'शाखा शिल्लक' मध्ये असते)"
-                >
-                  🏛️ जुनी मास्टर शिल्लक (संदर्भ)
+                <th className="px-2 py-2 border-r border-amber-400/25 w-10 text-center">क्र.</th>
+                <th className="px-2.5 py-2 border-r border-amber-400/25">खात्याचे नाव व गट (Ledger & Group)</th>
+                <th className="px-2 py-2 border-r border-amber-400/25 w-20 text-center">प्रकार</th>
+                {effectiveShowLegacy && (
+                  <th className="px-2 py-2 border-r border-amber-400/25 w-32 text-right bg-purple-900/40 text-purple-100">
+                    जुनी शिल्लक
+                  </th>
+                )}
+                <th className="px-2.5 py-2 border-r border-amber-400/25 w-40 text-right bg-[#7C2418] text-amber-100">
+                  नावे शिल्लक (Dr ₹)
                 </th>
-                <th className="px-2 py-1.5 border-r border-amber-400/25 w-44 text-right bg-amber-50/80 text-[#4A1410] whitespace-nowrap">
-                  🏢 शाखा शिल्लक (₹) *
+                <th className="px-2.5 py-2 border-r border-amber-400/25 w-40 text-right bg-emerald-900/80 text-emerald-100">
+                  जमा शिल्लक (Cr ₹)
                 </th>
-                <th className="px-2 py-1.5 border-r border-amber-400/25 w-24 text-center bg-amber-50/80 text-[#4A1410] whitespace-nowrap">
-                  प्रकार (Dr/Cr)
-                </th>
-                <th className="px-2 py-1.5 border-r border-amber-400/25 min-w-[150px] whitespace-nowrap">शेरा / संदर्भ (Remarks)</th>
-                <th className="px-2 py-1.5 text-center w-28 whitespace-nowrap">क्रिया (Actions)</th>
+                <th className="px-2 py-2 w-44">शेरा / कृती</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-amber-100 bg-white">
               {loading ? (
                 <tr>
-                  <td colSpan={10} className="p-8 text-center text-gray-500">
+                  <td colSpan={effectiveShowLegacy ? 7 : 6} className="p-8 text-center text-gray-500">
                     <div className="flex items-center justify-center gap-2">
                       <RefreshCw className="w-4 h-4 animate-spin text-primary" />
                       <span>शाखानिहाय लेजर डेटा लोड होत आहे...</span>
@@ -896,8 +1018,8 @@ export default function BranchLedgerOpeningMaster({ initialBranchId }: BranchLed
                 </tr>
               ) : filteredRows.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="p-8 text-center text-gray-400 italic">
-                    कोणतेही खाते सापडले नाही. शोध निकष बदला.
+                  <td colSpan={effectiveShowLegacy ? 7 : 6} className="p-8 text-center text-gray-400 italic">
+                    कोणतेही खाते सापडले नाही. शोध किंवा फिल्टर बदलून पहा.
                   </td>
                 </tr>
               ) : (
@@ -906,138 +1028,145 @@ export default function BranchLedgerOpeningMaster({ initialBranchId }: BranchLed
                   const hasBranchBalance = r.openingBalance > 0;
                   const hasMasterBalance = r.masterOpeningBalance > 0;
 
+                  const drRawKey = `${r.ledgerID}_Dr`;
+                  const crRawKey = `${r.ledgerID}_Cr`;
+                  const drDisplayVal =
+                    drRawKey in rawInputs
+                      ? rawInputs[drRawKey]
+                      : (r.openingBalance > 0 && r.openingBalanceType === 'Dr' ? String(r.openingBalance) : '');
+                  const crDisplayVal =
+                    crRawKey in rawInputs
+                      ? rawInputs[crRawKey]
+                      : (r.openingBalance > 0 && r.openingBalanceType === 'Cr' ? String(r.openingBalance) : '');
+
+                  const nature = (r.accountNature || (r as any).natureOfGroup || '').toLowerCase();
+                  const isAsset = nature.includes('asset') || nature.includes('मालमत्ता');
+                  const isLiability = nature.includes('liabilit') || nature.includes('देयता') || nature.includes('जवाबदारी');
+                  const isIncome = nature.includes('income') || nature.includes('उत्पन्न');
+                  const natureLabel = isAsset ? 'मालमत्ता' : isLiability ? 'देयता' : isIncome ? 'उत्पन्न' : 'खर्च';
+                  const badgeColor = isAsset
+                    ? 'bg-amber-50 text-[#7C2418] border-amber-200'
+                    : isLiability
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                    : isIncome
+                    ? 'bg-sky-50 text-sky-800 border-sky-200'
+                    : 'bg-rose-50 text-rose-800 border-rose-200';
+
                   return (
-                    <tr 
-                      key={r.ledgerID} 
+                    <tr
+                      key={r.ledgerID}
                       className={`transition-colors ${
-                        isModified ? 'bg-amber-50/70 font-semibold' : hasBranchBalance ? 'bg-amber-50/20' : 'hover:bg-slate-50'
+                        isModified ? 'bg-amber-50/80' : hasBranchBalance ? 'bg-amber-50/20' : 'hover:bg-slate-50/80'
                       }`}
                     >
-                      <td className="p-1.5 text-center border-r border-gray-200 text-gray-500 align-middle">
+                      <td className="px-2 py-1.5 text-center border-r border-gray-200 text-gray-500 font-mono align-middle">
                         {index + 1}
                       </td>
 
-                      <td className="p-1.5 border-r border-gray-200 font-mono text-gray-700 align-middle">
-                        {r.ledgerCode || r.ledgerID}
-                      </td>
-
-                      <td className="p-1.5 border-r border-gray-200 align-middle">
-                        <div className="font-bold text-gray-900">{r.ledgerName}</div>
-                        {r.ledgerNameEnglish && (
-                          <div className="text-[10px] text-gray-500">{r.ledgerNameEnglish}</div>
-                        )}
-                      </td>
-
-                      <td className="p-1.5 border-r border-gray-200 text-gray-700 align-middle">
-                        {r.groupName}
-                      </td>
-
-                      <td className="p-1.5 border-r border-gray-200 text-center align-middle">
-                        {(() => {
-                          const nature = r.accountNature || (r as any).natureOfGroup || '';
-                          const isAsset = nature.includes('Asset') || nature.includes('मालमत्ता');
-                          const isLiability = nature.includes('Liability') || nature.includes('देयता');
-                          const isIncome = nature.includes('Income') || nature.includes('उत्पन्न');
-                          const badgeColor = isAsset 
-                            ? 'bg-amber-100 text-[#7C2418]'
-                            : isLiability
-                            ? 'bg-emerald-100 text-emerald-800'
-                            : isIncome
-                            ? 'bg-amber-100 text-amber-800'
-                            : 'bg-rose-100 text-rose-800';
-                          return (
-                            <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${badgeColor}`}>
-                              {nature || 'Asset'}
-                            </span>
-                          );
-                        })()}
-                      </td>
-
-                      {/* HO Master Balance (Read-only reference) */}
-                      <td className="p-1.5 border-r border-gray-200 text-right bg-purple-50/30 font-mono font-medium text-purple-900 align-middle">
-                        {hasMasterBalance ? (
-                          <span>
-                            {fmtCurrency(r.masterOpeningBalance)}
-                            <span className="text-[10px] text-purple-700 ml-1 font-bold">({r.masterOpeningBalanceType})</span>
-                          </span>
-                        ) : (
-                          <span className="text-gray-400">0.00</span>
-                        )}
-                      </td>
-
-                      {/* Branch Opening Balance Amount Input */}
-                      <td className="p-1 border-r border-gray-200 text-right bg-amber-50/30 align-middle">
-                        <div className="relative">
-                          <input
-                            type="number"
-                            step="0.01"
-                            min="0"
-                            disabled={isOpeningLocked}
-                            value={r.openingBalance === 0 ? '' : r.openingBalance}
-                            placeholder="0.00"
-                            onChange={(e) => handleAmountChange(r.ledgerID, e.target.value)}
-                            className={`w-full text-right font-mono font-bold text-xs px-2 py-1 border rounded-sm focus:outline-none focus:ring-1 focus:ring-primary h-[28px] disabled:bg-slate-100 disabled:text-slate-600 disabled:cursor-not-allowed ${
-                              isModified 
-                                ? 'bg-amber-50 border-amber-400 text-amber-950 ring-1 ring-amber-300' 
-                                : r.openingBalance > 0
-                                ? 'bg-white border-amber-300 text-[#4A1410] font-bold'
-                                : 'bg-white border-gray-200 text-gray-500'
-                            }`}
-                          />
+                      <td className="px-2.5 py-1.5 border-r border-gray-200 align-middle">
+                        <div className="font-bold text-gray-900 text-[12px] leading-snug">{r.ledgerName}</div>
+                        <div className="text-[10px] text-slate-500 flex items-center gap-1.5 flex-wrap">
+                          <span className="font-mono font-semibold text-slate-600">{r.ledgerCode || `#${r.ledgerID}`}</span>
+                          <span>•</span>
+                          <span>{r.groupName}</span>
                         </div>
                       </td>
 
-                      {/* Branch Dr / Cr Selector */}
-                      <td className="p-1 border-r border-gray-200 text-center bg-amber-50/30 align-middle">
-                        <select
-                          disabled={isOpeningLocked}
-                          value={r.openingBalanceType || 'Dr'}
-                          onChange={(e) => handleTypeChange(r.ledgerID, e.target.value)}
-                          className={`text-xs font-bold px-1.5 py-0.5 border rounded-sm h-[28px] disabled:opacity-60 disabled:cursor-not-allowed ${
-                            r.openingBalanceType === 'Dr' 
-                              ? 'bg-amber-50 text-[#7C2418] border-amber-300' 
-                              : 'bg-emerald-50 text-emerald-800 border-emerald-300'
-                          }`}
-                        >
-                          <option value="Dr">Dr (नावे)</option>
-                          <option value="Cr">Cr (जमा)</option>
-                        </select>
+                      <td className="px-2 py-1.5 border-r border-gray-200 text-center align-middle">
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${badgeColor}`}>
+                          {natureLabel}
+                        </span>
                       </td>
 
-                      {/* Remarks */}
-                      <td className="p-1 border-r border-gray-200 align-middle">
+                      {effectiveShowLegacy && (
+                        <td className="px-2 py-1.5 border-r border-gray-200 text-right bg-purple-50/30 font-mono text-[11px] text-purple-900 align-middle whitespace-nowrap">
+                          {hasMasterBalance ? (
+                            <div className="inline-flex items-center gap-1">
+                              <span>
+                                {r.masterOpeningBalance.toLocaleString('en-IN', { minimumFractionDigits: 2 })} ({r.masterOpeningBalanceType})
+                              </span>
+                              {!isOpeningLocked && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopyMaster(r.ledgerID)}
+                                  title="जुनी शिल्लक येथे कॉपी करा"
+                                  className="p-0.5 text-purple-700 hover:bg-purple-100 rounded cursor-pointer"
+                                >
+                                  <ArrowRightLeft className="w-3 h-3" />
+                                </button>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-gray-300">-</span>
+                          )}
+                        </td>
+                      )}
+
+                      {/* नावे शिल्लक (Dr ₹) */}
+                      <td className="px-1.5 py-1 border-r border-gray-200 bg-amber-50/20 align-middle">
                         <input
+                          ref={(el) => { cellInputRefs.current[drRawKey] = el; }}
                           type="text"
+                          inputMode="decimal"
                           disabled={isOpeningLocked}
-                          value={r.remarks || ''}
-                          placeholder="शेरा किंवा संदर्भ..."
-                          onChange={(e) => handleRemarksChange(r.ledgerID, e.target.value)}
-                          className="w-full text-[11px] px-2 py-1 border border-gray-200 rounded-sm focus:outline-none focus:border-primary h-[28px] bg-white text-gray-800 disabled:bg-slate-100 disabled:cursor-not-allowed"
+                          value={drDisplayVal}
+                          placeholder="0.00"
+                          onFocus={(e) => e.target.select()}
+                          onChange={(e) => handleDrCrInputChange(r.ledgerID, 'Dr', e.target.value)}
+                          onBlur={() => handleDrCrInputBlur(r.ledgerID, 'Dr')}
+                          onKeyDown={(e) => handleGridKeyDown(e, index, 'Dr')}
+                          className={`w-full text-right font-mono font-bold text-xs px-2 py-1 border rounded-sm focus:outline-none focus:ring-2 focus:ring-amber-500/40 focus:border-[#9A3412] h-[28px] disabled:bg-slate-100 disabled:text-slate-600 disabled:cursor-not-allowed ${
+                            drDisplayVal
+                              ? isModified
+                                ? 'bg-amber-100/80 border-amber-500 text-[#4A1410]'
+                                : 'bg-white border-amber-300 text-[#7C2418]'
+                              : 'bg-white border-gray-200 text-gray-400'
+                          }`}
                         />
                       </td>
 
-                      {/* Row Actions */}
-                      <td className="p-1 text-center align-middle">
-                        <div className="flex items-center justify-center gap-1">
-                          {hasMasterBalance && !isOpeningLocked && (
-                            <button
-                              type="button"
-                              onClick={() => handleCopyMaster(r.ledgerID)}
-                              title="HO शिल्लक येथे कॉपी करा"
-                              className="p-1 text-purple-700 hover:bg-purple-100 rounded cursor-pointer border border-purple-200"
-                            >
-                              <ArrowRightLeft className="w-3.5 h-3.5" />
-                            </button>
-                          )}
+                      {/* जमा शिल्लक (Cr ₹) */}
+                      <td className="px-1.5 py-1 border-r border-gray-200 bg-emerald-50/20 align-middle">
+                        <input
+                          ref={(el) => { cellInputRefs.current[crRawKey] = el; }}
+                          type="text"
+                          inputMode="decimal"
+                          disabled={isOpeningLocked}
+                          value={crDisplayVal}
+                          placeholder="0.00"
+                          onFocus={(e) => e.target.select()}
+                          onChange={(e) => handleDrCrInputChange(r.ledgerID, 'Cr', e.target.value)}
+                          onBlur={() => handleDrCrInputBlur(r.ledgerID, 'Cr')}
+                          onKeyDown={(e) => handleGridKeyDown(e, index, 'Cr')}
+                          className={`w-full text-right font-mono font-bold text-xs px-2 py-1 border rounded-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-600 h-[28px] disabled:bg-slate-100 disabled:text-slate-600 disabled:cursor-not-allowed ${
+                            crDisplayVal
+                              ? isModified
+                                ? 'bg-emerald-100/80 border-emerald-500 text-emerald-950'
+                                : 'bg-white border-emerald-300 text-emerald-800'
+                              : 'bg-white border-gray-200 text-gray-400'
+                          }`}
+                        />
+                      </td>
 
-                          {isModified && (
+                      {/* शेरा / Reset */}
+                      <td className="px-1.5 py-1 align-middle">
+                        <div className="flex items-center gap-1">
+                          <input
+                            type="text"
+                            disabled={isOpeningLocked}
+                            value={r.remarks || ''}
+                            placeholder="शेरा..."
+                            onChange={(e) => handleRemarksChange(r.ledgerID, e.target.value)}
+                            className="w-full text-[11px] px-2 py-1 border border-gray-200 rounded-sm focus:outline-none focus:border-primary h-[28px] bg-white text-gray-800 disabled:bg-slate-100 disabled:cursor-not-allowed"
+                          />
+                          {isModified && !isOpeningLocked && (
                             <button
                               type="button"
                               onClick={() => handleResetRow(r.ledgerID)}
                               title="बदल पूर्ववत करा (Reset)"
-                              className="p-1 text-slate-600 hover:bg-slate-200 rounded cursor-pointer border border-slate-300"
+                              className="p-1.5 text-slate-600 hover:bg-slate-200 rounded cursor-pointer border border-slate-300 shrink-0"
                             >
-                              <RotateCcw className="w-3.5 h-3.5" />
+                              <RotateCcw className="w-3 h-3" />
                             </button>
                           )}
                         </div>
@@ -1047,24 +1176,26 @@ export default function BranchLedgerOpeningMaster({ initialBranchId }: BranchLed
                 })
               )}
             </tbody>
-            {/* Table Footer with Summary */}
+            {/* Clean Table Footer Summary */}
             {filteredRows.length > 0 && (
               <tfoot>
-                <tr className="bg-slate-100 font-bold border-t-2 border-slate-300 text-gray-900">
-                  <td colSpan={5} className="p-2 text-right border-r border-gray-200">
-                    दाखवलेल्या खात्यांची एकूण बेरीज:
+                <tr className="bg-[#FDF4EF] font-bold border-t-2 border-amber-300 text-[#4A1410]">
+                  <td colSpan={effectiveShowLegacy ? 4 : 3} className="px-3 py-2 text-right border-r border-amber-200">
+                    एकूण शाखा शिल्लक बेरीज:
                   </td>
-                  <td className="p-2 text-right border-r border-gray-200 text-purple-900 font-mono">
-                    -
+                  <td className="px-2.5 py-2 text-right border-r border-amber-200 text-[#7C2418] font-mono text-xs font-black">
+                    {fmtCurrency(metrics.totalDr)}
                   </td>
-                  <td className="p-2 text-right border-r border-gray-200 text-[#4A1410] font-mono text-xs">
-                    Dr: {fmtCurrency(metrics.totalDr)} | Cr: {fmtCurrency(metrics.totalCr)}
+                  <td className="px-2.5 py-2 text-right border-r border-amber-200 text-emerald-800 font-mono text-xs font-black">
+                    {fmtCurrency(metrics.totalCr)}
                   </td>
-                  <td colSpan={3} className="p-2 text-left">
-                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded ${
-                      metrics.isBalanced ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
+                  <td className="px-2.5 py-2 text-left">
+                    <span className={`text-[10.5px] font-bold px-2 py-0.5 rounded-full border ${
+                      metrics.isBalanced
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                        : 'bg-rose-50 text-rose-800 border-rose-300'
                     }`}>
-                      {metrics.isBalanced ? '✓ ताळेबंद तंतोतंत जुळले' : `तफावत: ${fmtCurrency(metrics.diff)}`}
+                      {metrics.isBalanced ? '✓ ताळेबंद जुळले' : `तफावत: ${fmtCurrency(metrics.diff)}`}
                     </span>
                   </td>
                 </tr>

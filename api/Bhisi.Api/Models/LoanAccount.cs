@@ -97,6 +97,11 @@ namespace Bhisi.Api.Models
 
         public DateTime? LoanDisbursementDate { get; set; }
 
+        public DateTime? SanctionDate { get; set; }
+
+        [StringLength(100)]
+        public string? ResolutionNo { get; set; }
+
         [Column(TypeName = "decimal(18,2)")]
         public decimal SanctionedAmount { get; set; }
 
@@ -151,6 +156,9 @@ namespace Bhisi.Api.Models
 
         public virtual ICollection<LoanInstallmentSchedule> LoanInstallmentSchedules { get; set; } = new List<LoanInstallmentSchedule>();
         public virtual ICollection<LoanDisbursement> LoanDisbursements { get; set; } = new List<LoanDisbursement>();
+
+        [NotMapped]
+        public decimal? DisbursedAmount { get; set; }
 
         // Agent Doorstep Collection Provisioning
         public bool IsAgentCollectionAllowed { get; set; } = false;

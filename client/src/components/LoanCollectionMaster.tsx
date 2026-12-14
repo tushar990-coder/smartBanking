@@ -384,7 +384,7 @@ const LoanCollectionMaster: React.FC<LoanCollectionMasterProps> = ({ onNavigate 
     const [showReceiptsModal, setShowReceiptsModal] = useState(false);
     const [receiptSearch, setReceiptSearch] = useState<string>('');
     const [receiptPage, setReceiptPage] = useState<number>(1);
-    const [receiptPageSize, setReceiptPageSize] = useState<number>(100);
+    const [receiptPageSize, setReceiptPageSize] = useState<number>(50);
     const [editingReceiptId, setEditingReceiptId] = useState<number | null>(null);
     const [editData, setEditData] = useState<any>({});
 
@@ -460,6 +460,9 @@ const LoanCollectionMaster: React.FC<LoanCollectionMasterProps> = ({ onNavigate 
     }, [selectedAccount?.loanAccountID]);
     const [todayTotalCash, setTodayTotalCash] = useState(0);
     const [todayTotalBank, setTodayTotalBank] = useState(0);
+    const [totalCollectionsCount, setTotalCollectionsCount] = useState(0);
+    const [receiptsTotalCount, setReceiptsTotalCount] = useState(0);
+    const [receiptsLoading, setReceiptsLoading] = useState(false);
     const [sanstha, setSanstha] = useState<any>(() => {
         const cached = getCachedMasterData<any[]>('/api/SansthaDetails');
         return Array.isArray(cached) && cached.length > 0 ? cached[0] : null;
@@ -988,7 +991,7 @@ const LoanCollectionMaster: React.FC<LoanCollectionMasterProps> = ({ onNavigate 
         fetchSanstha();
         fetchBranches();
         fetchLoanSchemes();
-        fetchData();
+        fetchTodaySummary();
         fetchAccounts();
         fetchLedgers();
 
@@ -1010,33 +1013,68 @@ const LoanCollectionMaster: React.FC<LoanCollectionMasterProps> = ({ onNavigate 
         };
     }, []);
 
-    const fetchData = async (overrideBranchId?: number) => {
+    const fetchTodaySummary = async (overrideBranchId?: number) => {
+        try {
+            const bId = overrideBranchId !== undefined ? overrideBranchId : selectedBranchId;
+            const todayStr = activeBusinessDate || new Date().toISOString().split('T')[0];
+            const params: Record<string, any> = { date: todayStr };
+            if (bId && bId > 0) params.branchId = bId;
+            const res = await axios.get('/api/LoanCollections/today-summary', { params });
+            if (res.data) {
+                setTodayTotalCash(Number(res.data.todayCash) || 0);
+                setTodayTotalBank(Number(res.data.todayBank) || 0);
+                setTotalCollectionsCount(Number(res.data.totalCount) || 0);
+            }
+        } catch (err) {
+            console.error('Failed to fetch today collection summary:', err);
+        }
+    };
+
+    const fetchData = async (
+        overrideBranchId?: number,
+        overridePage?: number,
+        overridePageSize?: number,
+        overrideSearch?: string
+    ) => {
+        setReceiptsLoading(true);
         setLoading(true);
         try {
             const bId = overrideBranchId !== undefined ? overrideBranchId : selectedBranchId;
-            const res = await axios.get(`/api/LoanCollections${bId ? `?branchId=${bId}&pageSize=0` : '?pageSize=0'}`);
-            setCollections(res.data);
-            
-            // Calculate active business date's totals
-            const todayStr = activeBusinessDate || new Date().toISOString().split('T')[0];
-            let cash = 0;
-            let bank = 0;
-            res.data.forEach((c: any) => {
-                if (c.collectionDate && c.collectionDate.split('T')[0] === todayStr) {
-                    const colFees = (c.fees || []).reduce((sum: number, f: any) => sum + (Number(f.amount) || 0), 0);
-                    const receiptAmt = (Number(c.totalAmountReceived) || 0) + colFees;
-                    if (c.paymentMode === 'Cash') cash += receiptAmt;
-                    else bank += receiptAmt;
-                }
-            });
-            setTodayTotalCash(cash);
-            setTodayTotalBank(bank);
+            const targetPage = overridePage !== undefined ? overridePage : receiptPage;
+            const targetPageSize = overridePageSize !== undefined ? overridePageSize : receiptPageSize;
+            const targetSearch = overrideSearch !== undefined ? overrideSearch : receiptSearch;
+            const params: Record<string, any> = {
+                page: targetPage,
+                pageSize: targetPageSize
+            };
+            if (bId && bId > 0) params.branchId = bId;
+            if (targetSearch && targetSearch.trim()) params.search = targetSearch.trim();
+
+            const res = await axios.get('/api/LoanCollections', { params });
+            const list = Array.isArray(res.data) ? res.data : [];
+            setCollections(list);
+            const rawHeader = res.headers?.['x-total-count'];
+            const headerCount = rawHeader !== undefined && rawHeader !== null && String(rawHeader).trim() !== '' ? Number(rawHeader) : NaN;
+            const resolvedTotal = Number.isFinite(headerCount) && headerCount >= 0 ? headerCount : list.length;
+            setReceiptsTotalCount(resolvedTotal);
+            if (!targetSearch || !targetSearch.trim()) {
+                setTotalCollectionsCount(resolvedTotal);
+            }
         } catch (err) {
             console.error(err);
         } finally {
+            setReceiptsLoading(false);
             setLoading(false);
         }
     };
+
+    useEffect(() => {
+        if (!showReceiptsModal) return;
+        const timer = setTimeout(() => {
+            fetchData(selectedBranchId, receiptPage, receiptPageSize, receiptSearch);
+        }, receiptSearch.trim() ? 250 : 0);
+        return () => clearTimeout(timer);
+    }, [showReceiptsModal, selectedBranchId, receiptPage, receiptPageSize, receiptSearch]);
 
     const handleSaveEdit = async () => {
         if (!editingReceiptId) return;
@@ -1063,7 +1101,8 @@ const LoanCollectionMaster: React.FC<LoanCollectionMasterProps> = ({ onNavigate 
             await axios.put(`/api/LoanCollections/${editingReceiptId}`, payload);
             setEditingReceiptId(null);
             alert("पावती यशस्वीरित्या अपडेट झाली!");
-            fetchData();
+            fetchTodaySummary();
+            if (showReceiptsModal) fetchData();
         } catch (err: any) {
             console.error("Failed to update receipt", err);
             const msg = typeof err.response?.data === 'string'
@@ -1078,7 +1117,8 @@ const LoanCollectionMaster: React.FC<LoanCollectionMasterProps> = ({ onNavigate 
             try {
                 await axios.delete(`/api/LoanCollections/${id}`);
                 alert("पावती यशस्वीरित्या डिलीट झाली!");
-                fetchData();
+                fetchTodaySummary();
+                if (showReceiptsModal) fetchData();
                 await fetchAccounts();
                 if (selectedAccount) {
                     selectLoanAccountById(selectedAccount.loanAccountID);
@@ -2510,7 +2550,8 @@ const LoanCollectionMaster: React.FC<LoanCollectionMasterProps> = ({ onNavigate 
             (window as any).selectedLoanCustomerId = undefined;
             (window as any).selectedLoanAccountId = undefined;
             (window as any).selectedLoanMemberId = undefined;
-            fetchData();
+            fetchTodaySummary();
+            if (showReceiptsModal) fetchData();
             fetchNextReceiptNo(selectedBranchId);
         } catch (err: any) {
             let errorMsg = 'अज्ञात तांत्रिक अडचण आली.';
@@ -2874,7 +2915,8 @@ ${c.surchargeCollected > 0 ? `• सरचार्ज: ₹ ${c.surchargeCollec
                                         onChange={(e) => {
                                             const bId = parseInt(e.target.value, 10);
                                             setSelectedBranchId(bId);
-                                            fetchData(bId);
+                                            setReceiptPage(1);
+                                            fetchTodaySummary(bId);
                                             fetchNextReceiptNo(bId, selectedAccount?.loanAccountID);
                                         }}
                                         disabled={isPassingMode}
@@ -2927,13 +2969,17 @@ ${c.surchargeCollected > 0 ? `• सरचार्ज: ₹ ${c.surchargeCollec
                         <FileText className="w-3.5 h-3.5 text-primary" />
                         <span>सर्व जमापावती</span>
                         <span className="px-1.5 py-0.2 rounded-sm bg-primary/10 text-primary font-mono text-[10px] font-bold">
-                            {collections.length}
+                            {totalCollectionsCount}
                         </span>
                     </button>
 
                     <button
                         type="button"
-                        onClick={() => fetchData(selectedBranchId)}
+                        onClick={() => {
+                            fetchTodaySummary(selectedBranchId);
+                            fetchAccounts();
+                            if (showReceiptsModal) fetchData(selectedBranchId);
+                        }}
                         className="p-1.5 rounded-sm bg-white hover:bg-slate-50 text-gray-700 border border-gray-300 transition-colors cursor-pointer shadow-2xs"
                         title="माहिती ताजी करा (Refresh)"
                     >
@@ -4382,9 +4428,17 @@ ${c.surchargeCollected > 0 ? `• सरचार्ज: ₹ ${c.surchargeCollec
 
                                         <button
                                             type="button"
-                                            onClick={() => {
+                                            onClick={async () => {
                                                 if (lastSavedCollectionId) {
-                                                    const found = collections.find(c => c.loanCollectionID === lastSavedCollectionId);
+                                                    let found = collections.find(c => c.loanCollectionID === lastSavedCollectionId);
+                                                    if (!found) {
+                                                        try {
+                                                            const res = await axios.get(`/api/LoanCollections/${lastSavedCollectionId}`);
+                                                            if (res.data) found = res.data;
+                                                        } catch {
+                                                            // handled below
+                                                        }
+                                                    }
                                                     if (found) handleDirectWhatsAppShare(found);
                                                     else alert('पावती सापडली नाही.');
                                                 } else {
@@ -5245,23 +5299,10 @@ ${c.surchargeCollected > 0 ? `• सरचार्ज: ₹ ${c.surchargeCollec
             )}
 
             {showReceiptsModal && (() => {
-                const q = receiptSearch.trim().toLowerCase();
-                const filteredReceipts = collections.filter(c => {
-                    if (!q) return true;
-                    const custName = c.loanAccount?.customer
-                        ? `${c.loanAccount.customer.firstName || ''} ${c.loanAccount.customer.lastName || ''}`.toLowerCase()
-                        : `${c.loanAccount?.member?.firstName || ''} ${c.loanAccount?.member?.lastName || ''}`.toLowerCase();
-                    const rNo = (c.receiptNo || '').toLowerCase();
-                    const lNo = (c.loanAccount?.loanAccountNo || '').toLowerCase();
-                    const legNo = (c.loanAccount?.legacyAccountNumber || '').toLowerCase();
-                    const cif = (c.loanAccount?.customer?.cifNo || c.loanAccount?.member?.memberCode || '').toLowerCase();
-                    return custName.includes(q) || rNo.includes(q) || lNo.includes(q) || legNo.includes(q) || cif.includes(q);
-                });
-                const totalReceiptPages = receiptPageSize === 0 ? 1 : Math.max(1, Math.ceil(filteredReceipts.length / receiptPageSize));
+                const totalMatched = receiptsTotalCount;
+                const totalReceiptPages = receiptPageSize === 0 ? 1 : Math.max(1, Math.ceil(totalMatched / receiptPageSize));
                 const safeReceiptPage = Math.min(receiptPage, totalReceiptPages);
-                const paginatedReceipts = receiptPageSize === 0
-                    ? filteredReceipts
-                    : filteredReceipts.slice((safeReceiptPage - 1) * receiptPageSize, safeReceiptPage * receiptPageSize);
+                const paginatedReceipts = collections;
 
                 return (
                 <div className="fixed inset-0 bg-black bg-opacity-50 flex justify-center items-center z-50 p-2">
@@ -5269,7 +5310,7 @@ ${c.surchargeCollected > 0 ? `• सरचार्ज: ₹ ${c.surchargeCollec
                         <div className="bg-primary text-white p-2 px-3 flex justify-between items-center rounded-t-sm">
                             <h2 className="text-sm font-bold flex items-center gap-2">
                                 <FileText size={16} />
-                                <span>सर्व जमा पावत्या (All Receipts: {filteredReceipts.length})</span>
+                                <span>सर्व जमा पावत्या (All Receipts: {totalMatched})</span>
                             </h2>
                             <button onClick={() => setShowReceiptsModal(false)} className="hover:text-red-200 cursor-pointer"><X size={16} /></button>
                         </div>
@@ -5314,7 +5355,7 @@ ${c.surchargeCollected > 0 ? `• सरचार्ज: ₹ ${c.surchargeCollec
                                     <option value={100}>100</option>
                                     <option value={200}>200</option>
                                     <option value={500}>500</option>
-                                    <option value={0}>सर्व ({filteredReceipts.length})</option>
+                                    <option value={0}>सर्व ({totalMatched})</option>
                                 </select>
                             </div>
                         </div>
@@ -5446,7 +5487,12 @@ ${c.surchargeCollected > 0 ? `• सरचार्ज: ₹ ${c.surchargeCollec
                                             </tr>
                                         )
                                     })}
-                                    {paginatedReceipts.length === 0 && (
+                                    {receiptsLoading && (
+                                        <tr>
+                                            <td colSpan={7} className="p-4 text-center text-primary font-semibold">पावत्या लोड होत आहेत...</td>
+                                        </tr>
+                                    )}
+                                    {!receiptsLoading && paginatedReceipts.length === 0 && (
                                         <tr>
                                             <td colSpan={7} className="p-4 text-center text-gray-500 italic">कोणतीही पावती उपलब्ध नाही.</td>
                                         </tr>
@@ -5459,13 +5505,13 @@ ${c.surchargeCollected > 0 ? `• सरचार्ज: ₹ ${c.surchargeCollec
                             <span className="text-gray-600 font-medium">
                                 दाखवत आहे:{' '}
                                 <b className="text-gray-900">
-                                    {filteredReceipts.length === 0
+                                    {totalMatched === 0
                                         ? 0
                                         : receiptPageSize === 0
-                                            ? `1 ते ${filteredReceipts.length}`
-                                            : `${(safeReceiptPage - 1) * receiptPageSize + 1} ते ${Math.min(safeReceiptPage * receiptPageSize, filteredReceipts.length)}`}
+                                            ? `1 ते ${paginatedReceipts.length}`
+                                            : `${(safeReceiptPage - 1) * receiptPageSize + 1} ते ${Math.min(safeReceiptPage * receiptPageSize, totalMatched)}`}
                                 </b>{' '}
-                                (एकूण पावत्या: <b className="text-primary">{filteredReceipts.length}</b>)
+                                (एकूण पावत्या: <b className="text-primary">{totalMatched}</b>)
                             </span>
                             <div className="flex items-center gap-1.5">
                                 {receiptPageSize > 0 && totalReceiptPages > 1 && (

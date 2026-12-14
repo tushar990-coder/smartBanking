@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import CustomerSearchSelect, { CustomerOption } from './common/CustomerSearchSelect';
 import { invalidateApiCache } from '../utils/apiCache';
+import { getStoredAuthToken } from '../utils/authStorage';
 import { 
   List, 
   Search, 
@@ -113,7 +114,7 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
   const [messageType, setMessageType] = useState<'success' | 'error'>('success');
 
   const getAuthHeaders = (): Record<string, string> => {
-    const token = localStorage.getItem('token');
+    const token = getStoredAuthToken();
     return token ? { 'Authorization': `Bearer ${token}` } : {};
   };
 

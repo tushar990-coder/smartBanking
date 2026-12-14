@@ -28,6 +28,8 @@ interface Props {
   isDisabled?: boolean;
   isClearable?: boolean;
   menuAlign?: 'left' | 'right';
+  controlHeight?: number;
+  accountBadgePrefix?: string;
 }
 
 const MAX_RENDERED_OPTIONS = 200;
@@ -116,6 +118,7 @@ const getCustomerMatchScore = (data: any, rawInput: string): number => {
   const legacyCustInt = legacyCustDigits ? parseInt(legacyCustDigits, 10) : NaN;
 
   const legacyLoan = String(cust.legacyLoanAccountNo || '').toLowerCase().trim();
+  const legacyLoanTokens = legacyLoan ? legacyLoan.split(/[\s,/|]+/).filter(Boolean) : [];
   const loanNo = String(cust.loanAccountNo || '').toLowerCase().trim();
   const mobile = String(cust.mobileNo || '').replace(/\D/g, '');
   const aadhaar = String(cust.aadhaarNo || '').replace(/\D/g, '');
@@ -148,15 +151,15 @@ const getCustomerMatchScore = (data: any, rawInput: string): number => {
     // Tier 2: Exact Legacy Customer No match
     if (legacyCust === q || (!isNaN(legacyCustInt) && legacyCustInt === queryInt)) return 950;
 
-    // Tier 3: Exact CustomerID or Legacy Loan No match
+    // Tier 3: Exact CustomerID or Legacy Loan/Account No match
     if (cId === queryInt) return 900;
-    if (legacyLoan && legacyLoan === q) return 850;
+    if (legacyLoan && (legacyLoan === q || legacyLoanTokens.includes(q))) return 850;
 
     // Tier 4: Prefix matches on CIF / Legacy Customer No / CustomerID / Legacy Loan
     if (cifDigits && String(cifInt).startsWith(q)) return 750;
     if (legacyCust && legacyCust.startsWith(q)) return 700;
     if (cId > 0 && String(cId).startsWith(q)) return 650;
-    if (legacyLoan && legacyLoan.startsWith(q)) return 600;
+    if (legacyLoan && (legacyLoan.startsWith(q) || legacyLoanTokens.some((t) => t.startsWith(q)))) return 600;
 
     // Tier 5: Substring matches on CIF / Legacy No / Loan No
     if ((cifDigits && cifDigits.includes(q)) || (legacyCust && legacyCust.includes(q)) || (legacyLoan && legacyLoan.includes(q)) || (loanNo && loanNo.includes(q))) {
@@ -186,7 +189,7 @@ const getCustomerMatchScore = (data: any, rawInput: string): number => {
 
   if (cif === q) return 1000;
   if (legacyCust === q) return 950;
-  if (legacyLoan && legacyLoan === q) return 920;
+  if (legacyLoan && (legacyLoan === q || legacyLoanTokens.includes(q))) return 920;
   if (fullName === q || (fullNameEng && fullNameEng === q)) return 900;
   if (fullName.startsWith(q) || fName.startsWith(q) || (fullNameEng && fullNameEng.startsWith(q)) || (fNameEng && fNameEng.startsWith(q))) return 820;
   if (lName.startsWith(q) || mName.startsWith(q) || (lNameEng && lNameEng.startsWith(q)) || (mNameEng && mNameEng.startsWith(q)) || (nickName && nickName.startsWith(q))) return 760;
@@ -217,7 +220,9 @@ export default function CustomerSearchSelect({
   className = "",
   isDisabled = false,
   isClearable = true,
-  menuAlign = 'left'
+  menuAlign = 'left',
+  controlHeight = 30,
+  accountBadgePrefix = 'जुने कर्ज'
 }: Props) {
   const lastTypedSearchRef = React.useRef<string>('');
   const [searchInput, setSearchInput] = React.useState<string>('');
@@ -252,7 +257,7 @@ export default function CustomerSearchSelect({
       const fullNameEng = [fNameEng, mNameEng, lNameEng].filter(Boolean).join(' ').trim();
 
       const codeParts: string[] = [];
-      if (legacyLoan) codeParts.push(`जुने कर्ज क्र: ${legacyLoan}`);
+      if (legacyLoan) codeParts.push(`${accountBadgePrefix}: ${legacyLoan}`);
       if (cif) codeParts.push(`CIF: ${cif}`);
       if (legacyCust) codeParts.push(`जुना खातेदार नं: ${legacyCust}`);
       if (mobile) codeParts.push(`मो.: ${mobile}`);
@@ -289,7 +294,7 @@ export default function CustomerSearchSelect({
     }
 
     return result;
-  }, [customers]);
+  }, [customers, accountBadgePrefix]);
 
   const sortedOptions = React.useMemo(() => {
     const q = searchInput.trim();
@@ -313,9 +318,12 @@ export default function CustomerSearchSelect({
   }, [numericValue, options]);
 
   return (
-    <div className={`relative z-50 ${className}`}>
+    <div className={className}>
       <Select
         value={selectedOption}
+        menuPortalTarget={typeof document !== 'undefined' ? document.body : null}
+        menuPosition="fixed"
+        menuPlacement="auto"
         onInputChange={(newValue: string, actionMeta: any) => {
           if (actionMeta?.action === 'input-change') {
             lastTypedSearchRef.current = newValue || '';
@@ -346,24 +354,24 @@ export default function CustomerSearchSelect({
           if (context === 'value') {
             const cifDisplay = cust.cifNo || `ID:${cust.customerID}`;
             return (
-              <div className="flex items-center gap-1.5 overflow-hidden text-[11px] py-0 w-full" title={`${cust.fullName} (${cifDisplay})${cust.legacyCustomerNo ? ` [जुना खातेदार नं: ${cust.legacyCustomerNo}]` : ''}${cust.legacyLoanAccountNo ? ` [जुने कर्ज: ${cust.legacyLoanAccountNo}]` : ''}`}>
-                {cust.legacyLoanAccountNo && (
-                  <span className="text-[10px] font-mono font-bold shrink-0 px-1.5 py-0.5 rounded bg-purple-100 text-purple-900 border border-purple-300 leading-none shadow-2xs">
-                    जुने कर्ज: {cust.legacyLoanAccountNo}
-                  </span>
-                )}
+              <div className="flex items-center gap-1.5 overflow-hidden text-[11.5px] py-0 w-full" title={`${cust.fullName} (${cifDisplay})${cust.legacyCustomerNo ? ` [जुना खातेदार नं: ${cust.legacyCustomerNo}]` : ''}${cust.legacyLoanAccountNo ? ` [${accountBadgePrefix}: ${cust.legacyLoanAccountNo}]` : ''}`}>
                 <span className="text-[10px] font-mono font-bold shrink-0 px-1.5 py-0.5 rounded bg-amber-100/80 text-[#5A1A14] border border-amber-300 leading-none">
                   {cifDisplay}
                 </span>
                 {cust.legacyCustomerNo && (
                   <span className="text-[10px] font-mono font-bold shrink-0 px-1.5 py-0.5 rounded bg-purple-50 text-purple-800 border border-purple-200 leading-none">
-                    [जुना खातेदार नं: {cust.legacyCustomerNo}]
+                    [जुना नं: {cust.legacyCustomerNo}]
                   </span>
                 )}
-                <span className="font-bold text-slate-900 truncate text-[11px]">
+                <span className="font-bold text-slate-900 truncate min-w-0 flex-1 text-xs">
                   {cust.fullName}
                 </span>
-                {cust.mobileNo && (
+                {cust.legacyLoanAccountNo && (
+                  <span className="text-[10px] font-mono font-bold shrink-0 max-w-[220px] truncate px-1.5 py-0.5 rounded bg-purple-100 text-purple-900 border border-purple-300 leading-none shadow-2xs">
+                    {accountBadgePrefix}: {cust.legacyLoanAccountNo}
+                  </span>
+                )}
+                {cust.mobileNo && !cust.legacyLoanAccountNo && (
                   <span className="text-[10px] text-emerald-700 font-mono shrink-0 ml-auto hidden 2xl:inline">
                     📱 {cust.mobileNo}
                   </span>
@@ -373,7 +381,7 @@ export default function CustomerSearchSelect({
           }
 
           return (
-            <div className="flex items-center justify-between py-1 px-1 w-full gap-3">
+            <div className="flex items-center justify-between py-1 px-1 w-full gap-2">
               <div className="flex items-center gap-2 min-w-0 flex-1">
                 {cust.cifNo && (
                   <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-amber-50 text-[#7C2418] border border-amber-200 shrink-0 whitespace-nowrap">
@@ -382,19 +390,19 @@ export default function CustomerSearchSelect({
                 )}
                 {cust.legacyCustomerNo && (
                   <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-purple-50 text-purple-800 border border-purple-200 shrink-0 whitespace-nowrap">
-                    [जुना खातेदार नं: {cust.legacyCustomerNo}]
+                    [जुना नं: {cust.legacyCustomerNo}]
                   </span>
                 )}
-                {cust.legacyLoanAccountNo && (
-                  <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-purple-100 text-purple-900 border border-purple-300 shrink-0 whitespace-nowrap shadow-2xs">
-                    🏷️ जुने कर्ज क्र: {cust.legacyLoanAccountNo}
-                  </span>
-                )}
-                <span className="font-bold text-slate-900 text-xs truncate max-w-[220px] sm:max-w-[280px]">
+                <span className="font-bold text-slate-900 text-xs break-words min-w-0 flex-1">
                   {cust.fullName}
                 </span>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center gap-1.5 shrink-0">
+                {cust.legacyLoanAccountNo && (
+                  <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-purple-100 text-purple-900 border border-purple-300 max-w-[240px] truncate shadow-2xs">
+                    🏷️ {accountBadgePrefix}: {cust.legacyLoanAccountNo}
+                  </span>
+                )}
                 {cust.mobileNo && (
                   <span className="text-[10px] text-slate-600 font-mono shrink-0 whitespace-nowrap bg-slate-50 px-1.5 py-0.5 rounded border border-slate-200">
                     📱 {cust.mobileNo}
@@ -405,23 +413,27 @@ export default function CustomerSearchSelect({
           );
         }}
         styles={{
+          menuPortal: (base: any) => ({
+            ...base,
+            zIndex: 99999
+          }),
           control: (base: any, state: any) => ({
             ...base,
-            minHeight: '30px',
-            height: '30px',
-            fontSize: '11px',
-            borderRadius: '2px',
-            borderColor: state.isFocused ? '#0284c7' : '#d1d5db',
+            minHeight: `${controlHeight}px`,
+            height: `${controlHeight}px`,
+            fontSize: controlHeight >= 34 ? '12px' : '11px',
+            borderRadius: controlHeight >= 32 ? '4px' : '2px',
+            borderColor: state.isFocused ? '#0284c7' : '#cbd5e1',
             boxShadow: state.isFocused ? '0 0 0 1px #0284c7' : 'none',
             backgroundColor: '#ffffff',
             '&:hover': {
-              borderColor: '#9ca3af'
+              borderColor: '#94a3b8'
             }
           }),
           valueContainer: (base: any) => ({
             ...base,
-            height: '30px',
-            padding: '0 6px',
+            height: `${controlHeight}px`,
+            padding: controlHeight >= 34 ? '0 8px' : '0 6px',
             display: 'flex',
             alignItems: 'center',
             overflow: 'hidden'
@@ -435,11 +447,11 @@ export default function CustomerSearchSelect({
             ...base,
             margin: '0px',
             padding: '0px',
-            fontSize: '11px'
+            fontSize: controlHeight >= 34 ? '12px' : '11px'
           }),
           indicatorsContainer: (base: any) => ({
             ...base,
-            height: '30px'
+            height: `${controlHeight}px`
           }),
           dropdownIndicator: (base: any) => ({
             ...base,

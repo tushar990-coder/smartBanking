@@ -628,8 +628,9 @@ export default function LoanOpeningBalanceMaster() {
   });
 
   const API_URL = '/api/LoanAccounts/OpeningBalance';
-  const GET_API_URL = '/api/LoanAccounts';
-  const CUSTOMERS_API = '/api/Customers';
+  const BASE_LOAN_ACCOUNTS_API = '/api/LoanAccounts';
+  const GET_API_URL = '/api/LoanAccounts?lightweight=true';
+  const CUSTOMERS_API = '/api/Customers?lightweight=true';
   const LOAN_RATES_API = '/api/LoanRates';
   const BRANCHES_API = '/api/Branches';
   const FINANCIAL_YEARS_API = '/api/FinancialYears';
@@ -788,37 +789,42 @@ export default function LoanOpeningBalanceMaster() {
     }
   };
 
-  const safeAllAccounts = safeArray(allAccounts);
-  const balances = loanFilterType === 'opening'
-    ? safeAllAccounts.filter((d: any) => d.isOpeningBalance === true)
-    : (loanFilterType === 'regular' 
-        ? safeAllAccounts.filter((d: any) => d.isOpeningBalance !== true) 
-        : safeAllAccounts);
+  const balances = useMemo(() => {
+    const safeAll = safeArray(allAccounts);
+    return loanFilterType === 'opening'
+      ? safeAll.filter((d: any) => d.isOpeningBalance === true)
+      : (loanFilterType === 'regular'
+          ? safeAll.filter((d: any) => d.isOpeningBalance !== true)
+          : safeAll);
+  }, [allAccounts, loanFilterType]);
 
-  const filteredBalances = balances.filter(balance => {
+  const filteredBalances = useMemo(() => {
     const term = searchTerm.toLowerCase();
-    const customerName = (balance.customer 
-      ? `${balance.customer.firstName || ''} ${balance.customer.lastName || ''}` 
-      : '').toLowerCase();
-    const cifNo = (balance.customer?.cifNo || '').toLowerCase();
-    const loanAccountNo = (balance.loanAccountNo || '').toLowerCase();
-    const oldAccountNo = (balance.legacyAccountNumber || '').toLowerCase();
-    return customerName.includes(term) || cifNo.includes(term) || loanAccountNo.includes(term) || oldAccountNo.includes(term);
-  }).sort((a, b) => {
-    const aVal = (a.legacyAccountNumber || '').trim();
-    const bVal = (b.legacyAccountNumber || '').trim();
+    return balances.filter(balance => {
+      if (!term) return true;
+      const customerName = (balance.customer
+        ? `${balance.customer.firstName || ''} ${balance.customer.lastName || ''}`
+        : '').toLowerCase();
+      const cifNo = (balance.customer?.cifNo || '').toLowerCase();
+      const loanAccountNo = (balance.loanAccountNo || '').toLowerCase();
+      const oldAccountNo = (balance.legacyAccountNumber || '').toLowerCase();
+      return customerName.includes(term) || cifNo.includes(term) || loanAccountNo.includes(term) || oldAccountNo.includes(term);
+    }).sort((a, b) => {
+      const aVal = (a.legacyAccountNumber || '').trim();
+      const bVal = (b.legacyAccountNumber || '').trim();
 
-    // 1. Both have legacy account numbers -> Natural numeric sort (1, 2, 10, 269, 402)
-    if (aVal && bVal) {
-      return aVal.localeCompare(bVal, undefined, { numeric: true, sensitivity: 'base' });
-    }
-    // 2. Accounts with legacy account numbers come first
-    if (aVal && !bVal) return -1;
-    if (!aVal && bVal) return 1;
+      // 1. Both have legacy account numbers -> Natural numeric sort (1, 2, 10, 269, 402)
+      if (aVal && bVal) {
+        return aVal.localeCompare(bVal, undefined, { numeric: true, sensitivity: 'base' });
+      }
+      // 2. Accounts with legacy account numbers come first
+      if (aVal && !bVal) return -1;
+      if (!aVal && bVal) return 1;
 
-    // 3. Fallback: Sort by CBS loanAccountNo
-    return (a.loanAccountNo || '').localeCompare(b.loanAccountNo || '', undefined, { numeric: true });
-  });
+      // 3. Fallback: Sort by CBS loanAccountNo
+      return (a.loanAccountNo || '').localeCompare(b.loanAccountNo || '', undefined, { numeric: true });
+    });
+  }, [balances, searchTerm]);
 
   // [RULE-LOAN-LEGACY-DUP] Real-time detection of duplicate Old Loan Account No under the selected Loan Scheme
   const duplicateLegacyAccount = useMemo(() => {
@@ -849,8 +855,6 @@ export default function LoanOpeningBalanceMaster() {
       }
     } catch (error) {
       console.error("Error fetching balances", error);
-    } finally {
-      fetchGlReconciliation(formData.branchID, formData.loanRateID);
     }
     return [];
   };
@@ -1698,7 +1702,7 @@ export default function LoanOpeningBalanceMaster() {
     }
     if(window.confirm('तुम्हाला नक्की डिलीट करायचे आहे का?')) {
       try {
-        const response = await fetch(`${GET_API_URL}/${id}`, {
+        const response = await fetch(`${BASE_LOAN_ACCOUNTS_API}/${id}`, {
           method: 'DELETE'
         });
         if(response.ok) {

@@ -332,7 +332,7 @@ export default function Sidebar({
           <ul className={subMenuContainerClass}>
             <li className={getSubItemClass(activeTab === 'loan' || activeTab === 'loan-process')} onClick={() => handleNavigate('loan-process')}>
               {renderSubDot(activeTab === 'loan' || activeTab === 'loan-process')}
-              <span className="truncate">कर्ज मागणी व वितरण</span>
+              <span className="truncate">कर्ज मागणी, मंजुरी व वितरण</span>
             </li>
             <li className={getSubItemClass(activeTab === 'gold-loan-details')} onClick={() => handleNavigate('gold-loan-details')}>
               {renderSubDot(activeTab === 'gold-loan-details')}

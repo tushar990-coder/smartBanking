@@ -248,6 +248,68 @@ namespace Bhisi.Api.Helpers
         /// Atomically reverses and deletes a LoanDisbursement from either LoanDisbursementsController
         /// or VoucherPostingController (Reject / Delete Pending Voucher).
         /// </summary>
+        /// <summary>
+        /// Reverses all ShareTransactions, linked ShareCertificates (if any), and ShareAccount totals
+        /// associated with a Loan Disbursement VoucherID. Safely handles fractional-only (0-share) transactions
+        /// without touching unrelated certificates.
+        /// </summary>
+        public static async Task ReverseLinkedShareAllotmentsForVoucherAsync(AppDbContext context, int voucherId)
+        {
+            if (voucherId <= 0) return;
+
+            var linkedShareTxns = await context.ShareTransactions
+                .Where(st => st.VoucherId == voucherId)
+                .ToListAsync();
+
+            foreach (var st in linkedShareTxns)
+            {
+                var shAcc = await context.ShareAccounts.FindAsync(st.ShareAccountId);
+                if (shAcc != null)
+                {
+                    shAcc.TotalShareCount = Math.Max(0, shAcc.TotalShareCount - st.NumberOfShares);
+                    shAcc.TotalShareAmount = Math.Max(0m, Math.Round(shAcc.TotalShareAmount - st.Amount, 2, MidpointRounding.AwayFromZero));
+                    context.Entry(shAcc).State = EntityState.Modified;
+                }
+
+                ShareCertificate? matchedCert = null;
+                if (!string.IsNullOrWhiteSpace(st.Narration))
+                {
+                    var certMatch = Regex.Match(st.Narration, @"Cert:\s*([A-Za-z0-9-]+)");
+                    if (certMatch.Success)
+                    {
+                        string certNo = certMatch.Groups[1].Value.Trim();
+                        matchedCert = await context.ShareCertificates
+                            .FirstOrDefaultAsync(c => c.ShareAccountId == st.ShareAccountId && c.CertificateNo == certNo);
+                    }
+                }
+
+                // Only fallback-match by NumberOfShares when full shares were actually issued (never for 0-share fractional txns)
+                if (matchedCert == null && st.NumberOfShares > 0)
+                {
+                    matchedCert = await context.ShareCertificates
+                        .Where(c => c.ShareAccountId == st.ShareAccountId &&
+                                    c.NumberOfShares == st.NumberOfShares &&
+                                    c.IssueDate.Date == st.TransactionDate.Date)
+                        .OrderByDescending(c => c.CertificateId)
+                        .FirstOrDefaultAsync();
+                }
+
+                if (matchedCert != null)
+                {
+                    var certPrints = await context.ShareCertificatePrintHistories
+                        .Where(p => p.CertificateId == matchedCert.CertificateId)
+                        .ToListAsync();
+                    if (certPrints.Any())
+                    {
+                        context.ShareCertificatePrintHistories.RemoveRange(certPrints);
+                    }
+                    context.ShareCertificates.Remove(matchedCert);
+                }
+
+                context.ShareTransactions.Remove(st);
+            }
+        }
+
         public static async Task ReverseAndDeleteDisbursementAsync(
             AppDbContext context,
             LoanDisbursement disbursement,
@@ -289,56 +351,7 @@ namespace Bhisi.Api.Helpers
             // 2. Reverse linked ShareTransactions, ShareCertificates, and ShareAccount totals
             if (vId > 0)
             {
-                var linkedShareTxns = await context.ShareTransactions
-                    .Where(st => st.VoucherId == vId)
-                    .ToListAsync();
-
-                foreach (var st in linkedShareTxns)
-                {
-                    var shAcc = await context.ShareAccounts.FindAsync(st.ShareAccountId);
-                    if (shAcc != null)
-                    {
-                        shAcc.TotalShareCount = Math.Max(0, shAcc.TotalShareCount - st.NumberOfShares);
-                        shAcc.TotalShareAmount = Math.Max(0, shAcc.TotalShareAmount - st.Amount);
-                        context.Entry(shAcc).State = EntityState.Modified;
-                    }
-
-                    ShareCertificate? matchedCert = null;
-                    if (!string.IsNullOrWhiteSpace(st.Narration))
-                    {
-                        var certMatch = Regex.Match(st.Narration, @"Cert:\s*([A-Za-z0-9-]+)");
-                        if (certMatch.Success)
-                        {
-                            string certNo = certMatch.Groups[1].Value.Trim();
-                            matchedCert = await context.ShareCertificates
-                                .FirstOrDefaultAsync(c => c.ShareAccountId == st.ShareAccountId && c.CertificateNo == certNo);
-                        }
-                    }
-
-                    if (matchedCert == null)
-                    {
-                        matchedCert = await context.ShareCertificates
-                            .Where(c => c.ShareAccountId == st.ShareAccountId &&
-                                        c.NumberOfShares == st.NumberOfShares &&
-                                        c.IssueDate.Date == st.TransactionDate.Date)
-                            .OrderByDescending(c => c.CertificateId)
-                            .FirstOrDefaultAsync();
-                    }
-
-                    if (matchedCert != null)
-                    {
-                        var certPrints = await context.ShareCertificatePrintHistories
-                            .Where(p => p.CertificateId == matchedCert.CertificateId)
-                            .ToListAsync();
-                        if (certPrints.Any())
-                        {
-                            context.ShareCertificatePrintHistories.RemoveRange(certPrints);
-                        }
-                        context.ShareCertificates.Remove(matchedCert);
-                    }
-
-                    context.ShareTransactions.Remove(st);
-                }
+                await ReverseLinkedShareAllotmentsForVoucherAsync(context, vId);
             }
 
             // 3. Remove LoanDisbursementDeductions

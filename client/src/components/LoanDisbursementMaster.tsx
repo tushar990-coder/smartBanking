@@ -49,6 +49,16 @@ interface LoanApplication {
     securityDetails?: string;
     securityValue?: number;
     requestedAmount: number;
+    sanctionStatus?: string;
+    sanctionNo?: string;
+    sanctionDate?: string;
+    resolutionNo?: string;
+    sanctionedAmount?: number;
+    sanctionedInterestRate?: number;
+    sanctionedDurationMonths?: number;
+    sanctionedNoOfInstallments?: number;
+    sanctionedInstallmentAmount?: number;
+    sanctionExpiryDate?: string;
     interestRate: number;
     durationMonths: number;
     installmentFrequency: string;
@@ -260,7 +270,41 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
     // Limits and member specific data
     const maxShareLimit = 10000;
     const [memberShareBalance, setMemberShareBalance] = useState(0);
-    const [nextShareConfig, setNextShareConfig] = useState<{ nextCertificateNo: string; nextFromShareNo: number; nextMemberCode?: string; faceValue?: number }>({ nextCertificateNo: 'CERT-2026-00001', nextFromShareNo: 1, nextMemberCode: '', faceValue: 100 });
+    const [isShareManuallyEdited, setIsShareManuallyEdited] = useState<boolean>(false);
+    const [isEditingTotalDeduction, setIsEditingTotalDeduction] = useState<boolean>(false);
+    const [totalDeductionDraft, setTotalDeductionDraft] = useState<string>('');
+    const [nextShareConfig, setNextShareConfig] = useState<{
+        nextCertificateNo: string;
+        nextFromShareNo: number;
+        nextMemberCode?: string;
+        faceValue?: number;
+        requireMultipleOfFaceValue?: boolean;
+        shareCapitalLedgerID?: number;
+        shareCapitalLedgerName?: string;
+    }>({ nextCertificateNo: 'CERT-2026-00001', nextFromShareNo: 1, nextMemberCode: '', faceValue: 100, requireMultipleOfFaceValue: false });
+
+    const shareCapitalLedger = useMemo(() => {
+        if (!allLedgers || allLedgers.length === 0) return undefined;
+        if (nextShareConfig.shareCapitalLedgerID && Number(nextShareConfig.shareCapitalLedgerID) > 0) {
+            const byConfig = allLedgers.find(l => Number(l.ledgerID) === Number(nextShareConfig.shareCapitalLedgerID));
+            if (byConfig) return byConfig;
+        }
+        return (
+            allLedgers.find(l => l.accountType === 'Share Capital') ||
+            allLedgers.find(l => {
+                const n = (l.ledgerName || '').toLowerCase();
+                return n.includes('share') || n.includes('भाग') || n.includes('शेअर') || n.includes('भांडवल');
+            })
+        );
+    }, [allLedgers, nextShareConfig.shareCapitalLedgerID]);
+
+    const isShareLedgerEntry = (ledgerID?: number, ledgerName?: string): boolean => {
+        if (shareCapitalLedger && Number(ledgerID) === Number(shareCapitalLedger.ledgerID)) return true;
+        const ledgerObj = ledgerID ? allLedgers.find(l => Number(l.ledgerID) === Number(ledgerID)) : undefined;
+        if (ledgerObj?.accountType === 'Share Capital') return true;
+        const name = (ledgerName || ledgerObj?.ledgerName || '').toLowerCase();
+        return name.includes('share') || name.includes('भाग') || name.includes('शेअर');
+    };
 
     // Automatic System-Generated Loan Account Number and Legacy Number state
     const [autoLoanAccountNo, setAutoLoanAccountNo] = useState<string>('');
@@ -269,6 +313,11 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
         loanAccountNo: '',
         installmentFrequency: "मासिक"
     });
+
+    const deductionLedgerOptions = useMemo(
+        () => allLedgers.map(l => ({ value: l.ledgerID.toString(), label: `${l.ledgerID} - ${l.ledgerName}` })),
+        [allLedgers]
+    );
 
     const formContainerRef = useRef<HTMLDivElement>(null);
 
@@ -358,29 +407,49 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
     const [sourceType, setSourceType] = useState<'Draft' | 'Application' | 'ExistingAccount'>('Application');
     const [selectedSourceId, setSelectedSourceId] = useState<number | ''>('');
 
+    const resolveAppSanctionedAmount = (a: any): number => {
+        if (!a) return 0;
+        const sAmt = Number(a.sanctionedAmount ?? a.SanctionedAmount ?? 0);
+        return sAmt > 0 ? sAmt : Number(a.requestedAmount ?? a.RequestedAmount ?? 0);
+    };
+
     useEffect(() => {
         if (draftApplication && !editingId && !editingDisbursement) {
             setSourceType('Draft');
             setSelectedSourceId('');
-            
-            setAlreadyDisbursedAmount(0);
-            setPendingSanctionedLimit(draftApplication.requestedAmount || 0);
-            setCurrentTrancheNo(1);
+            const effSanctioned = resolveAppSanctionedAmount(draftApplication);
+            const alreadyDisb = Number(draftApplication.totalDisbursedAmount || 0);
+            const effPending = draftApplication.pendingSanctionedAmount !== undefined && draftApplication.pendingSanctionedAmount > 0
+                ? Number(draftApplication.pendingSanctionedAmount)
+                : Math.max(0, effSanctioned - alreadyDisb);
+            const effRate = Number(draftApplication.sanctionedInterestRate || draftApplication.interestRate || 0);
+            const effMonths = Number(draftApplication.sanctionedDurationMonths || draftApplication.durationMonths || 12);
+            const effInstCount = Number(draftApplication.sanctionedNoOfInstallments || draftApplication.noOfInstallments || effMonths);
+            const effInstAmt = Number(draftApplication.sanctionedInstallmentAmount || draftApplication.installmentAmount || 0);
+
+            setAlreadyDisbursedAmount(alreadyDisb);
+            setPendingSanctionedLimit(effPending);
+            setCurrentTrancheNo((Number(draftApplication.disbursementCount) || 0) + 1);
 
             const currentDisbDate = activeBusinessDate || new Date().toISOString().split('T')[0];
+            const firstDue = new Date(currentDisbDate);
+            firstDue.setMonth(firstDue.getMonth() + 1);
+            const firstDueStr = firstDue.toISOString().split('T')[0];
 
             setFormData(prev => ({
                 ...prev,
                 disbursementDate: prev.disbursementDate || currentDisbDate,
-                sanctionedAmount: draftApplication.requestedAmount,
-                disbursementAmount: draftApplication.requestedAmount,
-                netAmountPaid: draftApplication.requestedAmount
+                sanctionedAmount: effSanctioned,
+                disbursementAmount: effPending,
+                netAmountPaid: effPending
             }));
             
+            setIsShareManuallyEdited(false);
             fetchCustomerShareBalance(draftApplication.customerID || draftApplication.customer?.customerID);
 
             setNewAccountData({
                 loanAccountID: Number((draftApplication as any).linkedLoanAccountID) || 0,
+                loanApplicationID: draftApplication.loanApplicationID || (draftApplication as any).loanApplicationId,
                 customerID: draftApplication.customerID || (draftApplication as any).customer?.customerID || null,
                 memberID: draftApplication.memberID || null,
                 coCustomerID: draftApplication.coCustomerID || null,
@@ -390,20 +459,23 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                 securityDetails: draftApplication.securityDetails ? String(draftApplication.securityDetails).slice(0, 500) : undefined,
                 securityValue: Number(draftApplication.securityValue) || 0,
                 loanRateID: draftApplication.loanRateID,
-                sanctionedAmount: draftApplication.requestedAmount,
-                interestRate: draftApplication.interestRate,
-                durationMonths: draftApplication.durationMonths,
-                noOfInstallments: Number(draftApplication.noOfInstallments) || 0,
-                installmentAmount: Number(draftApplication.installmentAmount) || 0,
+                sanctionedAmount: effSanctioned,
+                interestRate: effRate,
+                durationMonths: effMonths,
+                noOfInstallments: effInstCount,
+                installmentAmount: effInstAmt,
                 installmentFrequency: draftApplication.installmentFrequency || 'मासिक',
                 openingDate: currentDisbDate,
-                firstInstallmentDate: draftApplication.firstInstallmentDate,
+                firstInstallmentDate: draftApplication.firstInstallmentDate && draftApplication.firstInstallmentDate >= currentDisbDate
+                    ? draftApplication.firstInstallmentDate
+                    : firstDueStr,
                 maturityDate: draftApplication.maturityDate,
                 status: "Active",
                 loanAccountNo: 'AUTO'
             });
             fetchNextLoanAccountNo(draftApplication.branchID || initialBranchId, draftApplication.loanRateID);
         } else if (editingDisbursement && draftApplication && (!editingId || editingId === editingDisbursement.loanDisbursementID)) {
+            const effSanctioned = resolveAppSanctionedAmount(draftApplication);
             setEditingId(editingDisbursement.loanDisbursementID);
             setSourceType('Draft');
             setSelectedSourceId('');
@@ -414,9 +486,9 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                 loanAccountID: editingDisbursement.loanAccountID,
                 disbursementDate: new Date(editingDisbursement.disbursementDate).toISOString().split('T')[0],
                 paymentMode: editingDisbursement.paymentMode || 'Cash',
-                sanctionedAmount: draftApplication.requestedAmount,
-                disbursementAmount: editingDisbursement.disbursementAmount || draftApplication.requestedAmount,
-                netAmountPaid: editingDisbursement.netAmountPaid || draftApplication.requestedAmount,
+                sanctionedAmount: effSanctioned,
+                disbursementAmount: editingDisbursement.disbursementAmount || effSanctioned,
+                netAmountPaid: editingDisbursement.netAmountPaid || effSanctioned,
                 bankAccountLedgerID: editingDisbursement.bankAccountLedgerID,
                 chequeNo: editingDisbursement.chequeNo,
                 transferToSavingAccountNo: editingDisbursement.transferToSavingAccountNo,
@@ -427,12 +499,14 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                 ledgerID: d.ledgerID,
                 amount: d.amount
             })) || [];
+            setIsShareManuallyEdited(true);
             setDeductions(deds);
 
             fetchCustomerShareBalance(draftApplication.customerID || draftApplication.customer?.customerID);
 
             setNewAccountData({
                 loanAccountID: editingDisbursement.loanAccountID,
+                loanApplicationID: draftApplication.loanApplicationID || (draftApplication as any).loanApplicationId,
                 customerID: draftApplication.customerID || (draftApplication as any).customer?.customerID || null,
                 memberID: draftApplication.memberID,
                 coCustomerID: draftApplication.coCustomerID || null,
@@ -440,11 +514,11 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                 guarantor1CustomerID: draftApplication.guarantor1CustomerID || null,
                 guarantor2CustomerID: draftApplication.guarantor2CustomerID || null,
                 loanRateID: draftApplication.loanRateID,
-                sanctionedAmount: draftApplication.requestedAmount,
-                interestRate: draftApplication.interestRate,
-                durationMonths: draftApplication.durationMonths,
-                noOfInstallments: draftApplication.noOfInstallments || 0,
-                installmentAmount: draftApplication.installmentAmount || 0,
+                sanctionedAmount: effSanctioned,
+                interestRate: Number(draftApplication.sanctionedInterestRate || draftApplication.interestRate || 0),
+                durationMonths: Number(draftApplication.sanctionedDurationMonths || draftApplication.durationMonths || 12),
+                noOfInstallments: Number(draftApplication.sanctionedNoOfInstallments || draftApplication.noOfInstallments || 0),
+                installmentAmount: Number(draftApplication.sanctionedInstallmentAmount || draftApplication.installmentAmount || 0),
                 installmentFrequency: draftApplication.installmentFrequency || 'मासिक',
                 openingDate: formData.disbursementDate || new Date().toISOString().split('T')[0],
                 firstInstallmentDate: draftApplication.firstInstallmentDate,
@@ -509,6 +583,7 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                     loanInstallmentType: d.loanInstallmentType || 'कर्जावरती'
                 });
 
+                setIsShareManuallyEdited(true);
                 if (d.deductions && d.deductions.length > 0) {
                     setDeductions(d.deductions.map((ded: any) => ({
                         ledgerID: ded.ledgerID,
@@ -678,9 +753,10 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
             // Pending applications are pre-filtered and enriched directly by the server
             const appsList = Array.isArray(appRes.data) ? appRes.data : [];
             const availableApps = appsList.filter((a: any) => {
+                const effSanc = resolveAppSanctionedAmount(a);
                 const pending = a.pendingSanctionedAmount !== undefined
                     ? a.pendingSanctionedAmount
-                    : Math.max(0, (a.requestedAmount || 0) - (a.totalDisbursedAmount || 0));
+                    : Math.max(0, effSanc - (a.totalDisbursedAmount || 0));
                 return pending > 0;
             });
             setApplications(availableApps);
@@ -719,32 +795,38 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
         }
     };
 
-    // Calculate dynamic shares when share percent or sanctioned amount changes
+    // Calculate dynamic shares when share percent or sanctioned amount changes (respecting manual user override!)
     useEffect(() => {
-        if (!allLedgers || allLedgers.length === 0) return;
-        const shareLedger = allLedgers.find(l => l.accountType === 'Share Capital') || 
-                            allLedgers.find(l => l.ledgerName && (l.ledgerName.includes('Share') || l.ledgerName.includes('भाग') || l.ledgerName.includes('भांडवल')));
-        if (shareLedger && formData.disbursementAmount) {
-            let calculatedShare = (formData.disbursementAmount || 0) * (sharePercent / 100);
-            
-            if (memberShareBalance + calculatedShare > maxShareLimit) {
-                calculatedShare = maxShareLimit - memberShareBalance;
-                if (calculatedShare < 0) calculatedShare = 0;
-            }
+        if (isShareManuallyEdited || isPassingMode || editingId) return;
+        if (!shareCapitalLedger || !formData.disbursementAmount) return;
 
-            setDeductions(prev => {
-                const existingShareIndex = prev.findIndex(d => d.ledgerID === shareLedger.ledgerID);
-                if (existingShareIndex !== -1) {
-                    const next = [...prev];
-                    next[existingShareIndex].amount = calculatedShare;
-                    return next;
-                } else if (calculatedShare > 0) {
-                    return [...prev, { ledgerID: shareLedger.ledgerID, amount: calculatedShare, ledgerName: shareLedger.ledgerName }];
-                }
-                return prev;
-            });
+        const activeFaceVal = Number(nextShareConfig.faceValue) > 0 ? Number(nextShareConfig.faceValue) : 100;
+        const requireMultiple = Boolean(nextShareConfig.requireMultipleOfFaceValue);
+        let calculatedShare = (formData.disbursementAmount || 0) * (sharePercent / 100);
+
+        if (memberShareBalance + calculatedShare > maxShareLimit) {
+            calculatedShare = maxShareLimit - memberShareBalance;
+            if (calculatedShare < 0) calculatedShare = 0;
         }
-    }, [sharePercent, formData.disbursementAmount, memberShareBalance, allLedgers]);
+
+        if (requireMultiple && calculatedShare > 0 && activeFaceVal > 0) {
+            calculatedShare = Math.floor(calculatedShare / activeFaceVal) * activeFaceVal;
+        } else {
+            calculatedShare = Math.round(calculatedShare * 100) / 100;
+        }
+
+        setDeductions(prev => {
+            const existingShareIndex = prev.findIndex(d => Number(d.ledgerID) === Number(shareCapitalLedger.ledgerID));
+            if (existingShareIndex !== -1) {
+                const next = [...prev];
+                next[existingShareIndex] = { ...next[existingShareIndex], amount: calculatedShare };
+                return next;
+            }
+            // Always keep the Share Capital row available (even when auto-calculated is ₹0 due to >= ₹10,000 balance)
+            // so the user can directly enter any manual share amount!
+            return [{ ledgerID: shareCapitalLedger.ledgerID, amount: calculatedShare, ledgerName: shareCapitalLedger.ledgerName }, ...prev];
+        });
+    }, [sharePercent, formData.disbursementAmount, memberShareBalance, shareCapitalLedger, nextShareConfig.faceValue, nextShareConfig.requireMultipleOfFaceValue, isShareManuallyEdited, isPassingMode, editingId]);
 
     // Recalculate net amount whenever deductions or disbursement amount changes
     useEffect(() => {
@@ -854,13 +936,17 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                     calculatedFirstInstDate = dDate.toISOString().split('T')[0];
                 }
 
-                sancAmount = app.requestedAmount;
+                sancAmount = resolveAppSanctionedAmount(app);
                 memberId = app.memberID || 0;
                 customerId = app.customerID || app.customer?.customerID || 0;
                 
                 alreadyDisb = app.totalDisbursedAmount || 0;
                 pendingLimit = app.pendingSanctionedAmount !== undefined ? app.pendingSanctionedAmount : Math.max(0, sancAmount - alreadyDisb);
                 trancheNo = (app.disbursementCount || 0) + 1;
+
+                if (app.sanctionExpiryDate && String(app.sanctionExpiryDate).split('T')[0] < currentDisbDate && alreadyDisb === 0) {
+                    setErrorMessage(`सूचना: या अर्जाची मंजुरी वैधता दि. ${formatDateSafe(app.sanctionExpiryDate)} रोजी संपलेली आहे. कृपया पडताळणी करूनच वाटप करा.`);
+                }
 
                 setAlreadyDisbursedAmount(alreadyDisb);
                 setPendingSanctionedLimit(pendingLimit);
@@ -878,11 +964,11 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                     securityDetails: app.securityDetails ? String(app.securityDetails).slice(0, 500) : undefined,
                     securityValue: Number(app.securityValue) || 0,
                     loanRateID: app.loanRateID,
-                    sanctionedAmount: app.requestedAmount,
-                    interestRate: app.interestRate,
-                    durationMonths: app.durationMonths,
-                    noOfInstallments: Number(app.noOfInstallments) || 0,
-                    installmentAmount: Number(app.installmentAmount) || 0,
+                    sanctionedAmount: sancAmount,
+                    interestRate: Number(app.sanctionedInterestRate || app.interestRate),
+                    durationMonths: Number(app.sanctionedDurationMonths || app.durationMonths),
+                    noOfInstallments: Number(app.sanctionedNoOfInstallments || app.noOfInstallments) || 0,
+                    installmentAmount: Number(app.sanctionedInstallmentAmount || app.installmentAmount) || 0,
                     installmentFrequency: app.installmentFrequency || 'मासिक',
                     openingDate: currentDisbDate,
                     firstInstallmentDate: calculatedFirstInstDate,
@@ -972,6 +1058,7 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
             }
         }
 
+        setIsShareManuallyEdited(false);
         fetchCustomerShareBalance(customerId);
         setDeductions([]);
     };
@@ -1037,10 +1124,22 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
     };
 
     const removeDeductionRow = (index: number) => {
+        const targetRow = deductions[index];
+        if (targetRow && isShareLedgerEntry(targetRow.ledgerID, targetRow.ledgerName)) {
+            setIsShareManuallyEdited(true);
+        }
         setDeductions(prev => prev.filter((_, i) => i !== index));
     };
 
     const handleDeductionChange = (index: number, field: string, value: any) => {
+        const currentRow = deductions[index];
+        const nextLedgerId = field === 'ledgerID' ? Number(value) : currentRow?.ledgerID;
+        const nextLedgerName = field === 'ledgerID'
+            ? allLedgers.find(l => Number(l.ledgerID) === Number(value))?.ledgerName
+            : currentRow?.ledgerName;
+        if (isShareLedgerEntry(currentRow?.ledgerID, currentRow?.ledgerName) || isShareLedgerEntry(nextLedgerId, nextLedgerName)) {
+            setIsShareManuallyEdited(true);
+        }
         setDeductions(prev => {
             const next = [...prev];
             next[index] = { ...next[index], [field]: value };
@@ -1225,6 +1324,7 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
             amount: ded.amount,
             ledgerName: ded.ledgerName || allLedgers.find(l => l.ledgerID === ded.ledgerID)?.ledgerName
         })) || [];
+        setIsShareManuallyEdited(true);
         setDeductions(deds);
         
         setShowListModal(false);
@@ -1241,6 +1341,7 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
         setPendingSanctionedLimit(0);
         setCurrentTrancheNo(1);
         setDeductions([]);
+        setIsShareManuallyEdited(false);
         setMemberShareBalance(0);
         setNewAccountData({});
         setScheduleData([]);
@@ -1615,22 +1716,25 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
     const applicationSelectOptions: SearchableSelectOption[] = useMemo(() => {
         return applications
             .filter(a => {
+                const effSanc = resolveAppSanctionedAmount(a);
                 const pending = a.pendingSanctionedAmount !== undefined
                     ? a.pendingSanctionedAmount
-                    : ((a.requestedAmount || 0) - (a.totalDisbursedAmount || 0));
+                    : (effSanc - (a.totalDisbursedAmount || 0));
                 return pending > 0;
             })
             .map(a => {
+                const effSanc = resolveAppSanctionedAmount(a);
                 const borrower = a.customer;
                 const name = borrower ? `${borrower.firstName || ''} ${borrower.lastName || ''}`.trim() : (a.customerID ? `ग्राहक #${a.customerID}` : 'अर्जदार');
                 const cif = a.customer?.cifNo ? ` [CIF: ${a.customer.cifNo}]` : '';
                 const schemeName = a.loanRate?.shortName || a.loanRate?.loanType ? ` - ${a.loanRate.shortName ? `${a.loanRate.shortName} (${a.loanRate.loanType})` : a.loanRate.loanType}` : '';
+                const resTag = a.resolutionNo ? ` [ठराव: ${a.resolutionNo}]` : (a.sanctionNo ? ` [${a.sanctionNo}]` : '');
                 const trancheTag = (a.disbursementCount || 0) > 0
                     ? ` [टप्पा ${(a.disbursementCount || 0) + 1} | शिल्लक: ₹${(a.pendingSanctionedAmount || 0).toLocaleString('en-IN')}]`
-                    : ` - मंजूर: ₹${(a.requestedAmount || 0).toLocaleString('en-IN')}`;
+                    : ` - मंजूर: ₹${effSanc.toLocaleString('en-IN')}`;
                 return {
                     value: a.loanApplicationID.toString(),
-                    label: `${name} (${a.applicationNo || a.loanApplicationID})${schemeName}${trancheTag}${cif}`
+                    label: `${name} (${a.applicationNo || a.loanApplicationID})${resTag}${schemeName}${trancheTag}${cif}`
                 };
             });
     }, [applications]);
@@ -1668,6 +1772,29 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
     }, [accounts, editingId, selectedSourceId]);
 
     const totalDeductionsAmount = Array.isArray(deductions) ? deductions.reduce((sum, d) => sum + (parseFloat(d.amount as any) || 0), 0) : 0;
+    const nonShareDeductionsAmount = Array.isArray(deductions)
+        ? deductions
+            .filter(d => !isShareLedgerEntry(d.ledgerID, d.ledgerName))
+            .reduce((sum, d) => sum + (parseFloat(d.amount as any) || 0), 0)
+        : 0;
+
+    const handleTotalDeductionsChange = (rawVal: string) => {
+        setTotalDeductionDraft(rawVal);
+        if (isPassingMode) return;
+        const parsed = rawVal === '' ? 0 : Math.max(0, parseFloat(rawVal) || 0);
+        const targetShareAmt = Math.max(0, Math.round((parsed - nonShareDeductionsAmount) * 100) / 100);
+        setIsShareManuallyEdited(true);
+        setDeductions(prev => {
+            const shareIdx = prev.findIndex(d => isShareLedgerEntry(d.ledgerID, d.ledgerName));
+            if (shareIdx !== -1) {
+                return prev.map((d, idx) => idx === shareIdx ? { ...d, amount: targetShareAmt } : d);
+            }
+            if (shareCapitalLedger) {
+                return [{ ledgerID: shareCapitalLedger.ledgerID, amount: targetShareAmt, ledgerName: shareCapitalLedger.ledgerName }, ...prev];
+            }
+            return prev;
+        });
+    };
     const isExceedingPendingLimit = Boolean((formData.disbursementAmount || 0) > (pendingSanctionedLimit > 0 ? pendingSanctionedLimit : (formData.sanctionedAmount || 0)));
 
     return (
@@ -1967,12 +2094,25 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                                         )}
                                     </div>
                                     {sourceType === 'Draft' ? (
-                                        <input 
-                                            type="text" 
-                                            value={draftApplication ? `मसुदा: ₹${draftApplication.requestedAmount}` : 'कोणताही मसुदा उपलब्ध नाही'} 
-                                            readOnly 
-                                            className={`${inputClass} bg-slate-100 font-bold`} 
-                                        />
+                                        <div className="flex gap-1.5 items-center">
+                                            <input 
+                                                type="text" 
+                                                value={draftApplication ? `मंजूर अर्ज: ${draftApplication.applicationNo || ''} ${draftApplication.resolutionNo ? `(ठराव: ${draftApplication.resolutionNo})` : ''} — मंजूर: ₹${resolveAppSanctionedAmount(draftApplication).toLocaleString('en-IN')}` : 'कोणताही मंजूर अर्ज निवडलेला नाही'} 
+                                                readOnly 
+                                                className={`${inputClass} bg-emerald-50/60 border-emerald-300 font-bold text-emerald-950`} 
+                                            />
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    setSourceType('Application');
+                                                    fetchDropdowns(selectedBranchId);
+                                                }}
+                                                className="px-2.5 h-[30px] bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-sm text-[10px] font-bold text-slate-700 shrink-0 cursor-pointer"
+                                                title="इतर मंजूर अर्ज निवडा"
+                                            >
+                                                यादीतून निवडा
+                                            </button>
+                                        </div>
                                     ) : (
                                         <SearchableSelect 
                                             options={sourceType === 'Application' ? applicationSelectOptions : existingAccountSelectOptions}
@@ -2211,7 +2351,10 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                                         <input 
                                             type="number" 
                                             value={sharePercent || ''} 
-                                            onChange={(e) => setSharePercent(e.target.value === '' ? 0 : parseFloat(e.target.value) || 0)} 
+                                            onChange={(e) => {
+                                                setIsShareManuallyEdited(false);
+                                                setSharePercent(e.target.value === '' ? 0 : parseFloat(e.target.value) || 0);
+                                            }} 
                                             onFocus={(e) => e.target.select()} 
                                             step="0.01" 
                                             min="0"
@@ -2220,13 +2363,27 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                                     </div>
 
                                     <div>
-                                        <label className={labelClass}>एकूण कपात (Deductions)</label>
-                                        <input 
-                                            type="text" 
-                                            disabled 
-                                            value={`₹${totalDeductionsAmount.toFixed(2)}`} 
-                                            className={`${inputClass} bg-red-50 text-red-700 font-bold font-mono border-red-200`} 
-                                        />
+                                        <label className={labelClass}>एकूण कपात (Deductions ₹)</label>
+                                        <div className="relative">
+                                            <span className="absolute left-2 top-1/2 -translate-y-1/2 text-red-700 font-bold text-[11px] pointer-events-none">₹</span>
+                                            <input 
+                                                type="number"
+                                                disabled={isPassingMode}
+                                                min={nonShareDeductionsAmount}
+                                                step="0.01"
+                                                value={isEditingTotalDeduction ? totalDeductionDraft : (totalDeductionsAmount === 0 ? '0' : String(Math.round(totalDeductionsAmount * 100) / 100))}
+                                                onFocus={(e) => {
+                                                    setIsEditingTotalDeduction(true);
+                                                    setTotalDeductionDraft(totalDeductionsAmount > 0 ? String(Math.round(totalDeductionsAmount * 100) / 100) : '');
+                                                    e.target.select();
+                                                }}
+                                                onChange={(e) => handleTotalDeductionsChange(e.target.value)}
+                                                onBlur={() => setIsEditingTotalDeduction(false)}
+                                                placeholder="0.00"
+                                                title="थेट शेअर/एकूण कपात रक्कम (₹) प्रविष्ट करा — कपात यादी व निव्वळ अदा रक्कम आपोआप अपडेट होईल"
+                                                className={`${inputClass} pl-5 bg-red-50/70 focus:bg-white text-red-700 font-bold font-mono border-red-300`} 
+                                            />
+                                        </div>
                                     </div>
 
                                     <div>
@@ -2262,7 +2419,7 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                                         {deductions.map((deduction, index) => {
                                             const currentLedger = allLedgers.find(l => l.ledgerID === deduction.ledgerID);
                                             const ledgerDisplayName = currentLedger ? `${currentLedger.ledgerID} - ${currentLedger.ledgerName}` : (deduction.ledgerName || `खाते क्र. ${deduction.ledgerID}`);
-                                            const isFirstAutoDeduction = index === 0;
+                                            const isFirstAutoDeduction = index === 0 && Number(deduction.ledgerID) > 0 && Boolean(shareCapitalLedger) && Number(deduction.ledgerID) === Number(shareCapitalLedger?.ledgerID);
 
                                             return (
                                                 <div key={index} className="flex gap-1.5 items-center animate-fadeIn">
@@ -2282,7 +2439,7 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                                                             </div>
                                                         ) : (
                                                             <SearchableSelect 
-                                                                options={allLedgers.map(l => ({ value: l.ledgerID.toString(), label: `${l.ledgerID} - ${l.ledgerName}` }))}
+                                                                options={deductionLedgerOptions}
                                                                 value={deduction.ledgerID ? deduction.ledgerID.toString() : ''}
                                                                 onChange={(e: any) => handleDeductionChange(index, 'ledgerID', parseInt(e.target.value, 10))}
                                                                 placeholder="-- कपात खाते निवडा --" 
@@ -2336,29 +2493,75 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
 
                                 {/* Auto Share Allocation Ribbon */}
                                 {(() => {
-                                    const shareDeductionItem = deductions.find(d => {
-                                        const name = (d.ledgerName || allLedgers.find(l => l.ledgerID === d.ledgerID)?.ledgerName || '').toLowerCase();
-                                        return name.includes('share') || name.includes('भाग') || name.includes('शेअर');
-                                    });
+                                    const shareDeductionItem = deductions.find(d => isShareLedgerEntry(d.ledgerID, d.ledgerName));
                                     
                                     const shareAmt = shareDeductionItem ? (parseFloat(shareDeductionItem.amount as any) || 0) : 0;
                                     const activeShareFaceValue = Number(nextShareConfig.faceValue) > 0 ? Number(nextShareConfig.faceValue) : 100;
+                                    const requireMultiple = Boolean(nextShareConfig.requireMultipleOfFaceValue);
                                     const qty = Math.floor(shareAmt / activeShareFaceValue);
+                                    const wholeAmt = Math.round(qty * activeShareFaceValue * 100) / 100;
+                                    const fractionalAmt = Math.round((shareAmt - wholeAmt) * 100) / 100;
+                                    const hasFractional = fractionalAmt > 0.001 && Math.abs(fractionalAmt - activeShareFaceValue) > 0.001;
+                                    const lowerMultiple = wholeAmt;
+                                    const upperMultiple = Math.round((qty + 1) * activeShareFaceValue * 100) / 100;
+                                    const maxDisbAmt = Number(formData.disbursementAmount) || 0;
                                     const appObj = applications.find(a => a.loanApplicationID === selectedSourceId);
                                     const accObj = accounts.find(a => a.loanAccountID === selectedSourceId);
                                     const applicantMember = appObj?.member || accObj?.member || draftApplication?.member;
+
+                                    const applyShareAmountManual = (targetAmt: number) => {
+                                        if (isPassingMode) return;
+                                        const cleanAmt = Math.max(0, Math.round(targetAmt * 100) / 100);
+                                        setIsShareManuallyEdited(true);
+                                        setDeductions(prev => {
+                                            const targetIdx = prev.findIndex(d => isShareLedgerEntry(d.ledgerID, d.ledgerName));
+                                            if (targetIdx !== -1) {
+                                                return prev.map((d, idx) => idx === targetIdx ? { ...d, amount: cleanAmt } : d);
+                                            }
+                                            if (shareCapitalLedger) {
+                                                return [{ ledgerID: shareCapitalLedger.ledgerID, amount: cleanAmt, ledgerName: shareCapitalLedger.ledgerName }, ...prev];
+                                            }
+                                            return prev;
+                                        });
+                                    };
+
+                                    const applyShareMultipleAmount = (targetAmt: number) => {
+                                        if (!shareDeductionItem || isPassingMode) return;
+                                        applyShareAmountManual(targetAmt);
+                                    };
+
+                                    const rawPercentShareAmt = (() => {
+                                        if (maxDisbAmt <= 0 || sharePercent <= 0) return 0;
+                                        let raw = maxDisbAmt * (sharePercent / 100);
+                                        if (requireMultiple && activeShareFaceValue > 0) {
+                                            raw = Math.floor(raw / activeShareFaceValue) * activeShareFaceValue;
+                                        }
+                                        return Math.round(raw * 100) / 100;
+                                    })();
                                     
-                                    if (shareAmt <= 0 || qty <= 0) {
+                                    if (shareAmt <= 0) {
                                         const isMember = Boolean(applicantMember || memberShareBalance > 0 || appObj?.customer?.memberID || accObj?.customer?.memberID);
                                         if (isMember && memberShareBalance >= maxShareLimit) {
                                             return (
-                                                <div className="p-1.5 bg-emerald-50 border border-emerald-200 rounded text-[10px] text-emerald-900 flex items-center justify-between">
+                                                <div className="p-1.5 bg-emerald-50 border border-emerald-200 rounded text-[10px] text-emerald-900 flex flex-wrap items-center justify-between gap-1.5">
                                                     <span className="font-medium">
-                                                        ✅ सभासदांकडे आधीच पूर्ण शेअर्स भांडवल (₹{memberShareBalance.toLocaleString('en-IN')}) जमा असल्याने नवीन शेअर्स कपात केलेली नाही.
+                                                        ✅ सभासदांकडे आधीच पूर्ण शेअर्स भांडवल (₹{memberShareBalance.toLocaleString('en-IN')}) जमा असल्याने ऑटो-कपात ₹0 ठेवली आहे. हवी असल्यास वरून मॅन्युअल शेअर रक्कम प्रविष्ट करू शकता.
                                                     </span>
-                                                    <span className="text-[9px] bg-emerald-100 text-emerald-800 border border-emerald-300 px-1.5 py-0.2 rounded font-bold font-mono">
-                                                        Regular Member (पूर्ण शेअर्स)
-                                                    </span>
+                                                    <div className="flex items-center gap-1.5 shrink-0">
+                                                        {!isPassingMode && rawPercentShareAmt > 0 && shareCapitalLedger && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => applyShareAmountManual(rawPercentShareAmt)}
+                                                                className="px-2 py-0.5 bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-400 rounded font-bold text-[9.5px] cursor-pointer shadow-2xs transition"
+                                                                title="मर्यादेपेक्षा अधिक मॅन्युअल शेअर कपात लागू करा"
+                                                            >
+                                                                + {sharePercent}% शेअर्स लागू करा (₹{rawPercentShareAmt.toLocaleString('en-IN')})
+                                                            </button>
+                                                        )}
+                                                        <span className="text-[9px] bg-emerald-100 text-emerald-800 border border-emerald-300 px-1.5 py-0.2 rounded font-bold font-mono">
+                                                            Regular Member (पूर्ण शेअर्स)
+                                                        </span>
+                                                    </div>
                                                 </div>
                                             );
                                         }
@@ -2386,19 +2589,26 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                                         );
                                     }
 
-                                    const certNo = nextShareConfig.nextCertificateNo || `CERT-${new Date().getFullYear()}-00001`;
-                                    const fromNo = nextShareConfig.nextFromShareNo || 1;
-                                    const toNo = fromNo + qty - 1;
+                                    const certNo = qty > 0 ? (nextShareConfig.nextCertificateNo || `CERT-${new Date().getFullYear()}-00001`) : '—';
+                                    const fromNo = qty > 0 ? (nextShareConfig.nextFromShareNo || 1) : '—';
+                                    const toNo = qty > 0 ? ((nextShareConfig.nextFromShareNo || 1) + qty - 1) : '—';
 
                                     return (
-                                        <div className="p-2 bg-amber-50/90 border border-amber-200 rounded text-[10.5px] shadow-2xs space-y-1">
+                                        <div className="p-2 bg-amber-50/90 border border-amber-200 rounded text-[10.5px] shadow-2xs space-y-1.5">
                                             <div className="font-bold text-[#5A1A14] flex items-center justify-between border-b border-amber-200 pb-0.5">
                                                 <span className="flex items-center gap-1">
                                                     <Percent className="w-3 h-3 text-[#9A3412]" />
                                                     ऑटो शेअर कपात वाटप (Auto Share Allocation)
                                                 </span>
-                                                <span className="text-[9.5px] bg-amber-100 text-[#5A1A14] px-1.5 py-0.2 rounded font-mono font-bold">
-                                                    ₹{shareAmt.toLocaleString('en-IN')}
+                                                <span className="flex items-center gap-1.5">
+                                                    {memberShareBalance > 0 && (
+                                                        <span className="text-[9.5px] bg-emerald-50 text-emerald-800 border border-emerald-200 px-1.5 py-0.2 rounded font-mono font-semibold">
+                                                            विद्यमान ₹{memberShareBalance.toLocaleString('en-IN')} + नवीन ₹{shareAmt.toLocaleString('en-IN')} = एकूण ₹{(memberShareBalance + shareAmt).toLocaleString('en-IN')}
+                                                        </span>
+                                                    )}
+                                                    <span className="text-[9.5px] bg-amber-100 text-[#5A1A14] px-1.5 py-0.2 rounded font-mono font-bold">
+                                                        ₹{shareAmt.toLocaleString('en-IN')}
+                                                    </span>
                                                 </span>
                                             </div>
                                             <div className="grid grid-cols-3 sm:grid-cols-6 gap-1 text-[9.5px]">
@@ -2412,7 +2622,9 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                                                 </div>
                                                 <div className="bg-white p-1 rounded border border-amber-100">
                                                     <div className="text-gray-400">शेअर्स संख्या</div>
-                                                    <div className="font-bold text-emerald-700">{qty} (₹{activeShareFaceValue} दर)</div>
+                                                    <div className="font-bold text-emerald-700">
+                                                        {qty > 0 ? `${qty} (₹${activeShareFaceValue} दर)` : `0 (अपूर्णांक)`}
+                                                    </div>
                                                 </div>
                                                 <div className="bg-white p-1 rounded border border-amber-100">
                                                     <div className="text-gray-400">सर्टिफिकेट क्र.</div>
@@ -2427,21 +2639,70 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                                                     <div className="font-mono font-bold text-gray-800">{toNo}</div>
                                                 </div>
                                             </div>
+
+                                            {hasFractional && (
+                                                <div className={`p-1.5 rounded border flex flex-wrap items-center justify-between gap-1.5 text-[10px] ${
+                                                    requireMultiple
+                                                        ? 'bg-rose-50 border-rose-300 text-rose-900'
+                                                        : 'bg-sky-50 border-sky-200 text-sky-900'
+                                                }`}>
+                                                    <span className="font-semibold">
+                                                        {requireMultiple
+                                                            ? `⚠️ सक्रिय शेअर योजनेनुसार कपात ₹${activeShareFaceValue.toLocaleString('en-IN')} च्या पूर्ण पटीत अनिवार्य आहे (अपूर्णांक: ₹${fractionalAmt.toLocaleString('en-IN')}).`
+                                                            : qty > 0
+                                                                ? `ℹ️ ${qty} पूर्ण शेअर्स (₹${wholeAmt.toLocaleString('en-IN')}) + ₹${fractionalAmt.toLocaleString('en-IN')} अपूर्णांक भाग भांडवल जमा`
+                                                                : `ℹ️ ₹${shareAmt.toLocaleString('en-IN')} अपूर्णांक भाग भांडवल जमा (पूर्ण शेअर प्रमाणपत्र तयार होणार नाही)`}
+                                                    </span>
+                                                    {!isPassingMode && (
+                                                        <div className="flex items-center gap-1 flex-wrap">
+                                                            <span className="text-[9.5px] opacity-80 font-medium">
+                                                                ₹{activeShareFaceValue.toLocaleString('en-IN')} च्या पटीत करा:
+                                                            </span>
+                                                            {lowerMultiple > 0 && (
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => applyShareMultipleAmount(lowerMultiple)}
+                                                                    className={`px-1.5 py-0.5 rounded font-mono font-bold text-[9.5px] border cursor-pointer transition-colors ${
+                                                                        requireMultiple
+                                                                            ? 'bg-white hover:bg-rose-100 text-rose-800 border-rose-300'
+                                                                            : 'bg-white hover:bg-sky-100 text-sky-800 border-sky-300'
+                                                                    }`}
+                                                                >
+                                                                    ₹{lowerMultiple.toLocaleString('en-IN')}
+                                                                </button>
+                                                            )}
+                                                            {(maxDisbAmt <= 0 || upperMultiple <= maxDisbAmt) && (
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => applyShareMultipleAmount(upperMultiple)}
+                                                                    className={`px-1.5 py-0.5 rounded font-mono font-bold text-[9.5px] border cursor-pointer transition-colors ${
+                                                                        requireMultiple
+                                                                            ? 'bg-white hover:bg-rose-100 text-rose-800 border-rose-300'
+                                                                            : 'bg-white hover:bg-sky-100 text-sky-800 border-sky-300'
+                                                                    }`}
+                                                                >
+                                                                    ₹{upperMultiple.toLocaleString('en-IN')}
+                                                                </button>
+                                                            )}
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            )}
                                         </div>
                                     );
                                 })()}
                             </div>
 
                             {/* Card 4: पेमेंट तपशील व शेरा */}
-                            <div className="bg-white p-2.5 rounded-sm border border-gray-200 border-t-2 border-primary space-y-2 shadow-2xs">
+                            <div className="bg-white p-2.5 rounded-sm border border-gray-200 border-t-2 border-primary space-y-2.5 shadow-2xs">
                                 <div className="flex items-center gap-1.5 border-b border-gray-200 pb-1 h-[24px]">
-                                    <Banknote className="w-3.5 h-3.5 text-primary" />
+                                    <Banknote className="w-3.5 h-3.5 text-primary shrink-0" />
                                     <h2 className="text-xs font-bold text-primary">४. पेमेंट तपशील व शेरा (Payment Execution & Remarks)</h2>
                                 </div>
 
-                                {/* Row 1: Payment Mode & Target Account */}
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                    <div>
+                                {/* Row 1: Payment Mode + Same-height Target Field (Remarks for Cash, Bank GL for Bank/Cheque, Saving A/c for Saving Transfer) */}
+                                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-start">
+                                    <div className={formData.paymentMode === 'Cheque' ? 'sm:col-span-4' : 'sm:col-span-5'}>
                                         <label className={labelClass}>पेमेंट पद्धत (Mode) <span className="text-red-500">*</span></label>
                                         <select 
                                             name="paymentMode" 
@@ -2467,75 +2728,38 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                                         </select>
                                     </div>
 
-                                    <div>
-                                        {formData.paymentMode === 'Cash' && (
-                                            <div>
-                                                <label className={labelClass}>रोख खाते (Cash Ledger)</label>
-                                                <CashLedgerReflectBadge 
-                                                    transactionType="Disbursement" 
-                                                    customTitle="कर्ज वितरण रोख खाते"
-                                                />
-                                            </div>
-                                        )}
+                                    {formData.paymentMode === 'Cash' && (
+                                        <div className="sm:col-span-7">
+                                            <label className={labelClass}>शेरा / टिप (Remarks)</label>
+                                            <input 
+                                                type="text" 
+                                                value={formData.remarks || ''} 
+                                                onChange={(e) => setFormData(p => ({ ...p, remarks: e.target.value }))} 
+                                                placeholder="कर्ज वाटपाबाबत विशेष शेरा..." 
+                                                className={inputClass} 
+                                            />
+                                        </div>
+                                    )}
 
-                                        {(formData.paymentMode === 'Bank' || formData.paymentMode === 'Cheque') && (
+                                    {(formData.paymentMode === 'Bank' || formData.paymentMode === 'Cheque') && (
+                                        <div className={formData.paymentMode === 'Cheque' ? 'sm:col-span-5' : 'sm:col-span-7'}>
+                                            <label className={labelClass}>
+                                                बँक जी.एल. खाते (Bank GL Account) <span className="text-red-500">*</span>
+                                            </label>
                                             <BankLedgerSelect
                                                 name="bankAccountLedgerID"
                                                 ledgers={allLedgers}
                                                 value={formData.bankAccountLedgerID}
                                                 onChange={(id) => setFormData(prev => ({ ...prev, bankAccountLedgerID: id > 0 ? id : undefined }))}
                                                 disabled={isPassingMode}
-                                                showCountBadge
+                                                hideLabel
+                                                className={`${inputClass} flex justify-between items-center text-left cursor-pointer`}
                                             />
-                                        )}
+                                        </div>
+                                    )}
 
-                                        {formData.paymentMode === 'Saving Transfer' && (
-                                            <div>
-                                                <label className={labelClass}>
-                                                    सेव्हिंग खाते नंबर (Saving A/c) <span className="text-red-500">*</span>
-                                                </label>
-                                                <SearchableSelect 
-                                                    name="transferToSavingAccountNo" 
-                                                    value={formData.transferToSavingAccountNo || ''} 
-                                                    onChange={(e: any) => setFormData(p => ({ ...p, transferToSavingAccountNo: e.target.value }))} 
-                                                    options={savingAccountOptions}
-                                                    placeholder="नवीन क्र., जुना क्र. किंवा नावाने शोधा..."
-                                                />
-                                                {/* Selected Saving Account Info preview box */}
-                                                {(() => {
-                                                    if (!formData.transferToSavingAccountNo) return null;
-                                                    const selectedSaving = savingAccounts.find(s => s.accountNo === formData.transferToSavingAccountNo);
-                                                    if (!selectedSaving) return null;
-                                                    const oldAcc = (selectedSaving.oldAccountNo || selectedSaving.legacyAccountNumber || selectedSaving.previousAccountNo || '').toString().trim();
-                                                    const custName = (selectedSaving.customerName || selectedSaving.customerNameEng || selectedSaving.memberName || 'खातेदार').trim();
-                                                    const balance = (Number(selectedSaving.currentBalance) || 0).toLocaleString('en-IN');
-                                                    return (
-                                                        <div className="mt-1 text-[10.5px] bg-emerald-50 text-emerald-900 border border-emerald-300 rounded px-2 py-0.5 flex flex-wrap items-center justify-between gap-1 shadow-2xs animate-in fade-in duration-150">
-                                                            <span className="flex items-center gap-1">
-                                                                <span>✅</span>
-                                                                <strong>{custName}</strong>
-                                                                <span className="text-emerald-800">| नवीन खा. क्र.: <strong className="font-mono">{selectedSaving.accountNo}</strong></span>
-                                                                {oldAcc && (
-                                                                    <span className="bg-amber-100 text-amber-900 font-bold px-1.5 py-0.2 rounded font-mono border border-amber-300 ml-1">
-                                                                        जुना क्र.: {oldAcc}
-                                                                    </span>
-                                                                )}
-                                                            </span>
-                                                            <span className="font-mono text-emerald-800 font-bold">
-                                                                शिल्लक: ₹{balance}
-                                                            </span>
-                                                        </div>
-                                                    );
-                                                })()}
-                                            </div>
-                                        )}
-                                    </div>
-                                </div>
-
-                                {/* Row 2: Cheque No (if applicable) & Remarks */}
-                                <div className={`grid ${formData.paymentMode === 'Cheque' ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'} gap-2`}>
                                     {formData.paymentMode === 'Cheque' && (
-                                        <div>
+                                        <div className="sm:col-span-3">
                                             <label className={labelClass}>चेक नंबर (Cheque No)</label>
                                             <input 
                                                 type="text" 
@@ -2543,11 +2767,64 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                                                 value={formData.chequeNo || ''} 
                                                 onChange={(e) => setFormData(p => ({ ...p, chequeNo: e.target.value }))} 
                                                 placeholder="उदा. 123456"
-                                                className={inputClass} 
+                                                className={`${inputClass} font-mono`} 
                                             />
                                         </div>
                                     )}
 
+                                    {formData.paymentMode === 'Saving Transfer' && (
+                                        <div className="sm:col-span-7">
+                                            <label className={labelClass}>
+                                                बचत खाते क्र. (Saving A/c) <span className="text-red-500">*</span>
+                                            </label>
+                                            <SearchableSelect 
+                                                name="transferToSavingAccountNo" 
+                                                value={formData.transferToSavingAccountNo || ''} 
+                                                onChange={(e: any) => setFormData(p => ({ ...p, transferToSavingAccountNo: e.target.value }))} 
+                                                options={savingAccountOptions}
+                                                placeholder="नवीन क्र., जुना क्र. किंवा नावाने शोधा..."
+                                                className={`${inputClass} flex justify-between items-center text-left cursor-pointer`}
+                                            />
+                                        </div>
+                                    )}
+                                </div>
+
+                                {/* Row 2: Full-width compact Cash Ledger Reflect strip (Cash) or Selected Saving Info + Remarks (Bank/Cheque/Saving) */}
+                                {formData.paymentMode === 'Cash' && (
+                                    <CashLedgerReflectBadge 
+                                        transactionType="Disbursement" 
+                                        customTitle="कर्ज वितरण रोख खाते"
+                                        compact
+                                    />
+                                )}
+
+                                {formData.paymentMode === 'Saving Transfer' && (() => {
+                                    if (!formData.transferToSavingAccountNo) return null;
+                                    const selectedSaving = savingAccounts.find(s => s.accountNo === formData.transferToSavingAccountNo);
+                                    if (!selectedSaving) return null;
+                                    const oldAcc = (selectedSaving.oldAccountNo || selectedSaving.legacyAccountNumber || selectedSaving.previousAccountNo || '').toString().trim();
+                                    const custName = (selectedSaving.customerName || selectedSaving.customerNameEng || selectedSaving.memberName || 'खातेदार').trim();
+                                    const balance = (Number(selectedSaving.currentBalance) || 0).toLocaleString('en-IN');
+                                    return (
+                                        <div className="text-[11px] bg-emerald-50 text-emerald-900 border border-emerald-300 rounded px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 shadow-2xs animate-in fade-in duration-150">
+                                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+                                                <span>✅</span>
+                                                <strong className="truncate">{custName}</strong>
+                                                <span className="text-emerald-800">| खा. क्र.: <strong className="font-mono">{selectedSaving.accountNo}</strong></span>
+                                                {oldAcc && (
+                                                    <span className="bg-amber-100 text-amber-900 font-bold px-1.5 py-0.2 rounded font-mono border border-amber-300">
+                                                        जुना क्र.: {oldAcc}
+                                                    </span>
+                                                )}
+                                            </div>
+                                            <span className="font-mono text-emerald-800 font-bold whitespace-nowrap">
+                                                शिल्लक: ₹{balance}
+                                            </span>
+                                        </div>
+                                    );
+                                })()}
+
+                                {formData.paymentMode !== 'Cash' && (
                                     <div>
                                         <label className={labelClass}>शेरा / टिप (Remarks)</label>
                                         <input 
@@ -2558,7 +2835,7 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                                             className={inputClass} 
                                         />
                                     </div>
-                                </div>
+                                )}
                             </div>
                         </div>
                     </div>

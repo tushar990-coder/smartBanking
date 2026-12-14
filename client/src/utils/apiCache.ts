@@ -1,5 +1,6 @@
 import axios, { AxiosRequestConfig, AxiosResponse } from 'axios';
 import { beginTrackedNetworkLoad } from './loadingTracker';
+import { getStoredAuthUser, getStoredAuthUserRaw, getStoredBranchId } from './authStorage';
 
 interface CacheEntry {
   data: any;
@@ -40,16 +41,18 @@ const CACHEABLE_PATTERNS: Array<{ pattern: RegExp; ttl: number; group: string }>
   { pattern: /^\/api\/rdaccounts(\?.*)?$/i, ttl: 90 * 1000, group: 'rdaccounts' },
   { pattern: /^\/api\/pigmyaccounts(\?.*)?$/i, ttl: 90 * 1000, group: 'pigmyaccounts' },
   { pattern: /^\/api\/investmentaccounts(\?.*)?$/i, ttl: 90 * 1000, group: 'investmentaccounts' },
+  { pattern: /^\/api\/loancollections\/fee-ledgers(\?.*)?$/i, ttl: 5 * 60 * 1000, group: 'feeledgers' },
+  { pattern: /^\/api\/loanaccounts\?.*lightweight=true.*$/i, ttl: 60 * 1000, group: 'loanaccounts' },
+  { pattern: /^\/api\/loanapplications\/pending-(sanctions|disbursements)(\?.*)?$/i, ttl: 30 * 1000, group: 'loanapplications' },
   { pattern: /^\/api\/dashboard(\?.*)?$/i, ttl: 45 * 1000, group: 'dashboard' },
   { pattern: /^\/api\/reports\/(customer360|member360)\/.*$/i, ttl: 45 * 1000, group: 'customer360' },
 ];
 
 function getActiveBranchContextKey(): string {
   try {
-    const globalBranch = localStorage.getItem('globalBranchId') || '';
-    const savedUser = sessionStorage.getItem('bhisi_user') || localStorage.getItem('bhisi_user');
-    if (savedUser) {
-      const parsed = JSON.parse(savedUser);
+    const globalBranch = getStoredBranchId();
+    const parsed = getStoredAuthUser();
+    if (parsed) {
       return `b:${parsed?.branchID || 1}_gb:${globalBranch}_dt:${parsed?.businessDate || ''}`;
     }
     return `gb:${globalBranch}`;
@@ -320,26 +323,59 @@ export function invalidateApiCache(urlOrGroup?: string): void {
       }
     }
   }
+  // Loan module targeted invalidations (do NOT wipe /api/customers or /api/ledgers on routine loan collections!)
+  if (
+    target.includes('loancollection') ||
+    target.includes('loanaccount') ||
+    target.includes('loanapplication') ||
+    target.includes('loandisbursement') ||
+    target.includes('loaninterest') ||
+    target.includes('loanbulkcharge') ||
+    target.includes('demandrecovery') ||
+    target.includes('goldloandetail') ||
+    target.includes('loancollateral')
+  ) {
+    for (const key of Array.from(memoryCache.keys())) {
+      if (
+        key.includes('/api/loanaccounts') ||
+        key.includes('/api/loanapplications') ||
+        key.includes('/api/loandisbursements') ||
+        key.includes('/api/loancollections/today-summary') ||
+        key.includes('/api/dashboard') ||
+        key.includes('/api/savingaccounts') ||
+        key.includes('/api/pigmyaccounts') ||
+        (target.includes('loandisbursement') && (key.includes('/api/members') || key.includes('/api/shareaccounts/nextshareconfig')))
+      ) {
+        memoryCache.delete(key);
+      }
+    }
+  }
+  if (target.includes('loanrate')) {
+    for (const key of Array.from(memoryCache.keys())) {
+      if (key.includes('/api/loanrates') || key.includes('/api/loancollections/fee-ledgers') || key.includes('/api/loanaccounts')) {
+        memoryCache.delete(key);
+      }
+    }
+  }
   if (
     target.includes('voucher') ||
     target.includes('ledger') ||
-    target.includes('disbursement') ||
-    target.includes('collection') ||
     target.includes('transaction') ||
     target.includes('legalrecovery')
   ) {
     for (const key of Array.from(memoryCache.keys())) {
       if (
         key.includes('/api/ledgers') ||
+        key.includes('/api/loancollections/fee-ledgers') ||
+        key.includes('/api/loanaccounts') ||
         key.includes('/api/dashboard') ||
         key.includes('/api/savingaccounts') ||
         key.includes('/api/rdaccounts') ||
         key.includes('/api/pigmyaccounts') ||
         key.includes('/api/fdaccounts') ||
         key.includes('/api/legalrecovery') ||
-        key.includes('/api/customers') ||
-        key.includes('/api/members') ||
-        key.includes('/api/shareaccounts/nextshareconfig')
+        key.includes('/api/shareaccounts/nextshareconfig') ||
+        (target.includes('voucher') && (key.includes('/api/customers') || key.includes('/api/members')))
       ) {
         memoryCache.delete(key);
       }
@@ -548,7 +584,7 @@ export async function executeCachedFetch(
  * Pre-warm core master datasets in background after login so forms open in 0ms.
  */
 export function prewarmMasterDataCache(): void {
-  const savedUser = sessionStorage.getItem('bhisi_user') || localStorage.getItem('bhisi_user');
+  const savedUser = getStoredAuthUserRaw();
   if (!savedUser) return;
 
   const bgCfg = { headers: { 'X-Cbs-Background': '1' } };
@@ -569,10 +605,11 @@ export function prewarmMasterDataCache(): void {
     axios.get('/api/Ledgers', bgCfg).catch(() => {});
   }, 50);
 
-  // Stage 2: Customer & Member lookup caches (450ms)
+  // Stage 2: Lightweight Customer & Loan Fee-Ledger lookup caches (350ms)
   setTimeout(() => {
-    axios.get('/api/Customers', bgCfg).catch(() => {});
+    axios.get('/api/Customers?lightweight=true', bgCfg).catch(() => {});
+    axios.get('/api/LoanCollections/fee-ledgers', bgCfg).catch(() => {});
     axios.get('/api/Members', bgCfg).catch(() => {});
-  }, 450);
+  }, 350);
 }
 

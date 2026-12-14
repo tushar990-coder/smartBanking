@@ -7,7 +7,9 @@ import App from './App'
 import { AuthProvider } from './context/AuthContext'
 import { getApiBaseUrl } from './utils/api'
 import { setupAxiosCacheAdapter, invalidateApiCache, prewarmMasterDataCache, executeCachedFetch } from './utils/apiCache'
+import { initializeAuthSessionOnBoot, getStoredAuthUserRaw, clearStoredAuthSession } from './utils/authStorage'
 
+initializeAuthSessionOnBoot();
 setupAxiosCacheAdapter();
 
 const apiBase = getApiBaseUrl();
@@ -85,7 +87,7 @@ axios.interceptors.request.use((config) => {
   }
   const savedUser = isAnonymousHealthAxios
     ? null
-    : (sessionStorage.getItem('bhisi_user') || localStorage.getItem('bhisi_user'));
+    : getStoredAuthUserRaw();
   if (savedUser) {
     try {
       const user = JSON.parse(savedUser);
@@ -116,10 +118,9 @@ axios.interceptors.response.use(
   (error) => {
     if (error.response && error.response.status === 401) {
       const isLoginRequest = error.config && error.config.url && error.config.url.includes('/api/Auth/login');
-      if (!isLoginRequest && (sessionStorage.getItem('bhisi_user') || localStorage.getItem('bhisi_user'))) {
+      if (!isLoginRequest && getStoredAuthUserRaw()) {
         console.warn("Session expired or unauthorized. Clearing user session.");
-        sessionStorage.removeItem('bhisi_user');
-        localStorage.removeItem('bhisi_user');
+        clearStoredAuthSession(false);
         window.location.reload();
       }
     }
@@ -168,7 +169,7 @@ window.fetch = function (input: RequestInfo | URL, init?: RequestInit) {
   const isAnonymousHealthFetch = urlStr.toLowerCase().includes('/license/status');
   const savedUser = isAnonymousHealthFetch
     ? null
-    : (sessionStorage.getItem('bhisi_user') || localStorage.getItem('bhisi_user'));
+    : getStoredAuthUserRaw();
   if (savedUser) {
     try {
       const user = JSON.parse(savedUser);

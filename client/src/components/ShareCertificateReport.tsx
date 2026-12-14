@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import CbsDateInput from './common/CbsDateInput';
 import { useBusinessDate } from '../context/AuthContext';
+import { getStoredAuthToken } from '../utils/authStorage';
 
 interface Props {
   onBack?: () => void;
@@ -62,7 +63,7 @@ const ShareCertificateReport: React.FC<Props> = ({ onBack }) => {
   const [editLoading, setEditLoading] = useState<boolean>(false);
 
   const getAuthHeaders = () => {
-    const token = localStorage.getItem('token');
+    const token = getStoredAuthToken();
     return token ? { Authorization: `Bearer ${token}` } : undefined;
   };
 

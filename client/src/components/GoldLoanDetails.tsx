@@ -121,15 +121,18 @@ export default function GoldLoanDetails() {
 
   const fetchLoans = async () => {
     try {
-      const res = await fetch(API_LOANS);
+      const urlLoanId = new URLSearchParams(window.location.search).get('loanAccountId');
+      const sessionLoanId = sessionStorage.getItem('cbs_target_gold_loan_id');
+      if (sessionLoanId) {
+        sessionStorage.removeItem('cbs_target_gold_loan_id');
+      }
+      const preselectLoanId = urlLoanId || sessionLoanId || '';
+      const loansUrl = preselectLoanId
+        ? `${API_LOANS}?lightweight=true`
+        : `${API_LOANS}?status=Active&lightweight=true`;
+      const res = await fetch(loansUrl);
       if (res.ok) {
         const data = await res.json();
-        const urlLoanId = new URLSearchParams(window.location.search).get('loanAccountId');
-        const sessionLoanId = sessionStorage.getItem('cbs_target_gold_loan_id');
-        if (sessionLoanId) {
-          sessionStorage.removeItem('cbs_target_gold_loan_id');
-        }
-        const preselectLoanId = urlLoanId || sessionLoanId || '';
 
         // [REQUIREMENT 5]: Show Active Gold Loans (and any explicitly navigated Gold Loan account)
         const goldLoans = (Array.isArray(data) ? data : []).filter((l: any) => {

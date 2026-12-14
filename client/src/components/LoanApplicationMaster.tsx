@@ -100,6 +100,21 @@ export interface LoanApplication {
   securityDetails?: string;
   securityValue?: number;
   purpose?: string;
+  sanctionStatus?: string;
+  sanctionNo?: string;
+  sanctionDate?: string;
+  sanctionAuthority?: string;
+  resolutionNo?: string;
+  boardMeetingDate?: string;
+  recommendedAmount?: number;
+  sanctionedAmount?: number;
+  sanctionedInterestRate?: number;
+  sanctionedDurationMonths?: number;
+  sanctionedNoOfInstallments?: number;
+  sanctionedInstallmentAmount?: number;
+  sanctionConditions?: string;
+  scrutinyRemarks?: string;
+  rejectionReason?: string;
   customer?: any;
   coCustomer?: any;
   coCustomer2?: any;
@@ -239,8 +254,13 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
 
   const [applications, setApplications] = useState<LoanApplication[]>([]);
   const [members, setMembers] = useState<Member[]>(() => {
-    const cached = getCachedMasterData<any[]>('/api/Customers');
-    return Array.isArray(cached) ? cached.filter((m: any) => m.status === 'Active') : [];
+    const cached = getCachedMasterData<any[]>('/api/Customers?lightweight=true') || getCachedMasterData<any[]>('/api/Customers');
+    return Array.isArray(cached)
+      ? cached.filter((m: any) => {
+          const st = String(m.status || '').trim().toLowerCase();
+          return st !== 'closed' && st !== 'inactive' && st !== 'बंद';
+        })
+      : [];
   });
   const [loanRates, setLoanRates] = useState<LoanRate[]>(() => {
     const cached = getCachedMasterData<LoanRate[]>('/api/LoanRates');
@@ -279,8 +299,8 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
   const formContainerRef = useRef<HTMLDivElement>(null);
   const requestedAmountInputRef = useRef<HTMLInputElement>(null);
 
-  const labelClass = "block text-[11px] font-bold text-gray-700 mb-1 truncate";
-  const inputClass = "w-full text-[11px] border border-gray-300 rounded-sm px-2 py-1 focus:ring-1 focus:ring-primary focus:border-primary focus:outline-none bg-white text-gray-900 font-medium transition duration-150 h-[30px]";
+  const labelClass = "block text-[11.5px] leading-[16px] h-[16px] font-bold text-slate-700 mb-1.5 truncate";
+  const inputClass = "w-full h-[34px] text-xs border border-slate-300 rounded px-2.5 py-1.5 focus:ring-1 focus:ring-primary focus:border-primary focus:outline-none bg-white text-slate-900 font-medium transition duration-150";
 
   // Deposit Collateral Modal & State
   const [showDepositModal, setShowDepositModal] = useState(false);
@@ -401,7 +421,6 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
     if (!isPassingMode && !editingApplicationId && !voucherIdFromUrl) {
       fetchNextAppNo(initialBranchId);
     }
-    fetchData();
   }, []);
 
   useEffect(() => {
@@ -698,10 +717,13 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
       })
       .catch(err => console.error('Failed to load security types', err));
 
-    axios.get('/api/Customers')
+    axios.get('/api/Customers?lightweight=true')
       .then(memRes => {
         if (Array.isArray(memRes.data)) {
-          setMembers(memRes.data.filter((m: any) => m.status === 'Active'));
+          setMembers(memRes.data.filter((m: any) => {
+            const st = String(m.status || '').trim().toLowerCase();
+            return st !== 'closed' && st !== 'inactive' && st !== 'बंद';
+          }));
         }
       })
       .catch(err => console.error('Failed to load customers', err));
@@ -884,33 +906,6 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
     if (!formData.loanRateID || !formData.requestedAmount) {
       setError('कृपया कर्ज प्रकार आणि मागणी रक्कम टाका! (Please select Loan Type and Requested Amount)');
       return;
-    }
-
-    const curRate = loanRates.find(r => r.loanRateID === formData.loanRateID);
-    if (curRate && ['FixedDeposit', 'PigmyDeposit', 'RecurringDeposit', 'SavingDeposit'].includes(curRate.collateralCategory || '')) {
-      if (curRate.isLienRequired && depositCollaterals.length === 0) {
-        setError(`सदर कर्ज योजनेसाठी (${curRate.shortName || curRate.loanType}) नवीन कर्ज अर्जात तारण ठेव जोडणे अनिवार्य आहे! कृपया तारण ठेव जोडा.`);
-        setShowDepositModal(true);
-        return;
-      }
-    }
-
-    const isSelectedGoldScheme = Boolean(
-      curRate && (
-        curRate.collateralCategory === 'Gold' ||
-        /gold|सोने|सोन्या|सुवर्ण|दागिन|अलंकार/i.test(
-          `${curRate.securityType || ''} ${curRate.loanType || ''} ${curRate.shortName || ''}`
-        )
-      )
-    );
-    if (isSelectedGoldScheme && goldItems.length === 0) {
-      const proceedWithoutGold = window.confirm(
-        `तुम्ही सुवर्ण तारण कर्ज योजना (${curRate?.shortName || curRate?.loanType}) निवडली आहे, परंतु अद्याप सोन्याच्या दागिन्यांचा तपशील (वजन, कॅरेट, मूल्यांकन) जोडलेला नाही.\n\nदागिन्यांचा तपशील आत्ताच भरण्यासाठी 'Cancel' दाबा, किंवा तपशीलाशिवाय अर्ज जतन करण्यासाठी 'OK' दाबा.`
-      );
-      if (!proceedWithoutGold) {
-        setShowGoldModal(true);
-        return;
-      }
     }
 
     setLoading(true);
@@ -1794,24 +1789,27 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
     return nonBorrowerCustomers.filter((m: any) => Number(m.customerID || m.id) !== g1);
   }, [nonBorrowerCustomers, formData.guarantor1CustomerID]);
 
-  const filteredApps = applications.filter(a => {
-    if (filterBranchId !== 'all' && Number(filterBranchId) > 0 && a.branchID !== Number(filterBranchId)) {
-      return false;
-    }
+  const filteredApps = useMemo(() => {
     const q = searchTerm.toLowerCase();
-    const custName = a.customer ? `${a.customer.firstName || ''} ${a.customer.lastName || ''}`.toLowerCase() : '';
-    const custCif = a.customer?.cifNo ? a.customer.cifNo.toLowerCase() : '';
-    const legacyCif = (a.customer as any)?.legacyCustomerNo ? String((a.customer as any).legacyCustomerNo).toLowerCase() : '';
-    return (
-      (a.applicationNo && a.applicationNo.toLowerCase().includes(q)) ||
-      custName.includes(q) ||
-      custCif.includes(q) ||
-      legacyCif.includes(q) ||
-      (a.loanRate?.loanType && a.loanRate.loanType.toLowerCase().includes(q))
-    );
-  });
+    return applications.filter(a => {
+      if (filterBranchId !== 'all' && Number(filterBranchId) > 0 && a.branchID !== Number(filterBranchId)) {
+        return false;
+      }
+      if (!q) return true;
+      const custName = a.customer ? `${a.customer.firstName || ''} ${a.customer.lastName || ''}`.toLowerCase() : '';
+      const custCif = a.customer?.cifNo ? a.customer.cifNo.toLowerCase() : '';
+      const legacyCif = (a.customer as any)?.legacyCustomerNo ? String((a.customer as any).legacyCustomerNo).toLowerCase() : '';
+      return (
+        (a.applicationNo && a.applicationNo.toLowerCase().includes(q)) ||
+        custName.includes(q) ||
+        custCif.includes(q) ||
+        legacyCif.includes(q) ||
+        (a.loanRate?.loanType && a.loanRate.loanType.toLowerCase().includes(q))
+      );
+    });
+  }, [applications, filterBranchId, searchTerm]);
 
-  const secOptions = (() => {
+  const secOptions = useMemo(() => {
     const opts = securityTypes.map(s => ({
       value: s.name,
       label: s.name
@@ -1824,29 +1822,20 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
       });
     }
     return opts;
-  })();
-
-  // KPI Calculations
-  const totalRequestedAmount = Array.isArray(applications) ? applications.reduce((sum, a) => sum + (a.requestedAmount || 0), 0) : 0;
-  const avgRate = (Array.isArray(applications) && applications.length > 0)
-    ? (applications.reduce((sum, a) => sum + (a.interestRate || 0), 0) / applications.length).toFixed(2)
-    : '0.00';
-  const activeSchemesCount = loanRates.filter(r => r.isActive).length;
+  }, [securityTypes, formData.securityDetails]);
 
   const isEditing = Boolean(formData.loanApplicationID);
 
+  const activeSchemeObj = loanRates.find(r => r.loanRateID === Number(formData.loanRateID));
+
   return (
-    <div className="p-2 sm:p-3 max-w-7xl mx-auto min-h-screen flex flex-col bg-slate-50 text-[11px] font-sans">
+    <div className="p-3 max-w-7xl mx-auto w-full space-y-3 text-xs font-sans">
       
-      {/* ========================================================================= */}
-      {/* TOP SLEEK CBS HEADER BANNER (Matching SavingOpeningBalance.tsx)          */}
-      {/* ========================================================================= */}
-      {/* ========================================================================= */}
       {/* ========================================================================= */}
       {/* PASSING MODE CHECKER ALERT BANNER                                         */}
       {/* ========================================================================= */}
       {isPassingMode && (
-        <div className="mb-2.5 bg-gradient-to-r from-amber-500 via-amber-600 to-amber-700 text-white p-2.5 sm:p-3 rounded-sm shadow-xs border-2 border-amber-300 flex flex-wrap items-center justify-between gap-2.5 animate-in fade-in duration-200">
+        <div className="bg-gradient-to-r from-amber-500 via-amber-600 to-amber-700 text-white p-2.5 sm:p-3 rounded shadow-xs border border-amber-400 flex flex-wrap items-center justify-between gap-2.5 animate-in fade-in duration-200">
           <div className="flex items-center gap-2.5">
             <div className="p-1.5 bg-white/20 rounded-full shrink-0">
               <ShieldCheck className="w-5 h-5 text-white" />
@@ -1854,13 +1843,13 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
             <div>
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="font-bold text-xs sm:text-sm tracking-wide">
-                  🛡️ व्हाउचर पासिंग तपासणी मोड (Voucher Passing Checker Mode)
+                  व्हाउचर पासिंग तपासणी मोड (Voucher Passing Checker Mode)
                 </span>
-                <span className="bg-white text-amber-900 text-[9.5px] font-black px-2 py-0.2 rounded-full uppercase shadow-2xs">
+                <span className="bg-white text-amber-900 text-[10px] font-black px-2 py-0.5 rounded-full uppercase shadow-2xs">
                   केवळ वाचन (Read-Only)
                 </span>
               </div>
-              <p className="text-[10.5px] text-amber-100 font-medium">
+              <p className="text-[11px] text-amber-100 font-medium">
                 हा कर्ज अर्ज व्हाउचर पासिंग अंतर्गत फक्त तपासणीसाठी उघडण्यात आला आहे. सर्व मूळ तपशील सुरक्षितपणे खाली दिसत असून त्यामध्ये कोणताही बदल करता येणार नाही.
               </p>
             </div>
@@ -1875,9 +1864,9 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
                   window.location.href = '/?tab=voucher-posting';
                 }
               }}
-              className="bg-white/20 hover:bg-white/30 text-white px-3 py-1.5 rounded-sm text-xs font-bold transition flex items-center gap-1 border border-white/40 cursor-pointer shadow-2xs"
+              className="bg-white/20 hover:bg-white/30 text-white px-3 h-[32px] rounded text-xs font-bold transition flex items-center gap-1 border border-white/40 cursor-pointer shadow-2xs"
             >
-              <span>↩️ व्हाउचर यादी</span>
+              <span>↩ व्हाउचर यादी</span>
             </button>
             <button
               type="button"
@@ -1888,61 +1877,54 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
                   onNavigate('loan-process', { subTab: '2', voucherId: voucherIdFromUrl, passingMode: 'true' });
                 }
               }}
-              className="bg-emerald-800 hover:bg-emerald-900 text-white px-3.5 py-1.5 rounded-sm text-xs font-black transition flex items-center gap-1.5 border border-emerald-500 cursor-pointer shadow-xs"
+              className="bg-emerald-800 hover:bg-emerald-900 text-white px-3.5 h-[32px] rounded text-xs font-black transition flex items-center gap-1.5 border border-emerald-500 cursor-pointer shadow-xs"
             >
-              <span>पुढील टप्पा: कर्ज वाटप तपासा व पास करा ➔</span>
+              <span>पुढील टप्पा: कर्ज मंजुरी तपासा ➔</span>
             </button>
           </div>
         </div>
       )}
 
       {/* ========================================================================= */}
-      {/* TOP SLEEK CBS HEADER BANNER WITH COMPACT KPI BAR                          */}
+      {/* TOP SLEEK CBS HEADER BANNER                                               */}
       {/* ========================================================================= */}
-      <div className="bg-white px-3 py-2 rounded-sm shadow-xs border border-gray-200 border-b-2 border-primary mb-2.5 flex flex-wrap justify-between items-center gap-2">
-        <div className="flex items-center gap-2">
-          <div className="w-7 h-7 rounded bg-primary/10 border border-primary/20 flex items-center justify-center text-primary shadow-2xs shrink-0">
-            <Landmark size={16} className="stroke-[2.5]" />
+      <div className="bg-white px-3.5 py-2.5 rounded shadow-xs border border-slate-200 border-b-2 border-b-primary flex flex-wrap justify-between items-center gap-2">
+        <div className="flex items-center gap-2.5">
+          <div className="w-8 h-8 rounded bg-primary/10 border border-primary/20 flex items-center justify-center text-primary shadow-2xs shrink-0">
+            <Landmark size={17} className="stroke-[2.3]" />
           </div>
           <div>
             <div className="flex items-center gap-2 flex-wrap">
-              <h1 className="text-xs sm:text-sm font-bold text-gray-900 tracking-tight">
-                कर्ज अर्ज नोंदणी व मंजुरी
+              <h1 className="text-sm sm:text-[15px] font-bold text-slate-900 tracking-tight">
+                १. कर्ज मागणी अर्ज नोंदणी
               </h1>
-              <span className="text-[10px] font-semibold text-primary font-mono hidden md:inline">(Loan Application Master)</span>
+              <span className="text-[11px] font-semibold text-primary font-mono hidden md:inline">(Loan Application Intake)</span>
               {isPassingMode ? (
-                <span className="bg-amber-100 text-amber-900 text-[9.5px] font-black px-2 py-0.2 rounded-full border border-amber-300">
-                  🛡️ तपासणी / पासिंग मोड (#{formData.applicationNo || formData.loanApplicationID || '-'})
+                <span className="bg-amber-100 text-amber-900 text-[10px] font-black px-2 py-0.5 rounded-full border border-amber-300">
+                  तपासणी / पासिंग मोड (#{formData.applicationNo || formData.loanApplicationID || '-'})
                 </span>
               ) : isEditing ? (
-                <span className="bg-amber-100 text-amber-900 text-[9.5px] font-black px-2 py-0.2 rounded-full border border-amber-300 animate-pulse">
-                  ✏️ संपादन (#{formData.applicationNo || formData.loanApplicationID})
+                <span className="bg-amber-100 text-amber-900 text-[10px] font-black px-2 py-0.5 rounded-full border border-amber-300">
+                  संपादन (#{formData.applicationNo || formData.loanApplicationID})
                 </span>
               ) : null}
             </div>
-            {/* Ultra-compact inline KPI metrics strip */}
-            <div className="flex items-center gap-2 text-[10px] text-gray-500 font-medium mt-0.5 flex-wrap">
-              <span>एकूण अर्ज: <b className="text-gray-800">{applications.length}</b></span>
-              <span className="text-gray-300">|</span>
-              <span>मागणी रक्कम: <b className="text-emerald-700 font-mono">₹{totalRequestedAmount.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</b></span>
-              <span className="text-gray-300">|</span>
-              <span>सरासरी व्याज: <b className="text-[#5A1A14] font-mono">{avgRate}%</b></span>
-              <span className="text-gray-300">|</span>
-              <span>योजना: <b className="text-amber-800">{activeSchemesCount}</b></span>
-            </div>
+            <p className="text-[11px] text-slate-500 font-medium mt-0.5">
+              सभासद व सह-कर्जदार निवड आणि प्राथमिक कर्ज मागणी नोंदणी (जामीनदार, तारण व मंजुरी पुढील टप्प्यात)
+            </p>
           </div>
         </div>
 
         {/* Header Action Controls */}
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-2">
           {!isPassingMode && isEditing && (
             <button
               type="button"
               onClick={handleResetForm}
-              className="px-2 py-1 bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-sm text-[10.5px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
+              className="px-2.5 h-[32px] bg-slate-200 hover:bg-slate-300 text-slate-800 rounded text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-2xs"
               title="संपादन रद्द करा"
             >
-              <RotateCcw className="w-3 h-3" />
+              <RotateCcw className="w-3.5 h-3.5" />
               <span>रद्द करा</span>
             </button>
           )}
@@ -1951,10 +1933,10 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
             <button
               type="button"
               onClick={handleResetForm}
-              className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-sm text-[10.5px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
+              className="px-3 h-[32px] bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-2xs"
               title="नवीन फॉर्म रिकामा करा"
             >
-              <Plus className="w-3 h-3" />
+              <Plus className="w-3.5 h-3.5" />
               <span>नवीन नोंद</span>
             </button>
           )}
@@ -1965,667 +1947,416 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
               fetchData();
               setShowListModal(true);
             }}
-            className="px-2.5 py-1 bg-primary hover:opacity-90 text-white rounded-sm text-[10.5px] font-bold flex items-center gap-1 transition-all shadow-xs cursor-pointer"
+            className="px-3 h-[32px] bg-primary hover:opacity-90 text-white rounded text-xs font-bold flex items-center gap-1.5 transition-all shadow-xs cursor-pointer"
             title="सर्व नोंदवलेले कर्ज अर्ज यादी पहा"
           >
             <Layers className="w-3.5 h-3.5" />
-            <span>अर्ज यादी ({applications.length})</span>
+            <span>अर्ज यादी पहा</span>
           </button>
         </div>
       </div>
 
       {/* Alert Messages */}
       {error && (
-        <div className="mb-2 p-1.5 bg-rose-50 border border-rose-300 text-rose-800 rounded-sm flex items-center gap-1.5 text-[11px] font-bold shadow-2xs animate-in fade-in duration-150">
-          <XCircle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+        <div className="p-2.5 bg-rose-50 border border-rose-300 border-l-4 border-l-rose-600 text-rose-800 rounded flex items-center gap-2 text-xs font-bold shadow-2xs animate-in fade-in duration-150">
+          <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
           <span className="flex-1">{error}</span>
-          <button onClick={() => setError('')} className="font-bold text-gray-400 hover:text-gray-600 text-sm cursor-pointer">×</button>
+          <button onClick={() => setError('')} className="font-bold text-slate-400 hover:text-slate-600 text-sm cursor-pointer">×</button>
         </div>
       )}
 
       {success && (
-        <div className="mb-2 p-1.5 bg-emerald-50 border border-emerald-300 text-emerald-800 rounded-sm flex items-center gap-1.5 text-[11px] font-bold shadow-2xs animate-in fade-in duration-150">
-          <CheckCircle className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+        <div className="p-2.5 bg-emerald-50 border border-emerald-300 border-l-4 border-l-emerald-600 text-emerald-800 rounded flex items-center gap-2 text-xs font-bold shadow-2xs animate-in fade-in duration-150">
+          <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />
           <span className="flex-1">{success}</span>
-          <button onClick={() => setSuccess('')} className="font-bold text-gray-400 hover:text-gray-600 text-sm cursor-pointer">×</button>
+          <button onClick={() => setSuccess('')} className="font-bold text-slate-400 hover:text-slate-600 text-sm cursor-pointer">×</button>
         </div>
       )}
 
       {/* ========================================================================= */}
-      {/* MAIN WORKSPACE: COMPACT 2-COLUMN SIDE-BY-SIDE CBS GRID                   */}
+      {/* MAIN WORKSPACE: FLUSH 2-COLUMN EQUAL-HEIGHT CBS CARDS                     */}
       {/* ========================================================================= */}
-      <div 
-        ref={formContainerRef}
-        className={`w-full bg-white p-2.5 sm:p-3 rounded-sm shadow-xs border transition-all duration-300 ${
-          isPassingMode
-            ? 'border-amber-300 ring-2 ring-amber-400/20 bg-amber-50/10'
-            : isEditing 
-            ? 'border-primary ring-2 ring-primary/20 bg-amber-50/15' 
-            : 'border-gray-200'
-        }`}
-      >
-        <form onSubmit={handleSubmit} className="space-y-2.5">
-          <fieldset disabled={isPassingMode} className="contents space-y-2.5">
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5 items-start">
-            
-            {/* =================================================================== */}
-            {/* LEFT COLUMN: अर्जदार व कर्ज तपशील                                    */}
-            {/* =================================================================== */}
-            <div className="space-y-2.5">
+      <div ref={formContainerRef} className="w-full">
+        <form onSubmit={handleSubmit} className="space-y-3">
+          <fieldset disabled={isPassingMode} className="contents">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch">
               
-              {/* Card 1: अर्जदार व सह-कर्जदार माहिती */}
-              <div className="bg-white p-2.5 rounded-sm border border-gray-200 border-t-2 border-primary space-y-2 shadow-2xs">
-                <div className="flex items-center justify-between border-b border-gray-200 pb-1 h-[24px]">
-                  <div className="flex items-center gap-1.5">
-                    <UserCheck className="w-3.5 h-3.5 text-primary" />
-                    <h2 className="text-xs font-bold text-primary">१. अर्जदार व सह-कर्जदार (Applicant Details)</h2>
-                  </div>
-                  {!isPassingMode && (
-                    <button
-                      type="button"
-                      onClick={() => setShowCoBorrowers(p => !p)}
-                      className={`text-[10px] px-2 py-0.5 rounded font-bold transition flex items-center gap-1 cursor-pointer border ${
-                        showCoBorrowers || Boolean(formData.coCustomerID || formData.coCustomer2ID)
-                          ? 'bg-primary/10 text-primary border-primary/30'
-                          : 'bg-white hover:bg-slate-50 text-slate-600 border-slate-300'
-                      }`}
-                      title="सह-कर्जदार जोडा किंवा बदला"
-                    >
-                      <UserPlus className="w-3 h-3" />
-                      <span>{showCoBorrowers || Boolean(formData.coCustomerID || formData.coCustomer2ID) ? 'सह-कर्जदार बंद' : '+ सह-कर्जदार'}</span>
-                    </button>
-                  )}
-                </div>
-
-                {/* Row 1: Branch, App No & App Date */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  <div>
-                    <label className={labelClass}>
-                      शाखा (Branch) <span className="text-red-500">*</span>
-                    </label>
-                    <select
-                      name="branchID"
-                      value={selectedBranchId}
-                      onChange={(e) => {
-                        const newBranchId = parseInt(e.target.value, 10);
-                        setSelectedBranchId(newBranchId);
-                        setFormData(prev => ({ ...prev, branchID: newBranchId }));
-                        fetchNextAppNo(newBranchId);
-                      }}
-                      disabled={isPassingMode || isEditing || !isHeadOfficeUser(user)}
-                      className={`${inputClass} font-semibold ${!isHeadOfficeUser(user) ? 'bg-slate-100 cursor-not-allowed' : ''}`}
-                      required
-                    >
-                      {(getLockedBranchId(user) ? branches.filter(b => b.branchID === getLockedBranchId(user)) : branches).map(b => (
-                        <option key={b.branchID} value={b.branchID}>
-                          {b.branchName} ({b.branchCode || 'HQ'})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className={labelClass}>
-                      अर्ज क्र. (App No) <span className="text-red-500">*</span>
-                    </label>
-                    <input
-                      type="text"
-                      name="applicationNo"
-                      value={formData.applicationNo || ''}
-                      readOnly
-                      className={`${inputClass} bg-slate-100 font-mono font-bold text-primary`}
-                      placeholder="AUTO"
-                    />
-                  </div>
-
-                  <div>
-                    <label className={labelClass}>
-                      अर्ज दिनांक (Date) <span className="text-red-500">*</span>
-                    </label>
-                    <CbsDateInput
-                      name="applicationDate"
-                      value={formData.applicationDate ? formData.applicationDate.split('T')[0] : ''}
-                      onChange={handleInputChange}
-                      className={inputClass}
-                      required
-                    />
-                  </div>
-                </div>
-
-                {/* Row 2: Applicant Customer Select (Full Width) */}
-                <div>
-                  <label className={labelClass}>
-                    अर्जदार खातेदार निवडा (Select Applicant Customer) <span className="text-red-500">*</span>
-                  </label>
-                  <div className={isEditing ? 'opacity-90' : ''}>
-                    <CustomerSearchSelect
-                      customers={members}
-                      value={formData.customerID ? Number(formData.customerID) : ''}
-                      onChange={(val) => {
-                        setFormData(p => ({
-                          ...p,
-                          customerID: val ? Number(val) : 0
-                        }));
-                      }}
-                      placeholder="-- अर्जदार CIF / नाव / मोबाईलने शोधा --"
-                      isDisabled={isPassingMode}
-                    />
-                  </div>
-                </div>
-
-                {/* Ultra-Compact Selected Customer Profile Banner */}
-                {selectedMember && (
-                  <div className="p-1.5 bg-gradient-to-r from-[#FDF2EE]/90 via-slate-50 to-[#FEF3E2]/80 border border-primary/25 rounded shadow-2xs flex flex-wrap items-center justify-between gap-1.5 text-[10.5px]">
+              {/* ================================================================= */}
+              {/* LEFT CARD (6 cols): १. अर्जदार व सह-कर्जदार                       */}
+              {/* ================================================================= */}
+              <div className="lg:col-span-6 flex">
+                <div className={`w-full bg-white p-3.5 rounded shadow-xs border border-slate-200 border-t-2 border-t-primary flex flex-col transition-all ${
+                  isPassingMode
+                    ? 'ring-2 ring-amber-400/30 bg-amber-50/10'
+                    : isEditing
+                    ? 'ring-2 ring-primary/20 bg-amber-50/10'
+                    : ''
+                }`}>
+                  {/* Fixed-Height Card Header (30px) */}
+                  <div className="flex items-center justify-between border-b border-slate-200 pb-2 mb-3 h-[30px]">
                     <div className="flex items-center gap-1.5 min-w-0">
-                      <div className="w-5 h-5 rounded-full bg-primary text-white flex items-center justify-center font-bold text-[9px] shrink-0">
-                        <User className="w-3 h-3" />
-                      </div>
-                      <div className="truncate">
-                        <span className="font-bold text-gray-900 mr-1.5">
-                          {selectedMember.firstName} {selectedMember.middleName ? selectedMember.middleName + ' ' : ''}{selectedMember.lastName}
-                        </span>
-                        <span className="px-1.5 py-0.2 bg-primary/10 text-primary border border-primary/20 font-mono text-[9.5px] rounded font-bold mr-1.5">
-                          CIF: {selectedMember.cifNo || (selectedMember as any).cif || '-'}
-                        </span>
-                        <span className="text-gray-500 font-mono text-[10px]">
-                          📞 {selectedMember.mobileNo || (selectedMember as any).mobile || '-'}
-                        </span>
-                      </div>
+                      <UserCheck className="w-4 h-4 text-primary shrink-0" />
+                      <h2 className="text-xs font-bold text-primary truncate">
+                        १. अर्जदार व सह-कर्जदार (Applicant Details)
+                      </h2>
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0 text-[9.5px]">
-                      <span className="text-gray-600 bg-white px-1.5 py-0.2 rounded border border-slate-200">
-                        📍 {(selectedMember as any).village || (selectedMember as any).address || '-'}
-                      </span>
-                      <span className="bg-emerald-50 text-emerald-800 border border-emerald-200 px-1.5 py-0.2 rounded font-bold flex items-center gap-0.5">
-                        <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                        <span>केवायसी पडताळणी पूर्ण</span>
-                      </span>
-                    </div>
-                  </div>
-                )}
-
-                {/* Co-Borrowers Compact Drawer */}
-                {(showCoBorrowers || Boolean(formData.coCustomerID || formData.coCustomer2ID)) && (
-                  <div className="p-2 bg-slate-50 rounded border border-primary/20 space-y-1.5 animate-in fade-in duration-150">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[10.5px] font-bold text-primary flex items-center gap-1">
-                        <UserPlus className="w-3 h-3" /> सह-कर्जदार (Co-Borrowers)
-                      </span>
-                      {!isPassingMode && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setFormData(p => ({ ...p, coCustomerID: 0, coCustomer2ID: 0 }));
-                            setShowCoBorrowers(false);
-                          }}
-                          className="text-[9.5px] text-rose-600 hover:text-rose-800 font-bold hover:underline cursor-pointer"
-                        >
-                          ✕ सह-कर्जदार काढा (Remove)
-                        </button>
-                      )}
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <div>
-                        <label className={labelClass}>सह-कर्जदार १</label>
-                        <CustomerSearchSelect
-                          customers={nonBorrowerCustomers}
-                          value={formData.coCustomerID ? Number(formData.coCustomerID) : ''}
-                          onChange={(val) => setFormData(p => ({ ...p, coCustomerID: val ? Number(val) : 0 }))}
-                          placeholder="-- सह-कर्जदार १ निवडा --"
-                          isDisabled={isPassingMode}
-                        />
-                      </div>
-                      <div>
-                        <label className={labelClass}>सह-कर्जदार २</label>
-                        <CustomerSearchSelect
-                          customers={coCustomer2Candidates}
-                          value={formData.coCustomer2ID ? Number(formData.coCustomer2ID) : ''}
-                          onChange={(val) => setFormData(p => ({ ...p, coCustomer2ID: val ? Number(val) : 0 }))}
-                          placeholder="-- सह-कर्जदार २ निवडा --"
-                          isDisabled={isPassingMode}
-                        />
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Card 2: कर्ज माहिती व परतफेड नियम */}
-              <div className="bg-white p-2.5 rounded-sm border border-gray-200 border-t-2 border-primary space-y-2 shadow-2xs">
-                <div className="flex items-center gap-1.5 border-b border-gray-200 pb-1 h-[24px]">
-                  <Percent className="w-3.5 h-3.5 text-primary" />
-                  <h2 className="text-xs font-bold text-primary">२. कर्ज माहिती व परतफेड नियम (Loan Terms & Rates)</h2>
-                </div>
-
-                {/* Row 1: Scheme, Requested Amount, Interest Rate */}
-                <div className="grid grid-cols-12 gap-2">
-                  <div className="col-span-12 sm:col-span-5">
-                    <label className={labelClass}>
-                      कर्ज योजना (Scheme) <span className="text-red-500">*</span>
-                    </label>
-                    <select
-                      name="loanRateID"
-                      value={formData.loanRateID || ''}
-                      onChange={(e) => handleLoanRateChange(parseInt(e.target.value, 10))}
-                      className={inputClass}
-                      disabled={isPassingMode}
-                      required
-                    >
-                      <option value="">-- कर्ज योजना निवडा --</option>
-                      {loanRates.filter(r => r.isActive).map(r => (
-                        <option key={r.loanRateID} value={r.loanRateID}>
-                          {r.shortName || r.loanType} ({r.interestRate}%)
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="col-span-6 sm:col-span-4">
-                    <label className={labelClass}>
-                      मागणी रक्कम (Requested ₹) <span className="text-red-500">*</span>
-                    </label>
-                    <input
-                      ref={requestedAmountInputRef}
-                      type="number"
-                      name="requestedAmount"
-                      value={formData.requestedAmount || ''}
-                      onChange={handleInputChange}
-                      onFocus={(e) => e.target.select()}
-                      className={`${inputClass} font-bold text-emerald-700 font-mono`}
-                      min="1"
-                      required
-                      placeholder="0.00"
-                    />
-                  </div>
-
-                  <div className="col-span-6 sm:col-span-3">
-                    <label className={labelClass}>
-                      व्याज दर (% p.a.) <span className="text-red-500">*</span>
-                    </label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      name="interestRate"
-                      value={formData.interestRate || ''}
-                      onChange={handleInputChange}
-                      className={`${inputClass} font-bold text-[#5A1A14] font-mono`}
-                      required
-                    />
-                  </div>
-                </div>
-
-                {/* Row 2: Frequency, Duration, No of Inst, Inst Amount */}
-                <div className="grid grid-cols-12 gap-2">
-                  <div className="col-span-6 sm:col-span-3">
-                    <label className={labelClass}>
-                      हप्ता प्रकार <span className="text-red-500">*</span>
-                    </label>
-                    <select
-                      name="installmentFrequency"
-                      value={formData.installmentFrequency}
-                      onChange={handleInputChange}
-                      className={inputClass}
-                      disabled={isPassingMode}
-                    >
-                      {InstallmentFrequencies.map(f => (
-                        <option key={f} value={f}>{f}</option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="col-span-6 sm:col-span-3">
-                    <label className={labelClass}>
-                      मुदत महिने <span className="text-red-500">*</span>
-                    </label>
-                    <input
-                      type="number"
-                      name="durationMonths"
-                      value={formData.durationMonths || ''}
-                      onChange={handleInputChange}
-                      className={`${inputClass} font-mono`}
-                      min="1"
-                      required
-                    />
-                  </div>
-
-                  <div className="col-span-4 sm:col-span-2">
-                    <label className={labelClass}>
-                      हप्ते संख्या <span className="text-red-500">*</span>
-                    </label>
-                    <input
-                      type="number"
-                      name="noOfInstallments"
-                      value={formData.noOfInstallments || ''}
-                      onChange={handleInputChange}
-                      className={`${inputClass} font-mono`}
-                      min="1"
-                      required
-                    />
-                  </div>
-
-                  <div className="col-span-8 sm:col-span-4">
-                    <div className="flex justify-between items-center mb-1 h-[15px]">
-                      <label className={labelClass}>
-                        हप्ता रक्कम (Inst ₹) <span className="text-red-500">*</span>
-                      </label>
-                      {!isPassingMode && isInstAmountEdited && (
-                        <button
-                          type="button"
-                          onClick={handleResetInstAmount}
-                          title="ऑटो हप्ता रिसेट करा"
-                          className="text-[9.5px] text-primary hover:underline font-bold"
-                        >
-                          🔄 रिसेट
-                        </button>
-                      )}
-                    </div>
-                    <div className="flex gap-1">
-                      <input
-                        type="number"
-                        name="installmentAmount"
-                        value={formData.installmentAmount || ''}
-                        onChange={handleInputChange}
-                        className={`${inputClass} font-bold font-mono ${
-                          isInstAmountEdited ? 'text-purple-800 bg-purple-50/50 border-purple-300' : 'text-emerald-700'
+                    {!isPassingMode && (
+                      <button
+                        type="button"
+                        onClick={() => setShowCoBorrowers(p => !p)}
+                        className={`h-[22px] text-[10.5px] px-2.5 rounded font-bold transition inline-flex items-center gap-1 cursor-pointer border shrink-0 ${
+                          showCoBorrowers || Boolean(formData.coCustomerID || formData.coCustomer2ID)
+                            ? 'bg-primary/10 text-primary border-primary/30'
+                            : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-300'
                         }`}
-                        required
-                      />
-                      <button
-                        type="button"
-                        onClick={calculateSchedule}
-                        title="हप्ता वेळापत्रक पत्रक पहा (View Schedule)"
-                        className="bg-primary hover:opacity-90 text-white px-2 py-0.5 rounded-sm text-[10px] font-bold whitespace-nowrap cursor-pointer transition-colors shadow-2xs flex items-center gap-1 shrink-0 h-[30px]"
+                        title="सह-कर्जदार जोडा किंवा बदला"
                       >
-                        <span>📊 पत्रक</span>
+                        <UserPlus className="w-3 h-3" />
+                        <span>{showCoBorrowers || Boolean(formData.coCustomerID || formData.coCustomer2ID) ? 'सह-कर्जदार बंद' : '+ सह-कर्जदार'}</span>
                       </button>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Row 3: Due Dates */}
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className={labelClass}>पहिले हप्ता दि. (First Due)</label>
-                    <CbsDateInput
-                      name="firstInstallmentDate"
-                      value={formData.firstInstallmentDate ? formData.firstInstallmentDate.split('T')[0] : ''}
-                      onChange={handleInputChange}
-                      className={inputClass}
-                    />
+                    )}
                   </div>
 
-                  <div>
-                    <label className={labelClass}>परतफेड दि. (Maturity)</label>
-                    <CbsDateInput
-                      name="maturityDate"
-                      value={formData.maturityDate ? formData.maturityDate.split('T')[0] : ''}
-                      onChange={handleInputChange}
-                      className={inputClass}
-                    />
-                  </div>
-                </div>
-              </div>
-
-            </div>
-
-            {/* =================================================================== */}
-            {/* RIGHT COLUMN: जामीनदार, तारण व शिफारस                               */}
-            {/* =================================================================== */}
-            <div className="space-y-2.5">
-              
-              {/* Card 3: जामीनदार तपशील */}
-              <div className="bg-white p-2.5 rounded-sm border border-gray-200 border-t-2 border-primary space-y-2 shadow-2xs">
-                <div className="flex items-center justify-between border-b border-gray-200 pb-1 h-[24px]">
-                  <div className="flex items-center gap-1.5">
-                    <ShieldCheck className="w-3.5 h-3.5 text-primary" />
-                    <h2 className="text-xs font-bold text-primary">३. जामीनदार तपशील (Guarantor Details)</h2>
-                  </div>
-                  <span className="text-[10px] text-slate-500 font-medium italic">
-                    (किमान १ जामीनदार आवश्यक)
-                  </span>
-                </div>
-
-                {/* Row 1: Guarantor 1 (Full Width) */}
-                <div>
-                  <label className={labelClass}>
-                    जामीनदार १ (Guarantor 1) <span className="text-red-500">*</span>
-                  </label>
-                  <CustomerSearchSelect
-                    customers={nonBorrowerCustomers}
-                    value={formData.guarantor1CustomerID ? Number(formData.guarantor1CustomerID) : ''}
-                    onChange={(val) => {
-                      setFormData(p => ({
-                        ...p,
-                        guarantor1CustomerID: val ? Number(val) : 0
-                      }));
-                    }}
-                    placeholder="-- जामीनदार १ शोधा (CIF / नाव / मोबाईल) --"
-                    isDisabled={isPassingMode}
-                  />
-                  {guarantor1Summary && (
-                    <div className="mt-1 p-1 bg-amber-50 border border-amber-300 rounded text-[9.5px] text-amber-900 flex justify-between items-center shadow-2xs">
-                      <span>🛡️ <b>{guarantor1Summary.activeGuaranteedLoansCount}</b> चालू जामीन | बाकी: ₹{(guarantor1Summary.totalCurrentBalance || 0).toLocaleString('en-IN')}</span>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedGuarantorForModal(guarantor1Summary)}
-                        className="px-1.5 py-0.2 bg-amber-200 hover:bg-amber-300 text-amber-950 rounded text-[9px] font-bold cursor-pointer"
-                      >
-                        तपशील
-                      </button>
-                    </div>
-                  )}
-                </div>
-
-                {/* Row 2: Guarantor 2 (Full Width) */}
-                <div>
-                  <label className={labelClass}>
-                    जामीनदार २ (Guarantor 2)
-                  </label>
-                  <CustomerSearchSelect
-                    customers={guarantor2Candidates}
-                    value={formData.guarantor2CustomerID ? Number(formData.guarantor2CustomerID) : ''}
-                    onChange={(val) => {
-                      setFormData(p => ({
-                        ...p,
-                        guarantor2CustomerID: val ? Number(val) : 0
-                      }));
-                    }}
-                    placeholder="-- जामीनदार २ शोधा (CIF / नाव / मोबाईल) --"
-                    isDisabled={isPassingMode}
-                  />
-                  {guarantor2Summary && (
-                    <div className="mt-1 p-1 bg-amber-50 border border-amber-300 rounded text-[9.5px] text-amber-900 flex justify-between items-center shadow-2xs">
-                      <span>🛡️ <b>{guarantor2Summary.activeGuaranteedLoansCount}</b> चालू जामीन | बाकी: ₹{(guarantor2Summary.totalCurrentBalance || 0).toLocaleString('en-IN')}</span>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedGuarantorForModal(guarantor2Summary)}
-                        className="px-1.5 py-0.2 bg-amber-200 hover:bg-amber-300 text-amber-950 rounded text-[9px] font-bold cursor-pointer"
-                      >
-                        तपशील
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* Card 4: तारण, शिफारस व कारण */}
-              <div className="bg-white p-2.5 rounded-sm border border-gray-200 border-t-2 border-primary space-y-2 shadow-2xs">
-                <div className="flex items-center gap-1.5 border-b border-gray-200 pb-1 h-[24px]">
-                  <Landmark className="w-3.5 h-3.5 text-primary" />
-                  <h2 className="text-xs font-bold text-primary">४. तारण, शिफारस व कारण (Security & Details)</h2>
-                </div>
-
-                {/* Row 1: Security Details & Security Value */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <div>
-                    <div className="flex items-center justify-between mb-1 h-[15px]">
-                      <label className={labelClass}>तारण प्रकार (Security Details)</label>
-                      {!isPassingMode && (
-                        <button
-                          type="button"
-                          onClick={() => openQuickAddSecurityModal('')}
-                          className="text-[9.5px] text-primary hover:text-white hover:bg-primary font-bold flex items-center gap-0.5 cursor-pointer bg-primary/10 px-1.5 py-0.2 rounded border border-primary/30 transition-colors shadow-2xs"
-                          title="नवीन तारण प्रकार जोडा (Add New Security Type)"
+                  <div className="space-y-3">
+                    {/* Row 1: Branch (5), App No (4), App Date (3) */}
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                      <div className="sm:col-span-5">
+                        <label className={labelClass}>
+                          शाखा (Branch) <span className="text-red-500">*</span>
+                        </label>
+                        <select
+                          name="branchID"
+                          value={selectedBranchId}
+                          onChange={(e) => {
+                            const newBranchId = parseInt(e.target.value, 10);
+                            setSelectedBranchId(newBranchId);
+                            setFormData(prev => ({ ...prev, branchID: newBranchId }));
+                            fetchNextAppNo(newBranchId);
+                          }}
+                          disabled={isPassingMode || isEditing || !isHeadOfficeUser(user)}
+                          className={`${inputClass} font-semibold ${!isHeadOfficeUser(user) ? 'bg-slate-100 cursor-not-allowed' : ''}`}
+                          required
                         >
-                          <Plus className="w-3 h-3" />
-                          <span>तारण जोडा</span>
-                        </button>
-                      )}
-                    </div>
-                    <SearchableSelect
-                      options={secOptions}
-                      value={formData.securityDetails || ''}
-                      onChange={(e: any) => setFormData(p => ({ ...p, securityDetails: e.target.value }))}
-                      placeholder="-- तारण प्रकार निवडा --"
-                      searchPlaceholder="तारण प्रकार शोधा (उदा. सोने तारण, वाहन तारण, गहाणखत)..."
-                      countLabel="उपलब्ध तारण प्रकार"
-                      emptyMessage="कोणताही तारण प्रकार आढळला नाही."
-                      emptySubMessage="नवीन तारण प्रकार जोडण्यासाठी खालील बटणावर क्लिक करा."
-                      onQuickAdd={!isPassingMode ? (typedText) => openQuickAddSecurityModal(typedText) : undefined}
-                      quickAddLabel="+ तारण जोडा"
-                      minMenuWidth={0}
-                      className={`${inputClass} flex justify-between items-center text-left cursor-pointer`}
-                      disabled={isPassingMode}
-                    />
-                  </div>
-
-                  <div>
-                    <div className="flex items-center justify-between mb-1 h-[15px]">
-                      <label className={labelClass}>तारण मूल्य (Security ₹)</label>
-                      {!isPassingMode && (
-                        <div className="flex items-center gap-1">
-                          {(() => {
-                            const curRate = loanRates.find(r => r.loanRateID === formData.loanRateID);
-                            const isDepScheme = curRate && ['FixedDeposit', 'PigmyDeposit', 'RecurringDeposit', 'SavingDeposit'].includes(curRate.collateralCategory || '');
-                            if (!isDepScheme) return null;
-                            return (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (!formData.customerID) {
-                                    alert('कृपया आधी मुख्य कर्जदार ग्राहक (Customer) निवडा.');
-                                    return;
-                                  }
-                                  setShowDepositModal(true);
-                                }}
-                                className="text-[9.5px] text-emerald-950 font-bold hover:underline flex items-center gap-0.5 cursor-pointer bg-emerald-100/90 px-1.5 py-0.2 rounded border border-emerald-400 shadow-2xs"
-                              >
-                                <ShieldCheck className="w-3 h-3 text-emerald-700" />
-                                <span>
-                                  {curRate?.collateralCategory === 'FixedDeposit' 
-                                    ? 'FD ठेव' 
-                                    : curRate?.collateralCategory === 'PigmyDeposit' 
-                                      ? 'पिग्मी' 
-                                      : curRate?.collateralCategory === 'RecurringDeposit'
-                                        ? 'RD ठेव'
-                                        : 'बचत ठेव'}
-                                </span>
-                              </button>
-                            );
-                          })()}
-                          {(() => {
-                            const curRate = loanRates.find(r => r.loanRateID === formData.loanRateID);
-                            const isGoldScheme = Boolean(
-                              curRate && (
-                                curRate.collateralCategory === 'Gold' ||
-                                /gold|सोने|सोन्या|सुवर्ण|दागिन|अलंकार/i.test(
-                                  `${curRate.securityType || ''} ${curRate.loanType || ''} ${curRate.shortName || ''}`
-                                )
-                              )
-                            );
-                            if (!isGoldScheme) return null;
-                            return (
-                              <button
-                                type="button"
-                                onClick={() => setShowGoldModal(true)}
-                                className="text-[9.5px] text-amber-950 font-bold hover:underline flex items-center gap-1 cursor-pointer bg-gradient-to-r from-amber-100 to-yellow-200 hover:from-amber-200 hover:to-yellow-300 px-2 py-0.5 rounded border border-amber-400 shadow-2xs"
-                                title="सुवर्ण कर्ज तारण तपशील भरा"
-                              >
-                                <Sparkles className="w-3.5 h-3.5 text-amber-700" />
-                                <span>सुवर्ण तारण तपशील</span>
-                                {goldItems.length > 0 && (
-                                  <span className="bg-amber-800 text-white rounded-full px-1.5 py-0.1 text-[8.5px] font-mono font-bold">
-                                    {goldItems.length}
-                                  </span>
-                                )}
-                              </button>
-                            );
-                          })()}
-                        </div>
-                      )}
-                    </div>
-                    <input
-                      type="number"
-                      name="securityValue"
-                      value={formData.securityValue || ''}
-                      onChange={handleInputChange}
-                      className={`${inputClass} font-mono font-bold text-amber-900`}
-                      min="0"
-                      placeholder="0.00"
-                    />
-                  </div>
-                </div>
-
-                {/* Row 2: Director Recommendation */}
-                <div>
-                  <label className={labelClass}>संचालक शिफारस (Director Recommendation)</label>
-                  <CustomerSearchSelect
-                    customers={members}
-                    value={formData.recommendedByDirectorID ? Number(formData.recommendedByDirectorID) : ''}
-                    onChange={(val) => setFormData(p => ({ ...p, recommendedByDirectorID: val ? Number(val) : 0 }))}
-                    placeholder="-- संचालक शिफारस खातेदार निवडा --"
-                    isDisabled={isPassingMode}
-                  />
-                  {directorSummary && (
-                    <div className="mt-1 p-1 bg-purple-50/70 border border-purple-200 rounded text-[9.5px] text-purple-900 flex justify-between items-center shadow-2xs">
-                      <div>
-                        <span>👔 <b>{directorSummary.activeRecommendedLoansCount}</b> चालू शिफारस कर्जे | <b>{directorSummary.pendingRecommendedAppsCount}</b> अर्ज</span>
-                        <span className="ml-2 font-mono text-purple-950 font-bold">बाकी: ₹{(directorSummary.totalRecommendedCurrentBalance || 0).toLocaleString('en-IN')}</span>
+                          {(getLockedBranchId(user) ? branches.filter(b => b.branchID === getLockedBranchId(user)) : branches).map(b => (
+                            <option key={b.branchID} value={b.branchID}>
+                              {b.branchName} ({b.branchCode || 'HQ'})
+                            </option>
+                          ))}
+                        </select>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedDirectorForModal(directorSummary)}
-                        className="px-1.5 py-0.2 bg-purple-200 hover:bg-purple-300 text-purple-950 rounded text-[9px] font-bold cursor-pointer"
-                      >
-                        तपशील
-                      </button>
-                    </div>
-                  )}
-                </div>
 
-                {/* Row 3: Loan Purpose */}
-                <div>
-                  <label className={labelClass}>कर्जाचे कारण (Loan Purpose)</label>
-                  <input
-                    type="text"
-                    name="purpose"
-                    value={formData.purpose || ''}
-                    onChange={handleInputChange}
-                    className={inputClass}
-                    placeholder="उदा. शेती / व्यवसाय / घर दुरुस्ती"
-                  />
+                      <div className="sm:col-span-4">
+                        <label className={labelClass}>
+                          अर्ज क्र. (App No) <span className="text-red-500">*</span>
+                        </label>
+                        <input
+                          type="text"
+                          name="applicationNo"
+                          value={formData.applicationNo || ''}
+                          readOnly
+                          className={`${inputClass} bg-slate-100 font-mono font-bold text-primary`}
+                          placeholder="AUTO"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-3">
+                        <label className={labelClass}>
+                          अर्ज दिनांक (Date) <span className="text-red-500">*</span>
+                        </label>
+                        <CbsDateInput
+                          name="applicationDate"
+                          value={formData.applicationDate ? formData.applicationDate.split('T')[0] : ''}
+                          onChange={handleInputChange}
+                          className={inputClass}
+                          required
+                        />
+                      </div>
+                    </div>
+
+                    {/* Row 2: Applicant Customer Select (34px exact height matching Right Card Row 2) */}
+                    <div>
+                      <label className={labelClass}>
+                        अर्जदार खातेदार निवडा (Select Applicant Customer) <span className="text-red-500">*</span>
+                      </label>
+                      <div className={isEditing ? 'opacity-95' : ''}>
+                        <CustomerSearchSelect
+                          customers={members}
+                          value={formData.customerID ? Number(formData.customerID) : ''}
+                          onChange={(val) => {
+                            setFormData(p => ({
+                              ...p,
+                              customerID: val ? Number(val) : 0
+                            }));
+                          }}
+                          placeholder="-- अर्जदार CIF / नाव / मोबाईलने शोधा --"
+                          isDisabled={isPassingMode}
+                          controlHeight={34}
+                        />
+                      </div>
+                    </div>
+
+                    {/* Selected Customer Profile Banner */}
+                    {selectedMember && (
+                      <div className="p-2 bg-gradient-to-r from-[#FDF2EE]/90 via-slate-50 to-[#FEF3E2]/80 border border-primary/25 rounded shadow-2xs flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <div className="w-6 h-6 rounded-full bg-primary text-white flex items-center justify-center font-bold text-[10px] shrink-0">
+                            <User className="w-3.5 h-3.5" />
+                          </div>
+                          <div className="truncate">
+                            <span className="font-bold text-slate-900 mr-2">
+                              {selectedMember.firstName} {selectedMember.middleName ? selectedMember.middleName + ' ' : ''}{selectedMember.lastName}
+                            </span>
+                            <span className="px-1.5 py-0.5 bg-primary/10 text-primary border border-primary/20 font-mono text-[10px] rounded font-bold mr-2">
+                              CIF: {selectedMember.cifNo || (selectedMember as any).cif || '-'}
+                            </span>
+                            <span className="text-slate-600 font-mono text-[10.5px]">
+                              {selectedMember.mobileNo || (selectedMember as any).mobile || '-'}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0 text-[10px]">
+                          <span className="text-slate-600 bg-white px-2 py-0.5 rounded border border-slate-200">
+                            {(selectedMember as any).village || (selectedMember as any).address || '-'}
+                          </span>
+                          <span className="bg-emerald-50 text-emerald-800 border border-emerald-200 px-2 py-0.5 rounded font-bold flex items-center gap-1">
+                            <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                            <span>KYC पूर्ण</span>
+                          </span>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Co-Borrowers Compact Drawer */}
+                    {(showCoBorrowers || Boolean(formData.coCustomerID || formData.coCustomer2ID)) && (
+                      <div className="p-2.5 bg-slate-50 rounded border border-primary/20 space-y-2 animate-in fade-in duration-150">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[11px] font-bold text-primary flex items-center gap-1">
+                            <UserPlus className="w-3.5 h-3.5" /> सह-कर्जदार तपशील (Co-Borrowers)
+                          </span>
+                          {!isPassingMode && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setFormData(p => ({ ...p, coCustomerID: 0, coCustomer2ID: 0 }));
+                                setShowCoBorrowers(false);
+                              }}
+                              className="text-[10px] text-rose-600 hover:text-rose-800 font-bold hover:underline cursor-pointer"
+                            >
+                              ✕ सह-कर्जदार काढा
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          <div>
+                            <label className={labelClass}>सह-कर्जदार १</label>
+                            <CustomerSearchSelect
+                              customers={nonBorrowerCustomers}
+                              value={formData.coCustomerID ? Number(formData.coCustomerID) : ''}
+                              onChange={(val) => setFormData(p => ({ ...p, coCustomerID: val ? Number(val) : 0 }))}
+                              placeholder="-- सह-कर्जदार १ निवडा --"
+                              isDisabled={isPassingMode}
+                              controlHeight={34}
+                            />
+                          </div>
+                          <div>
+                            <label className={labelClass}>सह-कर्जदार २</label>
+                            <CustomerSearchSelect
+                              customers={coCustomer2Candidates}
+                              value={formData.coCustomer2ID ? Number(formData.coCustomer2ID) : ''}
+                              onChange={(val) => setFormData(p => ({ ...p, coCustomer2ID: val ? Number(val) : 0 }))}
+                              placeholder="-- सह-कर्जदार २ निवडा --"
+                              isDisabled={isPassingMode}
+                              controlHeight={34}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* ================================================================= */}
+              {/* RIGHT CARD (6 cols): २. कर्ज माहिती व परतफेड नियम                 */}
+              {/* ================================================================= */}
+              <div className="lg:col-span-6 flex">
+                <div className={`w-full bg-white p-3.5 rounded shadow-xs border border-slate-200 border-t-2 border-t-primary flex flex-col transition-all ${
+                  isPassingMode
+                    ? 'ring-2 ring-amber-400/30 bg-amber-50/10'
+                    : isEditing
+                    ? 'ring-2 ring-primary/20 bg-amber-50/10'
+                    : ''
+                }`}>
+                  {/* Fixed-Height Card Header (30px - identical to Left Card) */}
+                  <div className="flex items-center justify-between border-b border-slate-200 pb-2 mb-3 h-[30px]">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <Percent className="w-4 h-4 text-primary shrink-0" />
+                      <h2 className="text-xs font-bold text-primary truncate">
+                        २. कर्ज माहिती व परतफेड नियम (Loan Terms & Rates)
+                      </h2>
+                    </div>
+                    {activeSchemeObj && (
+                      <span className="h-[22px] px-2 rounded bg-amber-50 border border-amber-200 text-amber-900 text-[10px] font-bold inline-flex items-center shrink-0">
+                        {activeSchemeObj.loanInstallmentType || 'समान हप्ता'}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="space-y-3">
+                    {/* Row 1: Scheme (5), Requested Amount (4), Interest Rate (3) */}
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                      <div className="sm:col-span-5">
+                        <label className={labelClass}>
+                          कर्ज योजना (Scheme) <span className="text-red-500">*</span>
+                        </label>
+                        <select
+                          name="loanRateID"
+                          value={formData.loanRateID || ''}
+                          onChange={(e) => handleLoanRateChange(parseInt(e.target.value, 10))}
+                          className={inputClass}
+                          disabled={isPassingMode}
+                          required
+                        >
+                          <option value="">-- कर्ज योजना निवडा --</option>
+                          {loanRates.filter(r => r.isActive).map(r => (
+                            <option key={r.loanRateID} value={r.loanRateID}>
+                              {r.shortName || r.loanType} ({r.interestRate}%)
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="sm:col-span-4">
+                        <label className={labelClass}>
+                          मागणी रक्कम (Requested ₹) <span className="text-red-500">*</span>
+                        </label>
+                        <input
+                          ref={requestedAmountInputRef}
+                          type="number"
+                          name="requestedAmount"
+                          value={formData.requestedAmount || ''}
+                          onChange={handleInputChange}
+                          onFocus={(e) => e.target.select()}
+                          className={`${inputClass} font-bold text-emerald-700 font-mono`}
+                          min="1"
+                          required
+                          placeholder="0.00"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-3">
+                        <label className={labelClass} title="योजनेचा मानक व्याजदर — मंजुरी टप्प्यात बदलता येईल">
+                          योजना व्याज दर (%)
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          name="interestRate"
+                          value={formData.interestRate || ''}
+                          readOnly
+                          placeholder="0.00"
+                          className={`${inputClass} bg-slate-100 font-bold text-[#5A1A14] font-mono cursor-not-allowed`}
+                          title="योजनेचा मानक व्याजदर (मंजुरी फॉर्ममध्ये आवश्यक असल्यास बदलता येतो)"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Row 2: Frequency (3), Duration (3), No of Inst (2), Indicative Inst + Button (4) */}
+                    <div className="grid grid-cols-12 gap-2.5">
+                      <div className="col-span-6 sm:col-span-3">
+                        <label className={labelClass}>
+                          हप्ता प्रकार <span className="text-red-500">*</span>
+                        </label>
+                        <select
+                          name="installmentFrequency"
+                          value={formData.installmentFrequency}
+                          onChange={handleInputChange}
+                          className={inputClass}
+                          disabled={isPassingMode}
+                        >
+                          {InstallmentFrequencies.map(f => (
+                            <option key={f} value={f}>{f}</option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="col-span-6 sm:col-span-3">
+                        <label className={labelClass} title="मागणी मुदत (महिने)">
+                          मुदत (महिने) <span className="text-red-500">*</span>
+                        </label>
+                        <input
+                          type="number"
+                          name="durationMonths"
+                          value={formData.durationMonths || ''}
+                          onChange={handleInputChange}
+                          className={`${inputClass} font-mono font-semibold`}
+                          min="1"
+                          required
+                        />
+                      </div>
+
+                      <div className="col-span-4 sm:col-span-2">
+                        <label className={labelClass}>
+                          हप्ते संख्या
+                        </label>
+                        <input
+                          type="number"
+                          name="noOfInstallments"
+                          value={formData.noOfInstallments || ''}
+                          readOnly
+                          className={`${inputClass} bg-slate-100 font-mono font-semibold text-center cursor-not-allowed`}
+                        />
+                      </div>
+
+                      <div className="col-span-8 sm:col-span-4">
+                        <label className={labelClass}>
+                          अंदाजित हप्ता (Est. ₹)
+                        </label>
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="number"
+                            name="installmentAmount"
+                            value={formData.installmentAmount || ''}
+                            readOnly
+                            placeholder="0"
+                            className={`${inputClass} bg-slate-100 font-bold font-mono text-emerald-700 cursor-not-allowed`}
+                            title="मागणी रकमेनुसार अंदाजित हप्ता — अंतिम हप्ता कर्ज मंजुरी वेळी निश्चित होईल"
+                          />
+                          <button
+                            type="button"
+                            onClick={calculateSchedule}
+                            title="अंदाजित हप्ता वेळापत्रक पहा (View Indicative Schedule)"
+                            className="bg-primary hover:opacity-90 text-white px-2.5 h-[34px] rounded text-[11px] font-bold whitespace-nowrap cursor-pointer transition-colors shadow-2xs inline-flex items-center gap-1 shrink-0"
+                          >
+                            <Calculator className="w-3.5 h-3.5" />
+                            <span>पत्रक</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
                 </div>
               </div>
 
             </div>
-
-          </div>
           </fieldset>
 
-          {/* Form Action Buttons Bar (Full Width) */}
-          <div className="pt-2 flex flex-wrap justify-between items-center gap-2 border-t border-gray-200 bg-slate-50/70 -mx-2.5 sm:-mx-3 -mb-2.5 sm:-mb-3 p-2 rounded-b-sm">
-            <div className="flex items-center gap-2">
+          {/* =================================================================== */}
+          {/* FLUSH BOTTOM ACTION FOOTER CARD                                     */}
+          {/* =================================================================== */}
+          <div className="bg-white px-3.5 py-2.5 rounded shadow-xs border border-slate-200 flex flex-wrap justify-between items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <button
                 type="button"
                 onClick={() => {
                   fetchData();
                   setShowListModal(true);
                 }}
-                className="px-3 py-1.5 bg-white hover:bg-slate-100 text-slate-700 font-bold rounded-sm text-xs border border-slate-300 cursor-pointer shadow-2xs flex items-center gap-1.5 transition-all"
+                className="px-3.5 h-[34px] bg-slate-50 hover:bg-slate-100 text-slate-700 font-bold rounded text-xs border border-slate-300 cursor-pointer shadow-2xs inline-flex items-center gap-1.5 transition-all"
               >
                 <Layers className="w-3.5 h-3.5 text-slate-600" />
-                <span>कर्ज अर्ज यादी ({applications.length})</span>
+                <span>कर्ज अर्ज यादी</span>
               </button>
               
               <button
@@ -2634,16 +2365,16 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
                   calculateSchedule();
                   setShowSchedule(true);
                 }}
-                className="px-3 py-1.5 font-bold rounded-sm text-xs border cursor-pointer shadow-2xs flex items-center gap-1.5 transition-all bg-white hover:bg-slate-100 text-primary border-primary/30"
+                className="px-3.5 h-[34px] font-bold rounded text-xs border cursor-pointer shadow-2xs inline-flex items-center gap-1.5 transition-all bg-primary/5 hover:bg-primary/10 text-primary border-primary/30"
                 title="हप्ता वेळापत्रक पत्रक उघडा (View Live Schedule)"
               >
                 <Calculator className="w-3.5 h-3.5 text-primary" />
-                <span>📊 वेळापत्रक पत्रक</span>
+                <span>वेळापत्रक पत्रक</span>
               </button>
             </div>
 
             {isPassingMode ? (
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <button
                   type="button"
                   onClick={() => {
@@ -2653,9 +2384,9 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
                       window.location.href = '/?tab=voucher-posting';
                     }
                   }}
-                  className="px-4 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold rounded-sm text-xs border border-slate-300 cursor-pointer shadow-2xs flex items-center gap-1.5 transition-all"
+                  className="px-4 h-[34px] bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold rounded text-xs border border-slate-300 cursor-pointer shadow-2xs inline-flex items-center gap-1.5 transition-all"
                 >
-                  <span>↩️ पासिंग यादीवर परत जा</span>
+                  <span>↩ पासिंग यादीवर परत जा</span>
                 </button>
                 <button
                   type="button"
@@ -2666,17 +2397,17 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
                       onNavigate('loan-process', { subTab: '2', voucherId: voucherIdFromUrl, passingMode: 'true' });
                     }
                   }}
-                  className="px-5 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white font-black rounded-sm text-xs shadow-xs flex items-center gap-1.5 cursor-pointer transition-all border border-emerald-800"
+                  className="px-5 h-[34px] bg-emerald-700 hover:bg-emerald-800 text-white font-black rounded text-xs shadow-xs inline-flex items-center gap-1.5 cursor-pointer transition-all border border-emerald-800"
                 >
-                  <span>पुढील टप्पा: कर्ज वाटप तपासा व पास करा ➔</span>
+                  <span>पुढील टप्पा: कर्ज मंजुरी तपासा ➔</span>
                 </button>
               </div>
             ) : (
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <button
                   type="button"
                   onClick={handleResetForm}
-                  className="px-3.5 py-1.5 bg-white hover:bg-slate-100 text-slate-800 font-bold rounded-sm text-xs border border-slate-300 cursor-pointer shadow-2xs flex items-center gap-1.5 transition-all"
+                  className="px-3.5 h-[34px] bg-white hover:bg-slate-100 text-slate-800 font-bold rounded text-xs border border-slate-300 cursor-pointer shadow-2xs inline-flex items-center gap-1.5 transition-all"
                 >
                   <RotateCcw className="w-3.5 h-3.5 text-slate-600" />
                   <span>{isEditing ? 'संपादन रद्द करा' : 'नवीन फॉर्म (Reset)'}</span>
@@ -2685,9 +2416,9 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
                 <button
                   type="submit"
                   disabled={loading}
-                  className={`px-6 py-1.5 ${
+                  className={`px-5 h-[34px] ${
                     isEditing ? 'bg-amber-600 hover:bg-amber-700' : 'bg-primary hover:opacity-90'
-                  } text-white font-bold rounded-sm text-xs shadow-xs flex items-center gap-1.5 disabled:opacity-50 cursor-pointer transition-all`}
+                  } text-white font-bold rounded text-xs shadow-xs inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer transition-all`}
                 >
                   <Save className="w-4 h-4" />
                   <span>
@@ -2696,7 +2427,7 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
                       : isEditing
                       ? 'बदल सेव्ह करा (Update)'
                       : onNext
-                      ? 'कर्ज अर्ज सेव्ह करा व पुढे जा (Save & Proceed)'
+                      ? 'कर्ज अर्ज सेव्ह करा व मंजुरीसाठी पुढे जा ➔'
                       : 'कर्ज अर्ज सेव्ह करा (Save Application)'}
                   </span>
                 </button>
@@ -3096,10 +2827,39 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
                         <td className="px-2 py-1 border-r border-gray-200 text-center font-mono text-gray-600 align-middle">
                           {app.applicationDate ? new Date(app.applicationDate).toLocaleDateString('en-GB') : '-'}
                         </td>
-                        <td className="px-2 py-1 text-center align-middle">
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
-                            नोंदणीकृत
-                          </span>
+                        <td className="px-2 py-1 text-center align-middle whitespace-nowrap">
+                          {app.sanctionStatus === 'Sanctioned' ? (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
+                              ✅ मंजूर {app.sanctionedAmount ? `(₹${Number(app.sanctionedAmount).toLocaleString('en-IN')})` : ''}
+                            </span>
+                          ) : app.sanctionStatus === 'Rejected' ? (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-300">
+                              ❌ नामंजूर
+                            </span>
+                          ) : app.sanctionStatus === 'OnHold' ? (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300">
+                              ⏸️ होल्ड / त्रुटी
+                            </span>
+                          ) : (
+                            <div className="inline-flex items-center gap-1">
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-800 border border-blue-200">
+                                ⏳ मंजुरी बाकी
+                              </span>
+                              {onNext && !isPassingMode && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setShowListModal(false);
+                                    onNext(app);
+                                  }}
+                                  className="px-1.5 py-0.5 bg-primary text-white rounded text-[9.5px] font-bold hover:opacity-90 cursor-pointer"
+                                  title="थेट कर्ज मंजुरी टप्प्यावर उघडा"
+                                >
+                                  मंजुरी ➔
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </td>
                       </tr>
                     ))}

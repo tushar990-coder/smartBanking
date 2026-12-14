@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { getStoredAuthToken } from '../utils/authStorage';
 
 const DatabaseBackup: React.FC = () => {
     const [loading, setLoading] = useState(false);
@@ -10,19 +11,8 @@ const DatabaseBackup: React.FC = () => {
         setMessage('');
         setIsError(false);
         try {
-            // Extract token safely from local storage
-            let token = localStorage.getItem('token');
-            if (!token) {
-                const savedUser = sessionStorage.getItem('bhisi_user') || localStorage.getItem('bhisi_user');
-                if (savedUser) {
-                    try {
-                        const parsed = JSON.parse(savedUser);
-                        token = parsed.token;
-                    } catch (e) {
-                        console.error('Failed to parse bhisi_user', e);
-                    }
-                }
-            }
+            // Extract token safely from current tab session storage
+            const token = getStoredAuthToken();
 
             const res = await fetch('/api/Backup/generate', {
                 method: 'POST',

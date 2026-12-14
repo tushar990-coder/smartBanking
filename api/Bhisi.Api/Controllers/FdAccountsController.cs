@@ -436,6 +436,119 @@ namespace Bhisi.Api.Controllers
             await Helpers.FdRenewalRollbackHelper.HealOrphanedRenewalsAsync(_context, targetFdAccountId);
         }
 
+        // GET: api/FdAccounts/closure-today-summary?branchId=1&date=2026-12-13
+        [HttpGet("closure-today-summary")]
+        public async Task<ActionResult<object>> GetClosureTodaySummary(
+            [FromQuery] int? branchId = null,
+            [FromQuery] DateTime? date = null)
+        {
+            var (isHO, userBranchId) = GetUserBranchInfo();
+            var sessionDate = User.GetSessionBusinessDate(Request);
+            DateTime targetDay = (date ?? sessionDate ?? DateTime.Today).Date;
+            DateTime dayEnd = targetDay.AddDays(1);
+
+            int? scopedBranch = null;
+            if (!isHO && userBranchId.HasValue && userBranchId.Value > 0)
+            {
+                scopedBranch = userBranchId.Value;
+            }
+            else if (branchId.HasValue && branchId.Value > 0)
+            {
+                scopedBranch = branchId.Value;
+            }
+
+            var fdBaseQ = _context.FdAccounts.AsNoTracking().AsQueryable();
+            if (scopedBranch.HasValue)
+            {
+                int bId = scopedBranch.Value;
+                fdBaseQ = fdBaseQ.Where(f => f.BranchID == bId);
+            }
+
+            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                fdBaseQ = fdBaseQ.Where(f => f.OpeningDate <= cutoff);
+            }
+
+            int totalClosedOrRenewedCount = await fdBaseQ.CountAsync(f => f.Status == "Closed" || f.Status == "Renewed");
+
+            var txQuery = _context.FdTransactions
+                .AsNoTracking()
+                .Where(t => t.TransactionDate >= targetDay && t.TransactionDate < dayEnd &&
+                            t.DebitCredit == "Dr" &&
+                            (t.TransactionType == "Payout" || t.TransactionType == "Premature_Close" || t.TransactionType == "Renewal") &&
+                            (t.Voucher == null || (t.Voucher.Status != "Rejected" && t.Voucher.Status != "Cancelled")));
+
+            if (scopedBranch.HasValue)
+            {
+                int bId = scopedBranch.Value;
+                txQuery = txQuery.Where(t => t.BranchID == bId);
+            }
+
+            var todayTxs = await txQuery
+                .Select(t => new { t.FdAccountID, t.TransactionType, t.VoucherID, t.Amount })
+                .ToListAsync();
+
+            int todayRenewalCount = todayTxs.Where(t => t.TransactionType == "Renewal").Select(t => t.FdAccountID).Distinct().Count();
+            int todayClosureCount = todayTxs.Where(t => t.TransactionType == "Payout" || t.TransactionType == "Premature_Close").Select(t => t.FdAccountID).Distinct().Count();
+
+            // Also check renewed child accounts created today (in case Renewal did not emit a separate Dr Renewal row)
+            var childRenewalCount = await fdBaseQ
+                .Where(f => f.ParentFdAccountID != null && f.OpeningDate >= targetDay && f.OpeningDate < dayEnd)
+                .CountAsync();
+            if (childRenewalCount > todayRenewalCount)
+            {
+                todayRenewalCount = childRenewalCount;
+            }
+
+            decimal todayCash = 0m;
+            decimal todayBank = 0m;
+
+            var voucherIds = todayTxs.Where(t => t.VoucherID > 0).Select(t => t.VoucherID).Distinct().ToList();
+            if (voucherIds.Count > 0)
+            {
+                var crDetails = await _context.VoucherDetails
+                    .AsNoTracking()
+                    .Include(vd => vd.Ledger)
+                    .Where(vd => voucherIds.Contains(vd.VoucherID) && vd.DrCr == "Cr")
+                    .ToListAsync();
+
+                // Exclude FD Liability / Premature Penalty / Income reversal credit lines so only actual payout/transfer credits are counted
+                var fdSchemeLedgerIds = new HashSet<int>();
+                foreach (var s in await _context.FdSchemes.AsNoTracking().Select(s => new { s.FdLiabilityLedgerID, s.PrematurePenaltyLedgerID, s.InterestExpenseLedgerID, s.InterestPayableLedgerID }).ToListAsync())
+                {
+                    if (s.FdLiabilityLedgerID.HasValue) fdSchemeLedgerIds.Add(s.FdLiabilityLedgerID.Value);
+                    if (s.PrematurePenaltyLedgerID.HasValue) fdSchemeLedgerIds.Add(s.PrematurePenaltyLedgerID.Value);
+                    if (s.InterestExpenseLedgerID.HasValue) fdSchemeLedgerIds.Add(s.InterestExpenseLedgerID.Value);
+                    if (s.InterestPayableLedgerID.HasValue) fdSchemeLedgerIds.Add(s.InterestPayableLedgerID.Value);
+                }
+
+                foreach (var vd in crDetails)
+                {
+                    if (fdSchemeLedgerIds.Contains(vd.LedgerID)) continue;
+                    if (vd.Ledger != null && Helpers.BankLedgerHelper.IsCashLedger(vd.Ledger))
+                    {
+                        todayCash += vd.Amount;
+                    }
+                    else
+                    {
+                        todayBank += vd.Amount;
+                    }
+                }
+            }
+
+            return Ok(new
+            {
+                date = targetDay.ToString("yyyy-MM-dd"),
+                todayCash = Math.Round(todayCash, 2, MidpointRounding.AwayFromZero),
+                todayBank = Math.Round(todayBank, 2, MidpointRounding.AwayFromZero),
+                todayClosureCount,
+                todayRenewalCount,
+                totalClosedOrRenewedCount
+            });
+        }
+
         // GET: api/FdAccounts
         [HttpGet]
         public async Task<ActionResult<IEnumerable<object>>> GetFdAccounts(
@@ -444,7 +557,11 @@ namespace Bhisi.Api.Controllers
             [FromQuery] string? status = null,
             [FromQuery] bool excludeOpeningBalance = false,
             [FromQuery] bool light = false,
-            [FromQuery] bool activeOnly = false)
+            [FromQuery] bool activeOnly = false,
+            [FromQuery] bool closedOnly = false,
+            [FromQuery] string? search = null,
+            [FromQuery] int? page = null,
+            [FromQuery] int? pageSize = null)
         {
             var sessionDate = User.GetSessionBusinessDate(Request);
             var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
@@ -496,10 +613,32 @@ namespace Bhisi.Api.Controllers
                 {
                     query = query.Where(f => f.Status != "Closed" && f.Status != "Renewed");
                 }
+                else if (closedOnly)
+                {
+                    query = query.Where(f => f.Status == "Closed" || f.Status == "Renewed");
+                }
                 else if (!string.IsNullOrWhiteSpace(status))
                 {
                     query = query.Where(f => f.Status == status);
                 }
+            }
+
+            if (!string.IsNullOrWhiteSpace(search))
+            {
+                string s = search.Trim().ToLower();
+                query = query.Where(f =>
+                    (f.AccountNo != null && f.AccountNo.ToLower().Contains(s)) ||
+                    (f.ReceiptNo != null && f.ReceiptNo.ToLower().Contains(s)) ||
+                    (f.LegacyAccountNumber != null && f.LegacyAccountNumber.ToLower().Contains(s)) ||
+                    (f.Customer != null && (
+                        (f.Customer.FirstName != null && f.Customer.FirstName.ToLower().Contains(s)) ||
+                        (f.Customer.MiddleName != null && f.Customer.MiddleName.ToLower().Contains(s)) ||
+                        (f.Customer.LastName != null && f.Customer.LastName.ToLower().Contains(s)) ||
+                        (((f.Customer.FirstName ?? "") + " " + (f.Customer.LastName ?? "")).ToLower().Contains(s)) ||
+                        (((f.Customer.FirstName ?? "") + " " + (f.Customer.MiddleName ?? "") + " " + (f.Customer.LastName ?? "")).ToLower().Contains(s)) ||
+                        (f.Customer.CIFNo != null && f.Customer.CIFNo.ToLower().Contains(s)) ||
+                        (f.Customer.MobileNo != null && f.Customer.MobileNo.Contains(s))
+                    )));
             }
 
             var seniorCutoffDate = (sessionDate ?? DateTime.Today).AddYears(-60);
@@ -515,18 +654,41 @@ namespace Bhisi.Api.Controllers
                         t.Voucher.VoucherNo.StartsWith("JV-FD-OP-")));
             }
 
-            var accountsList = await query
-                .OrderBy(f => f.AccountNo)
-                .ThenBy(f => f.FdAccountID)
+            var orderedQuery = closedOnly
+                ? query.OrderByDescending(f => f.ModifiedDate ?? f.OpeningDate).ThenByDescending(f => f.FdAccountID)
+                : query.OrderBy(f => f.AccountNo).ThenBy(f => f.FdAccountID);
+
+            int? prePagedTotal = null;
+            if (!sessionCutoffEnd.HasValue && (page.HasValue || pageSize.HasValue))
+            {
+                prePagedTotal = await orderedQuery.CountAsync();
+                if (Response?.Headers != null)
+                {
+                    Response.Headers["X-Total-Count"] = prePagedTotal.Value.ToString();
+                }
+                int p = Math.Max(1, page ?? 1);
+                int ps = pageSize ?? 50;
+                if (ps > 0 && ps < 10000)
+                {
+                    if (ps > 5000) ps = 5000;
+                    orderedQuery = (IOrderedQueryable<FdAccount>)orderedQuery.Skip((p - 1) * ps).Take(ps);
+                }
+            }
+
+            var accountsList = await orderedQuery
                 .Select(f => new {
                     f.FdAccountID,
                     f.BranchID,
                     BranchName = f.Branch != null ? f.Branch.BranchName : "",
                     f.CustomerID,
-                    CustomerName = f.Customer != null ? (f.Customer.FirstName + " " + f.Customer.LastName).Trim() : "",
+                    CustomerName = f.Customer != null
+                        ? ((f.Customer.FirstName ?? "") + (f.Customer.MiddleName != null && f.Customer.MiddleName != "" ? " " + f.Customer.MiddleName : "") + " " + (f.Customer.LastName ?? "")).Trim()
+                        : "",
                     CIFNo = f.Customer != null ? f.Customer.CIFNo : "",
                     MemberID = (int?)null,
-                    MemberName = f.Customer != null ? (f.Customer.FirstName + " " + f.Customer.LastName).Trim() : "",
+                    MemberName = f.Customer != null
+                        ? ((f.Customer.FirstName ?? "") + (f.Customer.MiddleName != null && f.Customer.MiddleName != "" ? " " + f.Customer.MiddleName : "") + " " + (f.Customer.LastName ?? "")).Trim()
+                        : "",
                     MemberCode = f.Customer != null ? f.Customer.CIFNo : "",
                     f.FdSchemeID,
                     SchemeName = f.FdScheme != null ? f.FdScheme.SchemeName : "",
@@ -607,6 +769,7 @@ namespace Bhisi.Api.Controllers
             {
                 if (!sessionCutoffEnd.HasValue) return true;
                 if (activeOnly) return x.EffectiveStatus != "Closed" && x.EffectiveStatus != "Renewed";
+                if (closedOnly) return x.EffectiveStatus == "Closed" || x.EffectiveStatus == "Renewed";
                 if (!string.IsNullOrWhiteSpace(status)) return string.Equals(x.EffectiveStatus, status, StringComparison.OrdinalIgnoreCase);
                 return true;
             })
@@ -680,6 +843,28 @@ namespace Bhisi.Api.Controllers
                 };
             }).ToList();
 
+            if (sessionCutoffEnd.HasValue && (page.HasValue || pageSize.HasValue))
+            {
+                if (Response?.Headers != null)
+                {
+                    Response.Headers["X-Total-Count"] = accounts.Count.ToString();
+                }
+                int p = Math.Max(1, page ?? 1);
+                int ps = pageSize ?? 50;
+                if (ps > 0 && ps < 10000)
+                {
+                    if (ps > 5000) ps = 5000;
+                    accounts = accounts.Skip((p - 1) * ps).Take(ps).ToList();
+                }
+            }
+            else if (!prePagedTotal.HasValue)
+            {
+                if (Response?.Headers != null)
+                {
+                    Response.Headers["X-Total-Count"] = accounts.Count.ToString();
+                }
+            }
+
             return Ok(accounts);
         }
 
@@ -717,10 +902,10 @@ namespace Bhisi.Api.Controllers
                 f.BranchID,
                 BranchName = f.Branch != null ? f.Branch.BranchName : "",
                 f.CustomerID,
-                CustomerName = f.Customer != null ? (f.Customer.FirstName + " " + f.Customer.LastName).Trim() : "",
+                CustomerName = f.Customer != null ? f.Customer.FullName : "",
                 CIFNo = f.Customer != null ? f.Customer.CIFNo : "",
                 MemberID = (int?)null,
-                MemberName = f.Customer != null ? (f.Customer.FirstName + " " + f.Customer.LastName).Trim() : "",
+                MemberName = f.Customer != null ? f.Customer.FullName : "",
                 MemberCode = f.Customer?.CIFNo ?? "",
                 f.FdSchemeID,
                 SchemeName = f.FdScheme != null ? f.FdScheme.SchemeName : "",
@@ -5789,7 +5974,7 @@ namespace Bhisi.Api.Controllers
                         DurationType = newAccount.DurationType,
                         SchemeName = scheme?.SchemeName ?? "",
                         SchemeCode = scheme?.SchemeCode ?? "",
-                        CustomerName = customer != null ? $"{customer.FirstName} {customer.LastName}".Trim() : "",
+                        CustomerName = customer != null ? customer.FullName : "",
                         CifNo = customer?.CIFNo ?? "",
                         VoucherNo = request.RenewalType == "PrincipalOnly" ? voucher1?.VoucherNo : singleVoucher?.VoucherNo,
                         VoucherStatus = "Pending",
@@ -7898,7 +8083,7 @@ namespace Bhisi.Api.Controllers
                     account.BranchID,
                     BranchName = account.Branch?.BranchName ?? "",
                     account.CustomerID,
-                    CustomerName = account.Customer != null ? (account.Customer.FirstName + " " + account.Customer.LastName).Trim() : "",
+                    CustomerName = account.Customer != null ? account.Customer.FullName : "",
                     CIFNo = account.Customer?.CIFNo ?? "",
                     account.FdSchemeID,
                     SchemeName = account.FdScheme?.SchemeName ?? "",
@@ -8111,7 +8296,7 @@ namespace Bhisi.Api.Controllers
                     account.BranchID,
                     BranchName = account.Branch?.BranchName ?? "",
                     account.CustomerID,
-                    CustomerName = account.Customer != null ? (account.Customer.FirstName + " " + account.Customer.LastName).Trim() : "",
+                    CustomerName = account.Customer != null ? account.Customer.FullName : "",
                     CIFNo = account.Customer?.CIFNo ?? "",
                     account.FdSchemeID,
                     SchemeName = account.FdScheme?.SchemeName ?? "",
@@ -8247,7 +8432,7 @@ namespace Bhisi.Api.Controllers
                     account.DepositAmount,
                     account.MaturityDate,
                     account.Status,
-                    CustomerName = account.Customer != null ? (account.Customer.FirstName + " " + account.Customer.LastName).Trim() : "",
+                    CustomerName = account.Customer != null ? account.Customer.FullName : "",
                     CIFNo = account.Customer != null ? account.Customer.CIFNo : "",
                     SchemeName = account.FdScheme != null ? account.FdScheme.SchemeName : ""
                 }

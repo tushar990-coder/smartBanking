@@ -45,6 +45,7 @@ namespace Bhisi.Api.Models
         public bool IsMobileCompulsory { get; set; } = true; // मोबाईल नंबर अनिवार्य
         public bool IsAadhaarCompulsory { get; set; } = true; // आधार कार्ड अनिवार्य
         public bool IsPanCompulsory { get; set; } = false; // पॅन कार्ड अनिवार्य
+        public bool RequireMultipleOfFaceValue { get; set; } = false; // कर्ज/शेअर कपात दर्शनी मूल्याच्या पूर्ण पटीत अनिवार्य करा (Strict Multiple)
 
         public int LoanEligibilityMultiplier { get; set; } = 10; // शेअरच्या पटीत कर्ज पात्रता (उदा. 10 पट)
 

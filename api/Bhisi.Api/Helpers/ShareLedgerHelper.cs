@@ -103,6 +103,55 @@ namespace Bhisi.Api.Helpers
         }
 
         /// <summary>
+        /// Computes verified TotalShareCount and TotalShareAmount without wiping valid fractional share capital
+        /// (e.g. ₹9,900 deduction at ₹500 face value = 19 whole shares + ₹400 fractional capital, or ₹400 with 0 certs).
+        /// Preserves net credit ShareTransaction balances when they exceed whole-certificate totals,
+        /// while remaining 100% backward-compatible with legacy accounts that have certificates but no ShareTransactions.
+        /// </summary>
+        public static (int VerifiedShareCount, decimal VerifiedShareAmount) CalculateVerifiedShareTotals(
+            IEnumerable<ShareCertificate>? certificates,
+            IEnumerable<ShareTransaction>? transactions,
+            decimal fallbackFaceValue = 100m)
+        {
+            var validCerts = (certificates ?? Enumerable.Empty<ShareCertificate>())
+                .Where(c => c.Status != "Cancelled" && c.Status != "Surrendered")
+                .ToList();
+
+            int verifiedShareCount = validCerts.Sum(c => c.NumberOfShares);
+            decimal certShareAmount = Math.Round(
+                validCerts.Sum(c => c.NumberOfShares * (c.FaceValue > 0m ? c.FaceValue : fallbackFaceValue)),
+                2,
+                MidpointRounding.AwayFromZero);
+
+            var txList = transactions?.ToList();
+            decimal verifiedShareAmount = certShareAmount;
+            if (txList != null && txList.Count > 0)
+            {
+                decimal netTxnAmount = 0m;
+                foreach (var tx in txList)
+                {
+                    string txType = (tx.TransactionType ?? string.Empty).Trim();
+                    if (txType.Equals("Withdrawal", StringComparison.OrdinalIgnoreCase) ||
+                        txType.Equals("Transfer-Out", StringComparison.OrdinalIgnoreCase) ||
+                        txType.Equals("Refund", StringComparison.OrdinalIgnoreCase) ||
+                        txType.Equals("Surrender", StringComparison.OrdinalIgnoreCase))
+                    {
+                        netTxnAmount -= tx.Amount;
+                    }
+                    else
+                    {
+                        netTxnAmount += tx.Amount;
+                    }
+                }
+
+                netTxnAmount = Math.Max(0m, Math.Round(netTxnAmount, 2, MidpointRounding.AwayFromZero));
+                verifiedShareAmount = Math.Max(certShareAmount, netTxnAmount);
+            }
+
+            return (verifiedShareCount, verifiedShareAmount);
+        }
+
+        /// <summary>
         /// Resolves the Share Capital (Credit/Liability) Ledger.
         /// Priority:
         /// 1. Specified or Active ShareScheme.ShareCapitalLedgerID (Primary SSOT)

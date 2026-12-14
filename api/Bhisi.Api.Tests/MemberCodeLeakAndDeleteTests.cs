@@ -555,9 +555,17 @@ namespace Bhisi.Api.Tests
             });
 
             Assert.IsType<OkObjectResult>(res.Result);
-            // Zero-share Member & ShareAccount must NOT have been created!
-            Assert.Empty(await db.Members.AsNoTracking().ToListAsync());
-            Assert.Empty(await db.ShareAccounts.AsNoTracking().ToListAsync());
+            // Zero-Drift Rule in Flexible Mode: Member, ShareAccount & ShareTransaction record exact ₹50 matching GL,
+            // while NO 0-share ShareCertificate is created!
+            var shareAcc = await db.ShareAccounts.AsNoTracking().SingleAsync();
+            Assert.Equal(0, shareAcc.TotalShareCount);
+            Assert.Equal(50m, shareAcc.TotalShareAmount);
+
+            var shareTx = await db.ShareTransactions.AsNoTracking().SingleAsync();
+            Assert.Equal(0, shareTx.NumberOfShares);
+            Assert.Equal(50m, shareTx.Amount);
+
+            Assert.Empty(await db.ShareCertificates.AsNoTracking().ToListAsync());
         }
     }
 }

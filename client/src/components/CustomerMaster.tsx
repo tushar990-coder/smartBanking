@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { getStoredAuthToken } from '../utils/authStorage';
 import { 
   Users, Search, X, Edit, Trash2, UserPlus, UserCheck, MapPin, FileText, Camera, 
   Check, Eye, RefreshCw, UserCheck2, ShieldAlert, Download, CreditCard, Sparkles, 
@@ -246,7 +247,7 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
   const BRANCH_API_URL = '/api/Branches';
 
   const getAuthHeaders = (): Record<string, string> => {
-    const token = user?.token || localStorage.getItem('token');
+    const token = user?.token || getStoredAuthToken();
     return token ? { 'Authorization': `Bearer ${token}` } : {};
   };
 

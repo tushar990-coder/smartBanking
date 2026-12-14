@@ -29,7 +29,7 @@ export default function LoanCollectionReceiptPrint({ collectionId, onBack }: Loa
         const singleRes = await axios.get(`/api/LoanCollections/${collectionId}`);
         if (singleRes.data) found = singleRes.data;
       } catch {
-        const collRes = await axios.get(`/api/LoanCollections`);
+        const collRes = await axios.get(`/api/LoanCollections?pageSize=0`);
         if (collRes.data) {
           found = collRes.data.find((c: any) => c.loanCollectionID === collectionId);
         }

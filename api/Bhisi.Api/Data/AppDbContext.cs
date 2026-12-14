@@ -362,6 +362,15 @@ namespace Bhisi.Api.Data
                       .HasDatabaseName("IX_LoanAccounts_Branch_AccountNo")
                       .HasFilter("[LoanAccountNo] IS NOT NULL AND [LoanAccountNo] <> ''");
 
+                entity.HasIndex(l => new { l.BranchID, l.Status, l.OpeningDate })
+                      .HasDatabaseName("IX_LoanAccounts_Branch_Status_OpeningDate");
+
+                entity.HasIndex(l => new { l.BranchID, l.IsOpeningBalance, l.LoanRateID })
+                      .HasDatabaseName("IX_LoanAccounts_Branch_OpeningBal_LoanRate");
+
+                entity.HasIndex(l => l.CustomerID)
+                      .HasDatabaseName("IX_LoanAccounts_CustomerID");
+
                 entity.HasOne(l => l.Branch)
                       .WithMany()
                       .HasForeignKey(l => l.BranchID)
@@ -557,6 +566,39 @@ namespace Bhisi.Api.Data
             {
                 entity.HasIndex(p => new { p.BorrowingID, p.PledgeStatus });
                 entity.HasIndex(p => new { p.LoanAccountID, p.PledgeStatus });
+            });
+
+            // Performance Composite Indexes for Loan Module & Audit Logs
+            modelBuilder.Entity<LoanApplication>(entity =>
+            {
+                entity.HasIndex(a => new { a.BranchID, a.SanctionStatus, a.ApplicationDate })
+                      .HasDatabaseName("IX_LoanApplications_Branch_Status_AppDate");
+                entity.HasIndex(a => a.LoanAccountNo)
+                      .HasDatabaseName("IX_LoanApplications_LoanAccountNo");
+            });
+
+            modelBuilder.Entity<LoanCollection>(entity =>
+            {
+                entity.HasIndex(c => new { c.BranchID, c.CollectionDate })
+                      .HasDatabaseName("IX_LoanCollections_Branch_CollectionDate");
+                entity.HasIndex(c => new { c.LoanAccountID, c.CollectionDate })
+                      .HasDatabaseName("IX_LoanCollections_LoanAccount_CollectionDate");
+                entity.HasIndex(c => c.ReceiptNo)
+                      .HasDatabaseName("IX_LoanCollections_ReceiptNo");
+            });
+
+            modelBuilder.Entity<LoanDisbursement>(entity =>
+            {
+                entity.HasIndex(d => new { d.BranchID, d.DisbursementDate })
+                      .HasDatabaseName("IX_LoanDisbursements_Branch_DisbursementDate");
+                entity.HasIndex(d => new { d.LoanAccountID, d.DisbursementDate })
+                      .HasDatabaseName("IX_LoanDisbursements_LoanAccount_DisbursementDate");
+            });
+
+            modelBuilder.Entity<AuditLog>(entity =>
+            {
+                entity.HasIndex(a => new { a.Action, a.Timestamp })
+                      .HasDatabaseName("IX_AuditLogs_Action_Timestamp");
             });
 
             // Disable cascade deletes globally to prevent SQL Server multiple cascade paths error

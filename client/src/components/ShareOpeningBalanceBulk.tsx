@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import MemberSearchSelect, { MemberOption } from './common/MemberSearchSelect';
 import { safeArray, invalidateApiCache } from '../utils/apiCache';
+import { getStoredAuthToken } from '../utils/authStorage';
 import { 
   Coins, 
   Plus, 
@@ -97,7 +98,7 @@ const ShareOpeningBalanceBulk: React.FC<ShareOpeningBalanceBulkProps> = ({ onSwi
   const gridInputClass = "w-full text-[11px] border border-gray-300 rounded-sm px-1.5 py-0.5 focus:ring-1 focus:ring-primary focus:border-primary focus:outline-none bg-white text-gray-900 font-medium h-[26px]";
 
   const getAuthHeaders = (): Record<string, string> => {
-    const token = localStorage.getItem('token');
+    const token = getStoredAuthToken();
     return token ? { 'Authorization': `Bearer ${token}` } : {};
   };
 

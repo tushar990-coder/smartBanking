@@ -23,6 +23,8 @@ namespace Bhisi.Api.Services
         public string Reason { get; set; } = string.Empty;
         public string ActionSource { get; set; } = "VOUCHER_HARD_DELETE";
         public bool EnforceSameBusinessDateForBranchUser { get; set; } = false;
+        public DateTime? SessionBusinessDate { get; set; }
+        public bool EnforceSessionBusinessDateForAllUsers { get; set; } = false;
         public bool RequireMinTenCharReason { get; set; } = false;
         public string? ClientIpAddress { get; set; }
     }
@@ -651,59 +653,90 @@ namespace Bhisi.Api.Services
             List<Voucher> voucherGroup,
             VoucherDeleteRequestContext req)
         {
-            DateTime vDate = primaryVoucher.VoucherDate.Date;
+            var vouchersToValidate = (voucherGroup != null && voucherGroup.Any())
+                ? voucherGroup
+                : new List<Voucher> { primaryVoucher };
 
-            bool isClosedFy = await _context.FinancialYears
-                .AnyAsync(fy => fy.IsClosed && vDate >= fy.StartDate.Date && vDate <= fy.EndDate.Date);
-            if (isClosedFy)
+            // 1. Closed Financial Year guard (strictly enforced for ALL users across entire paired voucher group)
+            foreach (var v in vouchersToValidate)
             {
-                throw new VoucherRollbackDomainException(
-                    StatusCodes.Status400BadRequest,
-                    $"तारीख {vDate:dd/MM/yyyy} ही बंद केलेल्या आर्थिक वर्षात (Closed Financial Year) येत असल्यामुळे हे व्हाउचर डिलीट करता येत नाही.");
+                DateTime vDate = v.VoucherDate.Date;
+                bool isClosedFy = await _context.FinancialYears
+                    .AsNoTracking()
+                    .AnyAsync(fy => fy.IsClosed && vDate >= fy.StartDate.Date && vDate <= fy.EndDate.Date);
+                if (isClosedFy)
+                {
+                    throw new VoucherRollbackDomainException(
+                        StatusCodes.Status400BadRequest,
+                        $"तारीख {vDate:dd/MM/yyyy} ही बंद केलेल्या आर्थिक वर्षात (Closed Financial Year) येत असल्यामुळे व्हाउचर क्र. {v.VoucherNo} डिलीट करता येत नाही.");
+                }
             }
 
-            if (!req.IsHeadOfficeAdmin)
+            // 2. Closed Day-End (EOD) guard (strictly enforced for ALL users including Admin/HO across entire group)
+            var branchDatePairs = vouchersToValidate
+                .Where(v => v.BranchID > 0)
+                .Select(v => new { v.BranchID, Date = v.VoucherDate.Date, v.VoucherNo })
+                .Distinct()
+                .ToList();
+
+            var latestClosedByBranch = new Dictionary<int, DateTime?>();
+            foreach (var pair in branchDatePairs)
             {
-                var branchIdsToCheck = voucherGroup
-                    .Select(v => v.BranchID)
-                    .Where(b => b > 0)
-                    .Distinct()
-                    .ToList();
-
-                foreach (int bId in branchIdsToCheck)
+                if (!latestClosedByBranch.TryGetValue(pair.BranchID, out var latestClosed))
                 {
-                    bool exactClosed = await _context.BranchDayEndStatuses
-                        .AnyAsync(b => b.BranchID == bId && b.BusinessDate.Date == vDate && b.IsDayClosed);
-
-                    DateTime? latestClosed = await _context.BranchDayEndStatuses
-                        .Where(b => b.BranchID == bId && b.IsDayClosed)
+                    latestClosed = await _context.BranchDayEndStatuses
+                        .AsNoTracking()
+                        .Where(b => b.BranchID == pair.BranchID && b.IsDayClosed)
                         .OrderByDescending(b => b.BusinessDate)
                         .Select(b => (DateTime?)b.BusinessDate)
                         .FirstOrDefaultAsync();
-
-                    if (exactClosed || (latestClosed.HasValue && vDate <= latestClosed.Value.Date))
-                    {
-                        throw new VoucherRollbackDomainException(
-                            StatusCodes.Status400BadRequest,
-                            $"शाखा क्र. #{bId} साठी दिनांक {vDate:dd/MM/yyyy} चा डे-एंड (EOD) बंद झालेला असल्यामुळे हे व्हाउचर डिलीट करता येत नाही.");
-                    }
+                    latestClosedByBranch[pair.BranchID] = latestClosed;
                 }
 
-                if (req.EnforceSameBusinessDateForBranchUser)
+                bool exactClosed = await _context.BranchDayEndStatuses
+                    .AsNoTracking()
+                    .AnyAsync(b => b.BranchID == pair.BranchID && b.BusinessDate.Date == pair.Date && b.IsDayClosed);
+
+                if (exactClosed || (latestClosed.HasValue && pair.Date <= latestClosed.Value.Date))
                 {
-                    int checkBranchId = req.UserBranchId > 0 ? req.UserBranchId : primaryVoucher.BranchID;
-                    DateTime activeBusinessDate = await _context.BranchDayEndStatuses
+                    throw new VoucherRollbackDomainException(
+                        StatusCodes.Status400BadRequest,
+                        $"शाखा क्र. #{pair.BranchID} साठी दिनांक {pair.Date:dd/MM/yyyy} चा डे-एंड (EOD) बंद झालेला असल्यामुळे व्हाउचर क्र. {pair.VoucherNo} डिलीट करता येत नाही.");
+                }
+            }
+
+            // 3. Active Session / Login Business Date guard (strictly enforced for ALL roles including Admin/HO when enabled)
+            if (req.EnforceSessionBusinessDateForAllUsers && req.SessionBusinessDate.HasValue)
+            {
+                DateTime sessionDay = req.SessionBusinessDate.Value.Date;
+                var offDateVoucher = vouchersToValidate.FirstOrDefault(v => v.VoucherDate.Date != sessionDay);
+                if (offDateVoucher != null)
+                {
+                    throw new VoucherRollbackDomainException(
+                        StatusCodes.Status403Forbidden,
+                        $"सुरक्षा नियम: फक्त चालू लॉगिन तारखेचेच ({sessionDay:dd/MM/yyyy}) प्रलंबित व्हाउचर डिलीट करता येतात. व्हाउचर क्र. {offDateVoucher.VoucherNo} ची तारीख ({offDateVoucher.VoucherDate:dd/MM/yyyy}) वेगळी असल्यामुळे डिलीट प्रतिबंधित आहे.");
+                }
+            }
+
+            // 4. Branch-user same active business date guard (defense-in-depth fallback)
+            if (!req.IsHeadOfficeAdmin && req.EnforceSameBusinessDateForBranchUser)
+            {
+                int checkBranchId = req.UserBranchId > 0 ? req.UserBranchId : primaryVoucher.BranchID;
+                DateTime activeBusinessDate = req.SessionBusinessDate?.Date
+                    ?? await _context.BranchDayEndStatuses
+                        .AsNoTracking()
                         .Where(b => b.BranchID == checkBranchId && !b.IsDayClosed)
                         .OrderByDescending(b => b.BusinessDate)
                         .Select(b => (DateTime?)b.BusinessDate)
-                        .FirstOrDefaultAsync() ?? DateTime.Today;
+                        .FirstOrDefaultAsync()
+                    ?? DateTime.Today;
 
-                    if (vDate != activeBusinessDate.Date)
-                    {
-                        throw new VoucherRollbackDomainException(
-                            StatusCodes.Status403Forbidden,
-                            $"शाखा वापरकर्त्यांना फक्त चालू कामकाजाच्या तारखेचे ({activeBusinessDate:dd/MM/yyyy}) प्रलंबित व्हाउचर डिलीट करण्याची परवानगी आहे.");
-                    }
+                var mismatchedBranchVoucher = vouchersToValidate.FirstOrDefault(v => v.VoucherDate.Date != activeBusinessDate.Date);
+                if (mismatchedBranchVoucher != null)
+                {
+                    throw new VoucherRollbackDomainException(
+                        StatusCodes.Status403Forbidden,
+                        $"शाखा वापरकर्त्यांना फक्त चालू कामकाजाच्या तारखेचे ({activeBusinessDate:dd/MM/yyyy}) प्रलंबित व्हाउचर डिलीट करण्याची परवानगी आहे.");
                 }
             }
         }

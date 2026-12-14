@@ -284,6 +284,7 @@ namespace Bhisi.Api.Controllers
                     c.PaymentMode,
                     c.IsVoucherGenerated,
                     c.VoucherId,
+                    c.RemittanceDepositId,
                     c.OpeningBalance,
                     c.ClosingBalance,
                     c.PigmyAccountId,
@@ -2264,6 +2265,280 @@ namespace Bhisi.Api.Controllers
                     BankLedgerId = resolvedBankLedgerId
                 }
             });
+        }
+
+        // DELETE: api/PigmyCollections/6358?reason=...
+        // Safe deletion of UNVOUCHERED (IsVoucherGenerated = false, VoucherId = null, RemittanceDepositId = null) Pigmy collection receipts
+        [HttpDelete("{id:int}")]
+        public async Task<IActionResult> DeleteUnvoucheredCollection(int id, [FromQuery] string? reason = null)
+        {
+            if (id <= 0)
+            {
+                return BadRequest(new { message = "अवैध पिग्मी पावती आयडी." });
+            }
+
+            if (string.IsNullOrWhiteSpace(reason) || reason.Trim().Length < 5)
+            {
+                return BadRequest(new { message = "पावती डिलीट करण्यासाठी किमान ५ अक्षरांचे स्पष्ट कारण नमूद करणे बंधनकारक आहे." });
+            }
+
+            // Guard 1: Role Authorization (Admin / SuperAdmin / Manager / HO only)
+            if (User?.Identity?.IsAuthenticated == true)
+            {
+                var role = (User.FindFirst(ClaimTypes.Role)?.Value ?? User.FindFirst("Role")?.Value ?? "").Trim();
+                var allowedRoles = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    "SuperAdmin", "Super Admin", "Admin", "HeadOffice", "HO_Manager", "Manager", "BranchManager"
+                };
+                if (!allowedRoles.Contains(role))
+                {
+                    return StatusCode(403, new { message = "पिग्मी पावती डिलीट करण्याचा अधिकार फक्त Admin / SuperAdmin / Manager यांनाच आहे." });
+                }
+            }
+
+            var col = await _context.PigmyCollections
+                .Include(c => c.PigmyAccount)
+                .Include(c => c.Agent)
+                .FirstOrDefaultAsync(c => c.CollectionId == id);
+
+            if (col == null)
+            {
+                return NotFound(new { message = $"पिग्मी पावती #{id} सिस्टीममध्ये सापडली नाही." });
+            }
+
+            // Guard 2: Branch Access Check
+            int effectiveBranchId = col.PigmyAccount != null && col.PigmyAccount.BranchID > 0 ? col.PigmyAccount.BranchID : 1;
+            if (User?.Identity?.IsAuthenticated == true && !User.CanAccessBranch(effectiveBranchId))
+            {
+                return Forbid();
+            }
+
+            // Guard 3: Voucher / Remittance Protection (NEVER allow direct delete if already vouchered or remitted!)
+            if (col.IsVoucherGenerated || col.VoucherId.HasValue || col.RemittanceDepositId.HasValue)
+            {
+                return BadRequest(new
+                {
+                    message = $"सुरक्षा बंदी! पावती क्र. {col.ReceiptNo} चे व्हाउचर / एजंट भरणा आधीच तयार झाले आहे. कॅशबुक व लेजर अचूकतेसाठी ती थेट डिलीट करता येत नाही — कृपया आधी संबंधित व्हाउचर 'व्हाउचर पासिंग / रद्द' मधून रद्द करा."
+                });
+            }
+
+            // Guard 4: Closed Account Protection
+            if (col.PigmyAccount != null && !string.Equals(col.PigmyAccount.Status, "Active", StringComparison.OrdinalIgnoreCase))
+            {
+                return BadRequest(new
+                {
+                    message = $"सुरक्षा बंदी! पिग्मी खाते {col.PigmyAccount.AccountNo} बंद ({col.PigmyAccount.Status}) आहे. बंद खात्याची पावती डिलीट करता येत नाही."
+                });
+            }
+
+            // Guard 5: Closed Financial Year & Day-End Protection
+            var colDate = col.CollectionDate.Date;
+            var closedFy = await _context.FinancialYears
+                .AsNoTracking()
+                .FirstOrDefaultAsync(fy => fy.IsClosed && colDate >= fy.StartDate.Date && colDate <= fy.EndDate.Date);
+            if (closedFy != null)
+            {
+                return BadRequest(new
+                {
+                    message = $"सुरक्षा बंदी! दिनांक {colDate:dd/MM/yyyy} ही बंद झालेल्या आर्थिक वर्षात ({closedFy.YearCode}) येत असल्याने ही पावती डिलीट करता येत नाही."
+                });
+            }
+
+            bool isDayClosed = await _context.BranchDayEndStatuses
+                .AsNoTracking()
+                .AnyAsync(d => d.BranchID == effectiveBranchId && d.IsDayClosed && d.BusinessDate.Date == colDate);
+            if (isDayClosed)
+            {
+                return BadRequest(new
+                {
+                    message = $"सुरक्षा बंदी! दिनांक {colDate:dd/MM/yyyy} चे डे-एंड (Day-End) बंद असल्याने ही पावती डिलीट करता येत नाही."
+                });
+            }
+
+            // Guard 6: Post-Delete Negative Balance Protection
+            decimal currentTxNet = await _context.PigmyTransactions
+                .AsNoTracking()
+                .Where(t => t.PigmyAccountID == col.PigmyAccountId)
+                .SumAsync(t => (decimal?)(t.CrAmount - t.DrAmount)) ?? 0m;
+
+            if (currentTxNet - col.CollectionAmount < -0.01m)
+            {
+                var accLabel = col.PigmyAccount?.AccountNo ?? ("#" + col.PigmyAccountId);
+                return BadRequest(new
+                {
+                    message = $"सुरक्षा बंदी! खाते {accLabel} मधून नंतर रक्कम काढली गेली असल्याने ही पावती डिलीट केल्यास शिल्लक ऋण (Negative) होईल (सध्याची शिल्लक ₹{currentTxNet:N2} < डिलीट ₹{col.CollectionAmount:N2})."
+                });
+            }
+
+            // Atomic Transaction: Delete Collection + Matched Transaction + Recalculate Account & Collection Running Balances + AuditLog
+            using var transaction = await _context.Database.BeginTransactionAsync();
+            try
+            {
+                var candidateTxs = await _context.PigmyTransactions
+                    .Where(t => t.PigmyAccountID == col.PigmyAccountId &&
+                                t.CrAmount > 0 &&
+                                (t.TransactionType == "DEPOSIT" || t.TransactionType == "OPENING_BALANCE"))
+                    .OrderBy(t => t.TransactionDate)
+                    .ThenBy(t => t.PigmyTransactionID)
+                    .ToListAsync();
+
+                var txsToRemove = new List<PigmyTransaction>();
+                if (!string.IsNullOrWhiteSpace(col.ReceiptNo))
+                {
+                    txsToRemove = candidateTxs
+                        .Where(t => t.Narration != null && t.Narration.Contains(col.ReceiptNo, StringComparison.OrdinalIgnoreCase))
+                        .ToList();
+                }
+                if (!txsToRemove.Any())
+                {
+                    var fallbackTx = candidateTxs.FirstOrDefault(t =>
+                        t.TransactionDate.Date == colDate &&
+                        Math.Abs(t.CrAmount - col.CollectionAmount) < 0.01m);
+                    if (fallbackTx != null)
+                    {
+                        txsToRemove.Add(fallbackTx);
+                    }
+                }
+
+                string receiptNo = col.ReceiptNo ?? $"#{col.CollectionId}";
+                decimal reversedAmount = col.CollectionAmount;
+                int accountId = col.PigmyAccountId;
+                string accountNo = col.PigmyAccount?.AccountNo ?? $"#{accountId}";
+                string agentName = col.Agent?.AgentName ?? $"Agent #{col.AgentId}";
+                int deletedTxCount = txsToRemove.Count;
+
+                if (txsToRemove.Any())
+                {
+                    _context.PigmyTransactions.RemoveRange(txsToRemove);
+                }
+                _context.PigmyCollections.Remove(col);
+                await _context.SaveChangesAsync();
+
+                // 1. Rebuild PigmyTransactions.BalanceAmount & PigmyAccounts.TotalDepositedAmount
+                int healedDriftCount = await RecalculatePigmyAccountBalancesAsync(new[] { accountId });
+                await _context.SaveChangesAsync();
+
+                // 2. Rebuild OpeningBalance & ClosingBalance chain on all remaining PigmyCollections for this account
+                var remainingTxs = await _context.PigmyTransactions
+                    .AsNoTracking()
+                    .Where(t => t.PigmyAccountID == accountId)
+                    .OrderBy(t => t.TransactionDate)
+                    .ThenBy(t => t.TransactionType == "OPENING_BALANCE" ? 0 : 1)
+                    .ThenBy(t => t.PigmyTransactionID)
+                    .ToListAsync();
+
+                var remainingCols = await _context.PigmyCollections
+                    .Where(c => c.PigmyAccountId == accountId)
+                    .OrderBy(c => c.CollectionDate)
+                    .ThenBy(c => c.CollectionId)
+                    .ToListAsync();
+
+                decimal openingBase = remainingTxs
+                    .Where(t => t.TransactionType == "OPENING_BALANCE")
+                    .Sum(t => t.CrAmount - t.DrAmount);
+
+                var usedRemainingTxIds = new HashSet<int>();
+                decimal fallbackRunning = openingBase;
+
+                foreach (var rc in remainingCols)
+                {
+                    PigmyTransaction? matchedTx = null;
+                    if (!string.IsNullOrWhiteSpace(rc.ReceiptNo))
+                    {
+                        matchedTx = remainingTxs.FirstOrDefault(t =>
+                            !usedRemainingTxIds.Contains(t.PigmyTransactionID) &&
+                            t.CrAmount > 0 &&
+                            t.Narration != null &&
+                            t.Narration.Contains(rc.ReceiptNo, StringComparison.OrdinalIgnoreCase));
+                    }
+                    if (matchedTx == null)
+                    {
+                        matchedTx = remainingTxs.FirstOrDefault(t =>
+                            !usedRemainingTxIds.Contains(t.PigmyTransactionID) &&
+                            t.TransactionType == "DEPOSIT" &&
+                            t.TransactionDate.Date == rc.CollectionDate.Date &&
+                            Math.Abs(t.CrAmount - rc.CollectionAmount) < 0.01m);
+                    }
+
+                    decimal expectedClosing;
+                    decimal expectedOpening;
+                    if (matchedTx != null)
+                    {
+                        usedRemainingTxIds.Add(matchedTx.PigmyTransactionID);
+                        expectedClosing = matchedTx.BalanceAmount;
+                        expectedOpening = expectedClosing - rc.CollectionAmount;
+                        fallbackRunning = expectedClosing;
+                    }
+                    else
+                    {
+                        expectedOpening = fallbackRunning;
+                        expectedClosing = fallbackRunning + rc.CollectionAmount;
+                        fallbackRunning = expectedClosing;
+                    }
+
+                    if (rc.OpeningBalance != expectedOpening || rc.ClosingBalance != expectedClosing)
+                    {
+                        rc.OpeningBalance = expectedOpening;
+                        rc.ClosingBalance = expectedClosing;
+                        _context.PigmyCollections.Update(rc);
+                    }
+                }
+
+                var currentUsername = User?.FindFirst(ClaimTypes.Name)?.Value
+                    ?? User?.FindFirst("Username")?.Value
+                    ?? "Admin";
+                int? currentUserId = int.TryParse(User?.FindFirst(ClaimTypes.NameIdentifier)?.Value, out var uid) ? uid : null;
+
+                _context.AuditLogs.Add(new AuditLog
+                {
+                    UserID = currentUserId,
+                    Username = currentUsername,
+                    Action = "PIGMY_UNVOUCHERED_COLLECTION_DELETE",
+                    EntityName = "PigmyCollection",
+                    EntityID = id.ToString(),
+                    Timestamp = DateTime.Now,
+                    IPAddress = HttpContext?.Connection?.RemoteIpAddress?.ToString(),
+                    Details = JsonSerializer.Serialize(new
+                    {
+                        CollectionId = id,
+                        ReceiptNo = receiptNo,
+                        CollectionDate = colDate.ToString("yyyy-MM-dd"),
+                        PigmyAccountId = accountId,
+                        AccountNo = accountNo,
+                        AgentId = col.AgentId,
+                        AgentName = agentName,
+                        CollectionSource = col.CollectionSource,
+                        ReversedAmount = reversedAmount,
+                        DeletedTransactionsCount = deletedTxCount,
+                        HealedDriftCount = healedDriftCount,
+                        Reason = reason.Trim()
+                    }),
+                    Status = "Success"
+                });
+
+                await _context.SaveChangesAsync();
+                await transaction.CommitAsync();
+
+                var updatedAcc = await _context.PigmyAccounts.AsNoTracking().FirstOrDefaultAsync(a => a.PigmyAccountID == accountId);
+
+                return Ok(new
+                {
+                    message = $"बिना-व्हाउचर पावती {receiptNo} (₹{reversedAmount:N2}) यशस्वीरीत्या डिलीट केली व खाते {accountNo} ची शिल्लक (₹{(updatedAcc?.TotalDepositedAmount ?? 0m):N2}) अचूक अद्यतनित केली!",
+                    collectionId = id,
+                    receiptNo,
+                    accountId,
+                    accountNo,
+                    reversedAmount,
+                    deletedTransactionsCount = deletedTxCount,
+                    updatedAccountBalance = updatedAcc?.TotalDepositedAmount ?? 0m,
+                    recalculatedCollectionsCount = remainingCols.Count
+                });
+            }
+            catch (Exception ex)
+            {
+                await transaction.RollbackAsync();
+                return StatusCode(500, new { message = "पिग्मी पावती डिलीट करताना त्रुटी आली: " + ex.Message });
+            }
         }
     }
 }

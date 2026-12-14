@@ -328,6 +328,9 @@ namespace Bhisi.Api.Tests
             using var db = CreateDbContext(nameof(LoanDisbursementsController_RejectsNonMultipleShareDeduction_Prevents50RupeeDrift));
             await SeedBaseAsync(db, isOpeningBalanceLocked: false);
 
+            var scheme = await db.ShareSchemes.FirstAsync();
+            scheme.RequireMultipleOfFaceValue = true; // Explicitly enable Strict Multiple policy
+
             db.LoanRates.Add(new LoanRate
             {
                 LoanRateID = 1,

@@ -59,18 +59,28 @@ namespace Bhisi.Api.Helpers
 
             DateTime disbursementDate = (loan.LoanDisbursementDate ?? minDisbDate ?? loan.OpeningDate).Date;
 
+            decimal appFallbackSanctioned = loan.LoanApplication != null
+                ? ((loan.LoanApplication.SanctionedAmount.HasValue && loan.LoanApplication.SanctionedAmount.Value > 0m)
+                    ? loan.LoanApplication.SanctionedAmount.Value
+                    : loan.LoanApplication.RequestedAmount)
+                : 0m;
+
             decimal sanctioned = loan.SanctionedAmount > 0m
                 ? loan.SanctionedAmount
                 : (totalDisbursed > 0m
                     ? totalDisbursed
-                    : (loan.LoanApplication != null && loan.LoanApplication.RequestedAmount > 0m
-                        ? loan.LoanApplication.RequestedAmount
+                    : (appFallbackSanctioned > 0m
+                        ? appFallbackSanctioned
                         : loan.PrincipalBalance));
+
+            int appFallbackDuration = loan.LoanApplication != null
+                ? (loan.LoanApplication.SanctionedDurationMonths ?? loan.LoanApplication.DurationMonths)
+                : 0;
 
             int durationMonths = loan.DurationMonths > 0
                 ? loan.DurationMonths
-                : (loan.LoanApplication != null && loan.LoanApplication.DurationMonths > 0
-                    ? loan.LoanApplication.DurationMonths
+                : (appFallbackDuration > 0
+                    ? appFallbackDuration
                     : (loan.LoanRate?.DurationMonths ?? 0));
 
             DateTime? maturityDate = loan.MaturityDate?.Date

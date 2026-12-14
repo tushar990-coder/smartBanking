@@ -65,7 +65,7 @@ namespace Bhisi.Api.Helpers
                         resolvedMemberId = account.MemberId;
                     }
 
-                    if (account.TotalShareCount <= 0)
+                    if (account.TotalShareCount <= 0 && account.TotalShareAmount <= 0m)
                     {
                         bool hasRemainingTxns = await context.ShareTransactions
                             .AnyAsync(t => t.ShareAccountId == account.ShareAccountId);
@@ -150,13 +150,13 @@ namespace Bhisi.Api.Helpers
                 if (member != null)
                 {
                     bool hasActiveShares = await context.ShareAccounts
-                        .AnyAsync(s => s.MemberId == resolvedMemberId && s.TotalShareCount > 0);
+                        .AnyAsync(s => s.MemberId == resolvedMemberId && (s.TotalShareCount > 0 || s.TotalShareAmount > 0m));
 
                     if (!hasActiveShares)
                     {
                         // Remove any leftover 0-share ShareAccounts for this member that have 0 transactions
                         var zeroShareAccounts = await context.ShareAccounts
-                            .Where(s => s.MemberId == resolvedMemberId && s.TotalShareCount <= 0)
+                            .Where(s => s.MemberId == resolvedMemberId && s.TotalShareCount <= 0 && s.TotalShareAmount <= 0m)
                             .ToListAsync();
 
                         foreach (var zAcc in zeroShareAccounts)
@@ -299,7 +299,7 @@ namespace Bhisi.Api.Helpers
 
             var zeroShareAccIds = await context.ShareAccounts
                 .AsNoTracking()
-                .Where(sa => sa.TotalShareCount <= 0 && !context.ShareTransactions.Any(t => t.ShareAccountId == sa.ShareAccountId))
+                .Where(sa => sa.TotalShareCount <= 0 && sa.TotalShareAmount <= 0m && !context.ShareTransactions.Any(t => t.ShareAccountId == sa.ShareAccountId))
                 .Select(sa => new { sa.ShareAccountId, sa.MemberId })
                 .ToListAsync();
 
@@ -315,7 +315,7 @@ namespace Bhisi.Api.Helpers
 
             var orphanMemberIds = await context.Members
                 .AsNoTracking()
-                .Where(m => !context.ShareAccounts.Any(sa => sa.MemberId == m.MemberID && sa.TotalShareCount > 0) ||
+                .Where(m => !context.ShareAccounts.Any(sa => sa.MemberId == m.MemberID && (sa.TotalShareCount > 0 || sa.TotalShareAmount > 0m)) ||
                             m.CustomerID == null ||
                             !context.Customers.Any(c => c.CustomerID == m.CustomerID && !c.IsDeleted))
                 .Select(m => m.MemberID)
@@ -426,7 +426,7 @@ IF OBJECT_ID(N'[dbo].[PigmyAccounts]', N'U') IS NOT NULL AND COL_LENGTH('dbo.Pig
             foreach (var holder in holders)
             {
                 bool hasActiveShares = await context.ShareAccounts
-                    .AnyAsync(sa => sa.MemberId == holder.MemberID && sa.TotalShareCount > 0);
+                    .AnyAsync(sa => sa.MemberId == holder.MemberID && (sa.TotalShareCount > 0 || sa.TotalShareAmount > 0m));
                 bool hasValidCustomer = holder.CustomerID.HasValue && holder.CustomerID.Value > 0 &&
                     await context.Customers.AnyAsync(c => c.CustomerID == holder.CustomerID.Value && !c.IsDeleted);
 
@@ -463,7 +463,7 @@ IF OBJECT_ID(N'[dbo].[PigmyAccounts]', N'U') IS NOT NULL AND COL_LENGTH('dbo.Pig
         {
             var activeShareholderMemberIds = await context.ShareAccounts
                 .AsNoTracking()
-                .Where(sa => sa.TotalShareCount > 0)
+                .Where(sa => sa.TotalShareCount > 0 || sa.TotalShareAmount > 0m)
                 .Select(sa => sa.MemberId)
                 .Distinct()
                 .ToListAsync();

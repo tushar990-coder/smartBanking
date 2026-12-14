@@ -34,7 +34,6 @@ import {
   LogOut
 } from 'lucide-react';
 import toast from 'react-hot-toast';
-import FinancialYearMaster from './components/FinancialYearMaster';
 import CustomerMaster from './components/CustomerMaster';
 import CustomerBulkEntry from './components/CustomerBulkEntry';
 import MemberMaster from './components/MemberMaster';
@@ -48,8 +47,8 @@ import MemberOpeningBalance from './components/MemberOpeningBalance';
 import MemberClosure from './components/MemberClosure';
 
 import LoanProcessMaster from './components/LoanProcessMaster';
-import LoanCollectionMaster from './components/LoanCollectionMaster';
-import LoanInterestPostingMaster from './components/LoanInterestPostingMaster';
+const LoanCollectionMaster = React.lazy(() => import('./components/LoanCollectionMaster'));
+const LoanInterestPostingMaster = React.lazy(() => import('./components/LoanInterestPostingMaster'));
 const LoanBulkChargesMaster = React.lazy(() => import('./components/LoanBulkChargesMaster'));
 const SavingBulkTransferMaster = React.lazy(() => import('./components/SavingBulkTransferMaster'));
 
@@ -152,7 +151,7 @@ import NotificationCenter from './components/NotificationCenter';
 import FdSchemeMaster from './components/FdSchemeMaster';
 import FdOpeningBalanceMigration from './components/FdOpeningBalanceMigration';
 import FdAccountOpening from './components/FdAccountOpening';
-import FdWithdrawalMaturity from './components/FdWithdrawalMaturity';
+const FdWithdrawalMaturity = React.lazy(() => import('./components/FdWithdrawalMaturity'));
 import FdAccrualPosting from './components/FdAccrualPosting';
 import FdMisInterestPayout from './components/FdMisInterestPayout';
 const FdReports = React.lazy(() => import('./components/FdReports'));

@@ -146,7 +146,7 @@ namespace Bhisi.Api.Controllers
                         .Include(s => s.Certificates)
                         .Include(s => s.Transactions)
                         .Where(s => s.MemberId == mem.MemberID)
-                        .OrderByDescending(s => s.TotalShareCount > 0)
+                        .OrderByDescending(s => s.TotalShareCount > 0 || s.TotalShareAmount > 0m)
                         .ThenByDescending(s => s.ShareAccountId)
                         .FirstOrDefaultAsync();
                 }
@@ -157,7 +157,7 @@ namespace Bhisi.Api.Controllers
                         .Include(s => s.Certificates)
                         .Include(s => s.Transactions)
                         .Where(s => s.CustomerID == targetCustId && (mem == null || s.MemberId == 0 || s.MemberId == mem.MemberID))
-                        .OrderByDescending(s => s.TotalShareCount > 0)
+                        .OrderByDescending(s => s.TotalShareCount > 0 || s.TotalShareAmount > 0m)
                         .ThenByDescending(s => s.ShareAccountId)
                         .FirstOrDefaultAsync();
                 }
@@ -175,7 +175,7 @@ namespace Bhisi.Api.Controllers
                         .Include(s => s.Certificates)
                         .Include(s => s.Transactions)
                         .Where(s => s.MemberId == mem.MemberID)
-                        .OrderByDescending(s => s.TotalShareCount > 0)
+                        .OrderByDescending(s => s.TotalShareCount > 0 || s.TotalShareAmount > 0m)
                         .ThenByDescending(s => s.ShareAccountId)
                         .FirstOrDefaultAsync();
 
@@ -185,7 +185,7 @@ namespace Bhisi.Api.Controllers
                             .Include(s => s.Certificates)
                             .Include(s => s.Transactions)
                             .Where(s => s.CustomerID == resolvedCustId && (s.MemberId == 0 || s.MemberId == mem.MemberID))
-                            .OrderByDescending(s => s.TotalShareCount > 0)
+                            .OrderByDescending(s => s.TotalShareCount > 0 || s.TotalShareAmount > 0m)
                             .ThenByDescending(s => s.ShareAccountId)
                             .FirstOrDefaultAsync();
                     }
@@ -202,7 +202,7 @@ namespace Bhisi.Api.Controllers
                             .Include(s => s.Certificates)
                             .Include(s => s.Transactions)
                             .Where(s => (memByCust != null && s.MemberId == memByCust.MemberID) || (s.CustomerID == cust.CustomerID && (memByCust == null || s.MemberId == 0 || s.MemberId == memByCust.MemberID)))
-                            .OrderByDescending(s => s.TotalShareCount > 0)
+                            .OrderByDescending(s => s.TotalShareCount > 0 || s.TotalShareAmount > 0m)
                             .ThenByDescending(s => s.ShareAccountId)
                             .FirstOrDefaultAsync();
                     }
@@ -221,14 +221,15 @@ namespace Bhisi.Api.Controllers
             }
 
             // 🌟 Permanent Auto-Sync & Self-Healing (only run when not viewing historical cutoff):
-            if (!sessionCutoffEnd.HasValue && account.Certificates != null && account.Certificates.Any())
+            // Preserves fractional share capital recorded in ShareTransactions (never downgrades TotalShareAmount to cert-only sum).
+            if (!sessionCutoffEnd.HasValue &&
+                ((account.Certificates != null && account.Certificates.Any()) ||
+                 (account.Transactions != null && account.Transactions.Any())))
             {
-                var validCerts = account.Certificates
-                    .Where(c => c.Status != "Cancelled" && c.Status != "Surrendered")
-                    .ToList();
-
-                int verifiedShareCount = validCerts.Sum(c => c.NumberOfShares);
-                decimal verifiedShareAmount = validCerts.Sum(c => c.NumberOfShares * (c.FaceValue > 0 ? c.FaceValue : 100m));
+                var (verifiedShareCount, verifiedShareAmount) = Helpers.ShareLedgerHelper.CalculateVerifiedShareTotals(
+                    account.Certificates,
+                    account.Transactions,
+                    fallbackFaceValue: 100m);
 
                 if (account.TotalShareCount != verifiedShareCount || account.TotalShareAmount != verifiedShareAmount)
                 {
@@ -248,13 +249,12 @@ namespace Bhisi.Api.Controllers
 
             int effShareCount = account.TotalShareCount;
             decimal effShareAmount = account.TotalShareAmount;
-            if (sessionCutoffEnd.HasValue && filteredCerts.Any())
+            if (sessionCutoffEnd.HasValue && (filteredCerts.Any() || filteredTxns.Any()))
             {
-                var validAsOf = filteredCerts
-                    .Where(c => c.Status != "Cancelled" && c.Status != "Surrendered")
-                    .ToList();
-                effShareCount = validAsOf.Sum(c => c.NumberOfShares);
-                effShareAmount = validAsOf.Sum(c => c.NumberOfShares * (c.FaceValue > 0 ? c.FaceValue : 100m));
+                (effShareCount, effShareAmount) = Helpers.ShareLedgerHelper.CalculateVerifiedShareTotals(
+                    filteredCerts,
+                    filteredTxns,
+                    fallbackFaceValue: 100m);
             }
 
             return Ok(new
@@ -306,7 +306,8 @@ namespace Bhisi.Api.Controllers
                     .ThenInclude(m => m!.Customer)
                 .Include(s => s.Customer)
                 .Include(s => s.Certificates)
-                .Where(s => s.TotalShareCount > 0);
+                .Include(s => s.Transactions)
+                .Where(s => s.TotalShareCount > 0 || s.TotalShareAmount > 0m);
 
             if (sessionCutoffEnd.HasValue)
             {
@@ -329,15 +330,18 @@ namespace Bhisi.Api.Controllers
                     var visibleCerts = (s.Certificates ?? Enumerable.Empty<ShareCertificate>())
                         .Where(c => !sessionCutoffEnd.HasValue || c.IssueDate <= sessionCutoffEnd.Value)
                         .ToList();
-                    var validAsOfCerts = visibleCerts
-                        .Where(c => c.Status != "Cancelled" && c.Status != "Surrendered")
+                    var visibleTxns = (s.Transactions ?? Enumerable.Empty<ShareTransaction>())
+                        .Where(t => !sessionCutoffEnd.HasValue || t.TransactionDate <= sessionCutoffEnd.Value)
                         .ToList();
-                    int shareCnt = sessionCutoffEnd.HasValue && visibleCerts.Any()
-                        ? validAsOfCerts.Sum(c => c.NumberOfShares)
-                        : s.TotalShareCount;
-                    decimal shareAmt = sessionCutoffEnd.HasValue && visibleCerts.Any()
-                        ? validAsOfCerts.Sum(c => c.NumberOfShares * (c.FaceValue > 0 ? c.FaceValue : 100m))
-                        : s.TotalShareAmount;
+                    int shareCnt = s.TotalShareCount;
+                    decimal shareAmt = s.TotalShareAmount;
+                    if (sessionCutoffEnd.HasValue && (visibleCerts.Any() || visibleTxns.Any()))
+                    {
+                        (shareCnt, shareAmt) = Helpers.ShareLedgerHelper.CalculateVerifiedShareTotals(
+                            visibleCerts,
+                            visibleTxns,
+                            fallbackFaceValue: 100m);
+                    }
 
                     return new
                     {
@@ -366,7 +370,7 @@ namespace Bhisi.Api.Controllers
                             : ""
                     };
                 })
-                .Where(x => x.TotalShareCount > 0)
+                .Where(x => x.TotalShareCount > 0 || x.TotalShareAmount > 0m)
                 .ToList();
 
             return Ok(shareholders);
@@ -786,11 +790,13 @@ namespace Bhisi.Api.Controllers
 
                 var account = await _context.ShareAccounts
                     .Include(s => s.Certificates)
+                    .Include(s => s.Transactions)
                     .FirstOrDefaultAsync(s => s.MemberId == member.MemberID);
                 if (account == null && customerId > 0)
                 {
                     account = await _context.ShareAccounts
                         .Include(s => s.Certificates)
+                        .Include(s => s.Transactions)
                         .FirstOrDefaultAsync(s => s.CustomerID == customerId && (s.MemberId == 0 || s.MemberId == member.MemberID));
                 }
 
@@ -803,15 +809,14 @@ namespace Bhisi.Api.Controllers
                     : defaultSchemeFaceVal;
                 decimal totalAmount = Math.Round(request.NumberOfShares * faceValue, 2, MidpointRounding.AwayFromZero);
 
-                // 🌟 Permanent Auto-Sync & Self-Healing before withdrawal validation:
-                if (account.Certificates != null && account.Certificates.Any())
+                // 🌟 Permanent Auto-Sync & Self-Healing before withdrawal validation (preserves fractional share capital):
+                if ((account.Certificates != null && account.Certificates.Any()) ||
+                    (account.Transactions != null && account.Transactions.Any()))
                 {
-                    var validCerts = account.Certificates
-                        .Where(c => c.Status != "Cancelled" && c.Status != "Surrendered")
-                        .ToList();
-
-                    int verifiedShareCount = validCerts.Sum(c => c.NumberOfShares);
-                    decimal verifiedShareAmount = validCerts.Sum(c => c.NumberOfShares * (c.FaceValue > 0 ? c.FaceValue : defaultSchemeFaceVal));
+                    var (verifiedShareCount, verifiedShareAmount) = Helpers.ShareLedgerHelper.CalculateVerifiedShareTotals(
+                        account.Certificates,
+                        account.Transactions,
+                        fallbackFaceValue: defaultSchemeFaceVal);
 
                     if (account.TotalShareCount != verifiedShareCount || account.TotalShareAmount != verifiedShareAmount)
                     {
@@ -1054,8 +1059,8 @@ namespace Bhisi.Api.Controllers
             try
             {
                 // Self-heal any leftover 0-share ShareAccounts or 0-share orphan Member rows left by older deletes
-                bool hasOrphans = await _context.ShareAccounts.AnyAsync(sa => sa.TotalShareCount <= 0 && !_context.ShareTransactions.Any(t => t.ShareAccountId == sa.ShareAccountId))
-                    || await _context.Members.AnyAsync(m => !_context.ShareAccounts.Any(sa => sa.MemberId == m.MemberID && sa.TotalShareCount > 0));
+                bool hasOrphans = await _context.ShareAccounts.AnyAsync(sa => sa.TotalShareCount <= 0 && sa.TotalShareAmount <= 0m && !_context.ShareTransactions.Any(t => t.ShareAccountId == sa.ShareAccountId))
+                    || await _context.Members.AnyAsync(m => !_context.ShareAccounts.Any(sa => sa.MemberId == m.MemberID && (sa.TotalShareCount > 0 || sa.TotalShareAmount > 0m)));
                 if (hasOrphans)
                 {
                     int cleaned = await ShareCleanupHelper.PurgeAllOrphanZeroShareRecordsAsync(_context);
@@ -1072,6 +1077,7 @@ namespace Bhisi.Api.Controllers
                     .Include(s => s.Certificates)
                     .Include(s => s.Transactions)
                     .Where(s => s.TotalShareCount > 0
+                             || s.TotalShareAmount > 0m
                              || s.Transactions!.Any(t => t.TransactionType == "OpeningBalance")
                              || s.Certificates!.Any(c => c.Status == "OpeningBalance"))
                     .ToListAsync();
@@ -1324,6 +1330,7 @@ namespace Bhisi.Api.Controllers
 
                 var defaultScheme = await Helpers.ShareLedgerHelper.GetActiveShareSchemeAsync(_context, shareSchemeId, memberType);
                 decimal defaultFaceVal = (defaultScheme != null && defaultScheme.ShareFaceValue > 0m) ? defaultScheme.ShareFaceValue : 100.00m;
+                var resolvedShareLedger = await Helpers.ShareLedgerHelper.GetShareCapitalLedgerAsync(_context, defaultScheme?.ShareSchemeId);
 
                 return Ok(new
                 {
@@ -1342,7 +1349,10 @@ namespace Bhisi.Api.Controllers
                     buildingFund = defaultScheme?.BuildingFund ?? 0.00m,
                     shareTransferFee = defaultScheme?.ShareTransferFee ?? 25.00m,
                     minSharesCount = defaultScheme?.MinSharesCount ?? 1,
-                    maxSharesCount = defaultScheme?.MaxSharesCount ?? 1000
+                    maxSharesCount = defaultScheme?.MaxSharesCount ?? 1000,
+                    requireMultipleOfFaceValue = defaultScheme?.RequireMultipleOfFaceValue ?? false,
+                    shareCapitalLedgerID = defaultScheme?.ShareCapitalLedgerID ?? resolvedShareLedger?.LedgerID,
+                    shareCapitalLedgerName = resolvedShareLedger?.LedgerName
                 });
             }
             catch (Exception)
@@ -1360,7 +1370,8 @@ namespace Bhisi.Api.Controllers
                     buildingFund = 0.00m,
                     shareTransferFee = 25.00m,
                     minSharesCount = 1,
-                    maxSharesCount = 1000
+                    maxSharesCount = 1000,
+                    requireMultipleOfFaceValue = false
                 });
             }
         }
@@ -2641,6 +2652,7 @@ namespace Bhisi.Api.Controllers
                     .Include(s => s.Transactions)
                     .Include(s => s.Certificates)
                     .Where(s => s.TotalShareCount > 0
+                             || s.TotalShareAmount > 0m
                              || s.Transactions!.Any(t => t.TransactionType == "OpeningBalance")
                              || (s.OpeningDividendPayable ?? 0m) > 0m)
                     .ToListAsync();
@@ -2885,7 +2897,7 @@ namespace Bhisi.Api.Controllers
         {
             // Safeguard: Resequencing is disabled in live system to prevent breaking immutable membership codes.
             // Members keep their permanent MemberCode once allocated.
-            var totalShareholders = await _context.ShareAccounts.Where(s => s.TotalShareCount > 0).Select(s => s.MemberId).Distinct().CountAsync();
+            var totalShareholders = await _context.ShareAccounts.Where(s => s.TotalShareCount > 0 || s.TotalShareAmount > 0m).Select(s => s.MemberId).Distinct().CountAsync();
             return Ok(new
             {
                 message = $"सभासद क्रमांक सुरक्षित (Immutable) ठेवण्यात आले आहेत. चालू सभासदांचे क्रमांक बदलले जाणार नाहीत.",

@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using Bhisi.Api.Data;
 using Bhisi.Api.Helpers;
 using Bhisi.Api.Models;
@@ -12,10 +13,12 @@ namespace Bhisi.Api.Controllers
     public class LedgersController : ControllerBase
     {
         private readonly AppDbContext _context;
+        private readonly IMemoryCache? _cache;
 
-        public LedgersController(AppDbContext context)
+        public LedgersController(AppDbContext context, IMemoryCache? cache = null)
         {
             _context = context;
+            _cache = cache;
         }
 
         // GET: api/Ledgers/NextId
@@ -261,6 +264,7 @@ namespace Bhisi.Api.Controllers
                     catch { }
                 }
 
+                LoanCollectionsController.InvalidateFeeLedgerCache(_cache);
                 return CreatedAtAction(nameof(GetLedger), new { id = ledger.LedgerID }, ledger);
             }
             catch (Exception ex)
@@ -327,6 +331,7 @@ namespace Bhisi.Api.Controllers
                 }
             }
 
+            LoanCollectionsController.InvalidateFeeLedgerCache(_cache);
             return NoContent();
         }
 
@@ -351,6 +356,7 @@ namespace Bhisi.Api.Controllers
             {
                 _context.Ledgers.Remove(ledger);
                 await _context.SaveChangesAsync();
+                LoanCollectionsController.InvalidateFeeLedgerCache(_cache);
 
                 if (_context.Database.IsSqlServer())
                 {
@@ -362,6 +368,7 @@ namespace Bhisi.Api.Controllers
                     catch { }
                 }
 
+                LoanCollectionsController.InvalidateFeeLedgerCache(_cache);
                 return NoContent();
             }
             catch (DbUpdateException)

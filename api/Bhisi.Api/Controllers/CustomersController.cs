@@ -90,7 +90,8 @@ namespace Bhisi.Api.Controllers
             [FromQuery] string? search = null,
             [FromQuery] int? page = null,
             [FromQuery] int? pageSize = null,
-            [FromQuery] string? sortDir = null)
+            [FromQuery] string? sortDir = null,
+            [FromQuery] bool lightweight = false)
         {
             try
             {
@@ -100,9 +101,24 @@ namespace Bhisi.Api.Controllers
                 var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
                 bool isDesc = string.Equals(sortDir?.Trim(), "desc", StringComparison.OrdinalIgnoreCase);
                 int ver = _cache.GetOrCreate("customers_cache_ver", e => 1);
-                string cacheKey = $"customers_list_v{ver}_b{effectiveBranchId}_a{agentId ?? 0}_s{status ?? "all"}_srch{search ?? ""}_p{page ?? 0}_ps{pageSize ?? 0}_sd{(isDesc ? "desc" : "asc")}_dt{sessionDate?.ToString("yyyyMMdd") ?? "live"}";
+                string cacheKey = $"customers_list_v{ver}_b{effectiveBranchId}_a{agentId ?? 0}_s{status ?? "all"}_srch{search ?? ""}_p{page ?? 0}_ps{pageSize ?? 0}_sd{(isDesc ? "desc" : "asc")}_dt{sessionDate?.ToString("yyyyMMdd") ?? "live"}_lw{(lightweight ? 1 : 0)}";
 
-                if (_cache.TryGetValue(cacheKey, out List<Customer>? cached) && cached != null)
+                if (lightweight)
+                {
+                    if (_cache.TryGetValue(cacheKey, out List<object>? cachedLw) && cachedLw != null)
+                    {
+                        if (_cache.TryGetValue(cacheKey + "_total", out int cachedLwTotal))
+                        {
+                            Response.Headers["X-Total-Count"] = cachedLwTotal.ToString();
+                        }
+                        else
+                        {
+                            Response.Headers["X-Total-Count"] = cachedLw.Count.ToString();
+                        }
+                        return Ok(cachedLw);
+                    }
+                }
+                else if (_cache.TryGetValue(cacheKey, out List<Customer>? cached) && cached != null)
                 {
                     if (_cache.TryGetValue(cacheKey + "_total", out int cachedTotal))
                     {
@@ -118,8 +134,12 @@ namespace Bhisi.Api.Controllers
                 var baseQuery = _context.Customers
                     .AsNoTracking()
                     .Where(c => !c.IsDeleted)
-                    .Include(c => c.Branch)
                     .AsQueryable();
+
+                if (!lightweight)
+                {
+                    baseQuery = baseQuery.Include(c => c.Branch);
+                }
 
                 if (sessionCutoffEnd.HasValue)
                 {
@@ -151,7 +171,15 @@ namespace Bhisi.Api.Controllers
 
                 if (!string.IsNullOrWhiteSpace(status) && status != "सर्व" && status != "All")
                 {
-                    query = query.Where(c => c.Status == status);
+                    string stTrim = status.Trim();
+                    if (string.Equals(stTrim, "Active", StringComparison.OrdinalIgnoreCase) || stTrim == "सक्रिय")
+                    {
+                        query = query.Where(c => string.IsNullOrEmpty(c.Status) || c.Status == "Active" || c.Status == "सक्रिय");
+                    }
+                    else
+                    {
+                        query = query.Where(c => c.Status == stTrim);
+                    }
                 }
 
                 if (!string.IsNullOrWhiteSpace(search))
@@ -186,6 +214,38 @@ namespace Bhisi.Api.Controllers
                         if (ps > 5000) ps = 5000;
                         query = query.Skip((p - 1) * ps).Take(ps);
                     }
+                }
+
+                if (lightweight)
+                {
+                    var lwCustomers = await query
+                        .Select(c => (object)new
+                        {
+                            customerID = c.CustomerID,
+                            branchID = c.BranchID,
+                            cifNo = c.CIFNo ?? string.Empty,
+                            legacyCustomerNo = c.LegacyCustomerNo ?? string.Empty,
+                            firstName = c.FirstName ?? string.Empty,
+                            middleName = c.MiddleName ?? string.Empty,
+                            lastName = c.LastName ?? string.Empty,
+                            firstNameEng = c.FirstNameEng ?? string.Empty,
+                            lastNameEng = c.LastNameEng ?? string.Empty,
+                            mobileNo = c.MobileNo ?? string.Empty,
+                            village = c.Village ?? string.Empty,
+                            address = c.Address ?? string.Empty,
+                            occupation = c.Occupation ?? string.Empty,
+                            aadhaarNo = c.AadhaarNo ?? string.Empty,
+                            panNo = c.PANNo ?? string.Empty,
+                            status = string.IsNullOrWhiteSpace(c.Status) ? "Active" : c.Status,
+                            memberCode = c.MemberProfile != null ? (c.MemberProfile.MemberCode ?? string.Empty) : string.Empty
+                        })
+                        .ToListAsync();
+
+                    int resolvedLwTotal = totalMatchingCount ?? lwCustomers.Count;
+                    Response.Headers["X-Total-Count"] = resolvedLwTotal.ToString();
+                    _cache.Set(cacheKey, lwCustomers, TimeSpan.FromMinutes(2));
+                    _cache.Set(cacheKey + "_total", resolvedLwTotal, TimeSpan.FromMinutes(2));
+                    return Ok(lwCustomers);
                 }
 
                 var rawCustomers = await query

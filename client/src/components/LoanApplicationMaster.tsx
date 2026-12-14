@@ -336,7 +336,7 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
     quantity: 1,
     grossWeight: '',
     netWeight: '',
-    ratePerGram: 6000,
+    ratePerGram: 0,
     valuationAmount: '',
     remarks: '',
     imagePath: '',
@@ -1422,12 +1422,11 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
     return 22 / 24;
   };
 
-  const calculateGoldItemValuation = (netWt: number | string, purity: string, rate: number | string): number => {
+  const calculateGoldItemValuation = (netWt: number | string, _purity: string, rate: number | string): number => {
     const net = parseFloat(netWt.toString() || '0');
     const r = parseFloat(rate.toString() || '0');
     if (net <= 0 || r <= 0) return 0;
-    const ratio = getPurityRatio(purity);
-    return Math.round(net * ratio * r);
+    return Math.round(net * r);
   };
 
   // Camera & Photo Handlers
@@ -1589,7 +1588,7 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
       quantity: 1,
       grossWeight: '',
       netWeight: '',
-      ratePerGram: goldForm.ratePerGram || 6000,
+      ratePerGram: goldForm.ratePerGram !== '' && goldForm.ratePerGram !== undefined ? goldForm.ratePerGram : 0,
       valuationAmount: '',
       remarks: '',
       imagePath: '',
@@ -1697,7 +1696,7 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
         quantity: 1,
         grossWeight: '',
         netWeight: '',
-        ratePerGram: goldForm.ratePerGram || 6000,
+        ratePerGram: goldForm.ratePerGram !== '' && goldForm.ratePerGram !== undefined ? goldForm.ratePerGram : 0,
         valuationAmount: '',
         remarks: '',
         imagePath: '',
@@ -3207,7 +3206,7 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
                           quantity: 1,
                           grossWeight: '',
                           netWeight: '',
-                          ratePerGram: 6000,
+                          ratePerGram: 0,
                           valuationAmount: '',
                           remarks: '',
                           imagePath: '',
@@ -3343,7 +3342,8 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
                       onChange={(e) => {
                         const val = e.target.value;
                         setGoldForm(prev => {
-                          const newNet = prev.netWeight === '' ? val : prev.netWeight;
+                          const shouldSyncNet = prev.netWeight === '' || String(prev.netWeight) === String(prev.grossWeight);
+                          const newNet = shouldSyncNet ? val : prev.netWeight;
                           const autoVal = calculateGoldItemValuation(newNet, prev.purity, prev.ratePerGram);
                           return {
                             ...prev,
@@ -3400,7 +3400,7 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
                         }));
                       }}
                       className={`${inputClass} font-mono`}
-                      placeholder="6000"
+                      placeholder="0"
                       required
                     />
                   </div>
@@ -3429,9 +3429,9 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
                       placeholder="0.00"
                     />
                     <span className="text-[9px] text-slate-500 block truncate mt-0.5">
-                      {goldForm.netWeight && goldForm.ratePerGram ? (
-                        <>💡 {(parseFloat(goldForm.netWeight.toString() || '0') * getPurityRatio(goldForm.purity)).toFixed(2)}g शुद्ध सोने × ₹{goldForm.ratePerGram}</>
-                      ) : 'कॅरेट शुद्धतेनुसार ऑटो-कॅल्क्युलेशन'}
+                      {goldForm.netWeight && Number(goldForm.ratePerGram) > 0 ? (
+                        <>💡 {parseFloat(goldForm.netWeight.toString() || '0').toFixed(3)}g × ₹{goldForm.ratePerGram}</>
+                      ) : 'निव्वळ वजन × दर प्रति ग्रॅम'}
                     </span>
                   </div>
 

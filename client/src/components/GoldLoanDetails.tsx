@@ -62,7 +62,7 @@ export default function GoldLoanDetails() {
     grossWeight: '',
     netWeight: '',
     purity: '22',
-    goldRatePerGram: '6000',
+    goldRatePerGram: '0',
     estimatedValue: '',
     imagePath: '',
     valuerName: '',
@@ -176,11 +176,9 @@ export default function GoldLoanDetails() {
     return p / 24;
   };
 
-  const calculateValuation = (netWt: number, purityVal: number | string, rate: number): number => {
+  const calculateValuation = (netWt: number, _purityVal: number | string, rate: number): number => {
     if (netWt <= 0 || rate <= 0) return 0;
-    const ratio = getPurityRatio(purityVal);
-    const pureGrams = netWt * ratio;
-    return Math.round(pureGrams * rate);
+    return Math.round(netWt * rate);
   };
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
@@ -188,12 +186,19 @@ export default function GoldLoanDetails() {
     
     setFormData(prev => {
       const newData = { ...prev, [name]: value };
+
+      if (name === 'grossWeight') {
+        const shouldSyncNet = prev.netWeight === '' || prev.netWeight === prev.grossWeight;
+        if (shouldSyncNet) {
+          newData.netWeight = value;
+        }
+      }
       
-      // Auto calculate estimated value factor in Karat purity
-      if (name === 'netWeight' || name === 'goldRatePerGram' || name === 'purity') {
-        const wt = parseFloat(name === 'netWeight' ? value : prev.netWeight) || 0;
-        const rt = parseFloat(name === 'goldRatePerGram' ? value : prev.goldRatePerGram) || 0;
-        const pur = name === 'purity' ? value : prev.purity;
+      // Direct valuation: Net Wt × Rate/g (100%, no percentage/purity reduction)
+      if (name === 'grossWeight' || name === 'netWeight' || name === 'goldRatePerGram' || name === 'purity') {
+        const wt = parseFloat(newData.netWeight) || 0;
+        const rt = parseFloat(newData.goldRatePerGram) || 0;
+        const pur = newData.purity;
         const autoVal = calculateValuation(wt, pur, rt);
         newData.estimatedValue = autoVal > 0 ? autoVal.toString() : '';
         if (prev.valuerValuation === '' || prev.valuerValuation === prev.estimatedValue) {
@@ -290,7 +295,7 @@ export default function GoldLoanDetails() {
       grossWeight: '',
       netWeight: '',
       purity: '22',
-      goldRatePerGram: '6000',
+      goldRatePerGram: '0',
       estimatedValue: '',
       imagePath: '',
       valuerName: '',
@@ -605,6 +610,7 @@ export default function GoldLoanDetails() {
                     value={formData.quantity}
                     onChange={handleChange}
                     className={`${inputClass} font-mono`}
+                    placeholder="0"
                     required
                   />
                 </div>
@@ -664,6 +670,7 @@ export default function GoldLoanDetails() {
                     value={formData.goldRatePerGram}
                     onChange={handleChange}
                     className={`${inputClass} font-mono`}
+                    placeholder="0"
                     required
                   />
                 </div>

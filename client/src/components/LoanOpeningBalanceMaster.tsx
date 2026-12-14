@@ -231,7 +231,7 @@ export default function LoanOpeningBalanceMaster() {
     quantity: 1,
     grossWeight: '',
     netWeight: '',
-    ratePerGram: 6000,
+    ratePerGram: 0,
     valuationAmount: '',
     remarks: '',
     imagePath: '',
@@ -255,11 +255,9 @@ export default function LoanOpeningBalanceMaster() {
     return 22 / 24;
   };
 
-  const calculateGoldItemValuation = (netWt: number, purityStr: string, rate: number): number => {
+  const calculateGoldItemValuation = (netWt: number, _purityStr: string, rate: number): number => {
     if (netWt <= 0 || rate <= 0) return 0;
-    const ratio = getPurityRatio(purityStr);
-    const pureGrams = netWt * ratio;
-    return Math.round(pureGrams * rate);
+    return Math.round(netWt * rate);
   };
 
   const startCamera = async () => {
@@ -398,7 +396,7 @@ export default function LoanOpeningBalanceMaster() {
       quantity: 1,
       grossWeight: '',
       netWeight: '',
-      ratePerGram: goldForm.ratePerGram || 6000,
+      ratePerGram: goldForm.ratePerGram !== '' && goldForm.ratePerGram !== undefined ? goldForm.ratePerGram : 0,
       valuationAmount: '',
       remarks: '',
       imagePath: '',
@@ -505,7 +503,7 @@ export default function LoanOpeningBalanceMaster() {
         quantity: 1,
         grossWeight: '',
         netWeight: '',
-        ratePerGram: goldForm.ratePerGram || 6000,
+        ratePerGram: goldForm.ratePerGram !== '' && goldForm.ratePerGram !== undefined ? goldForm.ratePerGram : 0,
         valuationAmount: '',
         remarks: '',
         imagePath: '',
@@ -1349,7 +1347,7 @@ export default function LoanOpeningBalanceMaster() {
       quantity: 1,
       grossWeight: '',
       netWeight: '',
-      ratePerGram: 6000,
+      ratePerGram: 0,
       valuationAmount: '',
       remarks: '',
       imagePath: '',
@@ -2663,7 +2661,7 @@ export default function LoanOpeningBalanceMaster() {
                           quantity: 1,
                           grossWeight: '',
                           netWeight: '',
-                          ratePerGram: 6000,
+                          ratePerGram: 0,
                           valuationAmount: '',
                           remarks: '',
                           imagePath: '',
@@ -2790,7 +2788,8 @@ export default function LoanOpeningBalanceMaster() {
                       onChange={(e) => {
                         const val = e.target.value;
                         setGoldForm(prev => {
-                          const newNet = prev.netWeight === '' ? val : prev.netWeight;
+                          const shouldSyncNet = prev.netWeight === '' || String(prev.netWeight) === String(prev.grossWeight);
+                          const newNet = shouldSyncNet ? val : prev.netWeight;
                           const autoVal = calculateGoldItemValuation(Number(newNet) || 0, prev.purity, Number(prev.ratePerGram) || 0);
                           return {
                             ...prev,
@@ -2847,7 +2846,7 @@ export default function LoanOpeningBalanceMaster() {
                         }));
                       }}
                       className={`${inputClass} font-mono`}
-                      placeholder="6000"
+                      placeholder="0"
                       required
                     />
                   </div>
@@ -2876,9 +2875,9 @@ export default function LoanOpeningBalanceMaster() {
                       placeholder="0.00"
                     />
                     <span className="text-[9px] text-slate-500 block truncate mt-0.5">
-                      {goldForm.netWeight && goldForm.ratePerGram ? (
-                        <>💡 {(parseFloat(goldForm.netWeight.toString() || '0') * getPurityRatio(goldForm.purity)).toFixed(2)}g शुद्ध सोने × ₹{goldForm.ratePerGram}</>
-                      ) : 'कॅरेट शुद्धतेनुसार ऑटो-कॅल्क्युलेशन'}
+                      {goldForm.netWeight && Number(goldForm.ratePerGram) > 0 ? (
+                        <>💡 {parseFloat(goldForm.netWeight.toString() || '0').toFixed(3)}g × ₹{goldForm.ratePerGram}</>
+                      ) : 'निव्वळ वजन × दर प्रति ग्रॅम'}
                     </span>
                   </div>
 

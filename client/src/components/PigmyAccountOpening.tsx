@@ -432,9 +432,24 @@ export default function PigmyAccountOpening() {
       if (response.data) {
         const data = response.data;
         const createdNo = data.accountNo || activeAccountNo;
+        const createdLegacyNo = (
+          data.legacyAccountNumber ||
+          data.oldAccountNo ||
+          data.LegacyAccountNumber ||
+          data.OldAccountNo ||
+          formData.legacyAccountNumber ||
+          ''
+        ).toString().trim();
+        const fullCustomerName = selectedCustomer
+          ? [selectedCustomer.firstName, selectedCustomer.middleName, selectedCustomer.lastName]
+              .filter(Boolean)
+              .join(' ')
+              .trim()
+          : '';
         setCreatedAccountResult({
           accountNo: createdNo,
-          customerName: selectedCustomer ? `${selectedCustomer.firstName} ${selectedCustomer.lastName}` : '',
+          legacyAccountNumber: createdLegacyNo,
+          customerName: fullCustomerName,
           schemeName: selectedScheme ? selectedScheme.schemeName : '',
           openingDate: formData.openingDate,
           maturityDate: getMaturityDate()
@@ -1470,6 +1485,21 @@ export default function PigmyAccountOpening() {
                   <span className="text-slate-500 block text-[11px]">नवीन पिग्मी खाते क्रमांक</span>
                   <span className="text-xl font-extrabold text-primary font-mono tracking-wider bg-primary/10 border border-primary/20 px-3 py-1 rounded-xl inline-block mt-1">
                     {createdAccountResult.accountNo}
+                  </span>
+                  {createdAccountResult.legacyAccountNumber && (
+                    <div className="mt-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-extrabold font-mono text-amber-900 bg-amber-50 border border-amber-300 px-3 py-0.5 rounded-full">
+                        <span className="font-sans font-semibold text-amber-800">जुना खाते क्र.:</span>
+                        <span>{createdAccountResult.legacyAccountNumber}</span>
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex justify-between items-center">
+                  <span className="text-slate-500 font-medium">जुना खाते क्रमांक:</span>
+                  <span className="font-bold text-amber-900 font-mono">
+                    {createdAccountResult.legacyAccountNumber || '-'}
                   </span>
                 </div>
 

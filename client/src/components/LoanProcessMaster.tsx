@@ -1,4 +1,4 @@
-import React, { useState, useEffect, Suspense } from 'react';
+import React, { useState, useEffect, useRef, Suspense } from 'react';
 import axios from 'axios';
 import { FileText, Award, Banknote, ChevronRight } from 'lucide-react';
 const LoanApplicationMaster = React.lazy(() => import('./LoanApplicationMaster'));
@@ -36,6 +36,8 @@ const LoanProcessMaster: React.FC<LoanProcessMasterProps> = ({ onNavigate }) => 
     const [applicationKey, setApplicationKey] = useState<number>(0);
     const [hasVisitedSanctionTab, setHasVisitedSanctionTab] = useState<boolean>(() => activeTab === 2);
     const [hasVisitedDisbursementTab, setHasVisitedDisbursementTab] = useState<boolean>(() => activeTab === 3);
+    const [disbursementSuccessBanner, setDisbursementSuccessBanner] = useState<string | undefined>(undefined);
+    const scrollContainerRef = useRef<HTMLDivElement>(null);
     const [lastGoldDisbursement, setLastGoldDisbursement] = useState<{
         loanAccountID: number;
         loanAccountNo: string;
@@ -116,8 +118,18 @@ const LoanProcessMaster: React.FC<LoanProcessMasterProps> = ({ onNavigate }) => 
             return;
         }
         setDraftApplication({ ...sanctionedApp });
+        if (sanctionedApp?.sanctionStatus === 'Sanctioned') {
+            setDisbursementSuccessBanner(
+                `कर्ज अर्ज #${sanctionedApp.applicationNo || '-'} (मंजुरी क्र. ${sanctionedApp.sanctionNo || '-'}) ₹${Number(sanctionedApp.sanctionedAmount || 0).toLocaleString('en-IN')} रकमेस यशस्वीरीत्या मंजूर झाला — आता कर्ज वितरण तपशील तपासून वाटप जतन करा.`
+            );
+        } else {
+            setDisbursementSuccessBanner(undefined);
+        }
         setHasVisitedDisbursementTab(true);
         setActiveTab(3);
+        setTimeout(() => {
+            scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+        }, 50);
     };
 
     const handleRequestEditApplication = (disbursement: any) => {
@@ -141,6 +153,7 @@ const LoanProcessMaster: React.FC<LoanProcessMasterProps> = ({ onNavigate }) => 
             setLastGoldDisbursement(null);
         }
         setDraftApplication(null);
+        setDisbursementSuccessBanner(undefined);
         setSanctionTargetApp(null);
         setEditingApplicationId(undefined);
         setEditingDisbursement(null);
@@ -247,7 +260,7 @@ const LoanProcessMaster: React.FC<LoanProcessMasterProps> = ({ onNavigate }) => 
                 </div>
             )}
 
-            <div className="flex-1 overflow-y-auto relative">
+            <div ref={scrollContainerRef} className="flex-1 overflow-y-auto relative">
                 <Suspense fallback={
                     <div className="flex items-center justify-center p-12 text-slate-500 text-xs font-semibold gap-2">
                         <span className="w-4 h-4 border-2 border-primary border-t-transparent rounded-full animate-spin"></span>
@@ -286,6 +299,7 @@ const LoanProcessMaster: React.FC<LoanProcessMasterProps> = ({ onNavigate }) => 
                                 onRequestEditApplication={handleRequestEditApplication}
                                 onSaveSuccess={handleDisbursementSaved}
                                 onNavigate={onNavigate}
+                                initialSuccessMessage={disbursementSuccessBanner}
                             />
                         </div>
                     )}

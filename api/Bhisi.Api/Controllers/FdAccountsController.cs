@@ -468,7 +468,7 @@ namespace Bhisi.Api.Controllers
             if (sessionCutoffEnd.HasValue)
             {
                 var cutoff = sessionCutoffEnd.Value;
-                fdBaseQ = fdBaseQ.Where(f => f.OpeningDate <= cutoff);
+                fdBaseQ = fdBaseQ.Where(f => f.IsLegacyAccount || f.OpeningDate <= cutoff);
             }
 
             int totalClosedOrRenewedCount = await fdBaseQ.CountAsync(f => f.Status == "Closed" || f.Status == "Renewed");
@@ -605,7 +605,7 @@ namespace Bhisi.Api.Controllers
             if (sessionCutoffEnd.HasValue)
             {
                 var cutoff = sessionCutoffEnd.Value;
-                query = query.Where(f => f.OpeningDate <= cutoff);
+                query = query.Where(f => f.IsLegacyAccount || f.OpeningDate <= cutoff);
             }
             else
             {
@@ -886,7 +886,7 @@ namespace Bhisi.Api.Controllers
                 .Include(x => x.Branch)
                 .FirstOrDefaultAsync(x => x.FdAccountID == id);
 
-            if (f == null || (sessionCutoffEnd.HasValue && f.OpeningDate > sessionCutoffEnd.Value))
+            if (f == null || (sessionCutoffEnd.HasValue && !f.IsLegacyAccount && f.OpeningDate > sessionCutoffEnd.Value))
             {
                 return NotFound();
             }
@@ -972,8 +972,15 @@ namespace Bhisi.Api.Controllers
                 return BadRequest("Invalid FD Scheme.");
             }
 
-            // Core Banking Date Safeguards for fresh FD opening (excludes opening balance migrations)
-            if (!account.IsLegacyAccount && !account.IsOpeningBalance)
+            // Core Banking Date Safeguards
+            if (account.IsLegacyAccount || account.IsOpeningBalance)
+            {
+                if (account.OpeningDate.Date > DateTime.Today)
+                {
+                    return BadRequest("आरंभिक शिल्लक (OB) मुदत ठेवीची ठेव तारीख भविष्यातील (Future Date) असू शकत नाही. कृपया ३१ मार्च किंवा त्यापूर्वीची मूळ ठेव तारीख भरा.");
+                }
+            }
+            else
             {
                 if (account.OpeningDate.Date > DateTime.Today)
                 {
@@ -6010,6 +6017,11 @@ namespace Bhisi.Api.Controllers
                 string.Equals(existing.Status, "Renewed", StringComparison.OrdinalIgnoreCase))
             {
                 return BadRequest($"सदर मुदत ठेव खाते आधीच '{existing.Status}' झालेले असल्याने संपादित करता येत नाही.");
+            }
+
+            if ((existing.IsLegacyAccount || account.IsLegacyAccount || account.IsOpeningBalance) && account.OpeningDate.Date > DateTime.Today)
+            {
+                return BadRequest("आरंभिक शिल्लक (OB) मुदत ठेवीची ठेव तारीख भविष्यातील (Future Date) असू शकत नाही. कृपया ३१ मार्च किंवा त्यापूर्वीची मूळ ठेव तारीख भरा.");
             }
 
             // [RULE-FD-LEGACY-DUP] Prevent duplicate Old Receipt No under the same Scheme & Branch

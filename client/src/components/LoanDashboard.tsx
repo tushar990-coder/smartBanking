@@ -3,7 +3,6 @@ import AuroraHubLayout, { AuroraHubActionItem } from './common/AuroraHubLayout';
 import {
   AnimatedLoanIcon,
   AnimatedLoanCollectionIcon,
-  AnimatedGoldLoanIcon,
   AnimatedInterestIcon,
   AnimatedBulkChargesIcon,
   AnimatedApprovalIcon,
@@ -41,18 +40,6 @@ export default function LoanDashboard({ onNavigate }: LoanDashboardProps) {
       gradient: 'linear-gradient(135deg, #4ADE80 0%, #22C55E 55%, #15803D 100%)',
       shadowColor: 'rgba(34, 197, 94, 0.36)',
       accentHex: '#16A34A',
-    },
-    {
-      id: 'gold-loan',
-      titleMr: 'सोने तारण कर्ज',
-      titleEn: 'GOLD LOAN',
-      subtitleMr: 'दागिने मूल्यांकन व तारण',
-      icon: AnimatedGoldLoanIcon,
-      tab: 'gold-loan-details',
-      params: {},
-      gradient: 'linear-gradient(135deg, #FBBF24 0%, #F59E0B 55%, #D97706 100%)',
-      shadowColor: 'rgba(245, 158, 11, 0.38)',
-      accentHex: '#D97706',
     },
     {
       id: 'loan-interest',

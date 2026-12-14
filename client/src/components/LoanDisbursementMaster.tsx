@@ -177,6 +177,7 @@ interface Props {
         goldPacketNumber?: string;
     }) => void;
     onNavigate?: (tab: string, params?: any) => void;
+    initialSuccessMessage?: string;
 }
 
 const formatDateSafe = (dateVal: any): string => {
@@ -215,7 +216,7 @@ export const format14DigitDisplay = (num?: string) => {
     return num;
 };
 
-const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisbursement, onRequestEditApplication, onSaveSuccess, onNavigate }) => {
+const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisbursement, onRequestEditApplication, onSaveSuccess, onNavigate, initialSuccessMessage }) => {
     const { user, globalBranchId } = useAuth();
     
     // Passing / Checker Mode URL Parameters
@@ -254,7 +255,13 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
     const [loading, setLoading] = useState(false);
     const [isSaving, setIsSaving] = useState(false);
     const [editingId, setEditingId] = useState<number | null>(null);
-    const [successMessage, setSuccessMessage] = useState('');
+    const [successMessage, setSuccessMessage] = useState(initialSuccessMessage || '');
+
+    useEffect(() => {
+        if (initialSuccessMessage) {
+            setSuccessMessage(initialSuccessMessage);
+        }
+    }, [initialSuccessMessage, draftApplication]);
     const [errorMessage, setErrorMessage] = useState('');
     
     // Live Schedule & Summary Side Panel State (Matching LoanApplicationMaster.tsx)

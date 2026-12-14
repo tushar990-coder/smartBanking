@@ -241,15 +241,15 @@ export default function GoldJewelryReport({ onNavigate }: GoldJewelryReportProps
   };
 
   const handleNavigateToAddGold = (item: GoldJewelryItem) => {
-    if (item.loanAccountID > 0) {
-      sessionStorage.setItem('cbs_target_gold_loan_id', String(item.loanAccountID));
-      if (onNavigate) {
-        onNavigate('gold-loan-details', { loanAccountId: item.loanAccountID });
-      } else {
-        window.location.href = `/?tab=gold-loan-details&loanAccountId=${item.loanAccountID}`;
-      }
-    } else if (item.loanApplicationID && onNavigate) {
+    if (item.loanApplicationID && item.loanApplicationID > 0 && onNavigate) {
       onNavigate('loan-process', { applicationId: item.loanApplicationID });
+    } else if (item.loanAccountID > 0) {
+      sessionStorage.setItem('cbs_target_collateral_loan_id', String(item.loanAccountID));
+      if (onNavigate) {
+        onNavigate('loan-documents', { loanAccountId: item.loanAccountID });
+      } else {
+        window.location.href = `/?tab=loan-documents&loanAccountId=${item.loanAccountID}`;
+      }
     }
   };
 
@@ -1007,13 +1007,13 @@ export default function GoldJewelryReport({ onNavigate }: GoldJewelryReportProps
                               onClick={() => handleNavigateToAddGold(item)}
                               className="px-1.5 py-0.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-[9.5px] font-bold cursor-pointer inline-flex items-center gap-0.5 whitespace-nowrap shadow-2xs"
                               title={
-                                item.loanAccountID > 0
-                                  ? 'सुवर्ण कर्ज तारण स्क्रीनवर जाऊन या खात्याचे सुट्टे दागिने जोडा'
-                                  : 'कर्ज प्रक्रिया (अर्ज) स्क्रीनवर जाऊन दागिने अपडेट करा'
+                                item.loanApplicationID && item.loanApplicationID > 0
+                                  ? 'कर्ज प्रक्रिया (अर्ज) स्क्रीनवर जाऊन दागिने अपडेट करा'
+                                  : 'तारण दस्त व दागिने ट्रॅकिंग स्क्रीनवर जा'
                               }
                             >
                               <PlusCircle size={10} />
-                              <span>{item.loanAccountID > 0 ? 'दागिना जोडा' : 'अर्ज उघडा'}</span>
+                              <span>{item.loanApplicationID && item.loanApplicationID > 0 ? 'अर्ज उघडा' : 'ट्रॅकिंग पहा'}</span>
                             </button>
                           )
                         ) : (

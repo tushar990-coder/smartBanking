@@ -506,13 +506,6 @@ export default function LoanDocumentsUpload({ onNavigate, initialLoanAccountId }
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => onNavigate('gold-loan-details')}
-              className="px-2.5 py-1 rounded bg-white/15 hover:bg-white/25 text-white font-semibold flex items-center gap-1 cursor-pointer"
-            >
-              <Coins size={13} /> सोने जिन्नस नोंदणी
-            </button>
-            <button
-              type="button"
               onClick={() => onNavigate('bank-borrowing')}
               className="px-2.5 py-1 rounded bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold flex items-center gap-1 cursor-pointer"
             >

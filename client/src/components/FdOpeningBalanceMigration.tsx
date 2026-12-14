@@ -1149,6 +1149,12 @@ const FdOpeningBalanceMigration: React.FC = () => {
       setError('कृपया ठेव तारीख (Opening Date) टाका.');
       return;
     }
+    const todayLocal = new Date();
+    const todayYmd = `${todayLocal.getFullYear()}-${String(todayLocal.getMonth() + 1).padStart(2, '0')}-${String(todayLocal.getDate()).padStart(2, '0')}`;
+    if (formData.openingDate > todayYmd) {
+      setError('आरंभिक शिल्लक (OB) मुदत ठेवीची ठेव तारीख भविष्यातील (Future Date) असू शकत नाही. कृपया ३१ मार्च किंवा त्यापूर्वीची मूळ ठेव तारीख भरा.');
+      return;
+    }
     if (!formData.maturityDate) {
       setError('कृपया मुदतपूर्ती तारीख (Maturity Date) टाका.');
       return;
@@ -2392,7 +2398,27 @@ const FdOpeningBalanceMigration: React.FC = () => {
 
                           {/* 12. Opening Date */}
                           <td className="text-center font-mono text-[#5C3A2E] border-r border-amber-100">
-                            {formatDateDisplay(acc.openingDate)}
+                            {(() => {
+                              const rawYmd = acc.openingDate ? String(acc.openingDate).split('T')[0] : '';
+                              const now = new Date();
+                              const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+                              const isFutureDate = Boolean(rawYmd && rawYmd > todayStr);
+                              return (
+                                <div className="inline-flex flex-col items-center gap-0.5">
+                                  <span className={isFutureDate ? 'text-rose-700 font-bold' : ''}>
+                                    {formatDateDisplay(acc.openingDate)}
+                                  </span>
+                                  {isFutureDate && (
+                                    <span
+                                      className="px-1.5 py-0.2 rounded bg-rose-100 text-rose-800 border border-rose-300 text-[9px] font-sans font-bold whitespace-nowrap"
+                                      title="ठेव तारीख भविष्यातील आहे — कृपया सुधारा किंवा डिलीट करा"
+                                    >
+                                      ⚠️ चुकीची तारीख
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })()}
                           </td>
 
                           {/* 13. Duration */}

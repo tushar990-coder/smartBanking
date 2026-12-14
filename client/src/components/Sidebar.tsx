@@ -50,7 +50,7 @@ export default function Sidebar({
   // Helpers to detect active state
   const isCustomerActive = activeTab === 'customers' || activeTab === 'customer-bulk' || activeTab === 'employee-bank';
   const isSharesActive = activeTab === 'members' || activeTab === 'share-master' || activeTab === 'share-transfer' || activeTab === 'member-closure' || activeTab === 'share-withdrawal';
-  const isLoanActive = activeTab === 'loan' || activeTab === 'loan-process' || activeTab === 'loan-ob' || activeTab === 'loan-opening' || activeTab === 'gold-loan-details' || activeTab === 'loan-collection' || activeTab === 'loan-interest-posting' || activeTab === 'loan-bulk-charges' || activeTab === 'loan-documents' || activeTab === 'employer-master';
+  const isLoanActive = activeTab === 'loan' || activeTab === 'loan-process' || activeTab === 'loan-ob' || activeTab === 'loan-opening' || activeTab === 'loan-collection' || activeTab === 'loan-interest-posting' || activeTab === 'loan-bulk-charges' || activeTab === 'loan-documents' || activeTab === 'employer-master';
   const isBorrowingActive = activeTab === 'bank-borrowing' || activeTab === 'borrowing-dashboard' || activeTab === 'borrowing-account' || activeTab === 'borrowing-disbursement' || activeTab === 'borrowing-repayment' || activeTab === 'borrowing-custody';
   const isDemandActive = activeTab === 'demand-notice' || activeTab === 'demand-recovery' || activeTab === 'demand-settings' || activeTab === 'employer-master';
   const isSavingActive = activeTab === 'saving' || activeTab === 'saving-account' || activeTab === 'saving-transaction' || activeTab === 'saving-bulk-transfer' || activeTab === 'saving-setting' || activeTab === 'saving-posting' || activeTab === 'saving-closing';
@@ -333,10 +333,6 @@ export default function Sidebar({
             <li className={getSubItemClass(activeTab === 'loan' || activeTab === 'loan-process')} onClick={() => handleNavigate('loan-process')}>
               {renderSubDot(activeTab === 'loan' || activeTab === 'loan-process')}
               <span className="truncate">कर्ज मागणी, मंजुरी व वितरण</span>
-            </li>
-            <li className={getSubItemClass(activeTab === 'gold-loan-details')} onClick={() => handleNavigate('gold-loan-details')}>
-              {renderSubDot(activeTab === 'gold-loan-details')}
-              <span className="truncate">सुवर्ण कर्ज तारण</span>
             </li>
             <li className={getSubItemClass(activeTab === 'loan-collection')} onClick={() => handleNavigate('loan-collection')}>
               {renderSubDot(activeTab === 'loan-collection')}

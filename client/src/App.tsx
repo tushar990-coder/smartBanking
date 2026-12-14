@@ -109,7 +109,6 @@ const PigmyKhatavaniReport = React.lazy(() => import('./components/PigmyKhatavan
 const FdCustomerSummaryReport = React.lazy(() => import('./components/FdCustomerSummaryReport'));
 const INamunaReport = React.lazy(() => import('./components/INamunaReport'));
 const VoterListReport = React.lazy(() => import('./components/VoterListReport'));
-const GoldLoanDetails = React.lazy(() => import('./components/GoldLoanDetails'));
 const GoldJewelryReport = React.lazy(() => import('./components/GoldJewelryReport'));
 const LoanDocumentsUpload = React.lazy(() => import('./components/LoanDocumentsUpload'));
 const BorrowingDashboard = React.lazy(() => import('./components/BorrowingDashboard'));
@@ -313,7 +312,6 @@ function App() {
     // Loan Department (कर्ज विभाग)
     'loan': '/karjvibhag',
     'loan-process': '/karjvibhag/karjmagni',
-    'gold-loan-details': '/karjvibhag/goldloan',
     'loan-collection': '/karjvibhag/vasuli',
     'loan-interest-posting': '/karjvibhag/vyaj',
     'loan-bulk-charges': '/karjvibhag/vasuli-kharch-nave',
@@ -959,7 +957,6 @@ function App() {
         {/* Loan */}
         {activeTab === 'loan' && <LoanDashboard onNavigate={handleNavigate} />}
         {activeTab === 'loan-process' && <LoanProcessMaster onNavigate={handleNavigate} />}
-        {activeTab === 'gold-loan-details' && <GoldLoanDetails />}
         {activeTab === 'employee-bank' && <EmployeeBankDetails onNavigate={handleNavigate} />}
         {activeTab === 'employer-master' && <EmployerMaster />}
         {activeTab === 'demand-notice' && <EmployeeDemandForm onNavigate={handleNavigate} />}

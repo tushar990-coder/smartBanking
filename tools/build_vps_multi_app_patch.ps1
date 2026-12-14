@@ -793,17 +793,83 @@ function Set-AppOfflineFile {
     }
 }
 
+function Stop-TargetWorkerProcessesOnly {
+    param([string[]]$AppPools, [string[]]$TargetFolders = @(), [int]$GraceWaitSec = 8)
+    $poolList = @($AppPools | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique)
+    $folderList = @($TargetFolders | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique)
+
+    $findTargetPids = {
+        $matched = [System.Collections.Generic.List[int]]::new()
+        try {
+            $procs = Get-CimInstance Win32_Process -Filter "Name='w3wp.exe' OR Name='dotnet.exe' OR Name='Bhisi.Api.exe'" -ErrorAction SilentlyContinue
+            foreach ($p in $procs) {
+                $cmd = [string]$p.CommandLine
+                $isMatch = $false
+                if ($p.Name -ieq "w3wp.exe") {
+                    foreach ($pool in $poolList) {
+                        if ($cmd -match ("-ap\s+[""']?" + [regex]::Escape($pool) + "[""']?(\s|$)")) {
+                            $isMatch = $true
+                            break
+                        }
+                    }
+                } else {
+                    foreach ($f in $folderList) {
+                        if ($cmd -and $cmd.IndexOf($f, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                            $isMatch = $true
+                            break
+                        }
+                    }
+                }
+                if ($isMatch -and (-not $matched.Contains([int]$p.ProcessId))) {
+                    $matched.Add([int]$p.ProcessId)
+                }
+            }
+        } catch {}
+        return @($matched)
+    }
+
+    # Wait gracefully for IIS to shut down the target AppPool worker cleanly (prevents Rapid-Fail Protection!)
+    for ($sec = 0; $sec -lt $GraceWaitSec; $sec++) {
+        $alive = & $findTargetPids
+        if ($alive.Count -eq 0) { return }
+        Start-Sleep -Seconds 1
+    }
+
+    # Force-kill ONLY the lingering PIDs belonging to THIS target (never touch other running Sanstha AppPools!)
+    $lingering = & $findTargetPids
+    foreach ($procId in $lingering) {
+        try {
+            Write-Host "  -> Force-releasing lingering target worker PID $procId..." -ForegroundColor DarkYellow
+            Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue
+        } catch {}
+    }
+    if ($lingering.Count -gt 0) { Start-Sleep -Seconds 1 }
+}
+
 function Stop-BackendLocksForTarget {
-    param([string[]]$AppPools, [switch]$StopW3Svc)
+    param([string[]]$AppPools, [string[]]$TargetFolders = @(), [switch]$StopW3Svc)
     foreach ($pool in $AppPools) {
         Invoke-IisAppPool -PoolName $pool -Action "stop"
     }
     if ($StopW3Svc) {
         try { & net stop was /y 2>&1 | Out-Null } catch {}
         try { & net stop w3svc /y 2>&1 | Out-Null } catch {}
+        Start-Sleep -Seconds 2
+    } else {
+        Stop-TargetWorkerProcessesOnly -AppPools $AppPools -TargetFolders $TargetFolders -GraceWaitSec 8
     }
-    Get-Process -Name "w3wp", "dotnet", "Bhisi.Api" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-    Start-Sleep -Seconds 2
+}
+
+function Get-IisAppPoolState {
+    param([string]$PoolName)
+    if ([string]::IsNullOrWhiteSpace($PoolName)) { return "Unknown" }
+    $appcmd = "$env:windir\system32\inetsrv\appcmd.exe"
+    if (-not (Test-Path $appcmd)) { return "Unknown" }
+    try {
+        $out = (& $appcmd list apppool "/apppool.name:$PoolName" 2>&1 | Out-String)
+        if ($out -match 'state:([A-Za-z]+)') { return $Matches[1] }
+    } catch {}
+    return "NotFound"
 }
 
 function Invoke-IisAppPool {
@@ -994,7 +1060,7 @@ for ($i = 0; $i -lt $totalTargets; $i++) {
         Write-Host " [Step 3] Placing app_offline.htm, stopping IIS AppPools ($($allAppPools -join ', ')) & releasing file locks..." -ForegroundColor Yellow
         $stoppedW3Svc = $false
         Set-AppOfflineFile -Folders $backendFolders -Enable $true
-        Stop-BackendLocksForTarget -AppPools $allAppPools
+        Stop-BackendLocksForTarget -AppPools $allAppPools -TargetFolders $backendFolders
 
         # 4. Deploy Backend Files (checks Robocopy exit code >= 8, auto-recovers locked DLLs via W3SVC stop)
         Write-Host " [Step 4] Deploying Backend API Binaries..." -ForegroundColor Yellow
@@ -1006,7 +1072,7 @@ for ($i = 0; $i -lt $totalTargets; $i++) {
                 } catch {
                     Write-Host "  -> File lock detected at '$bFolder'. Stopping IIS (W3SVC/WAS) & retrying deploy..." -ForegroundColor DarkYellow
                     $stoppedW3Svc = $true
-                    Stop-BackendLocksForTarget -AppPools $allAppPools -StopW3Svc
+                    Stop-BackendLocksForTarget -AppPools $allAppPools -TargetFolders $backendFolders -StopW3Svc
                     Start-Sleep -Seconds 2
                     Invoke-RobustCopy -Source $backendSource -Destination $bFolder -Retries 5 -WaitSec 2 -ExtraArgs $backendCopyArgs | Out-Null
                 }
@@ -1191,11 +1257,34 @@ END;
     $results += $statusObj
 }
 
-# Final IIS health guarantee after all targets complete
+# Final IIS health guarantee after all targets complete (verify EVERY configured AppPool is Started!)
+Write-Host "`n [Final Health Check] Verifying IIS Services & All AppPools..." -ForegroundColor Cyan
 try {
     & net start was 2>&1 | Out-Null
     & net start w3svc 2>&1 | Out-Null
 } catch {}
+Start-Sleep -Seconds 1
+
+$allConfiguredPools = @(
+    $allTargets |
+    ForEach-Object { $_.IISAppPoolName } |
+    Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+    Select-Object -Unique
+)
+foreach ($pool in $allConfiguredPools) {
+    $st = Get-IisAppPoolState -PoolName $pool
+    if ($st -eq "Stopped") {
+        Write-Host "  -> AppPool '$pool' was Stopped. Auto-starting..." -ForegroundColor Yellow
+        Invoke-IisAppPool -PoolName $pool -Action "start"
+        Start-Sleep -Seconds 1
+        $st = Get-IisAppPoolState -PoolName $pool
+    }
+    if ($st -eq "Started") {
+        Write-Host "  -> [OK] AppPool '$pool' : Started" -ForegroundColor Green
+    } elseif ($st -ne "NotFound") {
+        Write-Host "  -> [WARN] AppPool '$pool' : $st" -ForegroundColor Red
+    }
+}
 
 # Write Rollback Manifest
 $manifestData = [PSCustomObject]@{
@@ -1388,17 +1477,23 @@ for ($i = 0; $i -lt $totalTargets; $i++) {
     }
 
     try {
-        # 1. Stop IIS AppPool & Release File Locks
+        # 1. Stop ONLY THIS target's IIS AppPool gracefully (never kill other Sanstha w3wp processes!)
         if (![string]::IsNullOrWhiteSpace($target.IISAppPoolName)) {
-            Write-Host " [Step 1] Stopping IIS AppPool ($($target.IISAppPoolName)) & releasing file locks..." -ForegroundColor Yellow
+            Write-Host " [Step 1] Stopping IIS AppPool ($($target.IISAppPoolName)) gracefully..." -ForegroundColor Yellow
             try {
                 cmd /c "%windir%\system32\inetsrv\appcmd.exe stop apppool /apppool.name:`"$($target.IISAppPoolName)`"" 2>$null
             } catch {}
+            for ($w = 0; $w -lt 8; $w++) {
+                $targetPids = @(Get-CimInstance Win32_Process -Filter "Name='w3wp.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match ("-ap\s+[""']?" + [regex]::Escape($target.IISAppPoolName) + "[""']?(\s|$)") } | Select-Object -ExpandProperty ProcessId)
+                if ($targetPids.Count -eq 0) { break }
+                Start-Sleep -Seconds 1
+            }
+            $stillAlive = @(Get-CimInstance Win32_Process -Filter "Name='w3wp.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match ("-ap\s+[""']?" + [regex]::Escape($target.IISAppPoolName) + "[""']?(\s|$)") } | Select-Object -ExpandProperty ProcessId)
+            foreach ($pidToKill in $stillAlive) { Stop-Process -Id $pidToKill -Force -ErrorAction SilentlyContinue }
         } else {
-            Write-Host " [Step 1] IIS AppPool not specified. Releasing process locks..." -ForegroundColor Yellow
+            Write-Host " [Step 1] IIS AppPool not specified." -ForegroundColor Yellow
         }
-        Get-Process -Name "w3wp", "dotnet", "Bhisi.Api" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-        Start-Sleep -Seconds 2
+        Start-Sleep -Seconds 1
 
         # 2. Revert Backend Binaries
         $bkBackendSource = Join-Path $targetRollbackDir "backend"

@@ -24,9 +24,12 @@ import {
   UserCheck,
   BookOpen,
   Scale,
-  Printer
+  Printer,
+  Upload,
+  Download
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
+import { FdOpeningBalanceExcelImportModal, downloadFdObSampleExcel } from './FdOpeningBalanceExcelImportModal';
 import { FdInterestScheduleModal } from './FdInterestScheduleModal';
 import { generateFdInterestSchedule, FdScheduleSummary } from '../utils/fdInterestSchedule';
 import CbsDateInput from './common/CbsDateInput';
@@ -177,6 +180,9 @@ const FdOpeningBalanceMigration: React.FC = () => {
   const [syncResult, setSyncResult] = useState<any>(null);
   const [isScheduleModalOpen, setIsScheduleModalOpen] = useState(false);
   const [scheduleModalData, setScheduleModalData] = useState<ScheduleModalData | null>(null);
+  const [showExcelImportModal, setShowExcelImportModal] = useState(false);
+  const [selectedBulkIds, setSelectedBulkIds] = useState<Set<number>>(new Set());
+  const [bulkDeleting, setBulkDeleting] = useState(false);
 
   const API_URL = '/api';
 
@@ -1111,6 +1117,12 @@ const FdOpeningBalanceMigration: React.FC = () => {
         await fetchMigratedAccounts();
       }
       fetchNextAccountNo(formData.branchID, formData.fdSchemeID);
+      setSelectedBulkIds((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
       if (editingAccountId === id) {
         resetForm();
       }
@@ -1125,6 +1137,50 @@ const FdOpeningBalanceMigration: React.FC = () => {
       }
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleBulkDeleteSelected = async () => {
+    if (obLock.isLocked) {
+      setError('या आर्थिक वर्षाची ३१/०३ आरंभिक शिल्लक लॉक (Freeze) केलेली आहे. बल्क डिलीट करता येणार नाही.');
+      return;
+    }
+    const ids = Array.from(selectedBulkIds);
+    if (ids.length === 0) return;
+
+    const selectedRows = migratedAccounts.filter((a) => selectedBulkIds.has(a.fdAccountID));
+    const selectedTotal = selectedRows.reduce((sum, a) => sum + (Number(a.depositAmount) || 0), 0);
+
+    if (
+      !window.confirm(
+        `⚠️ तुम्हाला खरोखर निवडलेली ${ids.length} स्थलांतरित मुदत ठेव खाती (एकूण मुद्दल: ₹${selectedTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}) एकत्र डिलीट करायची आहेत का?\n\nडिलीट केल्यानंतर ताळेबंद शिल्लक आपोआप अपडेट होईल.`
+      )
+    ) {
+      return;
+    }
+
+    try {
+      setBulkDeleting(true);
+      setError('');
+      setSuccess('');
+      const res = await api.post('/FdAccounts/BulkDeleteLegacy', { fdAccountIds: ids });
+      setSuccess(
+        res.data?.message ||
+          `✅ निवडलेली ${res.data?.deletedCount ?? ids.length} स्थलांतरित खाती यशस्वीरित्या डिलीट केली!`
+      );
+      setSelectedBulkIds(new Set());
+      invalidateApiCache('/api/Reports');
+      migratedLoadedRef.current = false;
+      await fetchMigratedAccounts();
+      fetchNextAccountNo(formData.branchID, formData.fdSchemeID);
+      if (editingAccountId && ids.includes(editingAccountId)) {
+        resetForm();
+      }
+    } catch (err: any) {
+      const errMsg = err?.response?.data?.message || err?.response?.data || 'बल्क डिलीट करताना त्रुटी आली.';
+      setError(typeof errMsg === 'string' ? errMsg : 'बल्क डिलीट करताना त्रुटी आली.');
+    } finally {
+      setBulkDeleting(false);
     }
   };
 
@@ -1419,6 +1475,34 @@ const FdOpeningBalanceMigration: React.FC = () => {
           >
             <Plus className="w-3.5 h-3.5 text-[#B44814]" />
             <span>नवीन नोंद</span>
+          </button>
+
+          {/* DOWNLOAD EXCEL TEMPLATE FORMAT */}
+          <button
+            type="button"
+            onClick={() => downloadFdObSampleExcel(schemes, branches, customers)}
+            className="px-2.5 py-1.5 bg-white/90 hover:bg-amber-50 text-[#5A1A14] border border-amber-300/90 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
+            title="मुदत ठेव सुरुवातीची शिल्लक एक्सेल इम्पोर्टसाठी तयार Customer-First नमुना फॉरमॅट डाउनलोड करा"
+          >
+            <Download className="w-3.5 h-3.5 text-[#B44814]" />
+            <span>📥 नमुना एक्सेल</span>
+          </button>
+
+          {/* OPEN EXCEL BULK IMPORT + TALLY PREVIEW MODAL */}
+          <button
+            type="button"
+            disabled={obLock.isLocked}
+            onClick={async () => {
+              if (!migratedLoadedRef.current) {
+                await fetchMigratedAccounts();
+              }
+              setShowExcelImportModal(true);
+            }}
+            className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all shadow-xs cursor-pointer"
+            title="एक्सेलमधून मुदत ठेव डेटा अपलोड करून प्रिव्ह्यूमध्ये संपादन, Tally व एकत्र सेव्ह करा"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span>📂 एक्सेल इम्पोर्ट</span>
           </button>
 
           {/* SYNC WITH FINANCIAL STATEMENTS BUTTON */}
@@ -2261,12 +2345,76 @@ const FdOpeningBalanceMigration: React.FC = () => {
               </div>
             )}
 
-            {/* Modal Table Content (Ultra-Compact Single-Line 23-Column .cbs-list-table) */}
+            {/* Multi-Select Bulk Delete Bar (Requirement 3) */}
+            {selectedBulkIds.size > 0 && (
+              <div className="mx-3 mt-2 px-3 py-2 bg-rose-50 border border-rose-300 rounded-md flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+                <div className="font-bold text-rose-900 flex flex-wrap items-center gap-2">
+                  <span>☑️ निवडलेली खाती: <b>{selectedBulkIds.size}</b></span>
+                  <span className="text-rose-400">|</span>
+                  <span className="font-mono">
+                    निवडलेली एकूण मुद्दल: ₹
+                    {migratedAccounts
+                      .filter((a) => selectedBulkIds.has(a.fdAccountID))
+                      .reduce((s, a) => s + (Number(a.depositAmount) || 0), 0)
+                      .toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedBulkIds(new Set())}
+                    disabled={bulkDeleting}
+                    className="px-2.5 py-1 bg-white hover:bg-rose-100 text-rose-800 border border-rose-300 rounded text-[11px] font-bold cursor-pointer"
+                  >
+                    निवड रद्द करा
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleBulkDeleteSelected}
+                    disabled={obLock.isLocked || bulkDeleting}
+                    className="px-3 py-1 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white rounded text-[11px] font-extrabold flex items-center gap-1 cursor-pointer shadow-2xs"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>
+                      {bulkDeleting
+                        ? 'डिलीट व सिंक होत आहे...'
+                        : `🗑️ निवडलेली ${selectedBulkIds.size} खाती एकत्र डिलीट करा`}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Modal Table Content (Ultra-Compact Single-Line 24-Column .cbs-list-table) */}
             <div className="flex-1 overflow-auto p-2 bg-[#FFFBF7] slim-scrollbar">
               <div className="bg-white rounded-lg shadow-2xs border border-amber-200/90 overflow-x-auto slim-scrollbar">
-                <table className="cbs-list-table min-w-[2250px]">
+                <table className="cbs-list-table min-w-[2280px]">
                   <thead>
                     <tr>
+                      <th className="text-center w-8 border-r border-amber-200/20">
+                        <input
+                          type="checkbox"
+                          disabled={obLock.isLocked || filteredAccounts.length === 0}
+                          checked={
+                            filteredAccounts.filter((a) => a.status === 'Active').length > 0 &&
+                            filteredAccounts
+                              .filter((a) => a.status === 'Active')
+                              .every((a) => selectedBulkIds.has(a.fdAccountID))
+                          }
+                          onChange={(e) => {
+                            const activeFiltered = filteredAccounts.filter((a) => a.status === 'Active');
+                            const next = new Set(selectedBulkIds);
+                            if (e.target.checked) {
+                              activeFiltered.forEach((a) => next.add(a.fdAccountID));
+                            } else {
+                              activeFiltered.forEach((a) => next.delete(a.fdAccountID));
+                            }
+                            setSelectedBulkIds(next);
+                          }}
+                          title="सध्या दिसणारी सर्व सक्रिय स्थलांतरित खाती निवडा"
+                          className="cursor-pointer"
+                        />
+                      </th>
                       <th className="text-center w-10 border-r border-amber-200/20">अ.क्र.</th>
                       <th className="text-center w-32 border-r border-amber-200/20 sticky left-0 bg-[#5A1A14] z-20">कृती</th>
                       <th className="text-left border-r border-amber-200/20">CBS खाते क्र.</th>
@@ -2300,7 +2448,26 @@ const FdOpeningBalanceMigration: React.FC = () => {
                       const isSenior = Boolean((acc as any).isSeniorCitizen);
 
                       return (
-                        <tr key={acc.fdAccountID} className="whitespace-nowrap">
+                        <tr
+                          key={acc.fdAccountID}
+                          className={`whitespace-nowrap ${selectedBulkIds.has(acc.fdAccountID) ? '!bg-rose-50/70' : ''}`}
+                        >
+                          {/* 0. Bulk Select Checkbox */}
+                          <td className="text-center border-r border-amber-100">
+                            <input
+                              type="checkbox"
+                              disabled={obLock.isLocked || acc.status !== 'Active'}
+                              checked={selectedBulkIds.has(acc.fdAccountID)}
+                              onChange={(e) => {
+                                const next = new Set(selectedBulkIds);
+                                if (e.target.checked) next.add(acc.fdAccountID);
+                                else next.delete(acc.fdAccountID);
+                                setSelectedBulkIds(next);
+                              }}
+                              className="cursor-pointer"
+                            />
+                          </td>
+
                           {/* 1. Sr No */}
                           <td className="text-center font-mono text-[#7A5243] font-bold border-r border-amber-100">
                             {idx + 1}
@@ -2484,7 +2651,7 @@ const FdOpeningBalanceMigration: React.FC = () => {
                     })}
                     {filteredAccounts.length === 0 && (
                       <tr>
-                        <td colSpan={23} className="px-6 py-10 text-center text-[#8C5E4F] font-bold bg-[#FFFBF7]">
+                        <td colSpan={24} className="px-6 py-10 text-center text-[#8C5E4F] font-bold bg-[#FFFBF7]">
                           कोणतेही स्थलांतरित मुदत ठेव खाते सापडले नाही.
                         </td>
                       </tr>
@@ -2493,7 +2660,7 @@ const FdOpeningBalanceMigration: React.FC = () => {
                   {filteredAccounts.length > 0 && (
                     <tfoot className="sticky bottom-0 bg-[#FDF4EF] border-t-2 border-amber-300 font-extrabold text-[#4A1410]">
                       <tr className="whitespace-nowrap">
-                        <td colSpan={13} className="px-3 py-1.5 text-right border-r border-amber-200 text-[11px]">
+                        <td colSpan={14} className="px-3 py-1.5 text-right border-r border-amber-200 text-[11px]">
                           एकूण बेरीज ({filteredAccounts.length} खाती):
                         </td>
                         <td className="px-2 py-1.5 text-right border-r border-amber-200 font-mono text-[11px] text-emerald-800">
@@ -2545,6 +2712,27 @@ const FdOpeningBalanceMigration: React.FC = () => {
           isSeniorCitizen={scheduleModalData.isSeniorCitizen}
         />
       )}
+
+      {/* Excel Bulk Import, Pre-Save Tally & Editable Staging Modal */}
+      <FdOpeningBalanceExcelImportModal
+        isOpen={showExcelImportModal}
+        onClose={() => setShowExcelImportModal(false)}
+        defaultBranchId={formData.branchID || 1}
+        defaultSchemeId={formData.fdSchemeID || 0}
+        branches={branches}
+        schemes={schemes}
+        customers={customers}
+        existingAccounts={migratedAccounts}
+        isLocked={obLock.isLocked}
+        isHOUser={isHOUser}
+        onImportSuccess={async (msg) => {
+          setSuccess(msg);
+          invalidateApiCache('/api/Reports');
+          migratedLoadedRef.current = false;
+          await fetchMigratedAccounts();
+          fetchNextAccountNo(formData.branchID, formData.fdSchemeID);
+        }}
+      />
 
     </div>
   );

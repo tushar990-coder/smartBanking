@@ -242,32 +242,6 @@ export default function ShareMaster({ initialMemberId, onNavigate, voucherId, is
   const labelClass = "block text-[11px] font-bold text-gray-700 mb-0.5";
   const inputClass = "w-full text-[11px] border border-gray-300 rounded-sm px-2 py-1 focus:ring-1 focus:ring-primary focus:border-primary focus:outline-none bg-white text-gray-900 font-medium transition duration-150 h-[28px]";
 
-  // Calculations for summary stats from transactions (excluding OpeningBalance)
-  const summaryStats = React.useMemo(() => {
-    let totalShares = 0;
-    let totalAmount = 0;
-    const memberSet = new Set<number>();
-    const nonOpTxns = allTransactions.filter(t => t.transactionType !== 'OpeningBalance');
-
-    nonOpTxns.forEach(t => {
-      if (t.memberId) memberSet.add(t.memberId);
-      if (t.transactionType === 'Allotment') {
-        totalShares += t.numberOfShares || 0;
-        totalAmount += t.amount || 0;
-      } else if (t.transactionType === 'TransferOut' || t.transactionType === 'Transfer-Out' || t.transactionType === 'Surrender' || t.transactionType === 'Withdrawal') {
-        totalShares -= t.numberOfShares || 0;
-        totalAmount -= t.amount || 0;
-      }
-    });
-
-    return {
-      shareholderCount: memberSet.size,
-      totalShares: Math.max(0, totalShares),
-      totalAmount: Math.max(0, totalAmount),
-      totalTransactions: nonOpTxns.length
-    };
-  }, [allTransactions]);
-
   const filteredAllTransactions = React.useMemo(() => {
     const list = allTransactions.filter(t => t.transactionType !== 'OpeningBalance');
     if (!allTxnSearch.trim()) return list;
@@ -399,7 +373,6 @@ export default function ShareMaster({ initialMemberId, onNavigate, voucherId, is
     setTimeout(() => {
       if (!isMountedRef.current) return;
       fetchMembers();
-      fetchAllTransactions();
     }, 40);
   };
 
@@ -977,55 +950,8 @@ export default function ShareMaster({ initialMemberId, onNavigate, voucherId, is
             title="संस्थेतील सर्व शेअर वाटप व व्यवहार नोंदी पहा"
           >
             <BookOpen className="w-4 h-4" />
-            <span>📋 सर्व शेअर्स व्यवहार ({allTransactions.length})</span>
+            <span>📋 सर्व शेअर्स व्यवहार{allTransactions.length > 0 ? ` (${allTransactions.length})` : ''}</span>
           </button>
-        </div>
-      </div>
-
-      {/* ========================================================================= */}
-      {/* 2. FOUR FINANCIAL KPI METRIC SUMMARY CARDS                                */}
-      {/* ========================================================================= */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-primary/10 text-primary border border-primary/20 rounded">
-            <Users className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">एकूण भागधारक</div>
-            <div className="text-sm font-black text-gray-900">{summaryStats.shareholderCount}</div>
-          </div>
-        </div>
-
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded">
-            <IndianRupee className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">एकूण भाग भांडवल (₹)</div>
-            <div className="text-sm font-black text-emerald-800">
-              ₹{summaryStats.totalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-            </div>
-          </div>
-        </div>
-
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-orange-50 text-[#9A3412] border border-amber-200 rounded">
-            <Coins className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">एकूण शेअर्स संख्या</div>
-            <div className="text-sm font-black text-[#4A1410]">{summaryStats.totalShares}</div>
-          </div>
-        </div>
-
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-amber-50 text-amber-700 border border-amber-200 rounded">
-            <BookOpen className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">संस्थेतील सर्व व्यवहार</div>
-            <div className="text-sm font-black text-amber-800">{summaryStats.totalTransactions}</div>
-          </div>
         </div>
       </div>
 

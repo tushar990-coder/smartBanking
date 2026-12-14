@@ -518,13 +518,6 @@ const ShareSchemeMaster: React.FC = () => {
     }))
   ];
 
-  // KPI Calculations
-  const activeCount = safeSchemes.filter(s => s.isActive).length;
-  const avgDividendRate = safeSchemes.length > 0 
-    ? (safeSchemes.reduce((acc, s) => acc + (s.dividendRate || 0), 0) / safeSchemes.length).toFixed(1)
-    : '0.0';
-  const mappedLedgersCount = safeSchemes.filter(s => s.shareCapitalLedgerID && s.shareCapitalLedgerID > 0).length;
-
   const labelClass = 'block text-[11px] font-bold text-gray-700 mb-0.5';
   const inputClass = 'w-full text-[11px] border border-gray-300 rounded-sm px-2 py-1 focus:ring-1 focus:ring-primary focus:border-primary focus:outline-none bg-white text-gray-900 font-medium transition duration-150 h-[28px]';
 
@@ -590,49 +583,6 @@ const ShareSchemeMaster: React.FC = () => {
             <List className="w-4 h-4" />
             <span>📋 नोंदवलेली योजना यादी पहा ({safeSchemes.length})</span>
           </button>
-        </div>
-      </div>
-
-      {/* Summary KPI Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-primary/10 text-primary border border-primary/20 rounded">
-            <Coins className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">एकूण भागभांडवल योजना</div>
-            <div className="text-sm font-black text-gray-900">{safeSchemes.length}</div>
-          </div>
-        </div>
-
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded">
-            <CheckCircle className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">सक्रिय योजना (Active)</div>
-            <div className="text-sm font-black text-emerald-800">{activeCount}</div>
-          </div>
-        </div>
-
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-orange-50 text-[#9A3412] border border-amber-200 rounded">
-            <Percent className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">सरासरी लाभांश दर (%)</div>
-            <div className="text-sm font-black text-[#4A1410]">{avgDividendRate}%</div>
-          </div>
-        </div>
-
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-amber-50 text-amber-700 border border-amber-200 rounded">
-            <BookOpen className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">मॅप्ड खातावणी खाती</div>
-            <div className="text-sm font-black text-amber-800">{mappedLedgersCount}</div>
-          </div>
         </div>
       </div>
 

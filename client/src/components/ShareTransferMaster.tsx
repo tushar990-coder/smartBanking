@@ -503,12 +503,6 @@ export default function ShareTransferMaster({ onNavigate, voucherId, isPassingMo
     );
   }, [history, modalSearchTerm]);
 
-  // KPI Calculations
-  const totalTransfersCount = history.length;
-  const totalSharesTransferred = history.reduce((sum, h) => sum + (h.numberOfShares || 0), 0);
-  const totalAmountTransferred = history.reduce((sum, h) => sum + (h.amount || 0), 0);
-  const totalMembersCount = members.length;
-
   const labelClass = 'block text-[11px] font-bold text-gray-700 mb-0.5';
   const inputClass = 'w-full text-[11px] border border-gray-300 rounded-sm px-2 py-1 focus:ring-1 focus:ring-primary focus:border-primary focus:outline-none bg-white text-gray-900 font-medium transition duration-150 h-[28px]';
 
@@ -563,49 +557,6 @@ export default function ShareTransferMaster({ onNavigate, voucherId, isPassingMo
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             <span>रिफ्रेश</span>
           </button>
-        </div>
-      </div>
-
-      {/* 📊 2. SUMMARY KPI CARDS */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-primary/10 text-primary border border-primary/20 rounded">
-            <Award className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">एकूण हस्तांतरण</div>
-            <div className="text-sm font-black text-gray-900">{totalTransfersCount}</div>
-          </div>
-        </div>
-
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded">
-            <CheckCircle2 className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">हस्तांतरित शेअर्स</div>
-            <div className="text-sm font-black text-emerald-800">{totalSharesTransferred}</div>
-          </div>
-        </div>
-
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-orange-50 text-[#9A3412] border border-amber-200 rounded">
-            <ShieldCheck className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">हस्तांतरित मूल्य (₹)</div>
-            <div className="text-sm font-black text-[#4A1410] font-mono">₹{totalAmountTransferred.toLocaleString('en-IN')}</div>
-          </div>
-        </div>
-
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-amber-50 text-amber-700 border border-amber-200 rounded">
-            <Users className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">एकूण सभासद</div>
-            <div className="text-sm font-black text-amber-800">{totalMembersCount}</div>
-          </div>
         </div>
       </div>
 

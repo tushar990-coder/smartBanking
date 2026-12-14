@@ -58,6 +58,38 @@ namespace Bhisi.Api.Controllers
         public List<BulkFdReceiptItemDto>? Receipts { get; set; }
     }
 
+    public class BulkMigrateFdItemDto
+    {
+        public int BranchID { get; set; } = 1;
+        public int CustomerID { get; set; }
+        public int FdSchemeID { get; set; }
+        public string? AccountNo { get; set; }
+        public string? LegacyAccountNumber { get; set; }
+        public DateTime OpeningDate { get; set; }
+        public decimal DepositAmount { get; set; }
+        public decimal InterestRate { get; set; }
+        public string? DurationType { get; set; } = "Months";
+        public int? DurationValue { get; set; }
+        public int? DurationInDays { get; set; }
+        public DateTime MaturityDate { get; set; }
+        public decimal MaturityAmount { get; set; }
+        public decimal LegacyAccruedInt { get; set; } = 0m;
+        public DateTime? LastInterestPostingDate { get; set; }
+        public string? NomineeName { get; set; }
+        public string? NomineeRelation { get; set; }
+        public string? Remarks { get; set; }
+    }
+
+    public class BulkMigrateFdRequest
+    {
+        public List<BulkMigrateFdItemDto> Items { get; set; } = new();
+    }
+
+    public class BulkDeleteLegacyFdRequest
+    {
+        public List<int> FdAccountIds { get; set; } = new();
+    }
+
     [Route("api/[controller]")]
     [ApiController]
     public class FdAccountsController : ControllerBase
@@ -2344,6 +2376,10 @@ namespace Bhisi.Api.Controllers
             {
                 return BadRequest("Invalid deposit amount.");
             }
+            if (account.OpeningDate.Date > DateTime.Today)
+            {
+                return BadRequest("आरंभिक शिल्लक (OB) मुदत ठेवीची ठेव तारीख भविष्यातील (Future Date) असू शकत नाही. कृपया ३१ मार्च किंवा त्यापूर्वीची मूळ ठेव तारीख भरा.");
+            }
 
             // [RULE-FD-LEGACY-DUP] Prevent duplicate Old Receipt No under the same Scheme & Branch
             if (!string.IsNullOrWhiteSpace(account.LegacyAccountNumber))
@@ -2625,6 +2661,743 @@ namespace Bhisi.Api.Controllers
             }
 
             return Ok(account);
+        }
+
+        // POST: api/FdAccounts/BulkMigrate (Atomic Excel Bulk Import for FD Opening Balance Migration)
+        [HttpPost("BulkMigrate")]
+        [Authorize(Roles = "Admin,SuperAdmin,Manager,HeadOffice")]
+        [MigrationLockFilter]
+        public async Task<IActionResult> BulkMigrateFdAccounts([FromBody] BulkMigrateFdRequest request)
+        {
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null)
+            {
+                return Conflict(new { message = lockError });
+            }
+
+            if (request?.Items == null || request.Items.Count == 0)
+            {
+                return BadRequest(new { message = "इम्पोर्ट करण्यासाठी कोणतीही वैध ओळ आढळली नाही." });
+            }
+
+            var branchesMap = await _context.Branches
+                .AsNoTracking()
+                .ToDictionaryAsync(b => b.BranchID, b => b);
+
+            var schemesMap = await _context.FdSchemes
+                .Include(s => s.Slabs)
+                .Include(s => s.FdLiabilityLedger)
+                .ToDictionaryAsync(s => s.FdSchemeID, s => s);
+
+            var requestedCustIds = request.Items
+                .Where(i => i.CustomerID > 0)
+                .Select(i => i.CustomerID)
+                .Distinct()
+                .ToList();
+
+            var customersMap = await _context.Customers
+                .AsNoTracking()
+                .Where(c => requestedCustIds.Contains(c.CustomerID))
+                .ToDictionaryAsync(c => c.CustomerID, c => c);
+
+            var rawMemberLinks = await _context.Members
+                .AsNoTracking()
+                .Where(m => m.CustomerID.HasValue && requestedCustIds.Contains(m.CustomerID.Value) && !m.IsDeleted)
+                .Select(m => new { CustId = m.CustomerID!.Value, m.MemberID })
+                .ToListAsync();
+            var membersByCustomerMap = rawMemberLinks
+                .GroupBy(x => x.CustId)
+                .ToDictionary(g => g.Key, g => (int?)g.First().MemberID);
+
+            var existingLegacyKeys = new HashSet<string>(
+                (await _context.FdAccounts
+                    .AsNoTracking()
+                    .Where(a => a.LegacyAccountNumber != null && a.LegacyAccountNumber != "")
+                    .Select(a => new { a.BranchID, a.FdSchemeID, a.LegacyAccountNumber })
+                    .ToListAsync())
+                .Select(x => $"{x.BranchID}|{x.FdSchemeID}|{x.LegacyAccountNumber!.Trim()}"),
+                StringComparer.OrdinalIgnoreCase);
+
+            var batchLegacyKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            // Pass 1: Strict pre-validation across all rows before starting DB writes
+            for (int i = 0; i < request.Items.Count; i++)
+            {
+                var row = request.Items[i];
+                int rowNum = i + 1;
+
+                if (row.BranchID <= 0 || !branchesMap.ContainsKey(row.BranchID))
+                {
+                    return BadRequest(new { message = $"ओळ क्र. {rowNum}: अवैध शाखा निवडली आहे.", rowNumber = rowNum });
+                }
+
+                if (row.FdSchemeID <= 0 || !schemesMap.TryGetValue(row.FdSchemeID, out var rowScheme))
+                {
+                    return BadRequest(new { message = $"ओळ क्र. {rowNum}: मुदत ठेव योजना सापडली नाही.", rowNumber = rowNum });
+                }
+
+                if (rowScheme.BranchID.HasValue && rowScheme.BranchID.Value > 0 && rowScheme.BranchID.Value != row.BranchID)
+                {
+                    return BadRequest(new { message = $"ओळ क्र. {rowNum}: योजना '{rowScheme.SchemeName}' निवडलेल्या शाखेसाठी लागू नाही.", rowNumber = rowNum });
+                }
+
+                if (row.CustomerID <= 0 || !customersMap.ContainsKey(row.CustomerID))
+                {
+                    return BadRequest(new { message = $"ओळ क्र. {rowNum}: वैध खातेदार (Customer / CIF) निवडलेला नाही.", rowNumber = rowNum });
+                }
+
+                if (row.DepositAmount <= 0m)
+                {
+                    return BadRequest(new { message = $"ओळ क्र. {rowNum}: ठेव मुद्दल रक्कम ० पेक्षा जास्त असणे आवश्यक आहे.", rowNumber = rowNum });
+                }
+
+                if (row.OpeningDate == default || row.OpeningDate.Year < 1950)
+                {
+                    return BadRequest(new { message = $"ओळ क्र. {rowNum}: अवैध ठेव तारीख (Opening Date).", rowNumber = rowNum });
+                }
+
+                if (row.OpeningDate.Date > DateTime.Today)
+                {
+                    return BadRequest(new { message = $"ओळ क्र. {rowNum}: आरंभिक शिल्लक (OB) मुदत ठेवीची ठेव तारीख ({row.OpeningDate:dd/MM/yyyy}) भविष्यातील असू शकत नाही.", rowNumber = rowNum });
+                }
+
+                if (row.MaturityDate == default || row.MaturityDate.Date <= row.OpeningDate.Date)
+                {
+                    return BadRequest(new { message = $"ओळ क्र. {rowNum}: मुदतपूर्ती तारीख ही ठेव तारखेपेक्षा पुढील असणे आवश्यक आहे.", rowNumber = rowNum });
+                }
+
+                if (!string.IsNullOrWhiteSpace(row.LegacyAccountNumber))
+                {
+                    string cleanLegacy = row.LegacyAccountNumber.Trim();
+                    string key = $"{row.BranchID}|{row.FdSchemeID}|{cleanLegacy}";
+                    if (existingLegacyKeys.Contains(key))
+                    {
+                        return BadRequest(new { message = $"ओळ क्र. {rowNum}: योजना '{rowScheme.SchemeName}' अंतर्गत जुना पावती क्र. '{cleanLegacy}' आधीच डेटाबेसमध्ये नोंदवलेला आहे.", rowNumber = rowNum });
+                    }
+                    if (!batchLegacyKeys.Add(key))
+                    {
+                        return BadRequest(new { message = $"ओळ क्र. {rowNum}: एक्सेल बॅचमध्ये जुना पावती क्र. '{cleanLegacy}' एकाच योजनेत दोनदा आला आहे.", rowNumber = rowNum });
+                    }
+                }
+            }
+
+            int currentUserId = User?.GetUserId() ?? 1;
+            if (currentUserId <= 0) currentUserId = 1;
+
+            int activeFyId = (await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(_context, DateTime.Today, null, User))?.FinancialYearID ?? 1;
+
+            var migrationLedger = await _context.Ledgers
+                .AsNoTracking()
+                .FirstOrDefaultAsync(l =>
+                    l.AccountType == "Migration" ||
+                    (l.LedgerName != null && l.LedgerName.Contains("आरंभिक शिल्लक स्थलांतर")) ||
+                    l.LedgerID == 412);
+            int migrationLedgerId = migrationLedger?.LedgerID ?? 412;
+
+            using var transaction = await _context.Database.BeginTransactionAsync();
+            try
+            {
+                var targetBranchIds = request.Items.Select(x => x.BranchID).Distinct().ToList();
+                var existingAccNosByBranch = new Dictionary<int, HashSet<string>>();
+                var nextSeqByBranch = new Dictionary<int, int>();
+                var seqEntitiesByBranch = new Dictionary<int, FdAccountSequence>();
+
+                foreach (int bId in targetBranchIds)
+                {
+                    var branchAccNos = await _context.FdAccounts
+                        .AsNoTracking()
+                        .Where(f => f.BranchID == bId && f.AccountNo != null)
+                        .Select(f => f.AccountNo!)
+                        .ToListAsync();
+
+                    var accSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    int maxSeq = 0;
+                    foreach (var accStr in branchAccNos)
+                    {
+                        accSet.Add(accStr);
+                        var digitsOnly = new string(accStr.Where(char.IsDigit).ToArray());
+                        if (!string.IsNullOrEmpty(digitsOnly))
+                        {
+                            accSet.Add(digitsOnly);
+                            accSet.Add(Helpers.AccountNumberHelper.Format14Digit(digitsOnly));
+                        }
+                        if (digitsOnly.Length == 14)
+                        {
+                            if (int.TryParse(digitsOnly.Substring(6, 7), out int sVal) && sVal > maxSeq)
+                                maxSeq = sVal;
+                        }
+                        else if (accStr.Contains("-FD-", StringComparison.OrdinalIgnoreCase))
+                        {
+                            int lastDash = accStr.LastIndexOf('-');
+                            if (lastDash >= 0 && lastDash < accStr.Length - 1 &&
+                                int.TryParse(accStr.Substring(lastDash + 1), out int parsedSeq) && parsedSeq > maxSeq)
+                            {
+                                maxSeq = parsedSeq;
+                            }
+                        }
+                    }
+
+                    var seqEntity = await _context.FdAccountSequences
+                        .FirstOrDefaultAsync(s => s.BranchID == bId && s.ProductType == "FD");
+                    if (seqEntity == null)
+                    {
+                        seqEntity = new FdAccountSequence { BranchID = bId, ProductType = "FD", CurrentValue = maxSeq };
+                        _context.FdAccountSequences.Add(seqEntity);
+                    }
+                    else if (seqEntity.CurrentValue > maxSeq)
+                    {
+                        maxSeq = seqEntity.CurrentValue;
+                    }
+
+                    existingAccNosByBranch[bId] = accSet;
+                    nextSeqByBranch[bId] = maxSeq;
+                    seqEntitiesByBranch[bId] = seqEntity;
+                }
+
+                int resolveSchemeCodeNum(FdScheme sch)
+                {
+                    var sDigits = new string((sch.SchemeCode ?? "").Where(char.IsDigit).ToArray());
+                    if (!string.IsNullOrEmpty(sDigits) && int.TryParse(sDigits, out int parsed) && parsed > 0)
+                        return parsed < 100 ? 400 + parsed : parsed;
+                    return 400 + sch.FdSchemeID;
+                }
+
+                var createdAccounts = new List<FdAccount>(request.Items.Count);
+
+                foreach (var item in request.Items)
+                {
+                    var scheme = schemesMap[item.FdSchemeID];
+                    var cust = customersMap[item.CustomerID];
+                    var accSet = existingAccNosByBranch[item.BranchID];
+
+                    string? trimmedLegacy = string.IsNullOrWhiteSpace(item.LegacyAccountNumber) ? null : item.LegacyAccountNumber.Trim();
+
+                    // Generate unique 14-digit CBS AccountNo
+                    int schemeCodeNum = resolveSchemeCodeNum(scheme);
+                    int nextSeq = nextSeqByBranch[item.BranchID] + 1;
+                    string candidate = Helpers.AccountNumberHelper.Generate14DigitAccountNo(item.BranchID, schemeCodeNum, nextSeq);
+                    while (accSet.Contains(candidate) || accSet.Contains(Helpers.AccountNumberHelper.Format14Digit(candidate)))
+                    {
+                        nextSeq++;
+                        candidate = Helpers.AccountNumberHelper.Generate14DigitAccountNo(item.BranchID, schemeCodeNum, nextSeq);
+                    }
+                    nextSeqByBranch[item.BranchID] = nextSeq;
+                    seqEntitiesByBranch[item.BranchID].CurrentValue = nextSeq;
+                    accSet.Add(candidate);
+                    accSet.Add(Helpers.AccountNumberHelper.Format14Digit(candidate));
+
+                    string durType = !string.IsNullOrWhiteSpace(item.DurationType)
+                        ? item.DurationType!.Trim()
+                        : (scheme.DurationType ?? (scheme.SchemeDurationModel == "Slab" ? "Days" : "Months"));
+
+                    int durVal = item.DurationValue.HasValue && item.DurationValue.Value > 0
+                        ? item.DurationValue.Value
+                        : (scheme.DurationMonths > 0
+                            ? scheme.DurationMonths
+                            : (scheme.SchemeDurationModel == "Slab" && scheme.Slabs != null && scheme.Slabs.Any()
+                                ? scheme.Slabs.First().ToDays
+                                : 12));
+
+                    int totalDays = item.DurationInDays.HasValue && item.DurationInDays.Value > 0
+                        ? item.DurationInDays.Value
+                        : Math.Max(1, (int)(item.MaturityDate.Date - item.OpeningDate.Date).TotalDays);
+
+                    decimal rate = item.InterestRate;
+                    if (rate <= 0m)
+                    {
+                        bool isSenior = cust.BirthDate.HasValue && cust.BirthDate.Value.Date <= item.OpeningDate.Date.AddYears(-60);
+                        if (scheme.SchemeDurationModel == "Slab" && scheme.Slabs != null && scheme.Slabs.Any())
+                        {
+                            var slab = scheme.Slabs.FirstOrDefault(s => totalDays >= s.FromDays && totalDays <= s.ToDays && s.IsActive);
+                            rate = slab != null
+                                ? (isSenior && slab.SeniorCitizenRate > 0 ? slab.SeniorCitizenRate : slab.InterestRate)
+                                : (isSenior && scheme.SeniorCitizenInterestRate > 0 ? scheme.SeniorCitizenInterestRate : scheme.InterestRate);
+                        }
+                        else
+                        {
+                            rate = isSenior && scheme.SeniorCitizenInterestRate > 0 ? scheme.SeniorCitizenInterestRate : scheme.InterestRate;
+                        }
+                    }
+
+                    decimal matAmt = item.MaturityAmount;
+                    if (matAmt <= 0m)
+                    {
+                        if (scheme.InterestType == "Compound")
+                        {
+                            int n = 4;
+                            if (scheme.InterestCompoundingFrequency == "Half-Yearly") n = 2;
+                            else if (scheme.InterestCompoundingFrequency == "Yearly") n = 1;
+                            else if (scheme.InterestCompoundingFrequency == "Monthly") n = 12;
+                            double baseVal = 1.0 + ((double)rate / (n * 100.0));
+                            double exponent = n * ((double)totalDays / 365.0);
+                            matAmt = Math.Round(item.DepositAmount * (decimal)Math.Pow(baseVal, exponent), 0, MidpointRounding.AwayFromZero);
+                        }
+                        else if (scheme.InterestType == "MIS" || scheme.InterestType == "Monthly Interest")
+                        {
+                            matAmt = item.DepositAmount;
+                        }
+                        else
+                        {
+                            matAmt = Math.Round(item.DepositAmount * (1.0m + ((rate * totalDays) / (365.0m * 100.0m))), 0, MidpointRounding.AwayFromZero);
+                        }
+                    }
+
+                    var fdAcc = new FdAccount
+                    {
+                        BranchID = item.BranchID,
+                        FinancialYearID = activeFyId,
+                        CustomerID = item.CustomerID,
+                        FdSchemeID = item.FdSchemeID,
+                        AccountNo = candidate,
+                        ReceiptNo = !string.IsNullOrWhiteSpace(trimmedLegacy) ? trimmedLegacy : Helpers.AccountNumberHelper.Format14Digit(candidate),
+                        LegacyAccountNumber = trimmedLegacy,
+                        OpeningDate = item.OpeningDate.Date,
+                        DepositAmount = Math.Round(item.DepositAmount, 2, MidpointRounding.AwayFromZero),
+                        InterestRate = rate,
+                        DurationType = durType,
+                        DurationValue = durVal,
+                        DurationInDays = totalDays,
+                        MaturityDate = item.MaturityDate.Date,
+                        MaturityAmount = Math.Round(matAmt, 2, MidpointRounding.AwayFromZero),
+                        IsLegacyAccount = true,
+                        LegacyAccruedInt = Math.Max(0m, Math.Round(item.LegacyAccruedInt, 2, MidpointRounding.AwayFromZero)),
+                        LastInterestPostingDate = item.LastInterestPostingDate?.Date,
+                        Status = "Active",
+                        RenewalCycleNo = 0,
+                        NomineeName = string.IsNullOrWhiteSpace(item.NomineeName) ? cust.NomineeName : item.NomineeName.Trim(),
+                        NomineeRelation = string.IsNullOrWhiteSpace(item.NomineeRelation) ? cust.NomineeRelation : item.NomineeRelation.Trim(),
+                        Remarks = string.IsNullOrWhiteSpace(item.Remarks) ? "एक्सेल मुदत ठेव आरंभिक शिल्लक स्थलांतर" : item.Remarks.Trim(),
+                        CreatedBy = currentUserId,
+                        CreatedDate = DateTime.UtcNow
+                    };
+
+                    _context.FdAccounts.Add(fdAcc);
+                    createdAccounts.Add(fdAcc);
+                }
+
+                await _context.SaveChangesAsync();
+
+                var vouchersByAccountId = new Dictionary<int, Voucher>(createdAccounts.Count);
+                foreach (var acc in createdAccounts)
+                {
+                    acc.RootFdAccountID = acc.FdAccountID;
+
+                    var scheme = schemesMap[acc.FdSchemeID];
+                    bool isCompoundScheme = Helpers.FdOpeningBalanceSyncHelper.IsCompoundCapitalizedScheme(scheme);
+                    decimal openingLiabilityTotal = isCompoundScheme
+                        ? acc.DepositAmount + Math.Max(0m, acc.LegacyAccruedInt)
+                        : acc.DepositAmount;
+
+                    var opVoucher = new Voucher
+                    {
+                        BranchID = acc.BranchID,
+                        VoucherNo = $"JV-FD-OP-{acc.AccountNo}",
+                        VoucherDate = acc.OpeningDate,
+                        VoucherType = "Journal",
+                        TotalAmount = openingLiabilityTotal,
+                        Narration = $"मुदत ठेव आरंभिक शिल्लक स्थलांतर (FD Opening Balance Bulk Import): {acc.AccountNo}",
+                        Status = "Approved",
+                        ApprovedBy = currentUserId,
+                        ApprovedOn = DateTime.Now,
+                        CreatedBy = currentUserId,
+                        CreatedOn = DateTime.Now
+                    };
+                    _context.Vouchers.Add(opVoucher);
+                    vouchersByAccountId[acc.FdAccountID] = opVoucher;
+                }
+
+                await _context.SaveChangesAsync();
+
+                foreach (var acc in createdAccounts)
+                {
+                    var scheme = schemesMap[acc.FdSchemeID];
+                    bool isCompoundScheme = Helpers.FdOpeningBalanceSyncHelper.IsCompoundCapitalizedScheme(scheme);
+                    decimal openingLiabilityTotal = isCompoundScheme
+                        ? acc.DepositAmount + Math.Max(0m, acc.LegacyAccruedInt)
+                        : acc.DepositAmount;
+
+                    var opVoucher = vouchersByAccountId[acc.FdAccountID];
+                    Ledger? fdLiabilityLedger = await ResolveFdLiabilityLedgerAsync(scheme);
+                    int liabilityLedgerId = fdLiabilityLedger?.LedgerID ?? (scheme.FdLiabilityLedgerID ?? 48);
+                    membersByCustomerMap.TryGetValue(acc.CustomerID, out int? linkedMemberId);
+
+                    _context.VoucherDetails.Add(new VoucherDetail
+                    {
+                        VoucherID = opVoucher.VoucherID,
+                        LedgerID = migrationLedgerId,
+                        DrCr = "Dr",
+                        Amount = openingLiabilityTotal,
+                        CustomerID = null,
+                        MemberID = null
+                    });
+
+                    _context.VoucherDetails.Add(new VoucherDetail
+                    {
+                        VoucherID = opVoucher.VoucherID,
+                        LedgerID = liabilityLedgerId,
+                        DrCr = "Cr",
+                        Amount = openingLiabilityTotal,
+                        CustomerID = acc.CustomerID,
+                        MemberID = linkedMemberId
+                    });
+
+                    _context.FdTransactions.Add(new FdTransaction
+                    {
+                        BranchID = acc.BranchID,
+                        FdAccountID = acc.FdAccountID,
+                        VoucherID = opVoucher.VoucherID,
+                        TransactionDate = acc.OpeningDate,
+                        TransactionType = "Opening",
+                        DebitCredit = "Cr",
+                        Amount = acc.DepositAmount,
+                        CreatedBy = currentUserId
+                    });
+
+                    if (acc.LegacyAccruedInt > 0m)
+                    {
+                        _context.FdTransactions.Add(new FdTransaction
+                        {
+                            BranchID = acc.BranchID,
+                            FdAccountID = acc.FdAccountID,
+                            VoucherID = opVoucher.VoucherID,
+                            TransactionDate = acc.LastInterestPostingDate ?? acc.OpeningDate,
+                            TransactionType = isCompoundScheme ? "Interest_Capitalized" : "Accrual",
+                            DebitCredit = "Cr",
+                            Amount = acc.LegacyAccruedInt,
+                            CreatedBy = currentUserId
+                        });
+                    }
+                }
+
+                decimal totalImportedPrincipal = createdAccounts.Sum(a => a.DepositAmount);
+                decimal totalImportedAccrued = createdAccounts.Sum(a => a.LegacyAccruedInt);
+
+                _context.AuditLogs.Add(new AuditLog
+                {
+                    Action = "FD_OB_BULK_IMPORT",
+                    EntityName = "FdAccount",
+                    EntityID = $"BATCH-{createdAccounts.Count}",
+                    Details = $"एक्सेल बल्क इम्पोर्टद्वारे {createdAccounts.Count} स्थलांतरित मुदत ठेव खाती जतन केली (एकूण मुद्दल: ₹{totalImportedPrincipal:N2}, ३१/०३ जमा व्याज: ₹{totalImportedAccrued:N2}).",
+                    Timestamp = DateTime.Now,
+                    Status = "Success"
+                });
+
+                await _context.SaveChangesAsync();
+                await transaction.CommitAsync();
+
+                object? syncResult = null;
+                try
+                {
+                    syncResult = await SyncFdOpeningBalancesInternalAsync();
+                }
+                catch (Exception syncEx)
+                {
+                    Console.WriteLine($"[ERROR] BulkMigrate SyncFdOpeningBalances: {syncEx.Message}");
+                }
+
+                return Ok(new
+                {
+                    success = true,
+                    importedCount = createdAccounts.Count,
+                    totalDepositAmount = totalImportedPrincipal,
+                    totalAccruedInterest = totalImportedAccrued,
+                    syncResult,
+                    message = $"✅ एकूण {createdAccounts.Count} मुदत ठेव खाती (मुद्दल ₹{totalImportedPrincipal:N2}) यशस्वीरित्या इम्पोर्ट व ताळेबंदाशी सिंक झाली!"
+                });
+            }
+            catch (Exception ex)
+            {
+                await transaction.RollbackAsync();
+                return StatusCode(500, new { message = "बल्क मुदत ठेव इम्पोर्ट करताना त्रुटी आली: " + ex.Message });
+            }
+        }
+
+        // POST: api/FdAccounts/BulkDeleteLegacy (Multi-Select Safe Bulk Delete for Migrated FD Opening Balances)
+        [HttpPost("BulkDeleteLegacy")]
+        [Authorize(Roles = "Admin,SuperAdmin,Manager,HeadOffice")]
+        public async Task<IActionResult> BulkDeleteLegacyFdAccounts([FromBody] BulkDeleteLegacyFdRequest request)
+        {
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null)
+            {
+                return Conflict(new { message = lockError });
+            }
+
+            var targetIds = request?.FdAccountIds?.Where(id => id > 0).Distinct().ToList() ?? new List<int>();
+            if (targetIds.Count == 0)
+            {
+                return BadRequest(new { message = "डिलीट करण्यासाठी किमान १ स्थलांतरित मुदत ठेव खाते निवडा." });
+            }
+
+            var accounts = await _context.FdAccounts
+                .Include(a => a.Customer)
+                .Where(a => targetIds.Contains(a.FdAccountID))
+                .ToListAsync();
+
+            if (accounts.Count == 0)
+            {
+                return NotFound(new { message = "निवडलेली मुदत ठेव खाती सापडली नाहीत." });
+            }
+
+            var activeCollateralFdIds = new HashSet<int>(
+                await _context.LoanDepositCollaterals
+                    .AsNoTracking()
+                    .Where(c => c.CollateralType == "FixedDeposit" && targetIds.Contains(c.DepositAccountID) && c.LienStatus != "Released")
+                    .Select(c => c.DepositAccountID)
+                    .ToListAsync());
+
+            var activeLoanSecTexts = await _context.LoanAccounts
+                .AsNoTracking()
+                .Where(l => l.Status == "Active" && l.SecurityDetails != null && l.SecurityDetails != "")
+                .Select(l => l.SecurityDetails!)
+                .ToListAsync();
+
+            var accrualFdIds = new HashSet<int>(
+                await _context.FdInterestAccruals
+                    .AsNoTracking()
+                    .Where(a => targetIds.Contains(a.FdAccountID))
+                    .Select(a => a.FdAccountID)
+                    .Distinct()
+                    .ToListAsync());
+
+            var misFdIds = new HashSet<int>(
+                await _context.FdMisPayouts
+                    .AsNoTracking()
+                    .Where(m => targetIds.Contains(m.FdAccountID))
+                    .Select(m => m.FdAccountID)
+                    .Distinct()
+                    .ToListAsync());
+
+            var autoRenFdIds = new HashSet<int>(
+                await _context.FdAutoRenewalLogs
+                    .AsNoTracking()
+                    .Where(l => targetIds.Contains(l.OldFdAccountID) || (l.NewFdAccountID.HasValue && targetIds.Contains(l.NewFdAccountID.Value)))
+                    .Select(l => targetIds.Contains(l.OldFdAccountID) ? l.OldFdAccountID : l.NewFdAccountID!.Value)
+                    .Distinct()
+                    .ToListAsync());
+
+            var allTxnsForTargets = await _context.FdTransactions
+                .Where(t => targetIds.Contains(t.FdAccountID))
+                .ToListAsync();
+            var txnsByFdId = allTxnsForTargets.GroupBy(t => t.FdAccountID).ToDictionary(g => g.Key, g => g.ToList());
+
+            var deletableAccounts = new List<FdAccount>();
+            var skippedItems = new List<object>();
+
+            foreach (var acc in accounts)
+            {
+                string displayRef = !string.IsNullOrWhiteSpace(acc.LegacyAccountNumber)
+                    ? $"{acc.LegacyAccountNumber} ({acc.AccountNo})"
+                    : acc.AccountNo;
+
+                if (!acc.IsLegacyAccount)
+                {
+                    skippedItems.Add(new { acc.FdAccountID, accountRef = displayRef, reason = "हे स्थलांतरित (OB) खाते नसून चालू नियमित खाते आहे." });
+                    continue;
+                }
+
+                if (string.Equals(acc.Status, "Closed", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(acc.Status, "Renewed", StringComparison.OrdinalIgnoreCase))
+                {
+                    skippedItems.Add(new { acc.FdAccountID, accountRef = displayRef, reason = $"खाते आधीच '{acc.Status}' झालेले आहे." });
+                    continue;
+                }
+
+                string accNo = acc.AccountNo ?? "";
+                string legNo = acc.LegacyAccountNumber ?? "";
+                bool referencedInActiveLoan = activeLoanSecTexts.Any(sec =>
+                    (!string.IsNullOrEmpty(accNo) && sec.Contains(accNo, StringComparison.OrdinalIgnoreCase)) ||
+                    (!string.IsNullOrEmpty(legNo) && legNo.Length >= 4 && sec.Contains(legNo, StringComparison.OrdinalIgnoreCase)));
+
+                if (acc.IsLienMarked || activeCollateralFdIds.Contains(acc.FdAccountID) || referencedInActiveLoan)
+                {
+                    skippedItems.Add(new { acc.FdAccountID, accountRef = displayRef, reason = "सक्रिय कर्जासाठी तारण (Lien) म्हणून नोंदवलेले आहे." });
+                    continue;
+                }
+
+                txnsByFdId.TryGetValue(acc.FdAccountID, out var accTxns);
+                bool hasPostObTxn = accTxns != null && accTxns.Any(t =>
+                    t.TransactionType != "Opening" &&
+                    t.TransactionType != "Accrual" &&
+                    t.TransactionType != "Interest_Capitalized");
+
+                if (accrualFdIds.Contains(acc.FdAccountID) ||
+                    misFdIds.Contains(acc.FdAccountID) ||
+                    autoRenFdIds.Contains(acc.FdAccountID) ||
+                    hasPostObTxn)
+                {
+                    skippedItems.Add(new { acc.FdAccountID, accountRef = displayRef, reason = "या खात्यावर चालू वर्षात व्याज आकारणी / पेआउट / क्लोजर व्यवहार झालेला आहे." });
+                    continue;
+                }
+
+                deletableAccounts.Add(acc);
+            }
+
+            if (deletableAccounts.Count == 0)
+            {
+                return BadRequest(new
+                {
+                    deletedCount = 0,
+                    skippedCount = skippedItems.Count,
+                    skippedItems,
+                    message = "निवडलेल्या खात्यांपैकी कोणतेही खाते डिलीट करण्यायोग्य नाही (तारण / बंद / चालू व्यवहार असलेली खाती सुरक्षित ठेवली आहेत)."
+                });
+            }
+
+            using var transaction = await _context.Database.BeginTransactionAsync();
+            try
+            {
+                var deletableIds = deletableAccounts.Select(a => a.FdAccountID).ToHashSet();
+                var affectedBranches = deletableAccounts.Select(a => a.BranchID).Distinct().ToList();
+                decimal deletedPrincipalTotal = deletableAccounts.Sum(a => a.DepositAmount);
+
+                var txnsToDelete = allTxnsForTargets.Where(t => deletableIds.Contains(t.FdAccountID)).ToList();
+                var candidateVoucherIds = txnsToDelete
+                    .Where(t => t.VoucherID > 0)
+                    .Select(t => t.VoucherID)
+                    .ToHashSet();
+
+                var opVoucherNos = deletableAccounts
+                    .Where(a => !string.IsNullOrWhiteSpace(a.AccountNo))
+                    .SelectMany(a => new[] { $"JV-FD-OP-{a.AccountNo}", $"REC-FD-OP-{a.AccountNo}" })
+                    .ToList();
+
+                if (opVoucherNos.Count > 0)
+                {
+                    var matchedOpIds = await _context.Vouchers
+                        .Where(v => opVoucherNos.Contains(v.VoucherNo))
+                        .Select(v => v.VoucherID)
+                        .ToListAsync();
+                    foreach (var vid in matchedOpIds) candidateVoucherIds.Add(vid);
+                }
+
+                if (txnsToDelete.Count > 0)
+                {
+                    _context.FdTransactions.RemoveRange(txnsToDelete);
+                    await _context.SaveChangesAsync();
+                }
+
+                if (candidateVoucherIds.Count > 0)
+                {
+                    var candList = candidateVoucherIds.ToList();
+                    var stillUsedByTx = await _context.FdTransactions
+                        .Where(t => candList.Contains(t.VoucherID))
+                        .Select(t => t.VoucherID)
+                        .Distinct()
+                        .ToListAsync();
+                    var stillUsedByAcc = await _context.FdInterestAccruals
+                        .Where(a => candList.Contains(a.VoucherID))
+                        .Select(a => a.VoucherID)
+                        .Distinct()
+                        .ToListAsync();
+                    var stillUsedByMis = await _context.FdMisPayouts
+                        .Where(m => m.VoucherID.HasValue && candList.Contains(m.VoucherID.Value))
+                        .Select(m => m.VoucherID!.Value)
+                        .Distinct()
+                        .ToListAsync();
+
+                    var unsafeIds = stillUsedByTx.Union(stillUsedByAcc).Union(stillUsedByMis).ToHashSet();
+                    var safeVoucherIds = candList.Where(id => !unsafeIds.Contains(id)).ToList();
+
+                    if (safeVoucherIds.Count > 0)
+                    {
+                        var revVouchers = await _context.Vouchers
+                            .Where(v => v.RelatedVoucherID.HasValue && safeVoucherIds.Contains(v.RelatedVoucherID.Value))
+                            .ToListAsync();
+                        foreach (var rv in revVouchers) rv.RelatedVoucherID = null;
+
+                        var vouchersToRemove = await _context.Vouchers
+                            .Include(v => v.VoucherDetails)
+                            .Where(v => safeVoucherIds.Contains(v.VoucherID))
+                            .ToListAsync();
+
+                        foreach (var dv in vouchersToRemove) dv.RelatedVoucherID = null;
+                        await _context.SaveChangesAsync();
+
+                        foreach (var vch in vouchersToRemove)
+                        {
+                            if (vch.VoucherDetails != null && vch.VoucherDetails.Any())
+                            {
+                                _context.VoucherDetails.RemoveRange(vch.VoucherDetails);
+                            }
+                            _context.Vouchers.Remove(vch);
+                        }
+                        await _context.SaveChangesAsync();
+                    }
+                }
+
+                _context.FdAccounts.RemoveRange(deletableAccounts);
+                await _context.SaveChangesAsync();
+
+                // Re-sync FdAccountSequences per affected branch
+                foreach (int bId in affectedBranches)
+                {
+                    var branchSeq = await _context.FdAccountSequences
+                        .FirstOrDefaultAsync(s => s.BranchID == bId && s.ProductType == "FD");
+                    if (branchSeq != null)
+                    {
+                        int remainingMaxSeq = 0;
+                        var remainingAccs = await _context.FdAccounts
+                            .AsNoTracking()
+                            .Where(f => f.BranchID == bId && f.AccountNo != null)
+                            .Select(f => f.AccountNo!)
+                            .ToListAsync();
+
+                        foreach (var accStr in remainingAccs)
+                        {
+                            var digitsOnly = new string(accStr.Where(char.IsDigit).ToArray());
+                            if (digitsOnly.Length == 14 &&
+                                int.TryParse(digitsOnly.Substring(6, 7), out int sVal) &&
+                                sVal > remainingMaxSeq)
+                            {
+                                remainingMaxSeq = sVal;
+                            }
+                        }
+                        branchSeq.CurrentValue = remainingMaxSeq;
+                    }
+                }
+
+                _context.AuditLogs.Add(new AuditLog
+                {
+                    Action = "FD_OB_BULK_DELETED",
+                    EntityName = "FdAccount",
+                    EntityID = $"BULK-DEL-{deletableAccounts.Count}",
+                    Details = $"स्थलांतरित मुदत ठेव यादीतून {deletableAccounts.Count} खाती बल्क डिलीट केली (एकूण मुद्दल: ₹{deletedPrincipalTotal:N2}; वगळलेली खाती: {skippedItems.Count}).",
+                    Timestamp = DateTime.Now,
+                    Status = "Success"
+                });
+
+                await _context.SaveChangesAsync();
+                await transaction.CommitAsync();
+
+                try
+                {
+                    await SyncFdOpeningBalancesInternalAsync();
+                }
+                catch (Exception syncEx)
+                {
+                    Console.WriteLine($"[ERROR] BulkDeleteLegacy SyncFdOpeningBalances: {syncEx.Message}");
+                }
+
+                string skipSuffix = skippedItems.Count > 0
+                    ? $" ({skippedItems.Count} खाती तारण/चालू व्यवहार असल्याने सुरक्षित ठेवली.)"
+                    : "";
+
+                return Ok(new
+                {
+                    success = true,
+                    deletedCount = deletableAccounts.Count,
+                    deletedTotalPrincipal = deletedPrincipalTotal,
+                    skippedCount = skippedItems.Count,
+                    skippedItems,
+                    message = $"✅ निवडलेली {deletableAccounts.Count} स्थलांतरित मुदत ठेव खाती (एकूण ₹{deletedPrincipalTotal:N2}) यशस्वीरित्या डिलीट केली व ताळेबंद सिंक केला!{skipSuffix}"
+                });
+            }
+            catch (Exception ex)
+            {
+                await transaction.RollbackAsync();
+                return StatusCode(500, new { message = "बल्क डिलीट करताना त्रुटी आली: " + ex.Message });
+            }
         }
 
         private static string ResolveEffectiveFdPostingTarget(string? requestedTarget, FdScheme? scheme, string? calculationMethod = null)

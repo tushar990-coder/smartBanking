@@ -6,7 +6,7 @@ import {
   Inbox, CheckCircle2, Clock, XCircle, AlertCircle, Plus, Phone, Calendar, 
   Layers, UploadCloud, Maximize2, ShieldCheck, FileBadge, Award, Coins, IndianRupee,
   Scale, BookOpen, Printer, Building2, CheckSquare, Filter, Landmark, RotateCcw,
-  CheckCircle, Percent, ArrowRight, ExternalLink
+  CheckCircle, Percent, ArrowRight, ExternalLink, ChevronDown, ChevronUp
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { formatLocalYmd } from '../utils/businessDateUtils';
@@ -285,6 +285,7 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
   } | null>(null);
   const [isDeceasedModalOpen, setIsDeceasedModalOpen] = useState(false);
   const [selectedDeceasedMemberId, setSelectedDeceasedMemberId] = useState<number>(0);
+  const [showExtraDetails, setShowExtraDetails] = useState(false);
 
   const formContainerRef = useRef<HTMLDivElement>(null);
   const isMountedRef = useRef(true);
@@ -307,7 +308,6 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
     const timer = setTimeout(() => {
       if (!isMountedRef.current) return;
       fetchCustomers();
-      fetchMembers();
     }, 40);
 
     return () => {
@@ -441,16 +441,27 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
 
   const fetchCustomers = async (existingMembers?: Member[]) => {
     try {
+      const cached = !existingMembers ? getCachedMasterData<any[]>(CUSTOMER_API_URL) : null;
+      if (Array.isArray(cached) && cached.length > 0 && isMountedRef.current && customers.length === 0) {
+        setCustomers(cached);
+      }
       const res = await fetch(CUSTOMER_API_URL, { headers: getAuthHeaders(), cache: 'no-store' });
       if (res.ok && isMountedRef.current) {
         const data = await res.json();
         const rawCusts = Array.isArray(data) ? data : [];
         const hasFreshMemberList = Array.isArray(existingMembers);
         const memList = existingMembers || members;
-        
+
+        const memberByCustId = new Map<number, Member>();
+        const memberByCif = new Map<string, Member>();
+        for (const m of memList) {
+          if (m.customerID) memberByCustId.set(m.customerID, m);
+          if (m.cifNo && m.cifNo.trim()) memberByCif.set(m.cifNo.trim().toLowerCase(), m);
+        }
+
         const enriched = rawCusts.map((c: any) => {
-          const matched = memList.find(m => m.customerID && m.customerID === c.customerID)
-                       || (c.cifNo && c.cifNo.trim() ? memList.find(m => m.cifNo && m.cifNo.trim().toLowerCase() === c.cifNo.trim().toLowerCase()) : undefined);
+          const matched = (c.customerID ? memberByCustId.get(c.customerID) : undefined)
+            || (c.cifNo && c.cifNo.trim() ? memberByCif.get(c.cifNo.trim().toLowerCase()) : undefined);
           return {
             ...c,
             // When fresh /api/Members list was fetched, trust it as SSOT so stale /api/Customers cache never locks a deleted member!
@@ -1143,12 +1154,6 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
     ? filteredMembers
     : filteredMembers.slice((safeMemberPage - 1) * memberPageSize, safeMemberPage * memberPageSize);
 
-  // KPI Calculations
-  const totalMembersCount = members.length;
-  const totalCapitalAllMembers = members.reduce((acc, curr) => acc + (curr.totalShareAmount || 0), 0);
-  const totalSharesAllMembers = members.reduce((acc, curr) => acc + (curr.totalShareCount || 0), 0);
-  const activeMembersCount = members.filter(m => m.status === 'Active').length;
-
   const labelClass = 'block text-[11px] font-bold text-gray-700 mb-0.5';
   const inputClass = 'w-full text-[11px] border border-gray-300 rounded-sm px-2 py-1 focus:ring-1 focus:ring-primary focus:border-primary focus:outline-none bg-white text-gray-900 font-medium transition duration-150 h-[28px]';
 
@@ -1212,51 +1217,8 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
             title="सर्व नोंदणीकृत सभासद यादी पॉप-अप मध्ये पहा"
           >
             <Layers className="w-4 h-4" />
-            <span>📋 नोंदणीकृत सभासद यादी ({members.length})</span>
+            <span>📋 नोंदणीकृत सभासद यादी{members.length > 0 ? ` (${members.length})` : ''}</span>
           </button>
-        </div>
-      </div>
-
-      {/* 📊 Summary KPI Cards (Matching Theme) */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-primary/10 text-primary border border-primary/20 rounded">
-            <Users className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">एकूण सभासद</div>
-            <div className="text-sm font-black text-gray-900">{totalMembersCount}</div>
-          </div>
-        </div>
-
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded">
-            <IndianRupee className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">एकूण भाग भांडवल (₹)</div>
-            <div className="text-sm font-black text-emerald-800">₹{totalCapitalAllMembers.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
-          </div>
-        </div>
-
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-orange-50 text-[#9A3412] border border-amber-200 rounded">
-            <Coins className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">एकूण वाटप शेअर्स</div>
-            <div className="text-sm font-black text-[#4A1410]">{totalSharesAllMembers.toLocaleString('en-IN')} भाग</div>
-          </div>
-        </div>
-
-        <div className="bg-white p-2.5 rounded-sm border border-slate-200 shadow-xs flex items-center gap-2.5">
-          <div className="p-2 bg-amber-50 text-amber-700 border border-amber-200 rounded">
-            <UserCheck className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">सक्रिय सभासद</div>
-            <div className="text-sm font-black text-amber-800">{activeMembersCount} / {totalMembersCount}</div>
-          </div>
         </div>
       </div>
 
@@ -1277,43 +1239,60 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
         </div>
       )}
 
-      {/* 📝 MAIN SINGLE UNIFIED APPLICATION FORM */}
-      <div 
+      {/* 📝 COMPACT ZERO-SCROLL SINGLE-SCREEN APPLICATION FORM */}
+      <div
         ref={formContainerRef}
-        className={`bg-white p-3.5 sm:p-4 rounded-sm shadow-xs border space-y-3 transition-all duration-300 ${
+        className={`bg-white p-2.5 sm:p-3 rounded-sm shadow-xs border transition-all duration-200 ${
           editingId ? 'border-primary ring-2 ring-primary/20 bg-amber-50/20' : 'border-gray-200'
         }`}
       >
-        <form onSubmit={handleSubmit} className="space-y-3">
-          
-          {/* Section 1: Customer Linkage & Branch */}
-          <div className="bg-white p-3.5 rounded-sm border border-gray-200 border-t-2 border-primary space-y-2.5">
-            <div className="flex items-center justify-between border-b border-gray-200 pb-1.5">
+        <form onSubmit={handleSubmit} className="space-y-2">
+
+          {/* PART 1: Customer, Membership & Resolution (2 Compact Rows) */}
+          <div className="bg-white p-2.5 rounded-sm border border-gray-200 border-t-2 border-primary space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 pb-1">
               <div className="flex items-center gap-1.5">
-                <Users className="w-4 h-4 text-primary" />
-                <h2 className="text-xs font-bold text-primary">१. खातेदार निवड व शाखा (Customer Linkage & Branch)</h2>
+                <Users className="w-3.5 h-3.5 text-primary" />
+                <h2 className="text-xs font-bold text-primary">१. खातेदार व सभासद तपशील</h2>
               </div>
-              <span className="text-[10px] text-gray-500 font-medium">आधी खातेदार नोंदणी झाली असल्यास थेट शोधा व निवडा</span>
+              {selectedCustomer && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[10px] bg-primary/5 border border-primary/20 rounded px-2 py-0.5">
+                  <span className="font-bold text-slate-900">
+                    {selectedCustomer.firstName} {selectedCustomer.middleName} {selectedCustomer.lastName}
+                  </span>
+                  <span className="bg-emerald-100 text-emerald-900 px-1.5 rounded font-mono font-bold border border-emerald-300">
+                    {selectedCustomer.cifNo}
+                  </span>
+                  {selectedCustomer.mobileNo && <span className="text-slate-600 font-mono">📱 {selectedCustomer.mobileNo}</span>}
+                  {selectedCustomer.village && <span className="text-slate-600">📍 {selectedCustomer.village}</span>}
+                  {selectedCustomer.memberCode && !selectedCustomer.memberCode.startsWith('TEMP') && (
+                    <span className="bg-amber-100 text-amber-900 border border-amber-300 px-1.5 rounded font-black">
+                      👑 विद्यमान: {selectedCustomer.memberCode}
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end">
-              <div className="sm:col-span-2">
+            {/* Row 1: Customer, Branch, Member Type, Member Code */}
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+              <div className="sm:col-span-5">
                 <label className={labelClass}>
-                  नोंदणीकृत खातेदार निवडा (Search Customer by CIF / Name / Mobile / Aadhaar) <span className="text-red-500">*</span>
+                  खातेदार निवडा (CIF / नाव / मोबाईल) <span className="text-red-500">*</span>
                 </label>
                 <CustomerSearchSelect
                   customers={customers}
                   value={selectedCustomerId}
                   onChange={handleCustomerSelect}
                   isDisabled={!!editingId}
-                  placeholder="-- खातेदार शोधा व निवडा (उदा. CIF001066 / तुषार / 9876...) --"
+                  placeholder="-- खातेदार शोधा व निवडा --"
                 />
               </div>
 
-              <div>
-                <label className={labelClass}>शाखा (Branch) <span className="text-red-500">*</span></label>
-                <select 
-                  value={formData.branchID} 
+              <div className="sm:col-span-2">
+                <label className={labelClass}>शाखा <span className="text-red-500">*</span></label>
+                <select
+                  value={formData.branchID}
                   onChange={e => setFormData(prev => ({ ...prev, branchID: Number(e.target.value) }))}
                   required
                   disabled={!isHeadOfficeUser(user)}
@@ -1324,112 +1303,12 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
                   ))}
                 </select>
               </div>
-            </div>
 
-            {/* Verified Customer 360 Badge Preview Card */}
-            {selectedCustomer && (
-              <div className="mt-2.5 p-2.5 bg-primary/5 rounded border border-primary/20 flex flex-wrap items-center justify-between gap-3 animate-in fade-in">
-                <div className="flex items-center gap-3">
-                  <div className="w-11 h-11 rounded bg-slate-100 border border-slate-300 overflow-hidden flex items-center justify-center shrink-0">
-                    {selectedCustomer.photoPath ? (
-                      <img src={selectedCustomer.photoPath} alt="Photo" className="w-full h-full object-cover" />
-                    ) : (
-                      <Users className="w-5 h-5 text-slate-400" />
-                    )}
-                  </div>
-                  <div>
-                    <h3 className="font-bold text-xs text-slate-900 flex items-center gap-1.5 flex-wrap">
-                      <span>{selectedCustomer.firstName} {selectedCustomer.middleName} {selectedCustomer.lastName}</span>
-                      <span className="text-[10px] bg-emerald-100 text-emerald-900 px-1.5 py-0.2 rounded font-black border border-emerald-300">
-                        CIF: {selectedCustomer.cifNo}
-                      </span>
-                      {selectedCustomer.memberCode && !selectedCustomer.memberCode.startsWith('TEMP') && (
-                        <span className="text-[10px] bg-amber-100 text-amber-900 border border-amber-300 px-1.5 py-0.2 rounded font-black flex items-center gap-1 shadow-2xs">
-                          👑 विद्यमान सभासद क्र.: {selectedCustomer.memberCode}
-                        </span>
-                      )}
-                    </h3>
-                    <p className="text-[10px] text-slate-500 mt-0.5">
-                      📱 {selectedCustomer.mobileNo || 'मोबाईल नाही'} | 🪪 आधार: {selectedCustomer.aadhaarNo || '-'} | 💳 पॅन: {selectedCustomer.panNo || '-'}
-                    </p>
-                    <p className="text-[10px] text-slate-600 font-medium truncate max-w-md">
-                      📍 {selectedCustomer.address || selectedCustomer.village || '-'}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <span className="text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-300 px-2 py-1 rounded flex items-center gap-1">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                    केवायसी पडताळणी पूर्ण (KYC Verified)
-                  </span>
-                </div>
-              </div>
-            )}
-
-            {/* Existing Member Alert Banner */}
-            {isExistingMember && (
-              <div className="mt-2.5 p-3 bg-amber-50 border-2 border-amber-400 rounded-sm flex items-start gap-2.5 shadow-2xs animate-in fade-in">
-                <ShieldAlert className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-                <div className="flex-1">
-                  <h4 className="text-xs font-bold text-amber-900 flex items-center gap-2">
-                    <span>सदर खातेदार आधीच अधिकृत नोंदणीकृत सभासद आहेत (सभासद क्र.: {selectedCustomer?.memberCode})</span>
-                    <span className="bg-amber-200 text-amber-900 px-2 py-0.5 rounded text-[10px] font-black border border-amber-400">
-                      👑 विद्यमान सभासद (Existing Member)
-                    </span>
-                  </h4>
-                  <p className="text-[11px] text-amber-800 mt-1">
-                    या खातेदाराचे सभासदत्व आणि भाग भांडवल वाटप (Share Allotment) आधीच मंजूर व पूर्ण झालेले आहे. खाली त्यांची विद्यमान नोंद केवळ पाहण्यासाठी (Read-only) दर्शविली आहे. नवीन सभासद अर्ज भरण्याची किंवा शेअर्स वाटप करण्याची आवश्यकता नाही.
-                  </p>
-                </div>
-              </div>
-            )}
-          </div>
-
-          <fieldset disabled={isExistingMember} className="space-y-3 disabled:opacity-85 border-0 p-0 m-0 min-w-0">
-
-          {/* Section 2: Membership Classification */}
-          <div className="bg-white p-3.5 rounded-sm border border-gray-200 border-t-2 border-primary space-y-2.5">
-            <div className="flex items-center justify-between border-b border-gray-200 pb-1.5">
-              <div className="flex items-center gap-1.5">
-                <FileText className="w-4 h-4 text-primary" />
-                <h2 className="text-xs font-bold text-primary">२. सभासदत्व तपशील व वर्गीकरण (Membership Classification - MCS Act Sec 24)</h2>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2.5">
-              <div>
-                <label className={labelClass}>
-                  सभासद क्रमांक (Member Code) <span className="text-red-500">*</span>
-                  {editingId !== null && <span className="text-amber-700 text-[9.5px] ml-1 font-semibold">(कायमस्वरूपी लॉक)</span>}
-                </label>
-                <div className="flex gap-1">
-                  <input
-                    type="text"
-                    value={formData.memberCode}
-                    onChange={e => setFormData(prev => ({ ...prev, memberCode: e.target.value }))}
-                    readOnly={editingId !== null}
-                    required
-                    placeholder="उदा. MEM001050"
-                    className={`${inputClass} font-mono font-bold ${editingId !== null ? 'bg-slate-100 text-slate-700 cursor-not-allowed border-slate-300' : 'text-primary'}`}
-                  />
-                  {editingId === null && (
-                    <button
-                      type="button"
-                      onClick={fetchNextMemberCode}
-                      title="पुढील कोड रिफ्रेश करा"
-                      className="px-2 py-1 bg-slate-100 hover:bg-slate-200 border border-gray-300 rounded-sm cursor-pointer shadow-2xs flex items-center justify-center h-[28px]"
-                    >
-                      <RefreshCw className="w-3 h-3 text-slate-700" />
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              <div>
-                <label className={labelClass}>सभासद प्रकार (Membership Type - Sec 24) <span className="text-red-500">*</span></label>
+              <div className="sm:col-span-3">
+                <label className={labelClass}>सभासद प्रकार <span className="text-red-500">*</span></label>
                 <select
                   value={formData.membershipType}
+                  disabled={isExistingMember}
                   onChange={e => {
                     const mType = e.target.value;
                     setFormData(prev => ({ ...prev, membershipType: mType }));
@@ -1446,119 +1325,129 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
                   required
                   className={`${inputClass} font-bold text-primary`}
                 >
-                  <option value="Regular">नियमित सभासद (Regular Member - वर्ग 'अ')</option>
-                  <option value="Associate">सह-सभासद (Associate Member - Sec 24(2))</option>
-                  <option value="Nominal">नाममात्र सभासद (Nominal Member - Sec 24(1))</option>
+                  <option value="Regular">नियमित सभासद (वर्ग 'अ')</option>
+                  <option value="Associate">सह-सभासद (Associate)</option>
+                  <option value="Nominal">नाममात्र सभासद (Nominal)</option>
                   <option value="Sympathizer">सहानुभूतीदार (Sympathizer)</option>
                 </select>
               </div>
 
-              <div>
-                <div className="flex items-center justify-between mb-0.5 gap-1 flex-wrap">
-                  <label className="text-[11px] font-bold text-gray-700">जुना / लेगसी सभासद क्र. (LF No)</label>
-                  <span className="text-[9.5px] bg-amber-100 text-amber-900 border border-amber-300 px-1.5 py-0.2 rounded font-bold font-mono">
-                    शेवटचा: {nextShareConfig.lastLegacyMemberNo || '0'} | पुढील: {nextShareConfig.nextLegacyMemberNo || '1'}
-                  </span>
+              <div className="sm:col-span-2">
+                <label className={labelClass}>
+                  सभासद क्र. <span className="text-red-500">*</span>
+                </label>
+                <div className="flex gap-1">
+                  <input
+                    type="text"
+                    value={formData.memberCode}
+                    onChange={e => setFormData(prev => ({ ...prev, memberCode: e.target.value }))}
+                    readOnly={editingId !== null || isExistingMember}
+                    required
+                    placeholder="MEM001050"
+                    className={`${inputClass} font-mono font-bold ${editingId !== null ? 'bg-slate-100 text-slate-700 cursor-not-allowed border-slate-300' : 'text-primary'}`}
+                  />
+                  {editingId === null && !isExistingMember && (
+                    <button
+                      type="button"
+                      onClick={fetchNextMemberCode}
+                      title="पुढील कोड रिफ्रेश करा"
+                      className="px-1.5 bg-slate-100 hover:bg-slate-200 border border-gray-300 rounded-sm cursor-pointer flex items-center justify-center h-[28px] shrink-0"
+                    >
+                      <RefreshCw className="w-3 h-3 text-slate-700" />
+                    </button>
+                  )}
                 </div>
-                <input
-                  type="text"
-                  value={formData.legacyMemberNo}
-                  onChange={e => setFormData(prev => ({ ...prev, legacyMemberNo: e.target.value }))}
-                  placeholder="उदा. 1 / LF-1234"
-                  className={`${inputClass} font-mono font-bold ${
-                    duplicateLegacyMember ? 'border-rose-500 bg-rose-50 text-rose-900' : ''
-                  }`}
-                />
-                {duplicateLegacyMember && (
-                  <p className="text-[10px] text-rose-600 font-bold mt-0.5">
-                    ⚠️ हा जुना सभासद क्र. आधीच सभासद '{duplicateLegacyMember.firstName} {duplicateLegacyMember.lastName}' ({duplicateLegacyMember.memberCode}) साठी नोंदवलेला आहे!
-                  </p>
-                )}
-              </div>
-
-              <div>
-                <label className={labelClass}>सभासद स्थिती (Status) <span className="text-red-500">*</span></label>
-                <select
-                  value={formData.status}
-                  onChange={e => setFormData(prev => ({ ...prev, status: e.target.value }))}
-                  className={`${inputClass} font-bold`}
-                >
-                  <option value="Active">🟢 सक्रिय (Active)</option>
-                  <option value="Inactive">🟡 निष्क्रिय (Inactive)</option>
-                  <option value="Mayat">🔴 मयत (Deceased)</option>
-                </select>
               </div>
             </div>
+
+            {isExistingMember && (
+              <div className="p-2 bg-amber-50 border border-amber-400 rounded-sm flex items-center gap-2 text-[11px] text-amber-900 font-bold">
+                <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>
+                  सदर खातेदार आधीच नोंदणीकृत सभासद आहेत (सभासद क्र.: {selectedCustomer?.memberCode}) — खालील माहिती केवळ पाहण्यासाठी आहे.
+                </span>
+              </div>
+            )}
+
+            <fieldset disabled={isExistingMember} className="space-y-2 disabled:opacity-85 border-0 p-0 m-0 min-w-0">
+              {/* Row 2: Legacy Member No, Resolution No, Application/Joining Date, Status */}
+              <div className="grid grid-cols-2 sm:grid-cols-12 gap-2 items-end">
+                <div className="col-span-1 sm:col-span-3">
+                  <div className="flex items-center justify-between mb-0.5 gap-1">
+                    <label className="text-[11px] font-bold text-gray-700 truncate">जुना सभासद क्र. (LF No)</label>
+                    <span className="text-[9.5px] bg-amber-100 text-amber-900 border border-amber-300 px-1 rounded font-bold font-mono shrink-0">
+                      पुढील: {nextShareConfig.nextLegacyMemberNo || '1'}
+                    </span>
+                  </div>
+                  <input
+                    type="text"
+                    value={formData.legacyMemberNo}
+                    onChange={e => setFormData(prev => ({ ...prev, legacyMemberNo: e.target.value }))}
+                    placeholder="उदा. 1 / LF-1234"
+                    className={`${inputClass} font-mono font-bold ${
+                      duplicateLegacyMember ? 'border-rose-500 bg-rose-50 text-rose-900' : ''
+                    }`}
+                  />
+                  {duplicateLegacyMember && (
+                    <p className="text-[9.5px] text-rose-600 font-bold mt-0.5 truncate">
+                      ⚠️ आधीच '{duplicateLegacyMember.firstName} {duplicateLegacyMember.lastName}' ({duplicateLegacyMember.memberCode}) ला नोंदवलेला आहे!
+                    </p>
+                  )}
+                </div>
+
+                <div className="col-span-1 sm:col-span-3">
+                  <label className={labelClass}>ठराव क्रमांक (Resolution No)</label>
+                  <input
+                    type="text"
+                    value={resolutionData.resolutionNo}
+                    onChange={e => setResolutionData(prev => ({ ...prev, resolutionNo: e.target.value }))}
+                    placeholder="उदा. ठराव क्र. 4/12"
+                    className={`${inputClass} font-bold`}
+                  />
+                </div>
+
+                <div className="col-span-1 sm:col-span-3">
+                  <label className={labelClass}>अर्ज / सभासद दिनांक <span className="text-red-500">*</span></label>
+                  <CbsDateInput
+                    value={resolutionData.applicationDate}
+                    max={cbsDate}
+                    onChange={e => handleApplicationDateChange(e.target.value)}
+                    required
+                    className={inputClass}
+                  />
+                </div>
+
+                <div className="col-span-1 sm:col-span-3">
+                  <label className={labelClass}>सभासद स्थिती <span className="text-red-500">*</span></label>
+                  <select
+                    value={formData.status}
+                    onChange={e => setFormData(prev => ({ ...prev, status: e.target.value }))}
+                    className={`${inputClass} font-bold`}
+                  >
+                    <option value="Active">🟢 सक्रिय (Active)</option>
+                    <option value="Inactive">🟡 निष्क्रिय (Inactive)</option>
+                    <option value="Mayat">🔴 मयत (Deceased)</option>
+                  </select>
+                </div>
+              </div>
+            </fieldset>
           </div>
 
-          {/* Section 3: Board Resolution & Approval */}
-          <div className="bg-white p-3.5 rounded-sm border border-gray-200 border-t-2 border-primary space-y-2.5">
-            <div className="flex items-center justify-between border-b border-gray-200 pb-1.5">
-              <div className="flex items-center gap-1.5">
-                <Building2 className="w-4 h-4 text-primary" />
-                <h2 className="text-xs font-bold text-primary">३. संचालक मंडळ ठराव व मंजुरी (Board Resolution Details - MCS Act Compliance)</h2>
-              </div>
-            </div>
+          <fieldset disabled={isExistingMember} className="space-y-2 disabled:opacity-85 border-0 p-0 m-0 min-w-0">
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2.5">
-              <div>
-                <label className={labelClass}>अर्ज दिनांक (Application Date) <span className="text-red-500">*</span></label>
-                <CbsDateInput
-                  value={resolutionData.applicationDate}
-                  max={cbsDate}
-                  onChange={e => handleApplicationDateChange(e.target.value)}
-                  required
-                  className={inputClass}
-                />
-              </div>
-
-              <div>
-                <label className={labelClass}>ठराव क्रमांक (Resolution No) <span className="text-red-500">*</span></label>
-                <input
-                  type="text"
-                  value={resolutionData.resolutionNo}
-                  onChange={e => setResolutionData(prev => ({ ...prev, resolutionNo: e.target.value }))}
-                  placeholder="उदा. ठराव क्र. 4/12"
-                  className={`${inputClass} font-bold`}
-                />
-              </div>
-
-              <div>
-                <label className={labelClass}>ठराव दिनांक (Resolution Date) <span className="text-red-500">*</span></label>
-                <CbsDateInput
-                  value={resolutionData.resolutionDate}
-                  min={resolutionData.applicationDate}
-                  max={cbsDate}
-                  onChange={e => handleResolutionDateChange(e.target.value)}
-                  required
-                  className={inputClass}
-                />
-              </div>
-
-              <div>
-                <label className={labelClass}>सभासदत्व सुरू दिनांक (Joining Date) <span className="text-red-500">*</span></label>
-                <CbsDateInput
-                  value={resolutionData.joiningDate}
-                  min={resolutionData.resolutionDate || resolutionData.applicationDate}
-                  max={cbsDate}
-                  onChange={e => setResolutionData(prev => ({ ...prev, joiningDate: e.target.value }))}
-                  required
-                  className={`${inputClass} font-bold text-primary`}
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* Section 4: Share Allotment, Fees & Payment Method */}
-          <div className="bg-white p-3.5 rounded-sm border border-gray-200 border-t-2 border-primary space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 pb-1.5">
-              <div className="flex items-center gap-1.5">
-                <IndianRupee className="w-4 h-4 text-primary" />
-                <h2 className="text-xs font-bold text-primary">४. भाग भांडवल वाटप, प्रवेश शुल्क व भरणा तपशील (Share Allotment, Admission Fees & Payment Method)</h2>
+          {/* PART 2: Share Allotment, Fees, Payment & Save Actions (Compact 2 Rows) */}
+          <div className="bg-white p-2.5 rounded-sm border border-gray-200 border-t-2 border-primary space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 pb-1">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <IndianRupee className="w-3.5 h-3.5 text-primary" />
+                <h2 className="text-xs font-bold text-primary">२. भाग भांडवल वाटप, शुल्क व भरणा</h2>
+                <span className="text-[10px] bg-slate-100 text-slate-700 border border-slate-200 px-2 py-0.5 rounded font-mono font-bold">
+                  सर्टिफिकेट: <b className="text-primary">{hasShares ? autoCertificateNo : '-'}</b> | शेअर क्र.: <b>{hasShares ? `${autoFromShareNo} ते ${autoToShareNo}` : '-'}</b>
+                </span>
               </div>
               {shareSchemes.length > 0 && (
                 <div className="flex items-center gap-1.5">
-                  <label className="text-[10.5px] font-bold text-slate-600 whitespace-nowrap">शेअर योजना (Scheme):</label>
+                  <label className="text-[10.5px] font-bold text-slate-600 whitespace-nowrap">शेअर योजना:</label>
                   <select
                     value={selectedShareSchemeId}
                     disabled={!!editingId}
@@ -1574,7 +1463,7 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
                         setSelectedShareSchemeId('');
                       }
                     }}
-                    className="text-[11px] border border-primary/40 rounded-sm px-2 py-0.5 bg-amber-50/40 text-primary font-bold focus:outline-none focus:ring-1 focus:ring-primary h-[26px]"
+                    className="text-[11px] border border-primary/40 rounded-sm px-2 py-0.5 bg-amber-50/40 text-primary font-bold focus:outline-none focus:ring-1 focus:ring-primary h-[24px]"
                   >
                     {(shareSchemes.some(s => s?.isActive) ? shareSchemes.filter(s => s?.isActive) : shareSchemes).map(s => (
                       <option key={s.shareSchemeId} value={s.shareSchemeId}>
@@ -1586,21 +1475,12 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
               )}
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2.5">
-              {/* Row 1: Share Basic Allotment */}
+            {/* Row 1: 6-Column Financial Grid */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2 items-end">
               <div>
-                <label className={labelClass}>वाटप तारीख (Date) <span className="text-red-500">*</span></label>
-                <CbsDateInput
-                  required
-                  readOnly={true}
-                  disabled={true}
-                  value={shareConfig.allotmentDate}
-                  className={`${inputClass} font-mono font-bold bg-slate-100 text-slate-800 cursor-not-allowed select-none`}
-                />
-              </div>
-
-              <div>
-                <label className={labelClass}>शेअर्स संख्या (Qty) <span className="text-red-500">*</span></label>
+                <label className={labelClass}>
+                  शेअर्स संख्या (Qty) <span className="text-red-500">*</span>
+                </label>
                 <input
                   type="number"
                   min={formData.membershipType === 'Nominal' ? 0 : (activeShareScheme?.minSharesCount || 1)}
@@ -1614,13 +1494,10 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
                   }}
                   className={`${inputClass} font-mono font-bold text-right text-primary`}
                 />
-                <span className="text-[10px] text-slate-500 font-semibold">
-                  (@ ₹{shareConfig.faceValue}/शेअर{activeShareScheme ? ` | किमान ${activeShareScheme.minSharesCount ?? 1} - कमाल ${activeShareScheme.maxSharesCount ?? 1000}` : ''})
-                </span>
               </div>
 
               <div>
-                <label className={labelClass}>प्रति शेअर दर (Rate ₹)</label>
+                <label className={labelClass}>प्रति शेअर दर (₹)</label>
                 <input
                   type="number"
                   readOnly
@@ -1630,7 +1507,7 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
               </div>
 
               <div>
-                <label className={labelClass}>शेअर्स रक्कम (Share Capital ₹)</label>
+                <label className={labelClass}>शेअर्स रक्कम (₹)</label>
                 <input
                   type="text"
                   readOnly
@@ -1639,49 +1516,8 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
                 />
               </div>
 
-              {/* Row 2: Auto-Calculated Share Range & Certificate No */}
               <div>
-                <label className={labelClass}>
-                  <span>शेअर्स नं. पासून (From Share No)</span>
-                  <span className="text-[10px] text-[#B44814] font-bold ml-1">[Auto]</span>
-                </label>
-                <input
-                  type="text"
-                  readOnly
-                  value={hasShares ? autoFromShareNo : '-'}
-                  className={`${inputClass} font-mono font-bold bg-slate-50 text-slate-800 text-center cursor-not-allowed border-slate-300`}
-                />
-              </div>
-
-              <div>
-                <label className={labelClass}>
-                  <span>शेअर्स नं. पर्यंत (To Share No)</span>
-                  <span className="text-[10px] text-[#B44814] font-bold ml-1">[Auto]</span>
-                </label>
-                <input
-                  type="text"
-                  readOnly
-                  value={hasShares ? autoToShareNo : '-'}
-                  className={`${inputClass} font-mono font-bold bg-slate-50 text-slate-800 text-center cursor-not-allowed border-slate-300`}
-                />
-              </div>
-
-              <div className="sm:col-span-2">
-                <label className={labelClass}>
-                  <span>सर्टिफिकेट नं. (Certificate No)</span>
-                  <span className="text-[10px] text-[#B44814] font-bold ml-1">[Auto]</span>
-                </label>
-                <input
-                  type="text"
-                  readOnly
-                  value={hasShares ? autoCertificateNo : '-'}
-                  className={`${inputClass} font-mono font-bold bg-slate-50 text-primary text-center cursor-not-allowed border-slate-300`}
-                />
-              </div>
-
-              {/* Row 3: Fees & Total Amount */}
-              <div>
-                <label className={labelClass}>प्रवेश शुल्क (Admission Fee ₹) <span className="text-red-500">*</span></label>
+                <label className={labelClass}>प्रवेश शुल्क (₹) <span className="text-red-500">*</span></label>
                 <input
                   type="number"
                   min="0"
@@ -1692,7 +1528,7 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
               </div>
 
               <div>
-                <label className={labelClass}>इमारत / कल्याण निधी (Fund ₹)</label>
+                <label className={labelClass}>इमारत निधी (₹)</label>
                 <input
                   type="number"
                   min="0"
@@ -1702,18 +1538,20 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
                 />
               </div>
 
-              <div className="sm:col-span-2">
-                <label className={labelClass}>एकूण देय रक्कम (Total Amount ₹)</label>
+              <div>
+                <label className={labelClass}>एकूण देय रक्कम (₹)</label>
                 <input
                   type="text"
                   readOnly
                   value={`₹ ${totalPayable.toLocaleString('en-IN')}`}
-                  className={`${inputClass} font-mono font-bold text-primary bg-primary/10 text-right cursor-not-allowed border-primary/30 text-sm`}
+                  className={`${inputClass} font-mono font-black text-primary bg-primary/10 text-right cursor-not-allowed border-primary/30 text-xs`}
                 />
               </div>
+            </div>
 
-              {/* Row 4: Payment Mode */}
-              <div className={shareConfig.paymentMode === 'Bank' ? 'sm:col-span-2 md:col-span-2' : 'sm:col-span-2 md:col-span-4'}>
+            {/* Row 2: Payment Mode + Conditional Bank/Saving Account */}
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end pt-1 border-t border-slate-100">
+              <div className="sm:col-span-4">
                 <label className={labelClass}>भरणा प्रकार (Payment Mode) <span className="text-red-500">*</span></label>
                 <select
                   value={shareConfig.paymentMode}
@@ -1728,7 +1566,7 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
                       fetchCustomerSavingAccounts(Number(selectedCustomerId));
                     }
                   }}
-                  className={`${inputClass} font-bold max-w-sm`}
+                  className={`${inputClass} font-bold`}
                 >
                   <option value="Cash">💵 रोख भरणा (Cash Deposit)</option>
                   <option value="Transfer">🔄 बचत खात्यातून वर्ग (Transfer)</option>
@@ -1737,7 +1575,7 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
               </div>
 
               {shareConfig.paymentMode === 'Bank' && (
-                <div className="sm:col-span-2 md:col-span-2">
+                <div className="sm:col-span-5">
                   <BankLedgerSelect
                     value={shareConfig.bankLedgerId}
                     onChange={(id) => setShareConfig(prev => ({ ...prev, bankLedgerId: id }))}
@@ -1747,22 +1585,21 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
                 </div>
               )}
 
-              {/* Dynamic Customer Saving Account Dropdown when Transfer is selected */}
               {shareConfig.paymentMode === 'Transfer' && (
-                <div className="sm:col-span-2 md:col-span-4 mt-1 p-2.5 bg-amber-50/60 rounded border border-amber-200 animate-in fade-in duration-200">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5 items-end">
-                    <div className="sm:col-span-2">
+                <div className="sm:col-span-8">
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                    <div className="sm:col-span-8">
                       <label className={labelClass}>
-                        खातेदाराचे बचत खाते निवडा (Select Customer's Saving Account) <span className="text-red-500">*</span>
+                        खातेदाराचे बचत खाते निवडा <span className="text-red-500">*</span>
                       </label>
                       {loadingSavingAccounts ? (
-                        <div className="p-2 text-slate-500 text-xs font-semibold flex items-center gap-1.5">
-                          <span className="w-3.5 h-3.5 border-2 border-primary border-t-transparent rounded-full animate-spin"></span>
-                          बचत खाती लोड होत आहेत...
+                        <div className="h-[28px] flex items-center gap-1.5 text-slate-500 text-xs font-semibold">
+                          <span className="w-3 h-3 border-2 border-primary border-t-transparent rounded-full animate-spin"></span>
+                          लोड होत आहे...
                         </div>
                       ) : !selectedCustomerId ? (
-                        <div className="p-2 bg-amber-50 border border-amber-200 text-amber-800 text-xs rounded font-medium">
-                          ℹ️ बचत खाते निवडण्यासाठी कृपया आधी खातेदार (Customer) निवडा.
+                        <div className="h-[28px] px-2 flex items-center bg-amber-50 border border-amber-200 text-amber-800 text-[11px] rounded">
+                          ℹ️ कृपया आधी खातेदार निवडा.
                         </div>
                       ) : customerSavingAccounts.length > 0 ? (
                         <select
@@ -1771,42 +1608,34 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
                           required
                           className={`${inputClass} font-bold text-[#5A1A14] bg-white`}
                         >
-                          <option value="">-- बचत खाते निवडा (Select Account) --</option>
+                          <option value="">-- बचत खाते निवडा --</option>
                           {customerSavingAccounts.map((acc: any) => {
                             const availBal = (acc.currentBalance || 0) - (acc.lienAmount || 0) - (acc.minimumBalance || 0);
                             return (
                               <option key={acc.savingAccountID} value={acc.savingAccountID}>
-                                🏦 {acc.accountNo} - {acc.ledgerName || 'बचत ठेव'} | उपलब्ध शिल्लक: ₹{availBal.toLocaleString('en-IN', { minimumFractionDigits: 2 })} ({acc.status || 'Active'})
+                                🏦 {acc.accountNo} | शिल्लक: ₹{availBal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                               </option>
                             );
                           })}
                         </select>
                       ) : (
-                        <div className="p-2 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded font-bold flex items-center gap-1.5">
-                          <span>⚠️ या खातेदाराचे कोणतेही सक्रिय बचत खाते आढळले नाही. कृपया आधी खातेदाराचे बचत खाते उघडा किंवा '💵 रोख भरणा' पर्याय निवडा.</span>
+                        <div className="h-[28px] px-2 flex items-center bg-rose-50 border border-rose-200 text-rose-800 text-[11px] rounded font-bold truncate">
+                          ⚠️ सक्रिय बचत खाते नाही — 'रोख भरणा' निवडा.
                         </div>
                       )}
                     </div>
 
-                    {/* Selected Account Balance Preview Badge */}
                     {shareConfig.savingAccountId && (
-                      <div>
+                      <div className="sm:col-span-4">
                         {(() => {
                           const selAcc = customerSavingAccounts.find((a: any) => a.savingAccountID === Number(shareConfig.savingAccountId));
                           if (!selAcc) return null;
                           const availBal = (selAcc.currentBalance || 0) - (selAcc.lienAmount || 0) - (selAcc.minimumBalance || 0);
                           const isShort = totalPayable > 0 && availBal < totalPayable;
                           return (
-                            <div className={`p-2 rounded border text-xs ${isShort ? 'bg-rose-50 border-rose-300 text-rose-900' : 'bg-emerald-50 border-emerald-300 text-emerald-900'}`}>
-                              <div className="flex justify-between items-center font-bold">
-                                <span>उपलब्ध शिल्लक:</span>
-                                <span className="font-mono text-sm">₹{availBal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
-                              </div>
-                              {isShort && (
-                                <div className="text-[10px] font-bold text-rose-700 mt-0.5">
-                                  ⚠️ अपुरी शिल्लक! देय: ₹{totalPayable.toLocaleString('en-IN')}
-                                </div>
-                              )}
+                            <div className={`h-[28px] px-2 rounded border text-[10.5px] flex items-center justify-between font-bold ${isShort ? 'bg-rose-50 border-rose-300 text-rose-900' : 'bg-emerald-50 border-emerald-300 text-emerald-900'}`}>
+                              <span>शिल्लक:</span>
+                              <span className="font-mono">₹{availBal.toLocaleString('en-IN', { minimumFractionDigits: 0 })}</span>
                             </div>
                           );
                         })()}
@@ -1815,68 +1644,106 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
                   </div>
                 </div>
               )}
-            </div>
-          </div>
 
-          {/* Section 5: Proposer & Seconder */}
-          <div className="bg-primary/5 p-3.5 rounded-sm border border-primary/20 space-y-2.5">
-            <div className="flex items-center justify-between border-b border-primary/20 pb-1.5">
-              <div className="flex items-center gap-1.5">
-                <BookOpen className="w-4 h-4 text-primary" />
-                <h2 className="text-xs font-bold text-primary">५. सुचक व अनुमोदक सभासद (Proposer & Seconder)</h2>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-              <div>
-                <label className={labelClass}>सुचक सभासद (Proposer Member)</label>
-                <select
-                  value={resolutionData.proposerMemberID}
-                  onChange={e => setResolutionData(prev => ({ ...prev, proposerMemberID: e.target.value }))}
-                  className={inputClass}
+              {/* Optional Extra Details Toggle (Right side when Cash or Bank) */}
+              <div className={`${shareConfig.paymentMode === 'Transfer' ? 'sm:col-span-12' : shareConfig.paymentMode === 'Bank' ? 'sm:col-span-3' : 'sm:col-span-8'} flex justify-end`}>
+                <button
+                  type="button"
+                  onClick={() => setShowExtraDetails(v => !v)}
+                  className="h-[28px] px-2.5 bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-sm text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
                 >
-                  <option value="">-- विद्यमान सुचक सभासद निवडा --</option>
-                  {members.map(m => (
-                    <option key={m.memberID} value={m.memberID}>
-                      [{m.memberCode}] {m.firstName} {m.lastName} ({m.village || '-'})
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className={labelClass}>अनुमोदक सभासद (Seconder Member)</label>
-                <select
-                  value={resolutionData.seconderMemberID}
-                  onChange={e => setResolutionData(prev => ({ ...prev, seconderMemberID: e.target.value }))}
-                  className={inputClass}
-                >
-                  <option value="">-- विद्यमान अनुमोदक सभासद निवडा --</option>
-                  {members.map(m => (
-                    <option key={m.memberID} value={m.memberID}>
-                      [{m.memberCode}] {m.firstName} {m.lastName} ({m.village || '-'})
-                    </option>
-                  ))}
-                </select>
+                  <span>अधिक तपशील (तारखा व सूचक / अनुमोदक)</span>
+                  {showExtraDetails ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                </button>
               </div>
             </div>
+
+            {/* Collapsible Optional Section: Extra Dates + Proposer & Seconder */}
+            {showExtraDetails && (
+              <div className="pt-2 mt-1 border-t border-dashed border-slate-200 bg-slate-50/70 p-2 rounded-sm grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-2 items-end">
+                <div>
+                  <label className={labelClass}>ठराव दिनांक</label>
+                  <CbsDateInput
+                    value={resolutionData.resolutionDate}
+                    min={resolutionData.applicationDate}
+                    max={cbsDate}
+                    onChange={e => handleResolutionDateChange(e.target.value)}
+                    required
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <label className={labelClass}>सभासदत्व सुरू दिनांक</label>
+                  <CbsDateInput
+                    value={resolutionData.joiningDate}
+                    min={resolutionData.resolutionDate || resolutionData.applicationDate}
+                    max={cbsDate}
+                    onChange={e => setResolutionData(prev => ({ ...prev, joiningDate: e.target.value }))}
+                    required
+                    className={`${inputClass} font-bold text-primary`}
+                  />
+                </div>
+                <div>
+                  <label className={labelClass}>वाटप तारीख</label>
+                  <CbsDateInput
+                    required
+                    readOnly={true}
+                    disabled={true}
+                    value={shareConfig.allotmentDate}
+                    className={`${inputClass} font-mono bg-slate-100 text-slate-700 cursor-not-allowed`}
+                  />
+                </div>
+                <div>
+                  <label className={labelClass}>सुचक सभासद (Proposer)</label>
+                  <select
+                    value={resolutionData.proposerMemberID}
+                    onFocus={() => { if (members.length === 0) fetchMembers(); }}
+                    onChange={e => setResolutionData(prev => ({ ...prev, proposerMemberID: e.target.value }))}
+                    className={inputClass}
+                  >
+                    <option value="">-- सुचक निवडा --</option>
+                    {members.map(m => (
+                      <option key={m.memberID} value={m.memberID}>
+                        [{m.memberCode}] {m.firstName} {m.lastName}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className={labelClass}>अनुमोदक सभासद (Seconder)</label>
+                  <select
+                    value={resolutionData.seconderMemberID}
+                    onFocus={() => { if (members.length === 0) fetchMembers(); }}
+                    onChange={e => setResolutionData(prev => ({ ...prev, seconderMemberID: e.target.value }))}
+                    className={inputClass}
+                  >
+                    <option value="">-- अनुमोदक निवडा --</option>
+                    {members.map(m => (
+                      <option key={m.memberID} value={m.memberID}>
+                        [{m.memberCode}] {m.firstName} {m.lastName}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            )}
           </div>
 
           </fieldset>
 
-          {/* Form Action Buttons (Matching CBS Layout) */}
-          <div className="pt-2 flex justify-end gap-2 border-t border-gray-200">
+          {/* Compact Action Footer */}
+          <div className="pt-1 flex justify-end gap-2">
             <button
               type="button"
               onClick={resetForm}
-              className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold rounded-sm text-xs border border-slate-300 cursor-pointer shadow-2xs flex items-center gap-1"
+              className="px-4 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold rounded-sm text-xs border border-slate-300 cursor-pointer shadow-2xs flex items-center gap-1"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               <span>{editingId !== null ? 'संपादन रद्द करा' : 'नवीन फॉर्म (Reset)'}</span>
             </button>
 
             {isExistingMember ? (
-              <div className="px-4 py-2 bg-emerald-100 text-emerald-900 border border-emerald-300 rounded-sm font-bold text-xs flex items-center gap-1.5 shadow-2xs">
+              <div className="px-4 py-1.5 bg-emerald-100 text-emerald-900 border border-emerald-300 rounded-sm font-bold text-xs flex items-center gap-1.5 shadow-2xs">
                 <CheckCircle2 className="w-4 h-4 text-emerald-700" />
                 <span>👑 विद्यमान सभासद - अर्ज व भाग वाटप आधीच मंजूर आहे</span>
               </div>
@@ -1884,7 +1751,7 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
               <button
                 type="submit"
                 disabled={saving}
-                className={`px-6 py-2 ${
+                className={`px-6 py-1.5 ${
                   editingId !== null ? 'bg-amber-600 hover:bg-amber-700' : 'bg-primary hover:opacity-90'
                 } text-white font-bold rounded-sm text-xs cursor-pointer shadow-xs flex items-center gap-1.5 transition-all`}
               >

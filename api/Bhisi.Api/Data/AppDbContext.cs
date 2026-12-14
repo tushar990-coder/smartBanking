@@ -16,6 +16,7 @@ namespace Bhisi.Api.Data
         public DbSet<Role> Roles { get; set; }
         public DbSet<RolePermission> RolePermissions { get; set; }
         public DbSet<User> Users { get; set; }
+        public DbSet<UserBiometricCredential> UserBiometricCredentials { get; set; }
         public DbSet<UserLoginAudit> UserLoginAudits { get; set; }
         public DbSet<AuditLog> AuditLogs { get; set; }
         public DbSet<SystemNotification> SystemNotifications { get; set; }

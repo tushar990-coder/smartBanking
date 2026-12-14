@@ -264,6 +264,7 @@ try
     // Register Services
     builder.Services.AddHttpContextAccessor();
     builder.Services.AddSingleton<Bhisi.Api.Services.IJwtTokenService, Bhisi.Api.Services.JwtTokenService>();
+    builder.Services.AddSingleton<Bhisi.Api.Services.IWebAuthnService, Bhisi.Api.Services.WebAuthnService>();
     builder.Services.AddScoped<Bhisi.Api.Services.IBusinessDateGuardService, Bhisi.Api.Services.BusinessDateGuardService>();
     builder.Services.AddScoped<Bhisi.Api.Services.IAgentLockService, Bhisi.Api.Services.AgentLockService>();
     builder.Services.AddScoped<Bhisi.Api.Services.IPigmySyncService, Bhisi.Api.Services.PigmySyncService>();
@@ -385,6 +386,27 @@ try
                 BEGIN
                     ALTER TABLE [dbo].[Branches] ADD [DefaultCashLedgerID] int NULL;
                 END
+            END
+
+            IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'UserBiometricCredentials')
+            BEGIN
+                CREATE TABLE [dbo].[UserBiometricCredentials] (
+                    [CredentialID] INT IDENTITY(1,1) NOT NULL PRIMARY KEY,
+                    [UserID] INT NOT NULL,
+                    [CredentialIdBase64] NVARCHAR(512) NOT NULL,
+                    [PublicKeyBase64] NVARCHAR(2048) NOT NULL,
+                    [PublicKeyAlgorithm] INT NOT NULL DEFAULT -7,
+                    [SignCount] BIGINT NOT NULL DEFAULT 0,
+                    [DeviceName] NVARCHAR(120) NOT NULL DEFAULT '',
+                    [RpId] NVARCHAR(150) NOT NULL DEFAULT '',
+                    [CreatedOn] DATETIME2 NOT NULL DEFAULT GETDATE(),
+                    [LastUsedOn] DATETIME2 NULL,
+                    [IsActive] BIT NOT NULL DEFAULT 1
+                );
+                CREATE UNIQUE NONCLUSTERED INDEX [UQ_UserBiometricCredentials_CredentialId]
+                    ON [dbo].[UserBiometricCredentials] ([CredentialIdBase64]);
+                CREATE NONCLUSTERED INDEX [IX_UserBiometricCredentials_UserID_IsActive]
+                    ON [dbo].[UserBiometricCredentials] ([UserID], [IsActive]);
             END
 
             IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'BranchLedgerOpeningBalances')

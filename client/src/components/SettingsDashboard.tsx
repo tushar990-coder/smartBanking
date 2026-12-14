@@ -29,6 +29,7 @@ import CommitteeMaster from './CommitteeMaster';
 import DatabaseBackup from './DatabaseBackup';
 import LicenseMaster from './LicenseMaster';
 import SystemUpdateMaster from './SystemUpdateMaster';
+import BulkCustomerDateMaster from './BulkCustomerDateMaster';
 import CashSchemeSettingMaster from './CashSchemeSettingMaster';
 import InvestmentInstitutionMaster from './InvestmentInstitutionMaster';
 import CustomerOpeningBalance from './CustomerOpeningBalance';
@@ -137,6 +138,7 @@ const SettingsDashboard: React.FC<SettingsDashboardProps> = ({ defaultCategory, 
     ],
     'admin': [
       { id: 'system-update', label: 'सिस्टीम अपडेट व आवृत्ती (System Update)', icon: '🚀' },
+      { id: 'bulk-customer-date', label: 'खातेदार कॉमन दिनांक (Bulk Customer Date)', icon: '📅' },
       { id: 'backup', label: 'डेटाबेस बॅकअप (Database Backup)', icon: '💾' },
       { id: 'license', label: 'लायसन्स व नोंदणी (License & Machine)', icon: '🔑' }
     ]
@@ -202,6 +204,7 @@ const SettingsDashboard: React.FC<SettingsDashboardProps> = ({ defaultCategory, 
       case 'ledger': return <LedgerMaster />;
       case 'mapping': return <VoucherMappingMaster />;
       case 'data-import': return <DataImportMaster />;
+      case 'bulk-customer-date': return <BulkCustomerDateMaster />;
       case 'backup': return <DatabaseBackup />;
       case 'license': return <LicenseMaster />;
       default: return <CbsLoader variant="panel" />;

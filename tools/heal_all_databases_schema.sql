@@ -391,3 +391,24 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_AuditLogs_Action_Timestamp' AND object_id = OBJECT_ID(N'[dbo].[AuditLogs]'))
         EXEC(N'CREATE NONCLUSTERED INDEX [IX_AuditLogs_Action_Timestamp] ON [dbo].[AuditLogs] ([Action], [Timestamp] DESC);');
 END
+
+IF OBJECT_ID(N'[dbo].[UserBiometricCredentials]', N'U') IS NULL
+BEGIN
+    CREATE TABLE [dbo].[UserBiometricCredentials] (
+        [CredentialID] INT IDENTITY(1,1) NOT NULL PRIMARY KEY,
+        [UserID] INT NOT NULL,
+        [CredentialIdBase64] NVARCHAR(512) NOT NULL,
+        [PublicKeyBase64] NVARCHAR(2048) NOT NULL,
+        [PublicKeyAlgorithm] INT NOT NULL DEFAULT -7,
+        [SignCount] BIGINT NOT NULL DEFAULT 0,
+        [DeviceName] NVARCHAR(120) NOT NULL DEFAULT N'',
+        [RpId] NVARCHAR(150) NOT NULL DEFAULT N'',
+        [CreatedOn] DATETIME2 NOT NULL DEFAULT GETDATE(),
+        [LastUsedOn] DATETIME2 NULL,
+        [IsActive] BIT NOT NULL DEFAULT 1
+    );
+    CREATE UNIQUE NONCLUSTERED INDEX [UQ_UserBiometricCredentials_CredentialId]
+        ON [dbo].[UserBiometricCredentials] ([CredentialIdBase64]);
+    CREATE NONCLUSTERED INDEX [IX_UserBiometricCredentials_UserID_IsActive]
+        ON [dbo].[UserBiometricCredentials] ([UserID], [IsActive]);
+END

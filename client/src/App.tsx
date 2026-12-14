@@ -31,7 +31,8 @@ import {
   Headset,
   FileCheck,
   Gavel,
-  LogOut
+  LogOut,
+  Fingerprint
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import CustomerMaster from './components/CustomerMaster';
@@ -59,6 +60,7 @@ import SansthaMaster from './components/SansthaMaster';
 import VoucherMappingMaster from './components/VoucherMappingMaster';
 import Dashboard from './components/Dashboard';
 import SupportTicketModal from './components/SupportTicketModal';
+import BiometricSetupModal from './components/BiometricSetupModal';
 import Sidebar from './components/Sidebar';
 import LoanDashboard from './components/LoanDashboard';
 import SavingDashboard from './components/SavingDashboard';
@@ -247,6 +249,7 @@ function App() {
   });
   const [showLoginNotifications, setShowLoginNotifications] = useState(false);
   const [showSupportModal, setShowSupportModal] = useState(false);
+  const [showBiometricModal, setShowBiometricModal] = useState(false);
   const [systemVersion, setSystemVersion] = useState<string>('2.5.32');
 
   const formatHeaderBusinessDate = (dateStr?: string | null): string => {
@@ -715,6 +718,11 @@ function App() {
         onClose={() => setShowSupportModal(false)}
         user={user}
       />
+      <BiometricSetupModal
+        isOpen={showBiometricModal}
+        onClose={() => setShowBiometricModal(false)}
+        username={user?.username}
+      />
       {/* Glassmorphic Sidebar */}
       <Sidebar
         isSidebarOpen={isSidebarOpen}
@@ -856,6 +864,14 @@ function App() {
               </>
             )}
             <NotificationCenter onNavigate={handleNavigate} branchId={user?.branchID || 1} />
+            <button
+              onClick={() => setShowBiometricModal(true)}
+              className="px-2 py-0.5 bg-amber-50 text-[#7C2418] rounded text-[11px] font-bold hover:bg-amber-100 transition-colors border border-amber-300 h-6 flex items-center justify-center shrink-0 gap-1 shadow-2xs cursor-pointer"
+              title="फिंगरप्रिंट लॉगिन सेटअप (Passkey / Fingerprint Setup)"
+            >
+              <Fingerprint size={12} className="text-[#B44814] shrink-0" />
+              <span className="hidden xl:inline">फिंगरप्रिंट</span>
+            </button>
             <button
               onClick={() => setShowSupportModal(true)}
               className="px-2 sm:px-2.5 py-0.5 bg-amber-50 text-[#9A3412] rounded text-[11px] font-bold hover:bg-amber-100 transition-colors border border-amber-300 h-6 flex items-center justify-center shrink-0 gap-1 shadow-2xs cursor-pointer"

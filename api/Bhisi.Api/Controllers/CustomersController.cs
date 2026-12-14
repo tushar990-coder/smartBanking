@@ -1891,5 +1891,163 @@ namespace Bhisi.Api.Controllers
                 return StatusCode(500, $"परवानग्या जतन करताना त्रुटी आली: {ex.Message}");
             }
         }
+
+        // =========================================================================
+        // BULK COMMON CUSTOMER REGISTRATION DATE UTILITY (Admin / HO Only)
+        // Solves: Customers entered on today's login date hidden during past-date entry
+        // =========================================================================
+
+        [HttpGet("bulk-registration-date/preview")]
+        public async Task<IActionResult> PreviewBulkRegistrationDate(
+            [FromQuery] DateTime targetDate,
+            [FromQuery] int? branchId = null,
+            [FromQuery] string mode = "onlyAfterTarget")
+        {
+            var (_, _, _, _, isHoAdmin) = GetCurrentUserContext();
+            if (User?.Identity?.IsAuthenticated == true && !isHoAdmin)
+            {
+                return StatusCode(403, new { message = "हा पर्याय फक्त Admin / HeadOffice युजरसाठीच उपलब्ध आहे." });
+            }
+
+            var cleanTarget = targetDate.Date;
+            if (cleanTarget.Year < 2000 || cleanTarget.Year > 2099)
+            {
+                return BadRequest(new { message = "कृपया वैध दिनांक (वर्ष 2000 ते 2099) निवडा." });
+            }
+
+            var baseQuery = _context.Customers.AsNoTracking().Where(c => !c.IsDeleted);
+            if (branchId.HasValue && branchId.Value > 0)
+            {
+                baseQuery = baseQuery.Where(c => c.BranchID == branchId.Value);
+            }
+
+            int totalCustomers = await baseQuery.CountAsync();
+
+            bool isAllMode = string.Equals(mode?.Trim(), "all", StringComparison.OrdinalIgnoreCase);
+            var targetEnd = cleanTarget.AddDays(1).AddTicks(-1);
+            var affectedQuery = isAllMode
+                ? baseQuery.Where(c => c.RegistrationDate.Date != cleanTarget)
+                : baseQuery.Where(c => c.RegistrationDate > targetEnd);
+
+            int affectedCount = await affectedQuery.CountAsync();
+
+            DateTime? minAffectedDate = null;
+            DateTime? maxAffectedDate = null;
+            if (affectedCount > 0)
+            {
+                minAffectedDate = await affectedQuery.MinAsync(c => (DateTime?)c.RegistrationDate);
+                maxAffectedDate = await affectedQuery.MaxAsync(c => (DateTime?)c.RegistrationDate);
+            }
+
+            var sampleCustomers = await affectedQuery
+                .OrderByDescending(c => c.RegistrationDate)
+                .ThenByDescending(c => c.CustomerID)
+                .Take(5)
+                .Select(c => new
+                {
+                    c.CustomerID,
+                    c.CIFNo,
+                    FullName = (c.FirstName + " " + (c.MiddleName ?? "") + " " + c.LastName).Trim(),
+                    c.RegistrationDate
+                })
+                .ToListAsync();
+
+            return Ok(new
+            {
+                targetDate = cleanTarget.ToString("yyyy-MM-dd"),
+                branchId = branchId ?? 0,
+                mode = isAllMode ? "all" : "onlyAfterTarget",
+                totalCustomers,
+                affectedCount,
+                minAffectedDate,
+                maxAffectedDate,
+                sampleCustomers
+            });
+        }
+
+        [HttpPost("bulk-registration-date/apply")]
+        public async Task<IActionResult> ApplyBulkRegistrationDate([FromBody] BulkCustomerDateRequestDto request)
+        {
+            var (_, username, _, _, isHoAdmin) = GetCurrentUserContext();
+            if (User?.Identity?.IsAuthenticated == true && !isHoAdmin)
+            {
+                return StatusCode(403, new { message = "हा पर्याय फक्त Admin / HeadOffice युजरसाठीच उपलब्ध आहे." });
+            }
+
+            if (request == null || request.TargetDate == default)
+            {
+                return BadRequest(new { message = "कृपया नवीन कॉमन नोंदणी दिनांक निवडा." });
+            }
+
+            var cleanTarget = request.TargetDate.Date;
+            if (cleanTarget.Year < 2000 || cleanTarget.Year > 2099)
+            {
+                return BadRequest(new { message = "अवैध दिनांक! वर्ष 2000 ते 2099 दरम्यान असावे." });
+            }
+
+            if (cleanTarget > DateTime.Today)
+            {
+                return BadRequest(new { message = $"भविष्यातील दिनांक ({cleanTarget:dd/MM/yyyy}) सेट करता येणार नाही." });
+            }
+
+            bool isAllMode = string.Equals(request.Mode?.Trim(), "all", StringComparison.OrdinalIgnoreCase);
+            var targetEnd = cleanTarget.AddDays(1).AddTicks(-1);
+
+            var query = _context.Customers.Where(c => !c.IsDeleted);
+            if (request.BranchID.HasValue && request.BranchID.Value > 0)
+            {
+                query = query.Where(c => c.BranchID == request.BranchID.Value);
+            }
+
+            query = isAllMode
+                ? query.Where(c => c.RegistrationDate.Date != cleanTarget)
+                : query.Where(c => c.RegistrationDate > targetEnd);
+
+            int updatedCount;
+            if (_context.Database.IsRelational())
+            {
+                updatedCount = await query.ExecuteUpdateAsync(setters =>
+                    setters.SetProperty(c => c.RegistrationDate, cleanTarget));
+            }
+            else
+            {
+                var rowsToUpdate = await query.ToListAsync();
+                foreach (var c in rowsToUpdate)
+                {
+                    c.RegistrationDate = cleanTarget;
+                }
+                await _context.SaveChangesAsync();
+                updatedCount = rowsToUpdate.Count;
+            }
+
+            InvalidateCustomersCache();
+            ShareCleanupHelper.InvalidateCustomerListCache(_cache, HttpContext);
+
+            string branchLabel = request.BranchID.HasValue && request.BranchID.Value > 0
+                ? $"Branch #{request.BranchID.Value}"
+                : "All Branches";
+
+            await LogAuditAsync(
+                "BULK_CUSTOMER_REGISTRATION_DATE_UPDATE",
+                request.BranchID?.ToString() ?? "ALL",
+                $"Updated {updatedCount} customers' RegistrationDate to {cleanTarget:yyyy-MM-dd} (Mode: {(isAllMode ? "all" : "onlyAfterTarget")}, Scope: {branchLabel}, By: {username})");
+
+            return Ok(new
+            {
+                message = updatedCount > 0
+                    ? $"यशस्वी! एकूण {updatedCount} खातेदारांची नोंदणी दिनांक {cleanTarget:dd/MM/yyyy} सेट केली गेली. आता मागील तारखेच्या सर्व फॉर्ममध्ये हे खातेदार दिसतील."
+                    : "निवडलेल्या निकषानुसार बदलण्याजोगा कोणताही खातेदार आढळला नाही.",
+                updatedCount,
+                targetDate = cleanTarget.ToString("yyyy-MM-dd"),
+                mode = isAllMode ? "all" : "onlyAfterTarget"
+            });
+        }
+    }
+
+    public class BulkCustomerDateRequestDto
+    {
+        public DateTime TargetDate { get; set; }
+        public int? BranchID { get; set; }
+        public string Mode { get; set; } = "onlyAfterTarget"; // "onlyAfterTarget" | "all"
     }
 }

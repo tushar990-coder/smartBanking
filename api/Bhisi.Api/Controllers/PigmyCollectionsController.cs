@@ -2277,10 +2277,7 @@ namespace Bhisi.Api.Controllers
                 return BadRequest(new { message = "अवैध पिग्मी पावती आयडी." });
             }
 
-            if (string.IsNullOrWhiteSpace(reason) || reason.Trim().Length < 5)
-            {
-                return BadRequest(new { message = "पावती डिलीट करण्यासाठी किमान ५ अक्षरांचे स्पष्ट कारण नमूद करणे बंधनकारक आहे." });
-            }
+            string effectiveReason = string.IsNullOrWhiteSpace(reason) ? "Direct hard delete" : reason.Trim();
 
             // Guard 1: Role Authorization (Admin / SuperAdmin / Manager / HO only)
             if (User?.Identity?.IsAuthenticated == true)
@@ -2511,7 +2508,7 @@ namespace Bhisi.Api.Controllers
                         ReversedAmount = reversedAmount,
                         DeletedTransactionsCount = deletedTxCount,
                         HealedDriftCount = healedDriftCount,
-                        Reason = reason.Trim()
+                        Reason = effectiveReason
                     }),
                     Status = "Success"
                 });

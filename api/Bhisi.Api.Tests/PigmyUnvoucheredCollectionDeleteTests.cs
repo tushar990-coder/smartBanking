@@ -144,7 +144,7 @@ namespace Bhisi.Api.Tests
             var controller = new PigmyCollectionsController(db);
             AttachAdmin(controller);
 
-            var result = await controller.DeleteUnvoucheredCollection(6358, "चुकीची बिना-व्हाउचर पावती रद्द केली");
+            var result = await controller.DeleteUnvoucheredCollection(6358);
 
             var ok = Assert.IsType<OkObjectResult>(result);
             Assert.NotNull(ok.Value);

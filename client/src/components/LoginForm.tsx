@@ -12,10 +12,12 @@ import {
   Eye, 
   EyeOff, 
   Sparkles,
-  AlertCircle 
+  AlertCircle,
+  Fingerprint
 } from 'lucide-react';
 import CbsDateInput from './common/CbsDateInput';
 import { consumeAutoLogoutNotice } from '../utils/authStorage';
+import { isBiometricSupported, loginWithFingerprint } from '../utils/webauthn';
 
 export default function LoginForm() {
   const { login } = useAuth();
@@ -44,6 +46,12 @@ export default function LoginForm() {
   const [error, setError] = useState('');
   const [autoLogoutNotice, setAutoLogoutNotice] = useState<boolean>(() => consumeAutoLogoutNotice());
   const [loading, setLoading] = useState(false);
+  const [biometricAvailable, setBiometricAvailable] = useState(false);
+  const [biometricLoading, setBiometricLoading] = useState(false);
+
+  useEffect(() => {
+    isBiometricSupported().then(setBiometricAvailable).catch(() => setBiometricAvailable(false));
+  }, []);
   const cachedSansthaName = typeof window !== 'undefined' ? (localStorage.getItem('cbs_sanstha_name') || '') : '';
 
   const getLocalTodayIso = (): string => {
@@ -312,6 +320,46 @@ export default function LoginForm() {
       }
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleFingerprintLogin = async () => {
+    setError('');
+    setAutoLogoutNotice(false);
+
+    if (!formData.username.trim()) {
+      setError('कृपया फिंगरप्रिंट लॉगिनसाठी युझर आयडी प्रविष्ट करा.');
+      return;
+    }
+
+    const currentFy = financialYears.find(f =>
+      (f.financialYearID ?? f.financialYearId ?? f.FinancialYearID)?.toString() === formData.financialYearID
+    );
+    const dateErr = validateBusinessDate(formData.businessDate, currentFy, branchDateInfo?.lastClosedDate);
+    if (dateErr) {
+      setError(dateErr);
+      setDateWarning(dateErr);
+      return;
+    }
+
+    if (dateWarning) {
+      setError(dateWarning);
+      return;
+    }
+
+    setBiometricLoading(true);
+    try {
+      const data = await loginWithFingerprint({
+        username: formData.username.trim(),
+        branchID: parseInt(formData.branchID || '1', 10),
+        financialYearID: parseInt(formData.financialYearID || '1', 10),
+        businessDate: formData.businessDate ? formData.businessDate.split('T')[0] : ''
+      });
+      login(data);
+    } catch (err: any) {
+      setError(err?.message || 'फिंगरप्रिंट लॉगिन अयशस्वी झाले. कृपया पासवर्डने लॉगिन करा.');
+    } finally {
+      setBiometricLoading(false);
     }
   };
 
@@ -700,6 +748,21 @@ export default function LoginForm() {
                   </>
                 )}
               </button>
+
+              {biometricAvailable && (
+                <button
+                  type="button"
+                  onClick={handleFingerprintLogin}
+                  disabled={loading || biometricLoading || Boolean(dateWarning)}
+                  className="mt-2 w-full py-2 px-4 rounded-2xl font-bold text-xs text-[#5A1A14] bg-amber-50/90 hover:bg-amber-100 border border-amber-300/90 flex items-center justify-center gap-2 cursor-pointer transition-all disabled:opacity-60 disabled:cursor-not-allowed shadow-2xs"
+                  title="पासवर्ड न टाकता फिंगरप्रिंटने लॉगिन करा"
+                >
+                  <Fingerprint size={15} className={`text-[#B44814] ${biometricLoading ? 'animate-pulse' : ''}`} />
+                  <span>
+                    {biometricLoading ? 'फिंगरप्रिंट तपासत आहे...' : 'फिंगरप्रिंटने लॉगिन करा (Passwordless)'}
+                  </span>
+                </button>
+              )}
             </div>
           </form>
 

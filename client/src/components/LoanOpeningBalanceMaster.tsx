@@ -1891,7 +1891,7 @@ export default function LoanOpeningBalanceMaster() {
                 />
               </div>
               <div className="lg:col-span-1 sm:col-span-1">
-                <label className={labelClass}>कर्ज खाते क्र. (Auto) <span className="text-red-500">*</span></label>
+                <label className={labelClass}>कर्ज खाते क्र. <span className="text-red-500">*</span></label>
                 <input 
                   type="text" 
                   name="loanAccountNo" 
@@ -1931,25 +1931,9 @@ export default function LoanOpeningBalanceMaster() {
 
           {/* Section 2: Loan Terms */}
           <div className="bg-white p-3 rounded-sm shadow-xs border border-gray-200 border-t-2 border-primary">
-            <div className="flex flex-wrap items-center justify-between border-b border-gray-200 pb-1.5 mb-2.5 gap-2">
-              <div className="flex items-center gap-1.5">
-                <CreditCard className="w-4 h-4 text-primary" />
-                <h2 className="text-xs font-bold text-primary">२. कर्ज व परतफेड माहिती (Loan Terms)</h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowInstallmentModal(true)}
-                className="bg-orange-50 hover:bg-orange-100 text-[#9A3412] border border-amber-200 px-3 py-1 rounded-sm text-xs font-bold flex items-center gap-1.5 shadow-2xs transition-all cursor-pointer"
-                title="हप्ता परतफेड वेळापत्रक व हप्ता चार्ट पहा"
-              >
-                <Scale className="w-3.5 h-3.5 text-[#B44814]" />
-                <span>📊 हप्ता चार्ट पहा (Installment Chart)</span>
-                {installmentChart.length > 0 && (
-                  <span className="bg-[#B44814] text-white text-[10px] px-1.5 py-0.2 rounded-full font-mono font-bold">
-                    {installmentChart.length} हप्ते
-                  </span>
-                )}
-              </button>
+            <div className="flex items-center gap-1.5 border-b border-gray-200 pb-1.5 mb-2.5">
+              <CreditCard className="w-4 h-4 text-primary" />
+              <h2 className="text-xs font-bold text-primary">२. कर्ज व परतफेड माहिती (Loan Terms)</h2>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-x-2.5 gap-y-2.5">
               <div>
@@ -1958,10 +1942,7 @@ export default function LoanOpeningBalanceMaster() {
               </div>
               <div>
                 <label className={labelClass}>कर्ज वाटप रक्कम (₹) *</label>
-                <input type="number" step="0.01" name="disbursedAmount" value={formData.disbursedAmount} onChange={handleChange} onFocus={(e) => e.target.select()} className={`${inputClass} font-bold text-[#4A1410] bg-orange-50/40 border-amber-300`} placeholder="0.00" title="प्रत्यक्ष वाटप केलेली रक्कम (पहिलाच टप्पा वाटप झाला असल्यास ३१/०३ पर्यंतची प्रत्यक्ष वाटप रक्कम भरा, म्हणजे उर्वरित टप्पा नवीन वर्षात वाटप करता येईल)" />
-                <span className="block text-[9.5px] text-[#7A5045] mt-0.5 leading-tight">
-                  टप्प्याचे कर्ज असल्यास ३१/०३ पर्यंत झालेले प्रत्यक्ष वाटप भरा (पुढील टप्पा नवीन वर्षात वाटप करता येईल)
-                </span>
+                <input type="number" step="0.01" name="disbursedAmount" value={formData.disbursedAmount} onChange={handleChange} onFocus={(e) => e.target.select()} className={`${inputClass} font-bold text-[#4A1410] bg-orange-50/40 border-amber-300`} placeholder="0.00" title="प्रत्यक्ष वाटप केलेली रक्कम (टप्प्याचे कर्ज असल्यास ३१/०३ पर्यंतची प्रत्यक्ष वाटप रक्कम भरा)" />
               </div>
               <div>
                 <label className={labelClass}>कर्ज वाटप दिनांक *</label>
@@ -1998,26 +1979,7 @@ export default function LoanOpeningBalanceMaster() {
                 />
               </div>
               <div>
-                <div className="flex items-center justify-between gap-1">
-                  <label className={labelClass}>
-                    हप्ता रक्कम
-                    {isInstAmountEdited && (
-                      <span className="ml-1 text-[9px] font-bold text-purple-700 bg-purple-100 border border-purple-200 px-1 rounded">
-                        मॅन्युअल
-                      </span>
-                    )}
-                  </label>
-                  {isInstAmountEdited && (
-                    <button
-                      type="button"
-                      onClick={handleResetInstAmount}
-                      title="सिस्टीमनुसार ऑटो हप्ता पुन्हा मोजा"
-                      className="text-[9.5px] font-bold text-primary hover:underline cursor-pointer mb-0.5"
-                    >
-                      🔄 ऑटो करा
-                    </button>
-                  )}
-                </div>
+                <label className={labelClass}>हप्ता रक्कम</label>
                 <input 
                   type="number" 
                   step="0.01" 
@@ -2025,11 +1987,7 @@ export default function LoanOpeningBalanceMaster() {
                   value={formData.installmentAmount} 
                   onChange={handleChange} 
                   onFocus={(e) => e.target.select()} 
-                  className={`${inputClass} font-bold font-mono ${
-                    isInstAmountEdited
-                      ? 'bg-purple-50/70 text-purple-900 border-purple-300 focus:border-purple-500'
-                      : 'bg-amber-50/70 text-primary'
-                  }`} 
+                  className={`${inputClass} font-bold font-mono bg-amber-50/70 text-primary`} 
                   placeholder="0.00" 
                 />
               </div>
@@ -2053,14 +2011,9 @@ export default function LoanOpeningBalanceMaster() {
               
               {/* Card A: मुद्दल शिल्लक तपशील (Principal Breakdown) */}
               <div className="bg-emerald-50/30 p-3 rounded-sm shadow-xs border border-emerald-200">
-                  <div className="flex items-center justify-between border-b border-emerald-200 pb-1.5 mb-2.5">
-                    <div className="flex items-center gap-1.5">
-                      <Coins className="w-4 h-4 text-emerald-700" />
-                      <h2 className="text-xs font-bold text-emerald-800">३. मुद्दल शिल्लक तपशील (Principal Balances)</h2>
-                    </div>
-                    <span className="text-[10px] bg-emerald-100 text-emerald-800 font-bold px-2 py-0.5 rounded-full border border-emerald-300">
-                      मूळ मुद्दल + समाविष्ट व्याज
-                    </span>
+                  <div className="flex items-center gap-1.5 border-b border-emerald-200 pb-1.5 mb-2.5">
+                    <Coins className="w-4 h-4 text-emerald-700" />
+                    <h2 className="text-xs font-bold text-emerald-800">३. मुद्दल शिल्लक तपशील (Principal Balances)</h2>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -2075,14 +2028,14 @@ export default function LoanOpeningBalanceMaster() {
                             onFocus={(e) => e.target.select()} 
                             className={`${inputClass} font-bold text-emerald-800 ${isEditing ? 'bg-slate-100' : ''}`} 
                             placeholder="0.00" 
+                            title="व्याजाव्यतिरिक्त खरी बाकी मुद्दल"
                             required 
                             disabled={isEditing} 
                           />
-                          <div className="text-[10px] text-gray-500 mt-0.5">व्याजाव्यतिरिक्त खरी बाकी मुद्दल</div>
                       </div>
 
                       <div>
-                          <label className={labelClass}>मुद्दलात समाविष्ट व्याज (Capitalized Interest)</label>
+                          <label className={labelClass}>मुद्दलात समाविष्ट व्याज (Capitalized Int.)</label>
                           <input 
                             type="number" 
                             step="0.01" 
@@ -2092,13 +2045,13 @@ export default function LoanOpeningBalanceMaster() {
                             onFocus={(e) => e.target.select()} 
                             className={`${inputClass} font-bold text-[#7C2418] bg-amber-50/40 border-amber-300`} 
                             placeholder="0.00" 
+                            title="जुन्या सॉफ्टवेअरमधून मुद्दलात चढवलेले व्याज"
                             disabled={isEditing} 
                           />
-                          <div className="text-[10px] text-[#9A3412] mt-0.5">जुन्या सॉफ्टवेअरमधून मुद्दलात चढवलेले व्याज</div>
                       </div>
 
                       <div>
-                          <label className={labelClass}>एकूण मुद्दल बाकी (Total Principal) <span className="text-emerald-700 font-normal">(स्वयंचलित)</span></label>
+                          <label className={labelClass}>एकूण मुद्दल बाकी (Total Principal)</label>
                           <input 
                             type="number" 
                             step="0.01" 
@@ -2126,10 +2079,10 @@ export default function LoanOpeningBalanceMaster() {
                             onChange={handleChange} 
                             max={cutoffDate} 
                             className={`${inputClass} ${isEditing ? 'bg-slate-100' : ''}`} 
+                            title="आरंभिक शिल्लक नोंद दिनांक"
                             required 
                             disabled={isEditing} 
                           />
-                          <div className="text-[10px] text-gray-500 mt-0.5">आरंभिक शिल्लक नोंद दिनांक</div>
                       </div>
                   </div>
 
@@ -2156,29 +2109,14 @@ export default function LoanOpeningBalanceMaster() {
 
               {/* Card B: व्याज व तरतूद विभाग (Interest & NPA Provision) */}
               <div className="bg-amber-50/30 p-3 rounded-sm shadow-xs border border-amber-200">
-                  <div className="flex items-center justify-between border-b border-amber-200 pb-1.5 mb-2.5">
-                    <div className="flex items-center gap-1.5">
-                      <Wallet className="w-4 h-4 text-amber-700" />
-                      <h2 className="text-xs font-bold text-amber-900">४. व्याज व तरतूद विभाग (Interest & Provision)</h2>
-                    </div>
-                    <span className="text-[10px] bg-amber-100 text-amber-800 font-bold px-2 py-0.5 rounded-full border border-amber-300">
-                      येणे व्याज + NPA तरतूद
-                    </span>
+                  <div className="flex items-center gap-1.5 border-b border-amber-200 pb-1.5 mb-2.5">
+                    <Wallet className="w-4 h-4 text-amber-700" />
+                    <h2 className="text-xs font-bold text-amber-900">४. व्याज व तरतूद विभाग (Interest & Provision)</h2>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <div>
-                          <div className="flex items-center justify-between">
-                            <label className={labelClass}>चालू येणे व्याज बाकी (Interest)</label>
-                            <button
-                              type="button"
-                              onClick={() => calculateAccurateInterest(true)}
-                              className="text-[10px] text-primary hover:underline font-bold flex items-center gap-0.5 cursor-pointer"
-                              title="बँकिंग सूत्रानुसार व्याज पुन्हा मोजा"
-                            >
-                              ⚡ स्वयं गणना
-                            </button>
-                          </div>
+                          <label className={labelClass}>चालू येणे व्याज बाकी (Interest)</label>
                           <input 
                             ref={interestBalanceInputRef}
                             type="number" 
@@ -2190,11 +2128,6 @@ export default function LoanOpeningBalanceMaster() {
                             className={`${inputClass} font-bold text-amber-900 ${isEditing ? 'border-primary bg-amber-50/40' : ''}`} 
                             placeholder="0.00" 
                           />
-                          {formData.openingDate && formData.maturityDate && new Date(formData.openingDate) > new Date(formData.maturityDate) && (
-                            <div className="text-[10px] text-[#9A3412] font-semibold mt-0.5">
-                              ℹ️ मुदत संपल्यानंतरचे थकीत व्याज समाविष्ट
-                            </div>
-                          )}
                       </div>
 
                       <div>
@@ -2208,12 +2141,12 @@ export default function LoanOpeningBalanceMaster() {
                             onFocus={(e) => e.target.select()} 
                             className={inputClass} 
                             placeholder="0.00" 
+                            title="मुदतबाह्य दंडात्मक/अतिरिक्त व्याज"
                           />
-                          <div className="text-[10px] text-gray-500 mt-0.5">मुदतबाह्य दंडात्मक/अतिरिक्त व्याज</div>
                       </div>
 
                       <div>
-                          <label className={labelClass}>थकीत व्याज तरतूद/अनामत (Interest Provision)</label>
+                          <label className={labelClass}>थकीत व्याज तरतूद (Interest Provision)</label>
                           <input 
                             type="number" 
                             step="0.01" 
@@ -2223,12 +2156,12 @@ export default function LoanOpeningBalanceMaster() {
                             onFocus={(e) => e.target.select()} 
                             className={`${inputClass} font-bold text-purple-900 bg-purple-50/40 border-purple-300`} 
                             placeholder="0.00" 
+                            title="NPA खात्यांसाठी राखीव व्याज तरतूद (Suspense)"
                           />
-                          <div className="text-[10px] text-purple-700 mt-0.5">NPA खात्यांसाठी राखीव व्याज तरतूद (Suspense)</div>
                       </div>
 
                       <div>
-                          <label className={labelClass}>आरंभिक NPA वर्गवारी (Asset Classification)</label>
+                          <label className={labelClass}>आरंभिक NPA वर्गवारी (Asset Class)</label>
                           <select 
                             name="initialNpaClassification" 
                             value={formData.initialNpaClassification} 
@@ -2248,7 +2181,6 @@ export default function LoanOpeningBalanceMaster() {
                             <option value="Doubtful-3">संशयास्पद ३ (Doubtful D3 NPA)</option>
                             <option value="Loss">बुडीत (Loss Asset)</option>
                           </select>
-                          <div className="text-[10px] text-gray-500 mt-0.5">सुरुवातीची कर्ज मालमत्ता वर्गवारी</div>
                       </div>
                   </div>
 
@@ -2304,17 +2236,6 @@ export default function LoanOpeningBalanceMaster() {
                           </span>
                         )}
                       </button>
-                    );
-                  })()}
-
-                  {(() => {
-                    const curRate = safeArray(loanRates).find(r => r.loanRateID.toString() === formData.loanRateID);
-                    const isDepScheme = curRate && ['FixedDeposit', 'PigmyDeposit', 'RecurringDeposit', 'SavingDeposit'].includes(curRate.collateralCategory || '');
-                    if (!isDepScheme) return null;
-                    return (
-                      <span className="text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-300 rounded px-2 py-0.5 font-medium flex items-center gap-1 shadow-2xs">
-                        <span>ℹ️ {curRate?.isCollateralMandatoryForOpeningBalance ? '⚠️ तारण अनिवार्य' : '✅ तारण ऐच्छिक (नंतरही जोडता येईल)'}</span>
-                      </span>
                     );
                   })()}
 

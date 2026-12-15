@@ -934,7 +934,7 @@ function App() {
         
         {/* Vouchers & Accounting */}
         {activeTab === 'vouchers' && <VoucherDashboard onNavigate={handleNavigate} />}
-        {activeTab === 'voucher' && <VoucherMaster onNavigate={handleNavigate} />}
+        {activeTab === 'voucher' && <VoucherMaster key={`voucher-${navKey}`} onNavigate={handleNavigate} />}
         {(activeTab === 'voucher-posting' || activeTab === 'voucher-approval') && <VoucherPosting onNavigate={handleNavigate} />}
 
         {/* Cash Management & Cashier Window */}

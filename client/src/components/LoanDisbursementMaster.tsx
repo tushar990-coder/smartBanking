@@ -14,7 +14,7 @@ import LoanDistributionListModal from './LoanDistributionListModal';
 import CashLedgerReflectBadge from './common/CashLedgerReflectBadge';
 import BankLedgerSelect from './common/BankLedgerSelect';
 import { filterBankAccountLedgers } from '../utils/bankLedgerUtils';
-import { getCachedMasterData } from '../utils/apiCache';
+import { getCachedMasterData, setCachedMasterData } from '../utils/apiCache';
 import { useAuth } from '../context/AuthContext';
 import { isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
@@ -78,6 +78,7 @@ interface LoanApplication {
     disbursementCount?: number;
     disbursementStatus?: string;
     linkedLoanAccountID?: number;
+    memberShareBalance?: number;
     loanRate?: {
         loanRateID: number;
         loanType: string;
@@ -123,6 +124,7 @@ interface LoanAccount {
     pendingSanctionedAmount?: number;
     existingTrancheCount?: number;
     nextTrancheNo?: number;
+    memberShareBalance?: number;
     customerName?: string;
     cifNo?: string;
     loanDisbursements?: any[];
@@ -334,9 +336,15 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
 
     const fetchNextShareConfig = async () => {
         try {
+            const cached = getCachedMasterData<any>('/api/ShareAccounts/NextShareConfig');
+            if (cached) {
+                setNextShareConfig(cached);
+                return;
+            }
             const res = await axios.get('/api/ShareAccounts/NextShareConfig');
             if (res.data) {
                 setNextShareConfig(res.data);
+                setCachedMasterData('/api/ShareAccounts/NextShareConfig', res.data, 300000);
             }
         } catch (e) {
             console.error(e);
@@ -452,7 +460,10 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
             }));
             
             setIsShareManuallyEdited(false);
-            fetchCustomerShareBalance(draftApplication.customerID || draftApplication.customer?.customerID);
+            fetchCustomerShareBalance(
+                draftApplication.customerID || draftApplication.customer?.customerID,
+                draftApplication.memberShareBalance
+            );
 
             setNewAccountData({
                 loanAccountID: Number((draftApplication as any).linkedLoanAccountID) || 0,
@@ -509,7 +520,10 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
             setIsShareManuallyEdited(true);
             setDeductions(deds);
 
-            fetchCustomerShareBalance(draftApplication.customerID || draftApplication.customer?.customerID);
+            fetchCustomerShareBalance(
+                draftApplication.customerID || draftApplication.customer?.customerID,
+                draftApplication.memberShareBalance
+            );
 
             setNewAccountData({
                 loanAccountID: editingDisbursement.loanAccountID,
@@ -738,19 +752,35 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
         try {
             const bId = targetBranchId ?? selectedBranchId;
             if (branches.length === 0) {
-                axios.get('/api/Branches')
-                    .then(res => setBranches(res.data || []))
-                    .catch(err => console.error(err));
+                const cachedBranches = getCachedMasterData<any[]>('/api/Branches');
+                if (cachedBranches && cachedBranches.length > 0) {
+                    setBranches(cachedBranches);
+                } else {
+                    axios.get('/api/Branches')
+                        .then(res => {
+                            const data = res.data || [];
+                            setBranches(data);
+                            setCachedMasterData('/api/Branches', data, 300000);
+                        })
+                        .catch(err => console.error(err));
+                }
             }
 
             if (allLedgers.length === 0) {
-                axios.get('/api/Ledgers')
-                    .then(res => {
-                        const data = res.data || [];
-                        setBankLedgers(filterBankAccountLedgers(data));
-                        setAllLedgers(data);
-                    })
-                    .catch(err => console.error(err));
+                const cachedLedgers = getCachedMasterData<any[]>('/api/Ledgers');
+                if (cachedLedgers && cachedLedgers.length > 0) {
+                    setBankLedgers(filterBankAccountLedgers(cachedLedgers));
+                    setAllLedgers(cachedLedgers);
+                } else {
+                    axios.get('/api/Ledgers')
+                        .then(res => {
+                            const data = res.data || [];
+                            setBankLedgers(filterBankAccountLedgers(data));
+                            setAllLedgers(data);
+                            setCachedMasterData('/api/Ledgers', data, 300000);
+                        })
+                        .catch(err => console.error(err));
+                }
             }
 
             const appRes = await axios.get(
@@ -775,27 +805,45 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
         }
     };
 
-    // Lazy load SavingAccounts only when paymentMode is Saving Transfer
+    // Lazy load SavingAccounts only when paymentMode is Saving Transfer (branch-scoped + cached)
+    const [savingAccountsLoadedBranchId, setSavingAccountsLoadedBranchId] = useState<number | null>(null);
     useEffect(() => {
-        if (formData.paymentMode === 'Saving Transfer' && savingAccounts.length === 0) {
-            axios.get('/api/SavingAccounts')
-                .then(res => setSavingAccounts(res.data || []))
-                .catch(err => console.error(err));
-        }
-    }, [formData.paymentMode, savingAccounts.length]);
+        if (formData.paymentMode !== 'Saving Transfer') return;
+        const targetBranch = selectedBranchId || 0;
+        if (savingAccountsLoadedBranchId === targetBranch && savingAccounts.length > 0) return;
 
-    const fetchCustomerShareBalance = async (customerId?: number) => {
-        if (!customerId) return;
+        const url = targetBranch > 0 ? `/api/SavingAccounts?branchId=${targetBranch}` : '/api/SavingAccounts';
+        const cached = getCachedMasterData<any[]>(url);
+        if (cached && cached.length > 0) {
+            setSavingAccounts(cached);
+            setSavingAccountsLoadedBranchId(targetBranch);
+            return;
+        }
+
+        axios.get(url)
+            .then(res => {
+                const list = Array.isArray(res.data) ? res.data : [];
+                setSavingAccounts(list);
+                setSavingAccountsLoadedBranchId(targetBranch);
+                setCachedMasterData(url, list, 120000);
+            })
+            .catch(err => console.error(err));
+    }, [formData.paymentMode, selectedBranchId, savingAccountsLoadedBranchId, savingAccounts.length]);
+
+    const fetchCustomerShareBalance = async (customerId?: number, preloadedBalance?: number | null) => {
+        if (!customerId) {
+            setMemberShareBalance(0);
+            return;
+        }
+        // Use pre-fetched share balance from pending-tranches / pending-disbursements (0 HTTP calls!)
+        if (preloadedBalance !== undefined && preloadedBalance !== null && !Number.isNaN(Number(preloadedBalance))) {
+            setMemberShareBalance(Number(preloadedBalance));
+            return;
+        }
         try {
-            // Strict Customer-First: exclusively query Customer360
-            const res = await axios.get(`/api/Reports/Customer360/${customerId}`);
-            if (res.data && res.data.profile && res.data.profile.shareCapital !== undefined) {
-                setMemberShareBalance(res.data.profile.shareCapital);
-            } else if (res.data && res.data.portfolio && res.data.portfolio.shares) {
-                setMemberShareBalance(res.data.portfolio.shares.balance || 0);
-            } else {
-                setMemberShareBalance(0);
-            }
+            // Ultra-fast lightweight endpoint (< 10ms) instead of heavy Customer360
+            const res = await axios.get(`/api/ShareAccounts/customer-balance/${customerId}`);
+            setMemberShareBalance(Number(res.data?.shareCapital) || 0);
         } catch (err) {
             console.error("Error fetching share balance:", err);
             setMemberShareBalance(0);
@@ -825,6 +873,9 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
         setDeductions(prev => {
             const existingShareIndex = prev.findIndex(d => Number(d.ledgerID) === Number(shareCapitalLedger.ledgerID));
             if (existingShareIndex !== -1) {
+                if (Number(prev[existingShareIndex].amount) === calculatedShare) {
+                    return prev; // Avoid redundant re-render when share amount is unchanged
+                }
                 const next = [...prev];
                 next[existingShareIndex] = { ...next[existingShareIndex], amount: calculatedShare };
                 return next;
@@ -835,15 +886,18 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
         });
     }, [sharePercent, formData.disbursementAmount, memberShareBalance, shareCapitalLedger, nextShareConfig.faceValue, nextShareConfig.requireMultipleOfFaceValue, isShareManuallyEdited, isPassingMode, editingId]);
 
-    // Recalculate net amount whenever deductions or disbursement amount changes
+    // Recalculate net amount whenever deductions or disbursement amount changes (with no-op bailout)
     useEffect(() => {
         const totalDeductions = Array.isArray(deductions) ? deductions.reduce((sum, d) => sum + (parseFloat(d.amount as any) || 0), 0) : 0;
         const disburseAmt = parseFloat(formData.disbursementAmount as any) || 0;
-        setFormData(prev => ({
-            ...prev,
-            disbursementAmount: disburseAmt,
-            netAmountPaid: Math.max(0, disburseAmt - totalDeductions)
-        }));
+        const nextNet = Math.max(0, disburseAmt - totalDeductions);
+        setFormData(prev => {
+            if (prev.netAmountPaid === nextNet) return prev;
+            return {
+                ...prev,
+                netAmountPaid: nextNet
+            };
+        });
     }, [deductions, formData.disbursementAmount]);
 
     const getCurrentApplicantCustomerId = () => {
@@ -921,6 +975,7 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
         let sancAmount = 0;
         let memberId = 0;
         let customerId = 0;
+        let preloadedShareBal: number | null | undefined = undefined;
         let alreadyDisb = 0;
         let pendingLimit = 0;
         let trancheNo = 1;
@@ -946,6 +1001,7 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                 sancAmount = resolveAppSanctionedAmount(app);
                 memberId = app.memberID || 0;
                 customerId = app.customerID || app.customer?.customerID || 0;
+                preloadedShareBal = app.memberShareBalance;
                 
                 alreadyDisb = app.totalDisbursedAmount || 0;
                 pendingLimit = app.pendingSanctionedAmount !== undefined ? app.pendingSanctionedAmount : Math.max(0, sancAmount - alreadyDisb);
@@ -1006,6 +1062,7 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                 sancAmount = acc.sanctionedAmount;
                 memberId = acc.memberID || 0;
                 customerId = acc.customerID || acc.customer?.customerID || 0;
+                preloadedShareBal = acc.memberShareBalance;
                 
                 if (acc.alreadyDisbursedAmount !== undefined && acc.pendingSanctionedAmount !== undefined) {
                     alreadyDisb = acc.alreadyDisbursedAmount;
@@ -1066,7 +1123,7 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
         }
 
         setIsShareManuallyEdited(false);
-        fetchCustomerShareBalance(customerId);
+        fetchCustomerShareBalance(customerId, preloadedShareBal);
         setDeductions([]);
     };
 
@@ -1671,54 +1728,62 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
 
     const currentApplicantCustomerId = getCurrentApplicantCustomerId();
     const effectiveLoanBranchId = getEffectiveLoanBranchId();
-    const isApplicantSaving = (s: any) => {
-        if (currentApplicantCustomerId && s.customerID === currentApplicantCustomerId) return true;
-        return false;
-    };
-    const isSameBranchEligibleSaving = (s: any) => {
-        if (isPassingMode && formData.transferToSavingAccountNo && s.accountNo === formData.transferToSavingAccountNo) {
-            return true;
+
+    const { applicantSavingAccounts, otherSavingAccounts, savingAccountOptions } = useMemo(() => {
+        const isApplicantSaving = (s: any) =>
+            Boolean(currentApplicantCustomerId && s.customerID === currentApplicantCustomerId);
+
+        const isSameBranchEligibleSaving = (s: any) => {
+            if (isPassingMode && formData.transferToSavingAccountNo && s.accountNo === formData.transferToSavingAccountNo) {
+                return true;
+            }
+            const activeOk = s.status === 'Active' || !s.status;
+            const branchOk = !effectiveLoanBranchId || !s.branchID || s.branchID === effectiveLoanBranchId;
+            return activeOk && branchOk;
+        };
+
+        const formatSavingOption = (s: any, isApplicant: boolean): SearchableSelectOption => {
+            const oldAcc = (s.oldAccountNo || s.legacyAccountNumber || s.previousAccountNo || '').toString().trim();
+            const custName = (s.customerName || s.customerNameEng || s.memberName || (s.customer ? `${s.customer.firstName || ''} ${s.customer.lastName || ''}`.trim() : '') || 'खातेदार').trim();
+            const balance = (Number(s.currentBalance) || 0).toLocaleString('en-IN');
+            const rawAcc = (s.accountNo || '').toString().trim();
+            const formattedAcc = (s.formattedAccountNo || rawAcc).toString().trim();
+
+            const oldTag = oldAcc ? ` (जुना: ${oldAcc})` : '';
+            const label = `${formattedAcc}${oldTag} - ${custName} (₹${balance})`;
+
+            const subParts: string[] = [];
+            if (oldAcc) subParts.push(`जुना खा. क्र.: ${oldAcc}`);
+            if (s.cifNo) subParts.push(`CIF: ${s.cifNo}`);
+            subParts.push(`शिल्लक: ₹${balance}`);
+            if (s.mobileNo) subParts.push(`मो.: ${s.mobileNo}`);
+
+            return {
+                value: rawAcc,
+                label,
+                subLabel: subParts.join(' | '),
+                badge: isApplicant ? '⭐ अर्जदार' : (oldAcc ? `जुना: ${oldAcc}` : undefined),
+                badgeColor: isApplicant ? 'emerald' : 'amber'
+            };
+        };
+
+        const appAccs: any[] = [];
+        const othAccs: any[] = [];
+        for (const s of savingAccounts) {
+            if (!isSameBranchEligibleSaving(s)) continue;
+            if (isApplicantSaving(s)) appAccs.push(s);
+            else othAccs.push(s);
         }
-        const activeOk = s.status === 'Active' || !s.status;
-        const branchOk = !effectiveLoanBranchId || !s.branchID || s.branchID === effectiveLoanBranchId;
-        return activeOk && branchOk;
-    };
-
-    const applicantSavingAccounts = savingAccounts.filter(s => isApplicantSaving(s) && isSameBranchEligibleSaving(s));
-    const otherSavingAccounts = savingAccounts.filter(s => !isApplicantSaving(s) && isSameBranchEligibleSaving(s));
-
-    const formatSavingOption = (s: any, isApplicant: boolean): SearchableSelectOption => {
-        const oldAcc = (s.oldAccountNo || s.legacyAccountNumber || s.previousAccountNo || '').toString().trim();
-        const custName = (s.customerName || s.customerNameEng || s.memberName || (s.customer ? `${s.customer.firstName || ''} ${s.customer.lastName || ''}`.trim() : '') || 'खातेदार').trim();
-        const balance = (Number(s.currentBalance) || 0).toLocaleString('en-IN');
-        const rawAcc = (s.accountNo || '').toString().trim();
-        const formattedAcc = (s.formattedAccountNo || rawAcc).toString().trim();
-
-        // Label: "00110100000014 (जुना: 102) - आनंद पाटील (शिल्लक: ₹15,200)"
-        const oldTag = oldAcc ? ` (जुना: ${oldAcc})` : '';
-        const label = `${formattedAcc}${oldTag} - ${custName} (₹${balance})`;
-
-        // Sublabel: searchable by old account, CIF, mobile, balance
-        const subParts: string[] = [];
-        if (oldAcc) subParts.push(`जुना खा. क्र.: ${oldAcc}`);
-        if (s.cifNo) subParts.push(`CIF: ${s.cifNo}`);
-        subParts.push(`शिल्लक: ₹${balance}`);
-        if (s.mobileNo) subParts.push(`मो.: ${s.mobileNo}`);
 
         return {
-            value: rawAcc,
-            label,
-            subLabel: subParts.join(' | '),
-            badge: isApplicant ? '⭐ अर्जदार' : (oldAcc ? `जुना: ${oldAcc}` : undefined),
-            badgeColor: isApplicant ? 'emerald' : 'amber'
+            applicantSavingAccounts: appAccs,
+            otherSavingAccounts: othAccs,
+            savingAccountOptions: [
+                ...appAccs.map(s => formatSavingOption(s, true)),
+                ...othAccs.map(s => formatSavingOption(s, false))
+            ]
         };
-    };
-
-    const savingAccountOptions: SearchableSelectOption[] = useMemo(() => {
-        const appOptions = applicantSavingAccounts.map(s => formatSavingOption(s, true));
-        const otherOptions = otherSavingAccounts.map(s => formatSavingOption(s, false));
-        return [...appOptions, ...otherOptions];
-    }, [applicantSavingAccounts, otherSavingAccounts]);
+    }, [savingAccounts, currentApplicantCustomerId, effectiveLoanBranchId, isPassingMode, formData.transferToSavingAccountNo]);
 
     const applicationSelectOptions: SearchableSelectOption[] = useMemo(() => {
         return applications

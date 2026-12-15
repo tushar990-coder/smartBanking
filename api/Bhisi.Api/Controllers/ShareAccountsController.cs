@@ -124,6 +124,59 @@ namespace Bhisi.Api.Controllers
             return (member, cust, null);
         }
 
+        // Ultra-fast read-only share capital balance lookup for Loan Disbursement / Forms (< 10ms, avoids heavy Customer360)
+        // GET: api/ShareAccounts/customer-balance/5
+        [HttpGet("customer-balance/{customerId:int}")]
+        public async Task<IActionResult> GetCustomerShareBalance(int customerId)
+        {
+            if (customerId <= 0)
+            {
+                return Ok(new { customerId, shareCapital = 0m, totalShareCount = 0 });
+            }
+
+            var totals = await _context.ShareAccounts
+                .AsNoTracking()
+                .Where(sa => sa.CustomerID == customerId)
+                .GroupBy(sa => sa.CustomerID)
+                .Select(g => new
+                {
+                    ShareCapital = g.Sum(x => x.TotalShareAmount),
+                    TotalShareCount = g.Sum(x => x.TotalShareCount)
+                })
+                .FirstOrDefaultAsync();
+
+            if (totals == null)
+            {
+                // Fallback via Member link if legacy ShareAccount only had MemberId populated
+                var memIds = await _context.Members
+                    .AsNoTracking()
+                    .Where(m => m.CustomerID == customerId && !m.IsDeleted)
+                    .Select(m => m.MemberID)
+                    .ToListAsync();
+
+                if (memIds.Count > 0)
+                {
+                    totals = await _context.ShareAccounts
+                        .AsNoTracking()
+                        .Where(sa => memIds.Contains(sa.MemberId))
+                        .GroupBy(_ => 1)
+                        .Select(g => new
+                        {
+                            ShareCapital = g.Sum(x => x.TotalShareAmount),
+                            TotalShareCount = g.Sum(x => x.TotalShareCount)
+                        })
+                        .FirstOrDefaultAsync();
+                }
+            }
+
+            return Ok(new
+            {
+                customerId,
+                shareCapital = totals?.ShareCapital ?? 0m,
+                totalShareCount = totals?.TotalShareCount ?? 0
+            });
+        }
+
         // GET: api/ShareAccounts/Member/5 or api/ShareAccounts/Customer/5
         [HttpGet("Member/{memberId}")]
         [HttpGet("ByMember/{memberId}")]

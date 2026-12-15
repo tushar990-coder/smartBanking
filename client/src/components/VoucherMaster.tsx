@@ -177,6 +177,20 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
   
   const userRoleLower = String(user?.roleName || user?.role || '').trim().toLowerCase();
   const isStrictlyCashier = userRoleLower === 'cashier';
+
+  const resolveInitialVoucherTypeFromUrl = (): string => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const raw = (params.get('type') || '').trim().toLowerCase();
+      if (raw === 'payment') return 'Payment';
+      if (raw === 'journal') return isStrictlyCashier ? 'Receipt' : 'Journal';
+      if (raw === 'contra') return isStrictlyCashier ? 'Receipt' : 'Contra';
+      if (raw === 'receipt') return 'Receipt';
+    } catch {
+      // ignore URL parsing errors
+    }
+    return 'Receipt';
+  };
   
   useEffect(() => {
     if (user?.branchID) {
@@ -248,7 +262,7 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
   const [voucherDate, setVoucherDate] = useState(
     user?.businessDate ? user.businessDate.split('T')[0] : new Date().toISOString().split('T')[0]
   );
-  const [voucherType, setVoucherType] = useState('Receipt');
+  const [voucherType, setVoucherType] = useState<string>(() => resolveInitialVoucherTypeFromUrl());
   const [voucherPaymentMode, setVoucherPaymentMode] = useState<'Cash' | 'Bank'>('Cash');
   const [narration, setNarration] = useState('');
   const [details, setDetails] = useState<VoucherDetail[]>([]);
@@ -319,7 +333,11 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
   }, [user?.businessDate, editingVoucherId, isPassingMode]);
 
   useEffect(() => {
-    fetchNextVoucherNo('Receipt', selectedBranchId);
+    const params = new URLSearchParams(window.location.search);
+    const isPassing = params.get('passingMode') === 'true' && Boolean(params.get('voucherId') || params.get('id'));
+    if (!isPassing) {
+      fetchNextVoucherNo(voucherType, selectedBranchId);
+    }
     fetchBranches();
     fetchLedgers();
     fetchSavingControlLedgers();
@@ -995,10 +1013,39 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
   };
 
   useEffect(() => {
-    if (ledgers.length > 0 && details.length === 0 && editingVoucherId === null) {
+    if (ledgers.length === 0 || editingVoucherId !== null || isPassingMode) return;
+
+    if (details.length === 0) {
       initDefaultRowsForType(voucherType, voucherPaymentMode, ledgers, selectedBranchId, branches);
+      return;
     }
-  }, [ledgers, branches]);
+
+    // If branches finished loading after ledgers, ensure locked Cash ledger matches the branch's mapped defaultCashLedgerID
+    if ((voucherType === 'Receipt' || voucherType === 'Payment') && voucherPaymentMode === 'Cash' && branches.length > 0) {
+      const expectedCashLId = getCashLedger(ledgers, selectedBranchId, branches);
+      const lockedIdx = details.findIndex(d => d.isLocked);
+      if (expectedCashLId > 0 && lockedIdx >= 0 && details[lockedIdx].ledgerID !== expectedCashLId) {
+        const sel = ledgers.find(l => l.ledgerID === expectedCashLId);
+        const lockedRowId = details[lockedIdx]._rowId;
+        setDetails(prev =>
+          prev.map((d, idx) =>
+            idx === lockedIdx
+              ? {
+                  ...d,
+                  ledgerID: expectedCashLId,
+                  searchQuery: sel?.ledgerName || '',
+                  accountType: sel?.accountType || '',
+                  ledgerBalance: undefined,
+                  ledgerBalanceType: undefined,
+                  ledgerPath: undefined
+                }
+              : d
+          )
+        );
+        fetchLedgerBalanceAndPath(expectedCashLId, lockedIdx, lockedRowId);
+      }
+    }
+  }, [ledgers, branches, selectedBranchId, voucherType, voucherPaymentMode, editingVoucherId, isPassingMode]);
 
   const handleAddRow = () => {
     let defaultDrCr: 'Dr' | 'Cr' = 'Cr';

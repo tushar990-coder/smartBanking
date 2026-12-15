@@ -174,5 +174,8 @@ namespace Bhisi.Api.Models
 
         [NotMapped]
         public int? LinkedLoanAccountID { get; set; }
+
+        [NotMapped]
+        public decimal? MemberShareBalance { get; set; }
     }
 }

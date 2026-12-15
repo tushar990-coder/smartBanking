@@ -418,6 +418,35 @@ namespace Bhisi.Api.Controllers
                 await EnrichApplicationDisbursementStatus(list, sessionCutoffEnd);
 
                 var pendingList = list.Where(a => a.PendingSanctionedAmount > 0).ToList();
+
+                // Batch-fetch customer share balances in 1 lightweight SQL query so frontend avoids heavy Customer360 call
+                var pendingCustIds = pendingList
+                    .Where(a => a.CustomerID.HasValue && a.CustomerID.Value > 0)
+                    .Select(a => a.CustomerID!.Value)
+                    .Distinct()
+                    .ToList();
+                if (pendingCustIds.Count > 0)
+                {
+                    var shareMap = await _context.ShareAccounts
+                        .AsNoTracking()
+                        .Where(sa => pendingCustIds.Contains(sa.CustomerID))
+                        .GroupBy(sa => sa.CustomerID)
+                        .Select(g => new { CustomerID = g.Key, Total = g.Sum(x => x.TotalShareAmount) })
+                        .ToDictionaryAsync(x => x.CustomerID, x => x.Total);
+
+                    foreach (var app in pendingList)
+                    {
+                        if (app.CustomerID.HasValue && shareMap.TryGetValue(app.CustomerID.Value, out var bal))
+                        {
+                            app.MemberShareBalance = bal;
+                        }
+                        else
+                        {
+                            app.MemberShareBalance = 0m;
+                        }
+                    }
+                }
+
                 return Ok(pendingList);
             }
             catch (Exception ex)

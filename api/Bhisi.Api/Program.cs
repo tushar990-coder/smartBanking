@@ -276,6 +276,7 @@ try
     builder.Services.AddSingleton<Bhisi.Api.Services.ILicenseService, Bhisi.Api.Services.LicenseService>();
     builder.Services.AddScoped<Bhisi.Api.Services.ISystemUpdateService, Bhisi.Api.Services.SystemUpdateService>();
     builder.Services.AddScoped<Bhisi.Api.Services.VoucherRollbackAndDeleteService>();
+    builder.Services.AddHttpClient<Bhisi.Api.Services.IMindspaceCrmSupportSyncService, Bhisi.Api.Services.MindspaceCrmSupportSyncService>();
 
     // Configure CORS for React client
     builder.Services.AddCors(options =>

@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Bhisi.Api.Data;
 using Bhisi.Api.Models;
+using Bhisi.Api.Services;
 
 namespace Bhisi.Api.Controllers
 {
@@ -19,10 +20,12 @@ namespace Bhisi.Api.Controllers
     public class SupportTicketsController : ControllerBase
     {
         private readonly AppDbContext _context;
+        private readonly IMindspaceCrmSupportSyncService _crmSync;
 
-        public SupportTicketsController(AppDbContext context)
+        public SupportTicketsController(AppDbContext context, IMindspaceCrmSupportSyncService crmSync)
         {
             _context = context;
+            _crmSync = crmSync;
         }
 
         // GET: api/SupportTickets?branchId=1&status=OPEN
@@ -68,6 +71,9 @@ namespace Bhisi.Api.Controllers
                     .OrderByDescending(t => t.CreatedOn)
                     .Take(100)
                     .ToListAsync();
+
+                // Pull live status & resolution updates from Mindspace CRM (if configured)
+                await _crmSync.SyncStatusesAsync(_context, list, HttpContext.RequestAborted);
 
                 return Ok(list);
             }
@@ -144,6 +150,7 @@ namespace Bhisi.Api.Controllers
                 };
 
                 // Handle screenshots attachment upload
+                var savedFilesForCrm = new List<SavedTicketFile>();
                 if (screenshots != null && screenshots.Any())
                 {
                     var supportFolder = Path.Combine(Directory.GetCurrentDirectory(), "wwwroot", "uploads", "support");
@@ -180,26 +187,35 @@ namespace Bhisi.Api.Controllers
                         }
 
                         var publicUrl = $"/uploads/support/{uniqueFileName}";
+                        var origName = string.IsNullOrWhiteSpace(file.FileName) ? "screenshot.png" : file.FileName;
                         ticket.Attachments.Add(new SupportTicketAttachment
                         {
-                            OriginalFileName = string.IsNullOrWhiteSpace(file.FileName) ? "screenshot.png" : file.FileName,
+                            OriginalFileName = origName,
                             FilePath = publicUrl,
                             FileType = file.ContentType,
                             FileSize = file.Length,
                             CreatedOn = DateTime.Now
                         });
+                        savedFilesForCrm.Add(new SavedTicketFile(filePath, origName, file.ContentType ?? "image/png"));
                     }
                 }
 
                 _context.SupportTickets.Add(ticket);
                 await _context.SaveChangesAsync();
 
+                // Real-time push to Mindspace CRM Support Ticketing Tool
+                var crmResult = await _crmSync.PushTicketAsync(ticket, savedFilesForCrm, HttpContext.RequestAborted);
+
                 return Ok(new
                 {
                     success = true,
-                    message = $"सपोर्ट कॉल यशस्वीरित्या नोंदवला गेला आहे. (कॉल क्र: {ticket.TicketNo})",
+                    message = crmResult.Synced && !string.IsNullOrWhiteSpace(crmResult.CrmTicketNumber)
+                        ? $"सपोर्ट कॉल यशस्वीरित्या नोंदवला गेला आहे. (कॉल क्र: {ticket.TicketNo} | CRM: {crmResult.CrmTicketNumber})"
+                        : $"सपोर्ट कॉल यशस्वीरित्या नोंदवला गेला आहे. (कॉल क्र: {ticket.TicketNo})",
                     ticketId = ticket.TicketID,
-                    ticketNo = ticket.TicketNo
+                    ticketNo = ticket.TicketNo,
+                    crmSynced = crmResult.Synced,
+                    crmTicketNo = crmResult.CrmTicketNumber
                 });
             }
             catch (Exception ex)

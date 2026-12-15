@@ -14,7 +14,9 @@ import {
   Save,
   RefreshCw,
   FileSpreadsheet,
-  CheckSquare
+  CheckSquare,
+  ChevronDown,
+  ChevronUp
 } from 'lucide-react';
 
 interface Customer extends CustomerOption {
@@ -230,16 +232,21 @@ const computeMaturityAmount = (
   if (diffDays <= 0) return Math.round(principal);
 
   const type = (scheme?.interestType || '').toLowerCase();
+  const schemeNameLow = (scheme?.schemeName || '').toLowerCase();
   if (type.includes('mis') || type.includes('monthly')) {
     return Math.round(principal);
+  }
+
+  // Damduppat (Double) schemes: exact 2x maturity amount when left blank in Excel
+  if (type.includes('damduppat') || schemeNameLow.includes('दामदुप्पट') || schemeNameLow.includes('damduppat')) {
+    return Math.round(principal * 2);
   }
 
   const isCompound =
     type.includes('compound') ||
     type.includes('cumulative') ||
-    type.includes('damduppat') ||
     type.includes('चक्रवाढ') ||
-    (scheme?.schemeName || '').toLowerCase().includes('दाम') ||
+    schemeNameLow.includes('दाम') ||
     (scheme?.interestPostingMethod || '').toLowerCase() === 'on interest';
 
   if (!isCompound || scheme?.durationType === 'Days' || diffDays < 90) {
@@ -384,6 +391,8 @@ export const FdOpeningBalanceExcelImportModal: React.FC<Props> = ({
   const [filterMode, setFilterMode] = useState<'ALL' | 'VALID' | 'ERROR'>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [isTallyConfirmed, setIsTallyConfirmed] = useState(false);
+  const [expectedPrincipalStr, setExpectedPrincipalStr] = useState('');
+  const [showSchemeBreakdown, setShowSchemeBreakdown] = useState(false);
   const [saving, setSaving] = useState(false);
   const [modalError, setModalError] = useState('');
   const [uploadedFileName, setUploadedFileName] = useState('');
@@ -788,6 +797,7 @@ export const FdOpeningBalanceExcelImportModal: React.FC<Props> = ({
 
           const matchedScheme = resolveSchemeFromText(rawScheme);
           const resolvedSchemeId = matchedScheme ? getSchemeId(matchedScheme) : fallbackSchemeId;
+          const effectiveScheme = matchedScheme || schemeMap.get(resolvedSchemeId);
           const { customerId, hint } = resolveCustomerFromExcel(
             rawCustomerId,
             rawCif,
@@ -822,7 +832,7 @@ export const FdOpeningBalanceExcelImportModal: React.FC<Props> = ({
 
           let matAmt = parseCleanNumber(rawMatAmt);
           if (matAmt <= 0 && depAmt > 0 && opYmd && matYmd) {
-            matAmt = computeMaturityAmount(depAmt, rate, opYmd, matYmd, matchedScheme);
+            matAmt = computeMaturityAmount(depAmt, rate, opYmd, matYmd, effectiveScheme);
           }
 
           const accruedAmt = Math.max(0, parseCleanNumber(rawAccrued));
@@ -1040,23 +1050,29 @@ export const FdOpeningBalanceExcelImportModal: React.FC<Props> = ({
   const allDisplayedSelected =
     displayedRows.length > 0 && displayedRows.every((r) => selectedRowKeys.has(r.rowKey));
 
+  const expectedPrincipalNum = parseCleanNumber(expectedPrincipalStr);
+  const hasExpectedPrincipal = expectedPrincipalStr.trim() !== '' && expectedPrincipalNum > 0;
+  const principalDiff = tallySummary.totalPrincipal - expectedPrincipalNum;
+  const isTargetMatched = hasExpectedPrincipal && Math.abs(principalDiff) < 0.01;
+  const isTargetMismatch = hasExpectedPrincipal && !isTargetMatched;
+
   return (
     <div className="fixed inset-0 bg-[#3B0F0B]/60 z-50 flex items-center justify-center p-2 backdrop-blur-xs">
       <div className="bg-[#FFFBF7] rounded-xl shadow-2xl max-w-[98vw] xl:max-w-[1520px] w-full h-[94vh] flex flex-col overflow-hidden border border-amber-300">
         {/* Top Modal Header */}
-        <div className="cbs-top-banner px-4 py-2.5 flex flex-wrap justify-between items-center gap-2 shrink-0 border-b border-amber-200">
-          <div className="flex items-center gap-2.5">
+        <div className="cbs-top-banner px-3.5 py-2 flex flex-wrap justify-between items-center gap-2 shrink-0 border-b border-amber-200">
+          <div className="flex items-center gap-2">
             <div
-              className="w-8 h-8 rounded-lg text-white flex items-center justify-center shadow-2xs shrink-0"
+              className="w-7 h-7 rounded-lg text-white flex items-center justify-center shadow-2xs shrink-0"
               style={{ background: 'linear-gradient(135deg, #7C2418 0%, #B44814 55%, #D97706 100%)' }}
             >
               <FileSpreadsheet className="w-4 h-4" />
             </div>
             <div>
-              <h2 className="text-sm font-extrabold text-[#4A1410]">
+              <h2 className="text-[13.5px] font-extrabold text-[#4A1410] leading-tight">
                 मुदत ठेव सुरुवातीची शिल्लक — एक्सेल बल्क इम्पोर्ट, Tally व प्रिव्ह्यू संपादन
               </h2>
-              <p className="text-[10.5px] text-[#7A5243] font-medium">
+              <p className="text-[10px] text-[#7A5243] font-medium">
                 १) एक्सेल अपलोड करा ➔ २) प्रिव्ह्यूमध्ये आवश्यक बदल / डिलीट करा ➔ ३) एकूण रक्कम Tally करूनच एकत्र सेव्ह करा
               </p>
             </div>
@@ -1206,78 +1222,164 @@ export const FdOpeningBalanceExcelImportModal: React.FC<Props> = ({
           </div>
         )}
 
-        {/* PRE-SAVE TALLY & RECONCILIATION PANEL (Requirement 1) */}
+        {/* PRE-SAVE TALLY & RECONCILIATION PANEL (Compact, Clear Verdict) */}
         {rows.length > 0 && (
-          <div className="mx-3.5 mt-2 p-2.5 bg-gradient-to-r from-[#FDF4EF] via-white to-[#FEF6EC] border border-amber-300 rounded-lg shrink-0 space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="font-extrabold text-[#4A1410]">📊 सेव्ह करण्यापूर्वी Tally सारांश:</span>
+          <div className="mx-3 mt-1.5 bg-white border border-amber-300 rounded-lg shrink-0 shadow-2xs overflow-hidden">
+            {/* Strip 1: Clear Tally Status Verdict + Totals + Target Comparison */}
+            <div className="px-3 py-1.5 bg-gradient-to-r from-[#FDF4EF] via-white to-[#FEF6EC] border-b border-amber-200/80 flex flex-wrap items-center justify-between gap-2">
+              {/* Unmistakable Tally Verdict Badge */}
+              <div className="flex items-center gap-2">
+                {tallySummary.errorCount > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => setFilterMode('ERROR')}
+                    className="px-2.5 py-1 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-extrabold flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                    title="फक्त त्रुटी असलेल्या ओळी पहा"
+                  >
+                    <XCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>TALLY अपूर्ण — {tallySummary.errorCount} ओळींमध्ये त्रुटी (दुरुस्त करा)</span>
+                  </button>
+                ) : isTargetMismatch ? (
+                  <div className="px-2.5 py-1 rounded-md bg-amber-100 border border-amber-500 text-amber-950 text-[11px] font-extrabold flex items-center gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                    <span>
+                      TALLY जुळली नाही! फरक:{' '}
+                      <span className="font-mono text-rose-700">
+                        {principalDiff > 0 ? '+' : ''}₹{principalDiff.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                      </span>
+                    </span>
+                  </div>
+                ) : isTargetMatched ? (
+                  <div className="px-2.5 py-1 rounded-md bg-emerald-600 text-white text-[11px] font-extrabold flex items-center gap-1.5 shadow-2xs">
+                    <CheckCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>TALLY १००% जुळली! (फरक: ₹0.00)</span>
+                  </div>
+                ) : (
+                  <div className="px-2.5 py-1 rounded-md bg-emerald-50 border border-emerald-400 text-emerald-900 text-[11px] font-extrabold flex items-center gap-1.5">
+                    <CheckCircle className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                    <span>सर्व {tallySummary.validCount} खाती वैध — ताळेबंदाशी जुळवून सेव्ह करा</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Compact Totals + Target Register Amount Input */}
+              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                <div className="flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-900 font-mono">
+                  <span className="font-sans font-semibold text-emerald-800">मुद्दल:</span>
+                  <span className="font-extrabold">₹{tallySummary.totalPrincipal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
+                </div>
+                <div className="flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-950 font-mono">
+                  <span className="font-sans font-semibold text-amber-800">३१/०३ व्याज:</span>
+                  <span className="font-bold">₹{tallySummary.totalAccrued.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
+                </div>
+                <div className="flex items-center gap-1 px-2 py-0.5 rounded bg-slate-50 border border-slate-200 text-[#7C2418] font-mono">
+                  <span className="font-sans font-semibold text-slate-600">मुदतपूर्ती:</span>
+                  <span className="font-bold">₹{tallySummary.totalMaturity.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
+                </div>
+
+                {/* Optional Register / Balance Sheet Target Input for Instant Tally Check */}
+                <div className="flex items-center gap-1 pl-1.5 border-l border-amber-200">
+                  <label className="text-[10.5px] font-bold text-[#5A1A14] whitespace-nowrap">
+                    ताळेबंद मुद्दल (₹):
+                  </label>
+                  <input
+                    type="text"
+                    value={expectedPrincipalStr}
+                    onChange={(e) => setExpectedPrincipalStr(toAsciiDigits(e.target.value))}
+                    placeholder="उदा. 500000"
+                    title="तुमच्या रजिस्टर / ताळेबंदातील एकूण मुद्दल टाका — फरक आपोआप दिसेल"
+                    className={`h-[24px] w-28 rounded px-1.5 text-right font-mono text-[11px] font-bold border outline-none ${
+                      isTargetMatched
+                        ? 'border-emerald-500 bg-emerald-50 text-emerald-900'
+                        : isTargetMismatch
+                        ? 'border-rose-400 bg-rose-50 text-rose-900'
+                        : 'border-amber-300 bg-white text-[#4A1410]'
+                    }`}
+                  />
+                  {expectedPrincipalStr && (
+                    <button
+                      type="button"
+                      onClick={() => setExpectedPrincipalStr('')}
+                      className="text-slate-400 hover:text-slate-700 text-xs px-0.5 cursor-pointer"
+                      title="ताळेबंद रक्कम साफ करा"
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Strip 2: Compact Filter Pills + Search + Collapsible Scheme-wise Tally Toggle */}
+            <div className="px-3 py-1 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => setFilterMode('ALL')}
-                  className={`px-2 py-0.5 rounded border text-[11px] font-bold cursor-pointer ${
+                  className={`px-2 py-0.5 rounded border text-[10.5px] font-bold cursor-pointer ${
                     filterMode === 'ALL' ? 'bg-[#5A1A14] text-white border-[#5A1A14]' : 'bg-white text-[#4A1410] border-amber-300'
                   }`}
                 >
-                  एकूण ओळी: {tallySummary.totalRows}
+                  सर्व ({tallySummary.totalRows})
                 </button>
                 <button
                   type="button"
                   onClick={() => setFilterMode('VALID')}
-                  className={`px-2 py-0.5 rounded border text-[11px] font-bold cursor-pointer ${
+                  className={`px-2 py-0.5 rounded border text-[10.5px] font-bold cursor-pointer ${
                     filterMode === 'VALID' ? 'bg-emerald-700 text-white border-emerald-700' : 'bg-emerald-50 text-emerald-800 border-emerald-300'
                   }`}
                 >
-                  ✅ वैध: {tallySummary.validCount}
+                  ✓ वैध ({tallySummary.validCount})
                 </button>
                 <button
                   type="button"
                   onClick={() => setFilterMode('ERROR')}
-                  className={`px-2 py-0.5 rounded border text-[11px] font-bold cursor-pointer ${
+                  className={`px-2 py-0.5 rounded border text-[10.5px] font-bold cursor-pointer ${
                     filterMode === 'ERROR'
                       ? 'bg-rose-700 text-white border-rose-700'
                       : tallySummary.errorCount > 0
-                      ? 'bg-rose-100 text-rose-900 border-rose-400 animate-pulse'
-                      : 'bg-slate-100 text-slate-600 border-slate-300'
+                      ? 'bg-rose-100 text-rose-900 border-rose-400'
+                      : 'bg-white text-slate-500 border-slate-300'
                   }`}
                 >
-                  ❌ त्रुटी: {tallySummary.errorCount}
+                  ✕ त्रुटी ({tallySummary.errorCount})
                 </button>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
-                <div className="px-2.5 py-1 rounded bg-emerald-50 border border-emerald-300 text-emerald-900 font-bold">
-                  इम्पोर्ट एकूण मुद्दल: ₹{tallySummary.totalPrincipal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-                </div>
-                <div className="px-2.5 py-1 rounded bg-amber-50 border border-amber-300 text-amber-950 font-bold">
-                  ३१/०३ जमा व्याज: ₹{tallySummary.totalAccrued.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-                </div>
-                <div className="px-2.5 py-1 rounded bg-white border border-amber-300 text-[#7C2418] font-bold">
-                  मुदतपूर्ती बेरीज: ₹{tallySummary.totalMaturity.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-                </div>
+              <div className="flex items-center gap-2">
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="पावती / नाव शोधा..."
-                  className="h-[26px] border border-amber-300 rounded px-2 text-[11px] font-sans bg-white w-40"
+                  placeholder="पावती क्र. / नाव / मुद्दल शोधा..."
+                  className="h-[24px] border border-amber-300 rounded px-2 text-[11px] bg-white w-48"
                 />
+                {tallySummary.schemeBreakdowns.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowSchemeBreakdown((v) => !v)}
+                    className="h-[24px] px-2.5 bg-amber-50 hover:bg-amber-100 text-[#5A1A14] border border-amber-300 rounded text-[10.5px] font-bold flex items-center gap-1 cursor-pointer"
+                  >
+                    <span>📊 योजनानिहाय Tally ({tallySummary.schemeBreakdowns.length})</span>
+                    {showSchemeBreakdown ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                  </button>
+                )}
               </div>
             </div>
 
-            {/* Scheme-wise Pre-Save DB + Excel Tally Breakdown */}
-            {tallySummary.schemeBreakdowns.length > 0 && (
-              <div className="overflow-x-auto border border-amber-200 rounded bg-white">
+            {/* Collapsible Scheme-wise Pre-Save DB + Excel Tally Breakdown */}
+            {showSchemeBreakdown && tallySummary.schemeBreakdowns.length > 0 && (
+              <div className="border-t border-amber-200 max-h-36 overflow-y-auto slim-scrollbar">
                 <table className="w-full text-[10.5px] border-collapse">
-                  <thead>
-                    <tr className="bg-amber-50/90 text-[#5A1A14] border-b border-amber-200">
+                  <thead className="sticky top-0 bg-amber-50 text-[#5A1A14]">
+                    <tr className="border-b border-amber-200">
                       <th className="px-2.5 py-1 text-left font-bold">योजना नाव (Scheme)</th>
                       <th className="px-2 py-1 text-center font-bold">व्याज पद्धत</th>
-                      <th className="px-2 py-1 text-right font-bold">आधीची DB मुद्दल (₹)</th>
+                      <th className="px-2 py-1 text-right font-bold">आधीची DB शिल्लक (₹)</th>
                       <th className="px-2 py-1 text-right font-bold text-emerald-800">+ एक्सेल मुद्दल (₹)</th>
                       <th className="px-2 py-1 text-right font-bold text-amber-900">+ एक्सेल ३१/०३ व्याज (₹)</th>
                       <th className="px-2.5 py-1 text-right font-extrabold text-[#4A1410]">
-                        = सेव्हनंतर एकूण योजना दायित्व (Tally ₹)
+                        = सेव्हनंतर एकूण दायित्व (₹)
                       </th>
                     </tr>
                   </thead>
@@ -1292,24 +1394,24 @@ export const FdOpeningBalanceExcelImportModal: React.FC<Props> = ({
                       const projectedLiability = existingLiability + importLiability;
                       return (
                         <tr key={sb.schemeId} className="border-b border-amber-100 last:border-b-0 font-mono">
-                          <td className="px-2.5 py-1 font-sans font-bold text-[#4A1410]">
+                          <td className="px-2.5 py-0.5 font-sans font-bold text-[#4A1410]">
                             {sb.schemeName} <span className="text-slate-500 font-normal">({sb.importCount} खाती)</span>
                           </td>
-                          <td className="px-2 py-1 text-center font-sans">
-                            <span className="px-1.5 py-0.2 rounded bg-amber-50 border border-amber-200 text-[9.5px] font-bold text-[#7C2418]">
-                              {sb.isCompound ? 'चक्रवाढ (मुद्दल+व्याज)' : 'साधी (मूळ मुद्दल)'}
+                          <td className="px-2 py-0.5 text-center font-sans">
+                            <span className="px-1.5 rounded bg-amber-50 border border-amber-200 text-[9.5px] font-bold text-[#7C2418]">
+                              {sb.isCompound ? 'चक्रवाढ' : 'साधी'}
                             </span>
                           </td>
-                          <td className="px-2 py-1 text-right text-slate-700">
+                          <td className="px-2 py-0.5 text-right text-slate-700">
                             ₹{existingLiability.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                           </td>
-                          <td className="px-2 py-1 text-right font-bold text-emerald-800">
+                          <td className="px-2 py-0.5 text-right font-bold text-emerald-800">
                             ₹{sb.importPrincipal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                           </td>
-                          <td className="px-2 py-1 text-right font-semibold text-amber-800">
+                          <td className="px-2 py-0.5 text-right font-semibold text-amber-800">
                             ₹{sb.importAccrued.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                           </td>
-                          <td className="px-2.5 py-1 text-right font-black text-[#4A1410] bg-amber-50/40">
+                          <td className="px-2.5 py-0.5 text-right font-black text-[#4A1410] bg-amber-50/40">
                             ₹{projectedLiability.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                           </td>
                         </tr>
@@ -1323,7 +1425,7 @@ export const FdOpeningBalanceExcelImportModal: React.FC<Props> = ({
         )}
 
         {/* INTERACTIVE EDITABLE STAGING GRID (Requirement 2) */}
-        <div className="flex-1 overflow-auto p-2.5 slim-scrollbar">
+        <div className="flex-1 overflow-auto px-3 py-1.5 slim-scrollbar">
           {rows.length === 0 ? (
             <div className="h-full min-h-[260px] bg-white border-2 border-dashed border-amber-300 rounded-xl flex flex-col items-center justify-center p-6 text-center space-y-3">
               <FileSpreadsheet className="w-10 h-10 text-[#B44814]" />
@@ -1346,10 +1448,10 @@ export const FdOpeningBalanceExcelImportModal: React.FC<Props> = ({
             </div>
           ) : (
             <div className="bg-white rounded-lg border border-amber-200 shadow-2xs overflow-x-auto slim-scrollbar">
-              <table className="w-full min-w-[1680px] text-[11px] border-collapse">
-                <thead className="sticky top-0 z-20 bg-[#5A1A14] text-white">
+              <table className="w-full min-w-[1440px] text-[11px] border-collapse">
+                <thead className="sticky top-0 z-20 bg-[#5A1A14] text-white text-[10.5px]">
                   <tr className="whitespace-nowrap">
-                    <th className="p-1.5 text-center w-8 border-r border-amber-200/20">
+                    <th className="py-1 px-1 text-center w-7 border-r border-amber-200/20">
                       <input
                         type="checkbox"
                         checked={allDisplayedSelected}
@@ -1364,36 +1466,40 @@ export const FdOpeningBalanceExcelImportModal: React.FC<Props> = ({
                             setSelectedRowKeys(next);
                           }
                         }}
-                        className="cursor-pointer"
+                        className="cursor-pointer align-middle"
                       />
                     </th>
-                    <th className="p-1.5 text-center w-10 border-r border-amber-200/20">#</th>
-                    <th className="p-1.5 text-left w-44 border-r border-amber-200/20">स्थिती / त्रुटी</th>
-                    <th className="p-1.5 text-left w-68 border-r border-amber-200/20">खातेदार (Customer ID / CIF / जुना क्र.) *</th>
-                    <th className="p-1.5 text-left w-48 border-r border-amber-200/20">ठेव योजना *</th>
-                    <th className="p-1.5 text-center w-28 border-r border-amber-200/20">जुना पावती क्र.</th>
-                    <th className="p-1.5 text-center w-32 border-r border-amber-200/20">ठेव तारीख *</th>
-                    <th className="p-1.5 text-right w-32 border-r border-amber-200/20">ठेव मुद्दल (₹) *</th>
-                    <th className="p-1.5 text-center w-20 border-r border-amber-200/20">व्याजदर %</th>
-                    <th className="p-1.5 text-center w-32 border-r border-amber-200/20">कालावधी</th>
-                    <th className="p-1.5 text-center w-32 border-r border-amber-200/20">मुदतपूर्ती दि. *</th>
-                    <th className="p-1.5 text-right w-32 border-r border-amber-200/20">मुदतपूर्ती रक्कम (₹)</th>
-                    <th className="p-1.5 text-right w-32 border-r border-amber-200/20">३१/०३ जमा व्याज (₹)</th>
-                    <th className="p-1.5 text-left w-36 border-r border-amber-200/20">वारसदार नाव</th>
-                    <th className="p-1.5 text-center w-14">काढा</th>
+                    <th className="py-1 px-1 text-center w-8 border-r border-amber-200/20">#</th>
+                    <th className="py-1 px-1.5 text-left w-36 border-r border-amber-200/20">स्थिती</th>
+                    <th className="py-1 px-1.5 text-left w-60 border-r border-amber-200/20">खातेदार (Customer ID / CIF / जुना क्र.) *</th>
+                    <th className="py-1 px-1.5 text-left w-40 border-r border-amber-200/20">ठेव योजना *</th>
+                    <th className="py-1 px-1 text-center w-22 border-r border-amber-200/20">पावती क्र.</th>
+                    <th className="py-1 px-1 text-center w-28 border-r border-amber-200/20">ठेव तारीख *</th>
+                    <th className="py-1 px-1.5 text-right w-26 border-r border-amber-200/20">ठेव मुद्दल (₹) *</th>
+                    <th className="py-1 px-1 text-center w-16 border-r border-amber-200/20">दर %</th>
+                    <th className="py-1 px-1 text-center w-28 border-r border-amber-200/20">कालावधी</th>
+                    <th className="py-1 px-1 text-center w-28 border-r border-amber-200/20">मुदतपूर्ती दि. *</th>
+                    <th className="py-1 px-1.5 text-right w-28 border-r border-amber-200/20">मुदतपूर्ती (₹)</th>
+                    <th className="py-1 px-1.5 text-right w-24 border-r border-amber-200/20">३१/०३ व्याज</th>
+                    <th className="py-1 px-1.5 text-left w-28 border-r border-amber-200/20">वारसदार</th>
+                    <th className="py-1 px-1 text-center w-9">✕</th>
                   </tr>
                 </thead>
                 <tbody>
                   {displayedRows.map((row, idx) => {
                     const isChecked = selectedRowKeys.has(row.rowKey);
+                    const matchedCust = row.customerID > 0 ? customerIndexes.byId.get(row.customerID) : undefined;
+                    const custTooltip = matchedCust
+                      ? `CustomerID: #${row.customerID} | CIF: ${matchedCust.cifNo || '-'}${matchedCust.legacyCustomerNo ? ` | जुना क्र.: ${matchedCust.legacyCustomerNo}` : ''}`
+                      : row.rawCustomerHint || 'खातेदार निवडा';
                     return (
                       <tr
                         key={row.rowKey}
-                        className={`border-b border-amber-100 ${
-                          !row.isValid ? 'bg-rose-50/70' : isChecked ? 'bg-amber-50/60' : 'hover:bg-amber-50/30'
+                        className={`border-b border-amber-100/90 h-[28px] ${
+                          !row.isValid ? 'bg-rose-50/75' : isChecked ? 'bg-amber-50/70' : idx % 2 === 1 ? 'bg-[#FFFDF9] hover:bg-amber-50/40' : 'bg-white hover:bg-amber-50/40'
                         }`}
                       >
-                        <td className="p-1 text-center border-r border-amber-100">
+                        <td className="py-0.5 px-1 text-center border-r border-amber-100">
                           <input
                             type="checkbox"
                             checked={isChecked}
@@ -1403,57 +1509,49 @@ export const FdOpeningBalanceExcelImportModal: React.FC<Props> = ({
                               else next.delete(row.rowKey);
                               setSelectedRowKeys(next);
                             }}
-                            className="cursor-pointer"
+                            className="cursor-pointer align-middle"
                           />
                         </td>
 
-                        <td className="p-1 text-center font-mono font-bold text-[#7A5243] border-r border-amber-100">
+                        <td className="py-0.5 px-1 text-center font-mono text-[10.5px] font-bold text-[#7A5243] border-r border-amber-100">
                           {idx + 1}
                         </td>
 
-                        <td className="p-1 border-r border-amber-100">
+                        <td
+                          className="py-0.5 px-1 border-r border-amber-100 max-w-[148px]"
+                          title={row.isValid ? 'ओळ वैध आहे' : row.errors.join('\n')}
+                        >
                           {row.isValid ? (
-                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900 border border-emerald-300 text-[10px] font-bold">
-                              <CheckCircle className="w-3 h-3 text-emerald-700" /> तयार (Valid)
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0 rounded bg-emerald-100 text-emerald-900 border border-emerald-300 text-[10px] font-bold whitespace-nowrap">
+                              <CheckCircle className="w-2.5 h-2.5 text-emerald-700" /> वैध
                             </span>
                           ) : (
-                            <div className="text-[10px] text-rose-800 font-bold leading-tight space-y-0.5">
-                              {row.errors.map((er, ei) => (
-                                <div key={ei} className="flex items-start gap-1">
-                                  <AlertTriangle className="w-3 h-3 text-rose-600 shrink-0 mt-0.5" />
-                                  <span>{er}</span>
-                                </div>
-                              ))}
+                            <div className="flex items-center gap-1 text-[10px] text-rose-800 font-bold whitespace-nowrap overflow-hidden">
+                              <span className="px-1 py-0 rounded bg-rose-600 text-white text-[9.5px] shrink-0">
+                                ✕ {row.errors.length}
+                              </span>
+                              <span className="truncate">{row.errors[0]}</span>
                             </div>
                           )}
                         </td>
 
-                        <td className="p-1 border-r border-amber-100 min-w-[255px]">
+                        <td className="py-0.5 px-1 border-r border-amber-100 min-w-[225px]" title={custTooltip}>
                           <CustomerSearchSelect
                             customers={customers}
                             value={row.customerID || ''}
                             onChange={(cid) => updateRow(row.rowKey, { customerID: Number(cid) || 0 })}
                             placeholder={row.rawCustomerHint ? `शोधा: ${row.rawCustomerHint}` : '-- खातेदार निवडा --'}
-                            controlHeight={26}
+                            controlHeight={22}
                           />
-                          {row.customerID > 0 && customerIndexes.byId.get(row.customerID) && (
-                            <div className="mt-0.5 text-[9.5px] font-mono text-[#7A5243] flex items-center gap-1.5 px-1">
-                              <span className="font-bold text-[#5A1A14]">ID: #{row.customerID}</span>
-                              <span>• {customerIndexes.byId.get(row.customerID)?.cifNo}</span>
-                              {customerIndexes.byId.get(row.customerID)?.legacyCustomerNo && (
-                                <span>• जुना क्र.: {customerIndexes.byId.get(row.customerID)?.legacyCustomerNo}</span>
-                              )}
-                            </div>
-                          )}
                         </td>
 
-                        <td className="p-1 border-r border-amber-100">
+                        <td className="py-0.5 px-1 border-r border-amber-100">
                           <select
                             value={row.fdSchemeID}
                             onChange={(e) =>
                               updateRow(row.rowKey, { fdSchemeID: Number(e.target.value) }, true)
                             }
-                            className="w-full h-[26px] border border-amber-300 rounded px-1.5 text-[11px] bg-white font-semibold text-[#4A1410]"
+                            className="w-full h-[22px] border border-amber-300/90 rounded px-1 text-[10.5px] bg-white font-semibold text-[#4A1410]"
                           >
                             <option value={0}>-- योजना --</option>
                             {schemes.map((s) => (
@@ -1464,19 +1562,19 @@ export const FdOpeningBalanceExcelImportModal: React.FC<Props> = ({
                           </select>
                         </td>
 
-                        <td className="p-1 border-r border-amber-100">
+                        <td className="py-0.5 px-1 border-r border-amber-100">
                           <input
                             type="text"
                             value={row.legacyAccountNumber}
                             onChange={(e) =>
                               updateRow(row.rowKey, { legacyAccountNumber: toAsciiDigits(e.target.value) })
                             }
-                            placeholder="उदा. 12303"
-                            className="w-full h-[26px] border border-amber-300 rounded px-1.5 text-center font-mono font-bold bg-white"
+                            placeholder="12303"
+                            className="w-full h-[22px] border border-amber-300/90 rounded px-1 text-center font-mono text-[10.5px] font-bold bg-white"
                           />
                         </td>
 
-                        <td className="p-1 border-r border-amber-100">
+                        <td className="py-0.5 px-1 border-r border-amber-100">
                           <input
                             type="date"
                             value={row.openingDate}
@@ -1484,11 +1582,11 @@ export const FdOpeningBalanceExcelImportModal: React.FC<Props> = ({
                             onChange={(e) =>
                               updateRow(row.rowKey, { openingDate: e.target.value }, true)
                             }
-                            className="w-full h-[26px] border border-amber-300 rounded px-1 font-mono text-[10.5px] bg-white"
+                            className="w-full h-[22px] border border-amber-300/90 rounded px-1 font-mono text-[10px] bg-white"
                           />
                         </td>
 
-                        <td className="p-1 border-r border-amber-100">
+                        <td className="py-0.5 px-1 border-r border-amber-100">
                           <input
                             type="number"
                             min="0"
@@ -1496,11 +1594,11 @@ export const FdOpeningBalanceExcelImportModal: React.FC<Props> = ({
                             onChange={(e) =>
                               updateRow(row.rowKey, { depositAmount: parseFloat(e.target.value) || 0 }, true)
                             }
-                            className="w-full h-[26px] border border-amber-300 rounded px-1.5 text-right font-mono font-bold text-emerald-800 bg-white"
+                            className="w-full h-[22px] border border-amber-300/90 rounded px-1 text-right font-mono text-[11px] font-bold text-emerald-800 bg-white"
                           />
                         </td>
 
-                        <td className="p-1 border-r border-amber-100">
+                        <td className="py-0.5 px-1 border-r border-amber-100">
                           <input
                             type="number"
                             step="0.01"
@@ -1508,12 +1606,12 @@ export const FdOpeningBalanceExcelImportModal: React.FC<Props> = ({
                             onChange={(e) =>
                               updateRow(row.rowKey, { interestRate: parseFloat(e.target.value) || 0 }, true)
                             }
-                            className="w-full h-[26px] border border-amber-300 rounded px-1 text-center font-mono font-bold text-[#9A3412] bg-white"
+                            className="w-full h-[22px] border border-amber-300/90 rounded px-1 text-center font-mono text-[10.5px] font-bold text-[#9A3412] bg-white"
                           />
                         </td>
 
-                        <td className="p-1 border-r border-amber-100">
-                          <div className="flex items-center gap-1">
+                        <td className="py-0.5 px-1 border-r border-amber-100">
+                          <div className="flex items-center gap-0.5">
                             <input
                               type="number"
                               min="1"
@@ -1521,7 +1619,7 @@ export const FdOpeningBalanceExcelImportModal: React.FC<Props> = ({
                               onChange={(e) =>
                                 updateRow(row.rowKey, { durationValue: parseInt(e.target.value, 10) || 0 }, true)
                               }
-                              className="w-12 h-[26px] border border-amber-300 rounded px-1 text-center font-mono bg-white"
+                              className="w-11 h-[22px] border border-amber-300/90 rounded px-1 text-center font-mono text-[10.5px] bg-white"
                             />
                             <select
                               value={row.durationType}
@@ -1532,7 +1630,7 @@ export const FdOpeningBalanceExcelImportModal: React.FC<Props> = ({
                                   true
                                 )
                               }
-                              className="h-[26px] border border-amber-300 rounded px-1 text-[10px] bg-white"
+                              className="h-[22px] border border-amber-300/90 rounded px-0.5 text-[10px] bg-white"
                             >
                               <option value="Months">महिने</option>
                               <option value="Years">वर्षे</option>
@@ -1541,19 +1639,19 @@ export const FdOpeningBalanceExcelImportModal: React.FC<Props> = ({
                           </div>
                         </td>
 
-                        <td className="p-1 border-r border-amber-100">
+                        <td className="py-0.5 px-1 border-r border-amber-100">
                           <input
                             type="date"
                             value={row.maturityDate}
                             onChange={(e) =>
                               updateRow(row.rowKey, { maturityDate: e.target.value })
                             }
-                            className="w-full h-[26px] border border-amber-300 rounded px-1 font-mono text-[10.5px] bg-white"
+                            className="w-full h-[22px] border border-amber-300/90 rounded px-1 font-mono text-[10px] bg-white"
                           />
                         </td>
 
-                        <td className="p-1 border-r border-amber-100">
-                          <div className="flex items-center gap-1">
+                        <td className="py-0.5 px-1 border-r border-amber-100">
+                          <div className="flex items-center gap-0.5">
                             <input
                               type="number"
                               min="0"
@@ -1561,20 +1659,20 @@ export const FdOpeningBalanceExcelImportModal: React.FC<Props> = ({
                               onChange={(e) =>
                                 updateRow(row.rowKey, { maturityAmount: parseFloat(e.target.value) || 0 })
                               }
-                              className="w-full h-[26px] border border-amber-300 rounded px-1.5 text-right font-mono font-bold text-[#7C2418] bg-white"
+                              className="w-full h-[22px] border border-amber-300/90 rounded px-1 text-right font-mono text-[10.5px] font-bold text-[#7C2418] bg-white"
                             />
                             <button
                               type="button"
                               onClick={() => updateRow(row.rowKey, {}, true)}
                               title="योजनेनुसार मुदतपूर्ती पुन्हा मोजा"
-                              className="p-1 text-amber-700 hover:bg-amber-100 rounded cursor-pointer"
+                              className="p-0.5 text-amber-700 hover:bg-amber-100 rounded cursor-pointer shrink-0"
                             >
-                              <RefreshCw className="w-3 h-3" />
+                              <RefreshCw className="w-2.5 h-2.5" />
                             </button>
                           </div>
                         </td>
 
-                        <td className="p-1 border-r border-amber-100">
+                        <td className="py-0.5 px-1 border-r border-amber-100">
                           <input
                             type="number"
                             min="0"
@@ -1589,66 +1687,91 @@ export const FdOpeningBalanceExcelImportModal: React.FC<Props> = ({
                               })
                             }
                             placeholder="0"
-                            className="w-full h-[26px] border border-amber-300 rounded px-1.5 text-right font-mono font-semibold text-amber-900 bg-white"
+                            className="w-full h-[22px] border border-amber-300/90 rounded px-1 text-right font-mono text-[10.5px] font-semibold text-amber-900 bg-white"
                           />
                         </td>
 
-                        <td className="p-1 border-r border-amber-100">
+                        <td className="py-0.5 px-1 border-r border-amber-100">
                           <input
                             type="text"
                             value={row.nomineeName}
                             onChange={(e) => updateRow(row.rowKey, { nomineeName: e.target.value })}
                             placeholder="वारसदार"
-                            className="w-full h-[26px] border border-amber-300 rounded px-1.5 text-[11px] bg-white"
+                            className="w-full h-[22px] border border-amber-300/90 rounded px-1 text-[10.5px] bg-white"
                           />
                         </td>
 
-                        <td className="p-1 text-center">
+                        <td className="py-0.5 px-1 text-center">
                           <button
                             type="button"
                             onClick={() => handleRemoveSingleRow(row.rowKey)}
-                            className="p-1 text-rose-600 hover:bg-rose-100 rounded cursor-pointer"
-                            title="ही ओळ प्रिव्ह्यूमधून काढा"
+                            className="p-0.5 text-rose-600 hover:bg-rose-100 rounded cursor-pointer"
+                            title="ही ओळ काढा"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <Trash2 className="w-3 h-3" />
                           </button>
                         </td>
                       </tr>
                     );
                   })}
                 </tbody>
+                <tfoot className="sticky bottom-0 z-10 bg-amber-50 border-t-2 border-amber-300 font-mono text-[11px] font-extrabold text-[#4A1410]">
+                  <tr>
+                    <td colSpan={7} className="py-1 px-2 text-right font-sans">
+                      एकूण ({displayedRows.length} दर्शविलेल्या ओळी):
+                    </td>
+                    <td className="py-1 px-1.5 text-right text-emerald-900">
+                      ₹{displayedRows.reduce((s, r) => s + (Number(r.depositAmount) || 0), 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                    </td>
+                    <td colSpan={3} />
+                    <td className="py-1 px-1.5 text-right text-[#7C2418]">
+                      ₹{displayedRows.reduce((s, r) => s + (Number(r.maturityAmount) || 0), 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                    </td>
+                    <td className="py-1 px-1.5 text-right text-amber-950">
+                      ₹{displayedRows.reduce((s, r) => s + (Number(r.legacyAccruedInt) || 0), 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                    </td>
+                    <td colSpan={2} />
+                  </tr>
+                </tfoot>
               </table>
             </div>
           )}
         </div>
 
         {/* Bottom Tally Confirmation Gate & Save Bar */}
-        <div className="px-4 py-2.5 bg-[#FDF4EF] border-t border-amber-300 flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <div className="px-3.5 py-2 bg-[#FDF4EF] border-t border-amber-300 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
           {rows.length > 0 ? (
-            <label
-              className={`flex items-center gap-2 text-xs font-bold select-none ${
-                tallySummary.errorCount > 0 ? 'text-slate-400 cursor-not-allowed' : 'text-[#4A1410] cursor-pointer'
-              }`}
-            >
-              <input
-                type="checkbox"
-                disabled={tallySummary.errorCount > 0 || saving}
-                checked={isTallyConfirmed}
-                onChange={(e) => setIsTallyConfirmed(e.target.checked)}
-                className="w-4 h-4 accent-emerald-700 cursor-pointer"
-              />
-              <span>
-                मी वरील एकूण <b>{tallySummary.validCount}</b> खाती, एकूण मुद्दल{' '}
-                <b className="text-emerald-800 font-mono">
-                  ₹{tallySummary.totalPrincipal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-                </b>{' '}
-                व ३१/०३ जमा व्याज{' '}
-                <b className="text-amber-900 font-mono">
-                  ₹{tallySummary.totalAccrued.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-                </b>{' '}
-                मूळ एक्सेल आणि ताळेबंदाशी जुळवून (Tally करून) खात्री केली आहे.
-              </span>
-            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <label
+                className={`flex items-center gap-2 text-[11.5px] font-bold select-none ${
+                  tallySummary.errorCount > 0 ? 'text-slate-400 cursor-not-allowed' : 'text-[#4A1410] cursor-pointer'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  disabled={tallySummary.errorCount > 0 || saving}
+                  checked={isTallyConfirmed}
+                  onChange={(e) => setIsTallyConfirmed(e.target.checked)}
+                  className="w-4 h-4 accent-emerald-700 cursor-pointer"
+                />
+                <span>
+                  एकूण <b>{tallySummary.validCount}</b> खाती | मुद्दल{' '}
+                  <b className="text-emerald-800 font-mono">
+                    ₹{tallySummary.totalPrincipal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                  </b>{' '}
+                  | ३१/०३ व्याज{' '}
+                  <b className="text-amber-900 font-mono">
+                    ₹{tallySummary.totalAccrued.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                  </b>{' '}
+                  — ताळेबंदाशी Tally करून खात्री केली आहे.
+                </span>
+              </label>
+              {isTargetMismatch && (
+                <span className="px-2 py-0.5 rounded bg-rose-100 border border-rose-300 text-rose-800 text-[10.5px] font-extrabold font-mono">
+                  ⚠️ ताळेबंद फरक: {principalDiff > 0 ? '+' : ''}₹{principalDiff.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                </span>
+              )}
+            </div>
           ) : (
             <span className="text-xs text-[#7A5243] font-medium">
               💡 प्रथम नमुना फॉरमॅटनुसार एक्सेल फाईल निवडा.

@@ -254,15 +254,9 @@ namespace Bhisi.Api.Controllers
                 return Ok(Array.Empty<object>());
             }
 
-            Dictionary<int, LoanOpeningSnapshotRow>? asOfSnapMap = null;
-            if (hasPostCutoff && sessionDate.HasValue)
-            {
-                var snaps = await LoanOpeningQueryHelper.GetLoanSnapshotsAsync(_context, effectiveBranchId, sessionDate.Value, useAsOfSnapshot: true);
-                asOfSnapMap = snaps.ToDictionary(s => s.LoanAccountID);
-            }
-
+            // Step 1B: Aggregate disbursements in SQL (GroupBy) instead of transferring all individual disbursement rows into C# memory
             var candidateIds = candidateRows.Select(c => c.LoanAccountID).ToList();
-            var disbMap = new Dictionary<int, List<(decimal Amount, bool IsObRow)>>();
+            var disbAggMap = new Dictionary<int, (decimal TotalDisbursed, int Count, bool HasObRow)>();
             for (int i = 0; i < candidateIds.Count; i += 1000)
             {
                 var chunk = candidateIds.Skip(i).Take(1000).ToList();
@@ -275,47 +269,102 @@ namespace Bhisi.Api.Controllers
                     var cutoffEnd = sessionCutoffEnd.Value;
                     disbsQ = disbsQ.Where(d => d.DisbursementDate <= cutoffEnd);
                 }
-                var disbs = await disbsQ
-                    .Select(d => new
+                var chunkAgg = await disbsQ
+                    .GroupBy(d => d.LoanAccountID)
+                    .Select(g => new
                     {
-                        d.LoanAccountID,
-                        d.DisbursementAmount,
-                        IsObRow = d.PaymentMode == "Opening Balance" || (d.Remarks != null && d.Remarks.Contains("Opening Balance"))
+                        LoanAccountID = g.Key,
+                        TotalDisbursed = g.Sum(d => d.DisbursementAmount),
+                        Count = g.Count(),
+                        ObCount = g.Count(d => d.PaymentMode == "Opening Balance" || (d.Remarks != null && d.Remarks.Contains("Opening Balance")))
                     })
                     .ToListAsync();
 
-                foreach (var d in disbs)
+                foreach (var a in chunkAgg)
                 {
-                    if (!disbMap.TryGetValue(d.LoanAccountID, out var list))
-                        disbMap[d.LoanAccountID] = list = new List<(decimal Amount, bool IsObRow)>();
-                    list.Add((d.DisbursementAmount, d.IsObRow));
+                    disbAggMap[a.LoanAccountID] = (a.TotalDisbursed, a.Count, a.ObCount > 0);
                 }
+            }
+
+            // Pre-filter candidates using SQL aggregates BEFORE any heavy backdated snapshot query
+            var preProgressByAccountId = new Dictionary<int, (decimal AlreadyDisbursed, decimal PendingLimit, int ExistingTrancheCount)>();
+            bool needsBackdatedFallback = false;
+            foreach (var c in candidateRows)
+            {
+                disbAggMap.TryGetValue(c.LoanAccountID, out var agg);
+                decimal disbTableSum = agg.TotalDisbursed;
+                int trancheCount = agg.Count;
+                bool hasObRow = agg.HasObRow;
+
+                decimal alreadyDisbursed = disbTableSum;
+                if (c.IsOpeningBalance && !hasObRow)
+                {
+                    if (!c.OpeningPurePrincipalBalance.HasValue && !c.OpeningPrincipalBalance.HasValue && hasPostCutoff)
+                    {
+                        needsBackdatedFallback = true;
+                    }
+                    decimal fallbackObDisbursed = c.OpeningPurePrincipalBalance
+                        ?? c.OpeningPrincipalBalance
+                        ?? Math.Max(0m, c.PrincipalBalance - disbTableSum);
+                    alreadyDisbursed = Math.Max(0m, fallbackObDisbursed) + disbTableSum;
+                    trancheCount += 1;
+                }
+
+                decimal pendingLimit = Math.Max(0m, Math.Round(c.SanctionedAmount - alreadyDisbursed, 2, MidpointRounding.AwayFromZero));
+                if (pendingLimit > 0.01m || needsBackdatedFallback)
+                {
+                    preProgressByAccountId[c.LoanAccountID] = (
+                        Math.Round(alreadyDisbursed, 2, MidpointRounding.AwayFromZero),
+                        pendingLimit,
+                        Math.Max(1, trancheCount)
+                    );
+                }
+            }
+
+            if (preProgressByAccountId.Count == 0)
+            {
+                return Ok(Array.Empty<object>());
+            }
+
+            Dictionary<int, LoanOpeningSnapshotRow>? asOfSnapMap = null;
+            if (hasPostCutoff && sessionDate.HasValue)
+            {
+                var snaps = await LoanOpeningQueryHelper.GetLoanSnapshotsAsync(_context, effectiveBranchId, sessionDate.Value, useAsOfSnapshot: true);
+                asOfSnapMap = snaps.ToDictionary(s => s.LoanAccountID);
             }
 
             var progressByAccountId = new Dictionary<int, (decimal AlreadyDisbursed, decimal PendingLimit, int ExistingTrancheCount)>();
             foreach (var c in candidateRows)
             {
+                if (!preProgressByAccountId.TryGetValue(c.LoanAccountID, out var preProg))
+                {
+                    continue;
+                }
                 if (asOfSnapMap != null && !asOfSnapMap.ContainsKey(c.LoanAccountID))
                 {
                     // Closed / zero balance already on or before sessionDate
                     continue;
                 }
 
-                disbMap.TryGetValue(c.LoanAccountID, out var validDisbs);
-                decimal effectivePrincipal = asOfSnapMap != null && asOfSnapMap.TryGetValue(c.LoanAccountID, out var snapRow)
-                    ? snapRow.OpeningPrincipalBalance
-                    : c.PrincipalBalance;
-                var progress = ComputeAccountTrancheProgress(
-                    c.IsOpeningBalance,
-                    c.SanctionedAmount,
-                    c.OpeningPurePrincipalBalance,
-                    c.OpeningPrincipalBalance,
-                    effectivePrincipal,
-                    validDisbs ?? Enumerable.Empty<(decimal Amount, bool IsObRow)>());
-
-                if (progress.PendingLimit > 0.01m)
+                if (needsBackdatedFallback && c.IsOpeningBalance && !c.OpeningPurePrincipalBalance.HasValue && !c.OpeningPrincipalBalance.HasValue && asOfSnapMap != null && asOfSnapMap.TryGetValue(c.LoanAccountID, out var snapRow))
                 {
-                    progressByAccountId[c.LoanAccountID] = progress;
+                    disbAggMap.TryGetValue(c.LoanAccountID, out var agg);
+                    decimal disbTableSum = agg.TotalDisbursed;
+                    decimal fallbackObDisbursed = Math.Max(0m, snapRow.OpeningPrincipalBalance - disbTableSum);
+                    decimal alreadyDisbursed = Math.Max(0m, fallbackObDisbursed) + disbTableSum;
+                    decimal pendingLimit = Math.Max(0m, Math.Round(c.SanctionedAmount - alreadyDisbursed, 2, MidpointRounding.AwayFromZero));
+                    if (pendingLimit > 0.01m)
+                    {
+                        progressByAccountId[c.LoanAccountID] = (
+                            Math.Round(alreadyDisbursed, 2, MidpointRounding.AwayFromZero),
+                            pendingLimit,
+                            Math.Max(1, agg.Count + 1)
+                        );
+                    }
+                }
+                else if (preProg.PendingLimit > 0.01m)
+                {
+                    progressByAccountId[c.LoanAccountID] = preProg;
                 }
             }
 
@@ -373,6 +422,21 @@ namespace Bhisi.Api.Controllers
                 .ThenByDescending(l => l.LoanAccountID)
                 .ToListAsync();
 
+            // Step 2B: Batch-fetch customer share capital balances in 1 SQL query so UI never calls heavy Customer360
+            var eligibleCustIds = details
+                .Where(d => d.CustomerID.HasValue && d.CustomerID.Value > 0)
+                .Select(d => d.CustomerID!.Value)
+                .Distinct()
+                .ToList();
+            var shareBalanceMap = eligibleCustIds.Count > 0
+                ? await _context.ShareAccounts
+                    .AsNoTracking()
+                    .Where(sa => eligibleCustIds.Contains(sa.CustomerID))
+                    .GroupBy(sa => sa.CustomerID)
+                    .Select(g => new { CustomerID = g.Key, Total = g.Sum(x => x.TotalShareAmount) })
+                    .ToDictionaryAsync(x => x.CustomerID, x => x.Total)
+                : new Dictionary<int, decimal>();
+
             var response = details.Select(l =>
             {
                 var prog = progressByAccountId[l.LoanAccountID];
@@ -382,6 +446,7 @@ namespace Bhisi.Api.Controllers
                 string effectiveStatus = asOfSnapMap != null && asOfSnapMap.ContainsKey(l.LoanAccountID)
                     ? "Active"
                     : l.Status;
+                decimal custShareBal = (l.CustomerID.HasValue && shareBalanceMap.TryGetValue(l.CustomerID.Value, out var sb)) ? sb : 0m;
                 string custName = string.Join(" ", new[] { l.CustFirst, l.CustMiddle, l.CustLast }
                     .Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
                 string g1Name = string.Join(" ", new[] { l.G1First, l.G1Last }
@@ -401,6 +466,7 @@ namespace Bhisi.Api.Controllers
                     maturityDate = l.MaturityDate,
                     customerID = l.CustomerID,
                     memberID = l.MemberID,
+                    memberShareBalance = custShareBal,
                     coCustomerID = l.CoCustomerID,
                     coCustomer2ID = l.CoCustomer2ID,
                     guarantor1CustomerID = l.Guarantor1CustomerID,

@@ -1704,16 +1704,13 @@ const FdOpeningBalanceMigration: React.FC = () => {
               <h2 className="text-xs font-bold text-primary">२. ठेव मुद्दल, कालावधी, पावती क्र. व मुदतपूर्ती माहिती (Deposit, Tenor & Maturity)</h2>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-x-4 gap-y-3 items-start">
               {/* Row 1, Col 1: नवीन खाते क्र. */}
-              <div>
-                <div className="flex items-center justify-between min-h-[22px] mb-1">
-                  <label className="text-[11px] font-bold text-gray-700">
+              <div className="min-w-0">
+                <div className="flex items-center justify-between gap-1.5 h-[24px] mb-1">
+                  <label className="text-[11px] font-bold text-gray-700 truncate">
                     नवीन खाते क्र. (14-Digit CBS Account No) <span className="text-red-500">*</span>
                   </label>
-                  <span className="text-[9px] bg-emerald-100 text-emerald-800 px-1 py-0.2 rounded font-bold border border-emerald-300" title="सिस्टीम स्वयंचलित युनिक अनुक्रमांक वाटप करेल">
-                    ⚡ ऑटो अनुक्रमांक
-                  </span>
                 </div>
                 <input
                   type="text"
@@ -1727,17 +1724,15 @@ const FdOpeningBalanceMigration: React.FC = () => {
               </div>
 
               {/* Row 1, Col 2: जुना पावती क्र. */}
-              <div>
-                <div className="flex items-center justify-between min-h-[22px] mb-1">
-                  <label className="text-[11px] font-bold text-gray-700">
+              <div className="min-w-0">
+                <div className="flex items-center justify-between gap-1.5 h-[24px] mb-1">
+                  <label className="text-[11px] font-bold text-gray-700 truncate">
                     जुना पावती क्र. (Old Receipt No)
                   </label>
-                  {duplicateLegacyAccount ? (
-                    <span className="text-[9px] bg-red-100 text-red-700 px-1 py-0.2 rounded font-bold border border-red-300 animate-pulse">
-                      ⚠️ डुप्लिकेट क्रमांक!
+                  {duplicateLegacyAccount && (
+                    <span className="inline-flex items-center h-[18px] text-[9px] bg-red-100 text-red-700 px-1.5 rounded font-bold border border-red-300 leading-none whitespace-nowrap shrink-0 animate-pulse">
+                      ⚠️ डुप्लिकेट!
                     </span>
-                  ) : (
-                    <span className="text-[9px] text-amber-700 font-semibold">फक्त अंकात</span>
                   )}
                 </div>
                 <input
@@ -1766,9 +1761,9 @@ const FdOpeningBalanceMigration: React.FC = () => {
               </div>
 
               {/* Row 1, Col 3: ठेव मुद्दल रक्कम */}
-              <div>
-                <div className="flex items-center justify-between min-h-[22px] mb-1">
-                  <label className="text-[11px] font-bold text-gray-700">
+              <div className="min-w-0">
+                <div className="flex items-center justify-between gap-1.5 h-[24px] mb-1">
+                  <label className="text-[11px] font-bold text-gray-700 truncate">
                     ठेव मुद्दल रक्कम (Deposit Amount ₹) <span className="text-red-500">*</span>
                   </label>
                 </div>
@@ -1787,9 +1782,9 @@ const FdOpeningBalanceMigration: React.FC = () => {
               </div>
 
               {/* Row 2, Col 1: ठेव तारीख */}
-              <div>
-                <div className="flex items-center justify-between min-h-[22px] mb-1">
-                  <label className="text-[11px] font-bold text-gray-700">
+              <div className="min-w-0">
+                <div className="flex items-center justify-between gap-1.5 h-[24px] mb-1">
+                  <label className="text-[11px] font-bold text-gray-700 truncate">
                     ठेव तारीख (Opening Date) <span className="text-red-500">*</span>
                   </label>
                 </div>
@@ -1803,32 +1798,31 @@ const FdOpeningBalanceMigration: React.FC = () => {
               </div>
 
               {/* Row 2, Col 2: ठेव कालावधी (Duration Value + Unit Select) */}
-              <div>
-                <div className="flex items-center justify-between min-h-[22px] mb-1">
-                  <label className="text-[11px] font-bold text-gray-700 flex items-center gap-1">
-                    <span>कालावधी (Tenor / Duration)</span>
-                    <span className="text-red-500">*</span>
+              <div className="min-w-0">
+                <div className="flex items-center justify-between gap-1.5 h-[24px] mb-1">
+                  <label className="text-[11px] font-bold text-gray-700 truncate">
+                    कालावधी (Tenor / Duration) <span className="text-red-500">*</span>
                   </label>
-                  <span className="text-[9px] bg-primary/10 text-primary font-bold px-1.5 py-0.2 rounded font-mono border border-primary/20">
+                  <span className="inline-flex items-center h-[18px] text-[9px] bg-primary/10 text-primary font-bold px-1.5 rounded font-mono border border-primary/20 leading-none whitespace-nowrap shrink-0">
                     एकूण: {formData.durationInDays || 0} दिवस
                   </span>
                 </div>
-                <div className="flex gap-1.5">
+                <div className="grid grid-cols-2 gap-1.5">
                   <input
                     type="number"
                     name="durationValue"
                     value={formData.durationValue || ''}
                     onChange={handleChange}
-                    className={`${inputClass} font-mono font-bold w-1/2`}
+                    className={`${inputClass} font-mono font-bold`}
                     min="1"
-                    placeholder="उदा. 90 किंवा 12"
+                    placeholder="उदा. 12"
                     required
                   />
                   <select
                     name="durationType"
                     value={formData.durationType}
                     onChange={handleChange}
-                    className={`${inputClass} font-bold w-1/2`}
+                    className={`${inputClass} font-bold`}
                   >
                     <option value="Days">दिवस (Days)</option>
                     <option value="Months">महिने (Months)</option>
@@ -1838,32 +1832,11 @@ const FdOpeningBalanceMigration: React.FC = () => {
               </div>
 
               {/* Row 2, Col 3: मुदतपूर्ती तारीख */}
-              <div>
-                <div className="flex items-center justify-between min-h-[22px] mb-1">
-                  <label className="text-[11px] font-bold text-gray-700 flex items-center gap-1">
-                    <span>मुदतपूर्ती तारीख (Maturity Date)</span>
-                    <span className="text-red-500">*</span>
+              <div className="min-w-0">
+                <div className="flex items-center justify-between gap-1.5 h-[24px] mb-1">
+                  <label className="text-[11px] font-bold text-gray-700 truncate">
+                    मुदतपूर्ती तारीख (Maturity Date) <span className="text-red-500">*</span>
                   </label>
-                  <div className="flex items-center gap-1">
-                    {isManualMaturityDateEdited ? (
-                      <span className="text-[9px] bg-amber-100 text-amber-900 px-1 py-0.2 rounded font-bold border border-amber-300" title="मॅन्युअली बदललेली तारीख">
-                        ✏️ मॅन्युअल
-                      </span>
-                    ) : (
-                      <span className="text-[9px] bg-emerald-100 text-emerald-800 px-1 py-0.2 rounded font-bold border border-emerald-300" title="योजनेनुसार आलेली तारीख">
-                        ⚡ ऑटो
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      onClick={handleRecalculateMaturityDate}
-                      className="text-[10px] text-primary hover:text-primary-dark font-bold underline cursor-pointer flex items-center gap-0.5"
-                      title="योजनेच्या कालावधीप्रमाणे पुन्हा तारीख आणा"
-                    >
-                      <RotateCcw className="w-2.5 h-2.5" />
-                      <span>री-कॅल्क</span>
-                    </button>
-                  </div>
                 </div>
                 <CbsDateInput
                   name="maturityDate"
@@ -1948,42 +1921,11 @@ const FdOpeningBalanceMigration: React.FC = () => {
               )}
 
               {/* Row 3, Col 1: व्याजदर */}
-              <div>
-                <div className="flex items-center justify-between min-h-[22px] mb-1">
-                  <label className="text-[11px] font-bold text-gray-700">
+              <div className="min-w-0">
+                <div className="flex items-center justify-between gap-1.5 h-[24px] mb-1">
+                  <label className="text-[11px] font-bold text-gray-700 truncate">
                     व्याजदर (% p.a.) <span className="text-red-500">*</span>
                   </label>
-                  <div className="flex items-center gap-1">
-                    {isManualRateEdited ? (
-                      <span className="text-[9px] bg-amber-100 text-amber-900 px-1 py-0.2 rounded font-bold border border-amber-300" title="मॅन्युअली बदललेला व्याजदर">
-                        ✏️ मॅन्युअल
-                      </span>
-                    ) : (
-                      <span className="text-[9px] bg-emerald-100 text-emerald-800 px-1 py-0.2 rounded font-bold border border-emerald-300" title="योजना / स्लॅबनुसार स्वयंचलित दर">
-                        ⚡ {matchedSlab ? 'स्लॅब ऑटो' : 'ऑटो'}
-                      </span>
-                    )}
-                    {isManualRateEdited && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsManualRateEdited(false);
-                          const selected = (Array.isArray(schemes) ? schemes : []).find((s: any) => getSchemeId(s) === formData.fdSchemeID);
-                          const slabRes = resolveApplicableRateAndSlab(selected, formData.durationInDays, formData.isSeniorCitizen);
-                          setMatchedSlab(slabRes.matchedSlab);
-                          const newMat = !isManualMaturityEdited
-                            ? calculateMaturityAmount(formData.depositAmount, slabRes.rate, formData.openingDate, formData.maturityDate, selected)
-                            : formData.maturityAmount;
-                          setFormData(prev => ({ ...prev, interestRate: slabRes.rate, maturityAmount: newMat }));
-                        }}
-                        className="text-[10px] text-primary hover:text-primary-dark font-bold underline cursor-pointer flex items-center gap-0.5"
-                        title="योजनेचा मूळ किंवा स्लॅब दर पुन्हा आणा"
-                      >
-                        <RotateCcw className="w-2.5 h-2.5" />
-                        <span>री-कॅल्क</span>
-                      </button>
-                    )}
-                  </div>
                 </div>
                 <input
                   type="number"
@@ -1999,42 +1941,21 @@ const FdOpeningBalanceMigration: React.FC = () => {
               </div>
 
               {/* Row 3, Col 2: मुदतपूर्ती रक्कम */}
-              <div>
-                <div className="flex items-center justify-between min-h-[22px] mb-1">
-                  <label className="text-[11px] font-bold text-gray-700">
+              <div className="min-w-0">
+                <div className="flex items-center justify-between gap-1.5 h-[24px] mb-1">
+                  <label className="text-[11px] font-bold text-gray-700 truncate">
                     मुदतपूर्ती रक्कम (Maturity ₹) <span className="text-red-500">*</span>
                   </label>
-                  <div className="flex items-center gap-1">
-                    {isManualMaturityEdited ? (
-                      <span className="text-[9px] bg-amber-100 text-amber-900 px-1 py-0.2 rounded font-bold border border-amber-300" title="जुन्या छापील पावतीप्रमाणे मॅन्युअली बदललेले">
-                        ✏️ मॅन्युअल
-                      </span>
-                    ) : (
-                      <span className="text-[9px] bg-emerald-100 text-emerald-800 px-1 py-0.2 rounded font-bold border border-emerald-300" title="सिस्टीमने आपोआप मोजलेले">
-                        ⚡ ऑटो
-                      </span>
-                    )}
+                  {Number(formData.depositAmount) > 0 && formData.maturityDate && (
                     <button
                       type="button"
-                      onClick={handleRecalculateMaturity}
-                      className="text-[10px] text-primary hover:text-primary-dark font-bold underline cursor-pointer flex items-center gap-0.5"
-                      title="सूत्राप्रमाणे पुन्हा स्वयं-गणना करा"
+                      onClick={handleOpenFormSchedule}
+                      className="inline-flex items-center h-[18px] bg-[#B44814] hover:bg-[#9A3412] active:scale-95 text-white px-1.5 rounded text-[9.5px] font-bold shadow-xs gap-0.5 transition-all cursor-pointer whitespace-nowrap leading-none shrink-0"
+                      title="सविस्तर तिमाही/मासिक व्याज तक्ता व वेळापत्रक पहा"
                     >
-                      <RotateCcw className="w-2.5 h-2.5" />
-                      <span>री-कॅल्क</span>
+                      <span>📊 तक्ता</span>
                     </button>
-                    {Number(formData.depositAmount) > 0 && formData.maturityDate && (
-                      <button
-                        type="button"
-                        onClick={handleOpenFormSchedule}
-                        className="bg-[#B44814] hover:bg-[#9A3412] active:scale-95 text-white px-1.5 py-0.5 rounded text-[10px] font-bold shadow-xs hover:shadow flex items-center gap-0.5 transition-all cursor-pointer whitespace-nowrap ml-1"
-                        title="सविस्तर तिमाही/मासिक व्याज तक्ता व वेळापत्रक पहा"
-                      >
-                        <span>📊</span>
-                        <span>व्याज तक्ता</span>
-                      </button>
-                    )}
-                  </div>
+                  )}
                 </div>
                 <input
                   type="number"
@@ -2069,14 +1990,14 @@ const FdOpeningBalanceMigration: React.FC = () => {
               </div>
 
               {/* Row 3, Col 3: शेवटची व्याज तारीख व साचलेले जुने व्याज */}
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <div className="flex items-center justify-between min-h-[22px] mb-1">
+              <div className="grid grid-cols-2 gap-2 items-start min-w-0">
+                <div className="min-w-0">
+                  <div className="flex items-center justify-between gap-1 h-[24px] mb-1">
                     <label className="text-[11px] font-bold text-gray-700 truncate" title="शेवटची व्याज तारीख (Last Int. Date)">
                       शेवटची तारीख
                     </label>
                     {formData.lastInterestPostingDate && (
-                      <span className="text-[8px] bg-amber-100 text-[#7C2418] px-1 py-0.2 rounded font-bold border border-amber-300">
+                      <span className="inline-flex items-center h-[18px] text-[8.5px] bg-amber-100 text-[#7C2418] px-1 rounded font-bold border border-amber-300 leading-none whitespace-nowrap shrink-0">
                         कट-ऑफ
                       </span>
                     )}
@@ -2091,14 +2012,14 @@ const FdOpeningBalanceMigration: React.FC = () => {
                   />
                 </div>
 
-                <div>
-                  <div className="flex items-center justify-between min-h-[22px] mb-1">
+                <div className="min-w-0">
+                  <div className="flex items-center justify-between gap-1 h-[24px] mb-1">
                     <label className="text-[11px] font-bold text-gray-700 truncate" title="साचलेले जुने व्याज (Accrued Int. ₹)">
                       साचलेले व्याज ₹
                     </label>
                     {selectedScheme && (
                       <span
-                        className={`text-[8px] px-1 py-0.2 rounded font-bold border truncate ${
+                        className={`inline-flex items-center h-[18px] text-[8.5px] px-1 rounded font-bold border leading-none whitespace-nowrap shrink-0 ${
                           (selectedScheme.interestPostingMethod || '').trim().toLowerCase() === 'on interest'
                             ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
                             : 'bg-amber-100 text-amber-900 border-amber-300'
@@ -2110,8 +2031,8 @@ const FdOpeningBalanceMigration: React.FC = () => {
                         }
                       >
                         {(selectedScheme.interestPostingMethod || '').trim().toLowerCase() === 'on interest'
-                          ? '🏦 ठेवीत जमा'
-                          : '📌 देणे तरतूद'}
+                          ? '🏦 ठेवीत'
+                          : '📌 तरतूद'}
                       </span>
                     )}
                   </div>

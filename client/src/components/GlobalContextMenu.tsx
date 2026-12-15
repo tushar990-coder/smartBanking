@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { openAuthenticatedChildTab } from '../utils/authStorage';
 
 interface ContextMenuItem {
   id: string;
@@ -61,7 +62,7 @@ const GlobalContextMenu: React.FC = () => {
 
   const openInNewTab = (tabName: string, paramStr: string = '') => {
     const url = `/?tab=${tabName}${paramStr}`;
-    window.open(url, '_blank');
+    openAuthenticatedChildTab(url);
     setIsVisible(false);
   };
 

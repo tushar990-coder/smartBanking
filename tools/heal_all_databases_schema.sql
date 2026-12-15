@@ -152,6 +152,8 @@ END
 -- 7. [LoanRates] Gold Loan Percentage Charge Parameters
 IF EXISTS (SELECT * FROM sys.tables WHERE name = 'LoanRates')
 BEGIN
+    IF COL_LENGTH('LoanRates', 'IsRevolvingLimit') IS NULL
+        ALTER TABLE [dbo].[LoanRates] ADD [IsRevolvingLimit] BIT NOT NULL CONSTRAINT [DF_Heal_LoanRates_IsRevolvingLimit] DEFAULT 0;
     IF COL_LENGTH('LoanRates', 'IsLockerRentApplicable') IS NULL
         ALTER TABLE [dbo].[LoanRates] ADD [IsLockerRentApplicable] BIT NOT NULL CONSTRAINT [DF_Heal_LoanRates_IsLockerRent] DEFAULT 0;
     IF COL_LENGTH('LoanRates', 'LockerRentRate') IS NULL

@@ -799,6 +799,8 @@ try
                 ALTER TABLE [dbo].[LoanRates] ADD [IsLienRequired] bit NOT NULL DEFAULT 0;
             IF COL_LENGTH('LoanRates', 'IsCollateralMandatoryForOpeningBalance') IS NULL
                 ALTER TABLE [dbo].[LoanRates] ADD [IsCollateralMandatoryForOpeningBalance] bit NOT NULL DEFAULT 0;
+            IF COL_LENGTH('LoanRates', 'IsRevolvingLimit') IS NULL
+                ALTER TABLE [dbo].[LoanRates] ADD [IsRevolvingLimit] bit NOT NULL DEFAULT 0;
             IF COL_LENGTH('LoanRates', 'PenalInterestGraceDays') IS NULL
                 ALTER TABLE [dbo].[LoanRates] ADD [PenalInterestGraceDays] int NOT NULL DEFAULT 0;
             IF COL_LENGTH('LoanRates', 'PenalInterestBasis') IS NULL

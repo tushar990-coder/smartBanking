@@ -453,6 +453,7 @@ namespace Bhisi.Api.Controllers
             if (existing.IsGoldCharge4Applicable != loanRate.IsGoldCharge4Applicable || existing.GoldCharge4Rate != loanRate.GoldCharge4Rate || existing.GoldCharge4LedgerID != loanRate.GoldCharge4LedgerID)
                 changes.Add($"सोने तारण आकारणी #4: ({existing.IsGoldCharge4Applicable}, Ledger:{existing.GoldCharge4LedgerID}, {existing.GoldCharge4Rate}%) -> ({loanRate.IsGoldCharge4Applicable}, Ledger:{loanRate.GoldCharge4LedgerID}, {loanRate.GoldCharge4Rate}%)");
             if (existing.IsActive != loanRate.IsActive) changes.Add($"स्थिती (Active): {existing.IsActive} -> {loanRate.IsActive}");
+            if (existing.IsRevolvingLimit != loanRate.IsRevolvingLimit) changes.Add($"रिव्हॉल्व्हिंग मर्यादा (Revolving Limit): {existing.IsRevolvingLimit} -> {loanRate.IsRevolvingLimit}");
 
             // Track Interest Rate and/or Overdue Interest Rate Revisions into LoanRateHistories
             bool isInterestRateChanged = existing.InterestRate != loanRate.InterestRate;

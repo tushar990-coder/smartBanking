@@ -5246,6 +5246,9 @@ BEGIN
 
     IF NOT EXISTS (SELECT * FROM sys.columns WHERE object_id = OBJECT_ID(N'[LoanRates]') AND name = 'IsCollateralMandatoryForOpeningBalance')
         ALTER TABLE [LoanRates] ADD [IsCollateralMandatoryForOpeningBalance] bit NOT NULL CONSTRAINT DF_LoanRates_CollateralMandatory DEFAULT 0;
+
+    IF NOT EXISTS (SELECT * FROM sys.columns WHERE object_id = OBJECT_ID(N'[LoanRates]') AND name = 'IsRevolvingLimit')
+        ALTER TABLE [LoanRates] ADD [IsRevolvingLimit] bit NOT NULL CONSTRAINT DF_LoanRates_IsRevolvingLimit DEFAULT 0;
 END
 GO
 

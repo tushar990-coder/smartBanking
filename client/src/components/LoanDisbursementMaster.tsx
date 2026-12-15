@@ -124,6 +124,8 @@ interface LoanAccount {
     pendingSanctionedAmount?: number;
     existingTrancheCount?: number;
     nextTrancheNo?: number;
+    isRevolvingLimit?: boolean;
+    cumulativeDisbursedAmount?: number;
     memberShareBalance?: number;
     customerName?: string;
     cifNo?: string;
@@ -1827,18 +1829,22 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                 const resolvedCif = a.cifNo || a.customer?.cifNo || '';
                 const cif = resolvedCif ? ` [CIF: ${resolvedCif}]` : '';
                 const legPart = a.legacyAccountNumber ? ` [जुने कर्ज: ${a.legacyAccountNumber}]` : '';
-                const obTag = a.isOpeningBalance ? ' [३१/०३ आरंभिक टप्पा]' : '';
+                const isRev = Boolean(a.isRevolvingLimit);
+                const obTag = isRev ? ' [🔄 रिव्हॉल्व्हिंग]' : (a.isOpeningBalance ? ' [३१/०३ आरंभिक टप्पा]' : '');
                 const accDisbursed = a.alreadyDisbursedAmount !== undefined
                     ? a.alreadyDisbursedAmount
                     : (Array.isArray(a.loanDisbursements) ? a.loanDisbursements.reduce((s: number, d: any) => s + (d?.disbursementAmount || 0), 0) : 0);
                 const pending = a.pendingSanctionedAmount !== undefined
                     ? a.pendingSanctionedAmount
                     : Math.max(0, (a.sanctionedAmount || 0) - accDisbursed);
+                const limitText = isRev
+                    ? `मंजूर: ₹${(a.sanctionedAmount || 0).toLocaleString('en-IN')} | सध्याची बाकी: ₹${accDisbursed.toLocaleString('en-IN')} | पुन्हा उचल मर्यादा: ₹${pending.toLocaleString('en-IN')}`
+                    : `मंजूर: ₹${(a.sanctionedAmount || 0).toLocaleString('en-IN')} | यापूर्वी: ₹${accDisbursed.toLocaleString('en-IN')} | शिल्लक: ₹${pending.toLocaleString('en-IN')}`;
                 return {
                     value: a.loanAccountID.toString(),
-                    label: `${name} (${format14DigitDisplay(a.loanAccountNo)})${legPart}${obTag} - ${a.loanRate?.shortName || a.loanRate?.loanType || ''} - मंजूर: ₹${(a.sanctionedAmount || 0).toLocaleString('en-IN')} | यापूर्वी: ₹${accDisbursed.toLocaleString('en-IN')} | शिल्लक: ₹${pending.toLocaleString('en-IN')}${cif}`,
-                    badge: a.isOpeningBalance ? '३१/०३ OB' : undefined,
-                    badgeColor: a.isOpeningBalance ? 'amber' : undefined
+                    label: `${name} (${format14DigitDisplay(a.loanAccountNo)})${legPart}${obTag} - ${a.loanRate?.shortName || a.loanRate?.loanType || ''} - ${limitText}${cif}`,
+                    badge: isRev ? '🔄 रिव्हॉल्व्हिंग' : (a.isOpeningBalance ? '३१/०३ OB' : undefined),
+                    badgeColor: isRev ? 'emerald' : (a.isOpeningBalance ? 'amber' : undefined)
                 };
             });
     }, [accounts, editingId, selectedSourceId]);
@@ -1868,6 +1874,11 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
         });
     };
     const isExceedingPendingLimit = Boolean((formData.disbursementAmount || 0) > (pendingSanctionedLimit > 0 ? pendingSanctionedLimit : (formData.sanctionedAmount || 0)));
+    const isSelectedRevolving = Boolean(
+        sourceType === 'ExistingAccount' &&
+        selectedSourceId &&
+        accounts.find(a => a.loanAccountID === selectedSourceId)?.isRevolvingLimit
+    );
 
     return (
         <div ref={formContainerRef} className="p-3 max-w-7xl mx-auto space-y-3 font-sans text-xs">
@@ -2309,9 +2320,16 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
 
                             {/* Card 2: कर्ज वाटप मर्यादा व रक्कम */}
                             <div className="bg-white p-2.5 rounded-sm border border-gray-200 border-t-2 border-primary space-y-2 shadow-2xs">
-                                <div className="flex items-center gap-1.5 border-b border-gray-200 pb-1 h-[24px]">
-                                    <Percent className="w-3.5 h-3.5 text-primary" />
-                                    <h2 className="text-xs font-bold text-primary">२. कर्ज वाटप मर्यादा व रक्कम (Disbursement Limits & Tranches)</h2>
+                                <div className="flex items-center justify-between gap-1.5 border-b border-gray-200 pb-1 h-[24px]">
+                                    <div className="flex items-center gap-1.5">
+                                        <Percent className="w-3.5 h-3.5 text-primary" />
+                                        <h2 className="text-xs font-bold text-primary">२. कर्ज वाटप मर्यादा व रक्कम (Disbursement Limits & Tranches)</h2>
+                                    </div>
+                                    {isSelectedRevolving && (
+                                        <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900 border border-emerald-300 text-[9.5px] font-bold">
+                                            🔄 रिव्हॉल्व्हिंग मर्यादा (पुन्हा उचल)
+                                        </span>
+                                    )}
                                 </div>
 
                                 {/* 4-Col Quick Stats Grid */}
@@ -2324,14 +2342,18 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                                     </div>
 
                                     <div className="bg-amber-50 p-1.5 rounded border border-amber-200">
-                                        <div className="text-[9.5px] font-bold text-amber-800 uppercase">यापूर्वीचे वाटप</div>
+                                        <div className="text-[9.5px] font-bold text-amber-800 uppercase">
+                                            {isSelectedRevolving ? 'सध्याची मुद्दल बाकी' : 'यापूर्वीचे वाटप'}
+                                        </div>
                                         <div className="text-xs font-bold text-amber-900 font-mono mt-0.5">
                                             ₹{alreadyDisbursedAmount.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
                                         </div>
                                     </div>
 
                                     <div className="bg-amber-50 p-1.5 rounded border border-amber-300">
-                                        <div className="text-[9.5px] font-bold text-[#5A1A14] uppercase">शिल्लक मंजुरी मर्यादा</div>
+                                        <div className="text-[9.5px] font-bold text-[#5A1A14] uppercase">
+                                            {isSelectedRevolving ? 'पुन्हा उचल मर्यादा' : 'शिल्लक मंजुरी मर्यादा'}
+                                        </div>
                                         <div className="text-xs font-black text-[#5A1A14] font-mono mt-0.5">
                                             ₹{pendingSanctionedLimit.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
                                         </div>

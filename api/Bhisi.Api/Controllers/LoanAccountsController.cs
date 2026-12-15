@@ -245,7 +245,10 @@ namespace Bhisi.Api.Controllers
                     l.OpeningPurePrincipalBalance,
                     l.OpeningPrincipalBalance,
                     l.PrincipalBalance,
-                    l.Status
+                    l.Status,
+                    l.MaturityDate,
+                    l.InitialNpaClassification,
+                    IsRevolvingLimit = l.LoanRate != null && l.LoanRate.IsRevolvingLimit
                 })
                 .ToListAsync();
 
@@ -253,6 +256,8 @@ namespace Bhisi.Api.Controllers
             {
                 return Ok(Array.Empty<object>());
             }
+
+            DateTime effectiveToday = (sessionDate ?? DateTime.Today).Date;
 
             // Step 1B: Aggregate disbursements in SQL (GroupBy) instead of transferring all individual disbursement rows into C# memory
             var candidateIds = candidateRows.Select(c => c.LoanAccountID).ToList();
@@ -310,6 +315,34 @@ namespace Bhisi.Api.Controllers
                     trancheCount += 1;
                 }
 
+                if (c.IsRevolvingLimit)
+                {
+                    // Revolving safety guards: must not be past maturity date and must be Standard asset
+                    if (c.MaturityDate.HasValue && c.MaturityDate.Value.Date < effectiveToday)
+                    {
+                        continue;
+                    }
+                    if (!string.IsNullOrWhiteSpace(c.InitialNpaClassification) &&
+                        !string.Equals(c.InitialNpaClassification, "Standard", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                    if (hasPostCutoff)
+                    {
+                        needsBackdatedFallback = true;
+                    }
+                    decimal revPending = Math.Max(0m, Math.Round(c.SanctionedAmount - Math.Max(0m, c.PrincipalBalance), 2, MidpointRounding.AwayFromZero));
+                    if (revPending > 0.01m || hasPostCutoff)
+                    {
+                        preProgressByAccountId[c.LoanAccountID] = (
+                            Math.Round(alreadyDisbursed, 2, MidpointRounding.AwayFromZero),
+                            revPending,
+                            Math.Max(1, trancheCount)
+                        );
+                    }
+                    continue;
+                }
+
                 decimal pendingLimit = Math.Max(0m, Math.Round(c.SanctionedAmount - alreadyDisbursed, 2, MidpointRounding.AwayFromZero));
                 if (pendingLimit > 0.01m || needsBackdatedFallback)
                 {
@@ -343,6 +376,23 @@ namespace Bhisi.Api.Controllers
                 if (asOfSnapMap != null && !asOfSnapMap.ContainsKey(c.LoanAccountID))
                 {
                     // Closed / zero balance already on or before sessionDate
+                    continue;
+                }
+
+                if (c.IsRevolvingLimit)
+                {
+                    decimal effectivePrin = asOfSnapMap != null && asOfSnapMap.TryGetValue(c.LoanAccountID, out var revSnap)
+                        ? Math.Max(0m, revSnap.OpeningPrincipalBalance)
+                        : Math.Max(0m, c.PrincipalBalance);
+                    decimal revPending = Math.Max(0m, Math.Round(c.SanctionedAmount - effectivePrin, 2, MidpointRounding.AwayFromZero));
+                    if (revPending > 0.01m)
+                    {
+                        progressByAccountId[c.LoanAccountID] = (
+                            preProg.AlreadyDisbursed,
+                            revPending,
+                            preProg.ExistingTrancheCount
+                        );
+                    }
                     continue;
                 }
 
@@ -416,7 +466,8 @@ namespace Bhisi.Api.Controllers
                     RateLoanType = l.LoanRate != null ? l.LoanRate.LoanType : null,
                     RateShortName = l.LoanRate != null ? l.LoanRate.ShortName : null,
                     RateMethod = l.LoanRate != null ? l.LoanRate.InterestCalculationMethod : null,
-                    RateInstType = l.LoanRate != null ? l.LoanRate.LoanInstallmentType : null
+                    RateInstType = l.LoanRate != null ? l.LoanRate.LoanInstallmentType : null,
+                    RateIsRevolving = l.LoanRate != null && l.LoanRate.IsRevolvingLimit
                 })
                 .OrderByDescending(l => l.OpeningDate)
                 .ThenByDescending(l => l.LoanAccountID)
@@ -475,7 +526,9 @@ namespace Bhisi.Api.Controllers
                     securityValue = l.SecurityValue,
                     sanctionedAmount = l.SanctionedAmount,
                     principalBalance = effectiveBal,
-                    alreadyDisbursedAmount = prog.AlreadyDisbursed,
+                    isRevolvingLimit = l.RateIsRevolving,
+                    cumulativeDisbursedAmount = prog.AlreadyDisbursed,
+                    alreadyDisbursedAmount = l.RateIsRevolving ? Math.Max(0m, effectiveBal) : prog.AlreadyDisbursed,
                     pendingSanctionedAmount = prog.PendingLimit,
                     existingTrancheCount = prog.ExistingTrancheCount,
                     nextTrancheNo = prog.ExistingTrancheCount + 1,

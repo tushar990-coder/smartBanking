@@ -327,41 +327,14 @@ namespace Bhisi.Api.Controllers
                 }
                 disbursement.SanctionedAmount = sanctionedLimit;
 
-                // Check already disbursed amount (SSOT across both current-year & 31/03 Opening Balance multi-tranche loans)
-                decimal alreadyDisbursed = 0;
-                if (existingLoanAcc != null)
-                {
-                    var existingValidDisbs = await _context.LoanDisbursements
-                        .AsNoTracking()
-                        .Where(d => d.LoanAccountID == existingLoanAcc.LoanAccountID &&
-                                    (d.Voucher == null || (d.Voucher.Status != "Rejected" && d.Voucher.Status != "Cancelled")))
-                        .Select(d => new
-                        {
-                            d.DisbursementAmount,
-                            IsObRow = d.PaymentMode == "Opening Balance" || (d.Remarks != null && d.Remarks.Contains("Opening Balance"))
-                        })
-                        .ToListAsync();
-
-                    var trancheProgress = LoanAccountsController.ComputeAccountTrancheProgress(
-                        existingLoanAcc.IsOpeningBalance,
-                        sanctionedLimit,
-                        existingLoanAcc.OpeningPurePrincipalBalance,
-                        existingLoanAcc.OpeningPrincipalBalance,
-                        existingLoanAcc.PrincipalBalance,
-                        existingValidDisbs.Select(x => (x.DisbursementAmount, x.IsObRow)));
-
-                    alreadyDisbursed = trancheProgress.AlreadyDisbursed;
-                }
-
-                decimal pendingLimit = Math.Max(0, sanctionedLimit - alreadyDisbursed);
-
-                // Fail-Fast: Early Loan Ledger Validation before touching database
+                // Fail-Fast: Early Loan Ledger & Revolving Policy Resolution before touching database
                 int rateIdToCheck = existingLoanAcc != null && existingLoanAcc.LoanRateID > 0
-                    ? existingLoanAcc.LoanRateID 
+                    ? existingLoanAcc.LoanRateID
                     : (disbursement.LoanAccount?.LoanRateID ?? 0);
+                LoanRate? rateToCheck = null;
                 if (rateIdToCheck > 0)
                 {
-                    var rateToCheck = await _context.LoanRates.FindAsync(rateIdToCheck);
+                    rateToCheck = await _context.LoanRates.FindAsync(rateIdToCheck);
                     int earlyLedgerId = rateToCheck?.LoanLedgerID ?? 0;
                     if (earlyLedgerId == 0 || !validLedgerDict.ContainsKey(earlyLedgerId))
                     {
@@ -370,8 +343,74 @@ namespace Bhisi.Api.Controllers
                     }
                 }
 
+                bool isRevolvingScheme = existingLoanAcc != null && rateToCheck?.IsRevolvingLimit == true;
+
+                // Check available limit (Revolving Limit: Sanctioned - CurrentPrincipalBalance | Term Loan: Sanctioned - AlreadyDisbursed)
+                decimal alreadyDisbursed = 0;
+                decimal pendingLimit = 0;
+                if (existingLoanAcc != null)
+                {
+                    if (string.Equals(existingLoanAcc.Status, "Closed", StringComparison.OrdinalIgnoreCase))
+                    {
+                        await transaction.RollbackAsync();
+                        return BadRequest("बंद (Closed) कर्ज खात्यावर पुढील वाटप किंवा पुन्हा उचल करता येत नाही.");
+                    }
+
+                    if (isRevolvingScheme)
+                    {
+                        if (existingLoanAcc.MaturityDate.HasValue && existingLoanAcc.MaturityDate.Value.Date < cleanDate.Date)
+                        {
+                            await transaction.RollbackAsync();
+                            return BadRequest($"या कर्जाची मुदतपूर्ती दिनांक ({existingLoanAcc.MaturityDate.Value:dd/MM/yyyy}) संपलेली असल्यामुळे रिव्हॉल्व्हिंग पुन्हा उचल करता येत नाही.");
+                        }
+                        if (!string.IsNullOrWhiteSpace(existingLoanAcc.InitialNpaClassification) &&
+                            !string.Equals(existingLoanAcc.InitialNpaClassification, "Standard", StringComparison.OrdinalIgnoreCase))
+                        {
+                            await transaction.RollbackAsync();
+                            return BadRequest("NPA वर्गवारीतील कर्ज खात्यावर रिव्हॉल्व्हिंग पुन्हा उचल करता येत नाही.");
+                        }
+
+                        decimal currentPrin = Math.Max(0m, existingLoanAcc.PrincipalBalance);
+                        pendingLimit = Math.Max(0m, Math.Round(sanctionedLimit - currentPrin, 2, MidpointRounding.AwayFromZero));
+
+                        if (disbursement.DisbursementAmount > pendingLimit)
+                        {
+                            await transaction.RollbackAsync();
+                            return BadRequest($"पुन्हा उचल रक्कम (₹{disbursement.DisbursementAmount:N2}) ही उपलब्ध रिव्हॉल्व्हिंग मर्यादेपेक्षा (₹{pendingLimit:N2}) जास्त असू शकत नाही! मंजूर मर्यादा: ₹{sanctionedLimit:N2}, सध्याची मुद्दल बाकी: ₹{currentPrin:N2}.");
+                        }
+                    }
+                    else
+                    {
+                        var existingValidDisbs = await _context.LoanDisbursements
+                            .AsNoTracking()
+                            .Where(d => d.LoanAccountID == existingLoanAcc.LoanAccountID &&
+                                        (d.Voucher == null || (d.Voucher.Status != "Rejected" && d.Voucher.Status != "Cancelled")))
+                            .Select(d => new
+                            {
+                                d.DisbursementAmount,
+                                IsObRow = d.PaymentMode == "Opening Balance" || (d.Remarks != null && d.Remarks.Contains("Opening Balance"))
+                            })
+                            .ToListAsync();
+
+                        var trancheProgress = LoanAccountsController.ComputeAccountTrancheProgress(
+                            existingLoanAcc.IsOpeningBalance,
+                            sanctionedLimit,
+                            existingLoanAcc.OpeningPurePrincipalBalance,
+                            existingLoanAcc.OpeningPrincipalBalance,
+                            existingLoanAcc.PrincipalBalance,
+                            existingValidDisbs.Select(x => (x.DisbursementAmount, x.IsObRow)));
+
+                        alreadyDisbursed = trancheProgress.AlreadyDisbursed;
+                        pendingLimit = Math.Max(0, sanctionedLimit - alreadyDisbursed);
+                    }
+                }
+                else
+                {
+                    pendingLimit = Math.Max(0, sanctionedLimit - alreadyDisbursed);
+                }
+
                 // Multi-Tranche Strict Validation: Disbursement amount cannot exceed pending sanctioned limit
-                if (disbursement.DisbursementAmount > pendingLimit)
+                if (!isRevolvingScheme && disbursement.DisbursementAmount > pendingLimit)
                 {
                     await transaction.RollbackAsync();
                     return BadRequest($"वाटप रक्कम (₹{disbursement.DisbursementAmount:N2}) ही शिल्लक मंजूर मर्यादेपेक्षा (₹{pendingLimit:N2}) जास्त असू शकत नाही! एकूण मंजूर मर्यादा: ₹{sanctionedLimit:N2}, यापूर्वीचे वाटप: ₹{alreadyDisbursed:N2}.");
@@ -501,20 +540,28 @@ namespace Bhisi.Api.Controllers
                     _context.Entry(existingLoanAcc).State = EntityState.Modified;
                     disbursement.LoanAccount = null; // Prevent EF tracking conflicts
 
-                    // Update / Regenerate installment schedules for the updated principal balance
-                    var oldPendingSchedules = await _context.LoanInstallmentSchedules
-                        .Where(s => s.LoanAccountID == existingLoanAcc.LoanAccountID && s.Status != "Paid")
+                    // Clean, duplicate-free installment schedule regeneration for updated principal balance
+                    var allExistingSchedules = await _context.LoanInstallmentSchedules
+                        .Where(s => s.LoanAccountID == existingLoanAcc.LoanAccountID)
                         .ToListAsync();
-                    if (oldPendingSchedules.Any())
+                    var paidDateByInstNo = allExistingSchedules
+                        .Where(s => s.Status == "Paid" && s.PaidDate.HasValue)
+                        .GroupBy(s => s.InstallmentNo)
+                        .ToDictionary(g => g.Key, g => g.First().PaidDate);
+                    if (allExistingSchedules.Any())
                     {
-                        _context.LoanInstallmentSchedules.RemoveRange(oldPendingSchedules);
+                        _context.LoanInstallmentSchedules.RemoveRange(allExistingSchedules);
                     }
 
-                    var loanRateForCalc = await _context.LoanRates.FindAsync(existingLoanAcc.LoanRateID);
+                    var loanRateForCalc = rateToCheck ?? await _context.LoanRates.FindAsync(existingLoanAcc.LoanRateID);
                     var scheduleRecords = Services.LoanScheduleGenerator.GenerateSchedules(existingLoanAcc, loanRateForCalc);
                     foreach (var s in scheduleRecords)
                     {
                         s.LoanAccountID = existingLoanAcc.LoanAccountID;
+                        if (s.Status == "Paid" && paidDateByInstNo.TryGetValue(s.InstallmentNo, out var prevPaidDate))
+                        {
+                            s.PaidDate = prevPaidDate;
+                        }
                         _context.LoanInstallmentSchedules.Add(s);
                     }
                     await _context.SaveChangesAsync();
@@ -1192,17 +1239,36 @@ namespace Bhisi.Api.Controllers
                 // Ensure Date uses Unspecified Kind so SQLite saves it exactly as YYYY-MM-DD 00:00:00
                 var cleanDate = DateTime.SpecifyKind(disbursement.DisbursementDate.Date, DateTimeKind.Unspecified);
                 
-                // Validate total limit on update
+                // Validate total limit on update (supporting both Revolving Limit & Term Loan Multi-Tranche)
+                var putAccMeta = await _context.LoanAccounts
+                    .AsNoTracking()
+                    .Where(a => a.LoanAccountID == existingDisbursement.LoanAccountID)
+                    .Select(a => new
+                    {
+                        a.PrincipalBalance,
+                        IsRevolving = a.LoanRate != null && a.LoanRate.IsRevolvingLimit
+                    })
+                    .FirstOrDefaultAsync();
+
                 var otherDisbursementsSum = await _context.LoanDisbursements
                     .Where(d => d.LoanAccountID == existingDisbursement.LoanAccountID && d.LoanDisbursementID != id)
                     .SumAsync(d => d.DisbursementAmount);
 
                 decimal sanctionedLimit = existingDisbursement.SanctionedAmount > 0 ? existingDisbursement.SanctionedAmount : disbursement.SanctionedAmount;
-                decimal maxAllowedForThis = Math.Max(0, sanctionedLimit - otherDisbursementsSum);
+                decimal maxAllowedForThis;
+                if (putAccMeta != null && putAccMeta.IsRevolving)
+                {
+                    decimal principalBeforeThis = Math.Max(0m, putAccMeta.PrincipalBalance - existingDisbursement.DisbursementAmount);
+                    maxAllowedForThis = Math.Max(0m, Math.Round(sanctionedLimit - principalBeforeThis, 2, MidpointRounding.AwayFromZero));
+                }
+                else
+                {
+                    maxAllowedForThis = Math.Max(0, sanctionedLimit - otherDisbursementsSum);
+                }
 
                 if (disbursement.DisbursementAmount > maxAllowedForThis)
                 {
-                    return BadRequest($"सुधारित वाटप रक्कम (₹{disbursement.DisbursementAmount:N2}) ही शिल्लक मंजूर मर्यादेपेक्षा (₹{maxAllowedForThis:N2}) जास्त असू शकत नाही! एकूण मंजूर मर्यादा: ₹{sanctionedLimit:N2}, इतर वाटप: ₹{otherDisbursementsSum:N2}.");
+                    return BadRequest($"सुधारित वाटप रक्कम (₹{disbursement.DisbursementAmount:N2}) ही शिल्लक मंजूर मर्यादेपेक्षा (₹{maxAllowedForThis:N2}) जास्त असू शकत नाही! एकूण मंजूर मर्यादा: ₹{sanctionedLimit:N2}.");
                 }
 
                 // Update scalar properties
@@ -1335,9 +1401,16 @@ namespace Bhisi.Api.Controllers
 
                 if (loanAccFetched != null)
                 {
-                    loanAccFetched.OpeningDate = cleanDate;
-                    loanAccFetched.LoanDisbursementDate = cleanDate;
+                    if (!loanAccFetched.IsOpeningBalance && otherDisbursementsSum <= 0m)
+                    {
+                        loanAccFetched.OpeningDate = cleanDate;
+                        loanAccFetched.LoanDisbursementDate = cleanDate;
+                    }
                     loanAccFetched.PrincipalBalance += amountDifference;
+                    if (loanAccFetched.PurePrincipalBalance > 0m)
+                    {
+                        loanAccFetched.PurePrincipalBalance = Math.Max(0m, loanAccFetched.PurePrincipalBalance + amountDifference);
+                    }
                     loanAccFetched.SanctionedAmount = sanctionedLimit;
 
                     if (disbursement.LoanAccount != null && disbursement.LoanAccount.InterestRate > 0)

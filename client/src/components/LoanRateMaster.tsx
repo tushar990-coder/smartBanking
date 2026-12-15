@@ -98,6 +98,7 @@ interface LoanRate {
   maxLtvPercentage?: number;
   isLienRequired?: boolean;
   isCollateralMandatoryForOpeningBalance?: boolean;
+  isRevolvingLimit?: boolean;
   isActive: boolean;
 }
 
@@ -176,6 +177,7 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
     maxLtvPercentage: '85',
     isLienRequired: false,
     isCollateralMandatoryForOpeningBalance: false,
+    isRevolvingLimit: false,
     isActive: true
   });
 
@@ -570,6 +572,7 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
       maxLtvPercentage: parseFloat(formData.maxLtvPercentage) || 85,
       isLienRequired: formData.isLienRequired,
       isCollateralMandatoryForOpeningBalance: formData.isCollateralMandatoryForOpeningBalance,
+      isRevolvingLimit: formData.isRevolvingLimit,
       isActive: formData.isActive,
       resolutionNo: isRateChanged ? resolutionNo.trim() : null,
       resolutionDate: isRateChanged ? resolutionDate : null,
@@ -664,6 +667,7 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
       maxLtvPercentage: rate.maxLtvPercentage !== undefined ? rate.maxLtvPercentage.toString() : '85',
       isLienRequired: rate.isLienRequired || false,
       isCollateralMandatoryForOpeningBalance: rate.isCollateralMandatoryForOpeningBalance || false,
+      isRevolvingLimit: rate.isRevolvingLimit || false,
       isActive: rate.isActive
     });
     setOriginalRates({
@@ -1377,7 +1381,7 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
                 <input type="number" step="0.01" name="overdueInterestRate" value={formData.overdueInterestRate} onChange={handleChange} className={`${inputClass} font-bold text-rose-700 font-mono`} placeholder="उदा. 2.00" />
               </div>
 
-              <div className="flex items-center pt-3">
+              <div className="flex flex-col gap-1.5 pt-1">
                 <label className="flex items-center space-x-2 cursor-pointer bg-slate-50 p-1.5 rounded-sm border border-slate-200 w-full hover:bg-primary/5 transition-colors">
                   <input
                     type="checkbox"
@@ -1387,6 +1391,27 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
                     className="h-4 w-4 text-primary focus:ring-primary border-gray-300 rounded cursor-pointer"
                   />
                   <span className="text-xs font-bold text-gray-800">ही कर्ज योजना सक्रीय ठेवा (Is Active)</span>
+                </label>
+
+                <label
+                  className="flex items-start space-x-2 cursor-pointer bg-amber-50/70 p-1.5 rounded-sm border border-amber-300 w-full hover:bg-amber-100/70 transition-colors"
+                  title="चालू असल्यास परतफेडीमुळे मोकळी झालेली मंजूर मर्यादा (मंजूर रक्कम − सध्याची मुद्दल बाकी) पुन्हा वाटप करता येईल"
+                >
+                  <input
+                    type="checkbox"
+                    name="isRevolvingLimit"
+                    checked={formData.isRevolvingLimit}
+                    onChange={(e) => setFormData(prev => ({ ...prev, isRevolvingLimit: e.target.checked }))}
+                    className="mt-0.5 h-4 w-4 text-primary focus:ring-primary border-gray-300 rounded cursor-pointer shrink-0"
+                  />
+                  <div className="flex flex-col leading-tight">
+                    <span className="text-[11.5px] font-bold text-[#5A1A14]">
+                      🔄 रिव्हॉल्व्हिंग मर्यादा / पुन्हा उचल (Revolving / CC / FD Top-up)
+                    </span>
+                    <span className="text-[9.5px] text-[#7A5243]">
+                      परतफेडीने कमी झालेली मर्यादा (मंजूर − बाकी मुद्दल) पुन्हा वाटप करता येईल
+                    </span>
+                  </div>
                 </label>
               </div>
             </div>

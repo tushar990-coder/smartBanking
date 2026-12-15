@@ -73,6 +73,8 @@ namespace Bhisi.Api.Models
 
         public bool IsCollateralMandatoryForOpeningBalance { get; set; } = false; // आरंभिक शिल्लक नोंदणीत तारण अनिवार्य आहे का (Default: false - ऐच्छिक)
 
+        public bool IsRevolvingLimit { get; set; } = false; // रिव्हॉल्व्हिंग मर्यादा / पुन्हा उचल परवानगी (Sanctioned - CurrentPrincipalBalance)
+
         // Gold Loan (सोने तारण) Specific Percentage Charges Configuration
         public bool IsLockerRentApplicable { get; set; } = false; // लॉकर भाडे लागू आहे का?
         [Column(TypeName = "decimal(9, 4)")]

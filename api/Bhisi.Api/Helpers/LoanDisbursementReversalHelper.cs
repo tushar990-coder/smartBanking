@@ -537,12 +537,16 @@ namespace Bhisi.Api.Helpers
                 }
                 else
                 {
-                    var oldPendingSchedules = await context.LoanInstallmentSchedules
-                        .Where(s => s.LoanAccountID == loanAcc.LoanAccountID && s.Status != "Paid")
+                    var allExistingSchedules = await context.LoanInstallmentSchedules
+                        .Where(s => s.LoanAccountID == loanAcc.LoanAccountID)
                         .ToListAsync();
-                    if (oldPendingSchedules.Any())
+                    var paidDateByInstNo = allExistingSchedules
+                        .Where(s => s.Status == "Paid" && s.PaidDate.HasValue)
+                        .GroupBy(s => s.InstallmentNo)
+                        .ToDictionary(g => g.Key, g => g.First().PaidDate);
+                    if (allExistingSchedules.Any())
                     {
-                        context.LoanInstallmentSchedules.RemoveRange(oldPendingSchedules);
+                        context.LoanInstallmentSchedules.RemoveRange(allExistingSchedules);
                     }
 
                     if (loanAcc.PrincipalBalance > 0 && loanAcc.LoanRateID > 0)
@@ -554,6 +558,10 @@ namespace Bhisi.Api.Helpers
                             foreach (var s in scheduleRecords)
                             {
                                 s.LoanAccountID = loanAcc.LoanAccountID;
+                                if (s.Status == "Paid" && paidDateByInstNo.TryGetValue(s.InstallmentNo, out var prevPaidDate))
+                                {
+                                    s.PaidDate = prevPaidDate;
+                                }
                                 context.LoanInstallmentSchedules.Add(s);
                             }
                         }

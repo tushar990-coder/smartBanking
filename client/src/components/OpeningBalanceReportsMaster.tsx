@@ -853,6 +853,7 @@ const OpeningBalanceReportsMaster: React.FC = () => {
           'मालमत्ता कोड': r.assetCode,
           'मालमत्ता नाव': r.assetName,
           'वर्गवारी': r.categoryName,
+          'नग': Number(r.quantity) > 0 ? Number(r.quantity) : 1,
           'शाखा': r.branchName,
           'खरेदी तारीख': fmtDateCell(r.purchaseDate),
           'मूळ किंमत (₹)': Number(r.originalCost || 0),
@@ -865,6 +866,7 @@ const OpeningBalanceReportsMaster: React.FC = () => {
           'विल्हेवाट तारीख': r.exitDate ? fmtDateCell(r.exitDate) : '-'
         }));
 
+        const sumDsQty = rows.reduce((s, r) => s + (Number(r.quantity) > 0 ? Number(r.quantity) : 1), 0);
         const sumDsOrig = Number(rows.reduce((s, r) => s + Number(r.originalCost || 0), 0).toFixed(2));
         const sumDsDep = Number(rows.reduce((s, r) => s + Number(r.accumulatedDepreciation || 0), 0).toFixed(2));
         const sumDsWdv = Number(rows.reduce((s, r) => s + Number(r.openingBookValue ?? r.currentBookValue ?? 0), 0).toFixed(2));
@@ -873,8 +875,9 @@ const OpeningBalanceReportsMaster: React.FC = () => {
         mappedDsRows.push({
           'अ.क्र.': '',
           'मालमत्ता कोड': '',
-          'मालमत्ता नाव': `एकूण डेडस्टॉक आरंभिक शिल्लक (${rows.length} वस्तू)`,
+          'मालमत्ता नाव': `एकूण डेडस्टॉक आरंभिक शिल्लक (${rows.length} नोंदी / ${sumDsQty} नग)`,
           'वर्गवारी': '',
+          'नग': sumDsQty,
           'शाखा': '',
           'खरेदी तारीख': '',
           'मूळ किंमत (₹)': sumDsOrig,
@@ -902,6 +905,7 @@ const OpeningBalanceReportsMaster: React.FC = () => {
               ? 'वर्गवारी डेडस्टॉक जी.एल. लेजर ओपनिंग (GL Dr)'
               : 'एकूण डेडस्टॉक / स्थिर मालमत्ता जी.एल. ओपनिंग (GL Dr)',
             'वर्गवारी': '',
+            'नग': '',
             'शाखा': '',
             'खरेदी तारीख': '',
             'मूळ किंमत (₹)': '',
@@ -1582,6 +1586,11 @@ const OpeningBalanceReportsMaster: React.FC = () => {
             <div className="border-r border-slate-300 pr-2">
               <span className="text-slate-500 block text-[9.5px] uppercase font-bold">एकूण नोंदी</span>
               <strong className="text-primary font-mono text-xs">{filteredRows.length.toLocaleString('en-IN')}</strong>
+              {isDeadstock && (
+                <span className="block text-[9.5px] font-semibold text-slate-700">
+                  एकूण नग: {filteredRows.reduce((s, r) => s + (Number(r.quantity) > 0 ? Number(r.quantity) : 1), 0).toLocaleString('en-IN')}
+                </span>
+              )}
               {isBranchLedger && t.manualCount !== undefined && (
                 <span className="block text-[9.5px] font-medium text-slate-600">
                   मॅन्युअल: {t.manualCount || 0} • सिंक: {t.autoSyncCount || 0}
@@ -2703,6 +2712,7 @@ const OpeningBalanceReportsMaster: React.FC = () => {
       }
 
       case 'deadstock': {
+        const sumQty = filteredRows.reduce((s, r) => s + (Number(r.quantity) > 0 ? Number(r.quantity) : 1), 0);
         const sumOrig = filteredRows.reduce((s, r) => s + Number(r.originalCost || 0), 0);
         const sumDep = filteredRows.reduce((s, r) => s + Number(r.accumulatedDepreciation || 0), 0);
         const sumWdv = filteredRows.reduce((s, r) => s + Number(r.openingBookValue ?? r.currentBookValue ?? 0), 0);
@@ -2715,6 +2725,7 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                   <th className="border border-slate-900 py-1 px-1.5 font-mono">मालमत्ता कोड</th>
                   <th className="border border-slate-900 py-1 px-1.5 text-left">मालमत्ता नाव</th>
                   <th className="border border-slate-900 py-1 px-1.5 text-left">वर्गवारी</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-center">नग</th>
                   <th className="border border-slate-900 py-1 px-1.5">खरेदी तारीख</th>
                   <th className="border border-slate-900 py-1 px-1.5 text-right">मूळ किंमत (₹)</th>
                   <th className="border border-slate-900 py-1 px-1.5 text-right">आरंभिक घसारा (₹)</th>
@@ -2725,6 +2736,7 @@ const OpeningBalanceReportsMaster: React.FC = () => {
               </thead>
               <tbody>
                 {filteredRows.map((r, i) => {
+                  const rowQty = Number(r.quantity) > 0 ? Number(r.quantity) : 1;
                   const obWdv = Number(r.openingBookValue ?? r.currentBookValue ?? 0);
                   const liveWdv = Number(r.liveBookValue ?? obWdv);
                   const hasPostDep = Math.abs(liveWdv - obWdv) > 0.01;
@@ -2745,6 +2757,7 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                       <td className="border border-slate-900 py-[1.5px] px-1.5 whitespace-nowrap max-w-[140px] truncate print:max-w-[120px] print:truncate" title={r.categoryName}>
                         {r.categoryName}
                       </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono font-bold whitespace-nowrap">{rowQty}</td>
                       <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono whitespace-nowrap">{fmtDateCell(r.purchaseDate)}</td>
                       <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono whitespace-nowrap">{fmtCurrency(r.originalCost)}</td>
                       <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono text-rose-700 whitespace-nowrap">{fmtCurrency(r.accumulatedDepreciation)}</td>
@@ -2769,7 +2782,9 @@ const OpeningBalanceReportsMaster: React.FC = () => {
               </tbody>
               <tfoot>
                 <tr className="bg-slate-100 font-bold border-t-2 border-slate-900 whitespace-nowrap">
-                  <td colSpan={5} className="border border-slate-900 py-1 px-2 text-right">एकूण डेडस्टॉक आरंभिक शिल्लक ({filteredRows.length}):</td>
+                  <td colSpan={4} className="border border-slate-900 py-1 px-2 text-right">एकूण डेडस्टॉक आरंभिक शिल्लक ({filteredRows.length} नोंदी):</td>
+                  <td className="border border-slate-900 py-1 px-1.5 text-center font-mono font-bold">{sumQty}</td>
+                  <td className="border border-slate-900 py-1 px-1.5"></td>
                   <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-bold">₹ {fmtCurrency(sumOrig)}</td>
                   <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-bold text-rose-800">₹ {fmtCurrency(sumDep)}</td>
                   <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-black text-amber-950 bg-amber-100/60">₹ {fmtCurrency(sumWdv)}</td>

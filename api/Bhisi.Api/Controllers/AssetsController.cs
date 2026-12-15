@@ -28,6 +28,8 @@ namespace Bhisi.Api.Controllers
             [FromQuery] int? categoryId, 
             [FromQuery] string? status)
         {
+            await Helpers.DeadstockLedgerHelper.ConsolidateSplitOpeningBalanceAssetsAsync(_context, branchId);
+
             var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
             var query = _context.Assets
                                 .Include(a => a.Category)
@@ -94,6 +96,7 @@ namespace Bhisi.Api.Controllers
             }
 
             // Set default values if empty
+            if (asset.Quantity <= 0) asset.Quantity = 1;
             asset.CreatedOn = DateTime.Now;
             if (asset.IsOpeningBalance)
             {
@@ -140,102 +143,60 @@ namespace Bhisi.Api.Controllers
             }
 
             int qty = request.Quantity > 0 ? request.Quantity : 1;
-            decimal costPerUnit = request.CostMode == "total" 
-                ? Math.Round(request.OriginalCost / qty, 2) 
-                : Math.Round(request.OriginalCost, 2);
+            bool isTotalMode = string.Equals(request.CostMode, "total", StringComparison.OrdinalIgnoreCase);
 
-            decimal deprPerUnit = request.CostMode == "total" 
-                ? Math.Round(request.AccumulatedDepreciation / qty, 2) 
-                : Math.Round(request.AccumulatedDepreciation, 2);
+            decimal totalOriginalCost = isTotalMode
+                ? Math.Round(request.OriginalCost, 2, MidpointRounding.AwayFromZero)
+                : Math.Round(request.OriginalCost * qty, 2, MidpointRounding.AwayFromZero);
 
-            decimal bookValuePerUnit = costPerUnit - deprPerUnit;
+            decimal totalDepr = isTotalMode
+                ? Math.Round(request.AccumulatedDepreciation, 2, MidpointRounding.AwayFromZero)
+                : Math.Round(request.AccumulatedDepreciation * qty, 2, MidpointRounding.AwayFromZero);
+
+            decimal totalBookValue = Math.Max(0m, totalOriginalCost - totalDepr);
 
             using var transaction = await _context.Database.BeginTransactionAsync();
             try
             {
-                var createdAssets = new List<Asset>();
                 string baseCode = request.AssetCode?.Trim() ?? "ASSET";
                 string baseName = request.AssetName?.Trim() ?? "Asset";
 
-                if (qty == 1)
+                if (await _context.Assets.AnyAsync(a => a.AssetCode == baseCode))
                 {
-                    if (await _context.Assets.AnyAsync(a => a.AssetCode == baseCode))
-                    {
-                        return BadRequest($"मालमत्ता कोड '{baseCode}' आधीच अस्तित्वात आहे. कृपया दुसरा कोड वापरा.");
-                    }
-
-                    var singleAsset = new Asset
-                    {
-                        InstitutionID = 1,
-                        BranchID = request.BranchID,
-                        FinancialYearID = 1,
-                        CategoryID = request.CategoryID,
-                        AssetCode = baseCode,
-                        AssetName = baseName,
-                        PurchaseDate = request.PurchaseDate,
-                        OriginalCost = costPerUnit,
-                        AccumulatedDepreciation = deprPerUnit,
-                        CurrentBookValue = bookValuePerUnit,
-                        OpeningBookValue = bookValuePerUnit,
-                        Status = "Active",
-                        Location = request.Location,
-                        Custodian = request.Custodian,
-                        IsOpeningBalance = true,
-                        CreatedBy = request.CreatedBy,
-                        CreatedOn = DateTime.Now
-                    };
-
-                    _context.Assets.Add(singleAsset);
-                    createdAssets.Add(singleAsset);
+                    return BadRequest($"मालमत्ता कोड '{baseCode}' आधीच अस्तित्वात आहे. कृपया दुसरा कोड वापरा.");
                 }
-                else
+
+                // Store as ONE consolidated Deadstock Register row with Quantity = qty (zero rounding drift!)
+                var consolidatedAsset = new Asset
                 {
-                    int existingCount = await _context.Assets.CountAsync(a => a.AssetCode.StartsWith(baseCode));
+                    InstitutionID = 1,
+                    BranchID = request.BranchID,
+                    FinancialYearID = 1,
+                    CategoryID = request.CategoryID,
+                    AssetCode = baseCode,
+                    AssetName = baseName,
+                    Quantity = qty,
+                    PurchaseDate = request.PurchaseDate,
+                    OriginalCost = totalOriginalCost,
+                    AccumulatedDepreciation = totalDepr,
+                    CurrentBookValue = totalBookValue,
+                    OpeningBookValue = totalBookValue,
+                    Status = "Active",
+                    Location = request.Location,
+                    Custodian = request.Custodian,
+                    IsOpeningBalance = true,
+                    CreatedBy = request.CreatedBy,
+                    CreatedOn = DateTime.Now
+                };
 
-                    for (int i = 1; i <= qty; i++)
-                    {
-                        int seq = existingCount + i;
-                        string finalCode = $"{baseCode}-{seq:D3}";
-                        while (await _context.Assets.AnyAsync(a => a.AssetCode == finalCode))
-                        {
-                            seq++;
-                            finalCode = $"{baseCode}-{seq:D3}";
-                        }
-
-                        string finalName = $"{baseName} - {i}";
-
-                        var batchAsset = new Asset
-                        {
-                            InstitutionID = 1,
-                            BranchID = request.BranchID,
-                            FinancialYearID = 1,
-                            CategoryID = request.CategoryID,
-                            AssetCode = finalCode,
-                            AssetName = finalName,
-                            PurchaseDate = request.PurchaseDate,
-                            OriginalCost = costPerUnit,
-                            AccumulatedDepreciation = deprPerUnit,
-                            CurrentBookValue = bookValuePerUnit,
-                            OpeningBookValue = bookValuePerUnit,
-                            Status = "Active",
-                            Location = request.Location,
-                            Custodian = request.Custodian,
-                            IsOpeningBalance = true,
-                            CreatedBy = request.CreatedBy,
-                            CreatedOn = DateTime.Now
-                        };
-
-                        _context.Assets.Add(batchAsset);
-                        createdAssets.Add(batchAsset);
-                    }
-                }
+                _context.Assets.Add(consolidatedAsset);
 
                 await _context.SaveChangesAsync();
                 await transaction.CommitAsync();
 
                 try { await Helpers.DeadstockLedgerHelper.SyncDeadstockOpeningBalancesAsync(_context, request.BranchID); } catch { }
 
-                return Ok(createdAssets);
+                return Ok(new List<Asset> { consolidatedAsset });
             }
             catch (Exception ex)
             {
@@ -268,6 +229,7 @@ namespace Bhisi.Api.Controllers
             existing.CategoryID = asset.CategoryID;
             existing.AssetCode = asset.AssetCode;
             existing.AssetName = asset.AssetName;
+            existing.Quantity = asset.Quantity > 0 ? asset.Quantity : (existing.Quantity > 0 ? existing.Quantity : 1);
             existing.PurchaseDate = asset.PurchaseDate;
             existing.OriginalCost = asset.OriginalCost;
             existing.AccumulatedDepreciation = asset.AccumulatedDepreciation;
@@ -441,6 +403,21 @@ namespace Bhisi.Api.Controllers
             var sortedHistory = history.OrderByDescending(h => ((dynamic)h).Date).ToList();
 
             return Ok(sortedHistory);
+        }
+
+        // POST: api/Assets/consolidate-split-opening?branchId=1
+        [HttpPost("consolidate-split-opening")]
+        public async Task<IActionResult> ConsolidateSplitOpening([FromQuery] int? branchId)
+        {
+            int mergedGroups = await Helpers.DeadstockLedgerHelper.ConsolidateSplitOpeningBalanceAssetsAsync(_context, branchId);
+            return Ok(new
+            {
+                success = true,
+                mergedGroups,
+                message = mergedGroups > 0
+                    ? $"{mergedGroups} स्प्लिट झालेल्या डेडस्टॉक नोंदी एकाच ओळीत (नगांसह) यशस्वीरीत्या एकत्र केल्या."
+                    : "कोणत्याही स्प्लिट डेडस्टॉक नोंदी आढळल्या नाहीत."
+            });
         }
 
         // POST: api/Assets/sync-opening-balances?branchId=1

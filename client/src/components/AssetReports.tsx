@@ -35,6 +35,7 @@ const AssetReports: React.FC = () => {
   const [regBranch, setRegBranch] = useState(isHeadOfficeOrAdmin ? 'all' : String(effectiveBranchId));
   const [regCategory, setRegCategory] = useState('all');
   const [regStatus, setRegStatus] = useState('all');
+  const [regViewMode, setRegViewMode] = useState<'detailed' | 'compact'>('detailed');
 
   // Batch Depreciation States
   const [depPreview, setDepPreview] = useState<any[]>([]);
@@ -191,6 +192,7 @@ const AssetReports: React.FC = () => {
 
   // Stats summaries
   const totalCount = assets.length;
+  const totalQty = assets.reduce((s, a) => s + (Number(a.quantity) > 0 ? Number(a.quantity) : 1), 0);
   const totalCost = assets.reduce((s, a) => s + a.originalCost, 0);
   const totalBookVal = assets.reduce((s, a) => s + a.currentBookValue, 0);
   const totalAccumDep = assets.reduce((s, a) => s + a.accumulatedDepreciation, 0);
@@ -203,11 +205,11 @@ const AssetReports: React.FC = () => {
 
       {/* Summary Statistics Panel */}
       {activeTab === 'register' && (
-        <div className="grid grid-cols-5 gap-3 mb-4">
+        <div className="grid grid-cols-5 gap-3 mb-4 print:hidden">
           <div className="bg-gradient-to-br from-[#FDF2EE] to-[#FCE3BE] border border-amber-200 rounded-sm p-3 shadow-xs">
             <p className="text-[10px] text-[#B44814] font-bold uppercase tracking-wider">एकूण मालमत्ता (Assets)</p>
-            <p className="text-lg font-black text-[#7C2418]">{totalCount}</p>
-            <p className="text-[11px] font-semibold text-[#9A3412]">नोंदणीकृत मालमत्ता</p>
+            <p className="text-lg font-black text-[#7C2418]">{totalCount} <span className="text-xs font-bold text-[#9A3412]">({totalQty} नग)</span></p>
+            <p className="text-[11px] font-semibold text-[#9A3412]">नोंदणीकृत मालमत्ता व नग</p>
           </div>
           <div className="bg-gradient-to-br from-green-50 to-green-100 border border-green-200 rounded-sm p-3 shadow-xs">
             <p className="text-[10px] text-green-600 font-bold uppercase tracking-wider">एकूण मूळ किंमत (Cost)</p>
@@ -237,11 +239,11 @@ const AssetReports: React.FC = () => {
         <h1 className="text-xl font-bold uppercase">{sansthaDetail?.sansthaName || 'सहकारी पतसंस्था मर्यादित'}</h1>
         <p className="text-xs font-semibold">{sansthaDetail?.address || 'मुख्य कार्यालय'}{sansthaDetail?.registrationNo ? ` | नोंदणी क्र.: ${sansthaDetail.registrationNo}` : ''}</p>
         <h2 className="text-md font-bold mt-1 text-primary">
-          {activeTab === 'register' && 'डेडस्टॉक व मालमत्ता नोंदवही (Asset Register)'}
+          {activeTab === 'register' && (regViewMode === 'compact' ? 'डेडस्टॉक रजिस्टर' : 'डेडस्टॉक व मालमत्ता नोंदवही (Asset Register)')}
           {activeTab === 'depreciation' && 'मालमत्ता वार्षिक घसारा आकारणी पत्रक (Asset Depreciation Schedule)'}
           {activeTab === 'maintenance' && 'मालमत्ता देखभाल नोंदवही (Asset Maintenance Log)'}
         </h2>
-        <p className="text-xs text-gray-600">दिनांक: {new Date().toLocaleDateString('en-GB')}</p>
+        <p className="text-xs text-gray-600">दिनांक: {new Date().toLocaleDateString('en-GB')} (अखेर)</p>
       </div>
 
       {/* Main Report Container */}
@@ -292,69 +294,144 @@ const AssetReports: React.FC = () => {
                   </select>
                 </div>
                 <div>
+                  <label className="block text-[10px] font-bold text-gray-600">अहवाल नमुना (Format)</label>
+                  <div className="inline-flex border rounded overflow-hidden mt-0.5 bg-white">
+                    <button
+                      type="button"
+                      onClick={() => setRegViewMode('detailed')}
+                      className={`px-2.5 py-0.5 text-[11px] font-bold transition-colors ${
+                        regViewMode === 'detailed' ? 'bg-[#7C2418] text-white' : 'text-gray-700 hover:bg-gray-100'
+                      }`}
+                    >
+                      सविस्तर रजिस्टर
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRegViewMode('compact')}
+                      className={`px-2.5 py-0.5 text-[11px] font-bold border-l transition-colors ${
+                        regViewMode === 'compact' ? 'bg-[#7C2418] text-white' : 'text-gray-700 hover:bg-gray-100'
+                      }`}
+                      title="अनु.क्र. | तपशील | नग | किंमत (अधिकृत डेडस्टॉक रजिस्टर नमुना)"
+                    >
+                      संक्षिप्त डेडस्टॉक रजिस्टर
+                    </button>
+                  </div>
+                </div>
+                <div>
                   <button onClick={() => window.print()} className="bg-gray-200 hover:bg-gray-300 text-gray-700 px-3 py-1 rounded-sm text-xs font-semibold">🖨️ प्रिंट अहवाल</button>
                 </div>
               </div>
 
               {/* Table */}
-              <div className="overflow-x-auto border border-gray-200 rounded-sm">
-                <table className="w-full text-[11px]">
-                  <thead>
-                    <tr className="bg-gray-50 border-b border-gray-200 text-gray-600 font-semibold text-left">
-                      <th className="px-2.5 py-1.5">#</th>
-                      <th className="px-2.5 py-1.5">शाखा</th>
-                      <th className="px-2.5 py-1.5">मालमत्ता कोड</th>
-                      <th className="px-2.5 py-1.5">मालमत्ता नाव</th>
-                      <th className="px-2.5 py-1.5">वर्ग</th>
-                      <th className="px-2.5 py-1.5">खरेदी दिनांक</th>
-                      <th className="px-2.5 py-1.5 text-right">मूळ किंमत (₹)</th>
-                      <th className="px-2.5 py-1.5 text-right">घसारा (₹)</th>
-                      <th className="px-2.5 py-1.5 text-right">पुस्तकी मूल्य (₹)</th>
-                      <th className="px-2.5 py-1.5">ताबाधारक</th>
-                      <th className="px-2.5 py-1.5">स्थान</th>
-                      <th className="px-2.5 py-1.5 text-center">स्थिती</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {loading ? (
-                      <tr><td colSpan={12} className="text-center py-4 text-gray-400">लोड होत आहे...</td></tr>
-                    ) : assets.length === 0 ? (
-                      <tr><td colSpan={12} className="text-center py-4 text-gray-400">अहवालासाठी कोणतीही नोंद नाही.</td></tr>
-                    ) : assets.map((a, idx) => (
-                      <tr key={a.assetID} className="hover:bg-amber-50 border-b border-gray-100 transition-colors">
-                        <td className="px-2.5 py-1">{idx + 1}</td>
-                        <td className="px-2.5 py-1">{a.branch?.branchName}</td>
-                        <td className="px-2.5 py-1 font-mono font-medium text-[#9A3412]">{a.assetCode}</td>
-                        <td className="px-2.5 py-1 font-medium">{a.assetName}</td>
-                        <td className="px-2.5 py-1">{a.category?.categoryName}</td>
-                        <td className="px-2.5 py-1">{new Date(a.purchaseDate).toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' })}</td>
-                        <td className="px-2.5 py-1 text-right">₹{fmt(a.originalCost)}</td>
-                        <td className="px-2.5 py-1 text-right text-red-600">₹{fmt(a.accumulatedDepreciation)}</td>
-                        <td className="px-2.5 py-1 text-right font-bold text-gray-800">₹{fmt(a.currentBookValue)}</td>
-                        <td className="px-2.5 py-1">{a.custodian || '-'}</td>
-                        <td className="px-2.5 py-1">{a.location || '-'}</td>
-                        <td className="px-2.5 py-1 text-center">
-                          <span className={`inline-block px-1.5 py-0.2 rounded text-[10px] font-semibold 
-                            ${a.status === 'Active' ? 'bg-green-50 text-green-700' : 
-                              a.status === 'Suspended' ? 'bg-yellow-50 text-yellow-700' : 
-                              a.status === 'Damaged' ? 'bg-orange-50 text-orange-700' : 'bg-red-50 text-red-700'}`}>
-                            {a.status}
-                          </span>
-                        </td>
+              {regViewMode === 'compact' ? (
+                <div className="overflow-x-auto max-w-3xl mx-auto">
+                  <table className="w-full border-collapse border border-slate-900 text-xs">
+                    <thead>
+                      <tr className="bg-slate-100 text-slate-900 font-bold text-center">
+                        <th className="border border-slate-900 px-3 py-1.5 w-[12%]">अनु.क्र</th>
+                        <th className="border border-slate-900 px-3 py-1.5 text-left">तपशील</th>
+                        <th className="border border-slate-900 px-3 py-1.5 w-[16%] text-center">नग</th>
+                        <th className="border border-slate-900 px-3 py-1.5 w-[24%] text-right">किंमत</th>
                       </tr>
-                    ))}
-                  </tbody>
-                  {assets.length > 0 && (
-                    <tr className="bg-gray-100 font-bold border-t border-gray-300">
-                      <td colSpan={6} className="px-2.5 py-1.5 text-right">एकूण (Totals):</td>
-                      <td className="px-2.5 py-1.5 text-right">₹{fmt(totalCost)}</td>
-                      <td className="px-2.5 py-1.5 text-right text-red-600">₹{fmt(totalAccumDep)}</td>
-                      <td className="px-2.5 py-1.5 text-right text-gray-800">₹{fmt(totalBookVal)}</td>
-                      <td colSpan={3}></td>
-                    </tr>
-                  )}
-                </table>
-              </div>
+                    </thead>
+                    <tbody>
+                      {loading ? (
+                        <tr><td colSpan={4} className="border border-slate-900 text-center py-4 text-gray-400">लोड होत आहे...</td></tr>
+                      ) : assets.length === 0 ? (
+                        <tr><td colSpan={4} className="border border-slate-900 text-center py-4 text-gray-400">अहवालासाठी कोणतीही नोंद नाही.</td></tr>
+                      ) : assets.map((a, idx) => {
+                        const rowQty = Number(a.quantity) > 0 ? Number(a.quantity) : 1;
+                        return (
+                          <tr key={a.assetID} className="hover:bg-amber-50/40 odd:bg-white even:bg-slate-50/30">
+                            <td className="border border-slate-900 px-3 py-1 text-center font-mono">{idx + 1}</td>
+                            <td className="border border-slate-900 px-3 py-1 font-medium text-slate-900">{a.assetName}</td>
+                            <td className="border border-slate-900 px-3 py-1 text-center font-mono font-semibold">{rowQty}</td>
+                            <td className="border border-slate-900 px-3 py-1 text-right font-mono font-semibold">{fmt(a.currentBookValue)}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                    {assets.length > 0 && (
+                      <tfoot>
+                        <tr className="bg-slate-100 font-bold border-t-2 border-slate-900">
+                          <td className="border border-slate-900 px-3 py-1.5"></td>
+                          <td className="border border-slate-900 px-3 py-1.5 text-right">एकूण</td>
+                          <td className="border border-slate-900 px-3 py-1.5 text-center font-mono font-bold">{totalQty}</td>
+                          <td className="border border-slate-900 px-3 py-1.5 text-right font-mono font-black">{fmt(totalBookVal)}</td>
+                        </tr>
+                      </tfoot>
+                    )}
+                  </table>
+                </div>
+              ) : (
+                <div className="overflow-x-auto border border-gray-200 rounded-sm">
+                  <table className="w-full text-[11px]">
+                    <thead>
+                      <tr className="bg-gray-50 border-b border-gray-200 text-gray-600 font-semibold text-left">
+                        <th className="px-2.5 py-1.5">#</th>
+                        <th className="px-2.5 py-1.5">शाखा</th>
+                        <th className="px-2.5 py-1.5">मालमत्ता कोड</th>
+                        <th className="px-2.5 py-1.5">मालमत्ता नाव</th>
+                        <th className="px-2.5 py-1.5">वर्ग</th>
+                        <th className="px-2.5 py-1.5 text-center">नग</th>
+                        <th className="px-2.5 py-1.5">खरेदी दिनांक</th>
+                        <th className="px-2.5 py-1.5 text-right">मूळ किंमत (₹)</th>
+                        <th className="px-2.5 py-1.5 text-right">घसारा (₹)</th>
+                        <th className="px-2.5 py-1.5 text-right">पुस्तकी मूल्य (₹)</th>
+                        <th className="px-2.5 py-1.5">ताबाधारक</th>
+                        <th className="px-2.5 py-1.5">स्थान</th>
+                        <th className="px-2.5 py-1.5 text-center">स्थिती</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {loading ? (
+                        <tr><td colSpan={13} className="text-center py-4 text-gray-400">लोड होत आहे...</td></tr>
+                      ) : assets.length === 0 ? (
+                        <tr><td colSpan={13} className="text-center py-4 text-gray-400">अहवालासाठी कोणतीही नोंद नाही.</td></tr>
+                      ) : assets.map((a, idx) => {
+                        const rowQty = Number(a.quantity) > 0 ? Number(a.quantity) : 1;
+                        return (
+                          <tr key={a.assetID} className="hover:bg-amber-50 border-b border-gray-100 transition-colors">
+                            <td className="px-2.5 py-1">{idx + 1}</td>
+                            <td className="px-2.5 py-1">{a.branch?.branchName}</td>
+                            <td className="px-2.5 py-1 font-mono font-medium text-[#9A3412]">{a.assetCode}</td>
+                            <td className="px-2.5 py-1 font-medium">{a.assetName}</td>
+                            <td className="px-2.5 py-1">{a.category?.categoryName}</td>
+                            <td className="px-2.5 py-1 text-center font-mono font-bold">{rowQty}</td>
+                            <td className="px-2.5 py-1">{new Date(a.purchaseDate).toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' })}</td>
+                            <td className="px-2.5 py-1 text-right">₹{fmt(a.originalCost)}</td>
+                            <td className="px-2.5 py-1 text-right text-red-600">₹{fmt(a.accumulatedDepreciation)}</td>
+                            <td className="px-2.5 py-1 text-right font-bold text-gray-800">₹{fmt(a.currentBookValue)}</td>
+                            <td className="px-2.5 py-1">{a.custodian || '-'}</td>
+                            <td className="px-2.5 py-1">{a.location || '-'}</td>
+                            <td className="px-2.5 py-1 text-center">
+                              <span className={`inline-block px-1.5 py-0.2 rounded text-[10px] font-semibold 
+                                ${a.status === 'Active' ? 'bg-green-50 text-green-700' : 
+                                  a.status === 'Suspended' ? 'bg-yellow-50 text-yellow-700' : 
+                                  a.status === 'Damaged' ? 'bg-orange-50 text-orange-700' : 'bg-red-50 text-red-700'}`}>
+                                {a.status}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                    {assets.length > 0 && (
+                      <tfoot>
+                        <tr className="bg-gray-100 font-bold border-t border-gray-300">
+                          <td colSpan={5} className="px-2.5 py-1.5 text-right">एकूण (Totals):</td>
+                          <td className="px-2.5 py-1.5 text-center font-mono">{totalQty}</td>
+                          <td></td>
+                          <td className="px-2.5 py-1.5 text-right">₹{fmt(totalCost)}</td>
+                          <td className="px-2.5 py-1.5 text-right text-red-600">₹{fmt(totalAccumDep)}</td>
+                          <td className="px-2.5 py-1.5 text-right text-gray-800">₹{fmt(totalBookVal)}</td>
+                          <td colSpan={3}></td>
+                        </tr>
+                      </tfoot>
+                    )}
+                  </table>
+                </div>
+              )}
             </div>
           )}
 

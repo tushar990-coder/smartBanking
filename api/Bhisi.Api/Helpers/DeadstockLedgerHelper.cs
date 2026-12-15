@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using Bhisi.Api.Data;
@@ -17,6 +18,7 @@ namespace Bhisi.Api.Helpers
         public string CategoryName { get; set; } = "-";
         public string AssetCode { get; set; } = string.Empty;
         public string AssetName { get; set; } = string.Empty;
+        public int Quantity { get; set; } = 1;
         public DateTime PurchaseDate { get; set; }
         public decimal OriginalCost { get; set; }
         public decimal OpeningDepreciation { get; set; }
@@ -270,6 +272,120 @@ namespace Bhisi.Api.Helpers
             return ledgerIds;
         }
 
+        private static readonly Regex SplitNameRegex = new(@"^(?<baseName>.+?)\s+-\s+(?<idx>\d+)$", RegexOptions.Compiled);
+        private static readonly Regex SplitCodeRegex = new(@"^(?<baseCode>.+?)-\d{3,}$", RegexOptions.Compiled);
+
+        /// <summary>
+        /// Idempotently consolidates legacy multi-quantity Opening Balance assets that were previously split
+        /// into '- 1', '- 2', ... rows (e.g. '1-001 लोखंडी टेबल व तिजोरी - 1' + '1-002 लोखंडी टेबल व तिजोरी - 2')
+        /// into a single consolidated row ('1 लोखंडी टेबल व तिजोरी', Quantity = 2, Cost = ₹2,088.00) with zero GL drift.
+        /// </summary>
+        public static async Task<int> ConsolidateSplitOpeningBalanceAssetsAsync(AppDbContext context, int? branchId = null)
+        {
+            var q = context.Assets.Where(a =>
+                a.IsOpeningBalance &&
+                a.Status == "Active" &&
+                a.AssetName.Contains(" - "));
+
+            if (branchId.HasValue && branchId.Value > 0)
+            {
+                q = q.Where(a => a.BranchID == branchId.Value);
+            }
+
+            var candidates = await q.OrderBy(a => a.AssetID).ToListAsync();
+            if (candidates.Count < 2) return 0;
+
+            var parsed = new List<(Asset Asset, string BaseCode, string BaseName, int SplitIndex)>();
+            foreach (var c in candidates)
+            {
+                var nm = SplitNameRegex.Match((c.AssetName ?? string.Empty).Trim());
+                var cm = SplitCodeRegex.Match((c.AssetCode ?? string.Empty).Trim());
+                if (!nm.Success || !cm.Success) continue;
+                if (!int.TryParse(nm.Groups["idx"].Value, out int idx) || idx <= 0) continue;
+
+                string baseName = nm.Groups["baseName"].Value.Trim();
+                string baseCode = cm.Groups["baseCode"].Value.Trim();
+                if (string.IsNullOrEmpty(baseName) || string.IsNullOrEmpty(baseCode)) continue;
+
+                parsed.Add((c, baseCode, baseName, idx));
+            }
+
+            if (parsed.Count < 2) return 0;
+
+            var groups = parsed
+                .GroupBy(x => (
+                    x.Asset.BranchID,
+                    x.Asset.CategoryID,
+                    PurchaseDay: x.Asset.PurchaseDate.Date,
+                    BaseCode: x.BaseCode.ToUpperInvariant(),
+                    BaseName: x.BaseName,
+                    Loc: (x.Asset.Location ?? string.Empty).Trim(),
+                    Cust: (x.Asset.Custodian ?? string.Empty).Trim()))
+                .Where(g => g.Count() >= 2 && g.Any(x => x.SplitIndex == 1))
+                .ToList();
+
+            if (groups.Count == 0) return 0;
+
+            var allGroupAssetIds = groups.SelectMany(g => g.Select(x => x.Asset.AssetID)).Distinct().ToList();
+            var busyIds = new HashSet<int>();
+
+            foreach (var id in await context.AssetDepreciations.AsNoTracking().Where(d => allGroupAssetIds.Contains(d.AssetID)).Select(d => d.AssetID).Distinct().ToListAsync()) busyIds.Add(id);
+            foreach (var id in await context.AssetDisposals.AsNoTracking().Where(d => allGroupAssetIds.Contains(d.AssetID)).Select(d => d.AssetID).Distinct().ToListAsync()) busyIds.Add(id);
+            foreach (var id in await context.AssetAllocations.AsNoTracking().Where(d => allGroupAssetIds.Contains(d.AssetID)).Select(d => d.AssetID).Distinct().ToListAsync()) busyIds.Add(id);
+            foreach (var id in await context.AssetMaintenances.AsNoTracking().Where(d => allGroupAssetIds.Contains(d.AssetID)).Select(d => d.AssetID).Distinct().ToListAsync()) busyIds.Add(id);
+            foreach (var id in await context.AssetTransfers.AsNoTracking().Where(d => allGroupAssetIds.Contains(d.AssetID)).Select(d => d.AssetID).Distinct().ToListAsync()) busyIds.Add(id);
+            foreach (var id in await context.AssetVerifications.AsNoTracking().Where(d => allGroupAssetIds.Contains(d.AssetID)).Select(d => d.AssetID).Distinct().ToListAsync()) busyIds.Add(id);
+
+            var allExistingCodes = new HashSet<string>(
+                await context.Assets.AsNoTracking().Select(a => a.AssetCode).ToListAsync(),
+                StringComparer.OrdinalIgnoreCase);
+
+            int mergedGroups = 0;
+            foreach (var grp in groups)
+            {
+                var ordered = grp.OrderBy(x => x.SplitIndex).ThenBy(x => x.Asset.AssetID).ToList();
+                if (ordered.Any(x => busyIds.Contains(x.Asset.AssetID))) continue;
+
+                var keeper = ordered[0].Asset;
+                var duplicates = ordered.Skip(1).Select(x => x.Asset).ToList();
+                string cleanBaseCode = ordered[0].BaseCode;
+                string cleanBaseName = ordered[0].BaseName;
+
+                foreach (var item in ordered)
+                {
+                    allExistingCodes.Remove(item.Asset.AssetCode);
+                }
+
+                if (!allExistingCodes.Contains(cleanBaseCode))
+                {
+                    keeper.AssetCode = cleanBaseCode;
+                    allExistingCodes.Add(cleanBaseCode);
+                }
+                else
+                {
+                    allExistingCodes.Add(keeper.AssetCode);
+                }
+
+                keeper.AssetName = cleanBaseName;
+                keeper.Quantity = ordered.Sum(x => x.Asset.Quantity > 0 ? x.Asset.Quantity : 1);
+                keeper.OriginalCost = Math.Round(ordered.Sum(x => x.Asset.OriginalCost), 2, MidpointRounding.AwayFromZero);
+                keeper.AccumulatedDepreciation = Math.Round(ordered.Sum(x => x.Asset.AccumulatedDepreciation), 2, MidpointRounding.AwayFromZero);
+                keeper.CurrentBookValue = Math.Round(ordered.Sum(x => x.Asset.CurrentBookValue), 2, MidpointRounding.AwayFromZero);
+                keeper.OpeningBookValue = Math.Round(ordered.Sum(x => GetImmutableOpeningBookValue(x.Asset)), 2, MidpointRounding.AwayFromZero);
+                keeper.UpdatedOn = DateTime.Now;
+
+                context.Assets.RemoveRange(duplicates);
+                mergedGroups++;
+            }
+
+            if (mergedGroups > 0)
+            {
+                await context.SaveChangesAsync();
+            }
+
+            return mergedGroups;
+        }
+
         public static async Task<List<DeadstockOpeningSnapshotRow>> GetSnapshotsAsync(
             AppDbContext context,
             int? branchId,
@@ -277,6 +393,8 @@ namespace Bhisi.Api.Helpers
             DateTime initialCutoffDate,
             bool useAsOfSnapshot)
         {
+            await ConsolidateSplitOpeningBalanceAssetsAsync(context, branchId);
+
             if (await context.Assets.AsNoTracking().AnyAsync(a => a.IsOpeningBalance && a.OpeningBookValue == null && a.Status != "Cancelled" && a.Status != "Deleted"))
             {
                 await BackfillMissingOpeningBookValuesAsync(context);
@@ -435,6 +553,7 @@ namespace Bhisi.Api.Helpers
                     CategoryName = item.CategoryName ?? "-",
                     AssetCode = a.AssetCode ?? string.Empty,
                     AssetName = a.AssetName ?? string.Empty,
+                    Quantity = a.Quantity > 0 ? a.Quantity : 1,
                     PurchaseDate = a.PurchaseDate.Date,
                     OriginalCost = Math.Round(a.OriginalCost, 2, MidpointRounding.AwayFromZero),
                     OpeningDepreciation = dep,

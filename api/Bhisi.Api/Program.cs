@@ -4800,6 +4800,9 @@ try
                 IF COL_LENGTH(N'[dbo].[Assets]', N'OpeningBookValue') IS NULL
                     ALTER TABLE [dbo].[Assets] ADD [OpeningBookValue] decimal(18,2) NULL;
 
+                IF COL_LENGTH(N'[dbo].[Assets]', N'Quantity') IS NULL
+                    ALTER TABLE [dbo].[Assets] ADD [Quantity] int NOT NULL CONSTRAINT [DF_Assets_Quantity] DEFAULT 1;
+
                 EXEC(N'
                     UPDATE a
                     SET a.[OpeningBookValue] = CASE

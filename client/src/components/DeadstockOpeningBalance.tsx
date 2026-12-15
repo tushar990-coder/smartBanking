@@ -43,6 +43,7 @@ interface Asset {
   category?: AssetCategory;
   assetCode: string;
   assetName: string;
+  quantity?: number;
   purchaseDate: string;
   originalCost: number;
   accumulatedDepreciation: number;
@@ -86,7 +87,7 @@ export default function DeadstockOpeningBalance() {
     assetName: '',
     purchaseDate: '2026-03-31',
     quantity: 1,
-    costMode: 'perUnit' as 'perUnit' | 'total',
+    costMode: 'total' as 'perUnit' | 'total',
     originalCost: 0,
     accumulatedDepreciation: 0,
     location: '',
@@ -161,7 +162,7 @@ export default function DeadstockOpeningBalance() {
       assetName: '',
       purchaseDate: '2026-03-31',
       quantity: 1,
-      costMode: 'perUnit',
+      costMode: 'total',
       originalCost: 0,
       accumulatedDepreciation: 0,
       location: '',
@@ -179,8 +180,8 @@ export default function DeadstockOpeningBalance() {
       assetCode: asset.assetCode,
       assetName: asset.assetName,
       purchaseDate: asset.purchaseDate ? asset.purchaseDate.split('T')[0] : '2026-03-31',
-      quantity: 1,
-      costMode: 'perUnit',
+      quantity: asset.quantity && asset.quantity > 0 ? asset.quantity : 1,
+      costMode: 'total',
       originalCost: asset.originalCost,
       accumulatedDepreciation: asset.accumulatedDepreciation,
       location: asset.location || '',
@@ -215,7 +216,7 @@ export default function DeadstockOpeningBalance() {
 
     try {
       if (editingAssetId) {
-        // Update existing single asset
+        // Update existing consolidated asset (including Quantity!)
         await axios.put(`${API_URL}/Assets/${editingAssetId}`, {
           assetID: editingAssetId,
           institutionID: 1,
@@ -224,10 +225,11 @@ export default function DeadstockOpeningBalance() {
           categoryID: formData.categoryID,
           assetCode: formData.assetCode.trim(),
           assetName: formData.assetName.trim(),
+          quantity: safeQty,
           purchaseDate: formData.purchaseDate,
-          originalCost: formData.originalCost,
-          accumulatedDepreciation: formData.accumulatedDepreciation,
-          currentBookValue: Math.max(0, formData.originalCost - formData.accumulatedDepreciation),
+          originalCost: totalCostCalc,
+          accumulatedDepreciation: totalDeprCalc,
+          currentBookValue: totalWdvCalc,
           status: 'Active',
           location: formData.location,
           custodian: formData.custodian,
@@ -252,9 +254,8 @@ export default function DeadstockOpeningBalance() {
           createdBy: user?.userID || 1
         };
 
-        const res = await axios.post(`${API_URL}/Assets/opening-batch`, payload);
-        const count = Array.isArray(res.data) ? res.data.length : safeQty;
-        setSuccess(`यशस्वी! ${count} डेडस्टॉक सुरुवातीची शिल्लक नोंद सुरक्षितपणे जतन झाली.`);
+        await axios.post(`${API_URL}/Assets/opening-batch`, payload);
+        setSuccess(`यशस्वी! '${formData.assetName.trim()}' (${safeQty} नग) एकाच ओळीत सुरक्षितपणे जतन झाली.`);
 
         // Auto sync with GL
         try {
@@ -336,6 +337,7 @@ export default function DeadstockOpeningBalance() {
       'मालमत्ता वर्ग': a.category?.categoryName || a.categoryID,
       'मालमत्ता कोड': a.assetCode,
       'मालमत्ता नाव': a.assetName,
+      'नग (Qty)': a.quantity && a.quantity > 0 ? a.quantity : 1,
       'खरेदी तारीख': a.purchaseDate ? a.purchaseDate.split('T')[0] : '',
       'मूळ खरेदी किंमत (₹)': a.originalCost,
       'एकत्रित घसारा (₹)': a.accumulatedDepreciation,
@@ -366,6 +368,7 @@ export default function DeadstockOpeningBalance() {
   }, [assets, searchQuery]);
 
   // Overall Totals (for table footer)
+  const totalQuantity = filteredAssets.reduce((sum, a) => sum + (a.quantity && a.quantity > 0 ? Number(a.quantity) : 1), 0);
   const totalCost = filteredAssets.reduce((sum, a) => sum + (Number(a.originalCost) || 0), 0);
   const totalDepreciation = filteredAssets.reduce((sum, a) => sum + (Number(a.accumulatedDepreciation) || 0), 0);
   const totalBookValue = filteredAssets.reduce((sum, a) => sum + (Number(a.currentBookValue) || 0), 0);
@@ -516,9 +519,7 @@ export default function DeadstockOpeningBalance() {
             </div>
 
             <div>
-              <label className={labelClass}>
-                {safeQty > 1 ? 'मालमत्ता कोड प्रिफिक्स (Asset Code Prefix) *' : 'मालमत्ता कोड (Asset Code) *'}
-              </label>
+              <label className={labelClass}>मालमत्ता कोड (Asset Code) *</label>
               <input
                 ref={assetCodeInputRef}
                 type="text"
@@ -526,7 +527,7 @@ export default function DeadstockOpeningBalance() {
                 value={formData.assetCode}
                 onChange={handleInputChange}
                 required
-                placeholder={safeQty > 1 ? "उदा. COMP-HQ किंवा FURN" : "उदा. COMP-HQ-01"}
+                placeholder="उदा. 1 किंवा FURN-01"
                 className={`${inputClass} font-mono font-bold text-primary`}
               />
             </div>
@@ -570,7 +571,6 @@ export default function DeadstockOpeningBalance() {
                 required
                 min="1"
                 step="1"
-                disabled={editingAssetId !== null}
                 className={`${inputClass} font-bold text-primary bg-primary/5 border-primary/30`}
                 placeholder="1"
               />
@@ -582,11 +582,11 @@ export default function DeadstockOpeningBalance() {
                 name="costMode"
                 value={formData.costMode}
                 onChange={handleInputChange}
-                disabled={editingAssetId !== null || safeQty <= 1}
+                disabled={safeQty <= 1}
                 className={selectClass}
               >
-                <option value="perUnit">प्रति नग किंमत (Per Item Cost)</option>
                 <option value="total">एकूण एकत्रित किंमत (Total Lump-sum)</option>
+                <option value="perUnit">प्रति नग किंमत (Per Item Cost)</option>
               </select>
             </div>
 
@@ -682,8 +682,8 @@ export default function DeadstockOpeningBalance() {
             </div>
 
             {safeQty > 1 && (
-              <div className="text-[11px] font-mono text-primary font-bold">
-                सिक्वेन्स: {formData.assetCode.trim() || 'ASSET'}-001 ते {formData.assetCode.trim() || 'ASSET'}-{String(safeQty).padStart(3, '0')}
+              <div className="text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-300 px-2 py-0.5 rounded">
+                ✓ एकाच ओळीत एकत्रित नोंद (नग: {safeQty})
               </div>
             )}
           </div>
@@ -764,9 +764,10 @@ export default function DeadstockOpeningBalance() {
             <thead>
               <tr>
                 <th className="w-10 text-center">अ.क्र.</th>
-                <th className="w-28">मालमत्ता कोड</th>
+                <th className="w-24">मालमत्ता कोड</th>
                 <th>मालमत्ता नाव</th>
                 <th>वर्ग (Category)</th>
+                <th className="w-16 text-center">नग</th>
                 <th>शाखा</th>
                 <th className="w-24 text-center">खरेदी तारीख</th>
                 <th className="text-right w-24">मूळ किंमत (₹)</th>
@@ -779,14 +780,14 @@ export default function DeadstockOpeningBalance() {
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={11} className="py-8 text-center text-[#8C5E4F]">
+                  <td colSpan={12} className="py-8 text-center text-[#8C5E4F]">
                     <RefreshCw size={20} className="animate-spin mx-auto mb-2 text-[#B44814]" />
                     <span>डेटा लोड होत आहे, कृपया थांबा...</span>
                   </td>
                 </tr>
               ) : filteredAssets.length === 0 ? (
                 <tr>
-                  <td colSpan={11} className="py-10 text-center text-[#8C5E4F] bg-[#FFFBF7]">
+                  <td colSpan={12} className="py-10 text-center text-[#8C5E4F] bg-[#FFFBF7]">
                     <Package size={32} className="mx-auto mb-2 text-amber-300" />
                     <p className="font-bold text-[#5A1A14] text-xs">कोणतीही डेडस्टॉक शिल्लक नोंद आढळली नाही</p>
                     <p className="text-[10px] text-[#8C5E4F] mt-0.5">नवीन डेडस्टॉक शिल्लक नोंदवण्यासाठी वरील फॉर्म वापरा</p>
@@ -812,6 +813,9 @@ export default function DeadstockOpeningBalance() {
                         <Tag size={10} className="text-[#B44814]" />
                         {asset.category?.categoryName || '-'}
                       </span>
+                    </td>
+                    <td className="text-center font-mono font-bold text-[#4A1410]">
+                      {asset.quantity && asset.quantity > 0 ? asset.quantity : 1}
                     </td>
                     <td className="text-[#5C3A2E]">
                       {asset.branch?.branchName || `शाखा #${asset.branchID}`}
@@ -866,9 +870,13 @@ export default function DeadstockOpeningBalance() {
             {filteredAssets.length > 0 && (
               <tfoot className="sticky bottom-0 bg-[#FDF4EF] border-t-2 border-amber-300 font-extrabold text-[#4A1410]">
                 <tr className="whitespace-nowrap">
-                  <td colSpan={6} className="py-1.5 px-2.5 text-right text-[11px] uppercase tracking-wider">
+                  <td colSpan={4} className="py-1.5 px-2.5 text-right text-[11px] uppercase tracking-wider">
                     एकूण (Total):
                   </td>
+                  <td className="py-1.5 px-2.5 text-center font-mono text-[#4A1410]">
+                    {totalQuantity}
+                  </td>
+                  <td colSpan={2} />
                   <td className="py-1.5 px-2.5 text-right font-mono text-[#7C2418]">
                     ₹{totalCost.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                   </td>

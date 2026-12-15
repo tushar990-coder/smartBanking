@@ -105,41 +105,42 @@ namespace Bhisi.Api.Controllers
             using var transaction = await _context.Database.BeginTransactionAsync();
             try
             {
-                // 1. Create individual Asset entries with 100% consistent capitalized cost matching GL Debit
-                int existingCount = await _context.Assets.CountAsync(a => a.AssetCode.StartsWith(request.AssetCodePrefix));
-                var assetIds = new List<int>();
-
-                decimal baseCostPerUnit = Math.Round(totalCapitalizedAssetCost / request.Quantity, 2, MidpointRounding.AwayFromZero);
-                decimal allocatedSoFar = 0m;
-
-                for (int i = 1; i <= request.Quantity; i++)
+                // 1. Create a single consolidated Asset entry with Quantity = request.Quantity matching GL Debit (zero rounding drift)
+                string cleanPrefix = (request.AssetCodePrefix ?? "ASSET").Trim();
+                string candidateCode = cleanPrefix;
+                if (await _context.Assets.AnyAsync(a => a.AssetCode == candidateCode))
                 {
-                    decimal unitCost = (i == request.Quantity)
-                        ? Math.Round(totalCapitalizedAssetCost - allocatedSoFar, 2, MidpointRounding.AwayFromZero)
-                        : baseCostPerUnit;
-                    allocatedSoFar += unitCost;
-
-                    var asset = new Asset
+                    int seq = await _context.Assets.CountAsync(a => a.AssetCode.StartsWith(cleanPrefix)) + 1;
+                    candidateCode = $"{cleanPrefix}-{seq:D3}";
+                    while (await _context.Assets.AnyAsync(a => a.AssetCode == candidateCode))
                     {
-                        InstitutionID = request.Purchase.InstitutionID,
-                        BranchID = request.Purchase.BranchID,
-                        FinancialYearID = request.Purchase.FinancialYearID,
-                        CategoryID = request.CategoryID,
-                        AssetCode = $"{request.AssetCodePrefix}-{(existingCount + i):D3}",
-                        AssetName = $"{request.AssetName} {i}",
-                        PurchaseDate = request.Purchase.InvoiceDate,
-                        OriginalCost = unitCost,
-                        AccumulatedDepreciation = 0,
-                        CurrentBookValue = unitCost,
-                        Status = "Active",
-                        IsOpeningBalance = false,
-                        CreatedBy = request.Purchase.CreatedBy,
-                        CreatedOn = DateTime.Now
-                    };
-                    _context.Assets.Add(asset);
-                    await _context.SaveChangesAsync();
-                    assetIds.Add(asset.AssetID);
+                        seq++;
+                        candidateCode = $"{cleanPrefix}-{seq:D3}";
+                    }
                 }
+
+                decimal finalCost = Math.Round(totalCapitalizedAssetCost, 2, MidpointRounding.AwayFromZero);
+                var asset = new Asset
+                {
+                    InstitutionID = request.Purchase.InstitutionID,
+                    BranchID = request.Purchase.BranchID,
+                    FinancialYearID = request.Purchase.FinancialYearID,
+                    CategoryID = request.CategoryID,
+                    AssetCode = candidateCode,
+                    AssetName = (request.AssetName ?? "Asset").Trim(),
+                    Quantity = request.Quantity > 0 ? request.Quantity : 1,
+                    PurchaseDate = request.Purchase.InvoiceDate,
+                    OriginalCost = finalCost,
+                    AccumulatedDepreciation = 0,
+                    CurrentBookValue = finalCost,
+                    Status = "Active",
+                    IsOpeningBalance = false,
+                    CreatedBy = request.Purchase.CreatedBy,
+                    CreatedOn = DateTime.Now
+                };
+                _context.Assets.Add(asset);
+                await _context.SaveChangesAsync();
+                var assetIds = new List<int> { asset.AssetID };
 
                 // 2. Set Asset IDs in Purchase
                 request.Purchase.AssetIdsJson = JsonSerializer.Serialize(assetIds);

@@ -2203,6 +2203,7 @@ namespace Bhisi.Api.Controllers
                             assetCode = a.AssetCode,
                             assetName = a.AssetName,
                             categoryName = a.CategoryName ?? "-",
+                            quantity = a.Quantity > 0 ? a.Quantity : 1,
                             branchName = a.BranchName ?? "मुख्य शाखा",
                             purchaseDate = a.PurchaseDate.ToString("yyyy-MM-dd"),
                             originalCost = a.OriginalCost,
@@ -2280,6 +2281,7 @@ namespace Bhisi.Api.Controllers
                             totals = new
                             {
                                 count = rows.Count,
+                                totalQuantity = rows.Sum(r => r.quantity),
                                 originalCost = Math.Round(rows.Sum(r => r.originalCost), 2),
                                 accumulatedDepreciation = Math.Round(rows.Sum(r => r.accumulatedDepreciation), 2),
                                 openingBookValue = sumDsWdv,

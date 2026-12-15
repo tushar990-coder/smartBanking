@@ -8112,6 +8112,8 @@ IF OBJECT_ID(N'[dbo].[Assets]', N'U') IS NOT NULL
 BEGIN
     IF COL_LENGTH(N'[dbo].[Assets]', N'OpeningBookValue') IS NULL
         ALTER TABLE [dbo].[Assets] ADD [OpeningBookValue] DECIMAL(18,2) NULL;
+    IF COL_LENGTH(N'[dbo].[Assets]', N'Quantity') IS NULL
+        ALTER TABLE [dbo].[Assets] ADD [Quantity] INT NOT NULL CONSTRAINT [DF_Assets_Quantity] DEFAULT 1;
 END
 GO
 

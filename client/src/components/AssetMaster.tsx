@@ -106,7 +106,7 @@ const AssetMaster: React.FC = () => {
     assetName: '',
     purchaseDate: activeBusinessDate,
     quantity: 1,
-    costMode: 'perUnit' as 'perUnit' | 'total',
+    costMode: 'total' as 'perUnit' | 'total',
     originalCost: 0,
     accumulatedDepreciation: 0,
     location: '',
@@ -378,7 +378,7 @@ const AssetMaster: React.FC = () => {
         assetName: '',
         purchaseDate: activeBusinessDate,
         quantity: 1,
-        costMode: 'perUnit',
+        costMode: 'total',
         originalCost: 0,
         accumulatedDepreciation: 0,
         location: '',
@@ -957,10 +957,10 @@ const AssetMaster: React.FC = () => {
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-primary/10 pb-1.5">
                       <div className="font-bold text-primary flex items-center gap-1.5">
                         <Layers size={14} />
-                        <span>एकाधिक मालमत्ता निर्मिती बॅच (Batch Creation: {safeQty} Items)</span>
+                        <span>एकत्रित डेडस्टॉक नोंद (Single Row • नग: {safeQty})</span>
                       </div>
-                      <div className="text-[10px] text-gray-500 font-medium">
-                        कोड सिक्वेन्स प्रिव्ह्यू: <span className="font-mono font-bold text-primary">{openingData.assetCode.trim() || 'ASSET'}-001</span> ते <span className="font-mono font-bold text-primary">{openingData.assetCode.trim() || 'ASSET'}-{String(safeQty).padStart(3, '0')}</span>
+                      <div className="text-[10px] text-emerald-700 font-bold">
+                        ✓ सॅम्पल रजिस्टरनुसार एकाच ओळीत जतन होईल
                       </div>
                     </div>
                     <div className="grid grid-cols-3 gap-2 text-center pt-0.5">
@@ -1092,6 +1092,7 @@ const AssetMaster: React.FC = () => {
                   <th className="px-2.5 py-1.5 whitespace-nowrap">शाखा (Branch)</th>
                   <th className="px-2.5 py-1.5 whitespace-nowrap">कोड (Code)</th>
                   <th className="px-2.5 py-1.5 whitespace-nowrap">नाव (Name)</th>
+                  <th className="px-2.5 py-1.5 text-center whitespace-nowrap">नग</th>
                   <th className="px-2.5 py-1.5 whitespace-nowrap">वर्ग (Category)</th>
                   <th className="px-2.5 py-1.5 whitespace-nowrap">खरेदी तारीख</th>
                   <th className="px-2.5 py-1.5 text-right whitespace-nowrap">मूळ किंमत</th>
@@ -1101,9 +1102,9 @@ const AssetMaster: React.FC = () => {
               </thead>
               <tbody className="divide-y divide-amber-100">
                 {loading ? (
-                  <tr><td colSpan={9} className="text-center py-6 text-gray-400">लोड होत आहे...</td></tr>
+                  <tr><td colSpan={10} className="text-center py-6 text-gray-400">लोड होत आहे...</td></tr>
                 ) : filteredAssets.length === 0 ? (
-                  <tr><td colSpan={9} className="text-center py-6 text-gray-400">कोणतीही मालमत्ता सापडली नाही.</td></tr>
+                  <tr><td colSpan={10} className="text-center py-6 text-gray-400">कोणतीही मालमत्ता सापडली नाही.</td></tr>
                 ) : (
                   filteredAssets.map((a, idx) => {
                     const isSelected = selectedAsset?.assetID === a.assetID;
@@ -1125,6 +1126,7 @@ const AssetMaster: React.FC = () => {
                         </td>
                         <td className="px-2.5 py-1 font-mono font-bold text-primary align-middle">{a.assetCode}</td>
                         <td className="px-2.5 py-1 font-medium align-middle">{a.assetName}</td>
+                        <td className="px-2.5 py-1 text-center font-mono font-bold text-gray-800 align-middle">{(a as any).quantity && (a as any).quantity > 0 ? (a as any).quantity : 1}</td>
                         <td className="px-2.5 py-1 text-gray-600 align-middle">{a.category?.categoryName || '-'}</td>
                         <td className="px-2.5 py-1 text-gray-600 align-middle">{new Date(a.purchaseDate).toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' })}</td>
                         <td className="px-2.5 py-1 text-right font-mono text-gray-700 align-middle">₹{a.originalCost.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>

@@ -39,6 +39,9 @@ namespace Bhisi.Api.Models
         public string AssetName { get; set; } = string.Empty;
 
         [Required]
+        public int Quantity { get; set; } = 1; // नग / संख्या
+
+        [Required]
         public DateTime PurchaseDate { get; set; }
 
         [Required]

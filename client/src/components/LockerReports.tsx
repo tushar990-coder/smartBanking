@@ -295,12 +295,14 @@ const LockerReports: React.FC = () => {
           <div className="bg-white p-2.5 rounded-lg border border-slate-200 flex items-center space-x-2 print:hidden">
             <span className="text-xs font-bold text-slate-700">तारीख निवडा:</span>
             <CbsDateInput
+              maxToday
               value={fromDate}
               onChange={(e) => setFromDate(e.target.value)}
               className="text-xs px-2 py-1 rounded border border-slate-300 bg-white"
             />
             <span className="text-xs text-slate-500">ते</span>
             <CbsDateInput
+              maxToday
               value={toDate}
               onChange={(e) => setToDate(e.target.value)}
               className="text-xs px-2 py-1 rounded border border-slate-300 bg-white"

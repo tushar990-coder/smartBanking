@@ -213,9 +213,10 @@ namespace Bhisi.Api.Controllers
 
         // GET: api/npa/runs
         [HttpGet("runs")]
-        public async Task<ActionResult<IEnumerable<NpaClassificationRun>>> GetRuns()
+        public async Task<ActionResult<IEnumerable<NpaClassificationRun>>> GetRuns([FromQuery] DateTime? asOfDate = null)
         {
-            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            var effectiveAsOf = Helpers.UserContextExtensions.ResolveReportUpperBoundToday(asOfDate);
+            DateTime? sessionCutoffEnd = DateTime.SpecifyKind(effectiveAsOf.Date.AddDays(1).AddTicks(-1), DateTimeKind.Unspecified);
             var q = _context.NpaClassificationRuns.AsNoTracking().AsQueryable();
             if (sessionCutoffEnd.HasValue)
             {
@@ -230,9 +231,10 @@ namespace Bhisi.Api.Controllers
 
         // GET: api/npa/status/{loanAccountId}
         [HttpGet("status/{loanAccountId}")]
-        public async Task<IActionResult> GetAccountNpaStatus(int loanAccountId)
+        public async Task<IActionResult> GetAccountNpaStatus(int loanAccountId, [FromQuery] DateTime? asOfDate = null)
         {
-            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            var effectiveAsOf = Helpers.UserContextExtensions.ResolveReportUpperBoundToday(asOfDate);
+            DateTime? sessionCutoffEnd = DateTime.SpecifyKind(effectiveAsOf.Date.AddDays(1).AddTicks(-1), DateTimeKind.Unspecified);
             if (sessionCutoffEnd.HasValue)
             {
                 var cutoff = sessionCutoffEnd.Value;
@@ -288,7 +290,7 @@ namespace Bhisi.Api.Controllers
         public async Task<IActionResult> GetNpaStatement([FromQuery] DateTime? asOfDate, [FromQuery] int? branchId = null)
         {
             branchId = User?.Identity != null ? User.ResolveOptionalBranchId(branchId > 0 ? branchId : null) : branchId;
-            var date = (User.ClampToSessionDate(asOfDate, Request) ?? (asOfDate ?? DateTime.Today)).Date;
+            var date = User.ResolveReportDateOrDefault(asOfDate, Request, asOfDate).Date;
 
             var statuses = await EnsureAndLoadSnapshotAsync(date, branchId, includeSchedules: false);
             var balMap = await ReconstructSnapshotBalancesMapAsync(statuses, date);
@@ -362,7 +364,7 @@ namespace Bhisi.Api.Controllers
         public async Task<IActionResult> GetCategoryBreakup([FromQuery] DateTime? asOfDate, [FromQuery] int? branchId = null)
         {
             branchId = User?.Identity != null ? User.ResolveOptionalBranchId(branchId > 0 ? branchId : null) : branchId;
-            var date = (User.ClampToSessionDate(asOfDate, Request) ?? (asOfDate ?? DateTime.Today)).Date;
+            var date = User.ResolveReportDateOrDefault(asOfDate, Request, asOfDate).Date;
 
             var statuses = await EnsureAndLoadSnapshotAsync(date, branchId, includeSchedules: false);
             var balMap = await ReconstructSnapshotBalancesMapAsync(statuses, date);
@@ -403,7 +405,7 @@ namespace Bhisi.Api.Controllers
         public async Task<IActionResult> GetDefaultersAndLargeBorrowers([FromQuery] DateTime? asOfDate, [FromQuery] int? branchId = null)
         {
             branchId = User?.Identity != null ? User.ResolveOptionalBranchId(branchId > 0 ? branchId : null) : branchId;
-            var date = (User.ClampToSessionDate(asOfDate, Request) ?? (asOfDate ?? DateTime.Today)).Date;
+            var date = User.ResolveReportDateOrDefault(asOfDate, Request, asOfDate).Date;
 
             var statuses = await EnsureAndLoadSnapshotAsync(date, branchId, includeSchedules: false);
 
@@ -455,7 +457,7 @@ namespace Bhisi.Api.Controllers
         public async Task<IActionResult> GetNpaRegister([FromQuery] DateTime? asOfDate, [FromQuery] int? branchId = null)
         {
             branchId = User?.Identity != null ? User.ResolveOptionalBranchId(branchId > 0 ? branchId : null) : branchId;
-            var date = (User.ClampToSessionDate(asOfDate, Request) ?? (asOfDate ?? DateTime.Today)).Date;
+            var date = User.ResolveReportDateOrDefault(asOfDate, Request, asOfDate).Date;
 
             var statuses = await EnsureAndLoadSnapshotAsync(date, branchId, includeSchedules: true);
             var balMap = await ReconstructSnapshotBalancesMapAsync(statuses, date);

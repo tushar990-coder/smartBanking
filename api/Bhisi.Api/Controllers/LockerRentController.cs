@@ -26,8 +26,10 @@ namespace Bhisi.Api.Controllers
         public async Task<ActionResult<IEnumerable<object>>> GetPendingRenewals([FromQuery] int? branchId, [FromQuery] DateTime? upToDate)
         {
             var sessionDate = User.GetSessionBusinessDate(Request);
-            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
-            var targetDate = (User.ClampToSessionDate(upToDate, Request) ?? (upToDate?.Date ?? DateTime.Today.AddDays(30)));
+            var targetDate = (upToDate.HasValue && upToDate.Value.Year >= 1900)
+                ? upToDate.Value.Date
+                : (sessionDate ?? DateTime.Today).AddDays(30);
+            DateTime? sessionCutoffEnd = DateTime.SpecifyKind(targetDate.Date.AddDays(1).AddTicks(-1), DateTimeKind.Unspecified);
 
             var query = _context.LockerAllotments
                 .Include(a => a.Locker).ThenInclude(l => l!.LockerType)

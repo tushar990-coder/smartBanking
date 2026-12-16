@@ -290,6 +290,7 @@ export default function FdCustomerSummaryReport({
         <Calendar size={11} className="text-slate-500" />
         <label className="text-[10px] text-slate-600 font-semibold">अखेर तारीख:</label>
         <CbsDateInput
+          maxToday
           value={asOfDate}
           onChange={(e) => {
             setAsOfDate(e.target.value);

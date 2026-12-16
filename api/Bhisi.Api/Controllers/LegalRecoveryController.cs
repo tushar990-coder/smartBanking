@@ -311,9 +311,11 @@ namespace Bhisi.Api.Controllers
 
             DateTime activeBizDate = User.GetSessionBusinessDate(Request)
                 ?? await LegalRecoveryTrackerHelper.ResolveActiveBusinessDateAsync(_context, scopedBranch ?? opBranch);
-            DateTime targetDate = User.ClampToSessionDate(asOnDate, Request) ?? (asOnDate?.Date ?? activeBizDate);
-            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
-            DateTime effectiveCutoffEnd = sessionCutoffEnd ?? DateTime.SpecifyKind(targetDate.Date.AddDays(1).AddTicks(-1), DateTimeKind.Unspecified);
+            DateTime targetDate = User.ResolveReportDateOrDefault(asOnDate, Request, activeBizDate).Date;
+            DateTime effectiveCutoffEnd = DateTime.SpecifyKind(targetDate.Date.AddDays(1).AddTicks(-1), DateTimeKind.Unspecified);
+            DateTime? sessionCutoffEnd = ((asOnDate.HasValue && asOnDate.Value.Year >= 1900) || User.GetSessionBusinessDate(Request).HasValue)
+                ? effectiveCutoffEnd
+                : null;
 
             var query = _context.LoanAccounts
                 .AsNoTracking()
@@ -689,7 +691,7 @@ namespace Bhisi.Api.Controllers
                 return StatusCode(403, new { message = "इतर शाखेच्या कर्ज खात्याचा फॉर्म-एम तपशील पाहण्याची परवानगी नाही." });
 
             DateTime activeBizDate = await LegalRecoveryTrackerHelper.ResolveActiveBusinessDateAsync(_context, loan.BranchID);
-            var targetDate = asOnDate?.Date ?? activeBizDate;
+            var targetDate = Helpers.UserContextExtensions.CapAtRealToday(asOnDate?.Date ?? activeBizDate);
 
             var sanstha = await _context.SansthaDetails.AsNoTracking().FirstOrDefaultAsync();
 

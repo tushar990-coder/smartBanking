@@ -315,7 +315,7 @@ namespace Bhisi.Api.Controllers
             {
                 parsedReq = dt.Date;
             }
-            DateTime targetDate = (User.ClampToSessionDate(parsedReq, Request) ?? DateTime.Today).Date;
+            DateTime targetDate = User.ResolveReportDateOrDefault(parsedReq, Request).Date;
 
             try
             {
@@ -494,9 +494,10 @@ namespace Bhisi.Api.Controllers
             DateTime end = sessionDate ?? DateTime.Today;
             DateTime start = end.AddDays(-30);
 
-            if (!string.IsNullOrWhiteSpace(fromDate) && DateTime.TryParse(fromDate, out var s)) start = s.Date;
-            if (!string.IsNullOrWhiteSpace(toDate) && DateTime.TryParse(toDate, out var e)) end = (User.ClampToSessionDate(e.Date, Request) ?? e.Date);
-            else if (sessionDate.HasValue) end = sessionDate.Value;
+            if (!string.IsNullOrWhiteSpace(fromDate) && DateTime.TryParse(fromDate, out var s)) start = Helpers.UserContextExtensions.CapAtRealToday(s.Date);
+            if (!string.IsNullOrWhiteSpace(toDate) && DateTime.TryParse(toDate, out var e)) end = Helpers.UserContextExtensions.CapAtRealToday(e.Date);
+            else if (sessionDate.HasValue) end = Helpers.UserContextExtensions.CapAtRealToday(sessionDate.Value);
+            if (end > DateTime.Today) end = DateTime.Today;
 
             if (start > end)
             {
@@ -784,7 +785,7 @@ namespace Bhisi.Api.Controllers
             {
                 parsedReq = dt.Date;
             }
-            DateTime targetDate = (User.ClampToSessionDate(parsedReq, Request) ?? DateTime.Today).Date;
+            DateTime targetDate = User.ResolveReportDateOrDefault(parsedReq, Request).Date;
 
             try
             {

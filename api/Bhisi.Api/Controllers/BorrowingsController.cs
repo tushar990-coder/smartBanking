@@ -343,7 +343,8 @@ namespace Bhisi.Api.Controllers
         [HttpGet]
         public async Task<ActionResult<object>> GetBorrowings(
             [FromQuery] int? branchId = null,
-            [FromQuery] string? status = null)
+            [FromQuery] string? status = null,
+            [FromQuery] bool ignoreSessionCutoff = false)
         {
             int? resolvedBranch = User.ResolveOptionalBranchId(branchId);
             int effBranch = resolvedBranch.HasValue && resolvedBranch.Value > 0 ? resolvedBranch.Value : 1;
@@ -373,7 +374,7 @@ namespace Bhisi.Api.Controllers
                 query = query.Where(b => b.BranchID == resolvedBranch.Value);
             }
 
-            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            var sessionCutoffEnd = ignoreSessionCutoff ? (DateTime?)Helpers.UserContextExtensions.ResolveRealTodayCutoffEnd() : User.ResolveSessionCutoffEnd(Request);
             if (sessionCutoffEnd.HasValue)
             {
                 var cutoff = sessionCutoffEnd.Value;
@@ -1643,7 +1644,8 @@ namespace Bhisi.Api.Controllers
         [HttpGet("upcoming-emis")]
         public async Task<ActionResult<object>> GetUpcomingAndOverdueEmis(
             [FromQuery] int? branchId = null,
-            [FromQuery] int days = 30)
+            [FromQuery] int days = 30,
+            [FromQuery] bool ignoreSessionCutoff = false)
         {
             int? resolvedBranch = User.ResolveOptionalBranchId(branchId);
             int effBranch = resolvedBranch.HasValue && resolvedBranch.Value > 0 ? resolvedBranch.Value : 1;
@@ -1656,7 +1658,7 @@ namespace Bhisi.Api.Controllers
                 .Include(b => b.Repayments)
                 .Where(b => b.Status == "Active");
 
-            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            var sessionCutoffEnd = ignoreSessionCutoff ? (DateTime?)Helpers.UserContextExtensions.ResolveRealTodayCutoffEnd() : User.ResolveSessionCutoffEnd(Request);
             if (resolvedBranch.HasValue && resolvedBranch.Value > 0)
             {
                 query = query.Where(b => b.BranchID == resolvedBranch.Value);
@@ -1726,7 +1728,7 @@ namespace Bhisi.Api.Controllers
 
         // GET: api/Borrowings/{id}/ledger (Account Khatavani & Passbook Statement)
         [HttpGet("{id}/ledger")]
-        public async Task<ActionResult<object>> GetBorrowingLedgerStatement(int id)
+        public async Task<ActionResult<object>> GetBorrowingLedgerStatement(int id, [FromQuery] bool ignoreSessionCutoff = true)
         {
             var b = await _context.SansthaBorrowings
                 .AsNoTracking()
@@ -1745,7 +1747,7 @@ namespace Bhisi.Api.Controllers
                         .ThenInclude(l => l!.Customer)
                 .FirstOrDefaultAsync(x => x.BorrowingID == id);
 
-            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            var sessionCutoffEnd = ignoreSessionCutoff ? (DateTime?)Helpers.UserContextExtensions.ResolveRealTodayCutoffEnd() : User.ResolveSessionCutoffEnd(Request);
             if (b == null || (sessionCutoffEnd.HasValue && b.SanctionDate > sessionCutoffEnd.Value))
                 return NotFound("बाह्य कर्ज खाते सापडले नाही.");
 

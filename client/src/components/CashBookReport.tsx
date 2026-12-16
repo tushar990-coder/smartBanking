@@ -53,11 +53,13 @@ export default function CashBookReport() {
     const n = new Date();
     return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`;
   };
+  const hasSyncedBusinessDateRef = useRef<boolean>(Boolean(user?.businessDate));
   const [fromDate, setFromDate] = useState<string>(getBizDateStr(user?.businessDate));
   const [toDate, setToDate] = useState<string>(getBizDateStr(user?.businessDate));
 
   useEffect(() => {
-    if (user?.businessDate) {
+    if (user?.businessDate && !hasSyncedBusinessDateRef.current) {
+      hasSyncedBusinessDateRef.current = true;
       const bStr = getBizDateStr(user.businessDate);
       setFromDate(bStr);
       setToDate(bStr);
@@ -389,6 +391,7 @@ export default function CashBookReport() {
             <div className="flex items-center gap-1">
               <label className="text-[11px] font-semibold text-gray-600 whitespace-nowrap">पासून:</label>
               <CbsDateInput
+                maxToday
                 value={fromDate}
                 onChange={(e) => setFromDate(e.target.value)}
                 className="h-6 border border-gray-300 rounded-sm px-1 text-[11px] font-medium bg-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary w-28"
@@ -398,6 +401,7 @@ export default function CashBookReport() {
             <div className="flex items-center gap-1">
               <label className="text-[11px] font-semibold text-gray-600 whitespace-nowrap">पर्यंत:</label>
               <CbsDateInput
+                maxToday
                 value={toDate}
                 onChange={(e) => setToDate(e.target.value)}
                 className="h-6 border border-gray-300 rounded-sm px-1 text-[11px] font-medium bg-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary w-28"

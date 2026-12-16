@@ -315,10 +315,11 @@ namespace Bhisi.Api.Controllers
             [FromQuery] string? search = null,
             [FromQuery] string? sortOrder = null,
             [FromQuery] bool excludeClosed = false,
-            [FromQuery] bool migratedOnly = false)
+            [FromQuery] bool migratedOnly = false,
+            [FromQuery] bool ignoreSessionCutoff = false)
         {
-            var sessionDate = User.GetSessionBusinessDate(Request);
-            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            var sessionDate = ignoreSessionCutoff ? null : User.GetSessionBusinessDate(Request);
+            var sessionCutoffEnd = ignoreSessionCutoff ? (DateTime?)Helpers.UserContextExtensions.ResolveRealTodayCutoffEnd() : User.ResolveSessionCutoffEnd(Request);
 
             var query = _context.PigmyAccounts
                 .AsNoTracking()
@@ -353,7 +354,7 @@ namespace Bhisi.Api.Controllers
                 query = query.Where(p => p.CustomerID == customerId.Value);
             }
 
-            if (!sessionCutoffEnd.HasValue)
+            if (!sessionDate.HasValue)
             {
                 if (!string.IsNullOrWhiteSpace(status))
                 {
@@ -447,7 +448,7 @@ namespace Bhisi.Api.Controllers
             [FromQuery] string? status = "Active",
             [FromQuery] string? sortOrder = "asc")
         {
-            DateTime targetAsOfDate = (User.ClampToSessionDate(asOfDate, Request) ?? DateTime.Today).Date;
+            DateTime targetAsOfDate = User.ResolveReportDateOrDefault(asOfDate, Request, asOfDate).Date;
             DateTime cutoffEnd = targetAsOfDate.AddDays(1);
 
             var query = _context.PigmyAccounts

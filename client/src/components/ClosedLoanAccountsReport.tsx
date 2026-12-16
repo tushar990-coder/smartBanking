@@ -370,6 +370,7 @@ export default function ClosedLoanAccountsReport() {
           <div className="flex items-center gap-1">
             <label className="text-[10.5px] font-semibold text-slate-700 whitespace-nowrap">पासून:</label>
             <CbsDateInput
+              maxToday
               value={fromDate}
               onChange={e => setFromDate(e.target.value)}
               className="h-6 border border-slate-300 rounded px-1.5 text-[10.5px] font-mono bg-white focus:outline-none focus:border-primary"
@@ -378,6 +379,7 @@ export default function ClosedLoanAccountsReport() {
           <div className="flex items-center gap-1">
             <label className="text-[10.5px] font-semibold text-slate-700 whitespace-nowrap">पर्यंत:</label>
             <CbsDateInput
+              maxToday
               value={toDate}
               onChange={e => setToDate(e.target.value)}
               className="h-6 border border-slate-300 rounded px-1.5 text-[10.5px] font-mono bg-white focus:outline-none focus:border-primary"

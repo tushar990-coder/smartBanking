@@ -162,7 +162,7 @@ export default function INamunaReport() {
 
   const fetchMembers = async () => {
     try {
-      const res = await axios.get('/api/Members');
+      const res = await axios.get('/api/Members?ignoreSessionCutoff=true');
       setMembers(res.data || []);
     } catch (err) {
       console.error(err);

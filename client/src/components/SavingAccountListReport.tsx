@@ -119,9 +119,9 @@ export default function SavingAccountListReport() {
   const fetchData = async () => {
     setLoading(true);
     try {
-      let url = '/api/SavingAccounts';
+      let url = '/api/SavingAccounts?ignoreSessionCutoff=true';
       if (selectedBranchId !== 'all') {
-        url += `?branchId=${selectedBranchId}`;
+        url += `&branchId=${selectedBranchId}`;
       }
       const res = await axios.get(url);
       setData(res.data || []);

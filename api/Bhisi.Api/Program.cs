@@ -5403,6 +5403,100 @@ try
                     IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_AuditLogs_Action_Timestamp' AND object_id = OBJECT_ID('dbo.AuditLogs'))
                         EXEC(N'CREATE NONCLUSTERED INDEX [IX_AuditLogs_Action_Timestamp] ON [dbo].[AuditLogs] ([Action], [Timestamp] DESC);');
                 END
+
+                -- Khatedar 360° Performance Composite Indexes across All Portfolio & Risk Modules
+                IF OBJECT_ID('dbo.LoanAccounts', 'U') IS NOT NULL
+                BEGIN
+                    IF COL_LENGTH('dbo.LoanAccounts', 'Guarantor1CustomerID') IS NOT NULL
+                       AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_LoanAccounts_Guarantor1_Status' AND object_id = OBJECT_ID('dbo.LoanAccounts'))
+                        EXEC(N'CREATE NONCLUSTERED INDEX [IX_LoanAccounts_Guarantor1_Status] ON [dbo].[LoanAccounts] ([Guarantor1CustomerID], [Status]);');
+                    IF COL_LENGTH('dbo.LoanAccounts', 'Guarantor2CustomerID') IS NOT NULL
+                       AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_LoanAccounts_Guarantor2_Status' AND object_id = OBJECT_ID('dbo.LoanAccounts'))
+                        EXEC(N'CREATE NONCLUSTERED INDEX [IX_LoanAccounts_Guarantor2_Status] ON [dbo].[LoanAccounts] ([Guarantor2CustomerID], [Status]);');
+                    IF COL_LENGTH('dbo.LoanAccounts', 'MemberID') IS NOT NULL
+                       AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_LoanAccounts_MemberID' AND object_id = OBJECT_ID('dbo.LoanAccounts'))
+                        EXEC(N'CREATE NONCLUSTERED INDEX [IX_LoanAccounts_MemberID] ON [dbo].[LoanAccounts] ([MemberID]);');
+                END
+
+                IF OBJECT_ID('dbo.LoanInstallmentSchedules', 'U') IS NOT NULL
+                   AND COL_LENGTH('dbo.LoanInstallmentSchedules', 'LoanAccountID') IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_LoanInstallmentSchedules_Account_DueDate' AND object_id = OBJECT_ID('dbo.LoanInstallmentSchedules'))
+                    EXEC(N'CREATE NONCLUSTERED INDEX [IX_LoanInstallmentSchedules_Account_DueDate] ON [dbo].[LoanInstallmentSchedules] ([LoanAccountID], [DueDate]);');
+
+                IF OBJECT_ID('dbo.SavingAccountMasters', 'U') IS NOT NULL
+                   AND COL_LENGTH('dbo.SavingAccountMasters', 'CustomerID') IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_SavingAccountMasters_CustomerID' AND object_id = OBJECT_ID('dbo.SavingAccountMasters'))
+                    EXEC(N'CREATE NONCLUSTERED INDEX [IX_SavingAccountMasters_CustomerID] ON [dbo].[SavingAccountMasters] ([CustomerID]);');
+
+                IF OBJECT_ID('dbo.SavingTransactions', 'U') IS NOT NULL
+                   AND COL_LENGTH('dbo.SavingTransactions', 'SavingAccountID') IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_SavingTransactions_Account_Date' AND object_id = OBJECT_ID('dbo.SavingTransactions'))
+                    EXEC(N'CREATE NONCLUSTERED INDEX [IX_SavingTransactions_Account_Date] ON [dbo].[SavingTransactions] ([SavingAccountID], [TransactionDate] DESC);');
+
+                IF OBJECT_ID('dbo.FdTransactions', 'U') IS NOT NULL
+                   AND COL_LENGTH('dbo.FdTransactions', 'FdAccountID') IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_FdTransactions_Account_Date' AND object_id = OBJECT_ID('dbo.FdTransactions'))
+                    EXEC(N'CREATE NONCLUSTERED INDEX [IX_FdTransactions_Account_Date] ON [dbo].[FdTransactions] ([FdAccountID], [TransactionDate] DESC);');
+
+                IF OBJECT_ID('dbo.RdTransactions', 'U') IS NOT NULL
+                   AND COL_LENGTH('dbo.RdTransactions', 'RdAccountID') IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_RdTransactions_Account_Date' AND object_id = OBJECT_ID('dbo.RdTransactions'))
+                    EXEC(N'CREATE NONCLUSTERED INDEX [IX_RdTransactions_Account_Date] ON [dbo].[RdTransactions] ([RdAccountID], [TransactionDate] DESC);');
+
+                IF OBJECT_ID('dbo.PigmyAccounts', 'U') IS NOT NULL
+                   AND COL_LENGTH('dbo.PigmyAccounts', 'CustomerID') IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_PigmyAccounts_CustomerID' AND object_id = OBJECT_ID('dbo.PigmyAccounts'))
+                    EXEC(N'CREATE NONCLUSTERED INDEX [IX_PigmyAccounts_CustomerID] ON [dbo].[PigmyAccounts] ([CustomerID]);');
+
+                IF OBJECT_ID('dbo.PigmyCollections', 'U') IS NOT NULL
+                   AND COL_LENGTH('dbo.PigmyCollections', 'PigmyAccountId') IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_PigmyCollections_Account_Date' AND object_id = OBJECT_ID('dbo.PigmyCollections'))
+                    EXEC(N'CREATE NONCLUSTERED INDEX [IX_PigmyCollections_Account_Date] ON [dbo].[PigmyCollections] ([PigmyAccountId], [CollectionDate] DESC);');
+
+                IF OBJECT_ID('dbo.PigmyTransactions', 'U') IS NOT NULL
+                   AND COL_LENGTH('dbo.PigmyTransactions', 'PigmyAccountID') IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_PigmyTransactions_Account_Date' AND object_id = OBJECT_ID('dbo.PigmyTransactions'))
+                    EXEC(N'CREATE NONCLUSTERED INDEX [IX_PigmyTransactions_Account_Date] ON [dbo].[PigmyTransactions] ([PigmyAccountID], [TransactionDate] DESC);');
+
+                IF OBJECT_ID('dbo.ShareAccounts', 'U') IS NOT NULL
+                BEGIN
+                    IF COL_LENGTH('dbo.ShareAccounts', 'CustomerID') IS NOT NULL
+                       AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_ShareAccounts_CustomerID' AND object_id = OBJECT_ID('dbo.ShareAccounts'))
+                        EXEC(N'CREATE NONCLUSTERED INDEX [IX_ShareAccounts_CustomerID] ON [dbo].[ShareAccounts] ([CustomerID]);');
+                    IF COL_LENGTH('dbo.ShareAccounts', 'MemberId') IS NOT NULL
+                       AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_ShareAccounts_MemberId' AND object_id = OBJECT_ID('dbo.ShareAccounts'))
+                        EXEC(N'CREATE NONCLUSTERED INDEX [IX_ShareAccounts_MemberId] ON [dbo].[ShareAccounts] ([MemberId]);');
+                END
+
+                IF OBJECT_ID('dbo.ShareTransactions', 'U') IS NOT NULL
+                   AND COL_LENGTH('dbo.ShareTransactions', 'ShareAccountId') IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_ShareTransactions_Account_Date' AND object_id = OBJECT_ID('dbo.ShareTransactions'))
+                    EXEC(N'CREATE NONCLUSTERED INDEX [IX_ShareTransactions_Account_Date] ON [dbo].[ShareTransactions] ([ShareAccountId], [TransactionDate] DESC);');
+
+                IF OBJECT_ID('dbo.MemberOpeningBalances', 'U') IS NOT NULL
+                BEGIN
+                    IF COL_LENGTH('dbo.MemberOpeningBalances', 'CustomerID') IS NOT NULL
+                       AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_MemberOpeningBalances_CustomerID_LedgerID' AND object_id = OBJECT_ID('dbo.MemberOpeningBalances'))
+                        EXEC(N'CREATE NONCLUSTERED INDEX [IX_MemberOpeningBalances_CustomerID_LedgerID] ON [dbo].[MemberOpeningBalances] ([CustomerID], [LedgerID]);');
+                    IF COL_LENGTH('dbo.MemberOpeningBalances', 'MemberID') IS NOT NULL
+                       AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_MemberOpeningBalances_MemberID_LedgerID' AND object_id = OBJECT_ID('dbo.MemberOpeningBalances'))
+                        EXEC(N'CREATE NONCLUSTERED INDEX [IX_MemberOpeningBalances_MemberID_LedgerID] ON [dbo].[MemberOpeningBalances] ([MemberID], [LedgerID]);');
+                END
+
+                IF OBJECT_ID('dbo.LockerAllotments', 'U') IS NOT NULL
+                BEGIN
+                    IF COL_LENGTH('dbo.LockerAllotments', 'CustomerID') IS NOT NULL
+                       AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_LockerAllotments_CustomerID_Status' AND object_id = OBJECT_ID('dbo.LockerAllotments'))
+                        EXEC(N'CREATE NONCLUSTERED INDEX [IX_LockerAllotments_CustomerID_Status] ON [dbo].[LockerAllotments] ([CustomerID], [Status]);');
+                    IF COL_LENGTH('dbo.LockerAllotments', 'MemberID') IS NOT NULL
+                       AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_LockerAllotments_MemberID_Status' AND object_id = OBJECT_ID('dbo.LockerAllotments'))
+                        EXEC(N'CREATE NONCLUSTERED INDEX [IX_LockerAllotments_MemberID_Status] ON [dbo].[LockerAllotments] ([MemberID], [Status]);');
+                END
+
+                IF OBJECT_ID('dbo.EmployeeBankDetails', 'U') IS NOT NULL
+                   AND COL_LENGTH('dbo.EmployeeBankDetails', 'CustomerID') IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_EmployeeBankDetails_CustomerID' AND object_id = OBJECT_ID('dbo.EmployeeBankDetails'))
+                    EXEC(N'CREATE NONCLUSTERED INDEX [IX_EmployeeBankDetails_CustomerID] ON [dbo].[EmployeeBankDetails] ([CustomerID]);');
             ");
 
             await db.Database.ExecuteSqlRawAsync(@"

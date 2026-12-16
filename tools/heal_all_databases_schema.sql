@@ -420,3 +420,97 @@ BEGIN
     IF COL_LENGTH(N'[dbo].[Assets]', N'Quantity') IS NULL
         ALTER TABLE [dbo].[Assets] ADD [Quantity] INT NOT NULL CONSTRAINT [DF_Heal_Assets_Quantity] DEFAULT 1;
 END
+
+-- Khatedar 360° Performance Composite Indexes across All Portfolio & Risk Modules
+IF OBJECT_ID(N'[dbo].[LoanAccounts]', N'U') IS NOT NULL
+BEGIN
+    IF COL_LENGTH(N'[dbo].[LoanAccounts]', N'Guarantor1CustomerID') IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_LoanAccounts_Guarantor1_Status' AND object_id = OBJECT_ID(N'[dbo].[LoanAccounts]'))
+        EXEC(N'CREATE NONCLUSTERED INDEX [IX_LoanAccounts_Guarantor1_Status] ON [dbo].[LoanAccounts] ([Guarantor1CustomerID], [Status]);');
+    IF COL_LENGTH(N'[dbo].[LoanAccounts]', N'Guarantor2CustomerID') IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_LoanAccounts_Guarantor2_Status' AND object_id = OBJECT_ID(N'[dbo].[LoanAccounts]'))
+        EXEC(N'CREATE NONCLUSTERED INDEX [IX_LoanAccounts_Guarantor2_Status] ON [dbo].[LoanAccounts] ([Guarantor2CustomerID], [Status]);');
+    IF COL_LENGTH(N'[dbo].[LoanAccounts]', N'MemberID') IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_LoanAccounts_MemberID' AND object_id = OBJECT_ID(N'[dbo].[LoanAccounts]'))
+        EXEC(N'CREATE NONCLUSTERED INDEX [IX_LoanAccounts_MemberID] ON [dbo].[LoanAccounts] ([MemberID]);');
+END
+
+IF OBJECT_ID(N'[dbo].[LoanInstallmentSchedules]', N'U') IS NOT NULL
+   AND COL_LENGTH(N'[dbo].[LoanInstallmentSchedules]', N'LoanAccountID') IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_LoanInstallmentSchedules_Account_DueDate' AND object_id = OBJECT_ID(N'[dbo].[LoanInstallmentSchedules]'))
+    EXEC(N'CREATE NONCLUSTERED INDEX [IX_LoanInstallmentSchedules_Account_DueDate] ON [dbo].[LoanInstallmentSchedules] ([LoanAccountID], [DueDate]);');
+
+IF OBJECT_ID(N'[dbo].[SavingAccountMasters]', N'U') IS NOT NULL
+   AND COL_LENGTH(N'[dbo].[SavingAccountMasters]', N'CustomerID') IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_SavingAccountMasters_CustomerID' AND object_id = OBJECT_ID(N'[dbo].[SavingAccountMasters]'))
+    EXEC(N'CREATE NONCLUSTERED INDEX [IX_SavingAccountMasters_CustomerID] ON [dbo].[SavingAccountMasters] ([CustomerID]);');
+
+IF OBJECT_ID(N'[dbo].[SavingTransactions]', N'U') IS NOT NULL
+   AND COL_LENGTH(N'[dbo].[SavingTransactions]', N'SavingAccountID') IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_SavingTransactions_Account_Date' AND object_id = OBJECT_ID(N'[dbo].[SavingTransactions]'))
+    EXEC(N'CREATE NONCLUSTERED INDEX [IX_SavingTransactions_Account_Date] ON [dbo].[SavingTransactions] ([SavingAccountID], [TransactionDate] DESC);');
+
+IF OBJECT_ID(N'[dbo].[FdTransactions]', N'U') IS NOT NULL
+   AND COL_LENGTH(N'[dbo].[FdTransactions]', N'FdAccountID') IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_FdTransactions_Account_Date' AND object_id = OBJECT_ID(N'[dbo].[FdTransactions]'))
+    EXEC(N'CREATE NONCLUSTERED INDEX [IX_FdTransactions_Account_Date] ON [dbo].[FdTransactions] ([FdAccountID], [TransactionDate] DESC);');
+
+IF OBJECT_ID(N'[dbo].[RdTransactions]', N'U') IS NOT NULL
+   AND COL_LENGTH(N'[dbo].[RdTransactions]', N'RdAccountID') IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_RdTransactions_Account_Date' AND object_id = OBJECT_ID(N'[dbo].[RdTransactions]'))
+    EXEC(N'CREATE NONCLUSTERED INDEX [IX_RdTransactions_Account_Date] ON [dbo].[RdTransactions] ([RdAccountID], [TransactionDate] DESC);');
+
+IF OBJECT_ID(N'[dbo].[PigmyAccounts]', N'U') IS NOT NULL
+   AND COL_LENGTH(N'[dbo].[PigmyAccounts]', N'CustomerID') IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_PigmyAccounts_CustomerID' AND object_id = OBJECT_ID(N'[dbo].[PigmyAccounts]'))
+    EXEC(N'CREATE NONCLUSTERED INDEX [IX_PigmyAccounts_CustomerID] ON [dbo].[PigmyAccounts] ([CustomerID]);');
+
+IF OBJECT_ID(N'[dbo].[PigmyCollections]', N'U') IS NOT NULL
+   AND COL_LENGTH(N'[dbo].[PigmyCollections]', N'PigmyAccountId') IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_PigmyCollections_Account_Date' AND object_id = OBJECT_ID(N'[dbo].[PigmyCollections]'))
+    EXEC(N'CREATE NONCLUSTERED INDEX [IX_PigmyCollections_Account_Date] ON [dbo].[PigmyCollections] ([PigmyAccountId], [CollectionDate] DESC);');
+
+IF OBJECT_ID(N'[dbo].[PigmyTransactions]', N'U') IS NOT NULL
+   AND COL_LENGTH(N'[dbo].[PigmyTransactions]', N'PigmyAccountID') IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_PigmyTransactions_Account_Date' AND object_id = OBJECT_ID(N'[dbo].[PigmyTransactions]'))
+    EXEC(N'CREATE NONCLUSTERED INDEX [IX_PigmyTransactions_Account_Date] ON [dbo].[PigmyTransactions] ([PigmyAccountID], [TransactionDate] DESC);');
+
+IF OBJECT_ID(N'[dbo].[ShareAccounts]', N'U') IS NOT NULL
+BEGIN
+    IF COL_LENGTH(N'[dbo].[ShareAccounts]', N'CustomerID') IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_ShareAccounts_CustomerID' AND object_id = OBJECT_ID(N'[dbo].[ShareAccounts]'))
+        EXEC(N'CREATE NONCLUSTERED INDEX [IX_ShareAccounts_CustomerID] ON [dbo].[ShareAccounts] ([CustomerID]);');
+    IF COL_LENGTH(N'[dbo].[ShareAccounts]', N'MemberId') IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_ShareAccounts_MemberId' AND object_id = OBJECT_ID(N'[dbo].[ShareAccounts]'))
+        EXEC(N'CREATE NONCLUSTERED INDEX [IX_ShareAccounts_MemberId] ON [dbo].[ShareAccounts] ([MemberId]);');
+END
+
+IF OBJECT_ID(N'[dbo].[ShareTransactions]', N'U') IS NOT NULL
+   AND COL_LENGTH(N'[dbo].[ShareTransactions]', N'ShareAccountId') IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_ShareTransactions_Account_Date' AND object_id = OBJECT_ID(N'[dbo].[ShareTransactions]'))
+    EXEC(N'CREATE NONCLUSTERED INDEX [IX_ShareTransactions_Account_Date] ON [dbo].[ShareTransactions] ([ShareAccountId], [TransactionDate] DESC);');
+
+IF OBJECT_ID(N'[dbo].[MemberOpeningBalances]', N'U') IS NOT NULL
+BEGIN
+    IF COL_LENGTH(N'[dbo].[MemberOpeningBalances]', N'CustomerID') IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_MemberOpeningBalances_CustomerID_LedgerID' AND object_id = OBJECT_ID(N'[dbo].[MemberOpeningBalances]'))
+        EXEC(N'CREATE NONCLUSTERED INDEX [IX_MemberOpeningBalances_CustomerID_LedgerID] ON [dbo].[MemberOpeningBalances] ([CustomerID], [LedgerID]);');
+    IF COL_LENGTH(N'[dbo].[MemberOpeningBalances]', N'MemberID') IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_MemberOpeningBalances_MemberID_LedgerID' AND object_id = OBJECT_ID(N'[dbo].[MemberOpeningBalances]'))
+        EXEC(N'CREATE NONCLUSTERED INDEX [IX_MemberOpeningBalances_MemberID_LedgerID] ON [dbo].[MemberOpeningBalances] ([MemberID], [LedgerID]);');
+END
+
+IF OBJECT_ID(N'[dbo].[LockerAllotments]', N'U') IS NOT NULL
+BEGIN
+    IF COL_LENGTH(N'[dbo].[LockerAllotments]', N'CustomerID') IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_LockerAllotments_CustomerID_Status' AND object_id = OBJECT_ID(N'[dbo].[LockerAllotments]'))
+        EXEC(N'CREATE NONCLUSTERED INDEX [IX_LockerAllotments_CustomerID_Status] ON [dbo].[LockerAllotments] ([CustomerID], [Status]);');
+    IF COL_LENGTH(N'[dbo].[LockerAllotments]', N'MemberID') IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_LockerAllotments_MemberID_Status' AND object_id = OBJECT_ID(N'[dbo].[LockerAllotments]'))
+        EXEC(N'CREATE NONCLUSTERED INDEX [IX_LockerAllotments_MemberID_Status] ON [dbo].[LockerAllotments] ([MemberID], [Status]);');
+END
+
+IF OBJECT_ID(N'[dbo].[EmployeeBankDetails]', N'U') IS NOT NULL
+   AND COL_LENGTH(N'[dbo].[EmployeeBankDetails]', N'CustomerID') IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_EmployeeBankDetails_CustomerID' AND object_id = OBJECT_ID(N'[dbo].[EmployeeBankDetails]'))
+    EXEC(N'CREATE NONCLUSTERED INDEX [IX_EmployeeBankDetails_CustomerID] ON [dbo].[EmployeeBankDetails] ([CustomerID]);');

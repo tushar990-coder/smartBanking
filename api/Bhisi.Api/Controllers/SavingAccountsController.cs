@@ -256,11 +256,12 @@ namespace Bhisi.Api.Controllers
         public async Task<ActionResult<IEnumerable<object>>> GetSavingAccountMasters(
             [FromQuery] int? branchId = null, 
             [FromQuery] int? customerId = null,
-            [FromQuery] string? search = null)
+            [FromQuery] string? search = null,
+            [FromQuery] bool ignoreSessionCutoff = false)
         {
             branchId = User.ResolveOptionalBranchId(branchId);
-            var sessionDate = User.GetSessionBusinessDate(Request);
-            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            var sessionDate = ignoreSessionCutoff ? null : User.GetSessionBusinessDate(Request);
+            var sessionCutoffEnd = ignoreSessionCutoff ? (DateTime?)Helpers.UserContextExtensions.ResolveRealTodayCutoffEnd() : User.ResolveSessionCutoffEnd(Request);
             var query = _context.SavingAccountMasters.AsNoTracking().AsQueryable();
             if (branchId.HasValue && branchId.Value > 0)
             {
@@ -715,10 +716,10 @@ namespace Bhisi.Api.Controllers
 
         // GET: api/SavingAccounts/5
         [HttpGet("{id}")]
-        public async Task<ActionResult<object>> GetSavingAccountMaster(int id)
+        public async Task<ActionResult<object>> GetSavingAccountMaster(int id, [FromQuery] bool ignoreSessionCutoff = false)
         {
-            var sessionDate = User.GetSessionBusinessDate(Request);
-            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            var sessionDate = ignoreSessionCutoff ? (DateTime?)DateTime.Today : User.GetSessionBusinessDate(Request);
+            var sessionCutoffEnd = ignoreSessionCutoff ? (DateTime?)Helpers.UserContextExtensions.ResolveRealTodayCutoffEnd() : User.ResolveSessionCutoffEnd(Request);
 
             var s = await _context.SavingAccountMasters
                 .AsNoTracking()

@@ -763,6 +763,7 @@ export default function CrrReport() {
                 <Calendar className="w-4 h-4 text-primary" />
                 <label className="font-bold text-gray-700">दिनांक (As on Date):</label>
                 <CbsDateInput
+                  maxToday
                   value={asOnDate}
                   onChange={(e) => handleAsOnDateChange(e.target.value)}
                   className="px-2.5 py-1 border border-gray-300 rounded-sm focus:ring-1 focus:ring-primary focus:border-primary font-medium text-gray-800 bg-white h-[30px]"
@@ -1109,12 +1110,14 @@ export default function CrrReport() {
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-bold text-gray-700">कालावधी:</span>
                   <CbsDateInput
+                    maxToday
                     value={fromDate}
                     onChange={(e) => setFromDate(e.target.value)}
                     className="px-2 py-1 border border-gray-300 rounded-sm text-xs font-semibold focus:ring-1 focus:ring-primary focus:border-primary h-[28px]"
                   />
                   <span className="text-gray-500 font-medium">ते</span>
                   <CbsDateInput
+                    maxToday
                     value={toDate}
                     onChange={(e) => setToDate(e.target.value)}
                     className="px-2 py-1 border border-gray-300 rounded-sm text-xs font-semibold focus:ring-1 focus:ring-primary focus:border-primary h-[28px]"

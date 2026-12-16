@@ -609,6 +609,7 @@ const ShareCertificateReport: React.FC<Props> = ({ onBack }) => {
             <div className="lg:col-span-2">
               <label className="block text-[10.5px] font-bold text-gray-700 mb-1">वाटप दिनांक पासून</label>
               <CbsDateInput
+                maxToday
                 value={fromDate}
                 onChange={e => setFromDate(e.target.value)}
                 className="w-full h-[30px] border border-gray-300 px-2 rounded-sm focus:outline-none focus:border-primary text-xs font-medium bg-white"
@@ -620,6 +621,7 @@ const ShareCertificateReport: React.FC<Props> = ({ onBack }) => {
               <div className="flex-1 min-w-0">
                 <label className="block text-[10.5px] font-bold text-gray-700 mb-1 truncate">वाटप दिनांक पर्यंत</label>
                 <CbsDateInput
+                  maxToday
                   value={toDate}
                   onChange={e => setToDate(e.target.value)}
                   className="w-full h-[30px] border border-gray-300 px-2 rounded-sm focus:outline-none focus:border-primary text-xs font-medium bg-white"

@@ -76,10 +76,12 @@ const clampBusinessDateToFy = (
   endIso: string,
   businessDateStr?: string | null
 ): string => {
-  const todayIso = new Date().toISOString().split('T')[0];
-  const candidate = (businessDateStr ? businessDateStr.split('T')[0] : todayIso) || endIso;
+  const now = new Date();
+  const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const safeEndIso = endIso > todayIso ? todayIso : endIso;
+  const candidate = (businessDateStr ? businessDateStr.split('T')[0] : todayIso) || safeEndIso;
   if (candidate < startIso) return startIso;
-  if (candidate > endIso) return endIso;
+  if (candidate > safeEndIso) return safeEndIso;
   return candidate;
 };
 
@@ -761,6 +763,7 @@ export default function ProfitAndLoss() {
       <div className="flex items-center gap-1">
         <label className="text-[10.5px] font-semibold text-slate-600 whitespace-nowrap">पासून:</label>
         <CbsDateInput
+          maxToday
           value={fromDate}
           onChange={(e) => handleManualDateChange('from', e.target.value)}
           className="h-6 border border-slate-300 rounded px-1 text-[10.5px] font-medium bg-white text-slate-800 focus:outline-none focus:border-primary w-28"
@@ -770,6 +773,7 @@ export default function ProfitAndLoss() {
       <div className="flex items-center gap-1">
         <label className="text-[10.5px] font-semibold text-slate-600 whitespace-nowrap">पर्यंत:</label>
         <CbsDateInput
+          maxToday
           value={toDate}
           onChange={(e) => handleManualDateChange('to', e.target.value)}
           className="h-6 border border-slate-300 rounded px-1 text-[10.5px] font-medium bg-white text-slate-800 focus:outline-none focus:border-primary w-28"

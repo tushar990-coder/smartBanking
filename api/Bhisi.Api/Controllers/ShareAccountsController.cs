@@ -3656,7 +3656,7 @@ namespace Bhisi.Api.Controllers
         [HttpGet("AllTransactions")]
         public async Task<IActionResult> GetAllTransactions([FromQuery] int? branchId, [FromQuery] string? type, [FromQuery] DateTime? fromDate, [FromQuery] DateTime? toDate, [FromQuery] int? page = null, [FromQuery] int? pageSize = null)
         {
-            toDate = User.ClampToSessionDate(toDate, Request);
+            toDate = Helpers.UserContextExtensions.ResolveReportUpperBoundToday(toDate);
             var query = _context.ShareTransactions
                 .Include(t => t.ShareAccount)
                     .ThenInclude(s => s!.Member)

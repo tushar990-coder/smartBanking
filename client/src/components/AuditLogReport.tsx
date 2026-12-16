@@ -415,6 +415,7 @@ const AuditLogReport: React.FC = () => {
           <div className="lg:col-span-2">
             <label className="block text-[10.5px] font-bold text-gray-700 mb-1">पासून (From Date)</label>
             <CbsDateInput
+              maxToday
               value={fromDate}
               onChange={(e) => setFromDate(e.target.value)}
               className="w-full h-[30px] border border-gray-300 px-2 rounded-sm focus:outline-none focus:border-primary text-xs font-medium bg-white"
@@ -424,6 +425,7 @@ const AuditLogReport: React.FC = () => {
           <div className="lg:col-span-2">
             <label className="block text-[10.5px] font-bold text-gray-700 mb-1">पर्यंत (To Date)</label>
             <CbsDateInput
+              maxToday
               value={toDate}
               onChange={(e) => setToDate(e.target.value)}
               className="w-full h-[30px] border border-gray-300 px-2 rounded-sm focus:outline-none focus:border-primary text-xs font-medium bg-white"

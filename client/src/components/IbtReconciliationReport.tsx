@@ -399,12 +399,14 @@ export default function IbtReconciliationReport() {
       <div className="flex items-center gap-1.5 bg-slate-100 px-2 py-1 rounded border border-slate-300">
         <span className="font-bold text-slate-700">कालावधी:</span>
         <CbsDateInput
+          maxToday
           value={fromDate}
           onChange={(e) => setFromDate(e.target.value)}
           className="px-1.5 py-0.5 text-xs border border-slate-300 rounded bg-white font-medium text-slate-800 outline-none focus:border-primary"
         />
         <span className="text-slate-500">ते</span>
         <CbsDateInput
+          maxToday
           value={toDate}
           onChange={(e) => setToDate(e.target.value)}
           className="px-1.5 py-0.5 text-xs border border-slate-300 rounded bg-white font-medium text-slate-800 outline-none focus:border-primary"

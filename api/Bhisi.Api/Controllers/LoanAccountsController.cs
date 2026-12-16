@@ -629,10 +629,11 @@ namespace Bhisi.Api.Controllers
             [FromQuery] int? memberId = null,
             [FromQuery] string? status = null,
             [FromQuery] bool lightweight = false,
-            [FromQuery] bool? isOpeningBalance = null)
+            [FromQuery] bool? isOpeningBalance = null,
+            [FromQuery] bool ignoreSessionCutoff = false)
         {
-            var sessionDate = User.GetSessionBusinessDate(Request);
-            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            var sessionDate = ignoreSessionCutoff ? null : User.GetSessionBusinessDate(Request);
+            var sessionCutoffEnd = ignoreSessionCutoff ? (DateTime?)Helpers.UserContextExtensions.ResolveRealTodayCutoffEnd() : User.ResolveSessionCutoffEnd(Request);
 
             string? branchClaim = User.FindFirst("BranchID")?.Value ?? User.FindFirst("branchId")?.Value;
             int.TryParse(branchClaim, out int userBranchId);
@@ -661,7 +662,7 @@ namespace Bhisi.Api.Controllers
                 var cutoffEnd = sessionCutoffEnd.Value;
                 baseQuery = baseQuery.Where(l => (l.LoanDisbursementDate ?? l.OpeningDate) <= cutoffEnd);
             }
-            else if (!string.IsNullOrWhiteSpace(status) && !status.Equals("all", StringComparison.OrdinalIgnoreCase))
+            if (!sessionDate.HasValue && !string.IsNullOrWhiteSpace(status) && !status.Equals("all", StringComparison.OrdinalIgnoreCase))
             {
                 baseQuery = baseQuery.Where(l => l.Status == status);
             }
@@ -971,22 +972,19 @@ namespace Bhisi.Api.Controllers
         [HttpGet("{id:int}/AccountDetailsAndSchedule")]
         public async Task<ActionResult<AccountDetailsAndScheduleDto>> GetAccountDetailsAndSchedule(int id, [FromQuery] DateTime? asOfDate = null)
         {
-            var sessionDate = User.GetSessionBusinessDate(Request);
-            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
-
             var account = await _context.LoanAccounts
                 .AsNoTracking()
                 .Include(a => a.LoanRate)
                 .FirstOrDefaultAsync(a => a.LoanAccountID == id);
 
-            if (account == null ||
-                (sessionCutoffEnd.HasValue && (account.LoanDisbursementDate ?? account.OpeningDate) > sessionCutoffEnd.Value))
+            if (account == null)
             {
                 return NotFound();
             }
 
-            DateTime effectiveAsOfDate = (User.ClampToSessionDate(asOfDate, Request) ?? DateTime.Today).Date;
+            DateTime effectiveAsOfDate = User.ResolveReportDateOrDefault(asOfDate, Request, asOfDate).Date;
             DateTime effectiveCutoffEnd = DateTime.SpecifyKind(effectiveAsOfDate.AddDays(1).AddTicks(-1), DateTimeKind.Unspecified);
+            DateTime? sessionCutoffEnd = User.ResolveReportCutoffEnd(asOfDate, Request);
 
             var scheduleRecords = await _context.LoanInstallmentSchedules
                 .AsNoTracking()

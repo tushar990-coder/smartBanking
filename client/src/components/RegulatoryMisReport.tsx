@@ -982,6 +982,7 @@ export default function RegulatoryMisReport() {
           <div className="flex items-center gap-2">
             <label className="font-bold text-gray-700">अखेर दिनांक:</label>
             <CbsDateInput 
+              maxToday
               value={asOnDate} 
               onChange={(e) => setAsOnDate(e.target.value)}
               className="px-2.5 py-1 border border-gray-300 rounded-sm focus:ring-1 focus:ring-primary focus:border-primary font-medium text-gray-800 bg-white h-[30px]"

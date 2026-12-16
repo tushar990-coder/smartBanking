@@ -234,11 +234,14 @@ export default function BalanceSheet({
           setFromDate(fyStart);
 
           // Default toDate to active Business Date (clamped within active FY) instead of future FY end date
+          const now = new Date();
+          const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+          const cappedFyEnd = fyEnd > todayIso ? todayIso : fyEnd;
           const bizDateRaw = user?.businessDate ? String(user.businessDate).split('T')[0] : '';
-          if (bizDateRaw && bizDateRaw >= fyStart && bizDateRaw <= fyEnd) {
+          if (bizDateRaw && bizDateRaw >= fyStart && bizDateRaw <= cappedFyEnd) {
             setToDate(bizDateRaw);
           } else {
-            setToDate(fyEnd);
+            setToDate(cappedFyEnd);
           }
         }
       }
@@ -566,6 +569,7 @@ export default function BalanceSheet({
       <div className="flex items-center gap-1">
         <label className="text-[10.5px] font-semibold text-slate-600 whitespace-nowrap">पासून:</label>
         <CbsDateInput
+          maxToday
           value={fromDate}
           onChange={(e) => setFromDate(e.target.value)}
           className="h-6 border border-slate-300 rounded px-1 text-[10.5px] font-medium bg-white text-slate-800 focus:outline-none focus:border-primary w-28"
@@ -575,6 +579,7 @@ export default function BalanceSheet({
       <div className="flex items-center gap-1">
         <label className="text-[10.5px] font-semibold text-slate-600 whitespace-nowrap">पर्यंत:</label>
         <CbsDateInput
+          maxToday
           value={toDate}
           onChange={(e) => setToDate(e.target.value)}
           className="h-6 border border-slate-300 rounded px-1 text-[10.5px] font-medium bg-white text-slate-800 focus:outline-none focus:border-primary w-28"

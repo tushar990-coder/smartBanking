@@ -209,9 +209,17 @@ export default function Member360Dashboard({ onNavigate }: Member360DashboardPro
     const selectedAsOfDate = defaultBusinessDate;
     const [sansthaInfo, setSansthaInfo] = useState<any>(null);
 
-    const customerListCacheUrl = effectiveBranchId ? `/api/Customers?branchId=${effectiveBranchId}` : '/api/Customers';
+    const customerListCacheUrl = effectiveBranchId
+        ? `/api/Customers?branchId=${effectiveBranchId}&lightweight=true`
+        : '/api/Customers?lightweight=true';
+    const resolveCachedCustomerList = () =>
+        getCachedMasterData<any[]>(customerListCacheUrl) ||
+        getCachedMasterData<any[]>('/api/Customers?lightweight=true') ||
+        (effectiveBranchId ? getCachedMasterData<any[]>(`/api/Customers?branchId=${effectiveBranchId}`) : null) ||
+        getCachedMasterData<any[]>('/api/Customers');
+
     const [rawCustomers, setRawCustomers] = useState<any[]>(() => {
-        const custList = getCachedMasterData<any[]>(customerListCacheUrl) || getCachedMasterData<any[]>('/api/Customers');
+        const custList = resolveCachedCustomerList();
         if (Array.isArray(custList) && custList.length > 0) {
             return effectiveBranchId
                 ? custList.filter((c: any) => !c.branchID || Number(c.branchID) === Number(effectiveBranchId))
@@ -237,7 +245,7 @@ export default function Member360Dashboard({ onNavigate }: Member360DashboardPro
         if (fromUrl) return fromUrl;
         const saved = sessionStorage.getItem('last_khatedar360_customer_id') || sessionStorage.getItem('last_member360_selected_id');
         if (saved) return saved;
-        const custList = getCachedMasterData<any[]>(customerListCacheUrl) || getCachedMasterData<any[]>('/api/Customers');
+        const custList = resolveCachedCustomerList();
         if (Array.isArray(custList) && custList.length > 0) {
             return String(custList[0].customerID || custList[0].id);
         }
@@ -254,6 +262,8 @@ export default function Member360Dashboard({ onNavigate }: Member360DashboardPro
     });
 
     const [loading, setLoading] = useState<boolean>(false);
+    const [txLoading, setTxLoading] = useState<boolean>(false);
+    const [txLoadedKey, setTxLoadedKey] = useState<string>('');
     const [data, setData] = useState<Member360Data | null>(() => {
         try {
             const dirtyUntil = Number(sessionStorage.getItem('cbs_customer360_dirty_until') || 0);
@@ -261,7 +271,9 @@ export default function Member360Dashboard({ onNavigate }: Member360DashboardPro
             const params = new URLSearchParams(window.location.search);
             const targetId = params.get('customerId') || params.get('memberId') || sessionStorage.getItem('last_khatedar360_customer_id') || sessionStorage.getItem('last_member360_selected_id');
             if (targetId) {
-                const memHit = getCachedMasterData<Member360Data>(`/api/Reports/Customer360/${targetId}?asOfDate=${encodeURIComponent(defaultBusinessDate)}`);
+                const memHit =
+                    getCachedMasterData<Member360Data>(`/api/Reports/Customer360/${targetId}?asOfDate=${encodeURIComponent(defaultBusinessDate)}&includeTransactions=false`) ||
+                    getCachedMasterData<Member360Data>(`/api/Reports/Customer360/${targetId}?asOfDate=${encodeURIComponent(defaultBusinessDate)}`);
                 if (memHit) return memHit;
                 const cached = sessionStorage.getItem(`cbs_customer360_cache_${targetId}_${defaultBusinessDate}`);
                 if (cached) return JSON.parse(cached);
@@ -538,23 +550,33 @@ export default function Member360Dashboard({ onNavigate }: Member360DashboardPro
 
     const isFetchingCustomers = React.useRef(false);
     const active360AbortRef = React.useRef<AbortController | null>(null);
+    const activeTxAbortRef = React.useRef<AbortController | null>(null);
 
-    // Fetch customers on load (branch-scoped + skip redundant heavy fetch if fresh cache already loaded)
+    // Fetch customers on load (lightweight projection + branch-scoped + shared in-memory cache across modules)
     const fetchCustomers = async (force = false) => {
         if (isFetchingCustomers.current) return;
-        if (!force && rawCustomers.length > 0 && getCachedMasterData<any[]>(customerListCacheUrl)) {
+        if (!force && rawCustomers.length > 0 && resolveCachedCustomerList()) {
             return;
         }
         isFetchingCustomers.current = true;
         try {
             setError('');
-            const reqUrl = effectiveBranchId ? `/Customers?branchId=${effectiveBranchId}` : '/Customers';
+            const reqUrl = effectiveBranchId
+                ? `/Customers?branchId=${effectiveBranchId}&lightweight=true`
+                : '/Customers?lightweight=true';
             const res = await api.get(reqUrl);
             const list = Array.isArray(res.data) ? res.data : [];
             setRawCustomers(list);
-            try {
-                sessionStorage.setItem('cbs_customers_cache', JSON.stringify(list));
-            } catch {}
+            // Only write to sessionStorage for small lists (<= 500) to avoid main-thread JSON.stringify freeze & 5MB QuotaExceededError
+            if (list.length <= 500) {
+                try {
+                    sessionStorage.setItem('cbs_customers_cache', JSON.stringify(list));
+                } catch {}
+            } else {
+                try {
+                    sessionStorage.removeItem('cbs_customers_cache');
+                } catch {}
+            }
 
             if (list.length > 0) {
                 setSelectedCustomerId((prev) => {
@@ -587,7 +609,39 @@ export default function Member360Dashboard({ onNavigate }: Member360DashboardPro
         fetchCustomers();
     }, [effectiveBranchId]);
 
-    // Fetch 360 view when customer selection or As-Of Date changes (with AbortController & instant cache hit)
+    // On-demand lazy loader for top 30 recent transactions across all 6 modules
+    const fetchRecentTransactions = async (custId: string, forceRefresh = false) => {
+        if (!custId) return;
+        const targetKey = `${custId}_${selectedAsOfDate}`;
+        if (!forceRefresh && txLoadedKey === targetKey && (data?.recentTransactions?.length || 0) > 0) {
+            return;
+        }
+        if (activeTxAbortRef.current) {
+            activeTxAbortRef.current.abort();
+        }
+        const controller = new AbortController();
+        activeTxAbortRef.current = controller;
+        setTxLoading(true);
+        try {
+            const url = `/Reports/Customer360/${custId}/transactions?asOfDate=${encodeURIComponent(selectedAsOfDate)}${forceRefresh ? '&refresh=true' : ''}`;
+            const res = await api.get(url, { signal: controller.signal });
+            if (controller.signal.aborted) return;
+            const txList: RecentTransactionDto[] = Array.isArray(res.data) ? res.data : [];
+            setData((prev) => (prev ? { ...prev, recentTransactions: txList } : prev));
+            setTxLoadedKey(targetKey);
+        } catch (err: any) {
+            if (controller.signal.aborted || err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') {
+                return;
+            }
+            console.error('Failed to load recent transactions', err);
+        } finally {
+            if (!controller.signal.aborted) {
+                setTxLoading(false);
+            }
+        }
+    };
+
+    // Fetch 360 view when customer selection or As-Of Date changes (fast summary mode + AbortController + instant cache hit)
     const fetch360Data = async (forceRefresh = false) => {
         if (!selectedCustomerId) return;
 
@@ -607,18 +661,28 @@ export default function Member360Dashboard({ onNavigate }: Member360DashboardPro
         } catch {}
 
         const cacheStorageKey = `cbs_customer360_cache_${selectedCustomerId}_${selectedAsOfDate}`;
-        const memCacheUrl = `/api/Reports/Customer360/${selectedCustomerId}?asOfDate=${encodeURIComponent(selectedAsOfDate)}`;
+        const memSummaryUrl = `/api/Reports/Customer360/${selectedCustomerId}?asOfDate=${encodeURIComponent(selectedAsOfDate)}&includeTransactions=false`;
+        const memFullUrl = `/api/Reports/Customer360/${selectedCustomerId}?asOfDate=${encodeURIComponent(selectedAsOfDate)}`;
 
         if (shouldForceRefresh) {
             invalidateApiCache('/api/reports/customer360');
+            setTxLoadedKey('');
             setLoading(true);
         } else {
             try {
-                const memHit = getCachedMasterData<Member360Data>(memCacheUrl);
+                const memHit =
+                    getCachedMasterData<Member360Data>(memFullUrl) ||
+                    getCachedMasterData<Member360Data>(memSummaryUrl);
                 if (memHit) {
                     setData(memHit);
+                    if (memHit.recentTransactions && memHit.recentTransactions.length > 0) {
+                        setTxLoadedKey(`${selectedCustomerId}_${selectedAsOfDate}`);
+                    }
                     setLoading(false);
                     setError('');
+                    if (showTransactions && (!memHit.recentTransactions || memHit.recentTransactions.length === 0)) {
+                        fetchRecentTransactions(selectedCustomerId);
+                    }
                     return;
                 }
                 const cached = sessionStorage.getItem(cacheStorageKey);
@@ -633,10 +697,14 @@ export default function Member360Dashboard({ onNavigate }: Member360DashboardPro
 
         setError('');
         try {
-            const url = `/Reports/Customer360/${selectedCustomerId}?asOfDate=${encodeURIComponent(selectedAsOfDate)}${shouldForceRefresh ? '&refresh=true' : ''}`;
+            const includeTxNow = showTransactions;
+            const url = `/Reports/Customer360/${selectedCustomerId}?asOfDate=${encodeURIComponent(selectedAsOfDate)}&includeTransactions=${includeTxNow ? 'true' : 'false'}${shouldForceRefresh ? '&refresh=true' : ''}`;
             const res = await api.get(url, { signal: controller.signal });
             if (controller.signal.aborted) return;
             setData(res.data);
+            if (includeTxNow) {
+                setTxLoadedKey(`${selectedCustomerId}_${selectedAsOfDate}`);
+            }
             try {
                 sessionStorage.setItem(cacheStorageKey, JSON.stringify(res.data));
             } catch {}
@@ -666,8 +734,17 @@ export default function Member360Dashboard({ onNavigate }: Member360DashboardPro
             if (active360AbortRef.current) {
                 active360AbortRef.current.abort();
             }
+            if (activeTxAbortRef.current) {
+                activeTxAbortRef.current.abort();
+            }
         };
     }, [selectedCustomerId, selectedAsOfDate]);
+
+    useEffect(() => {
+        if (showTransactions && selectedCustomerId && txLoadedKey !== `${selectedCustomerId}_${selectedAsOfDate}`) {
+            fetchRecentTransactions(selectedCustomerId);
+        }
+    }, [showTransactions, selectedCustomerId, selectedAsOfDate]);
 
     // Prev / Next customer navigation index
     const currentCustomerIndex = useMemo(() => {
@@ -1314,7 +1391,15 @@ export default function Member360Dashboard({ onNavigate }: Member360DashboardPro
                                     <span>बँक व कर्मचारी तपशील</span>
                                 </button>
 
-                                {data.recentTransactions && data.recentTransactions.length > 0 && (
+                                {(Boolean(
+                                    (data.recentTransactions && data.recentTransactions.length > 0) ||
+                                    data.portfolio?.savings?.lastTxDate ||
+                                    data.portfolio?.fixedDeposits?.lastTxDate ||
+                                    data.portfolio?.recurringDeposits?.lastTxDate ||
+                                    data.portfolio?.pigmy?.lastTxDate ||
+                                    data.portfolio?.loans?.lastTxDate ||
+                                    data.portfolio?.shares?.lastTxDate
+                                )) && (
                                     <button
                                         type="button"
                                         onClick={() => setShowTransactions(!showTransactions)}
@@ -1325,7 +1410,10 @@ export default function Member360Dashboard({ onNavigate }: Member360DashboardPro
                                         }`}
                                     >
                                         <History size={13} />
-                                        <span>अलिकडील व्यवहार ({data.recentTransactions.length})</span>
+                                        <span>
+                                            अलिकडील व्यवहार
+                                            {data.recentTransactions && data.recentTransactions.length > 0 ? ` (${data.recentTransactions.length})` : ''}
+                                        </span>
                                         {showTransactions ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
                                     </button>
                                 )}
@@ -2407,14 +2495,16 @@ export default function Member360Dashboard({ onNavigate }: Member360DashboardPro
                             );
                         })()}
 
-                        {/* Recent Transactions Accordion Tray (All 6 Modules + Filter Chips + dd/MM/yyyy!) */}
-                        {showTransactions && data.recentTransactions && data.recentTransactions.length > 0 && (
+                        {/* Recent Transactions Accordion Tray (Lazy On-Demand Across All 6 Modules + Filter Chips + dd/MM/yyyy!) */}
+                        {showTransactions && (
                             <div className="backdrop-blur-xl bg-white/92 border border-amber-200/80 rounded-2xl shadow-[0_10px_30px_rgba(124,36,24,0.09)] overflow-hidden">
                                 <div className="bg-gradient-to-r from-[#FDF2EE] via-[#FFFBF7] to-[#FEF3E2] border-b border-amber-200/80 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2">
                                     <div className="flex items-center gap-2">
                                         <History className="w-4 h-4 text-[#B44814]" />
                                         <span className="text-xs md:text-sm font-extrabold text-[#5A1A14]">
-                                            अलिकडील व्यवहार इतिहास (Top {filteredRecentTxs.length})
+                                            {txLoading
+                                                ? 'अलिकडील व्यवहार लोड होत आहेत...'
+                                                : `अलिकडील व्यवहार इतिहास (Top ${filteredRecentTxs.length})`}
                                         </span>
                                     </div>
                                     <div className="flex flex-wrap items-center gap-1">
@@ -2450,51 +2540,58 @@ export default function Member360Dashboard({ onNavigate }: Member360DashboardPro
                                     </div>
                                 </div>
                                 <div className="overflow-x-auto max-h-80 overflow-y-auto">
-                                    <table className="w-full text-[11px] text-left border-collapse whitespace-nowrap">
-                                        <thead className="bg-[#5A1A14] text-amber-50 font-bold sticky top-0 z-10 text-[10.5px]">
-                                            <tr>
-                                                <th className="py-1.5 px-2.5">दिनांक व वेळ</th>
-                                                <th className="py-1.5 px-2.5">विभाग</th>
-                                                <th className="py-1.5 px-2.5">खाते क्र.</th>
-                                                <th className="py-1.5 px-2.5">व्यवहार प्रकार</th>
-                                                <th className="py-1.5 px-2.5 text-right">रक्कम (₹)</th>
-                                                <th className="py-1.5 px-2.5">व्हाउचर / पावती क्र.</th>
-                                            </tr>
-                                        </thead>
-                                        <tbody className="divide-y divide-amber-100/80">
-                                            {filteredRecentTxs.length === 0 ? (
+                                    {txLoading && filteredRecentTxs.length === 0 ? (
+                                        <div className="p-6 text-center text-xs text-[#5A1A14] font-semibold flex items-center justify-center gap-2">
+                                            <RefreshCw className="w-4 h-4 animate-spin text-[#B44814]" />
+                                            <span>अलिकडील व्यवहार लोड होत आहेत...</span>
+                                        </div>
+                                    ) : (
+                                        <table className="w-full text-[11px] text-left border-collapse whitespace-nowrap">
+                                            <thead className="bg-[#5A1A14] text-amber-50 font-bold sticky top-0 z-10 text-[10.5px]">
                                                 <tr>
-                                                    <td colSpan={6} className="p-6 text-center text-slate-500">निवडलेल्या विभागाचे अलिकडील व्यवहार नाहीत.</td>
+                                                    <th className="py-1.5 px-2.5">दिनांक व वेळ</th>
+                                                    <th className="py-1.5 px-2.5">विभाग</th>
+                                                    <th className="py-1.5 px-2.5">खाते क्र.</th>
+                                                    <th className="py-1.5 px-2.5">व्यवहार प्रकार</th>
+                                                    <th className="py-1.5 px-2.5 text-right">रक्कम (₹)</th>
+                                                    <th className="py-1.5 px-2.5">व्हाउचर / पावती क्र.</th>
                                                 </tr>
-                                            ) : (
-                                                filteredRecentTxs.map((tx, idx) => {
-                                                    const isCredit =
-                                                        typeof tx.isCredit === 'boolean'
-                                                            ? tx.isCredit
-                                                            : tx.transactionType.includes('जमा') || tx.transactionType.includes('Deposit') || tx.transactionType.includes('Collection');
-                                                    return (
-                                                        <tr key={idx} className={`h-[29px] ${idx % 2 === 0 ? 'bg-white' : 'bg-[#FFFBF7]'} hover:bg-amber-50/50 transition-colors`}>
-                                                            <td className="py-1 px-2.5 text-slate-600 font-mono">{formatDateTime(tx.date)}</td>
-                                                            <td className="py-1 px-2.5 font-semibold text-slate-700">{tx.module}</td>
-                                                            <td className="py-1 px-2.5 font-mono text-[#7C2418] font-semibold">{tx.accountNo || '-'}</td>
-                                                            <td className="py-1 px-2.5">
-                                                                <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-bold text-[10px] border ${
-                                                                    isCredit ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-rose-50 text-rose-700 border-rose-200'
-                                                                }`}>
-                                                                    {isCredit ? <ArrowDownLeft size={11} /> : <ArrowUpRight size={11} />}
-                                                                    {tx.transactionType}
-                                                                </span>
-                                                            </td>
-                                                            <td className={`py-1 px-2.5 text-right font-bold font-mono ${isCredit ? 'text-emerald-700' : 'text-rose-700'}`}>
-                                                                {isCredit ? '+' : '-'} ₹ {fmtMoney(tx.amount)}
-                                                            </td>
-                                                            <td className="py-1 px-2.5 font-mono text-slate-600">{tx.voucherNo}</td>
-                                                        </tr>
-                                                    );
-                                                })
-                                            )}
-                                        </tbody>
-                                    </table>
+                                            </thead>
+                                            <tbody className="divide-y divide-amber-100/80">
+                                                {filteredRecentTxs.length === 0 ? (
+                                                    <tr>
+                                                        <td colSpan={6} className="p-6 text-center text-slate-500">निवडलेल्या विभागाचे अलिकडील व्यवहार नाहीत.</td>
+                                                    </tr>
+                                                ) : (
+                                                    filteredRecentTxs.map((tx, idx) => {
+                                                        const isCredit =
+                                                            typeof tx.isCredit === 'boolean'
+                                                                ? tx.isCredit
+                                                                : tx.transactionType.includes('जमा') || tx.transactionType.includes('Deposit') || tx.transactionType.includes('Collection');
+                                                        return (
+                                                            <tr key={idx} className={`h-[29px] ${idx % 2 === 0 ? 'bg-white' : 'bg-[#FFFBF7]'} hover:bg-amber-50/50 transition-colors`}>
+                                                                <td className="py-1 px-2.5 text-slate-600 font-mono">{formatDateTime(tx.date)}</td>
+                                                                <td className="py-1 px-2.5 font-semibold text-slate-700">{tx.module}</td>
+                                                                <td className="py-1 px-2.5 font-mono text-[#7C2418] font-semibold">{tx.accountNo || '-'}</td>
+                                                                <td className="py-1 px-2.5">
+                                                                    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-bold text-[10px] border ${
+                                                                        isCredit ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-rose-50 text-rose-700 border-rose-200'
+                                                                    }`}>
+                                                                        {isCredit ? <ArrowDownLeft size={11} /> : <ArrowUpRight size={11} />}
+                                                                        {tx.transactionType}
+                                                                    </span>
+                                                                </td>
+                                                                <td className={`py-1 px-2.5 text-right font-bold font-mono ${isCredit ? 'text-emerald-700' : 'text-rose-700'}`}>
+                                                                    {isCredit ? '+' : '-'} ₹ {fmtMoney(tx.amount)}
+                                                                </td>
+                                                                <td className="py-1 px-2.5 font-mono text-slate-600">{tx.voucherNo}</td>
+                                                            </tr>
+                                                        );
+                                                    })
+                                                )}
+                                            </tbody>
+                                        </table>
+                                    )}
                                 </div>
                             </div>
                         )}

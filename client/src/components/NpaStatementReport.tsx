@@ -79,7 +79,7 @@ const NpaStatementReport: React.FC<NpaStatementReportProps> = ({ onBack }) => {
       const [stmtRes, breakupRes, loansRes, sansthaRes] = await Promise.all([
         axios.get(`${API_URL}/statement?asOfDate=${date}${branchQuery}`),
         axios.get(`${API_URL}/breakup?asOfDate=${date}${branchQuery}`),
-        axios.get(activeBranch && activeBranch !== 'all' ? `/api/LoanAccounts?branchId=${activeBranch}` : '/api/LoanAccounts'),
+        axios.get(activeBranch && activeBranch !== 'all' ? `/api/LoanAccounts?branchId=${activeBranch}&ignoreSessionCutoff=true` : '/api/LoanAccounts?ignoreSessionCutoff=true'),
         axios.get('/api/SansthaDetails'),
       ]);
       setStatement(stmtRes.data);
@@ -186,6 +186,7 @@ const NpaStatementReport: React.FC<NpaStatementReportProps> = ({ onBack }) => {
           <div className="flex items-center gap-1">
             <label className="text-[11px] font-bold text-slate-600">दिनांक:</label>
             <CbsDateInput
+              maxToday
               value={selectedDate}
               onChange={(e) => setSelectedDate(e.target.value)}
               className="h-6 border border-slate-300 rounded-sm px-1.5 text-[11px] font-mono font-bold bg-white focus:outline-none focus:border-primary"

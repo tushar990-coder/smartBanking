@@ -90,7 +90,8 @@ namespace Bhisi.Api.Controllers
             [FromQuery] bool? hasSharesOnly = null,
             [FromQuery] bool? membersOnly = null,
             [FromQuery] int? page = null,
-            [FromQuery] int? pageSize = null)
+            [FromQuery] int? pageSize = null,
+            [FromQuery] bool ignoreSessionCutoff = false)
         {
             try
             {
@@ -114,7 +115,7 @@ namespace Bhisi.Api.Controllers
                     query = query.Where(m => m.BranchID == branchId.Value);
                 }
 
-                var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+                var sessionCutoffEnd = ignoreSessionCutoff ? (DateTime?)Helpers.UserContextExtensions.ResolveRealTodayCutoffEnd() : User.ResolveSessionCutoffEnd(Request);
                 if (sessionCutoffEnd.HasValue)
                 {
                     var cutoff = sessionCutoffEnd.Value;

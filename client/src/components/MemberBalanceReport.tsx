@@ -207,6 +207,7 @@ export default function MemberBalanceReport() {
       <div className="flex items-center gap-1">
         <label className="text-[10.5px] font-semibold text-gray-600 whitespace-nowrap">दिनांक:</label>
         <CbsDateInput
+          maxToday
           value={asOfDate}
           onChange={(e) => setAsOfDate(e.target.value)}
           className="h-6 border border-gray-300 rounded-xs px-1 text-[10.5px] font-medium bg-white focus:outline-none focus:border-primary w-28"

@@ -137,7 +137,7 @@ export default function LoanRecoveryNoticeReport() {
 
   const fetchLoanAccounts = async () => {
     try {
-      const res = await axios.get('/api/LoanAccounts');
+      const res = await axios.get('/api/LoanAccounts?ignoreSessionCutoff=true');
       if (Array.isArray(res.data)) {
         setLoanAccounts(res.data);
       }
@@ -425,6 +425,7 @@ export default function LoanRecoveryNoticeReport() {
             <CbsDateInput
               value={noticeDate}
               onChange={(e) => setNoticeDate(e.target.value)}
+              maxToday
               className="w-full h-6 border border-gray-300 rounded-sm px-2 text-[11px] text-gray-800 focus:ring-1 focus:ring-primary focus:border-primary focus:outline-none"
             />
           </div>

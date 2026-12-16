@@ -357,6 +357,7 @@ export default function VoucherBatchPrint() {
       <div className="flex items-center gap-1">
         <label className="text-[10.5px] font-semibold text-slate-600 whitespace-nowrap">पासून:</label>
         <CbsDateInput
+          maxToday
           value={startDate}
           onChange={(e) => setStartDate(e.target.value)}
           className="h-6 border border-slate-300 rounded-xs px-1 text-[10.5px] font-medium bg-white text-slate-800 w-28"
@@ -367,6 +368,7 @@ export default function VoucherBatchPrint() {
       <div className="flex items-center gap-1">
         <label className="text-[10.5px] font-semibold text-slate-600 whitespace-nowrap">पर्यंत:</label>
         <CbsDateInput
+          maxToday
           value={endDate}
           onChange={(e) => setEndDate(e.target.value)}
           className="h-6 border border-slate-300 rounded-xs px-1 text-[10.5px] font-medium bg-white text-slate-800 w-28"

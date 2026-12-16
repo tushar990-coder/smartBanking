@@ -148,8 +148,8 @@ const SavingPassbookMaster: React.FC = () => {
 
     try {
       const [accRes, txRes] = await Promise.all([
-        axios.get(`${API_URL}/SavingAccounts/${accId}`).catch(() => null),
-        axios.get(`${API_URL}/SavingTransactions/account/${accId}`).catch(() => null)
+        axios.get(`${API_URL}/SavingAccounts/${accId}?ignoreSessionCutoff=true`).catch(() => null),
+        axios.get(`${API_URL}/SavingTransactions/account/${accId}?ignoreSessionCutoff=true`).catch(() => null)
       ]);
 
       if (accRes && accRes.data) {
@@ -195,7 +195,7 @@ const SavingPassbookMaster: React.FC = () => {
       // ⚡ FAST-TRACK 1: Direct targeted account ID lookup (~15-20ms)
       if (targetAccId > 0) {
         try {
-          const singleRes = await axios.get(`${API_URL}/SavingAccounts/${targetAccId}`);
+          const singleRes = await axios.get(`${API_URL}/SavingAccounts/${targetAccId}?ignoreSessionCutoff=true`);
           if (singleRes.data && singleRes.data.savingAccountID) {
             const acc = singleRes.data;
             setSelectedAccountSummary(acc);
@@ -211,7 +211,7 @@ const SavingPassbookMaster: React.FC = () => {
       // ⚡ FAST-TRACK 2: Direct targeted customer ID lookup (~20-30ms)
       else if (cId > 0) {
         try {
-          const custRes = await axios.get(`${API_URL}/SavingAccounts?customerId=${cId}`);
+          const custRes = await axios.get(`${API_URL}/SavingAccounts?customerId=${cId}&ignoreSessionCutoff=true`);
           const list = Array.isArray(custRes.data) ? custRes.data : [custRes.data];
           if (list.length > 0) {
             setSelectedAccountSummary(list[0]);
@@ -225,11 +225,11 @@ const SavingPassbookMaster: React.FC = () => {
       }
 
       if (!fastTrackDone) {
-        const response = await axios.get(`${API_URL}/SavingAccounts`);
+        const response = await axios.get(`${API_URL}/SavingAccounts?ignoreSessionCutoff=true`);
         setAccounts(response.data || []);
       } else {
         // Load background dropdown lazily
-        axios.get(`${API_URL}/SavingAccounts`).then(res => {
+        axios.get(`${API_URL}/SavingAccounts?ignoreSessionCutoff=true`).then(res => {
           if (Array.isArray(res.data)) {
             setAccounts(prev => {
               const map = new Map<number, any>();
@@ -538,12 +538,14 @@ const SavingPassbookMaster: React.FC = () => {
           {filterType === 'date_range' && (
             <div className="flex items-center gap-1 bg-white border border-slate-300 rounded-xs px-1.5 py-0.5">
               <CbsDateInput
+                maxToday
                 value={fromDate}
                 onChange={(e) => setFromDate(e.target.value)}
                 className="text-[10.5px] border-none focus:outline-none bg-transparent"
               />
               <span className="text-slate-400 text-[10px]">ते</span>
               <CbsDateInput
+                maxToday
                 value={toDate}
                 onChange={(e) => setToDate(e.target.value)}
                 className="text-[10.5px] border-none focus:outline-none bg-transparent"

@@ -485,12 +485,14 @@ const LockerVisitRegister: React.FC = () => {
           <div className="flex items-center space-x-2 w-full md:w-auto">
             <span className="text-xs font-bold text-slate-700">कालावधी:</span>
             <CbsDateInput
+              maxToday
               value={fromDate}
               onChange={(e) => setFromDate(e.target.value)}
               className="text-xs px-2 py-1 rounded border border-slate-300 bg-white"
             />
             <span className="text-xs text-slate-500">ते</span>
             <CbsDateInput
+              maxToday
               value={toDate}
               onChange={(e) => setToDate(e.target.value)}
               className="text-xs px-2 py-1 rounded border border-slate-300 bg-white"

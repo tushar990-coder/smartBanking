@@ -337,7 +337,7 @@ const LoanLedgerReport: React.FC = () => {
 
     const loadInitialMasterData = async () => {
       try {
-        const accountParams: Record<string, any> = { lightweight: true };
+        const accountParams: Record<string, any> = { lightweight: true, ignoreSessionCutoff: true };
         if (effectiveBranchId && effectiveBranchId > 0) {
           accountParams.branchId = effectiveBranchId;
         }
@@ -1279,6 +1279,7 @@ const LoanLedgerReport: React.FC = () => {
       <div className="flex items-center gap-1">
         <label className="text-[10.5px] font-semibold text-gray-600 whitespace-nowrap">पासून:</label>
         <CbsDateInput
+          maxToday
           value={fromDate}
           onChange={(e) => setFromDate(e.target.value)}
           className="h-6 border border-gray-300 rounded-xs px-1 text-[10.5px] font-medium bg-white focus:outline-none focus:border-primary w-28"
@@ -1289,6 +1290,7 @@ const LoanLedgerReport: React.FC = () => {
       <div className="flex items-center gap-1">
         <label className="text-[10.5px] font-semibold text-gray-600 whitespace-nowrap">पर्यंत:</label>
         <CbsDateInput
+          maxToday
           value={toDate}
           onChange={(e) => setToDate(e.target.value)}
           className="h-6 border border-gray-300 rounded-xs px-1 text-[10.5px] font-medium bg-white focus:outline-none focus:border-primary w-28"

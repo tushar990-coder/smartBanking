@@ -92,9 +92,9 @@ namespace Bhisi.Api.Controllers
 
         [HttpGet("account/{accountId}")]
         [HttpGet("ByAccount/{accountId}")]
-        public async Task<ActionResult<IEnumerable<SavingTransaction>>> GetTransactionsByAccount(int accountId)
+        public async Task<ActionResult<IEnumerable<SavingTransaction>>> GetTransactionsByAccount(int accountId, [FromQuery] bool ignoreSessionCutoff = false)
         {
-            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            var sessionCutoffEnd = ignoreSessionCutoff ? (DateTime?)Helpers.UserContextExtensions.ResolveRealTodayCutoffEnd() : User.ResolveSessionCutoffEnd(Request);
             var txQ = _context.SavingTransactions
                 .AsNoTracking()
                 .Where(t => t.SavingAccountID == accountId);
@@ -1023,7 +1023,7 @@ namespace Bhisi.Api.Controllers
             [FromQuery] DateTime? fromDate = null,
             [FromQuery] DateTime? toDate = null)
         {
-            toDate = User.ClampToSessionDate(toDate, Request);
+            toDate = Helpers.UserContextExtensions.ResolveReportUpperBoundToday(toDate);
             int effectiveBranchId = User.IsHeadOfficeAdmin()
                 ? (branchId.HasValue && branchId.Value > 0 ? branchId.Value : 0)
                 : User.GetOperatingBranchId();

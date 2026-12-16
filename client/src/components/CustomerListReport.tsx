@@ -396,6 +396,7 @@ export default function CustomerListReport() {
               दिनांक पासून (From)
             </label>
             <CbsDateInput
+              maxToday
               value={fromDate}
               onChange={(e) => setFromDate(e.target.value)}
               className="w-full px-2 py-0.5 text-xs border border-gray-300 rounded focus:ring-1 focus:ring-primary focus:outline-none font-medium h-7 bg-white"
@@ -408,6 +409,7 @@ export default function CustomerListReport() {
               दिनांक पर्यंत (To)
             </label>
             <CbsDateInput
+              maxToday
               value={toDate}
               onChange={(e) => setToDate(e.target.value)}
               className="w-full px-2 py-0.5 text-xs border border-gray-300 rounded focus:ring-1 focus:ring-primary focus:outline-none font-medium h-7 bg-white"

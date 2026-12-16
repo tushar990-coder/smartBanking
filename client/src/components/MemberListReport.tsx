@@ -78,6 +78,7 @@ export default function MemberListReport() {
     setLoading(true);
     try {
       const params = new URLSearchParams();
+      params.append('ignoreSessionCutoff', 'true');
       if (selectedBranchId !== 'all') {
         params.append('branchId', selectedBranchId);
       }

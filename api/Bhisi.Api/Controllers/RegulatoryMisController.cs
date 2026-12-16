@@ -75,7 +75,7 @@ namespace Bhisi.Api.Controllers
             {
                 parsedReq = parsedDate.Date;
             }
-            DateTime targetDate = (User.ClampToSessionDate(parsedReq, Request) ?? DateTime.Today).Date;
+            DateTime targetDate = User.ResolveReportDateOrDefault(parsedReq, Request).Date;
             DateTime targetDateEnd = targetDate.AddDays(1).AddTicks(-1);
 
             try

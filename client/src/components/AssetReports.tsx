@@ -110,7 +110,7 @@ const AssetReports: React.FC = () => {
   const fetchRegisterAssets = async () => {
     setLoading(true);
     try {
-      let url = `${API_URL}/Assets?`;
+      let url = `${API_URL}/Assets?ignoreSessionCutoff=true&`;
       if (regBranch !== 'all') url += `branchId=${regBranch}&`;
       if (regCategory !== 'all') url += `categoryId=${regCategory}&`;
       if (regStatus !== 'all') url += `status=${regStatus}&`;
@@ -464,7 +464,7 @@ const AssetReports: React.FC = () => {
                 </div>
                 <div>
                   <label className="block text-[10px] font-bold text-gray-600">गणना तारीख (As on Date) *</label>
-                  <CbsDateInput value={depDate} onChange={e => setDepDate(e.target.value)} required className="w-full border rounded px-2 py-1 mt-0.5" />
+                  <CbsDateInput maxToday value={depDate} onChange={e => setDepDate(e.target.value)} required className="w-full border rounded px-2 py-1 mt-0.5" />
                 </div>
                 <div>
                   <button type="submit" disabled={depLoading} className="w-full bg-[#B44814] hover:bg-[#9A3412] text-white py-1.5 rounded-sm font-semibold">

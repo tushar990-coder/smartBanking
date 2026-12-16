@@ -209,6 +209,7 @@ export default function GeneralLedger() {
       <div className="flex items-center gap-1">
         <label className="text-[10.5px] font-semibold text-gray-600 whitespace-nowrap">पासून:</label>
         <CbsDateInput
+          maxToday
           value={fromDate}
           onChange={(e) => setFromDate(e.target.value)}
           className="h-6 border border-gray-300 rounded-xs px-1 text-[10.5px] font-medium bg-white focus:outline-none focus:border-primary w-28"
@@ -219,6 +220,7 @@ export default function GeneralLedger() {
       <div className="flex items-center gap-1">
         <label className="text-[10.5px] font-semibold text-gray-600 whitespace-nowrap">पर्यंत:</label>
         <CbsDateInput
+          maxToday
           value={toDate}
           onChange={(e) => setToDate(e.target.value)}
           className="h-6 border border-gray-300 rounded-xs px-1 text-[10.5px] font-medium bg-white focus:outline-none focus:border-primary w-28"
@@ -264,74 +266,78 @@ export default function GeneralLedger() {
       }
     >
       {reportData && (
-        <table className="cbs-table w-full border-collapse border border-slate-900 text-xs">
-          <thead>
-            <tr className="bg-slate-100 text-slate-900 border-b border-slate-900 text-center font-bold">
-              <th className="border border-slate-900 py-1.5 px-2 w-[12%] text-center">तारीख</th>
-              <th className="border border-slate-900 py-1.5 px-2 w-[12%] text-center">पावती / व्हाउचर क्र.</th>
-              <th className="border border-slate-900 py-1.5 px-3 w-[40%] text-left">तपशील (Narration)</th>
-              <th className="border border-slate-900 py-1.5 px-2 w-[12%] text-right">नावे रक्कम (Dr ₹)</th>
-              <th className="border border-slate-900 py-1.5 px-2 w-[12%] text-right">जमा रक्कम (Cr ₹)</th>
-              <th className="border border-slate-900 py-1.5 px-2 w-[12%] text-right font-extrabold">शिल्लक रक्कम (₹)</th>
-            </tr>
-          </thead>
-          <tbody>
-            {/* Opening Balance */}
-            <tr className="bg-amber-50/60 font-bold text-slate-900 text-[11px]">
-              <td className="border border-slate-900 py-1 px-2 text-center font-mono">{formatDisplayDate(fromDate)}</td>
-              <td className="border border-slate-900 py-1 px-2 text-center font-mono">-</td>
-              <td className="border border-slate-900 py-1 px-3 italic text-primary">
-                आरंभीची शिल्लक (Opening Balance)
-              </td>
-              <td className="border border-slate-900 py-1 px-2 text-right font-mono">-</td>
-              <td className="border border-slate-900 py-1 px-2 text-right font-mono">-</td>
-              <td className="border border-slate-900 py-1 px-2 cbs-num-cell cbs-amt-bal font-bold text-[#4A1410]">
-                {fmtCurrency(reportData?.openingBalance)} {reportData?.openingType || ''}
-              </td>
-            </tr>
-
-            {transactions.map((t: any, idx: number) => (
-              <tr key={idx} className="hover:bg-slate-50 text-slate-900 text-[11px]">
-                <td className="border border-slate-900 py-1 px-2 text-center font-mono">{formatDisplayDate(t.date)}</td>
-                <td className="border border-slate-900 py-1 px-2 text-center font-mono font-bold">{t.voucherNo || '-'}</td>
-                <td className="border border-slate-900 py-1 px-3 text-left">{t.narration}</td>
-                <td className="border border-slate-900 py-1 px-2 cbs-num-cell cbs-amt-dr">
-                  {t.debit > 0 ? fmtCurrency(t.debit) : '-'}
+        <div className="overflow-x-auto print:overflow-visible">
+          <table className="cbs-table cbs-single-row-table w-full border-collapse border border-slate-900 text-[10px] leading-tight">
+            <thead>
+              <tr className="bg-slate-100 text-slate-900 border-b border-slate-900 text-center font-bold whitespace-nowrap">
+                <th className="border border-slate-900 py-1 px-1.5 w-[10%] text-center">तारीख</th>
+                <th className="border border-slate-900 py-1 px-1.5 w-[12%] text-center">पावती / व्हाउचर क्र.</th>
+                <th className="border border-slate-900 py-1 px-2 w-[41%] text-left">तपशील (Narration)</th>
+                <th className="border border-slate-900 py-1 px-1.5 w-[12%] text-right">नावे रक्कम (Dr ₹)</th>
+                <th className="border border-slate-900 py-1 px-1.5 w-[12%] text-right">जमा रक्कम (Cr ₹)</th>
+                <th className="border border-slate-900 py-1 px-1.5 w-[13%] text-right font-extrabold">शिल्लक रक्कम (₹)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {/* Opening Balance */}
+              <tr className="bg-amber-50/60 font-bold text-slate-900 text-[10px] leading-tight whitespace-nowrap">
+                <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono">{formatDisplayDate(fromDate)}</td>
+                <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono">-</td>
+                <td className="border border-slate-900 py-[1.5px] px-2 italic text-primary">
+                  आरंभीची शिल्लक (Opening Balance)
                 </td>
-                <td className="border border-slate-900 py-1 px-2 cbs-num-cell cbs-amt-cr font-bold">
-                  {t.credit > 0 ? fmtCurrency(t.credit) : '-'}
-                </td>
-                <td className="border border-slate-900 py-1 px-2 cbs-num-cell cbs-amt-bal font-bold">
-                  {fmtCurrency(t.balance)} {t.balanceType || ''}
+                <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono">-</td>
+                <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono">-</td>
+                <td className="border border-slate-900 py-[1.5px] px-1.5 cbs-num-cell cbs-amt-bal font-bold text-[#4A1410]">
+                  {fmtCurrency(reportData?.openingBalance)} {reportData?.openingType || ''}
                 </td>
               </tr>
-            ))}
 
-            {transactions.length === 0 && (
-              <tr>
-                <td colSpan={6} className="py-6 text-center text-slate-500 font-semibold border border-slate-900">
-                  या कालावधीत कोणतेही व्यवहार आढळले नाहीत.
+              {transactions.map((t: any, idx: number) => (
+                <tr key={idx} className="hover:bg-amber-50/40 odd:bg-white even:bg-slate-50/35 text-slate-900 text-[10px] leading-tight">
+                  <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono whitespace-nowrap">{formatDisplayDate(t.date)}</td>
+                  <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono font-bold whitespace-nowrap">{t.voucherNo || '-'}</td>
+                  <td className="border border-slate-900 py-[1.5px] px-2 text-left whitespace-nowrap max-w-[380px] truncate print:max-w-[320px] print:truncate" title={t.narration}>
+                    {t.narration}
+                  </td>
+                  <td className="border border-slate-900 py-[1.5px] px-1.5 cbs-num-cell cbs-amt-dr whitespace-nowrap">
+                    {t.debit > 0 ? fmtCurrency(t.debit) : '-'}
+                  </td>
+                  <td className="border border-slate-900 py-[1.5px] px-1.5 cbs-num-cell cbs-amt-cr font-bold whitespace-nowrap">
+                    {t.credit > 0 ? fmtCurrency(t.credit) : '-'}
+                  </td>
+                  <td className="border border-slate-900 py-[1.5px] px-1.5 cbs-num-cell cbs-amt-bal font-bold whitespace-nowrap">
+                    {fmtCurrency(t.balance)} {t.balanceType || ''}
+                  </td>
+                </tr>
+              ))}
+
+              {transactions.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="py-4 text-center text-slate-500 font-semibold border border-slate-900">
+                    या कालावधीत कोणतेही व्यवहार आढळले नाहीत.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+            <tfoot>
+              <tr className="bg-slate-100 font-bold text-slate-950 border-t-2 border-slate-900 text-[10.5px] leading-tight whitespace-nowrap">
+                <td colSpan={3} className="border border-slate-900 py-1 px-2 text-right uppercase tracking-wider">
+                  एकूण व्यवहार / अखेर शिल्लक:
+                </td>
+                <td className="border border-slate-900 py-1 px-1.5 cbs-num-cell cbs-amt-dr font-bold">
+                  ₹ {fmtCurrency(reportData?.totalDebit)}
+                </td>
+                <td className="border border-slate-900 py-1 px-1.5 cbs-num-cell cbs-amt-cr font-bold">
+                  ₹ {fmtCurrency(reportData?.totalCredit)}
+                </td>
+                <td className="border border-slate-900 py-1 px-1.5 cbs-num-cell cbs-amt-bal font-black text-primary bg-primary/10">
+                  ₹ {fmtCurrency(reportData?.closingBalance)} {reportData?.closingType || ''}
                 </td>
               </tr>
-            )}
-          </tbody>
-          <tfoot>
-            <tr className="bg-slate-100 font-bold text-slate-950 border-t-2 border-slate-900 text-xs">
-              <td colSpan={3} className="border border-slate-900 py-1.5 px-3 text-right uppercase tracking-wider">
-                एकूण व्यवहार / अखेर शिल्लक:
-              </td>
-              <td className="border border-slate-900 py-1.5 px-2 cbs-num-cell cbs-amt-dr font-bold">
-                ₹ {fmtCurrency(reportData?.totalDebit)}
-              </td>
-              <td className="border border-slate-900 py-1.5 px-2 cbs-num-cell cbs-amt-cr font-bold">
-                ₹ {fmtCurrency(reportData?.totalCredit)}
-              </td>
-              <td className="border border-slate-900 py-1.5 px-2 cbs-num-cell cbs-amt-bal font-black text-primary bg-primary/10">
-                ₹ {fmtCurrency(reportData?.closingBalance)} {reportData?.closingType || ''}
-              </td>
-            </tr>
-          </tfoot>
-        </table>
+            </tfoot>
+          </table>
+        </div>
       )}
     </CbsReportLayout>
   );

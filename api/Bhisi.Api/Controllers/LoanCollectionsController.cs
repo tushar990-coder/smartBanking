@@ -282,7 +282,8 @@ namespace Bhisi.Api.Controllers
             [FromQuery] string? search = null,
             [FromQuery] DateTime? fromDate = null,
             [FromQuery] DateTime? toDate = null,
-            [FromQuery] bool onlyWaivers = false)
+            [FromQuery] bool onlyWaivers = false,
+            [FromQuery] bool ignoreSessionCutoff = false)
         {
             try
             {
@@ -316,7 +317,7 @@ namespace Bhisi.Api.Controllers
                     query = query.Where(c => c.BranchID == branchId.Value);
                 }
 
-                var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+                var sessionCutoffEnd = (ignoreSessionCutoff || onlyWaivers) ? (DateTime?)Helpers.UserContextExtensions.ResolveRealTodayCutoffEnd() : User.ResolveSessionCutoffEnd(Request);
                 if (sessionCutoffEnd.HasValue)
                 {
                     var cutoff = sessionCutoffEnd.Value;
@@ -335,7 +336,9 @@ namespace Bhisi.Api.Controllers
                 }
                 if (toDate.HasValue)
                 {
-                    var tdEnd = toDate.Value.Date.AddDays(1);
+                    var tdEnd = (ignoreSessionCutoff || onlyWaivers)
+                        ? Helpers.UserContextExtensions.CapAtRealToday(toDate.Value).AddDays(1)
+                        : toDate.Value.Date.AddDays(1);
                     query = query.Where(c => c.CollectionDate < tdEnd);
                 }
                 if (!string.IsNullOrWhiteSpace(search))

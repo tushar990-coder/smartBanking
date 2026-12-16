@@ -57,7 +57,7 @@ export default function BorrowingReports({ onNavigate }: BorrowingReportsProps) 
   const loadBaseBorrowings = async () => {
     setLoading(true);
     try {
-      const res = await axios.get('/api/Borrowings', { params: { status: 'all' } });
+      const res = await axios.get('/api/Borrowings', { params: { status: 'all', ignoreSessionCutoff: true } });
       const items = res.data?.items || [];
       setBorrowings(items);
       const defaultId = urlBorrowingId || items[0]?.borrowingID || 0;
@@ -84,7 +84,7 @@ export default function BorrowingReports({ onNavigate }: BorrowingReportsProps) 
 
   const loadUpcomingEmis = async (days: number) => {
     try {
-      const res = await axios.get('/api/Borrowings/upcoming-emis', { params: { days } });
+      const res = await axios.get('/api/Borrowings/upcoming-emis', { params: { days, ignoreSessionCutoff: true } });
       setUpcomingEmis(res.data?.items || []);
     } catch (err) {
       toast.error('देय हप्ते कॅलेंडर लोड करताना त्रुटी आली.');

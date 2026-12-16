@@ -849,7 +849,7 @@ namespace Bhisi.Api.Controllers
             [FromQuery] string? status = null)
         {
             var sDate = startDate.Date;
-            var eDate = User.ClampToSessionDate(endDate, Request) ?? endDate.Date;
+            var eDate = User.ResolveReportDateOrDefault(endDate, Request, endDate).Date;
             var pigmyCutoff = new DateTime(2026, 3, 31);
 
             var query = _context.Vouchers

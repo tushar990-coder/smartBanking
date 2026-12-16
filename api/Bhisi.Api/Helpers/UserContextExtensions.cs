@@ -360,5 +360,101 @@ namespace Bhisi.Api.Helpers
 
             return DateTime.SpecifyKind(baseDate.AddDays(1).AddTicks(-1), DateTimeKind.Unspecified);
         }
+
+        /// <summary>
+        /// Clamps a date to real calendar Today (DateTime.Today) so future/tomorrow dates (&gt; Today) are never exposed in reports.
+        /// </summary>
+        public static DateTime CapAtRealToday(DateTime date)
+        {
+            var d = date.Date;
+            var today = DateTime.Today;
+            return d > today ? today : d;
+        }
+
+        /// <summary>
+        /// Resolves an optional report upper-bound date capped at DateTime.Today (even when requestedDate is null, returns DateTime.Today so tomorrow's data never appears).
+        /// </summary>
+        public static DateTime ResolveReportUpperBoundToday(DateTime? requestedDate)
+        {
+            if (requestedDate.HasValue && requestedDate.Value.Year >= 1900)
+            {
+                return CapAtRealToday(requestedDate.Value);
+            }
+
+            return DateTime.Today;
+        }
+
+        /// <summary>
+        /// Returns inclusive end-of-day timestamp (23:59:59.9999999) for DateTime.Today.
+        /// </summary>
+        public static DateTime ResolveRealTodayCutoffEnd()
+        {
+            return DateTime.SpecifyKind(DateTime.Today.AddDays(1).AddTicks(-1), DateTimeKind.Unspecified);
+        }
+
+        /// <summary>
+        /// Resolves a report date without clamping an explicit user-selected date to Session Business Date,
+        /// while strictly capping at DateTime.Today so tomorrow/future dates are never returned.
+        /// Uses Session Business Date ONLY as the default when requestedDate is null or default/invalid (&lt; year 1900).
+        /// </summary>
+        public static DateTime? ResolveReportDate(
+            this ClaimsPrincipal? user,
+            DateTime? requestedDate,
+            HttpRequest? request = null)
+        {
+            if (requestedDate.HasValue && requestedDate.Value.Year >= 1900)
+            {
+                return CapAtRealToday(requestedDate.Value);
+            }
+
+            var sessionDate = user.GetSessionBusinessDate(request);
+            return sessionDate.HasValue ? CapAtRealToday(sessionDate.Value) : null;
+        }
+
+        /// <summary>
+        /// Resolves a non-null report date capped at DateTime.Today: explicit requestedDate if valid (&gt;= year 1900),
+        /// otherwise active Session Business Date, otherwise fallback (or DateTime.Today).
+        /// </summary>
+        public static DateTime ResolveReportDateOrDefault(
+            this ClaimsPrincipal? user,
+            DateTime? requestedDate,
+            HttpRequest? request = null,
+            DateTime? fallback = null)
+        {
+            var resolved = user.ResolveReportDate(requestedDate, request)
+                ?? (fallback.HasValue && fallback.Value.Year >= 1900 ? fallback.Value.Date : DateTime.Today);
+            return CapAtRealToday(resolved);
+        }
+
+        /// <summary>
+        /// Resolves an inclusive end-of-day cutoff (23:59:59.9999999) for a report query,
+        /// always capped at DateTime.Today end-of-day so tomorrow/future rows never appear.
+        /// </summary>
+        public static DateTime? ResolveReportCutoffEnd(
+            this ClaimsPrincipal? user,
+            DateTime? requestedDate,
+            HttpRequest? request = null)
+        {
+            var effectiveDate = user.ResolveReportDate(requestedDate, request) ?? DateTime.Today;
+            return DateTime.SpecifyKind(CapAtRealToday(effectiveDate).AddDays(1).AddTicks(-1), DateTimeKind.Unspecified);
+        }
+
+        /// <summary>
+        /// Resolves an inclusive range end timestamp (end-of-day) for report date ranges,
+        /// honoring explicit requestedToDate without clamping to Session Business Date, while capping at DateTime.Today.
+        /// </summary>
+        public static DateTime ResolveReportRangeEnd(
+            this ClaimsPrincipal? user,
+            DateTime? requestedToDate,
+            DateTime fallbackDate,
+            HttpRequest? request = null)
+        {
+            DateTime baseDate = (requestedToDate.HasValue && requestedToDate.Value.Year >= 1900)
+                ? requestedToDate.Value.Date
+                : fallbackDate.Date;
+
+            baseDate = CapAtRealToday(baseDate);
+            return DateTime.SpecifyKind(baseDate.AddDays(1).AddTicks(-1), DateTimeKind.Unspecified);
+        }
     }
 }

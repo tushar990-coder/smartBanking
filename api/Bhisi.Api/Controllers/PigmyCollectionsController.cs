@@ -212,7 +212,7 @@ namespace Bhisi.Api.Controllers
             [FromQuery] int? page = null,
             [FromQuery] int? pageSize = null)
         {
-            toDate = User.ClampToSessionDate(toDate, Request);
+            toDate = Helpers.UserContextExtensions.ResolveReportUpperBoundToday(toDate);
             var query = _context.PigmyCollections
                 .AsNoTracking()
                 .Include(c => c.PigmyAccount)
@@ -313,7 +313,7 @@ namespace Bhisi.Api.Controllers
         [HttpGet("MobileSyncQueue")]
         public async Task<ActionResult<object>> GetMobileSyncQueue([FromQuery] DateTime? date, [FromQuery] int? agentId)
         {
-            var targetDate = (User.ClampToSessionDate(date, Request) ?? DateTime.Today).Date;
+            var targetDate = User.ResolveReportDateOrDefault(date, Request, date).Date;
             var nextDate = targetDate.AddDays(1);
 
             var query = _context.PigmyCollections

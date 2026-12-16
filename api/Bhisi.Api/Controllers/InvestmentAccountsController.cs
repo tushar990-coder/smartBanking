@@ -592,12 +592,12 @@ namespace Bhisi.Api.Controllers
 
         // GET: api/InvestmentAccounts
         [HttpGet]
-        public async Task<ActionResult<IEnumerable<object>>> GetInvestmentAccounts([FromQuery] int? branchId, [FromQuery] string? status)
+        public async Task<ActionResult<IEnumerable<object>>> GetInvestmentAccounts([FromQuery] int? branchId, [FromQuery] string? status, [FromQuery] bool ignoreSessionCutoff = false)
         {
             await InvestmentOpeningQueryHelper.EnsureFundPurposeColumnsAsync(_context);
             int? effectiveBranch = User.ResolveOptionalBranchId(branchId);
-            var sessionDate = User.GetSessionBusinessDate(Request);
-            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            var sessionDate = ignoreSessionCutoff ? null : User.GetSessionBusinessDate(Request);
+            var sessionCutoffEnd = ignoreSessionCutoff ? (DateTime?)Helpers.UserContextExtensions.ResolveRealTodayCutoffEnd() : User.ResolveSessionCutoffEnd(Request);
 
             var query = _context.InvestmentAccounts
                 .AsNoTracking()
@@ -617,7 +617,7 @@ namespace Bhisi.Api.Controllers
             }
             if (!string.IsNullOrEmpty(status))
             {
-                if (sessionCutoffEnd.HasValue)
+                if (sessionDate.HasValue)
                 {
                     // Adjust Status for accounts closed/matured after sessionCutoffEnd after snapshot load
                 }
@@ -2787,11 +2787,11 @@ namespace Bhisi.Api.Controllers
 
         // GET: api/InvestmentAccounts/Dashboard?branchId=1
         [HttpGet("Dashboard")]
-        public async Task<ActionResult> GetDashboard([FromQuery] int? branchId)
+        public async Task<ActionResult> GetDashboard([FromQuery] int? branchId, [FromQuery] bool ignoreSessionCutoff = false)
         {
             int? effectiveBranch = User.ResolveOptionalBranchId(branchId);
-            var sessionDate = User.GetSessionBusinessDate(Request);
-            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            var sessionDate = ignoreSessionCutoff ? null : User.GetSessionBusinessDate(Request);
+            var sessionCutoffEnd = ignoreSessionCutoff ? (DateTime?)Helpers.UserContextExtensions.ResolveRealTodayCutoffEnd() : User.ResolveSessionCutoffEnd(Request);
             DateTime effectiveToday = sessionDate ?? DateTime.Today;
 
             var query = _context.InvestmentAccounts.AsNoTracking().AsQueryable();

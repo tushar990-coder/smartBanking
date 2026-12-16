@@ -361,7 +361,7 @@ export default function CbsReportLayout({
       ) : hasData ? (
         <div 
           ref={printAreaRef}
-          className={`relative cbs-print-container ${getPreviewClass()} p-3 sm:p-5 rounded-xs shadow-md border border-slate-300 flex flex-col justify-between`}
+          className={`relative cbs-print-container ${getPreviewClass()} p-3 sm:p-5 rounded-xs shadow-md border border-slate-300 flex flex-col justify-between print:block print:min-h-0 print:h-auto print:overflow-visible print:shadow-none print:border-0`}
         >
           {isLoading && <CbsLoader variant="overlay" />}
           <div>
@@ -449,7 +449,7 @@ export default function CbsReportLayout({
             )}
 
             {/* 📊 Main Data Grid (Children) */}
-            <div className="cbs-data-content overflow-x-auto">
+            <div className="cbs-data-content overflow-x-auto print:overflow-visible">
               {children}
             </div>
 

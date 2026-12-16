@@ -174,7 +174,7 @@ export default function GoldJewelryReport({ onNavigate }: GoldJewelryReportProps
       const [sansthaRes, branchRes, loansRes] = await Promise.allSettled([
         axios.get('/api/SansthaDetails'),
         axios.get('/api/Branches'),
-        axios.get('/api/LoanAccounts')
+        axios.get('/api/LoanAccounts?ignoreSessionCutoff=true')
       ]);
 
       if (sansthaRes.status === 'fulfilled' && sansthaRes.value.data) {
@@ -640,6 +640,7 @@ export default function GoldJewelryReport({ onNavigate }: GoldJewelryReportProps
         <label className="text-[10.5px] font-semibold text-slate-600 whitespace-nowrap">दिनांक:</label>
         <div className="inline-flex items-center">
           <CbsDateInput
+            maxToday
             value={asOfDate}
             onChange={e => setAsOfDate(e.target.value)}
             title="निवडलेल्या तारखेअखेरचा अहवाल (सर्व तारखांसाठी बाजूचे ✕ बटण दाबा)"

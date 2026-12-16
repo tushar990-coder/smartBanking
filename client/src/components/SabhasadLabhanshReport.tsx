@@ -326,6 +326,7 @@ export default function SabhasadLabhanshReport({ onNavigate }: SabhasadLabhanshR
             <div className="flex items-center gap-1">
               <label className="text-[11px] font-semibold text-gray-600 whitespace-nowrap">दिनांक:</label>
               <CbsDateInput
+                maxToday
                 value={asOfDate}
                 onChange={(e) => setAsOfDate(e.target.value)}
                 className="h-6 border border-gray-300 rounded-sm px-1 text-[11px] font-medium bg-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary w-28"

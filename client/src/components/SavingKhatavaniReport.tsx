@@ -65,7 +65,7 @@ export default function SavingKhatavaniReport() {
   const fetchData = async () => {
     try {
       const [resAccounts, resInterest, resFy] = await Promise.all([
-        axios.get('/api/SavingAccounts').catch(() => ({ data: [] })),
+        axios.get('/api/SavingAccounts?ignoreSessionCutoff=true').catch(() => ({ data: [] })),
         axios.get('/api/SavingSettings/Interest').catch(() => ({ data: [] })),
         axios.get('/api/FinancialYears').catch(() => ({ data: [] }))
       ]);
@@ -364,6 +364,7 @@ export default function SavingKhatavaniReport() {
       <div className="flex items-center gap-1">
         <label className="text-[10.5px] font-semibold text-gray-600 whitespace-nowrap">पासून:</label>
         <CbsDateInput
+          maxToday
           value={fromDate}
           onChange={(e) => setFromDate(e.target.value)}
           className="h-6 border border-gray-300 rounded-xs px-1 text-[10.5px] font-medium bg-white focus:outline-none focus:border-primary w-28"
@@ -374,6 +375,7 @@ export default function SavingKhatavaniReport() {
       <div className="flex items-center gap-1">
         <label className="text-[10.5px] font-semibold text-gray-600 whitespace-nowrap">पर्यंत:</label>
         <CbsDateInput
+          maxToday
           value={toDate}
           onChange={(e) => setToDate(e.target.value)}
           className="h-6 border border-gray-300 rounded-xs px-1 text-[10.5px] font-medium bg-white focus:outline-none focus:border-primary w-28"

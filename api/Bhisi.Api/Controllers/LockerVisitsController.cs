@@ -25,7 +25,7 @@ namespace Bhisi.Api.Controllers
         [HttpGet]
         public async Task<ActionResult<IEnumerable<object>>> GetLockerVisits([FromQuery] int? branchId, [FromQuery] int? allotmentId, [FromQuery] DateTime? fromDate, [FromQuery] DateTime? toDate)
         {
-            toDate = User.ClampToSessionDate(toDate, Request);
+            toDate = Helpers.UserContextExtensions.ResolveReportUpperBoundToday(toDate);
             var query = _context.LockerVisitRegisters
                 .Include(v => v.Allotment).ThenInclude(a => a!.Locker)
                 .Include(v => v.Allotment).ThenInclude(a => a!.Member)

@@ -136,6 +136,7 @@ const NpaDefaultersList: React.FC<NpaDefaultersListProps> = ({ onBack }) => {
           </div>
 
           <CbsDateInput
+            maxToday
             value={selectedDate}
             onChange={(e) => setSelectedDate(e.target.value)}
             className="h-6 px-2 border border-slate-300 rounded-sm text-[11px] font-mono font-bold bg-white focus:outline-none focus:border-primary"

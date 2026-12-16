@@ -242,6 +242,7 @@ const InvestmentReports: React.FC = () => {
     try {
       let url = `${API_URL}/InvestmentAccounts`;
       const params = new URLSearchParams();
+      params.append('ignoreSessionCutoff', 'true');
       if (selectedBranch > 0) params.append('branchId', selectedBranch.toString());
       if (statusFilter) params.append('status', statusFilter);
       if (params.toString()) url += `?${params.toString()}`;
@@ -257,8 +258,8 @@ const InvestmentReports: React.FC = () => {
 
   const fetchDashboard = async () => {
     try {
-      let url = `${API_URL}/InvestmentAccounts/Dashboard`;
-      if (selectedBranch > 0) url += `?branchId=${selectedBranch}`;
+      let url = `${API_URL}/InvestmentAccounts/Dashboard?ignoreSessionCutoff=true`;
+      if (selectedBranch > 0) url += `&branchId=${selectedBranch}`;
       const res = await axios.get(url);
       setDashboard(res.data);
     } catch (err) {
@@ -641,6 +642,7 @@ const InvestmentReports: React.FC = () => {
             </label>
             <Calendar className="w-3 h-3 text-slate-500" />
             <CbsDateInput
+              maxToday
               value={fromDate}
               onChange={(e) => setFromDate(e.target.value)}
               disabled={renewalAllDates}
@@ -650,6 +652,7 @@ const InvestmentReports: React.FC = () => {
             />
             <span className="text-slate-400 text-xs">-</span>
             <CbsDateInput
+              maxToday
               value={toDate}
               onChange={(e) => setToDate(e.target.value)}
               disabled={renewalAllDates}

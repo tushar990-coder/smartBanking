@@ -140,10 +140,12 @@ export const clampBusinessDateToFy = (
   endIso: string,
   businessDateStr?: string | null
 ): string => {
-  const todayIso = new Date().toISOString().split('T')[0];
-  const candidate = (businessDateStr ? businessDateStr.split('T')[0] : todayIso) || endIso;
+  const now = new Date();
+  const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const safeEndIso = endIso > todayIso ? todayIso : endIso;
+  const candidate = (businessDateStr ? businessDateStr.split('T')[0] : todayIso) || safeEndIso;
   if (candidate < startIso) return startIso;
-  if (candidate > endIso) return endIso;
+  if (candidate > safeEndIso) return safeEndIso;
   return candidate;
 };
 

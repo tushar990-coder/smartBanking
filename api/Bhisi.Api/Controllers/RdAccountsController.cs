@@ -236,10 +236,10 @@ namespace Bhisi.Api.Controllers
 
         // GET: api/RdAccounts
         [HttpGet]
-        public async Task<ActionResult<IEnumerable<object>>> GetRdAccounts([FromQuery] int? branchId, [FromQuery] int? customerId = null, [FromQuery] int? memberId = null, [FromQuery] int? schemeId = null)
+        public async Task<ActionResult<IEnumerable<object>>> GetRdAccounts([FromQuery] int? branchId, [FromQuery] int? customerId = null, [FromQuery] int? memberId = null, [FromQuery] int? schemeId = null, [FromQuery] bool ignoreSessionCutoff = false)
         {
-            var sessionDate = User.GetSessionBusinessDate(Request);
-            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            var sessionDate = ignoreSessionCutoff ? null : User.GetSessionBusinessDate(Request);
+            var sessionCutoffEnd = ignoreSessionCutoff ? (DateTime?)Helpers.UserContextExtensions.ResolveRealTodayCutoffEnd() : User.ResolveSessionCutoffEnd(Request);
 
             var query = _context.RdAccounts
                 .AsNoTracking()

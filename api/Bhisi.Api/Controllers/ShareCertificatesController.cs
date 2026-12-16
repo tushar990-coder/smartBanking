@@ -48,11 +48,12 @@ namespace Bhisi.Api.Controllers
             [FromQuery] DateTime? toDate,
             [FromQuery] string? search)
         {
-            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
-            toDate = User.ClampToSessionDate(toDate, Request);
+            bool hasExplicitToDate = toDate.HasValue && toDate.Value.Year >= 1900;
+            toDate = Helpers.UserContextExtensions.ResolveReportUpperBoundToday(toDate);
+            DateTime? sessionCutoffEnd = DateTime.SpecifyKind(toDate.Value.Date.AddDays(1).AddTicks(-1), DateTimeKind.Unspecified);
 
             // Auto-sync: Ensure every active ShareAccount with TotalShareCount > 0 has at least one ShareCertificate record
-            if (!sessionCutoffEnd.HasValue)
+            if (!hasExplicitToDate)
             {
                 var accountsWithoutCerts = await _context.ShareAccounts
                 .Include(sa => sa.Member)

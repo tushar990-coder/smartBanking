@@ -2342,6 +2342,7 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
             <Calendar size={11} className="text-slate-500" />
             <label className="text-[10px] text-slate-600 font-semibold whitespace-nowrap">अखेर तारीख:</label>
             <CbsDateInput
+              maxToday
               value={asOfDate}
               onChange={(e) => setAsOfDate(e.target.value)}
               className="h-5 text-[11px] font-mono border-none bg-transparent focus:ring-0 p-0 text-slate-800 font-bold w-24"
@@ -2459,6 +2460,7 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
           {migratedUseAsOfDate && (
             <>
               <CbsDateInput
+                maxToday
                 value={asOfDate}
                 onChange={(e) => setAsOfDate(e.target.value)}
                 className="h-5 text-[10.5px] font-mono border-none bg-transparent focus:ring-0 p-0 text-slate-800 font-bold w-24"
@@ -2514,6 +2516,7 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
           )}
           <Calendar size={11} className="text-slate-500" />
           <CbsDateInput
+            maxToday={reportType !== 'MaturityDue'}
             value={fromDate}
             onChange={(e) => setFromDate(e.target.value)}
             disabled={(reportType === 'MemberLedger' && ledgerFullHistory) || (reportType === 'RenewedFD' && renewalAllDates)}
@@ -2532,6 +2535,7 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
           />
           <span className="text-slate-400 text-xs">-</span>
           <CbsDateInput
+            maxToday={reportType !== 'MaturityDue'}
             value={toDate}
             onChange={(e) => setToDate(e.target.value)}
             disabled={reportType === 'RenewedFD' && renewalAllDates}

@@ -76,7 +76,7 @@ export default function SharesKhatavaniReport() {
     try {
       const [resLedgers, resMembers] = await Promise.all([
         axios.get('/api/Ledgers'),
-        axios.get('/api/Members')
+        axios.get('/api/Members?ignoreSessionCutoff=true')
       ]);
       
       if (resLedgers.data) {
@@ -283,6 +283,7 @@ export default function SharesKhatavaniReport() {
       <div className="flex items-center gap-1">
         <label className="text-[10.5px] font-semibold text-gray-600 whitespace-nowrap">पासून:</label>
         <CbsDateInput
+          maxToday
           value={fromDate}
           onChange={(e) => setFromDate(e.target.value)}
           className="h-6 border border-gray-300 rounded-xs px-1 text-[10.5px] font-medium bg-white focus:outline-none focus:border-primary w-28"
@@ -293,6 +294,7 @@ export default function SharesKhatavaniReport() {
       <div className="flex items-center gap-1">
         <label className="text-[10.5px] font-semibold text-gray-600 whitespace-nowrap">पर्यंत:</label>
         <CbsDateInput
+          maxToday
           value={toDate}
           onChange={(e) => setToDate(e.target.value)}
           className="h-6 border border-gray-300 rounded-xs px-1 text-[10.5px] font-medium bg-white focus:outline-none focus:border-primary w-28"

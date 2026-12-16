@@ -362,6 +362,7 @@ export default function LoanOutstandingReport() {
       <div className="flex items-center gap-1">
         <label className="text-[10.5px] font-semibold text-slate-700 whitespace-nowrap">दिनांक:</label>
         <CbsDateInput
+          maxToday
           value={asOnDate}
           onChange={e => setAsOnDate(e.target.value)}
           className="h-6 border border-slate-300 rounded px-1.5 text-[10.5px] font-mono bg-white focus:outline-none focus:border-primary"
@@ -604,350 +605,356 @@ export default function LoanOutstandingReport() {
       {/* 4. CONDITIONAL TABLE RENDERING BASED ON SELECTED FORMAT */}
       {reportFormat === 'format2' ? (
         /* ========================================================================= */
-        /* FORMET 2: सविस्तर कर्ज येणे बाकी (१० कॉलम्स - फोटोप्रमाणे)                   */
+        /* FORMET 2: सविस्तर कर्ज येणे बाकी (१० कॉलम्स - सिंगल रो कॉम्पॅक्ट फॉरमॅट) */
         /* [अनु.क्र. | कर्ज प्रकार | कर्ज खाते नं. | कर्जदाराचे नाव | कर्ज दिनांक |    */
         /*  कर्ज रक्कम | आज अखेर मुद्दल जमा | आज अखेर व्याज जमा | दंड व्याज जमा | शिल्लक रक्कम] */
         /* ========================================================================= */
-        <table className="cbs-table w-full border-collapse border border-slate-900 text-xs">
-          <thead>
-            <tr className="bg-white text-slate-950 border-b border-slate-900 text-center font-bold text-[11px] sm:text-xs">
-              <th className="border border-slate-900 py-1.5 px-1 w-[4.5%] text-center">अनु.क्र.</th>
-              <th className="border border-slate-900 py-1.5 px-2 w-[12%] text-left">कर्ज प्रकार</th>
-              <th className="border border-slate-900 py-1.5 px-1 w-[7.5%] text-center leading-tight">
-                कर्ज खाते<br />नं.
-              </th>
-              <th className="border border-slate-900 py-1.5 px-2 text-left">कर्जदाराचे नाव</th>
-              <th className="border border-slate-900 py-1.5 px-1 w-[9%] text-center">कर्ज दिनांक</th>
-              <th className="border border-slate-900 py-1.5 px-2 w-[11%] text-right">कर्ज रक्कम</th>
-              <th className="border border-slate-900 py-1.5 px-2 w-[11%] text-right leading-tight">
-                आज अखेर<br />मुद्दल जमा
-              </th>
-              <th className="border border-slate-900 py-1.5 px-2 w-[11%] text-right leading-tight">
-                आज अखेर<br />व्याज जमा
-              </th>
-              <th className="border border-slate-900 py-1.5 px-1.5 w-[8%] text-right leading-tight">
-                दंड व्याज जमा
-              </th>
-              <th className="border border-slate-900 py-1.5 px-2 w-[11%] text-right font-extrabold">
-                शिल्लक रक्कम
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {displayMode === 'grouped' && filteredGroups.length > 0 ? (
-              // Grouped by Scheme with Sub-totals
-              filteredGroups.map(grp => (
-                <React.Fragment key={grp.loanRateID}>
-                  {/* Scheme Group Header */}
-                  <tr className="bg-slate-50 font-bold border-t border-b border-slate-900 text-[11px]">
-                    <td colSpan={10} className="border border-slate-900 py-1 px-3 text-primary">
-                      {grp.loanType} {selectedLoanRateId === 'all' && (
-                        <span className="text-slate-600 font-normal ml-2">
-                          (खाते संख्या: {isMarathiDigits ? toMarathiDigits(grp.accountCount) : grp.accountCount})
-                        </span>
-                      )}
-                    </td>
-                  </tr>
+        <div className="overflow-x-auto print:overflow-visible">
+          <table className="cbs-table cbs-single-row-table w-full border-collapse border border-slate-900 text-[10px] leading-tight">
+            <thead>
+              <tr className="bg-slate-100 text-slate-950 border-b border-slate-900 text-center font-bold text-[10px] whitespace-nowrap">
+                <th className="border border-slate-900 py-1 px-1 w-[4%] text-center">अनु.क्र.</th>
+                <th className="border border-slate-900 py-1 px-1.5 w-[11%] text-left">कर्ज प्रकार</th>
+                <th className="border border-slate-900 py-1 px-1 w-[14%] text-center">कर्ज खाते नं.</th>
+                <th className="border border-slate-900 py-1 px-1.5 w-[19%] text-left">कर्जदाराचे नाव</th>
+                <th className="border border-slate-900 py-1 px-1 w-[8%] text-center">कर्ज दिनांक</th>
+                <th className="border border-slate-900 py-1 px-1.5 w-[9%] text-right">कर्ज रक्कम</th>
+                <th className="border border-slate-900 py-1 px-1.5 w-[9%] text-right">मुद्दल जमा</th>
+                <th className="border border-slate-900 py-1 px-1.5 w-[9%] text-right">व्याज जमा</th>
+                <th className="border border-slate-900 py-1 px-1 w-[7%] text-right">दंड व्याज</th>
+                <th className="border border-slate-900 py-1 px-1.5 w-[10%] text-right font-extrabold">शिल्लक रक्कम</th>
+              </tr>
+            </thead>
+            <tbody>
+              {displayMode === 'grouped' && filteredGroups.length > 0 ? (
+                // Grouped by Scheme with Sub-totals
+                filteredGroups.map(grp => (
+                  <React.Fragment key={grp.loanRateID}>
+                    {/* Scheme Group Header */}
+                    <tr className="bg-slate-50 font-bold border-t border-b border-slate-900 text-[10px] leading-tight whitespace-nowrap">
+                      <td colSpan={10} className="border border-slate-900 py-[2px] px-2 text-primary">
+                        {grp.loanType} {selectedLoanRateId === 'all' && (
+                          <span className="text-slate-600 font-normal ml-1.5">
+                            (खाते संख्या: {isMarathiDigits ? toMarathiDigits(grp.accountCount) : grp.accountCount})
+                          </span>
+                        )}
+                      </td>
+                    </tr>
 
-                  {/* Scheme Account Rows */}
-                  {grp.accounts.map((row, idx) => {
-                    const srText = isMarathiDigits ? toMarathiDigits(idx + 1) : String(idx + 1);
-                    const accNoText = isMarathiDigits ? toMarathiDigits(row.loanAccountNo) : row.loanAccountNo;
-                    const dateRaw = row.disbursementDateDisplay || formatDisplayDate(row.disbursementDate);
-                    const dateText = isMarathiDigits ? toMarathiDigits(dateRaw) : dateRaw;
+                    {/* Scheme Account Rows */}
+                    {grp.accounts.map((row, idx) => {
+                      const srText = isMarathiDigits ? toMarathiDigits(idx + 1) : String(idx + 1);
+                      const accNoText = isMarathiDigits ? toMarathiDigits(row.loanAccountNo) : row.loanAccountNo;
+                      const legacyText = row.legacyAccountNumber
+                        ? (isMarathiDigits ? toMarathiDigits(row.legacyAccountNumber) : row.legacyAccountNumber)
+                        : '';
+                      const dateRaw = row.disbursementDateDisplay || formatDisplayDate(row.disbursementDate);
+                      const dateText = isMarathiDigits ? toMarathiDigits(dateRaw) : dateRaw;
 
-                    return (
-                      <tr key={row.loanAccountID} className="hover:bg-slate-50 text-slate-900 text-[11px]">
-                        <td className="border border-slate-900 py-1 px-1 text-center font-mono font-medium">
-                          {srText}
-                        </td>
-                        <td className="border border-slate-900 py-1 px-2 text-left">
-                          {row.loanType}
-                        </td>
-                        <td className="border border-slate-900 py-1 px-1 text-center font-mono font-bold">
-                          <div>{accNoText}</div>
-                          {row.legacyAccountNumber && (
-                            <span className="inline-block mt-0.5 bg-purple-100 text-purple-950 border border-purple-300 px-1 py-0.2 rounded font-mono font-bold text-[9px]">
-                              🏷️ {isMarathiDigits ? toMarathiDigits(row.legacyAccountNumber) : row.legacyAccountNumber}
-                            </span>
-                          )}
-                        </td>
-                        <td className="border border-slate-900 py-1 px-2 text-left font-medium">
-                          {row.borrowerName}
-                        </td>
-                        <td className="border border-slate-900 py-1 px-1 text-center font-mono">
-                          {dateText}
-                        </td>
-                        <td className="border border-slate-900 py-1 px-2 text-right font-mono">
-                          {fmtCurrency(row.sanctionedAmount, isMarathiDigits)}
-                        </td>
-                        <td className="border border-slate-900 py-1 px-2 text-right font-mono">
-                          {fmtCurrency(row.principalPaid, isMarathiDigits)}
-                        </td>
-                        <td className="border border-slate-900 py-1 px-2 text-right font-mono">
-                          {fmtCurrency(row.interestPaid, isMarathiDigits)}
-                        </td>
-                        <td className="border border-slate-900 py-1 px-1.5 text-right font-mono">
-                          {fmtCurrency(row.penaltyInterestPaid, isMarathiDigits)}
-                        </td>
-                        <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold">
-                          {fmtCurrency(row.outstandingAmount, isMarathiDigits)}
-                        </td>
-                      </tr>
-                    );
-                  })}
+                      return (
+                        <tr key={row.loanAccountID} className="hover:bg-amber-50/40 odd:bg-white even:bg-slate-50/35 text-slate-900 text-[10px] leading-tight">
+                          <td className="border border-slate-900 py-[1.5px] px-1 text-center font-mono font-medium whitespace-nowrap">
+                            {srText}
+                          </td>
+                          <td className="border border-slate-900 py-[1.5px] px-1.5 text-left whitespace-nowrap max-w-[130px] truncate print:max-w-[105px] print:truncate" title={row.loanType}>
+                            {row.loanType}
+                          </td>
+                          <td className="border border-slate-900 py-[1.5px] px-1 text-center font-mono font-bold whitespace-nowrap" title={legacyText ? `${accNoText} (जुना: ${legacyText})` : accNoText}>
+                            <span>{accNoText}</span>
+                            {legacyText && (
+                              <span className="ml-1 text-[8.5px] font-semibold text-purple-900 bg-purple-50 border border-purple-200 px-1 rounded">
+                                {legacyText}
+                              </span>
+                            )}
+                          </td>
+                          <td className="border border-slate-900 py-[1.5px] px-1.5 text-left font-medium whitespace-nowrap max-w-[200px] truncate print:max-w-[165px] print:truncate" title={row.borrowerName}>
+                            {row.borrowerName}
+                          </td>
+                          <td className="border border-slate-900 py-[1.5px] px-1 text-center font-mono whitespace-nowrap">
+                            {dateText}
+                          </td>
+                          <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono whitespace-nowrap">
+                            {fmtCurrency(row.sanctionedAmount, isMarathiDigits)}
+                          </td>
+                          <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono whitespace-nowrap">
+                            {fmtCurrency(row.principalPaid, isMarathiDigits)}
+                          </td>
+                          <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono whitespace-nowrap">
+                            {fmtCurrency(row.interestPaid, isMarathiDigits)}
+                          </td>
+                          <td className="border border-slate-900 py-[1.5px] px-1 text-right font-mono whitespace-nowrap">
+                            {fmtCurrency(row.penaltyInterestPaid, isMarathiDigits)}
+                          </td>
+                          <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono font-bold whitespace-nowrap">
+                            {fmtCurrency(row.outstandingAmount, isMarathiDigits)}
+                          </td>
+                        </tr>
+                      );
+                    })}
 
-                  {/* Scheme Sub-total Row */}
-                  <tr className="bg-slate-100 font-bold text-slate-950 border-t border-b border-slate-900 text-[11px]">
-                    <td colSpan={3} className="border border-slate-900 py-1.5 px-2 text-center">
-                      उप-एकूण ({grp.loanType})
-                    </td>
-                    <td colSpan={2} className="border border-slate-900 py-1.5 px-2 text-left text-[10.5px]">
-                      खाती: {isMarathiDigits ? toMarathiDigits(grp.accountCount) : grp.accountCount}
-                    </td>
-                    <td className="border border-slate-900 py-1.5 px-2 text-right font-mono">
-                      {fmtCurrency(grp.totalSanctionedAmount, isMarathiDigits)}
-                    </td>
-                    <td className="border border-slate-900 py-1.5 px-2 text-right font-mono">
-                      {fmtCurrency(grp.totalPrincipalPaid, isMarathiDigits)}
-                    </td>
-                    <td className="border border-slate-900 py-1.5 px-2 text-right font-mono">
-                      {fmtCurrency(grp.totalInterestPaid, isMarathiDigits)}
-                    </td>
-                    <td className="border border-slate-900 py-1.5 px-1.5 text-right font-mono">
-                      {fmtCurrency(grp.totalPenaltyInterestPaid, isMarathiDigits)}
-                    </td>
-                    <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-bold">
-                      {fmtCurrency(grp.totalOutstandingAmount, isMarathiDigits)}
-                    </td>
-                  </tr>
-                </React.Fragment>
-              ))
-            ) : (
-              // Flat View
-              filteredRows.map((row, idx) => {
-                const srText = isMarathiDigits ? toMarathiDigits(idx + 1) : String(idx + 1);
-                const accNoText = isMarathiDigits ? toMarathiDigits(row.loanAccountNo) : row.loanAccountNo;
-                const dateRaw = row.disbursementDateDisplay || formatDisplayDate(row.disbursementDate);
-                const dateText = isMarathiDigits ? toMarathiDigits(dateRaw) : dateRaw;
+                    {/* Scheme Sub-total Row */}
+                    <tr className="bg-slate-100 font-bold text-slate-950 border-t border-b border-slate-900 text-[10px] leading-tight whitespace-nowrap">
+                      <td colSpan={3} className="border border-slate-900 py-0.5 px-1.5 text-center truncate max-w-[200px]" title={`उप-एकूण (${grp.loanType})`}>
+                        उप-एकूण ({grp.loanType})
+                      </td>
+                      <td colSpan={2} className="border border-slate-900 py-0.5 px-1.5 text-left text-[9.5px]">
+                        खाती: {isMarathiDigits ? toMarathiDigits(grp.accountCount) : grp.accountCount}
+                      </td>
+                      <td className="border border-slate-900 py-0.5 px-1.5 text-right font-mono">
+                        {fmtCurrency(grp.totalSanctionedAmount, isMarathiDigits)}
+                      </td>
+                      <td className="border border-slate-900 py-0.5 px-1.5 text-right font-mono">
+                        {fmtCurrency(grp.totalPrincipalPaid, isMarathiDigits)}
+                      </td>
+                      <td className="border border-slate-900 py-0.5 px-1.5 text-right font-mono">
+                        {fmtCurrency(grp.totalInterestPaid, isMarathiDigits)}
+                      </td>
+                      <td className="border border-slate-900 py-0.5 px-1 text-right font-mono">
+                        {fmtCurrency(grp.totalPenaltyInterestPaid, isMarathiDigits)}
+                      </td>
+                      <td className="border border-slate-900 py-0.5 px-1.5 text-right font-mono font-bold">
+                        {fmtCurrency(grp.totalOutstandingAmount, isMarathiDigits)}
+                      </td>
+                    </tr>
+                  </React.Fragment>
+                ))
+              ) : (
+                // Flat View
+                filteredRows.map((row, idx) => {
+                  const srText = isMarathiDigits ? toMarathiDigits(idx + 1) : String(idx + 1);
+                  const accNoText = isMarathiDigits ? toMarathiDigits(row.loanAccountNo) : row.loanAccountNo;
+                  const legacyText = row.legacyAccountNumber
+                    ? (isMarathiDigits ? toMarathiDigits(row.legacyAccountNumber) : row.legacyAccountNumber)
+                    : '';
+                  const dateRaw = row.disbursementDateDisplay || formatDisplayDate(row.disbursementDate);
+                  const dateText = isMarathiDigits ? toMarathiDigits(dateRaw) : dateRaw;
 
-                return (
-                  <tr key={row.loanAccountID} className="hover:bg-slate-50 text-slate-900 text-[11px]">
-                    <td className="border border-slate-900 py-1 px-1 text-center font-mono font-medium">
-                      {srText}
-                    </td>
-                    <td className="border border-slate-900 py-1 px-2 text-left">
-                      {row.loanType}
-                    </td>
-                    <td className="border border-slate-900 py-1 px-1 text-center font-mono font-bold">
-                      <div>{accNoText}</div>
-                      {row.legacyAccountNumber && (
-                        <span className="inline-block mt-0.5 bg-purple-100 text-purple-950 border border-purple-300 px-1 py-0.2 rounded font-mono font-bold text-[9px]">
-                          🏷️ {isMarathiDigits ? toMarathiDigits(row.legacyAccountNumber) : row.legacyAccountNumber}
-                        </span>
-                      )}
-                    </td>
-                    <td className="border border-slate-900 py-1 px-2 text-left font-medium">
-                      {row.borrowerName}
-                    </td>
-                    <td className="border border-slate-900 py-1 px-1 text-center font-mono">
-                      {dateText}
-                    </td>
-                    <td className="border border-slate-900 py-1 px-2 text-right font-mono">
-                      {fmtCurrency(row.sanctionedAmount, isMarathiDigits)}
-                    </td>
-                    <td className="border border-slate-900 py-1 px-2 text-right font-mono">
-                      {fmtCurrency(row.principalPaid, isMarathiDigits)}
-                    </td>
-                    <td className="border border-slate-900 py-1 px-2 text-right font-mono">
-                      {fmtCurrency(row.interestPaid, isMarathiDigits)}
-                    </td>
-                    <td className="border border-slate-900 py-1 px-1.5 text-right font-mono">
-                      {fmtCurrency(row.penaltyInterestPaid, isMarathiDigits)}
-                    </td>
-                    <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold">
-                      {fmtCurrency(row.outstandingAmount, isMarathiDigits)}
-                    </td>
-                  </tr>
-                );
-              })
-            )}
-          </tbody>
-          <tfoot>
-            {/* Grand Total Row */}
-            <tr className="bg-slate-200 font-bold text-slate-950 border-t-2 border-b-2 border-slate-900 text-xs">
-              <td colSpan={3} className="border border-slate-900 py-2 px-2 text-center uppercase tracking-wider">
-                सर्वसमावेशक एकूण (Grand Total)
-              </td>
-              <td colSpan={2} className="border border-slate-900 py-2 px-2 text-left">
-                एकूण खाती: {isMarathiDigits ? toMarathiDigits(filteredRows.length) : filteredRows.length}
-              </td>
-              <td className="border border-slate-900 py-2 px-2 text-right font-mono">
-                {fmtCurrency(totalFilteredSanctioned, isMarathiDigits)}
-              </td>
-              <td className="border border-slate-900 py-2 px-2 text-right font-mono">
-                {fmtCurrency(totalFilteredPrincipalPaid, isMarathiDigits)}
-              </td>
-              <td className="border border-slate-900 py-2 px-2 text-right font-mono">
-                {fmtCurrency(totalFilteredInterestPaid, isMarathiDigits)}
-              </td>
-              <td className="border border-slate-900 py-2 px-1.5 text-right font-mono">
-                {fmtCurrency(totalFilteredPenaltyPaid, isMarathiDigits)}
-              </td>
-              <td className="border border-slate-900 py-2 px-2 text-right font-mono font-black text-sm">
-                {fmtCurrency(totalFilteredOutstanding, isMarathiDigits)}
-              </td>
-            </tr>
-          </tfoot>
-        </table>
+                  return (
+                    <tr key={row.loanAccountID} className="hover:bg-amber-50/40 odd:bg-white even:bg-slate-50/35 text-slate-900 text-[10px] leading-tight">
+                      <td className="border border-slate-900 py-[1.5px] px-1 text-center font-mono font-medium whitespace-nowrap">
+                        {srText}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-left whitespace-nowrap max-w-[130px] truncate print:max-w-[105px] print:truncate" title={row.loanType}>
+                        {row.loanType}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1 text-center font-mono font-bold whitespace-nowrap" title={legacyText ? `${accNoText} (जुना: ${legacyText})` : accNoText}>
+                        <span>{accNoText}</span>
+                        {legacyText && (
+                          <span className="ml-1 text-[8.5px] font-semibold text-purple-900 bg-purple-50 border border-purple-200 px-1 rounded">
+                            {legacyText}
+                          </span>
+                        )}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-left font-medium whitespace-nowrap max-w-[200px] truncate print:max-w-[165px] print:truncate" title={row.borrowerName}>
+                        {row.borrowerName}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1 text-center font-mono whitespace-nowrap">
+                        {dateText}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono whitespace-nowrap">
+                        {fmtCurrency(row.sanctionedAmount, isMarathiDigits)}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono whitespace-nowrap">
+                        {fmtCurrency(row.principalPaid, isMarathiDigits)}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono whitespace-nowrap">
+                        {fmtCurrency(row.interestPaid, isMarathiDigits)}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1 text-right font-mono whitespace-nowrap">
+                        {fmtCurrency(row.penaltyInterestPaid, isMarathiDigits)}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono font-bold whitespace-nowrap">
+                        {fmtCurrency(row.outstandingAmount, isMarathiDigits)}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+            <tfoot>
+              {/* Grand Total Row */}
+              <tr className="bg-slate-200 font-bold text-slate-950 border-t-2 border-b-2 border-slate-900 text-[10.5px] leading-tight whitespace-nowrap">
+                <td colSpan={3} className="border border-slate-900 py-1 px-1.5 text-center uppercase tracking-wider">
+                  एकूण (Grand Total)
+                </td>
+                <td colSpan={2} className="border border-slate-900 py-1 px-1.5 text-left">
+                  एकूण खाती: {isMarathiDigits ? toMarathiDigits(filteredRows.length) : filteredRows.length}
+                </td>
+                <td className="border border-slate-900 py-1 px-1.5 text-right font-mono">
+                  {fmtCurrency(totalFilteredSanctioned, isMarathiDigits)}
+                </td>
+                <td className="border border-slate-900 py-1 px-1.5 text-right font-mono">
+                  {fmtCurrency(totalFilteredPrincipalPaid, isMarathiDigits)}
+                </td>
+                <td className="border border-slate-900 py-1 px-1.5 text-right font-mono">
+                  {fmtCurrency(totalFilteredInterestPaid, isMarathiDigits)}
+                </td>
+                <td className="border border-slate-900 py-1 px-1 text-right font-mono">
+                  {fmtCurrency(totalFilteredPenaltyPaid, isMarathiDigits)}
+                </td>
+                <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-black">
+                  {fmtCurrency(totalFilteredOutstanding, isMarathiDigits)}
+                </td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
       ) : (
         /* ========================================================================= */
-        /* FORMET 1: संक्षिप्त कर्ज येणे बाकी (७ कॉलम्स - Standard CBS)             */
+        /* FORMET 1: संक्षिप्त कर्ज येणे बाकी (७ कॉलम्स - सिंगल रो कॉम्पॅक्ट फॉरमॅट) */
         /* [अनु. क्र. | कर्ज प्रकार | कर्ज नं. | कर्जदाराचे नाव | कर्ज दिनांक | कर्ज रक्कम | येणे बाकी] */
         /* ========================================================================= */
-        <table className="cbs-table w-full border-collapse border border-slate-900 text-xs">
-          <thead>
-            <tr className="bg-slate-100 text-slate-950 border-b border-slate-900 text-center font-bold">
-              <th className="border border-slate-900 py-1.5 px-1 w-[6%] text-center">अनु. क्र.</th>
-              <th className="border border-slate-900 py-1.5 px-2 w-[17%] text-left">कर्ज प्रकार</th>
-              <th className="border border-slate-900 py-1.5 px-1 w-[8%] text-center">कर्ज नं.</th>
-              <th className="border border-slate-900 py-1.5 px-3 text-left">कर्जदाराचे नाव</th>
-              <th className="border border-slate-900 py-1.5 px-2 w-[13%] text-center">कर्ज दिनांक</th>
-              <th className="border border-slate-900 py-1.5 px-2 w-[16%] text-right">कर्ज रक्कम</th>
-              <th className="border border-slate-900 py-1.5 px-2 w-[16%] text-right font-extrabold">येणे बाकी</th>
-            </tr>
-          </thead>
-          <tbody>
-            {displayMode === 'grouped' && filteredGroups.length > 0 ? (
-              // Grouped by Loan Scheme with Scheme Subtotals
-              filteredGroups.map(grp => (
-                <React.Fragment key={grp.loanRateID}>
-                  {/* Scheme Group Section Header */}
-                  <tr className="bg-slate-50 font-bold border-t border-b border-slate-900 text-[11px]">
-                    <td colSpan={7} className="border border-slate-900 py-1 px-3 text-primary">
-                      {grp.loanType} {selectedLoanRateId === 'all' && (
-                        <span className="text-slate-600 font-normal ml-2">
-                          (खाते संख्या: {isMarathiDigits ? toMarathiDigits(grp.accountCount) : grp.accountCount})
-                        </span>
-                      )}
-                    </td>
-                  </tr>
+        <div className="overflow-x-auto print:overflow-visible">
+          <table className="cbs-table cbs-single-row-table w-full border-collapse border border-slate-900 text-[10px] leading-tight">
+            <thead>
+              <tr className="bg-slate-100 text-slate-950 border-b border-slate-900 text-center font-bold whitespace-nowrap">
+                <th className="border border-slate-900 py-1 px-1 w-[5%] text-center">अनु. क्र.</th>
+                <th className="border border-slate-900 py-1 px-1.5 w-[16%] text-left">कर्ज प्रकार</th>
+                <th className="border border-slate-900 py-1 px-1 w-[17%] text-center">कर्ज नं.</th>
+                <th className="border border-slate-900 py-1 px-2 w-[26%] text-left">कर्जदाराचे नाव</th>
+                <th className="border border-slate-900 py-1 px-1.5 w-[10%] text-center">कर्ज दिनांक</th>
+                <th className="border border-slate-900 py-1 px-1.5 w-[13%] text-right">कर्ज रक्कम</th>
+                <th className="border border-slate-900 py-1 px-1.5 w-[13%] text-right font-extrabold">येणे बाकी</th>
+              </tr>
+            </thead>
+            <tbody>
+              {displayMode === 'grouped' && filteredGroups.length > 0 ? (
+                // Grouped by Loan Scheme with Scheme Subtotals
+                filteredGroups.map(grp => (
+                  <React.Fragment key={grp.loanRateID}>
+                    {/* Scheme Group Section Header */}
+                    <tr className="bg-slate-50 font-bold border-t border-b border-slate-900 text-[10px] leading-tight whitespace-nowrap">
+                      <td colSpan={7} className="border border-slate-900 py-[2px] px-2 text-primary">
+                        {grp.loanType} {selectedLoanRateId === 'all' && (
+                          <span className="text-slate-600 font-normal ml-1.5">
+                            (खाते संख्या: {isMarathiDigits ? toMarathiDigits(grp.accountCount) : grp.accountCount})
+                          </span>
+                        )}
+                      </td>
+                    </tr>
 
-                  {/* Scheme Account Rows */}
-                  {grp.accounts.map((row, idx) => {
-                    const srText = isMarathiDigits ? toMarathiDigits(idx + 1) : String(idx + 1);
-                    const accNoText = isMarathiDigits ? toMarathiDigits(row.loanAccountNo) : row.loanAccountNo;
-                    const dateRaw = row.disbursementDateDisplay || formatDisplayDate(row.disbursementDate);
-                    const dateText = isMarathiDigits ? toMarathiDigits(dateRaw) : dateRaw;
+                    {/* Scheme Account Rows */}
+                    {grp.accounts.map((row, idx) => {
+                      const srText = isMarathiDigits ? toMarathiDigits(idx + 1) : String(idx + 1);
+                      const accNoText = isMarathiDigits ? toMarathiDigits(row.loanAccountNo) : row.loanAccountNo;
+                      const legacyText = row.legacyAccountNumber
+                        ? (isMarathiDigits ? toMarathiDigits(row.legacyAccountNumber) : row.legacyAccountNumber)
+                        : '';
+                      const dateRaw = row.disbursementDateDisplay || formatDisplayDate(row.disbursementDate);
+                      const dateText = isMarathiDigits ? toMarathiDigits(dateRaw) : dateRaw;
 
-                    return (
-                      <tr key={row.loanAccountID} className="hover:bg-slate-50 text-slate-900 text-[11.5px]">
-                        <td className="border border-slate-900 py-1 px-1 text-center font-mono font-medium">
-                          {srText}
-                        </td>
-                        <td className="border border-slate-900 py-1 px-2">
-                          {row.loanType}
-                        </td>
-                        <td className="border border-slate-900 py-1 px-1 text-center font-mono font-bold">
-                          <div>{accNoText}</div>
-                          {row.legacyAccountNumber && (
-                            <span className="inline-block mt-0.5 bg-purple-100 text-purple-950 border border-purple-300 px-1 py-0.2 rounded font-mono font-bold text-[9px]">
-                              🏷️ {isMarathiDigits ? toMarathiDigits(row.legacyAccountNumber) : row.legacyAccountNumber}
-                            </span>
-                          )}
-                        </td>
-                        <td className="border border-slate-900 py-1 px-3 font-medium">
-                          {row.borrowerName}
-                        </td>
-                        <td className="border border-slate-900 py-1 px-2 text-center font-mono">
-                          {dateText}
-                        </td>
-                        <td className="border border-slate-900 py-1 px-2 cbs-num-cell font-mono">
-                          {fmtCurrency(row.sanctionedAmount, isMarathiDigits)}
-                        </td>
-                        <td className="border border-slate-900 py-1 px-2 cbs-num-cell cbs-amt-bal font-bold">
-                          {fmtCurrency(row.outstandingAmount, isMarathiDigits)}
-                        </td>
-                      </tr>
-                    );
-                  })}
+                      return (
+                        <tr key={row.loanAccountID} className="hover:bg-amber-50/40 odd:bg-white even:bg-slate-50/35 text-slate-900 text-[10px] leading-tight">
+                          <td className="border border-slate-900 py-[1.5px] px-1 text-center font-mono font-medium whitespace-nowrap">
+                            {srText}
+                          </td>
+                          <td className="border border-slate-900 py-[1.5px] px-1.5 whitespace-nowrap max-w-[160px] truncate print:max-w-[130px] print:truncate" title={row.loanType}>
+                            {row.loanType}
+                          </td>
+                          <td className="border border-slate-900 py-[1.5px] px-1 text-center font-mono font-bold whitespace-nowrap" title={legacyText ? `${accNoText} (जुना: ${legacyText})` : accNoText}>
+                            <span>{accNoText}</span>
+                            {legacyText && (
+                              <span className="ml-1 text-[8.5px] font-semibold text-purple-900 bg-purple-50 border border-purple-200 px-1 rounded">
+                                {legacyText}
+                              </span>
+                            )}
+                          </td>
+                          <td className="border border-slate-900 py-[1.5px] px-2 font-medium whitespace-nowrap max-w-[240px] truncate print:max-w-[200px] print:truncate" title={row.borrowerName}>
+                            {row.borrowerName}
+                          </td>
+                          <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono whitespace-nowrap">
+                            {dateText}
+                          </td>
+                          <td className="border border-slate-900 py-[1.5px] px-1.5 cbs-num-cell font-mono whitespace-nowrap">
+                            {fmtCurrency(row.sanctionedAmount, isMarathiDigits)}
+                          </td>
+                          <td className="border border-slate-900 py-[1.5px] px-1.5 cbs-num-cell cbs-amt-bal font-bold whitespace-nowrap">
+                            {fmtCurrency(row.outstandingAmount, isMarathiDigits)}
+                          </td>
+                        </tr>
+                      );
+                    })}
 
-                  {/* Scheme Sub-total Row */}
-                  <tr className="bg-slate-100 font-bold text-slate-950 border-t border-b border-slate-900 text-[11.5px]">
-                    <td colSpan={3} className="border border-slate-900 py-1.5 px-2 text-center">
-                      उप-एकूण ({grp.loanType})
-                    </td>
-                    <td colSpan={2} className="border border-slate-900 py-1.5 px-3 text-left text-[10.5px]">
-                      खाती: {isMarathiDigits ? toMarathiDigits(grp.accountCount) : grp.accountCount}
-                    </td>
-                    <td className="border border-slate-900 py-1.5 px-2 cbs-num-cell font-mono">
-                      {fmtCurrency(grp.totalSanctionedAmount, isMarathiDigits)}
-                    </td>
-                    <td className="border border-slate-900 py-1.5 px-2 cbs-num-cell cbs-amt-bal font-extrabold">
-                      {fmtCurrency(grp.totalOutstandingAmount, isMarathiDigits)}
-                    </td>
-                  </tr>
-                </React.Fragment>
-              ))
-            ) : (
-              // Flat List View
-              filteredRows.map((row, idx) => {
-                const srText = isMarathiDigits ? toMarathiDigits(idx + 1) : String(idx + 1);
-                const accNoText = isMarathiDigits ? toMarathiDigits(row.loanAccountNo) : row.loanAccountNo;
-                const dateRaw = row.disbursementDateDisplay || formatDisplayDate(row.disbursementDate);
-                const dateText = isMarathiDigits ? toMarathiDigits(dateRaw) : dateRaw;
+                    {/* Scheme Sub-total Row */}
+                    <tr className="bg-slate-100 font-bold text-slate-950 border-t border-b border-slate-900 text-[10px] leading-tight whitespace-nowrap">
+                      <td colSpan={3} className="border border-slate-900 py-0.5 px-1.5 text-center">
+                        उप-एकूण ({grp.loanType})
+                      </td>
+                      <td colSpan={2} className="border border-slate-900 py-0.5 px-2 text-left text-[9.5px]">
+                        खाती: {isMarathiDigits ? toMarathiDigits(grp.accountCount) : grp.accountCount}
+                      </td>
+                      <td className="border border-slate-900 py-0.5 px-1.5 cbs-num-cell font-mono">
+                        {fmtCurrency(grp.totalSanctionedAmount, isMarathiDigits)}
+                      </td>
+                      <td className="border border-slate-900 py-0.5 px-1.5 cbs-num-cell cbs-amt-bal font-extrabold">
+                        {fmtCurrency(grp.totalOutstandingAmount, isMarathiDigits)}
+                      </td>
+                    </tr>
+                  </React.Fragment>
+                ))
+              ) : (
+                // Flat List View
+                filteredRows.map((row, idx) => {
+                  const srText = isMarathiDigits ? toMarathiDigits(idx + 1) : String(idx + 1);
+                  const accNoText = isMarathiDigits ? toMarathiDigits(row.loanAccountNo) : row.loanAccountNo;
+                  const legacyText = row.legacyAccountNumber
+                    ? (isMarathiDigits ? toMarathiDigits(row.legacyAccountNumber) : row.legacyAccountNumber)
+                    : '';
+                  const dateRaw = row.disbursementDateDisplay || formatDisplayDate(row.disbursementDate);
+                  const dateText = isMarathiDigits ? toMarathiDigits(dateRaw) : dateRaw;
 
-                return (
-                  <tr key={row.loanAccountID} className="hover:bg-slate-50 text-slate-900 text-[11.5px]">
-                    <td className="border border-slate-900 py-1 px-1 text-center font-mono font-medium">
-                      {srText}
-                    </td>
-                    <td className="border border-slate-900 py-1 px-2">
-                      {row.loanType}
-                    </td>
-                    <td className="border border-slate-900 py-1 px-1 text-center font-mono font-bold">
-                      <div>{accNoText}</div>
-                      {row.legacyAccountNumber && (
-                        <span className="inline-block mt-0.5 bg-purple-100 text-purple-950 border border-purple-300 px-1 py-0.2 rounded font-mono font-bold text-[9px]">
-                          🏷️ {isMarathiDigits ? toMarathiDigits(row.legacyAccountNumber) : row.legacyAccountNumber}
-                        </span>
-                      )}
-                    </td>
-                    <td className="border border-slate-900 py-1 px-3 font-medium">
-                      {row.borrowerName}
-                    </td>
-                    <td className="border border-slate-900 py-1 px-2 text-center font-mono">
-                      {dateText}
-                    </td>
-                    <td className="border border-slate-900 py-1 px-2 cbs-num-cell font-mono">
-                      {fmtCurrency(row.sanctionedAmount, isMarathiDigits)}
-                    </td>
-                    <td className="border border-slate-900 py-1 px-2 cbs-num-cell cbs-amt-bal font-bold">
-                      {fmtCurrency(row.outstandingAmount, isMarathiDigits)}
-                    </td>
-                  </tr>
-                );
-              })
-            )}
-          </tbody>
-          <tfoot>
-            {/* Grand Total Row */}
-            <tr className="bg-slate-200 font-bold text-slate-950 border-t-2 border-b-2 border-slate-900 text-xs">
-              <td colSpan={3} className="border border-slate-900 py-2 px-2 text-center uppercase tracking-wider">
-                सर्वसमावेशक एकूण (Grand Total)
-              </td>
-              <td colSpan={2} className="border border-slate-900 py-2 px-3 text-left">
-                एकूण खाती: {isMarathiDigits ? toMarathiDigits(filteredRows.length) : filteredRows.length}
-              </td>
-              <td className="border border-slate-900 py-2 px-2 cbs-num-cell font-mono text-xs">
-                {fmtCurrency(totalFilteredSanctioned, isMarathiDigits)}
-              </td>
-              <td className="border border-slate-900 py-2 px-2 cbs-num-cell cbs-amt-bal font-black text-sm">
-                {fmtCurrency(totalFilteredOutstanding, isMarathiDigits)}
-              </td>
-            </tr>
-          </tfoot>
-        </table>
+                  return (
+                    <tr key={row.loanAccountID} className="hover:bg-amber-50/40 odd:bg-white even:bg-slate-50/35 text-slate-900 text-[10px] leading-tight">
+                      <td className="border border-slate-900 py-[1.5px] px-1 text-center font-mono font-medium whitespace-nowrap">
+                        {srText}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 whitespace-nowrap max-w-[160px] truncate print:max-w-[130px] print:truncate" title={row.loanType}>
+                        {row.loanType}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1 text-center font-mono font-bold whitespace-nowrap" title={legacyText ? `${accNoText} (जुना: ${legacyText})` : accNoText}>
+                        <span>{accNoText}</span>
+                        {legacyText && (
+                          <span className="ml-1 text-[8.5px] font-semibold text-purple-900 bg-purple-50 border border-purple-200 px-1 rounded">
+                            {legacyText}
+                          </span>
+                        )}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-2 font-medium whitespace-nowrap max-w-[240px] truncate print:max-w-[200px] print:truncate" title={row.borrowerName}>
+                        {row.borrowerName}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono whitespace-nowrap">
+                        {dateText}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 cbs-num-cell font-mono whitespace-nowrap">
+                        {fmtCurrency(row.sanctionedAmount, isMarathiDigits)}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 cbs-num-cell cbs-amt-bal font-bold whitespace-nowrap">
+                        {fmtCurrency(row.outstandingAmount, isMarathiDigits)}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+            <tfoot>
+              {/* Grand Total Row */}
+              <tr className="bg-slate-200 font-bold text-slate-950 border-t-2 border-b-2 border-slate-900 text-[10.5px] leading-tight whitespace-nowrap">
+                <td colSpan={3} className="border border-slate-900 py-1 px-1.5 text-center uppercase tracking-wider">
+                  एकूण (Grand Total)
+                </td>
+                <td colSpan={2} className="border border-slate-900 py-1 px-2 text-left">
+                  एकूण खाती: {isMarathiDigits ? toMarathiDigits(filteredRows.length) : filteredRows.length}
+                </td>
+                <td className="border border-slate-900 py-1 px-1.5 cbs-num-cell font-mono">
+                  {fmtCurrency(totalFilteredSanctioned, isMarathiDigits)}
+                </td>
+                <td className="border border-slate-900 py-1 px-1.5 cbs-num-cell cbs-amt-bal font-black">
+                  {fmtCurrency(totalFilteredOutstanding, isMarathiDigits)}
+                </td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
       )}
     </CbsReportLayout>
   );

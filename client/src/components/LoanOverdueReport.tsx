@@ -108,8 +108,11 @@ export default function LoanOverdueReport({ onNavigate }: { onNavigate?: (tab: s
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const reportRef = useRef<HTMLDivElement>(null);
 
+  const hasSyncedBusinessDateRef = useRef<boolean>(Boolean(user?.businessDate));
+
   useEffect(() => {
-    if (user?.businessDate) {
+    if (user?.businessDate && !hasSyncedBusinessDateRef.current) {
+      hasSyncedBusinessDateRef.current = true;
       setToDate(getBusinessDateStr(user.businessDate));
     }
   }, [user?.businessDate]);
@@ -402,6 +405,7 @@ export default function LoanOverdueReport({ onNavigate }: { onNavigate?: (tab: s
             <div className="flex items-center gap-1">
               <label className="text-[11px] font-semibold text-gray-600 whitespace-nowrap">दिनांक:</label>
               <CbsDateInput
+                maxToday
                 value={toDate}
                 onChange={(e) => setToDate(e.target.value)}
                 className="h-6 border border-gray-300 rounded-sm px-1 text-[11px] font-medium bg-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary w-28"

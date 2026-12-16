@@ -26,11 +26,12 @@ namespace Bhisi.Api.Controllers
         public async Task<ActionResult<IEnumerable<Asset>>> GetAssets(
             [FromQuery] int? branchId, 
             [FromQuery] int? categoryId, 
-            [FromQuery] string? status)
+            [FromQuery] string? status,
+            [FromQuery] bool ignoreSessionCutoff = false)
         {
             await Helpers.DeadstockLedgerHelper.ConsolidateSplitOpeningBalanceAssetsAsync(_context, branchId);
 
-            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            var sessionCutoffEnd = ignoreSessionCutoff ? (DateTime?)Helpers.UserContextExtensions.ResolveRealTodayCutoffEnd() : User.ResolveSessionCutoffEnd(Request);
             var query = _context.Assets
                                 .Include(a => a.Category)
                                 .Include(a => a.Branch)

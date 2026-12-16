@@ -337,7 +337,7 @@ namespace Bhisi.Api.Controllers
                 return "";
             }
 
-            toDate = User?.Identity?.IsAuthenticated == true ? User.ClampToSessionDate(toDate, Request) : toDate;
+            toDate = User?.Identity?.IsAuthenticated == true ? User.ResolveReportDate(toDate, Request) : toDate;
 
             // Resolve Financial Year baseline according to the report's date range (handling 31/03 cutoff safely)
             DateTime? refDate = (toDate.HasValue && fromDate.HasValue && fromDate.Value.Date < toDate.Value.Date && fromDate.Value.Month == 3 && fromDate.Value.Day == 31)
@@ -692,14 +692,27 @@ namespace Bhisi.Api.Controllers
             return fallbackNarration ?? "";
         }
 
+        private static DateTime ResolveExplicitDaybookRangeEnd(DateTime startDate, DateTime? toDate)
+        {
+            DateTime effectiveTo = (toDate.HasValue && toDate.Value.Year >= 2000)
+                ? toDate.Value.Date
+                : startDate.Date;
+            if (effectiveTo < startDate.Date)
+            {
+                effectiveTo = startDate.Date;
+            }
+            if (effectiveTo > DateTime.Today)
+            {
+                effectiveTo = DateTime.Today;
+            }
+            return DateTime.SpecifyKind(effectiveTo.AddDays(1).AddTicks(-1), DateTimeKind.Unspecified);
+        }
+
         [HttpGet("Daybook")]
         public async Task<ActionResult<DaybookResponseDto>> GetDaybook([FromQuery] DateTime date, [FromQuery] DateTime? toDate, [FromQuery] int? branchId, [FromQuery] string? voucherStatus = "approved")
         {
             DateTime startDate = DateTime.SpecifyKind(date.Date, DateTimeKind.Unspecified);
-            var sessionCutoffEnd = User?.Identity?.IsAuthenticated == true ? User.ResolveSessionCutoffEnd(Request) : null;
-            DateTime endDate = User?.Identity?.IsAuthenticated == true
-                ? User.ResolveSessionRangeEnd(toDate, date, Request)
-                : DateTime.SpecifyKind(toDate.HasValue ? toDate.Value.Date.AddDays(1).AddTicks(-1) : date.Date.AddDays(1).AddTicks(-1), DateTimeKind.Unspecified);
+            DateTime endDate = ResolveExplicitDaybookRangeEnd(startDate, toDate);
             string statusFilter = (voucherStatus ?? "approved").Trim().ToLower();
 
             var ledgers = await _context.Ledgers.AsNoTracking().Include(l => l.AccountGroup).ToListAsync();
@@ -731,13 +744,6 @@ namespace Bhisi.Api.Controllers
                 {
                     priorDrQuery = priorDrQuery.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate >= fyBaseline.BaselineStartDate.Value);
                     priorCrQuery = priorCrQuery.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate >= fyBaseline.BaselineStartDate.Value);
-                }
-
-                if (sessionCutoffEnd.HasValue)
-                {
-                    var cutoff = sessionCutoffEnd.Value;
-                    priorDrQuery = priorDrQuery.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate <= cutoff);
-                    priorCrQuery = priorCrQuery.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate <= cutoff);
                 }
 
                 if (branchId.HasValue && branchId.Value > 0)
@@ -1255,10 +1261,7 @@ namespace Bhisi.Api.Controllers
         private async Task<ActionResult<DaybookBatchResponseDto>> BuildDaybookBatchCoreAsync(DateTime date, DateTime? toDate, int? branchId, string? voucherStatus, bool isLegacyMode)
         {
             DateTime rangeStart = DateTime.SpecifyKind(date.Date, DateTimeKind.Unspecified);
-            var sessionCutoffEnd = User?.Identity?.IsAuthenticated == true ? User.ResolveSessionCutoffEnd(Request) : null;
-            DateTime rangeEnd = User?.Identity?.IsAuthenticated == true
-                ? User.ResolveSessionRangeEnd(toDate, date, Request)
-                : DateTime.SpecifyKind(toDate.HasValue ? toDate.Value.Date.AddDays(1).AddTicks(-1) : date.Date.AddDays(1).AddTicks(-1), DateTimeKind.Unspecified);
+            DateTime rangeEnd = ResolveExplicitDaybookRangeEnd(rangeStart, toDate);
             string statusFilter = (voucherStatus ?? "approved").Trim().ToLower();
 
             // Load ledgers once
@@ -1291,13 +1294,6 @@ namespace Bhisi.Api.Controllers
                 {
                     priorDrQuery = priorDrQuery.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate >= fyBaseline.BaselineStartDate.Value);
                     priorCrQuery = priorCrQuery.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate >= fyBaseline.BaselineStartDate.Value);
-                }
-
-                if (sessionCutoffEnd.HasValue)
-                {
-                    var cutoff = sessionCutoffEnd.Value;
-                    priorDrQuery = priorDrQuery.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate <= cutoff);
-                    priorCrQuery = priorCrQuery.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate <= cutoff);
                 }
 
                 if (branchId.HasValue && branchId.Value > 0)
@@ -1802,10 +1798,7 @@ namespace Bhisi.Api.Controllers
         public async Task<ActionResult<DaybookSummaryResponseDto>> GetDaybookSummary([FromQuery] DateTime date, [FromQuery] DateTime? toDate, [FromQuery] int? branchId, [FromQuery] string? voucherStatus = "approved")
         {
             DateTime startDate = DateTime.SpecifyKind(date.Date, DateTimeKind.Unspecified);
-            var sessionCutoffEnd = User?.Identity?.IsAuthenticated == true ? User.ResolveSessionCutoffEnd(Request) : null;
-            DateTime endDate = User?.Identity?.IsAuthenticated == true
-                ? User.ResolveSessionRangeEnd(toDate, date, Request)
-                : DateTime.SpecifyKind(toDate.HasValue ? toDate.Value.Date.AddDays(1).AddTicks(-1) : date.Date.AddDays(1).AddTicks(-1), DateTimeKind.Unspecified);
+            DateTime endDate = ResolveExplicitDaybookRangeEnd(startDate, toDate);
             string statusFilter = (voucherStatus ?? "approved").Trim().ToLower();
 
             var ledgers = await _context.Ledgers.AsNoTracking().Include(l => l.AccountGroup).ToListAsync();
@@ -1838,13 +1831,6 @@ namespace Bhisi.Api.Controllers
                 {
                     priorDrQuery = priorDrQuery.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate >= fyBaseline.BaselineStartDate.Value);
                     priorCrQuery = priorCrQuery.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate >= fyBaseline.BaselineStartDate.Value);
-                }
-
-                if (sessionCutoffEnd.HasValue)
-                {
-                    var cutoff = sessionCutoffEnd.Value;
-                    priorDrQuery = priorDrQuery.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate <= cutoff);
-                    priorCrQuery = priorCrQuery.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate <= cutoff);
                 }
 
                 if (branchId.HasValue && branchId.Value > 0)
@@ -2175,10 +2161,7 @@ namespace Bhisi.Api.Controllers
         public async Task<ActionResult<DaybookSummaryBatchResponseDto>> GetDaybookSummaryBatch([FromQuery] DateTime date, [FromQuery] DateTime? toDate, [FromQuery] int? branchId, [FromQuery] string? voucherStatus = "approved")
         {
             DateTime rangeStart = DateTime.SpecifyKind(date.Date, DateTimeKind.Unspecified);
-            var sessionCutoffEnd = User?.Identity?.IsAuthenticated == true ? User.ResolveSessionCutoffEnd(Request) : null;
-            DateTime rangeEnd = User?.Identity?.IsAuthenticated == true
-                ? User.ResolveSessionRangeEnd(toDate, date, Request)
-                : DateTime.SpecifyKind(toDate.HasValue ? toDate.Value.Date.AddDays(1).AddTicks(-1) : date.Date.AddDays(1).AddTicks(-1), DateTimeKind.Unspecified);
+            DateTime rangeEnd = ResolveExplicitDaybookRangeEnd(rangeStart, toDate);
             string statusFilter = (voucherStatus ?? "approved").Trim().ToLower();
 
             var ledgers = await _context.Ledgers.AsNoTracking().Include(l => l.AccountGroup).ToListAsync();
@@ -2211,13 +2194,6 @@ namespace Bhisi.Api.Controllers
                 {
                     priorDrQuery = priorDrQuery.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate >= fyBaseline.BaselineStartDate.Value);
                     priorCrQuery = priorCrQuery.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate >= fyBaseline.BaselineStartDate.Value);
-                }
-
-                if (sessionCutoffEnd.HasValue)
-                {
-                    var cutoff = sessionCutoffEnd.Value;
-                    priorDrQuery = priorDrQuery.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate <= cutoff);
-                    priorCrQuery = priorCrQuery.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate <= cutoff);
                 }
 
                 if (branchId.HasValue && branchId.Value > 0)
@@ -2608,7 +2584,7 @@ namespace Bhisi.Api.Controllers
             var groups = await _context.AccountGroups.AsNoTracking().ToListAsync();
             var ledgers = await _context.Ledgers.AsNoTracking().ToListAsync();
             string targetNature = NormalizeNature(nature);
-            toDate = User?.Identity?.IsAuthenticated == true ? User.ClampToSessionDate(toDate, Request) : toDate;
+            toDate = User?.Identity?.IsAuthenticated == true ? User.ResolveReportDate(toDate, Request) : toDate;
 
             DateTime? refDate = (toDate.HasValue && fromDate.HasValue && fromDate.Value.Date < toDate.Value.Date && fromDate.Value.Month == 3 && fromDate.Value.Day == 31)
                 ? toDate
@@ -3010,7 +2986,7 @@ namespace Bhisi.Api.Controllers
             [FromQuery] bool includeAuditMeta = false)
         {
             branchId = User?.Identity?.IsAuthenticated == true ? User.ResolveOptionalBranchId(branchId) : branchId;
-            toDate = User?.Identity?.IsAuthenticated == true ? User.ClampToSessionDate(toDate, Request) : toDate;
+            toDate = User?.Identity?.IsAuthenticated == true ? User.ResolveReportDate(toDate, Request) : toDate;
             var dto = new ProfitAndLossDto();
 
             DateTime? pnlRefDate = (toDate.HasValue && fromDate.HasValue && fromDate.Value.Date < toDate.Value.Date && fromDate.Value.Month == 3 && fromDate.Value.Day == 31)
@@ -3271,7 +3247,7 @@ namespace Bhisi.Api.Controllers
         {
             // Strictly read-only: NEVER trigger Deadstock or any other OB write/sync during GET Balance Sheet.
             branchId = User?.Identity?.IsAuthenticated == true ? User.ResolveOptionalBranchId(branchId) : branchId;
-            toDate = User?.Identity?.IsAuthenticated == true ? User.ClampToSessionDate(toDate, Request) : toDate;
+            toDate = User?.Identity?.IsAuthenticated == true ? User.ResolveReportDate(toDate, Request) : toDate;
 
             var dto = new BalanceSheetDto();
 
@@ -3830,7 +3806,7 @@ namespace Bhisi.Api.Controllers
             var ledger = await _context.Ledgers.FindAsync(ledgerId);
             if (ledger == null) return NotFound();
 
-            toDate = User?.Identity?.IsAuthenticated == true ? User.ClampToSessionDate(toDate, Request) : toDate;
+            toDate = User?.Identity?.IsAuthenticated == true ? User.ResolveReportDate(toDate, Request) : toDate;
 
             var dto = new GeneralLedgerDto
             {
@@ -4195,10 +4171,7 @@ namespace Bhisi.Api.Controllers
         public async Task<ActionResult<CashBookBatchResponseDto>> GetCashBookBatch([FromQuery] DateTime date, [FromQuery] DateTime? toDate, [FromQuery] int? branchId, [FromQuery] string? bookMode = "Cash", [FromQuery] int? bankLedgerId = null)
         {
             DateTime rangeStart = DateTime.SpecifyKind(date.Date, DateTimeKind.Unspecified);
-            var sessionCutoffEnd = User?.Identity?.IsAuthenticated == true ? User.ResolveSessionCutoffEnd(Request) : null;
-            DateTime rangeEnd = User?.Identity?.IsAuthenticated == true
-                ? User.ResolveSessionRangeEnd(toDate, date, Request)
-                : DateTime.SpecifyKind(toDate.HasValue ? toDate.Value.Date.AddDays(1).AddTicks(-1) : date.Date.AddDays(1).AddTicks(-1), DateTimeKind.Unspecified);
+            DateTime rangeEnd = User.ResolveReportRangeEnd(toDate, date, Request);
 
             var ledgers = await _context.Ledgers.AsNoTracking().Include(l => l.AccountGroup).ToListAsync();
             var targetLedgerIds = await ResolveBookTargetLedgerIdsAsync(ledgers, branchId, bookMode, bankLedgerId);
@@ -4228,13 +4201,6 @@ namespace Bhisi.Api.Controllers
                 {
                     priorDrQuery = priorDrQuery.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate >= fyBaseline.BaselineStartDate.Value);
                     priorCrQuery = priorCrQuery.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate >= fyBaseline.BaselineStartDate.Value);
-                }
-
-                if (sessionCutoffEnd.HasValue)
-                {
-                    var cutoff = sessionCutoffEnd.Value;
-                    priorDrQuery = priorDrQuery.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate <= cutoff);
-                    priorCrQuery = priorCrQuery.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate <= cutoff);
                 }
 
                 if (branchId.HasValue && branchId.Value > 0)
@@ -4354,10 +4320,7 @@ namespace Bhisi.Api.Controllers
         public async Task<ActionResult<CashBookResponseDto>> GetCashBook([FromQuery] DateTime date, [FromQuery] DateTime? toDate, [FromQuery] int? branchId, [FromQuery] string? bookMode = "Cash", [FromQuery] int? bankLedgerId = null)
         {
             DateTime startDate = DateTime.SpecifyKind(date.Date, DateTimeKind.Unspecified);
-            var sessionCutoffEnd = User?.Identity?.IsAuthenticated == true ? User.ResolveSessionCutoffEnd(Request) : null;
-            DateTime endDate = User?.Identity?.IsAuthenticated == true
-                ? User.ResolveSessionRangeEnd(toDate, date, Request)
-                : DateTime.SpecifyKind(toDate.HasValue ? toDate.Value.Date.AddDays(1).AddTicks(-1) : date.Date.AddDays(1).AddTicks(-1), DateTimeKind.Unspecified);
+            DateTime endDate = User.ResolveReportRangeEnd(toDate, date, Request);
 
             var ledgers = await _context.Ledgers.AsNoTracking().Include(l => l.AccountGroup).ToListAsync();
             var targetLedgerIds = await ResolveBookTargetLedgerIdsAsync(ledgers, branchId, bookMode, bankLedgerId);
@@ -4387,13 +4350,6 @@ namespace Bhisi.Api.Controllers
                 {
                     priorDrQuery = priorDrQuery.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate >= fyBaseline.BaselineStartDate.Value);
                     priorCrQuery = priorCrQuery.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate >= fyBaseline.BaselineStartDate.Value);
-                }
-
-                if (sessionCutoffEnd.HasValue)
-                {
-                    var cutoff = sessionCutoffEnd.Value;
-                    priorDrQuery = priorDrQuery.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate <= cutoff);
-                    priorCrQuery = priorCrQuery.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate <= cutoff);
                 }
 
                 if (branchId.HasValue && branchId.Value > 0)
@@ -4482,8 +4438,8 @@ namespace Bhisi.Api.Controllers
         [HttpGet("MemberBalances")]
         public async Task<ActionResult<IEnumerable<MemberBalanceReportDto>>> GetMemberBalances([FromQuery] int ledgerId, [FromQuery] DateTime? asOfDate, [FromQuery] int? branchId)
         {
-            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
-            asOfDate = User.ClampToSessionDate(asOfDate, Request);
+            asOfDate = User.ResolveReportDate(asOfDate, Request);
+            var sessionCutoffEnd = User.ResolveReportCutoffEnd(asOfDate, Request);
 
             var targetLedger = await _context.Ledgers.FindAsync(ledgerId);
             bool isShareLedger = targetLedger != null && (
@@ -4623,7 +4579,7 @@ namespace Bhisi.Api.Controllers
         [HttpGet("LoanDisbursementRegister")]
         public async Task<ActionResult<IEnumerable<LoanDisbursementRegisterDto>>> GetLoanDisbursementRegister([FromQuery] DateTime? fromDate, [FromQuery] DateTime? toDate, [FromQuery] int? branchId)
         {
-            toDate = User?.Identity?.IsAuthenticated == true ? User.ClampToSessionDate(toDate, Request) : toDate;
+            toDate = UserContextExtensions.ResolveReportUpperBoundToday(toDate);
 
             var query = _context.LoanDisbursements
                 .Include(d => d.Voucher)
@@ -4698,7 +4654,7 @@ namespace Bhisi.Api.Controllers
         [HttpGet("LoanCollectionRegister")]
         public async Task<ActionResult<IEnumerable<LoanCollectionRegisterDto>>> GetLoanCollectionRegister([FromQuery] DateTime? fromDate, [FromQuery] DateTime? toDate, [FromQuery] int? branchId)
         {
-            toDate = User?.Identity?.IsAuthenticated == true ? User.ClampToSessionDate(toDate, Request) : toDate;
+            toDate = UserContextExtensions.ResolveReportUpperBoundToday(toDate);
 
             var query = _context.LoanCollections
                 .Include(c => c.Voucher)
@@ -4802,13 +4758,6 @@ namespace Bhisi.Api.Controllers
 
                 if (loanAccount == null) return NotFound("Loan Account not found");
 
-                var sessionDate = User?.Identity?.IsAuthenticated == true ? User.GetSessionBusinessDate(Request) : null;
-                var sessionCutoffEnd = User?.Identity?.IsAuthenticated == true ? User.ResolveSessionCutoffEnd(Request) : null;
-                if (sessionCutoffEnd.HasValue && (loanAccount.LoanDisbursementDate ?? loanAccount.OpeningDate) > sessionCutoffEnd.Value)
-                {
-                    return NotFound("Loan Account not found");
-                }
-
                 // Branch isolation guard: non-HO branch users can only inspect their own branch's loan ledger
                 if (User?.Identity?.IsAuthenticated == true && loanAccount.BranchID > 0 && !User.CanAccessBranch(loanAccount.BranchID))
                 {
@@ -4816,8 +4765,12 @@ namespace Bhisi.Api.Controllers
                 }
 
                 DateTime fromDateStart = fromDate.Date;
-                DateTime toDateStart = (sessionDate.HasValue && toDate.Date > sessionDate.Value) ? sessionDate.Value : toDate.Date;
+                DateTime toDateStart = (User?.Identity?.IsAuthenticated == true ? User.ResolveReportDate(toDate, Request) : null)
+                    ?? (toDate.Year >= 1900 ? toDate.Date : DateTime.Today);
                 DateTime toDateEnd = toDateStart.AddDays(1).AddTicks(-1);
+                DateTime? sessionCutoffEnd = (User?.Identity?.IsAuthenticated == true || toDateStart < DateTime.Today)
+                    ? DateTime.SpecifyKind(toDateEnd, DateTimeKind.Unspecified)
+                    : null;
 
                 var cust = loanAccount.Customer;
                 var mem = loanAccount.Member;
@@ -5912,10 +5865,84 @@ namespace Bhisi.Api.Controllers
             }
         }
 
+        private async Task<(List<int> ShareCapIds, List<int> DivPayIds)> GetCachedShareAndDividendLedgerIdsAsync(
+            AppDbContext db,
+            System.Threading.CancellationToken ct = default)
+        {
+            const string cacheKey = "c360_share_and_div_ledger_ids_v1";
+            if (_cache.TryGetValue(cacheKey, out (List<int> ShareCapIds, List<int> DivPayIds) cached))
+            {
+                return cached;
+            }
+
+            var ledgers = await db.Ledgers
+                .AsNoTracking()
+                .Select(l => new { l.LedgerID, l.AccountType, l.LedgerName })
+                .ToListAsync(ct);
+
+            var shareIds = ledgers
+                .Where(l =>
+                    l.AccountType == "Share Capital" ||
+                    (l.LedgerName != null && (
+                        l.LedgerName.Contains("भाग") ||
+                        l.LedgerName.Contains("शेअर्स") ||
+                        l.LedgerName.Contains("share", StringComparison.OrdinalIgnoreCase))))
+                .Select(l => l.LedgerID)
+                .ToList();
+
+            var divIds = ledgers
+                .Where(l =>
+                    l.AccountType == "Dividend Payable" ||
+                    (l.LedgerName != null && (
+                        l.LedgerName.Contains("लाभांश") ||
+                        l.LedgerName.Contains("डिव्हीडंड") ||
+                        l.LedgerName.Contains("dividend", StringComparison.OrdinalIgnoreCase))))
+                .Select(l => l.LedgerID)
+                .ToList();
+
+            var result = (shareIds, divIds);
+            _cache.Set(cacheKey, result, TimeSpan.FromMinutes(10));
+            return result;
+        }
+
+        // GET: api/Reports/Customer360/{customerId}/transactions or api/Reports/Member360/{memberId}/transactions
+        [HttpGet("Member360/{memberId}/transactions")]
+        [HttpGet("Customer360/{customerId}/transactions")]
+        public async Task<ActionResult<List<RecentTransactionDto>>> GetMember360RecentTransactions(
+            int? memberId,
+            int? customerId,
+            [FromQuery] string? cifNo = null,
+            [FromQuery] DateTime? asOfDate = null,
+            [FromQuery] bool refresh = false,
+            System.Threading.CancellationToken cancellationToken = default)
+        {
+            var fullRes = await GetMember360(memberId, customerId, cifNo, asOfDate, refresh, includeTransactions: true, cancellationToken: cancellationToken);
+            if (fullRes.Result is ObjectResult objRes)
+            {
+                if (objRes.Value is Member360Dto dto)
+                {
+                    return Ok(dto.RecentTransactions ?? new List<RecentTransactionDto>());
+                }
+                return StatusCode(objRes.StatusCode ?? 500, objRes.Value);
+            }
+            if (fullRes.Result != null)
+            {
+                return fullRes.Result;
+            }
+            return Ok(fullRes.Value?.RecentTransactions ?? new List<RecentTransactionDto>());
+        }
+
         // GET: api/Reports/Member360/{memberId} or api/Reports/Customer360/{customerId}
         [HttpGet("Member360/{memberId}")]
         [HttpGet("Customer360/{customerId}")]
-        public async Task<ActionResult<Member360Dto>> GetMember360(int? memberId, int? customerId, [FromQuery] string? cifNo = null, [FromQuery] DateTime? asOfDate = null, [FromQuery] bool refresh = false)
+        public async Task<ActionResult<Member360Dto>> GetMember360(
+            int? memberId,
+            int? customerId,
+            [FromQuery] string? cifNo = null,
+            [FromQuery] DateTime? asOfDate = null,
+            [FromQuery] bool refresh = false,
+            [FromQuery] bool includeTransactions = true,
+            System.Threading.CancellationToken cancellationToken = default)
         {
             try
             {
@@ -5939,11 +5966,21 @@ namespace Bhisi.Api.Controllers
                     targetAsOfDate = branchBizDate.Date;
                 }
 
-                string cacheKey = $"customer_360_b{callerBranchId}_{lookupId}_{cifNo ?? ""}_{targetAsOfDate:yyyyMMdd}";
+                string fullLookupCacheKey = $"customer_360_b{callerBranchId}_{lookupId}_{cifNo ?? ""}_{targetAsOfDate:yyyyMMdd}_tx1";
+                string cacheKey = includeTransactions
+                    ? fullLookupCacheKey
+                    : $"customer_360_b{callerBranchId}_{lookupId}_{cifNo ?? ""}_{targetAsOfDate:yyyyMMdd}_tx0";
 
-                if (!refresh && _cache.TryGetValue(cacheKey, out Member360Dto? cachedDto) && cachedDto != null)
+                if (!refresh)
                 {
-                    return Ok(cachedDto);
+                    if (_cache.TryGetValue(fullLookupCacheKey, out Member360Dto? fullCachedDto) && fullCachedDto != null)
+                    {
+                        return Ok(fullCachedDto);
+                    }
+                    if (!includeTransactions && _cache.TryGetValue(cacheKey, out Member360Dto? cachedDto) && cachedDto != null)
+                    {
+                        return Ok(cachedDto);
+                    }
                 }
 
                 Customer? customer = null;
@@ -5951,10 +5988,10 @@ namespace Bhisi.Api.Controllers
 
                 if (!string.IsNullOrWhiteSpace(cifNo))
                 {
-                    customer = await _context.Customers.AsNoTracking().Include(c => c.Branch).FirstOrDefaultAsync(c => c.CIFNo == cifNo.Trim());
+                    customer = await _context.Customers.AsNoTracking().Include(c => c.Branch).FirstOrDefaultAsync(c => c.CIFNo == cifNo.Trim(), cancellationToken);
                     if (customer != null)
                     {
-                        member = await _context.Members.AsNoTracking().Include(m => m.Customer).Include(m => m.Branch).FirstOrDefaultAsync(m => m.CustomerID == customer.CustomerID && !m.IsDeleted);
+                        member = await _context.Members.AsNoTracking().Include(m => m.Customer).Include(m => m.Branch).FirstOrDefaultAsync(m => m.CustomerID == customer.CustomerID && !m.IsDeleted, cancellationToken);
                     }
                 }
                 else
@@ -5962,18 +5999,18 @@ namespace Bhisi.Api.Controllers
                     if (lookupId <= 0) return BadRequest("वैध खातेदार आयडी आवश्यक आहे.");
 
                     // 1. Prioritize CustomerID lookup (Customer-ID-First architecture)
-                    customer = await _context.Customers.AsNoTracking().Include(c => c.Branch).FirstOrDefaultAsync(c => c.CustomerID == lookupId);
+                    customer = await _context.Customers.AsNoTracking().Include(c => c.Branch).FirstOrDefaultAsync(c => c.CustomerID == lookupId, cancellationToken);
                     if (customer != null)
                     {
-                        member = await _context.Members.AsNoTracking().Include(m => m.Customer).Include(m => m.Branch).FirstOrDefaultAsync(m => m.CustomerID == customer.CustomerID && !m.IsDeleted);
+                        member = await _context.Members.AsNoTracking().Include(m => m.Customer).Include(m => m.Branch).FirstOrDefaultAsync(m => m.CustomerID == customer.CustomerID && !m.IsDeleted, cancellationToken);
                     }
                     else
                     {
                         // 2. Fallback to MemberID lookup only if no customer matches lookupId
-                        member = await _context.Members.AsNoTracking().Include(m => m.Customer).Include(m => m.Branch).FirstOrDefaultAsync(m => m.MemberID == lookupId && !m.IsDeleted);
+                        member = await _context.Members.AsNoTracking().Include(m => m.Customer).Include(m => m.Branch).FirstOrDefaultAsync(m => m.MemberID == lookupId && !m.IsDeleted, cancellationToken);
                         if (member?.CustomerID != null)
                         {
-                            customer = await _context.Customers.AsNoTracking().Include(c => c.Branch).FirstOrDefaultAsync(c => c.CustomerID == member.CustomerID.Value);
+                            customer = await _context.Customers.AsNoTracking().Include(c => c.Branch).FirstOrDefaultAsync(c => c.CustomerID == member.CustomerID.Value, cancellationToken);
                         }
                     }
                 }
@@ -5992,22 +6029,44 @@ namespace Bhisi.Api.Controllers
                 int? targetCustId = customer?.CustomerID ?? member?.CustomerID;
                 int? targetMemId = member?.MemberID;
                 string? targetCifNo = customer?.CIFNo ?? member?.Customer?.CIFNo;
-                string canonicalCacheKey = $"customer_360_b{callerBranchId}_cust_{targetCustId ?? 0}_mem_{targetMemId ?? 0}_{targetAsOfDate:yyyyMMdd}";
+                string fullCanonicalCacheKey = $"customer_360_b{callerBranchId}_cust_{targetCustId ?? 0}_mem_{targetMemId ?? 0}_{targetAsOfDate:yyyyMMdd}_tx1";
+                string canonicalCacheKey = includeTransactions
+                    ? fullCanonicalCacheKey
+                    : $"customer_360_b{callerBranchId}_cust_{targetCustId ?? 0}_mem_{targetMemId ?? 0}_{targetAsOfDate:yyyyMMdd}_tx0";
 
-                if (!refresh && _cache.TryGetValue(canonicalCacheKey, out Member360Dto? canonicalCachedDto) && canonicalCachedDto != null)
+                if (!refresh)
                 {
-                    return Ok(canonicalCachedDto);
+                    if (_cache.TryGetValue(fullCanonicalCacheKey, out Member360Dto? fullCanonicalCached) && fullCanonicalCached != null)
+                    {
+                        return Ok(fullCanonicalCached);
+                    }
+                    if (!includeTransactions && _cache.TryGetValue(canonicalCacheKey, out Member360Dto? canonicalCachedDto) && canonicalCachedDto != null)
+                    {
+                        return Ok(canonicalCachedDto);
+                    }
                 }
 
                 string branchName = customer?.Branch?.BranchName ?? member?.Branch?.BranchName ?? "Main Branch";
                 var scopeFactory = HttpContext?.RequestServices?.GetService<IServiceScopeFactory>();
 
+                // Cap concurrent SQL connections to at most 2 per Customer360 request (prevents SQL Connection Pool Exhaustion under multi-user load!)
+                using var dbThrottle = new System.Threading.SemaphoreSlim(2, 2);
+
                 async Task<T> RunScopedAsync<T>(Func<AppDbContext, Task<T>> work)
                 {
                     if (scopeFactory == null) return await work(_context);
-                    using var scope = scopeFactory.CreateScope();
-                    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-                    return await work(db);
+                    await dbThrottle.WaitAsync(cancellationToken);
+                    try
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        using var scope = scopeFactory.CreateScope();
+                        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                        return await work(db);
+                    }
+                    finally
+                    {
+                        dbThrottle.Release();
+                    }
                 }
 
                 static bool IsSavingCreditTx(string? txType)
@@ -6030,7 +6089,7 @@ namespace Bhisi.Api.Controllers
                     return isCredit ? "जमा (Deposit)" : "नावे (Withdrawal)";
                 }
 
-                // Parallel fan-out across all 9 independent portfolio & risk modules (~2 parallel SQL RTTs)
+                // Throttled parallel fan-out across portfolio & risk modules (max 2 concurrent SQL connections)
                 var savingsTask = RunScopedAsync(async db =>
                 {
                     if (!targetCustId.HasValue)
@@ -6051,7 +6110,7 @@ namespace Bhisi.Api.Controllers
                             s.OpeningDate,
                             s.LienAmount
                         })
-                        .ToListAsync();
+                        .ToListAsync(cancellationToken);
 
                     var accNoMap = accs.ToDictionary(a => a.SavingAccountID, a => a.AccountNo ?? "");
                     var rows = accs.Select(s =>
@@ -6079,33 +6138,49 @@ namespace Bhisi.Api.Controllers
                     if (accs.Count > 0)
                     {
                         var ids = accs.Select(s => s.SavingAccountID).ToList();
-                        var rawTxs = await db.SavingTransactions
-                            .AsNoTracking()
-                            .Where(st => ids.Contains(st.SavingAccountID))
-                            .OrderByDescending(st => st.TransactionDate)
-                            .ThenByDescending(st => st.TransactionID)
-                            .Take(20)
-                            .Select(st => new { st.SavingAccountID, st.TransactionDate, st.TransactionType, st.Amount, st.VoucherNo })
-                            .ToListAsync();
-
-                        if (rawTxs.Count > 0)
+                        if (includeTransactions)
                         {
-                            lastDate = rawTxs[0].TransactionDate.ToString("yyyy-MM-dd");
-                            foreach (var tx in rawTxs)
+                            var rawTxs = await db.SavingTransactions
+                                .AsNoTracking()
+                                .Where(st => ids.Contains(st.SavingAccountID))
+                                .OrderByDescending(st => st.TransactionDate)
+                                .ThenByDescending(st => st.TransactionID)
+                                .Take(20)
+                                .Select(st => new { st.SavingAccountID, st.TransactionDate, st.TransactionType, st.Amount, st.VoucherNo })
+                                .ToListAsync(cancellationToken);
+
+                            if (rawTxs.Count > 0)
                             {
-                                bool isCr = IsSavingCreditTx(tx.TransactionType);
-                                txs.Add(new RecentTransactionDto
+                                lastDate = rawTxs[0].TransactionDate.ToString("yyyy-MM-dd");
+                                foreach (var tx in rawTxs)
                                 {
-                                    Date = tx.TransactionDate.ToString("yyyy-MM-dd HH:mm"),
-                                    Module = "बचत ठेव (Saving)",
-                                    ModuleKey = "savings",
-                                    TransactionType = FormatSavingTxLabel(tx.TransactionType, isCr),
-                                    IsCredit = isCr,
-                                    Amount = tx.Amount,
-                                    Branch = branchName,
-                                    VoucherNo = tx.VoucherNo ?? "-",
-                                    AccountNo = accNoMap.TryGetValue(tx.SavingAccountID, out var an) ? an : null
-                                });
+                                    bool isCr = IsSavingCreditTx(tx.TransactionType);
+                                    txs.Add(new RecentTransactionDto
+                                    {
+                                        Date = tx.TransactionDate.ToString("yyyy-MM-dd HH:mm"),
+                                        Module = "बचत ठेव (Saving)",
+                                        ModuleKey = "savings",
+                                        TransactionType = FormatSavingTxLabel(tx.TransactionType, isCr),
+                                        IsCredit = isCr,
+                                        Amount = tx.Amount,
+                                        Branch = branchName,
+                                        VoucherNo = tx.VoucherNo ?? "-",
+                                        AccountNo = accNoMap.TryGetValue(tx.SavingAccountID, out var an) ? an : null
+                                    });
+                                }
+                            }
+                        }
+                        else
+                        {
+                            var latestDt = await db.SavingTransactions
+                                .AsNoTracking()
+                                .Where(st => ids.Contains(st.SavingAccountID))
+                                .OrderByDescending(st => st.TransactionDate)
+                                .Select(st => (DateTime?)st.TransactionDate)
+                                .FirstOrDefaultAsync(cancellationToken);
+                            if (latestDt.HasValue)
+                            {
+                                lastDate = latestDt.Value.ToString("yyyy-MM-dd");
                             }
                         }
                     }
@@ -6128,52 +6203,148 @@ namespace Bhisi.Api.Controllers
 
                 var loansTask = RunScopedAsync(async db =>
                 {
-                    var lAccs = await db.LoanAccounts
-                        .AsNoTracking()
-                        .Include(l => l.LoanRate)
-                        .Where(l => (targetCustId != null && l.CustomerID == targetCustId) || (targetMemId != null && l.MemberID == targetMemId))
-                        .ToListAsync();
+                    var lAccs = new List<LoanAccount>();
+                    if (targetCustId.HasValue)
+                    {
+                        var byCust = await db.LoanAccounts
+                            .AsNoTracking()
+                            .Include(l => l.LoanRate)
+                            .Where(l => l.CustomerID == targetCustId.Value)
+                            .ToListAsync(cancellationToken);
+                        lAccs.AddRange(byCust);
+                    }
+                    if (targetMemId.HasValue)
+                    {
+                        var existingIds = lAccs.Select(x => x.LoanAccountID).ToHashSet();
+                        var byMem = await db.LoanAccounts
+                            .AsNoTracking()
+                            .Include(l => l.LoanRate)
+                            .Where(l => l.MemberID == targetMemId.Value && (!targetCustId.HasValue || l.CustomerID != targetCustId.Value))
+                            .ToListAsync(cancellationToken);
+                        foreach (var mLoan in byMem)
+                        {
+                            if (existingIds.Add(mLoan.LoanAccountID))
+                            {
+                                lAccs.Add(mLoan);
+                            }
+                        }
+                    }
 
                     if (lAccs.Count == 0)
                     {
                         return (
                             Accounts: lAccs,
                             Schedules: new List<LoanInstallmentSchedule>(),
-                            Collections: new List<LoanCollection>(),
-                            Disbursements: new List<(int LoanAccountID, DateTime DisbursementDate, decimal DisbursementAmount)>()
+                            FlatCollections: new List<LoanCollection>(),
+                            RecentCollections: new List<(int LoanAccountID, DateTime CollectionDate, decimal TotalAmountReceived, string? ReceiptNo, decimal FeeSum)>(),
+                            Disbursements: new List<(int LoanAccountID, DateTime DisbursementDate, decimal DisbursementAmount)>(),
+                            LastTxDate: (string?)null
                         );
                     }
 
-                    var activeIds = lAccs.Where(l => l.Status == "Active").Select(l => l.LoanAccountID).ToList();
+                    var activeLoanList = lAccs.Where(l => l.Status == "Active").ToList();
+                    var activeIds = activeLoanList.Select(l => l.LoanAccountID).ToList();
                     var allIds = lAccs.Select(l => l.LoanAccountID).ToList();
 
                     var schedules = activeIds.Count > 0
                         ? await db.LoanInstallmentSchedules
                             .AsNoTracking()
                             .Where(s => activeIds.Contains(s.LoanAccountID))
-                            .ToListAsync()
+                            .ToListAsync(cancellationToken)
                         : new List<LoanInstallmentSchedule>();
 
-                    var collections = await db.LoanCollections
-                        .AsNoTracking()
-                        .Include(c => c.Fees!)
-                        .Where(c => allIds.Contains(c.LoanAccountID))
-                        .ToListAsync();
+                    // Only active FLAT-interest loans ever use LoanCollections inside CalculateOutstandingInterest!
+                    var flatActiveIds = activeLoanList
+                        .Where(l => l.LoanRate != null &&
+                            (l.LoanRate.InterestCalculationMethod?.Contains("Flat", StringComparison.OrdinalIgnoreCase) == true ||
+                             l.LoanRate.InterestCalculationMethod?.Contains("फ्लॅट") == true))
+                        .Select(l => l.LoanAccountID)
+                        .ToList();
 
-                    var disbs = await db.LoanDisbursements
-                        .AsNoTracking()
-                        .Where(ld => allIds.Contains(ld.LoanAccountID))
-                        .OrderByDescending(ld => ld.DisbursementDate)
-                        .ThenByDescending(ld => ld.LoanDisbursementID)
-                        .Take(20)
-                        .Select(ld => new { ld.LoanAccountID, ld.DisbursementDate, ld.DisbursementAmount })
-                        .ToListAsync();
+                    var flatCollections = flatActiveIds.Count > 0
+                        ? await db.LoanCollections
+                            .AsNoTracking()
+                            .Where(c => flatActiveIds.Contains(c.LoanAccountID))
+                            .ToListAsync(cancellationToken)
+                        : new List<LoanCollection>();
+
+                    var recentCollections = new List<(int LoanAccountID, DateTime CollectionDate, decimal TotalAmountReceived, string? ReceiptNo, decimal FeeSum)>();
+                    var recentDisbs = new List<(int LoanAccountID, DateTime DisbursementDate, decimal DisbursementAmount)>();
+                    string? lastTxDate = null;
+
+                    if (includeTransactions)
+                    {
+                        var topCols = await db.LoanCollections
+                            .AsNoTracking()
+                            .Where(lc => allIds.Contains(lc.LoanAccountID))
+                            .OrderByDescending(lc => lc.CollectionDate)
+                            .ThenByDescending(lc => lc.LoanCollectionID)
+                            .Take(20)
+                            .Select(lc => new
+                            {
+                                lc.LoanAccountID,
+                                lc.CollectionDate,
+                                lc.TotalAmountReceived,
+                                lc.ReceiptNo,
+                                FeeSum = lc.Fees != null ? (lc.Fees.Sum(f => (decimal?)f.Amount) ?? 0m) : 0m
+                            })
+                            .ToListAsync(cancellationToken);
+
+                        recentCollections = topCols
+                            .Select(c => (c.LoanAccountID, c.CollectionDate, c.TotalAmountReceived, c.ReceiptNo, c.FeeSum))
+                            .ToList();
+
+                        var disbs = await db.LoanDisbursements
+                            .AsNoTracking()
+                            .Where(ld => allIds.Contains(ld.LoanAccountID))
+                            .OrderByDescending(ld => ld.DisbursementDate)
+                            .ThenByDescending(ld => ld.LoanDisbursementID)
+                            .Take(20)
+                            .Select(ld => new { ld.LoanAccountID, ld.DisbursementDate, ld.DisbursementAmount })
+                            .ToListAsync(cancellationToken);
+
+                        recentDisbs = disbs.Select(d => (d.LoanAccountID, d.DisbursementDate, d.DisbursementAmount)).ToList();
+
+                        if (recentCollections.Count > 0)
+                            lastTxDate = recentCollections[0].CollectionDate.ToString("yyyy-MM-dd");
+                        else if (recentDisbs.Count > 0)
+                            lastTxDate = recentDisbs[0].DisbursementDate.ToString("yyyy-MM-dd");
+                    }
+                    else
+                    {
+                        var latestColDt = await db.LoanCollections
+                            .AsNoTracking()
+                            .Where(lc => allIds.Contains(lc.LoanAccountID))
+                            .OrderByDescending(lc => lc.CollectionDate)
+                            .Select(lc => (DateTime?)lc.CollectionDate)
+                            .FirstOrDefaultAsync(cancellationToken);
+
+                        if (latestColDt.HasValue)
+                        {
+                            lastTxDate = latestColDt.Value.ToString("yyyy-MM-dd");
+                        }
+                        else
+                        {
+                            var latestDisbDt = await db.LoanDisbursements
+                                .AsNoTracking()
+                                .Where(ld => allIds.Contains(ld.LoanAccountID))
+                                .OrderByDescending(ld => ld.DisbursementDate)
+                                .Select(ld => (DateTime?)ld.DisbursementDate)
+                                .FirstOrDefaultAsync(cancellationToken);
+                            if (latestDisbDt.HasValue)
+                            {
+                                lastTxDate = latestDisbDt.Value.ToString("yyyy-MM-dd");
+                            }
+                        }
+                    }
 
                     return (
                         Accounts: lAccs,
                         Schedules: schedules,
-                        Collections: collections,
-                        Disbursements: disbs.Select(d => (d.LoanAccountID, d.DisbursementDate, d.DisbursementAmount)).ToList()
+                        FlatCollections: flatCollections,
+                        RecentCollections: recentCollections,
+                        Disbursements: recentDisbs,
+                        LastTxDate: lastTxDate
                     );
                 });
 
@@ -6201,7 +6372,7 @@ namespace Bhisi.Api.Controllers
                             f.LienLoanAccountNo,
                             f.LienAmount
                         })
-                        .ToListAsync();
+                        .ToListAsync(cancellationToken);
 
                     var accNoMap = list.ToDictionary(f => f.FdAccountID, f => f.AccountNo ?? "");
                     var rows = list.Select(f =>
@@ -6226,59 +6397,78 @@ namespace Bhisi.Api.Controllers
                     }).OrderByDescending(r => r.IsActive).ThenBy(r => r.MaturityDate).ToList();
 
                     var txs = new List<RecentTransactionDto>();
-                    string? lastDate = list.Count > 0 ? list.Max(f => f.OpeningDate).ToString("yyyy-MM-dd") : null;
+                    DateTime? maxOpenDt = list.Count > 0 ? list.Max(f => f.OpeningDate) : (DateTime?)null;
+                    string? lastDate = maxOpenDt?.ToString("yyyy-MM-dd");
 
                     if (list.Count > 0)
                     {
                         var ids = list.Select(f => f.FdAccountID).ToList();
-                        var rawTxs = await db.FdTransactions
-                            .AsNoTracking()
-                            .Where(ft => ids.Contains(ft.FdAccountID))
-                            .OrderByDescending(ft => ft.TransactionDate)
-                            .ThenByDescending(ft => ft.FdTransactionID)
-                            .Take(15)
-                            .Select(ft => new
-                            {
-                                ft.FdAccountID,
-                                ft.TransactionDate,
-                                ft.TransactionType,
-                                ft.DebitCredit,
-                                ft.Amount,
-                                VoucherNo = ft.Voucher != null ? ft.Voucher.VoucherNo : null
-                            })
-                            .ToListAsync();
-
-                        if (rawTxs.Count > 0)
+                        if (includeTransactions)
                         {
-                            var latestTx = rawTxs[0].TransactionDate;
-                            if (list.Count == 0 || latestTx >= list.Max(f => f.OpeningDate))
+                            var rawTxs = await db.FdTransactions
+                                .AsNoTracking()
+                                .Where(ft => ids.Contains(ft.FdAccountID))
+                                .OrderByDescending(ft => ft.TransactionDate)
+                                .ThenByDescending(ft => ft.FdTransactionID)
+                                .Take(15)
+                                .Select(ft => new
+                                {
+                                    ft.FdAccountID,
+                                    ft.TransactionDate,
+                                    ft.TransactionType,
+                                    ft.DebitCredit,
+                                    ft.Amount,
+                                    VoucherNo = ft.VoucherID > 0
+                                        ? db.Vouchers.Where(v => v.VoucherID == ft.VoucherID).Select(v => v.VoucherNo).FirstOrDefault()
+                                        : null
+                                })
+                                .ToListAsync(cancellationToken);
+
+                            if (rawTxs.Count > 0)
                             {
-                                lastDate = latestTx.ToString("yyyy-MM-dd");
+                                var latestTx = rawTxs[0].TransactionDate;
+                                if (!maxOpenDt.HasValue || latestTx >= maxOpenDt.Value)
+                                {
+                                    lastDate = latestTx.ToString("yyyy-MM-dd");
+                                }
+                                foreach (var tx in rawTxs)
+                                {
+                                    bool isCr = string.Equals(tx.DebitCredit, "Cr", StringComparison.OrdinalIgnoreCase);
+                                    string txLabel = tx.TransactionType switch
+                                    {
+                                        "Opening" => "ठेव जमा (FD Open)",
+                                        "Renewal" => "नूतनीकरण (Renewal)",
+                                        "Accrual" => "व्याज तरतूद (Accrual)",
+                                        "Payout" => "परतावा (Payout)",
+                                        "Premature_Close" => "मुदतपूर्व बंद",
+                                        _ => isCr ? $"जमा ({tx.TransactionType})" : $"नावे ({tx.TransactionType})"
+                                    };
+                                    txs.Add(new RecentTransactionDto
+                                    {
+                                        Date = tx.TransactionDate.ToString("yyyy-MM-dd HH:mm"),
+                                        Module = "मुदत ठेव (FD)",
+                                        ModuleKey = "fd",
+                                        TransactionType = txLabel,
+                                        IsCredit = isCr,
+                                        Amount = tx.Amount,
+                                        Branch = branchName,
+                                        VoucherNo = tx.VoucherNo ?? "-",
+                                        AccountNo = accNoMap.TryGetValue(tx.FdAccountID, out var an) ? an : null
+                                    });
+                                }
                             }
-                            foreach (var tx in rawTxs)
+                        }
+                        else
+                        {
+                            var latestTx = await db.FdTransactions
+                                .AsNoTracking()
+                                .Where(ft => ids.Contains(ft.FdAccountID))
+                                .OrderByDescending(ft => ft.TransactionDate)
+                                .Select(ft => (DateTime?)ft.TransactionDate)
+                                .FirstOrDefaultAsync(cancellationToken);
+                            if (latestTx.HasValue && (!maxOpenDt.HasValue || latestTx.Value >= maxOpenDt.Value))
                             {
-                                bool isCr = string.Equals(tx.DebitCredit, "Cr", StringComparison.OrdinalIgnoreCase);
-                                string txLabel = tx.TransactionType switch
-                                {
-                                    "Opening" => "ठेव जमा (FD Open)",
-                                    "Renewal" => "नूतनीकरण (Renewal)",
-                                    "Accrual" => "व्याज तरतूद (Accrual)",
-                                    "Payout" => "परतावा (Payout)",
-                                    "Premature_Close" => "मुदतपूर्व बंद",
-                                    _ => isCr ? $"जमा ({tx.TransactionType})" : $"नावे ({tx.TransactionType})"
-                                };
-                                txs.Add(new RecentTransactionDto
-                                {
-                                    Date = tx.TransactionDate.ToString("yyyy-MM-dd HH:mm"),
-                                    Module = "मुदत ठेव (FD)",
-                                    ModuleKey = "fd",
-                                    TransactionType = txLabel,
-                                    IsCredit = isCr,
-                                    Amount = tx.Amount,
-                                    Branch = branchName,
-                                    VoucherNo = tx.VoucherNo ?? "-",
-                                    AccountNo = accNoMap.TryGetValue(tx.FdAccountID, out var an) ? an : null
-                                });
+                                lastDate = latestTx.Value.ToString("yyyy-MM-dd");
                             }
                         }
                     }
@@ -6324,7 +6514,7 @@ namespace Bhisi.Api.Controllers
                             r.OpeningDate,
                             r.MaturityDate
                         })
-                        .ToListAsync();
+                        .ToListAsync(cancellationToken);
 
                     var accNoMap = list.ToDictionary(r => r.RdAccountID, r => r.AccountNo ?? "");
                     var rows = list.Select(r =>
@@ -6348,57 +6538,74 @@ namespace Bhisi.Api.Controllers
                     }).OrderByDescending(r => r.IsActive).ThenBy(r => r.MaturityDate).ToList();
 
                     var txs = new List<RecentTransactionDto>();
-                    string? lastDate = list.Count > 0 ? list.Max(r => r.OpeningDate).ToString("yyyy-MM-dd") : null;
+                    DateTime? maxOpenDt = list.Count > 0 ? list.Max(r => r.OpeningDate) : (DateTime?)null;
+                    string? lastDate = maxOpenDt?.ToString("yyyy-MM-dd");
 
                     if (list.Count > 0)
                     {
                         var ids = list.Select(r => r.RdAccountID).ToList();
-                        var rawTxs = await db.RdTransactions
-                            .AsNoTracking()
-                            .Where(rt => ids.Contains(rt.RdAccountID))
-                            .OrderByDescending(rt => rt.TransactionDate)
-                            .ThenByDescending(rt => rt.RdTransactionID)
-                            .Take(15)
-                            .Select(rt => new
-                            {
-                                rt.RdAccountID,
-                                rt.TransactionDate,
-                                rt.TransactionType,
-                                rt.DebitCredit,
-                                TotalAmt = rt.PrincipalAmount + rt.InterestAmount + rt.PenaltyAmount,
-                                VoucherNo = rt.Voucher != null ? rt.Voucher.VoucherNo : null
-                            })
-                            .ToListAsync();
-
-                        if (rawTxs.Count > 0)
+                        if (includeTransactions)
                         {
-                            var latestTx = rawTxs[0].TransactionDate;
-                            if (list.Count == 0 || latestTx >= list.Max(r => r.OpeningDate))
+                            var rawTxs = await db.RdTransactions
+                                .AsNoTracking()
+                                .Where(rt => ids.Contains(rt.RdAccountID))
+                                .OrderByDescending(rt => rt.TransactionDate)
+                                .ThenByDescending(rt => rt.RdTransactionID)
+                                .Take(15)
+                                .Select(rt => new
+                                {
+                                    rt.RdAccountID,
+                                    rt.TransactionDate,
+                                    rt.TransactionType,
+                                    rt.DebitCredit,
+                                    TotalAmt = rt.PrincipalAmount + rt.InterestAmount + rt.PenaltyAmount,
+                                    VoucherNo = rt.Voucher != null ? rt.Voucher.VoucherNo : null
+                                })
+                                .ToListAsync(cancellationToken);
+
+                            if (rawTxs.Count > 0)
                             {
-                                lastDate = latestTx.ToString("yyyy-MM-dd");
+                                var latestTx = rawTxs[0].TransactionDate;
+                                if (!maxOpenDt.HasValue || latestTx >= maxOpenDt.Value)
+                                {
+                                    lastDate = latestTx.ToString("yyyy-MM-dd");
+                                }
+                                foreach (var tx in rawTxs)
+                                {
+                                    bool isCr = string.Equals(tx.DebitCredit, "Cr", StringComparison.OrdinalIgnoreCase);
+                                    string txLabel = tx.TransactionType switch
+                                    {
+                                        "Installment" => "हप्ता जमा (RD Inst.)",
+                                        "Payout" => "परतावा (RD Payout)",
+                                        "Accrual" => "व्याज तरतूद",
+                                        _ => isCr ? $"जमा ({tx.TransactionType})" : $"नावे ({tx.TransactionType})"
+                                    };
+                                    txs.Add(new RecentTransactionDto
+                                    {
+                                        Date = tx.TransactionDate.ToString("yyyy-MM-dd HH:mm"),
+                                        Module = "आवर्ती ठेव (RD)",
+                                        ModuleKey = "rd",
+                                        TransactionType = txLabel,
+                                        IsCredit = isCr,
+                                        Amount = tx.TotalAmt,
+                                        Branch = branchName,
+                                        VoucherNo = tx.VoucherNo ?? "-",
+                                        AccountNo = accNoMap.TryGetValue(tx.RdAccountID, out var an) ? an : null
+                                    });
+                                }
                             }
-                            foreach (var tx in rawTxs)
+                        }
+                        else
+                        {
+                            var latestTx = await db.RdTransactions
+                                .AsNoTracking()
+                                .Where(rt => ids.Contains(rt.RdAccountID))
+                                .OrderByDescending(rt => rt.TransactionDate)
+                                .Select(rt => (DateTime?)rt.TransactionDate)
+                                .FirstOrDefaultAsync(cancellationToken);
+                            if (latestTx.HasValue && (!maxOpenDt.HasValue || latestTx.Value >= maxOpenDt.Value))
                             {
-                                bool isCr = string.Equals(tx.DebitCredit, "Cr", StringComparison.OrdinalIgnoreCase);
-                                string txLabel = tx.TransactionType switch
-                                {
-                                    "Installment" => "हप्ता जमा (RD Inst.)",
-                                    "Payout" => "परतावा (RD Payout)",
-                                    "Accrual" => "व्याज तरतूद",
-                                    _ => isCr ? $"जमा ({tx.TransactionType})" : $"नावे ({tx.TransactionType})"
-                                };
-                                txs.Add(new RecentTransactionDto
-                                {
-                                    Date = tx.TransactionDate.ToString("yyyy-MM-dd HH:mm"),
-                                    Module = "आवर्ती ठेव (RD)",
-                                    ModuleKey = "rd",
-                                    TransactionType = txLabel,
-                                    IsCredit = isCr,
-                                    Amount = tx.TotalAmt,
-                                    Branch = branchName,
-                                    VoucherNo = tx.VoucherNo ?? "-",
-                                    AccountNo = accNoMap.TryGetValue(tx.RdAccountID, out var an) ? an : null
-                                });
+                                lastDate = latestTx.Value.ToString("yyyy-MM-dd");
                             }
                         }
                     }
@@ -6444,7 +6651,7 @@ namespace Bhisi.Api.Controllers
                             p.LienLoanAccountNo,
                             p.LienAmount
                         })
-                        .ToListAsync();
+                        .ToListAsync(cancellationToken);
 
                     var accNoMap = pAccs.ToDictionary(p => p.PigmyAccountID, p => p.AccountNo ?? "");
                     var rows = pAccs.Select(p =>
@@ -6476,65 +6683,94 @@ namespace Bhisi.Api.Controllers
                     if (pAccs.Count > 0)
                     {
                         var ids = pAccs.Select(p => p.PigmyAccountID).ToList();
-                        var pCols = await db.PigmyCollections
-                            .AsNoTracking()
-                            .Where(pc => ids.Contains(pc.PigmyAccountId))
-                            .OrderByDescending(pc => pc.CollectionDate)
-                            .ThenByDescending(pc => pc.CollectionId)
-                            .Take(20)
-                            .Select(pc => new { pc.PigmyAccountId, pc.CollectionDate, pc.CollectionAmount, pc.ReceiptNo })
-                            .ToListAsync();
-
-                        var pTxs = await db.PigmyTransactions
-                            .AsNoTracking()
-                            .Where(pt => ids.Contains(pt.PigmyAccountID))
-                            .OrderByDescending(pt => pt.TransactionDate)
-                            .ThenByDescending(pt => pt.PigmyTransactionID)
-                            .Take(20)
-                            .Select(pt => new { pt.PigmyAccountID, pt.TransactionDate, pt.CrAmount, pt.DrAmount, pt.ReferenceId })
-                            .ToListAsync();
-
-                        DateTime? latestPigmyDate = pCols.Count > 0 ? pCols[0].CollectionDate : (DateTime?)null;
-                        if (pTxs.Count > 0 && (!latestPigmyDate.HasValue || pTxs[0].TransactionDate > latestPigmyDate.Value))
+                        if (includeTransactions)
                         {
-                            latestPigmyDate = pTxs[0].TransactionDate;
-                        }
-                        if (latestPigmyDate.HasValue)
-                        {
-                            lastDate = latestPigmyDate.Value.ToString("yyyy-MM-dd");
-                        }
+                            var pCols = await db.PigmyCollections
+                                .AsNoTracking()
+                                .Where(pc => ids.Contains(pc.PigmyAccountId))
+                                .OrderByDescending(pc => pc.CollectionDate)
+                                .ThenByDescending(pc => pc.CollectionId)
+                                .Take(20)
+                                .Select(pc => new { pc.PigmyAccountId, pc.CollectionDate, pc.CollectionAmount, pc.ReceiptNo })
+                                .ToListAsync(cancellationToken);
 
-                        foreach (var col in pCols)
-                        {
-                            txs.Add(new RecentTransactionDto
+                            var pTxs = await db.PigmyTransactions
+                                .AsNoTracking()
+                                .Where(pt => ids.Contains(pt.PigmyAccountID))
+                                .OrderByDescending(pt => pt.TransactionDate)
+                                .ThenByDescending(pt => pt.PigmyTransactionID)
+                                .Take(20)
+                                .Select(pt => new { pt.PigmyAccountID, pt.TransactionDate, pt.CrAmount, pt.DrAmount, pt.ReferenceId })
+                                .ToListAsync(cancellationToken);
+
+                            DateTime? latestPigmyDate = pCols.Count > 0 ? pCols[0].CollectionDate : (DateTime?)null;
+                            if (pTxs.Count > 0 && (!latestPigmyDate.HasValue || pTxs[0].TransactionDate > latestPigmyDate.Value))
                             {
-                                Date = col.CollectionDate.ToString("yyyy-MM-dd HH:mm"),
-                                Module = "पिग्मी ठेव (Pigmy)",
-                                ModuleKey = "pigmy",
-                                TransactionType = "जमा (Collection)",
-                                IsCredit = true,
-                                Amount = col.CollectionAmount,
-                                Branch = branchName,
-                                VoucherNo = col.ReceiptNo ?? "-",
-                                AccountNo = accNoMap.TryGetValue(col.PigmyAccountId, out var an) ? an : null
-                            });
-                        }
-
-                        foreach (var ptx in pTxs)
-                        {
-                            bool isPigmyCredit = ptx.CrAmount > 0 && ptx.DrAmount <= 0;
-                            txs.Add(new RecentTransactionDto
+                                latestPigmyDate = pTxs[0].TransactionDate;
+                            }
+                            if (latestPigmyDate.HasValue)
                             {
-                                Date = ptx.TransactionDate.ToString("yyyy-MM-dd HH:mm"),
-                                Module = "पिग्मी ठेव (Pigmy)",
-                                ModuleKey = "pigmy",
-                                TransactionType = isPigmyCredit ? "जमा (Deposit)" : "नावे / वर्ग (Withdrawal)",
-                                IsCredit = isPigmyCredit,
-                                Amount = isPigmyCredit ? ptx.CrAmount : ptx.DrAmount,
-                                Branch = branchName,
-                                VoucherNo = ptx.ReferenceId ?? "-",
-                                AccountNo = accNoMap.TryGetValue(ptx.PigmyAccountID, out var an) ? an : null
-                            });
+                                lastDate = latestPigmyDate.Value.ToString("yyyy-MM-dd");
+                            }
+
+                            foreach (var col in pCols)
+                            {
+                                txs.Add(new RecentTransactionDto
+                                {
+                                    Date = col.CollectionDate.ToString("yyyy-MM-dd HH:mm"),
+                                    Module = "पिग्मी ठेव (Pigmy)",
+                                    ModuleKey = "pigmy",
+                                    TransactionType = "जमा (Collection)",
+                                    IsCredit = true,
+                                    Amount = col.CollectionAmount,
+                                    Branch = branchName,
+                                    VoucherNo = col.ReceiptNo ?? "-",
+                                    AccountNo = accNoMap.TryGetValue(col.PigmyAccountId, out var an) ? an : null
+                                });
+                            }
+
+                            foreach (var ptx in pTxs)
+                            {
+                                bool isPigmyCredit = ptx.CrAmount > 0 && ptx.DrAmount <= 0;
+                                txs.Add(new RecentTransactionDto
+                                {
+                                    Date = ptx.TransactionDate.ToString("yyyy-MM-dd HH:mm"),
+                                    Module = "पिग्मी ठेव (Pigmy)",
+                                    ModuleKey = "pigmy",
+                                    TransactionType = isPigmyCredit ? "जमा (Deposit)" : "नावे / वर्ग (Withdrawal)",
+                                    IsCredit = isPigmyCredit,
+                                    Amount = isPigmyCredit ? ptx.CrAmount : ptx.DrAmount,
+                                    Branch = branchName,
+                                    VoucherNo = ptx.ReferenceId ?? "-",
+                                    AccountNo = accNoMap.TryGetValue(ptx.PigmyAccountID, out var an) ? an : null
+                                });
+                            }
+                        }
+                        else
+                        {
+                            var latestCol = await db.PigmyCollections
+                                .AsNoTracking()
+                                .Where(pc => ids.Contains(pc.PigmyAccountId))
+                                .OrderByDescending(pc => pc.CollectionDate)
+                                .Select(pc => (DateTime?)pc.CollectionDate)
+                                .FirstOrDefaultAsync(cancellationToken);
+
+                            var latestPtx = await db.PigmyTransactions
+                                .AsNoTracking()
+                                .Where(pt => ids.Contains(pt.PigmyAccountID))
+                                .OrderByDescending(pt => pt.TransactionDate)
+                                .Select(pt => (DateTime?)pt.TransactionDate)
+                                .FirstOrDefaultAsync(cancellationToken);
+
+                            DateTime? latestPigmyDate = latestCol;
+                            if (latestPtx.HasValue && (!latestPigmyDate.HasValue || latestPtx.Value > latestPigmyDate.Value))
+                            {
+                                latestPigmyDate = latestPtx;
+                            }
+                            if (latestPigmyDate.HasValue)
+                            {
+                                lastDate = latestPigmyDate.Value.ToString("yyyy-MM-dd");
+                            }
                         }
                     }
 
@@ -6560,60 +6796,80 @@ namespace Bhisi.Api.Controllers
                     if (!targetMemId.HasValue && !targetCustId.HasValue)
                         return (ShareCapital: 0m, ShareCount: 0, DividendPayable: 0m, Rows: new List<Member360AccountRowDto>(), Txs: new List<RecentTransactionDto>(), LastTxDate: (string?)null);
 
-                    var shRows = await db.ShareAccounts
-                        .AsNoTracking()
-                        .Where(s => (targetMemId.HasValue && s.MemberId == targetMemId.Value) || (targetCustId.HasValue && s.CustomerID == targetCustId.Value))
-                        .Select(s => new
-                        {
-                            s.ShareAccountId,
-                            s.AccountNo,
-                            s.LegacyAccountNumber,
-                            s.Status,
-                            s.TotalShareAmount,
-                            s.TotalShareCount,
-                            s.DividendPayableBalance,
-                            s.OpeningDate
-                        })
-                        .ToListAsync();
+                    var shRowsList = new List<(int ShareAccountId, string? AccountNo, string? LegacyAccountNumber, string? Status, decimal TotalShareAmount, int TotalShareCount, decimal DividendPayableBalance, DateTime OpeningDate)>();
+                    var seenShareIds = new HashSet<int>();
 
-                    var activeSh = shRows.Where(s => s.Status == "Active").ToList();
+                    if (targetCustId.HasValue)
+                    {
+                        var byCust = await db.ShareAccounts
+                            .AsNoTracking()
+                            .Where(s => s.CustomerID == targetCustId.Value)
+                            .Select(s => new { s.ShareAccountId, s.AccountNo, s.LegacyAccountNumber, s.Status, s.TotalShareAmount, s.TotalShareCount, s.DividendPayableBalance, s.OpeningDate })
+                            .ToListAsync(cancellationToken);
+                        foreach (var s in byCust)
+                        {
+                            if (seenShareIds.Add(s.ShareAccountId))
+                                shRowsList.Add((s.ShareAccountId, s.AccountNo, s.LegacyAccountNumber, s.Status, s.TotalShareAmount, s.TotalShareCount, s.DividendPayableBalance, s.OpeningDate));
+                        }
+                    }
+
+                    if (targetMemId.HasValue)
+                    {
+                        var byMem = await db.ShareAccounts
+                            .AsNoTracking()
+                            .Where(s => s.MemberId == targetMemId.Value)
+                            .Select(s => new { s.ShareAccountId, s.AccountNo, s.LegacyAccountNumber, s.Status, s.TotalShareAmount, s.TotalShareCount, s.DividendPayableBalance, s.OpeningDate })
+                            .ToListAsync(cancellationToken);
+                        foreach (var s in byMem)
+                        {
+                            if (seenShareIds.Add(s.ShareAccountId))
+                                shRowsList.Add((s.ShareAccountId, s.AccountNo, s.LegacyAccountNumber, s.Status, s.TotalShareAmount, s.TotalShareCount, s.DividendPayableBalance, s.OpeningDate));
+                        }
+                    }
+
+                    var activeSh = shRowsList.Where(s => s.Status == "Active").ToList();
                     decimal cap = activeSh.Sum(s => s.TotalShareAmount);
                     int shCount = activeSh.Sum(s => s.TotalShareCount);
-                    decimal divPayable = shRows.Sum(s => s.DividendPayableBalance);
+                    decimal divPayable = shRowsList.Sum(s => s.DividendPayableBalance);
 
-                    if (cap == 0 && shRows.Count > 0)
+                    if (cap == 0 && shRowsList.Count > 0)
                     {
-                        cap = shRows[0].TotalShareAmount;
-                        shCount = shRows[0].TotalShareCount;
-                    }
-                    if (cap == 0 && targetMemId.HasValue)
-                    {
-                        cap = await db.MemberOpeningBalances
-                            .AsNoTracking()
-                            .Where(ob => ob.MemberID == targetMemId.Value && ob.Ledger != null && (
-                                ob.Ledger.AccountType == "Share Capital" ||
-                                ob.Ledger.LedgerName.Contains("भाग") ||
-                                ob.Ledger.LedgerName.Contains("शेअर्स") ||
-                                ob.Ledger.LedgerName.ToLower().Contains("share")))
-                            .SumAsync(ob => (decimal?)ob.Amount) ?? 0m;
+                        cap = shRowsList[0].TotalShareAmount;
+                        shCount = shRowsList[0].TotalShareCount;
                     }
 
-                    // Also check MemberOpeningBalances for Dividend Payable if ShareAccount.DividendPayableBalance is 0
-                    if (divPayable == 0m && (targetMemId.HasValue || targetCustId.HasValue))
+                    if ((cap == 0m && targetMemId.HasValue) || (divPayable == 0m && (targetMemId.HasValue || targetCustId.HasValue)))
                     {
-                        divPayable = await db.MemberOpeningBalances
-                            .AsNoTracking()
-                            .Where(ob =>
-                                ((targetCustId.HasValue && ob.CustomerID == targetCustId.Value) ||
-                                 (targetMemId.HasValue && ob.MemberID == targetMemId.Value)) &&
-                                ob.Ledger != null &&
-                                (ob.Ledger.AccountType == "Dividend Payable" ||
-                                 ob.Ledger.LedgerName.Contains("लाभांश") ||
-                                 ob.Ledger.LedgerName.Contains("डिव्हीडंड")))
-                            .SumAsync(ob => (decimal?)ob.Amount) ?? 0m;
+                        var (shareLedgerIds, divLedgerIds) = await GetCachedShareAndDividendLedgerIdsAsync(db, cancellationToken);
+
+                        if (cap == 0m && targetMemId.HasValue && shareLedgerIds.Count > 0)
+                        {
+                            cap = await db.MemberOpeningBalances
+                                .AsNoTracking()
+                                .Where(ob => ob.MemberID == targetMemId.Value && shareLedgerIds.Contains(ob.LedgerID))
+                                .SumAsync(ob => (decimal?)ob.Amount, cancellationToken) ?? 0m;
+                        }
+
+                        if (divPayable == 0m && divLedgerIds.Count > 0)
+                        {
+                            if (targetCustId.HasValue)
+                            {
+                                divPayable = await db.MemberOpeningBalances
+                                    .AsNoTracking()
+                                    .Where(ob => ob.CustomerID == targetCustId.Value && divLedgerIds.Contains(ob.LedgerID))
+                                    .SumAsync(ob => (decimal?)ob.Amount, cancellationToken) ?? 0m;
+                            }
+                            if (divPayable == 0m && targetMemId.HasValue)
+                            {
+                                divPayable = await db.MemberOpeningBalances
+                                    .AsNoTracking()
+                                    .Where(ob => ob.MemberID == targetMemId.Value && divLedgerIds.Contains(ob.LedgerID))
+                                    .SumAsync(ob => (decimal?)ob.Amount, cancellationToken) ?? 0m;
+                            }
+                        }
                     }
 
-                    var rows = shRows.Select(s => new Member360AccountRowDto
+                    var rows = shRowsList.Select(s => new Member360AccountRowDto
                     {
                         AccountId = s.ShareAccountId,
                         AccountNo = s.AccountNo ?? "",
@@ -6628,52 +6884,68 @@ namespace Bhisi.Api.Controllers
                     }).ToList();
 
                     var txs = new List<RecentTransactionDto>();
-                    string? lastDate = shRows.Count > 0 ? shRows.Max(s => s.OpeningDate).ToString("yyyy-MM-dd") : null;
-                    if (shRows.Count > 0)
+                    string? lastDate = shRowsList.Count > 0 ? shRowsList.Max(s => s.OpeningDate).ToString("yyyy-MM-dd") : null;
+                    if (shRowsList.Count > 0)
                     {
-                        var shIds = shRows.Select(s => s.ShareAccountId).ToList();
-                        var accNoMap = shRows.ToDictionary(s => s.ShareAccountId, s => s.AccountNo ?? "");
-                        var rawShTxs = await db.ShareTransactions
-                            .AsNoTracking()
-                            .Where(st => shIds.Contains(st.ShareAccountId))
-                            .OrderByDescending(st => st.TransactionDate)
-                            .ThenByDescending(st => st.TransactionId)
-                            .Take(10)
-                            .Select(st => new
-                            {
-                                st.ShareAccountId,
-                                st.TransactionDate,
-                                st.TransactionType,
-                                st.Amount,
-                                st.NumberOfShares,
-                                VoucherNo = st.Voucher != null ? st.Voucher.VoucherNo : null
-                            })
-                            .ToListAsync();
-
-                        if (rawShTxs.Count > 0)
+                        var shIds = shRowsList.Select(s => s.ShareAccountId).ToList();
+                        if (includeTransactions)
                         {
-                            lastDate = rawShTxs[0].TransactionDate.ToString("yyyy-MM-dd");
-                            foreach (var stx in rawShTxs)
-                            {
-                                string tt = (stx.TransactionType ?? "").ToLowerInvariant();
-                                bool isCr = !tt.Contains("refund") && !tt.Contains("withdraw") && !tt.Contains("transfer_out");
-                                string label = tt.Contains("refund") || tt.Contains("withdraw")
-                                    ? $"शेअर परतावा ({stx.NumberOfShares})"
-                                    : tt.Contains("transfer")
-                                        ? $"शेअर हस्तांतरण ({stx.NumberOfShares})"
-                                        : $"शेअर वाटप ({stx.NumberOfShares})";
-                                txs.Add(new RecentTransactionDto
+                            var accNoMap = shRowsList.ToDictionary(s => s.ShareAccountId, s => s.AccountNo ?? "");
+                            var rawShTxs = await db.ShareTransactions
+                                .AsNoTracking()
+                                .Where(st => shIds.Contains(st.ShareAccountId))
+                                .OrderByDescending(st => st.TransactionDate)
+                                .ThenByDescending(st => st.TransactionId)
+                                .Take(10)
+                                .Select(st => new
                                 {
-                                    Date = stx.TransactionDate.ToString("yyyy-MM-dd HH:mm"),
-                                    Module = "भाग भांडवल (Shares)",
-                                    ModuleKey = "shares",
-                                    TransactionType = label,
-                                    IsCredit = isCr,
-                                    Amount = stx.Amount,
-                                    Branch = branchName,
-                                    VoucherNo = stx.VoucherNo ?? "-",
-                                    AccountNo = accNoMap.TryGetValue(stx.ShareAccountId, out var an) ? an : null
-                                });
+                                    st.ShareAccountId,
+                                    st.TransactionDate,
+                                    st.TransactionType,
+                                    st.Amount,
+                                    st.NumberOfShares,
+                                    VoucherNo = st.Voucher != null ? st.Voucher.VoucherNo : null
+                                })
+                                .ToListAsync(cancellationToken);
+
+                            if (rawShTxs.Count > 0)
+                            {
+                                lastDate = rawShTxs[0].TransactionDate.ToString("yyyy-MM-dd");
+                                foreach (var stx in rawShTxs)
+                                {
+                                    string tt = (stx.TransactionType ?? "").ToLowerInvariant();
+                                    bool isCr = !tt.Contains("refund") && !tt.Contains("withdraw") && !tt.Contains("transfer_out");
+                                    string label = tt.Contains("refund") || tt.Contains("withdraw")
+                                        ? $"शेअर परतावा ({stx.NumberOfShares})"
+                                        : tt.Contains("transfer")
+                                            ? $"शेअर हस्तांतरण ({stx.NumberOfShares})"
+                                            : $"शेअर वाटप ({stx.NumberOfShares})";
+                                    txs.Add(new RecentTransactionDto
+                                    {
+                                        Date = stx.TransactionDate.ToString("yyyy-MM-dd HH:mm"),
+                                        Module = "भाग भांडवल (Shares)",
+                                        ModuleKey = "shares",
+                                        TransactionType = label,
+                                        IsCredit = isCr,
+                                        Amount = stx.Amount,
+                                        Branch = branchName,
+                                        VoucherNo = stx.VoucherNo ?? "-",
+                                        AccountNo = accNoMap.TryGetValue(stx.ShareAccountId, out var an) ? an : null
+                                    });
+                                }
+                            }
+                        }
+                        else
+                        {
+                            var latestShTx = await db.ShareTransactions
+                                .AsNoTracking()
+                                .Where(st => shIds.Contains(st.ShareAccountId))
+                                .OrderByDescending(st => st.TransactionDate)
+                                .Select(st => (DateTime?)st.TransactionDate)
+                                .FirstOrDefaultAsync(cancellationToken);
+                            if (latestShTx.HasValue)
+                            {
+                                lastDate = latestShTx.Value.ToString("yyyy-MM-dd");
                             }
                         }
                     }
@@ -6684,10 +6956,12 @@ namespace Bhisi.Api.Controllers
                 var guarantorTask = RunScopedAsync(async db =>
                 {
                     if (!targetCustId.HasValue) return new List<Member360GuarantorLoanDto>();
-                    var gLoans = await db.LoanAccounts
+                    int gCustId = targetCustId.Value;
+
+                    // Query Guarantor1 and Guarantor2 via dedicated index seeks (avoids OR full-table scan on LoanAccounts!)
+                    var g1Loans = await db.LoanAccounts
                         .AsNoTracking()
-                        .Where(l => l.Status == "Active" &&
-                                    (l.Guarantor1CustomerID == targetCustId.Value || l.Guarantor2CustomerID == targetCustId.Value))
+                        .Where(l => l.Guarantor1CustomerID == gCustId && l.Status == "Active")
                         .Select(l => new
                         {
                             l.LoanAccountID,
@@ -6707,7 +6981,33 @@ namespace Bhisi.Api.Controllers
                             l.MaturityDate,
                             l.Guarantor1CustomerID
                         })
-                        .ToListAsync();
+                        .ToListAsync(cancellationToken);
+
+                    var g2Loans = await db.LoanAccounts
+                        .AsNoTracking()
+                        .Where(l => l.Guarantor2CustomerID == gCustId && l.Status == "Active" && l.Guarantor1CustomerID != gCustId)
+                        .Select(l => new
+                        {
+                            l.LoanAccountID,
+                            l.LoanAccountNo,
+                            l.LegacyAccountNumber,
+                            l.CustomerID,
+                            BorrowerFirst = l.Customer != null ? l.Customer.FirstName : (l.Member != null && l.Member.Customer != null ? l.Member.Customer.FirstName : ""),
+                            BorrowerMiddle = l.Customer != null ? l.Customer.MiddleName : (l.Member != null && l.Member.Customer != null ? l.Member.Customer.MiddleName : ""),
+                            BorrowerLast = l.Customer != null ? l.Customer.LastName : (l.Member != null && l.Member.Customer != null ? l.Member.Customer.LastName : ""),
+                            BorrowerMobile = l.Customer != null ? l.Customer.MobileNo : (l.Member != null && l.Member.Customer != null ? l.Member.Customer.MobileNo : ""),
+                            LoanType = l.LoanRate != null ? l.LoanRate.ShortName : "कर्ज",
+                            l.PrincipalBalance,
+                            l.InterestBalance,
+                            l.OverdueInterestBalance,
+                            l.Status,
+                            l.InitialNpaClassification,
+                            l.MaturityDate,
+                            l.Guarantor1CustomerID
+                        })
+                        .ToListAsync(cancellationToken);
+
+                    var gLoans = g1Loans.Concat(g2Loans).ToList();
 
                     return gLoans.Select(g =>
                     {
@@ -6730,7 +7030,7 @@ namespace Bhisi.Api.Controllers
                             Status = g.Status ?? "Active",
                             NpaClass = g.InitialNpaClassification,
                             IsOverdue = isOver,
-                            GuarantorRole = g.Guarantor1CustomerID == targetCustId.Value ? "जामीनदार १" : "जामीनदार २"
+                            GuarantorRole = g.Guarantor1CustomerID == gCustId ? "जामीनदार १" : "जामीनदार २"
                         };
                     }).OrderByDescending(x => x.IsOverdue).ThenByDescending(x => x.OutstandingAmount).ToList();
                 });
@@ -6738,51 +7038,117 @@ namespace Bhisi.Api.Controllers
                 var lockerTask = RunScopedAsync(async db =>
                 {
                     if (!targetCustId.HasValue && !targetMemId.HasValue) return new List<Member360LockerDto>();
-                    var lkrs = await db.LockerAllotments
-                        .AsNoTracking()
-                        .Where(a => a.Status == "Active" &&
-                                    ((targetCustId.HasValue && a.CustomerID == targetCustId.Value) ||
-                                     (targetMemId.HasValue && a.MemberID == targetMemId.Value)))
-                        .Select(a => new
-                        {
-                            a.AllotmentID,
-                            a.LockerAccountNo,
-                            LockerNo = a.Locker != null ? a.Locker.LockerNo : null,
-                            a.ExpiryDate,
-                            a.AnnualRent,
-                            a.Status
-                        })
-                        .ToListAsync();
 
-                    return lkrs.Select(a => new Member360LockerDto
+                    var results = new List<Member360LockerDto>();
+                    var seenAllotments = new HashSet<int>();
+
+                    if (targetCustId.HasValue)
                     {
-                        AllotmentId = a.AllotmentID,
-                        LockerAccountNo = a.LockerAccountNo ?? "",
-                        LockerNo = a.LockerNo,
-                        ExpiryDate = a.ExpiryDate.ToString("yyyy-MM-dd"),
-                        AnnualRent = a.AnnualRent,
-                        Status = a.Status ?? "Active",
-                        IsRentDue = a.ExpiryDate.Date <= targetAsOfDate.AddDays(30)
-                    }).ToList();
+                        var byCust = await db.LockerAllotments
+                            .AsNoTracking()
+                            .Where(a => a.CustomerID == targetCustId.Value && a.Status == "Active")
+                            .Select(a => new
+                            {
+                                a.AllotmentID,
+                                a.LockerAccountNo,
+                                LockerNo = a.Locker != null ? a.Locker.LockerNo : null,
+                                a.ExpiryDate,
+                                a.AnnualRent,
+                                a.Status
+                            })
+                            .ToListAsync(cancellationToken);
+
+                        foreach (var a in byCust)
+                        {
+                            if (seenAllotments.Add(a.AllotmentID))
+                            {
+                                results.Add(new Member360LockerDto
+                                {
+                                    AllotmentId = a.AllotmentID,
+                                    LockerAccountNo = a.LockerAccountNo ?? "",
+                                    LockerNo = a.LockerNo,
+                                    ExpiryDate = a.ExpiryDate.ToString("yyyy-MM-dd"),
+                                    AnnualRent = a.AnnualRent,
+                                    Status = a.Status ?? "Active",
+                                    IsRentDue = a.ExpiryDate.Date <= targetAsOfDate.AddDays(30)
+                                });
+                            }
+                        }
+                    }
+
+                    if (targetMemId.HasValue)
+                    {
+                        var byMem = await db.LockerAllotments
+                            .AsNoTracking()
+                            .Where(a => a.MemberID == targetMemId.Value && a.Status == "Active")
+                            .Select(a => new
+                            {
+                                a.AllotmentID,
+                                a.LockerAccountNo,
+                                LockerNo = a.Locker != null ? a.Locker.LockerNo : null,
+                                a.ExpiryDate,
+                                a.AnnualRent,
+                                a.Status
+                            })
+                            .ToListAsync(cancellationToken);
+
+                        foreach (var a in byMem)
+                        {
+                            if (seenAllotments.Add(a.AllotmentID))
+                            {
+                                results.Add(new Member360LockerDto
+                                {
+                                    AllotmentId = a.AllotmentID,
+                                    LockerAccountNo = a.LockerAccountNo ?? "",
+                                    LockerNo = a.LockerNo,
+                                    ExpiryDate = a.ExpiryDate.ToString("yyyy-MM-dd"),
+                                    AnnualRent = a.AnnualRent,
+                                    Status = a.Status ?? "Active",
+                                    IsRentDue = a.ExpiryDate.Date <= targetAsOfDate.AddDays(30)
+                                });
+                            }
+                        }
+                    }
+
+                    return results;
                 });
 
                 var bankDetailsTask = RunScopedAsync(async db =>
                 {
                     if (!targetCustId.HasValue && string.IsNullOrWhiteSpace(targetCifNo)) return (HasBank: false, Summary: (string?)null);
                     string trimmedCif = targetCifNo?.Trim() ?? string.Empty;
-                    var bd = await db.EmployeeBankDetails
-                        .AsNoTracking()
-                        .Where(e =>
-                            (targetCustId.HasValue && e.CustomerID == targetCustId.Value) ||
-                            (!e.CustomerID.HasValue && !string.IsNullOrEmpty(trimmedCif) && e.CIFNo == trimmedCif))
-                        .OrderByDescending(e => e.CustomerID.HasValue)
-                        .Select(e => new { e.BankName, e.AccountNumber, e.IFSCCode })
-                        .FirstOrDefaultAsync();
-                    if (bd == null || (string.IsNullOrWhiteSpace(bd.BankName) && string.IsNullOrWhiteSpace(bd.AccountNumber)))
-                        return (HasBank: false, Summary: (string?)null);
-                    bool complete = !string.IsNullOrWhiteSpace(bd.BankName) && !string.IsNullOrWhiteSpace(bd.AccountNumber);
-                    string summary = $"{bd.BankName}{(string.IsNullOrWhiteSpace(bd.AccountNumber) ? "" : $" • {bd.AccountNumber}")}".Trim();
-                    return (HasBank: complete, Summary: (string?)summary);
+
+                    if (targetCustId.HasValue)
+                    {
+                        var byCust = await db.EmployeeBankDetails
+                            .AsNoTracking()
+                            .Where(e => e.CustomerID == targetCustId.Value)
+                            .Select(e => new { e.BankName, e.AccountNumber, e.IFSCCode })
+                            .FirstOrDefaultAsync(cancellationToken);
+                        if (byCust != null && (!string.IsNullOrWhiteSpace(byCust.BankName) || !string.IsNullOrWhiteSpace(byCust.AccountNumber)))
+                        {
+                            bool complete = !string.IsNullOrWhiteSpace(byCust.BankName) && !string.IsNullOrWhiteSpace(byCust.AccountNumber);
+                            string summary = $"{byCust.BankName}{(string.IsNullOrWhiteSpace(byCust.AccountNumber) ? "" : $" • {byCust.AccountNumber}")}".Trim();
+                            return (HasBank: complete, Summary: (string?)summary);
+                        }
+                    }
+
+                    if (!string.IsNullOrEmpty(trimmedCif))
+                    {
+                        var byCif = await db.EmployeeBankDetails
+                            .AsNoTracking()
+                            .Where(e => !e.CustomerID.HasValue && e.CIFNo == trimmedCif)
+                            .Select(e => new { e.BankName, e.AccountNumber, e.IFSCCode })
+                            .FirstOrDefaultAsync(cancellationToken);
+                        if (byCif != null && (!string.IsNullOrWhiteSpace(byCif.BankName) || !string.IsNullOrWhiteSpace(byCif.AccountNumber)))
+                        {
+                            bool complete = !string.IsNullOrWhiteSpace(byCif.BankName) && !string.IsNullOrWhiteSpace(byCif.AccountNumber);
+                            string summary = $"{byCif.BankName}{(string.IsNullOrWhiteSpace(byCif.AccountNumber) ? "" : $" • {byCif.AccountNumber}")}".Trim();
+                            return (HasBank: complete, Summary: (string?)summary);
+                        }
+                    }
+
+                    return (HasBank: false, Summary: (string?)null);
                 });
 
                 if (scopeFactory != null)
@@ -6802,7 +7168,7 @@ namespace Bhisi.Api.Controllers
 
                 var loanAccs = loansRes.Accounts;
                 var memberSchedules = loansRes.Schedules;
-                var memberLoanCollections = loansRes.Collections;
+                var flatLoanCollections = loansRes.FlatCollections;
 
                 var activeLoanAccs = loanAccs.Where(l => l.Status == "Active").ToList();
                 var closedLoanCount = loanAccs.Count(l => l.Status != "Active");
@@ -6836,7 +7202,7 @@ namespace Bhisi.Api.Controllers
                                 Console.WriteLine($"Error generating schedules for loan account {l.LoanAccountID}: {ex.Message}");
                             }
                         }
-                        decimal calcInt = CalculateOutstandingInterest(l, targetAsOfDate, schedulesForAccount, memberLoanCollections);
+                        decimal calcInt = CalculateOutstandingInterest(l, targetAsOfDate, schedulesForAccount, flatLoanCollections);
                         accOutstanding = l.PrincipalBalance + calcInt + l.OverdueInterestBalance;
                         totalLoansOutstanding += accOutstanding;
 
@@ -6878,68 +7244,57 @@ namespace Bhisi.Api.Controllers
                 }
                 loanDetailRows = loanDetailRows.OrderByDescending(r => r.IsActive).ThenByDescending(r => r.IsOverdue).ThenByDescending(r => r.Balance).ToList();
 
-                string? lastLoanTxDate = null;
-                var recentTxs = new List<RecentTransactionDto>(
-                    savingsRes.Txs.Count + fdRes.Txs.Count + rdRes.Txs.Count + pigmyRes.Txs.Count + sharesRes.Txs.Count + 40);
-                recentTxs.AddRange(savingsRes.Txs);
-                recentTxs.AddRange(fdRes.Txs);
-                recentTxs.AddRange(rdRes.Txs);
-                recentTxs.AddRange(pigmyRes.Txs);
-                recentTxs.AddRange(sharesRes.Txs);
+                string? lastLoanTxDate = loansRes.LastTxDate;
+                var recentTxs = new List<RecentTransactionDto>();
 
-                if (loanAccs.Count > 0)
+                if (includeTransactions)
                 {
-                    var orderedCollections = memberLoanCollections
-                        .OrderByDescending(lc => lc.CollectionDate)
-                        .ThenByDescending(lc => lc.LoanCollectionID)
-                        .Take(20)
-                        .ToList();
+                    recentTxs = new List<RecentTransactionDto>(
+                        savingsRes.Txs.Count + fdRes.Txs.Count + rdRes.Txs.Count + pigmyRes.Txs.Count + sharesRes.Txs.Count + 40);
+                    recentTxs.AddRange(savingsRes.Txs);
+                    recentTxs.AddRange(fdRes.Txs);
+                    recentTxs.AddRange(rdRes.Txs);
+                    recentTxs.AddRange(pigmyRes.Txs);
+                    recentTxs.AddRange(sharesRes.Txs);
 
-                    if (orderedCollections.Count > 0)
+                    if (loanAccs.Count > 0)
                     {
-                        lastLoanTxDate = orderedCollections[0].CollectionDate.ToString("yyyy-MM-dd");
-                    }
-                    else if (loansRes.Disbursements.Count > 0)
-                    {
-                        lastLoanTxDate = loansRes.Disbursements[0].DisbursementDate.ToString("yyyy-MM-dd");
-                    }
-
-                    foreach (var col in orderedCollections)
-                    {
-                        decimal colFees = col.Fees?.Sum(f => f.Amount) ?? 0m;
-                        recentTxs.Add(new RecentTransactionDto
+                        foreach (var col in loansRes.RecentCollections)
                         {
-                            Date = col.CollectionDate.ToString("yyyy-MM-dd HH:mm"),
-                            Module = "कर्ज विभाग (Loan)",
-                            ModuleKey = "loans",
-                            TransactionType = colFees > 0 ? "वसुली + फी (Collection)" : "वसुली (Collection)",
-                            IsCredit = true,
-                            Amount = col.TotalAmountReceived + colFees,
-                            Branch = branchName,
-                            VoucherNo = col.ReceiptNo ?? "-",
-                            AccountNo = loanAccNoMap.TryGetValue(col.LoanAccountID, out var lan) ? lan : null
-                        });
+                            recentTxs.Add(new RecentTransactionDto
+                            {
+                                Date = col.CollectionDate.ToString("yyyy-MM-dd HH:mm"),
+                                Module = "कर्ज विभाग (Loan)",
+                                ModuleKey = "loans",
+                                TransactionType = col.FeeSum > 0 ? "वसुली + फी (Collection)" : "वसुली (Collection)",
+                                IsCredit = true,
+                                Amount = col.TotalAmountReceived + col.FeeSum,
+                                Branch = branchName,
+                                VoucherNo = col.ReceiptNo ?? "-",
+                                AccountNo = loanAccNoMap.TryGetValue(col.LoanAccountID, out var lan) ? lan : null
+                            });
+                        }
+
+                        foreach (var disb in loansRes.Disbursements)
+                        {
+                            recentTxs.Add(new RecentTransactionDto
+                            {
+                                Date = disb.DisbursementDate.ToString("yyyy-MM-dd HH:mm"),
+                                Module = "कर्ज विभाग (Loan)",
+                                ModuleKey = "loans",
+                                TransactionType = "वितरण (Disbursement)",
+                                IsCredit = false,
+                                Amount = disb.DisbursementAmount,
+                                Branch = branchName,
+                                VoucherNo = "-",
+                                AccountNo = loanAccNoMap.TryGetValue(disb.LoanAccountID, out var lan) ? lan : null
+                            });
+                        }
                     }
 
-                    foreach (var disb in loansRes.Disbursements)
-                    {
-                        recentTxs.Add(new RecentTransactionDto
-                        {
-                            Date = disb.DisbursementDate.ToString("yyyy-MM-dd HH:mm"),
-                            Module = "कर्ज विभाग (Loan)",
-                            ModuleKey = "loans",
-                            TransactionType = "वितरण (Disbursement)",
-                            IsCredit = false,
-                            Amount = disb.DisbursementAmount,
-                            Branch = branchName,
-                            VoucherNo = "-",
-                            AccountNo = loanAccNoMap.TryGetValue(disb.LoanAccountID, out var lan) ? lan : null
-                        });
-                    }
+                    // Sort and take top 30 across ALL 6 modules
+                    recentTxs = recentTxs.OrderByDescending(t => t.Date).Take(30).ToList();
                 }
-
-                // Sort and take top 30 across ALL 6 modules
-                recentTxs = recentTxs.OrderByDescending(t => t.Date).Take(30).ToList();
 
                 bool anyLoanOverdue = loanDetailRows.Any(r => r.IsActive && r.IsOverdue);
                 decimal totalLienLocked = savingsRes.LienBalance + fdRes.LienAmount + pigmyRes.LienAmount;
@@ -7142,8 +7497,11 @@ namespace Bhisi.Api.Controllers
         public async Task<ActionResult<OverdueLoanReportDto>> GetOverdueLoans([FromQuery] DateTime toDate, [FromQuery] string filterType = "All", [FromQuery] int? loanRateId = null, [FromQuery] int? branchId = null)
         {
             var sanstha = await _context.SansthaDetails.FirstOrDefaultAsync();
-            var sessionDate = User?.Identity?.IsAuthenticated == true ? User.GetSessionBusinessDate(Request) : null;
-            toDate = (User?.Identity?.IsAuthenticated == true ? User.ClampToSessionDate(toDate, Request) : null) ?? toDate.Date;
+            toDate = (User?.Identity?.IsAuthenticated == true ? User.ResolveReportDate(toDate, Request) : null)
+                ?? (toDate.Year >= 1900 ? toDate.Date : DateTime.Today);
+            DateTime? sessionDate = (User?.Identity?.IsAuthenticated == true && User.GetSessionBusinessDate(Request).HasValue) || toDate.Date < DateTime.Today
+                ? toDate.Date
+                : null;
             DateTime toDateEnd = DateTime.SpecifyKind(toDate.Date.AddDays(1).AddTicks(-1), DateTimeKind.Unspecified);
 
             var query = _context.LoanAccounts
@@ -7314,8 +7672,8 @@ namespace Bhisi.Api.Controllers
         [HttpGet("member-ledger-balances")]
         public async Task<ActionResult<MemberLedgerBalanceReportDto>> GetMemberLedgerBalances([FromQuery] int ledgerId, [FromQuery] DateTime asOfDate, [FromQuery] int? branchId = null)
         {
-            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
-            asOfDate = User.ClampToSessionDate(asOfDate, Request) ?? asOfDate;
+            asOfDate = User.ResolveReportDateOrDefault(asOfDate, Request, asOfDate);
+            var sessionCutoffEnd = User.ResolveReportCutoffEnd(asOfDate, Request);
 
             var sanstha = await _context.SansthaDetails.FirstOrDefaultAsync();
             var ledger = await _context.Ledgers.FindAsync(ledgerId);
@@ -7484,8 +7842,7 @@ namespace Bhisi.Api.Controllers
         [HttpGet("member-ledger-statement")]
         public async Task<IActionResult> GetMemberLedgerStatement([FromQuery] int memberId, [FromQuery] int ledgerId, [FromQuery] DateTime fromDate, [FromQuery] DateTime toDate, [FromQuery] int? customerId = null)
         {
-            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
-            toDate = User.ClampToSessionDate(toDate, Request) ?? toDate;
+            toDate = User.ResolveReportDateOrDefault(toDate, Request, toDate);
 
             var sanstha = await _context.SansthaDetails.FirstOrDefaultAsync();
             Member? member = null;
@@ -7511,16 +7868,6 @@ namespace Bhisi.Api.Controllers
                         member = await _context.Members.Include(m => m.Customer).FirstOrDefaultAsync(m => m.CustomerID == customer.CustomerID);
                     }
                 }
-            }
-
-            if (sessionCutoffEnd.HasValue && customer != null && customer.RegistrationDate > sessionCutoffEnd.Value)
-            {
-                return NotFound("Customer/Member not found.");
-            }
-            if (sessionCutoffEnd.HasValue && member != null && member.JoiningDate > sessionCutoffEnd.Value)
-            {
-                if (customer == null) return NotFound("Customer/Member not found.");
-                member = null;
             }
 
             if (member == null && customer == null) return NotFound("Customer/Member not found.");
@@ -7761,14 +8108,6 @@ namespace Bhisi.Api.Controllers
                 return NotFound("सभासद / खातेदार आढळला नाही.");
             }
 
-            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
-            if (sessionCutoffEnd.HasValue &&
-                ((member != null && member.JoiningDate > sessionCutoffEnd.Value) ||
-                 (member == null && customer != null && customer.RegistrationDate > sessionCutoffEnd.Value)))
-            {
-                return NotFound("सभासद / खातेदार आढळला नाही.");
-            }
-
             int partyBranchId = member?.BranchID > 0 ? member.BranchID : (customer?.BranchID ?? 0);
             if (!isHoRole && userBranchId.HasValue && partyBranchId > 0 && partyBranchId != userBranchId.Value)
             {
@@ -7814,7 +8153,7 @@ namespace Bhisi.Api.Controllers
                 }
             }
 
-            effectiveTo = User.ClampToSessionDate(toDate, Request) ?? toDate?.Date ?? DateTime.Today;
+            effectiveTo = User.ResolveReportDateOrDefault(toDate, Request, toDate);
             if (effectiveTo < effectiveFrom)
             {
                 return BadRequest("अंतिम तारीख ही सुरुवातीच्या तारखेपेक्षा लहान असू शकत नाही.");
@@ -7822,6 +8161,7 @@ namespace Bhisi.Api.Controllers
 
             var fromStart = effectiveFrom.Date;
             var toEnd = effectiveTo.Date.AddDays(1).AddTicks(-1);
+            DateTime? sessionCutoffEnd = DateTime.SpecifyKind(toEnd, DateTimeKind.Unspecified);
 
             int? resolvedCustomerId = customer?.CustomerID ?? member?.CustomerID;
             int? resolvedMemberId = member?.MemberID;
@@ -8120,14 +8460,12 @@ namespace Bhisi.Api.Controllers
         }
 
         [HttpGet("i-namuna")]
-        public async Task<ActionResult<INamunaReportDto>> GetINamunaReport([FromQuery] int memberId)
+        public async Task<ActionResult<INamunaReportDto>> GetINamunaReport([FromQuery] int memberId, [FromQuery] DateTime? asOfDate = null)
         {
-            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            DateTime? sessionCutoffEnd = DateTime.SpecifyKind(UserContextExtensions.ResolveReportUpperBoundToday(asOfDate).AddDays(1).AddTicks(-1), DateTimeKind.Unspecified);
             var sanstha = await _context.SansthaDetails.FirstOrDefaultAsync();
             var member = await _context.Members.Include(m => m.Customer).FirstOrDefaultAsync(m => m.MemberID == memberId);
             if (member == null) return NotFound("Member not found.");
-            if (sessionCutoffEnd.HasValue && member.JoiningDate > sessionCutoffEnd.Value)
-                return NotFound("Member not found.");
 
             var shareAccount = await _context.ShareAccounts
                 .Include(s => s.Transactions)
@@ -8271,9 +8609,10 @@ namespace Bhisi.Api.Controllers
         [HttpGet("i-namuna-register")]
         public async Task<ActionResult<INamunaRegisterResponseDto>> GetINamunaRegisterReport(
             [FromQuery] int? branchId = null,
-            [FromQuery] string? status = null)
+            [FromQuery] string? status = null,
+            [FromQuery] DateTime? asOfDate = null)
         {
-            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            DateTime? sessionCutoffEnd = DateTime.SpecifyKind(UserContextExtensions.ResolveReportUpperBoundToday(asOfDate).AddDays(1).AddTicks(-1), DateTimeKind.Unspecified);
             var sanstha = await _context.SansthaDetails.FirstOrDefaultAsync();
 
             var query = _context.Members.Include(m => m.Customer).AsQueryable();
@@ -8383,9 +8722,10 @@ namespace Bhisi.Api.Controllers
             [FromQuery] int? branchId = null,
             [FromQuery] string? membershipType = null,
             [FromQuery] string? status = null,
-            [FromQuery] string? eligibility = null)
+            [FromQuery] string? eligibility = null,
+            [FromQuery] DateTime? asOfDate = null)
         {
-            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            DateTime? sessionCutoffEnd = DateTime.SpecifyKind(UserContextExtensions.ResolveReportUpperBoundToday(asOfDate).AddDays(1).AddTicks(-1), DateTimeKind.Unspecified);
             var sanstha = await _context.SansthaDetails.FirstOrDefaultAsync();
 
             var query = _context.Members.Include(m => m.Customer).AsQueryable();
@@ -8520,11 +8860,13 @@ namespace Bhisi.Api.Controllers
 
         // GET: api/Reports/GuarantorReport
         [HttpGet("GuarantorReport")]
-        public async Task<IActionResult> GetGuarantorReport([FromQuery] int? memberId = null, [FromQuery] int? customerId = null, [FromQuery] int? branchId = null)
+        public async Task<IActionResult> GetGuarantorReport([FromQuery] int? memberId = null, [FromQuery] int? customerId = null, [FromQuery] int? branchId = null, [FromQuery] DateTime? asOfDate = null)
         {
             var sanstha = await _context.SansthaDetails.FirstOrDefaultAsync();
-            var sessionDate = User?.Identity?.IsAuthenticated == true ? User.GetSessionBusinessDate(Request) : null;
-            var sessionCutoffEnd = User?.Identity?.IsAuthenticated == true ? User.ResolveSessionCutoffEnd(Request) : null;
+            DateTime? sessionDate = (asOfDate.HasValue && asOfDate.Value.Year >= 1900) ? UserContextExtensions.CapAtRealToday(asOfDate.Value) : null;
+            DateTime? sessionCutoffEnd = sessionDate.HasValue
+                ? DateTime.SpecifyKind(sessionDate.Value.AddDays(1).AddTicks(-1), DateTimeKind.Unspecified)
+                : UserContextExtensions.ResolveRealTodayCutoffEnd();
             DateTime effectiveToday = sessionDate ?? DateTime.Today;
 
             var accountsQuery = _context.LoanAccounts
@@ -8842,9 +9184,9 @@ namespace Bhisi.Api.Controllers
         }
 
         [HttpGet("aadhaar-list")]
-        public async Task<ActionResult<AadhaarReportResponseDto>> GetAadhaarListReport([FromQuery] int? branchId = null)
+        public async Task<ActionResult<AadhaarReportResponseDto>> GetAadhaarListReport([FromQuery] int? branchId = null, [FromQuery] DateTime? asOfDate = null)
         {
-            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            DateTime? sessionCutoffEnd = DateTime.SpecifyKind(UserContextExtensions.ResolveReportUpperBoundToday(asOfDate).AddDays(1).AddTicks(-1), DateTimeKind.Unspecified);
             var sanstha = await _context.SansthaDetails.FirstOrDefaultAsync();
 
             var membersQuery = _context.Members.Include(m => m.Customer).AsQueryable();
@@ -8917,8 +9259,8 @@ namespace Bhisi.Api.Controllers
         [HttpGet("SavingKhatavani/{accountId}")]
         public async Task<ActionResult<SavingKhatavaniReportDto>> GetSavingKhatavani(int accountId, [FromQuery] DateTime? fromDate, [FromQuery] DateTime? toDate)
         {
-            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
-            toDate = User.ClampToSessionDate(toDate, Request);
+            toDate = UserContextExtensions.ResolveReportUpperBoundToday(toDate);
+            DateTime? sessionCutoffEnd = DateTime.SpecifyKind(toDate.Value.Date.AddDays(1).AddTicks(-1), DateTimeKind.Unspecified);
 
             var account = await _context.SavingAccountMasters
                 .Include(a => a.Customer)
@@ -8927,7 +9269,7 @@ namespace Bhisi.Api.Controllers
                 .Include(a => a.SavingScheme)
                 .FirstOrDefaultAsync(a => a.SavingAccountID == accountId);
 
-            if (account == null || (sessionCutoffEnd.HasValue && account.OpeningDate > sessionCutoffEnd.Value))
+            if (account == null)
                 return NotFound(new { message = "Saving account not found" });
 
             var sanstha = await _context.SansthaDetails.FirstOrDefaultAsync();
@@ -9148,8 +9490,8 @@ namespace Bhisi.Api.Controllers
         [HttpGet("RdKhatavani/{accountId}")]
         public async Task<ActionResult<RdKhatavaniReportDto>> GetRdKhatavani(int accountId, [FromQuery] DateTime? fromDate, [FromQuery] DateTime? toDate)
         {
-            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
-            toDate = User.ClampToSessionDate(toDate, Request);
+            toDate = UserContextExtensions.ResolveReportUpperBoundToday(toDate);
+            DateTime? sessionCutoffEnd = DateTime.SpecifyKind(toDate.Value.Date.AddDays(1).AddTicks(-1), DateTimeKind.Unspecified);
 
             var account = await _context.RdAccounts
                 .Include(a => a.Customer)
@@ -9159,7 +9501,7 @@ namespace Bhisi.Api.Controllers
                 .Include(a => a.Branch)
                 .FirstOrDefaultAsync(a => a.RdAccountID == accountId);
 
-            if (account == null || (sessionCutoffEnd.HasValue && account.OpeningDate > sessionCutoffEnd.Value))
+            if (account == null)
                 return NotFound(new { message = "आरडी खाते सापडले नाही (RD Account not found)" });
 
             var sanstha = await _context.SansthaDetails.FirstOrDefaultAsync();
@@ -9411,8 +9753,8 @@ namespace Bhisi.Api.Controllers
         [HttpGet("PigmyKhatavani/{accountId}")]
         public async Task<ActionResult<PigmyKhatavaniReportDto>> GetPigmyKhatavani(int accountId, [FromQuery] DateTime? fromDate, [FromQuery] DateTime? toDate)
         {
-            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
-            toDate = User.ClampToSessionDate(toDate, Request);
+            toDate = UserContextExtensions.ResolveReportUpperBoundToday(toDate);
+            DateTime? sessionCutoffEnd = DateTime.SpecifyKind(toDate.Value.Date.AddDays(1).AddTicks(-1), DateTimeKind.Unspecified);
 
             var account = await _context.PigmyAccounts
                 .Include(a => a.Customer)
@@ -9422,7 +9764,7 @@ namespace Bhisi.Api.Controllers
                 .Include(a => a.Branch)
                 .FirstOrDefaultAsync(a => a.PigmyAccountID == accountId);
 
-            if (account == null || (sessionCutoffEnd.HasValue && account.OpeningDate > sessionCutoffEnd.Value))
+            if (account == null)
                 return NotFound(new { message = "पिग्मी खाते सापडले नाही (Pigmy Account not found)" });
 
             var sanstha = await _context.SansthaDetails.FirstOrDefaultAsync();
@@ -9721,7 +10063,7 @@ namespace Bhisi.Api.Controllers
             [FromQuery] DateTime? asOfDate)
         {
             var sanstha = await _context.SansthaDetails.AsNoTracking().FirstOrDefaultAsync();
-            asOfDate = User?.Identity?.IsAuthenticated == true ? User.ClampToSessionDate(asOfDate, Request) : asOfDate;
+            asOfDate = User?.Identity?.IsAuthenticated == true ? User.ResolveReportDate(asOfDate, Request) : asOfDate;
             DateTime? asOfDateEnd = asOfDate.HasValue
                 ? DateTime.SpecifyKind(asOfDate.Value.Date.AddDays(1).AddTicks(-1), DateTimeKind.Unspecified)
                 : null;
@@ -10505,7 +10847,7 @@ namespace Bhisi.Api.Controllers
         {
             try
             {
-                toDate = User.ClampToSessionDate(toDate, Request);
+                toDate = UserContextExtensions.ResolveReportUpperBoundToday(toDate);
 
                 var query = _context.Customers
                     .AsNoTracking()
@@ -10691,11 +11033,12 @@ namespace Bhisi.Api.Controllers
             [FromQuery] string? balanceType = null,
             [FromQuery] string? search = null,
             [FromQuery] int? branchId = null,
-            [FromQuery] string? sourceModule = "CustomerOpeningBalance")
+            [FromQuery] string? sourceModule = "CustomerOpeningBalance",
+            [FromQuery] DateTime? asOfDate = null)
         {
             try
             {
-                var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+                DateTime? sessionCutoffEnd = DateTime.SpecifyKind(UserContextExtensions.ResolveReportUpperBoundToday(asOfDate).AddDays(1).AddTicks(-1), DateTimeKind.Unspecified);
 
                 var query = _context.CustomerOpeningBalances
                     .AsNoTracking()
@@ -10952,13 +11295,12 @@ namespace Bhisi.Api.Controllers
             try
             {
                 // Strictly Read-Only GET report (do NOT mutate FdAccounts/Vouchers/FdTransactions inside GET)
-                toDate = User.ClampToSessionDate(toDate, Request);
-                var sessionDate = User.GetSessionBusinessDate(Request);
+                toDate = UserContextExtensions.ResolveReportUpperBoundToday(toDate);
                 Dictionary<int, DateTime?>? liveExitMap = null;
                 List<int>? liveIdsAsOf = null;
-                DateTime? effectiveAsOf = asOfDate.HasValue
-                    ? User.ClampToSessionDate(asOfDate, Request)
-                    : sessionDate;
+                DateTime? effectiveAsOf = (asOfDate.HasValue && asOfDate.Value.Year >= 1900)
+                    ? UserContextExtensions.CapAtRealToday(asOfDate.Value)
+                    : toDate;
 
                 if (onlyLiveAsOfDate && effectiveAsOf.HasValue)
                 {
@@ -11064,7 +11406,7 @@ namespace Bhisi.Api.Controllers
         {
             try
             {
-                toDate = User.ClampToSessionDate(toDate, Request);
+                toDate = UserContextExtensions.ResolveReportUpperBoundToday(toDate);
                 bool isHoRole = User.IsHeadOfficeAdmin() ||
                                 User?.IsInRole("Admin") == true ||
                                 User?.IsInRole("SuperAdmin") == true ||
@@ -11310,7 +11652,7 @@ namespace Bhisi.Api.Controllers
         {
             try
             {
-                toDate = User.ClampToSessionDate(toDate, Request);
+                toDate = UserContextExtensions.ResolveReportUpperBoundToday(toDate);
                 bool isHoRole = User.IsHeadOfficeAdmin() ||
                                 User?.IsInRole("Admin") == true ||
                                 User?.IsInRole("SuperAdmin") == true ||
@@ -11711,8 +12053,8 @@ namespace Bhisi.Api.Controllers
         {
             try
             {
-                var sessionDate = User.GetSessionBusinessDate(Request);
-                toDate = User.ClampToSessionDate(toDate, Request);
+                toDate = UserContextExtensions.ResolveReportUpperBoundToday(toDate);
+                DateTime? sessionDate = toDate;
 
                 var query = _context.FdAccounts
                     .Include(f => f.Branch)
@@ -11848,7 +12190,7 @@ namespace Bhisi.Api.Controllers
         {
             try
             {
-                DateTime targetDate = User.ClampToSessionDate(asOfDate, Request) ?? asOfDate?.Date ?? DateTime.Today;
+                DateTime targetDate = User.ResolveReportDateOrDefault(asOfDate, Request, asOfDate);
                 string normalizedSource = (sourceFilter ?? "ALL").Trim().ToUpperInvariant();
                 bool onlyOpeningBalance =
                     normalizedSource == "OPENING_BALANCE" ||
@@ -12107,7 +12449,7 @@ namespace Bhisi.Api.Controllers
         {
             try
             {
-                DateTime targetDate = User.ClampToSessionDate(asOfDate, Request) ?? asOfDate?.Date ?? DateTime.Today.Date;
+                DateTime targetDate = User.ResolveReportDateOrDefault(asOfDate, Request, asOfDate);
 
                 // 1. Identify closed or renewed accounts on or before targetDate
                 var closedAccountIdsBeforeTarget = await _context.FdTransactions
@@ -12235,7 +12577,7 @@ namespace Bhisi.Api.Controllers
         {
             try
             {
-                var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+                DateTime? sessionCutoffEnd = UserContextExtensions.ResolveRealTodayCutoffEnd();
 
                 var query = _context.FdAccounts
                     .Include(f => f.Branch)
@@ -12306,8 +12648,8 @@ namespace Bhisi.Api.Controllers
             DateTime? fromDate,
             DateTime? toDate)
         {
-            var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
-            toDate = User.ClampToSessionDate(toDate, Request);
+            toDate = UserContextExtensions.ResolveReportUpperBoundToday(toDate);
+            DateTime? sessionCutoffEnd = DateTime.SpecifyKind(toDate.Value.Date.AddDays(1).AddTicks(-1), DateTimeKind.Unspecified);
             if (sessionCutoffEnd.HasValue)
             {
                 accountsQuery = accountsQuery.Where(a => a.OpeningDate <= sessionCutoffEnd.Value);
@@ -13036,7 +13378,7 @@ namespace Bhisi.Api.Controllers
         {
             try
             {
-                toDate = User.ClampToSessionDate(toDate, Request);
+                toDate = UserContextExtensions.ResolveReportUpperBoundToday(toDate);
                 var query = _context.Vouchers
                     .AsNoTracking()
                     .Include(v => v.Branch)
@@ -13167,7 +13509,7 @@ namespace Bhisi.Api.Controllers
         {
             try
             {
-                toDate = User.ClampToSessionDate(toDate, Request);
+                toDate = UserContextExtensions.ResolveReportUpperBoundToday(toDate);
                 var query = _context.AuditLogs
                     .AsNoTracking()
                     .Where(a =>
@@ -13293,7 +13635,7 @@ namespace Bhisi.Api.Controllers
             try
             {
                 var sessionDate = User?.Identity?.IsAuthenticated == true ? User.GetSessionBusinessDate(Request) : null;
-                var targetDate = ((User?.Identity?.IsAuthenticated == true ? User.ClampToSessionDate(asOnDate, Request) : asOnDate) ?? DateTime.Today).Date;
+                var targetDate = ((User?.Identity?.IsAuthenticated == true ? User.ResolveReportDate(asOnDate, Request) : asOnDate) ?? DateTime.Today).Date;
                 var targetDateEnd = targetDate.AddDays(1).AddTicks(-1);
 
                 var sanstha = await _context.SansthaDetails.FirstOrDefaultAsync();
@@ -13586,9 +13928,11 @@ namespace Bhisi.Api.Controllers
             try
             {
                 var sanstha = await _context.SansthaDetails.AsNoTracking().FirstOrDefaultAsync();
-                var sessionDate = User?.Identity?.IsAuthenticated == true ? User.GetSessionBusinessDate(Request) : null;
-                var sessionCutoffEnd = User?.Identity?.IsAuthenticated == true ? User.ResolveSessionCutoffEnd(Request) : null;
-                toDate = User?.Identity?.IsAuthenticated == true ? User.ClampToSessionDate(toDate, Request) : toDate;
+                toDate = (!allDates || toDate.HasValue)
+                    ? UserContextExtensions.ResolveReportUpperBoundToday(toDate)
+                    : DateTime.Today;
+                DateTime? sessionDate = (!allDates && toDate.HasValue) ? toDate.Value.Date : DateTime.Today;
+                DateTime? sessionCutoffEnd = DateTime.SpecifyKind(sessionDate.Value.AddDays(1).AddTicks(-1), DateTimeKind.Unspecified);
 
                 var query = _context.LoanAccounts
                     .AsNoTracking()
@@ -13857,7 +14201,7 @@ namespace Bhisi.Api.Controllers
                     : (activeFy?.FinancialYearID ?? 0);
 
                 DateTime startDate = fromDate ?? activeFy?.StartDate ?? new DateTime(DateTime.Today.Year, 4, 1);
-                DateTime endDate = User.ClampToSessionDate(toDate ?? activeFy?.EndDate ?? DateTime.Today, Request) ?? toDate ?? activeFy?.EndDate ?? DateTime.Today;
+                DateTime endDate = User.ResolveReportDateOrDefault(toDate, Request, activeFy?.EndDate);
 
                 var allBranches = await _context.Branches
                     .Where(b => b.IsActive)
@@ -14080,7 +14424,7 @@ namespace Bhisi.Api.Controllers
                     : (activeFy?.FinancialYearID ?? 0);
 
                 DateTime startDate = fromDate ?? activeFy?.StartDate ?? new DateTime(DateTime.Today.Year, 4, 1);
-                DateTime endDate = User.ClampToSessionDate(toDate ?? activeFy?.EndDate ?? DateTime.Today, Request) ?? toDate ?? activeFy?.EndDate ?? DateTime.Today;
+                DateTime endDate = User.ResolveReportDateOrDefault(toDate, Request, activeFy?.EndDate);
 
                 // Identify IBT ledgers
                 int ibtLedgerInA = await Helpers.IbtLedgerHelper.GetIbtLedgerIdAsync(_context, branchAId, branchBId);
@@ -14224,7 +14568,7 @@ namespace Bhisi.Api.Controllers
         {
             try
             {
-                toDate = User.ClampToSessionDate(toDate, Request);
+                toDate = UserContextExtensions.ResolveReportUpperBoundToday(toDate);
                 var query = _context.Vouchers
                     .Include(v => v.Branch)
                     .Include(v => v.TargetBranch)
@@ -14482,7 +14826,7 @@ namespace Bhisi.Api.Controllers
                 int? effectiveBranchId = User?.ResolveOptionalBranchId(branchId.HasValue && branchId.Value > 0 ? branchId : null)
                     ?? (branchId.HasValue && branchId.Value > 0 ? branchId : null);
                 int? effectiveSchemeId = schemeId.HasValue && schemeId.Value > 0 ? schemeId : null;
-                DateTime targetDate = User.ClampToSessionDate(asOfDate ?? toDate, Request) ?? (asOfDate ?? toDate ?? DateTime.Today).Date;
+                DateTime targetDate = User.ResolveReportDateOrDefault(asOfDate ?? toDate, Request, asOfDate ?? toDate);
 
                 var rows = await BuildRdReportRowsAsync("outstanding", targetDate, null, targetDate, effectiveBranchId, effectiveSchemeId);
                 return Ok(rows);
@@ -14508,19 +14852,23 @@ namespace Bhisi.Api.Controllers
                 int? effectiveBranchId = User?.ResolveOptionalBranchId(branchId.HasValue && branchId.Value > 0 ? branchId : null)
                     ?? (branchId.HasValue && branchId.Value > 0 ? branchId : null);
                 int? effectiveSchemeId = schemeId.HasValue && schemeId.Value > 0 ? schemeId : null;
-                DateTime targetAsOfDate = User.ClampToSessionDate(asOfDate ?? toDate, Request) ?? (asOfDate ?? toDate ?? DateTime.Today).Date;
-                DateTime? clampedToDate = User.ClampToSessionDate(toDate, Request);
+                string normalizedType = (reportType ?? "outstanding").Trim().ToLowerInvariant();
+                DateTime targetAsOfDate = normalizedType == "maturity"
+                    ? ((asOfDate ?? toDate)?.Date ?? DateTime.Today)
+                    : User.ResolveReportDateOrDefault(asOfDate ?? toDate, Request, asOfDate ?? toDate);
+                DateTime? resolvedToDate = normalizedType == "maturity"
+                    ? toDate?.Date
+                    : User.ResolveReportDate(toDate, Request);
                 DateTime? targetFromDate = fromDate?.Date;
 
-                string normalizedType = (reportType ?? "outstanding").Trim().ToLowerInvariant();
-                var rows = await BuildRdReportRowsAsync(normalizedType, targetAsOfDate, targetFromDate, clampedToDate?.Date, effectiveBranchId, effectiveSchemeId);
+                var rows = await BuildRdReportRowsAsync(normalizedType, targetAsOfDate, targetFromDate, resolvedToDate?.Date, effectiveBranchId, effectiveSchemeId);
 
                 return Ok(new
                 {
                     ReportType = normalizedType,
                     AsOfDate = targetAsOfDate.ToString("yyyy-MM-dd"),
                     FromDate = targetFromDate?.ToString("yyyy-MM-dd"),
-                    ToDate = (clampedToDate ?? targetAsOfDate).ToString("yyyy-MM-dd"),
+                    ToDate = (resolvedToDate ?? targetAsOfDate).ToString("yyyy-MM-dd"),
                     BranchID = effectiveBranchId ?? 0,
                     SchemeID = effectiveSchemeId ?? 0,
                     TotalAccounts = rows.Count,

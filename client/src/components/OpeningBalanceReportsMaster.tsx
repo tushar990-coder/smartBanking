@@ -3045,6 +3045,7 @@ const OpeningBalanceReportsMaster: React.FC = () => {
           <div className="flex items-center gap-1 bg-slate-50 border border-slate-300 rounded-md px-2 py-0.5" title="रिकामी ठेवल्यास निवडलेल्या आर्थिक वर्षाची मूळ ओपनिंग तारीख आपोआप वापरली जाते">
             <label className="text-[10.5px] text-slate-600 font-semibold whitespace-nowrap">अखेर तारीख:</label>
             <CbsDateInput
+              maxToday
               value={asOfDate}
               onChange={(e) => setAsOfDate(e.target.value)}
               className="h-5 text-[11px] border-none bg-transparent focus:ring-0 p-0 text-slate-800 font-bold w-[96px]"

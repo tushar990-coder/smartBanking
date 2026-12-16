@@ -402,17 +402,16 @@ namespace Bhisi.Api.Controllers
         {
             try
             {
-                var sessionDate = User.GetSessionBusinessDate(Request);
-                if (asOfDate.HasValue)
+                if (asOfDate.HasValue && asOfDate.Value.Year >= 1900)
                 {
-                    asOfDate = User.ClampToSessionDate(asOfDate, Request);
+                    asOfDate = Helpers.UserContextExtensions.CapAtRealToday(asOfDate.Value);
                 }
                 var (effBranchId, branchName, targetFy, allFys) = await ResolveScopeAsync(branchId, financialYearId, asOfDate);
                 int fyId = targetFy?.FinancialYearID ?? 0;
                 var (useAsOfSnapshot, effectiveCutoffDate, initialCutoffDate) = ResolveEffectiveAsOfMode(targetFy, allFys, asOfDate);
-                if (sessionDate.HasValue && effectiveCutoffDate.Date > sessionDate.Value.Date)
+                if (effectiveCutoffDate.Date > DateTime.Today)
                 {
-                    effectiveCutoffDate = sessionDate.Value.Date;
+                    effectiveCutoffDate = DateTime.Today;
                 }
 
                 var branchLedgerObs = await LoadBranchLedgerObsLightAsync(
@@ -875,16 +874,15 @@ namespace Bhisi.Api.Controllers
                 bool hasStatusFilter = !string.Equals(statusNorm, "ALL", StringComparison.OrdinalIgnoreCase);
                 string statusLower = statusNorm.ToLowerInvariant();
 
-                var sessionDate = User.GetSessionBusinessDate(Request);
-                if (asOfDate.HasValue)
+                if (asOfDate.HasValue && asOfDate.Value.Year >= 1900)
                 {
-                    asOfDate = User.ClampToSessionDate(asOfDate, Request);
+                    asOfDate = Helpers.UserContextExtensions.CapAtRealToday(asOfDate.Value);
                 }
                 var (effBranchId, branchName, targetFy, allFys) = await ResolveScopeAsync(branchId, financialYearId, asOfDate);
                 var (useAsOfSnapshot, effectiveCutoffDate, initialCutoffDate) = ResolveEffectiveAsOfMode(targetFy, allFys, asOfDate);
-                if (sessionDate.HasValue && effectiveCutoffDate.Date > sessionDate.Value.Date)
+                if (effectiveCutoffDate.Date > DateTime.Today)
                 {
-                    effectiveCutoffDate = sessionDate.Value.Date;
+                    effectiveCutoffDate = DateTime.Today;
                 }
                 string effectiveCutoffDateStr = effectiveCutoffDate.ToString("yyyy-MM-dd");
                 string financialYearCode = targetFy?.YearCode ?? "";

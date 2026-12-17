@@ -6486,7 +6486,7 @@ namespace Bhisi.Api.Controllers
                         ActiveCount: activeFds.Count,
                         ClosedCount: closedCount,
                         ActiveBalance: activeFds.Sum(f => f.DepositAmount),
-                        HasActive: activeFds.Any(f => f.Status == "Active"),
+                        HasActive: activeFds.Any(f => Helpers.FdDepositQueryHelper.IsLiveDepositStatus(f.Status)),
                         LienCount: lienFds.Count,
                         LienAmount: lienFds.Sum(f => (f.LienAmount.HasValue && f.LienAmount.Value > 0m) ? f.LienAmount.Value : f.DepositAmount),
                         UpcomingMaturityCount: upcomingMat
@@ -12573,7 +12573,12 @@ namespace Bhisi.Api.Controllers
 
         // GET: api/Reports/fd-maturity-due
         [HttpGet("fd-maturity-due")]
-        public async Task<IActionResult> GetFdMaturityDue([FromQuery] int? branchID, [FromQuery] DateTime? fromDate, [FromQuery] DateTime? toDate, [FromQuery] int? fdSchemeID)
+        public async Task<IActionResult> GetFdMaturityDue(
+            [FromQuery] int? branchID,
+            [FromQuery] DateTime? fromDate,
+            [FromQuery] DateTime? toDate,
+            [FromQuery] int? fdSchemeID,
+            [FromQuery] bool includeOverdueMatured = false)
         {
             try
             {
@@ -12595,7 +12600,7 @@ namespace Bhisi.Api.Controllers
                 if (fdSchemeID.HasValue && fdSchemeID.Value > 0)
                     query = query.Where(f => f.FdSchemeID == fdSchemeID.Value);
 
-                if (fromDate.HasValue)
+                if (!includeOverdueMatured && fromDate.HasValue)
                     query = query.Where(f => f.MaturityDate >= fromDate.Value.Date);
 
                 if (toDate.HasValue)
@@ -12709,7 +12714,7 @@ namespace Bhisi.Api.Controllers
             DateTime? filterTo = toDate?.Date;
 
             var accountLedgerList = new List<FdLedgerAccountDto>(accounts.Count);
-            var rawMergedTxByScheme = new Dictionary<int, List<(DateTime Date, string DebitCredit, decimal Amount, int TxId, FdLedgerTxDto Dto)>>();
+            var rawMergedTxByScheme = new Dictionary<int, List<(DateTime Date, string DebitCredit, decimal EffectiveBalDr, int TxId, FdLedgerTxDto Dto)>>();
 
             foreach (var acc in accounts)
             {
@@ -12862,55 +12867,9 @@ namespace Bhisi.Api.Controllers
                     });
                 }
 
-                // Synthesize paired MIS_Interest (Cr) for DirectExpense MIS_Payout (Dr) entries so FD principal is never eroded
-                var misPayoutEntries = fullTxList
-                    .Where(t => t.DebitCredit == "Dr" && string.Equals(t.TransactionType, "MIS_Payout", StringComparison.OrdinalIgnoreCase))
-                    .OrderBy(t => t.TransactionDate.Date)
-                    .ThenBy(t => t.FdTransactionID)
-                    .ToList();
-                if (misPayoutEntries.Count > 0)
-                {
-                    var accrualCredits = fullTxList
-                        .Where(t => t.DebitCredit == "Cr" &&
-                                    (string.Equals(t.TransactionType, "Accrual", StringComparison.OrdinalIgnoreCase) ||
-                                     string.Equals(t.TransactionType, "Interest_Capitalized", StringComparison.OrdinalIgnoreCase) ||
-                                     string.Equals(t.TransactionType, "MIS_Interest", StringComparison.OrdinalIgnoreCase)))
-                        .OrderBy(t => t.TransactionDate.Date)
-                        .ThenBy(t => t.FdTransactionID)
-                        .ToList();
-                    int accIdx = 0;
-                    decimal availAccrualCr = 0m;
-                    int synthMisSeq = 0;
-
-                    foreach (var misDr in misPayoutEntries)
-                    {
-                        while (accIdx < accrualCredits.Count && accrualCredits[accIdx].TransactionDate.Date <= misDr.TransactionDate.Date)
-                        {
-                            availAccrualCr += accrualCredits[accIdx].Amount;
-                            accIdx++;
-                        }
-
-                        decimal coveredByPriorAccrual = Math.Min(availAccrualCr, misDr.Amount);
-                        availAccrualCr = Math.Max(0m, Math.Round(availAccrualCr - coveredByPriorAccrual, 2));
-                        decimal unmatchedMisAmt = Math.Round(misDr.Amount - coveredByPriorAccrual, 2);
-
-                        if (unmatchedMisAmt >= 0.01m)
-                        {
-                            synthMisSeq++;
-                            fullTxList.Add(new
-                            {
-                                FdTransactionID = -1000 - synthMisSeq,
-                                TransactionDate = misDr.TransactionDate,
-                                TransactionType = (string?)"MIS_Interest",
-                                DebitCredit = "Cr",
-                                Amount = unmatchedMisAmt,
-                                VoucherNo = misDr.VoucherNo,
-                                PassingStatus = misDr.PassingStatus,
-                                Narration = FdLedgerHelper.BuildMisInterestNarration(misDr.Narration, misDr.VoucherNo)
-                            });
-                        }
-                    }
-                }
+                // DirectExpense MIS_Payout (Dr) rows appear ONLY on the Dr column without eroding FD Principal
+                var misBalanceImpactMap = FdLedgerHelper.ResolveMisBalanceImpactMap(
+                    fullTxList.Select(t => (t.FdTransactionID, t.TransactionDate, t.TransactionType, t.DebitCredit, t.Amount)));
 
                 var closeTx = fullTxList.FirstOrDefault(t => t.DebitCredit == "Dr" && (
                     t.TransactionType == "Premature_Close" ||
@@ -12923,7 +12882,9 @@ namespace Bhisi.Api.Controllers
                 if (closeTx != null)
                 {
                     decimal totalCrBeforeClosure = fullTxList.Where(t => t != closeTx && t.DebitCredit == "Cr").Sum(t => t.Amount);
-                    decimal otherDr = fullTxList.Where(t => t != closeTx && t.DebitCredit == "Dr").Sum(t => t.Amount);
+                    decimal otherDr = fullTxList
+                        .Where(t => t != closeTx && t.DebitCredit == "Dr")
+                        .Sum(t => FdLedgerHelper.GetEffectiveBalanceDebit(t.FdTransactionID, t.TransactionType, t.Amount, misBalanceImpactMap));
                     decimal netLiabilityBeforeClosure = totalCrBeforeClosure - otherDr;
 
                     if (closeTx.Amount > netLiabilityBeforeClosure && (closeTx.Amount - netLiabilityBeforeClosure) >= 0.01m)
@@ -12991,8 +12952,11 @@ namespace Bhisi.Api.Controllers
                 {
                     decimal drAmt = tx.DebitCredit == "Dr" ? tx.Amount : 0m;
                     decimal crAmt = tx.DebitCredit == "Cr" ? tx.Amount : 0m;
+                    decimal effectiveBalDr = tx.DebitCredit == "Dr"
+                        ? FdLedgerHelper.GetEffectiveBalanceDebit(tx.FdTransactionID, tx.TransactionType, tx.Amount, misBalanceImpactMap)
+                        : 0m;
 
-                    runningBal += (crAmt - drAmt);
+                    runningBal += (crAmt - effectiveBalDr);
                     if (Math.Abs(runningBal) < 0.0001m) runningBal = 0m;
                     periodTotalDebit += drAmt;
                     periodTotalCredit += crAmt;
@@ -13018,7 +12982,7 @@ namespace Bhisi.Api.Controllers
                     };
                     finalLedgerRows.Add(rowDto);
 
-                    schemeMergedList.Add((tx.TransactionDate, tx.DebitCredit, tx.Amount, tx.FdTransactionID, new FdLedgerTxDto
+                    schemeMergedList.Add((tx.TransactionDate, tx.DebitCredit, effectiveBalDr, tx.FdTransactionID, new FdLedgerTxDto
                     {
                         FdTransactionID = rowDto.FdTransactionID,
                         FdAccountID = rowDto.FdAccountID,
@@ -13101,7 +13065,7 @@ namespace Bhisi.Api.Controllers
 
                     var rawMerged = rawMergedTxByScheme.TryGetValue(g.Key.FdSchemeID, out var list)
                         ? list
-                        : new List<(DateTime Date, string DebitCredit, decimal Amount, int TxId, FdLedgerTxDto Dto)>();
+                        : new List<(DateTime Date, string DebitCredit, decimal EffectiveBalDr, int TxId, FdLedgerTxDto Dto)>();
 
                     decimal consRunning = grpOpening;
                     var mergedRows = rawMerged
@@ -13111,7 +13075,7 @@ namespace Bhisi.Api.Controllers
                         .ThenBy(x => x.TxId)
                         .Select(x =>
                         {
-                            consRunning += (x.Dto.Credit - x.Dto.Debit);
+                            consRunning += (x.Dto.Credit - x.EffectiveBalDr);
                             if (Math.Abs(consRunning) < 0.0001m) consRunning = 0m;
                             x.Dto.Balance = consRunning;
                             return x.Dto;

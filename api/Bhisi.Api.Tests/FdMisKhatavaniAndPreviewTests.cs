@@ -201,7 +201,7 @@ namespace Bhisi.Api.Tests
         }
 
         [Fact]
-        public async Task DirectExpense_MisPayout_PreservesFullPrincipalInBothFdLedgerEndpoints_AndFormatsCleanMonthYearNarration()
+        public async Task DirectExpense_MisPayout_ShowsOnlyDebitRowWithoutCreditRow_AndPreservesFullPrincipalInBothEndpoints()
         {
             await using var db = CreateContext();
             await SeedMisEnvironmentAsync(db);
@@ -216,24 +216,26 @@ namespace Bhisi.Api.Tests
 
             Assert.Equal(200000m, accLedger.DepositAmount);
             Assert.Equal(200000m, accLedger.ClosingBalance);
-            Assert.Equal(201400m, accLedger.PeriodTotalCredit);
+            Assert.Equal(200000m, accLedger.PeriodTotalCredit);
             Assert.Equal(1400m, accLedger.PeriodTotalDebit);
-            Assert.Equal(3, accLedger.Transactions.Count);
+            Assert.Equal(2, accLedger.Transactions.Count);
+            Assert.DoesNotContain(accLedger.Transactions, t => t.TransactionType == "MIS_Interest" || (t.TransactionType == "MIS_Payout" && t.Credit > 0));
 
             Assert.Equal("Opening", accLedger.Transactions[0].TransactionType);
+            Assert.Equal(200000m, accLedger.Transactions[0].Credit);
             Assert.Equal(200000m, accLedger.Transactions[0].Balance);
 
-            Assert.Equal("MIS_Interest", accLedger.Transactions[1].TransactionType);
-            Assert.Equal("Cr", accLedger.Transactions[1].DebitCredit);
-            Assert.Equal(1400m, accLedger.Transactions[1].Credit);
-            Assert.Equal(201400m, accLedger.Transactions[1].Balance);
-            Assert.Equal("मुदत ठेव मासिक व्याज जमा (04/2025)", accLedger.Transactions[1].Narration);
+            Assert.Equal("MIS_Payout", accLedger.Transactions[1].TransactionType);
+            Assert.Equal("Dr", accLedger.Transactions[1].DebitCredit);
+            Assert.Equal(1400m, accLedger.Transactions[1].Debit);
+            Assert.Equal(0m, accLedger.Transactions[1].Credit);
+            Assert.Equal(200000m, accLedger.Transactions[1].Balance);
+            Assert.Equal("मुदत ठेव मासिक व्याज ट्रान्सफर (04/2025)", accLedger.Transactions[1].Narration);
 
-            Assert.Equal("MIS_Payout", accLedger.Transactions[2].TransactionType);
-            Assert.Equal("Dr", accLedger.Transactions[2].DebitCredit);
-            Assert.Equal(1400m, accLedger.Transactions[2].Debit);
-            Assert.Equal(200000m, accLedger.Transactions[2].Balance);
-            Assert.Equal("मुदत ठेव मासिक व्याज ट्रान्सफर (04/2025)", accLedger.Transactions[2].Narration);
+            var schemeGrp = Assert.Single(repDto.SchemeGroups);
+            Assert.Equal(200000m, schemeGrp.Consolidated.ClosingBalance);
+            Assert.Equal(200000m, schemeGrp.Consolidated.PeriodTotalCredit);
+            Assert.Equal(1400m, schemeGrp.Consolidated.PeriodTotalDebit);
 
             // Filtered fromDate after MIS payout also preserves pure ₹2,00,000 opening principal
             var filteredRes = Assert.IsType<OkObjectResult>(await reportsCtrl.GetFdLedgerStatement(
@@ -249,15 +251,49 @@ namespace Bhisi.Api.Tests
             Assert.Equal(0m, filteredAcc.OpeningInterestBalance);
             Assert.Equal(200000m, filteredAcc.ClosingBalance);
 
-            // 2. Verify FdAccountsController (/api/FdAccounts/CustomerLedger/{customerId})
+            // 2. Verify FdAccountsController (/api/FdAccounts/MemberLedger)
             var fdCtrl = new FdAccountsController(db);
             AttachAdmin(fdCtrl, new DateTime(2026, 6, 5));
             var memRes = Assert.IsType<OkObjectResult>(await fdCtrl.GetMemberFdLedger(null, 817, null, null, 2));
             using var doc = JsonDocument.Parse(JsonSerializer.Serialize(memRes.Value));
             var memAcc = doc.RootElement.GetProperty("Accounts")[0];
             Assert.Equal(200000m, memAcc.GetProperty("ClosingBalance").GetDecimal());
-            Assert.Equal(201400m, memAcc.GetProperty("PeriodTotalCredit").GetDecimal());
+            Assert.Equal(200000m, memAcc.GetProperty("PeriodTotalCredit").GetDecimal());
             Assert.Equal(1400m, memAcc.GetProperty("PeriodTotalDebit").GetDecimal());
+            Assert.Equal(2, memAcc.GetProperty("Transactions").GetArrayLength());
+
+            // 3. Verify closing/renewing the MIS FD for ₹2,00,000 does NOT synthesize bogus ₹1,400 Closure_Interest and lands at ₹0.00
+            db.Vouchers.Add(new Voucher
+            {
+                VoucherID = 905,
+                BranchID = 1,
+                VoucherNo = "JV-FD-REN-001-406-0000163-4",
+                VoucherDate = new DateTime(2026, 6, 5),
+                VoucherType = "Journal",
+                TotalAmount = 200000m,
+                Status = "Approved",
+                Narration = "मुदत ठेव नूतनीकरण"
+            });
+            db.FdTransactions.Add(new FdTransaction
+            {
+                FdTransactionID = 360,
+                BranchID = 1,
+                FdAccountID = 2,
+                VoucherID = 905,
+                TransactionDate = new DateTime(2026, 6, 5),
+                TransactionType = "Renewal",
+                DebitCredit = "Dr",
+                Amount = 200000m
+            });
+            var fdRow = await db.FdAccounts.FindAsync(2);
+            fdRow!.Status = "Renewed";
+            await db.SaveChangesAsync();
+
+            var closedRepRes = Assert.IsType<OkObjectResult>(await reportsCtrl.GetFdLedgerStatement(branchID: 1, customerID: 817, fdAccountId: 2));
+            var closedRepDto = Assert.IsType<FdLedgerStatementResponseDto>(closedRepRes.Value);
+            var closedAcc = Assert.Single(closedRepDto.Accounts);
+            Assert.DoesNotContain(closedAcc.Transactions, t => t.TransactionType == "Closure_Interest");
+            Assert.Equal(0m, closedAcc.ClosingBalance);
         }
 
         [Fact]
@@ -391,6 +427,51 @@ namespace Bhisi.Api.Tests
                 Assert.False(items4[0].GetProperty("IsSelected").GetBoolean());
                 Assert.Equal("Matured", items4[0].GetProperty("AccountStatus").GetString());
             }
+        }
+
+        [Fact]
+        public async Task MaturedNonAutoRenewableFd_AppearsInRenewalCandidates_MaturityDue_AndNotifications()
+        {
+            await using var db = CreateContext();
+            await SeedMisEnvironmentAsync(db);
+
+            // 1. AutoRenewalCandidates: strict batch mode excludes IsAutoRenewable=false, while includeManualMatured=true includes 001-406-0000163-4
+            var fdCtrl = new FdAccountsController(db);
+            AttachAdmin(fdCtrl, new DateTime(2026, 4, 4));
+
+            var strictBatchRes = Assert.IsType<OkObjectResult>(await fdCtrl.GetAutoRenewalCandidates(branchId: 1, asOfDate: new DateTime(2026, 4, 4), includeManualMatured: false));
+            var strictList = Assert.IsAssignableFrom<IEnumerable<AutoRenewalCandidateDto>>(strictBatchRes.Value);
+            Assert.Empty(strictList);
+
+            var manualIncludedRes = Assert.IsType<OkObjectResult>(await fdCtrl.GetAutoRenewalCandidates(branchId: 1, asOfDate: new DateTime(2026, 4, 4), includeManualMatured: true));
+            var manualList = Assert.IsAssignableFrom<IEnumerable<AutoRenewalCandidateDto>>(manualIncludedRes.Value).ToList();
+            var cand = Assert.Single(manualList);
+            Assert.Equal("001-406-0000163-4", cand.AccountNo);
+            Assert.False(cand.IsAutoRenewable);
+
+            // 2. ReportsController.GetFdMaturityDue with includeOverdueMatured=true includes prior-matured 03/01/2026 FD even when fromDate=01/04/2026
+            var reportsCtrl = new ReportsController(db, new MemoryCache(new MemoryCacheOptions()));
+            AttachAdmin(reportsCtrl, new DateTime(2026, 4, 4));
+
+            var matDueRes = Assert.IsType<OkObjectResult>(await reportsCtrl.GetFdMaturityDue(
+                branchID: 1,
+                fromDate: new DateTime(2026, 4, 1),
+                toDate: new DateTime(2026, 4, 4),
+                fdSchemeID: 6,
+                includeOverdueMatured: true));
+            using (var matDoc = JsonDocument.Parse(JsonSerializer.Serialize(matDueRes.Value)))
+            {
+                Assert.Equal(1, matDoc.RootElement.GetArrayLength());
+                Assert.Equal("001-406-0000163-4", matDoc.RootElement[0].GetProperty("AccountNo").GetString());
+            }
+
+            // 3. NotificationEngineService generates FdMaturity task for Status == "Matured"
+            var notifSvc = new NotificationEngineService(db);
+            await notifSvc.GenerateAutoNotificationsAsync(branchId: 1, force: true);
+            var fdNotifs = await db.SystemNotifications
+                .Where(n => n.ModuleName == "FD" && n.EntityID == "2" && n.Status == "Active")
+                .ToListAsync();
+            Assert.Single(fdNotifs);
         }
     }
 }

@@ -7665,54 +7665,9 @@ namespace Bhisi.Api.Controllers
                     });
                 }
 
-                // Synthesize paired MIS_Interest (Cr) for DirectExpense MIS_Payout (Dr) entries so FD principal is never eroded
-                var misPayoutEntries = fullTxList
-                    .Where(t => t.DebitCredit == "Dr" && string.Equals(t.TransactionType, "MIS_Payout", StringComparison.OrdinalIgnoreCase))
-                    .OrderBy(t => t.TransactionDate.Date)
-                    .ThenBy(t => t.FdTransactionID)
-                    .ToList();
-                if (misPayoutEntries.Count > 0)
-                {
-                    var accrualCredits = fullTxList
-                        .Where(t => t.DebitCredit == "Cr" &&
-                                    (string.Equals(t.TransactionType, "Accrual", StringComparison.OrdinalIgnoreCase) ||
-                                     string.Equals(t.TransactionType, "Interest_Capitalized", StringComparison.OrdinalIgnoreCase) ||
-                                     string.Equals(t.TransactionType, "MIS_Interest", StringComparison.OrdinalIgnoreCase)))
-                        .OrderBy(t => t.TransactionDate.Date)
-                        .ThenBy(t => t.FdTransactionID)
-                        .ToList();
-                    int accIdx = 0;
-                    decimal availAccrualCr = 0m;
-                    int synthMisSeq = 0;
-
-                    foreach (var misDr in misPayoutEntries)
-                    {
-                        while (accIdx < accrualCredits.Count && accrualCredits[accIdx].TransactionDate.Date <= misDr.TransactionDate.Date)
-                        {
-                            availAccrualCr += accrualCredits[accIdx].Amount;
-                            accIdx++;
-                        }
-
-                        decimal coveredByPriorAccrual = Math.Min(availAccrualCr, misDr.Amount);
-                        availAccrualCr = Math.Max(0m, Math.Round(availAccrualCr - coveredByPriorAccrual, 2));
-                        decimal unmatchedMisAmt = Math.Round(misDr.Amount - coveredByPriorAccrual, 2);
-
-                        if (unmatchedMisAmt >= 0.01m)
-                        {
-                            synthMisSeq++;
-                            fullTxList.Add(new
-                            {
-                                FdTransactionID = -1000 - synthMisSeq,
-                                TransactionDate = misDr.TransactionDate,
-                                TransactionType = (string?)"MIS_Interest",
-                                DebitCredit = "Cr",
-                                Amount = unmatchedMisAmt,
-                                VoucherNo = misDr.VoucherNo,
-                                Narration = Helpers.FdLedgerHelper.BuildMisInterestNarration(misDr.Narration, misDr.VoucherNo)
-                            });
-                        }
-                    }
-                }
+                // DirectExpense MIS_Payout (Dr) rows appear ONLY on the Dr column without eroding FD Principal
+                var misBalanceImpactMap = Helpers.FdLedgerHelper.ResolveMisBalanceImpactMap(
+                    fullTxList.Select(t => (t.FdTransactionID, t.TransactionDate, (string?)t.TransactionType, t.DebitCredit, t.Amount)));
 
                 // If FD was closed or renewed with total payout/transfer > principal/net liability, synthesize uncredited closure/renewal interest entry
                 var closeTx = fullTxList.FirstOrDefault(t => t.DebitCredit == "Dr" && (
@@ -7726,7 +7681,9 @@ namespace Bhisi.Api.Controllers
                 if (closeTx != null)
                 {
                     decimal totalCrBeforeClosure = fullTxList.Where(t => t != closeTx && t.DebitCredit == "Cr").Sum(t => t.Amount);
-                    decimal otherDr = fullTxList.Where(t => t != closeTx && t.DebitCredit == "Dr").Sum(t => t.Amount);
+                    decimal otherDr = fullTxList
+                        .Where(t => t != closeTx && t.DebitCredit == "Dr")
+                        .Sum(t => Helpers.FdLedgerHelper.GetEffectiveBalanceDebit(t.FdTransactionID, t.TransactionType, t.Amount, misBalanceImpactMap));
                     decimal netLiabilityBeforeClosure = totalCrBeforeClosure - otherDr;
 
                     if (closeTx.Amount > netLiabilityBeforeClosure && (closeTx.Amount - netLiabilityBeforeClosure) >= 0.01m)
@@ -7795,8 +7752,11 @@ namespace Bhisi.Api.Controllers
                 {
                     decimal drAmt = tx.DebitCredit == "Dr" ? tx.Amount : 0m;
                     decimal crAmt = tx.DebitCredit == "Cr" ? tx.Amount : 0m;
+                    decimal effectiveBalDr = tx.DebitCredit == "Dr"
+                        ? Helpers.FdLedgerHelper.GetEffectiveBalanceDebit(tx.FdTransactionID, tx.TransactionType, tx.Amount, misBalanceImpactMap)
+                        : 0m;
 
-                    runningBal += (crAmt - drAmt);
+                    runningBal += (crAmt - effectiveBalDr);
                     if (Math.Abs(runningBal) < 0.0001m) runningBal = 0m;
                     periodTotalDebit += drAmt;
                     periodTotalCredit += crAmt;
@@ -8039,9 +7999,12 @@ namespace Bhisi.Api.Controllers
 
         // GET: api/FdAccounts/AutoRenewalCandidates
         [HttpGet("AutoRenewalCandidates")]
-        public async Task<IActionResult> GetAutoRenewalCandidates([FromQuery] int? branchId = null, [FromQuery] DateTime? asOfDate = null)
+        public async Task<IActionResult> GetAutoRenewalCandidates(
+            [FromQuery] int? branchId = null,
+            [FromQuery] DateTime? asOfDate = null,
+            [FromQuery] bool includeManualMatured = false)
         {
-            DateTime targetDate = asOfDate?.Date ?? DateTime.Today;
+            DateTime targetDate = asOfDate?.Date ?? User.GetSessionBusinessDate(Request)?.Date ?? DateTime.Today;
 
             var query = _context.FdAccounts
                 .AsNoTracking()
@@ -8051,7 +8014,9 @@ namespace Bhisi.Api.Controllers
                 .Include(a => a.FdScheme)
                     .ThenInclude(s => s!.Slabs)
                 .Include(a => a.SavingAccount)
-                .Where(a => (a.Status == "Active" || a.Status == "Matured") && a.IsAutoRenewable && a.MaturityDate.Date <= targetDate && a.AutoRenewalCount < a.MaxAutoRenewalCycles);
+                .Where(a => (a.Status == "Active" || a.Status == "Matured") &&
+                            a.MaturityDate.Date <= targetDate &&
+                            (includeManualMatured || (a.IsAutoRenewable && a.AutoRenewalCount < a.MaxAutoRenewalCycles)));
 
             var (isHO, userBranchId) = GetUserBranchInfo();
             if (!isHO && userBranchId.HasValue && userBranchId.Value > 0)
@@ -8063,8 +8028,11 @@ namespace Bhisi.Api.Controllers
                 query = query.Where(a => a.BranchID == branchId.Value);
             }
 
-            // 🛡️ Security: Exclude lien-marked accounts from auto-renewal
-            query = query.Where(a => !a.IsLienMarked);
+            // 🛡️ Security: Exclude lien-marked accounts from auto-renewal only when strictly fetching auto-renewal batch candidates
+            if (!includeManualMatured)
+            {
+                query = query.Where(a => !a.IsLienMarked);
+            }
 
             var accounts = await query.OrderBy(a => a.MaturityDate).ToListAsync();
             var candidateDtos = new List<AutoRenewalCandidateDto>();

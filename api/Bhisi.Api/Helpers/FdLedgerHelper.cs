@@ -184,6 +184,67 @@ namespace Bhisi.Api.Helpers
                 : "नवीन मुदत ठेव जमा";
         }
 
+        public static Dictionary<int, decimal> ResolveMisBalanceImpactMap(
+            IEnumerable<(int FdTransactionID, DateTime TransactionDate, string? TransactionType, string DebitCredit, decimal Amount)> transactions)
+        {
+            var list = transactions.ToList();
+            var impactMap = new Dictionary<int, decimal>();
+
+            var misPayouts = list
+                .Where(t => string.Equals(t.DebitCredit, "Dr", StringComparison.OrdinalIgnoreCase) &&
+                            string.Equals(t.TransactionType, "MIS_Payout", StringComparison.OrdinalIgnoreCase))
+                .OrderBy(t => t.TransactionDate.Date)
+                .ThenBy(t => t.FdTransactionID)
+                .ToList();
+
+            if (misPayouts.Count == 0)
+            {
+                return impactMap;
+            }
+
+            var accrualCredits = list
+                .Where(t => string.Equals(t.DebitCredit, "Cr", StringComparison.OrdinalIgnoreCase) &&
+                            (string.Equals(t.TransactionType, "Accrual", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(t.TransactionType, "Interest_Capitalized", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(t.TransactionType, "MIS_Interest", StringComparison.OrdinalIgnoreCase)))
+                .OrderBy(t => t.TransactionDate.Date)
+                .ThenBy(t => t.FdTransactionID)
+                .ToList();
+
+            int accIdx = 0;
+            decimal availAccrualCr = 0m;
+
+            foreach (var misDr in misPayouts)
+            {
+                while (accIdx < accrualCredits.Count && accrualCredits[accIdx].TransactionDate.Date <= misDr.TransactionDate.Date)
+                {
+                    availAccrualCr += accrualCredits[accIdx].Amount;
+                    accIdx++;
+                }
+
+                decimal coveredByPriorAccrual = Math.Min(availAccrualCr, misDr.Amount);
+                availAccrualCr = Math.Max(0m, Math.Round(availAccrualCr - coveredByPriorAccrual, 2));
+                impactMap[misDr.FdTransactionID] = Math.Round(coveredByPriorAccrual, 2);
+            }
+
+            return impactMap;
+        }
+
+        public static decimal GetEffectiveBalanceDebit(
+            int fdTransactionId,
+            string? transactionType,
+            decimal debitAmount,
+            IReadOnlyDictionary<int, decimal> misBalanceImpactMap)
+        {
+            if (debitAmount <= 0m) return 0m;
+            if (string.Equals(transactionType, "MIS_Payout", StringComparison.OrdinalIgnoreCase) &&
+                misBalanceImpactMap.TryGetValue(fdTransactionId, out decimal coveredDr))
+            {
+                return coveredDr;
+            }
+            return debitAmount;
+        }
+
         public static (decimal OpeningBalance, decimal OpeningPrincipalBalance, decimal OpeningInterestBalance) SplitOpeningBalances(
             IEnumerable<(string? TransactionType, string DebitCredit, decimal Amount, string? VoucherNo)> prePeriodTxs)
         {
@@ -206,7 +267,16 @@ namespace Bhisi.Api.Helpers
                 }
                 else if (string.Equals(p.DebitCredit, "Dr", StringComparison.OrdinalIgnoreCase))
                 {
-                    preDr += p.Amount;
+                    if (string.Equals(p.TransactionType, "MIS_Payout", StringComparison.OrdinalIgnoreCase))
+                    {
+                        decimal availInt = Math.Max(0m, preInterestCr - preDr);
+                        decimal coveredMisDr = Math.Min(availInt, p.Amount);
+                        preDr += coveredMisDr;
+                    }
+                    else
+                    {
+                        preDr += p.Amount;
+                    }
                 }
             }
 

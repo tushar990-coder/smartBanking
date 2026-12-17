@@ -170,13 +170,13 @@ export default function TodaysTasksDashboard({
     }
   }, [successToast]);
 
-  // Fetch Auto Renewal Candidates
+  // Fetch Auto Renewal + Manual Matured Renewal Candidates
   const fetchAutoRenewalData = async (isMountedRef?: { current: boolean }) => {
     try {
       if (isMountedRef && !isMountedRef.current) return;
       setAutoRenewalLoading(true);
       const res = await axios.get('/api/FdAccounts/AutoRenewalCandidates', {
-        params: { branchId: effectiveBranchId }
+        params: { branchId: effectiveBranchId, includeManualMatured: true }
       });
       if (!isMountedRef || isMountedRef.current) {
         setAutoRenewalCandidates(Array.isArray(res.data) ? res.data : []);
@@ -188,6 +188,32 @@ export default function TodaysTasksDashboard({
         setAutoRenewalLoading(false);
       }
     }
+  };
+
+  const eligibleBatchCandidates = useMemo(
+    () =>
+      autoRenewalCandidates.filter(
+        (c) =>
+          Boolean(c.isAutoRenewable) &&
+          Number(c.autoRenewalCount || 0) < Number(c.maxAutoRenewalCycles || 1)
+      ),
+    [autoRenewalCandidates]
+  );
+
+  const openManualFdRenewal = (c: any) => {
+    try {
+      sessionStorage.setItem(
+        'cbs_active_customer_transfer',
+        JSON.stringify({
+          fdAccountId: c.fdAccountID,
+          customerId: c.customerID,
+          customerName: c.customerName,
+          action: 'Renewal'
+        })
+      );
+    } catch {}
+    setShowAutoRenewalModal(false);
+    handleActionClick('fd-withdrawal', String(c.fdAccountID));
   };
 
   // Fetch Renewal Audit Logs
@@ -1366,10 +1392,15 @@ export default function TodaysTasksDashboard({
                   </div>
                   <div className="text-[10.5px] text-[#6E493C] flex items-center gap-2 mt-0.5 flex-wrap">
                     <span>
-                      पात्र खाती:{' '}
+                      नूतनीकरण पात्र खाती:{' '}
                       <strong className="text-[#9A3412] font-black">
                         {autoRenewalCandidates.length} पावत्या
                       </strong>
+                      {autoRenewalCandidates.length > eligibleBatchCandidates.length && (
+                        <span className="ml-1 text-[10px] text-amber-800 font-bold">
+                          (ऑटो: {eligibleBatchCandidates.length} • मॅन्युअल: {autoRenewalCandidates.length - eligibleBatchCandidates.length})
+                        </span>
+                      )}
                     </span>
                     <span>•</span>
                     <span>
@@ -1400,12 +1431,12 @@ export default function TodaysTasksDashboard({
 
                 <button
                   type="button"
-                  disabled={runningBatch || autoRenewalCandidates.length === 0}
+                  disabled={runningBatch || eligibleBatchCandidates.length === 0}
                   onClick={() => handleRunBatch()}
                   className="px-3 py-1.5 rounded-lg bg-gradient-to-r from-emerald-600 to-teal-600 hover:brightness-105 text-white text-[11px] font-bold shadow-xs transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   <Play className="w-3.5 h-3.5 fill-white" />
-                  <span>{runningBatch ? 'बॅच प्रक्रिया सुरु...' : 'EOD बॅच रन करा'}</span>
+                  <span>{runningBatch ? 'बॅच प्रक्रिया सुरु...' : `EOD बॅच रन करा (${eligibleBatchCandidates.length})`}</span>
                 </button>
 
                 <button
@@ -2260,8 +2291,8 @@ export default function TodaysTasksDashboard({
               <div className="flex items-center gap-2">
                 <RotateCcw className="w-4 h-4 text-[#B44814]" />
                 <div>
-                  <h3 className="font-bold text-xs text-[#4A1410]">स्वयंचलित नूतनीकरणास पात्र मुदत ठेव पावत्या</h3>
-                  <p className="text-[10px] text-[#7A5243]">आज किंवा त्यापूर्वी मुदत संपलेली व ऑटो-रिन्यूअल सक्रिय असणारी खाती</p>
+                  <h3 className="font-bold text-xs text-[#4A1410]">नूतनीकरणास पात्र मुदत ठेव पावत्या (ऑटो व मॅन्युअल नूतनीकरण यादी)</h3>
+                  <p className="text-[10px] text-[#7A5243]">आज किंवा त्यापूर्वी मुदत संपलेल्या सर्व प्रलंबित मुदत ठेव पावत्या</p>
                 </div>
               </div>
               <button
@@ -2325,28 +2356,54 @@ export default function TodaysTasksDashboard({
                             {c.prevailingRate}%
                           </td>
                           <td className="py-1 px-2 text-[10px] align-middle">
-                            {c.autoRenewalOption === 'PrincipalOnly' ? (
+                            {!c.isAutoRenewable ? (
+                              <span className="bg-orange-50 text-[#9A3412] border border-orange-300 px-1.5 py-0.5 rounded font-bold">
+                                मॅन्युअल नूतनीकरण पात्र
+                              </span>
+                            ) : c.autoRenewalOption === 'PrincipalOnly' ? (
                               <span className="bg-amber-50 text-amber-800 border border-amber-200 px-1.5 py-0.5 rounded font-bold">
-                                केवळ मुद्दल (व्याज SB मध्ये)
+                                ऑटो: केवळ मुद्दल (व्याज SB मध्ये)
                               </span>
                             ) : (
                               <span className="bg-emerald-50 text-emerald-800 border border-emerald-200 px-1.5 py-0.5 rounded font-bold">
-                                मुद्दल + जमा व्याज
+                                ऑटो: मुद्दल + जमा व्याज
                               </span>
                             )}
-                            <div className="text-[9.5px] text-slate-500 mt-0.5">
-                              नूतनीकरण: {c.autoRenewalCount}/{c.maxAutoRenewalCycles} वेळा
-                            </div>
+                            {c.isAutoRenewable && (
+                              <div className="text-[9.5px] text-slate-500 mt-0.5">
+                                नूतनीकरण: {c.autoRenewalCount}/{c.maxAutoRenewalCycles} वेळा
+                              </div>
+                            )}
                           </td>
                           <td className="py-1 px-2 text-center align-middle">
-                            <button
-                              type="button"
-                              disabled={runningBatch}
-                              onClick={() => handleRunBatch([c.fdAccountID])}
-                              className="px-2.5 py-1 bg-[#B44814] hover:bg-[#7C2418] text-white text-[10px] font-bold rounded shadow-xs cursor-pointer disabled:opacity-50"
-                            >
-                              नूतनीकरण करा
-                            </button>
+                            {c.isAutoRenewable && Number(c.autoRenewalCount || 0) < Number(c.maxAutoRenewalCycles || 1) ? (
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  disabled={runningBatch}
+                                  onClick={() => handleRunBatch([c.fdAccountID])}
+                                  className="px-2.5 py-1 bg-[#B44814] hover:bg-[#7C2418] text-white text-[10px] font-bold rounded shadow-xs cursor-pointer disabled:opacity-50"
+                                >
+                                  ऑटो नूतनीकरण
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openManualFdRenewal(c)}
+                                  className="px-2 py-1 bg-white hover:bg-amber-50 text-[#7C2418] border border-amber-300 text-[10px] font-bold rounded cursor-pointer"
+                                >
+                                  फॉर्म उघडा
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => openManualFdRenewal(c)}
+                                className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold rounded shadow-xs inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <span>नूतनीकरण करा</span>
+                                <ArrowUpRight className="w-3 h-3" />
+                              </button>
+                            )}
                           </td>
                         </tr>
                       ))}
@@ -2374,7 +2431,7 @@ export default function TodaysTasksDashboard({
                 >
                   बंद करा
                 </button>
-                {autoRenewalCandidates.length > 0 && (
+                {eligibleBatchCandidates.length > 0 && (
                   <button
                     type="button"
                     disabled={runningBatch}
@@ -2385,7 +2442,7 @@ export default function TodaysTasksDashboard({
                     className="px-3.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg shadow-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                   >
                     <Play className="w-3.5 h-3.5 fill-white" />
-                    <span>सर्व {autoRenewalCandidates.length} पावत्यांची बॅच रन करा</span>
+                    <span>सर्व {eligibleBatchCandidates.length} ऑटो पावत्यांची बॅच रन करा</span>
                   </button>
                 )}
               </div>

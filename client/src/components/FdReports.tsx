@@ -452,6 +452,7 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
   const [includeAllOpeningHistory, setIncludeAllOpeningHistory] = useState<boolean>(false);
   const [migratedUseAsOfDate, setMigratedUseAsOfDate] = useState<boolean>(false);
   const [migratedOnlyLiveAsOf, setMigratedOnlyLiveAsOf] = useState<boolean>(true);
+  const [includePriorMaturedDue, setIncludePriorMaturedDue] = useState<boolean>(true);
 
   const quickDatePresets = useMemo(() => {
     const baseStr = user?.businessDate ? user.businessDate.split('T')[0] : getLocalTodayStr();
@@ -619,7 +620,7 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
     } else if (reportType !== 'AccrualProvision') {
       fetchReportData();
     }
-  }, [reportType, branchID, selectedSchemeId, selectedCustomerID, fromDate, toDate, ledgerFullHistory, asOfDate, voucherPassingStatus, renewalAllDates, renewalTypeFilter, renewalPassingFilter, outstandingSourceFilter, includeAllOpeningHistory, migratedUseAsOfDate, migratedOnlyLiveAsOf]);
+  }, [reportType, branchID, selectedSchemeId, selectedCustomerID, fromDate, toDate, ledgerFullHistory, asOfDate, voucherPassingStatus, renewalAllDates, renewalTypeFilter, renewalPassingFilter, outstandingSourceFilter, includeAllOpeningHistory, migratedUseAsOfDate, migratedOnlyLiveAsOf, includePriorMaturedDue]);
 
   const fetchReportData = async () => {
     setLoading(true);
@@ -686,6 +687,9 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
         } else if (reportType === 'MaturityDue' || reportType === 'Register') {
           params.fromDate = fromDate;
           params.toDate = toDate;
+          if (reportType === 'MaturityDue') {
+            params.includeOverdueMatured = includePriorMaturedDue;
+          }
         }
 
         const res = await axios.get(endpoint, { params });
@@ -2511,6 +2515,22 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
               <span>सर्व तारखा</span>
             </label>
           )}
+          {reportType === 'MaturityDue' && (
+            <label
+              className={`flex items-center gap-1 pr-1.5 mr-0.5 border-r border-slate-300 text-[10.5px] font-bold cursor-pointer select-none ${
+                includePriorMaturedDue ? 'text-primary' : 'text-slate-600'
+              }`}
+              title="मागील तारखेस मुदत संपलेल्या परंतु अद्याप बंद / नूतनीकरण न झालेल्या सर्व प्रलंबित ठेवी यादीत समाविष्ट करा"
+            >
+              <input
+                type="checkbox"
+                checked={includePriorMaturedDue}
+                onChange={(e) => setIncludePriorMaturedDue(e.target.checked)}
+                className="w-3 h-3 accent-primary cursor-pointer rounded-xs"
+              />
+              <span>सर्व प्रलंबित परिपक्व सह</span>
+            </label>
+          )}
           {reportType === 'MemberLedger' && (
             <label
               className={`flex items-center gap-1 pr-1.5 mr-0.5 border-r border-slate-300 text-[10.5px] font-bold cursor-pointer select-none ${
@@ -2532,9 +2552,9 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
             maxToday={reportType !== 'MaturityDue'}
             value={fromDate}
             onChange={(e) => setFromDate(e.target.value)}
-            disabled={(reportType === 'MemberLedger' && ledgerFullHistory) || (reportType === 'RenewedFD' && renewalAllDates)}
+            disabled={(reportType === 'MemberLedger' && ledgerFullHistory) || (reportType === 'RenewedFD' && renewalAllDates) || (reportType === 'MaturityDue' && includePriorMaturedDue)}
             className={`h-5 text-[10.5px] font-mono border-none bg-transparent focus:ring-0 p-0 font-bold w-24 ${
-              (reportType === 'MemberLedger' && ledgerFullHistory) || (reportType === 'RenewedFD' && renewalAllDates)
+              (reportType === 'MemberLedger' && ledgerFullHistory) || (reportType === 'RenewedFD' && renewalAllDates) || (reportType === 'MaturityDue' && includePriorMaturedDue)
                 ? 'text-slate-400 cursor-not-allowed opacity-50'
                 : 'text-slate-800'
             }`}
@@ -3334,6 +3354,10 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
                                         grp.consolidated.openingPrincipalBalance,
                                         grp.consolidated.openingInterestBalance
                                       );
+                                      const consCr = Number(grp.consolidated.periodTotalCredit ?? 0);
+                                      const consDr = Number(grp.consolidated.periodTotalDebit ?? 0);
+                                      const consClose = Number(grp.consolidated.closingBalance ?? 0);
+                                      const consDirectMisAdj = Math.round((consClose - (consBf.ob + consCr - consDr)) * 100) / 100;
                                       return (
                                         <>
                                           <span className="font-semibold text-slate-900">ऑडिट ताळमेळ (Consolidated Balance Equation): </span>
@@ -3341,11 +3365,16 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
                                           {consBf.hasSplit && (
                                             <span className="text-slate-600 ml-1">(मुद्दल: ₹ {fmtCurrency(consBf.op)} + व्याज: ₹ {fmtCurrency(consBf.oi)})</span>
                                           )}
-                                          {' '}+ एकूण जमा (Cr): <span className="font-mono font-bold text-emerald-700">₹ {fmtCurrency(grp.consolidated.periodTotalCredit)}</span>
-                                          {' '}- एकूण नावे (Dr): <span className="font-mono font-bold text-rose-700">₹ {fmtCurrency(grp.consolidated.periodTotalDebit)}</span>
+                                          {' '}+ एकूण जमा (Cr): <span className="font-mono font-bold text-emerald-700">₹ {fmtCurrency(consCr)}</span>
+                                          {' '}- एकूण नावे (Dr): <span className="font-mono font-bold text-rose-700">₹ {fmtCurrency(consDr)}</span>
+                                          {consDirectMisAdj >= 0.01 && (
+                                            <span className="text-amber-900 font-semibold ml-1">
+                                              (मासिक व्याज वर्ग: ₹ {fmtCurrency(consDirectMisAdj)} — मुद्दल अबाधित)
+                                            </span>
+                                          )}
                                           {' '}={' '}
                                           <strong className="text-slate-950">
-                                            अंतिम शिल्लक (Closing Balance): <span className="font-mono font-bold text-[#5A1A14]">₹ {fmtCurrency(grp.consolidated.closingBalance)}</span>
+                                            अंतिम शिल्लक (Closing Balance): <span className="font-mono font-bold text-[#5A1A14]">₹ {fmtCurrency(consClose)}</span>
                                           </strong>
                                         </>
                                       );
@@ -3641,6 +3670,10 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
                                             acc.openingPrincipalBalance,
                                             acc.openingInterestBalance
                                           );
+                                          const accCr = Number(acc.periodTotalCredit ?? 0);
+                                          const accDr = Number(acc.periodTotalDebit ?? 0);
+                                          const accClose = Number(acc.closingBalance ?? 0);
+                                          const accDirectMisAdj = Math.round((accClose - (accBf.ob + accCr - accDr)) * 100) / 100;
                                           return (
                                             <>
                                               <span className="font-semibold text-slate-900">ऑडिट ताळमेळ (Audit Balance Equation): </span>
@@ -3648,11 +3681,16 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
                                               {accBf.hasSplit && (
                                                 <span className="text-slate-600 ml-1">(मुद्दल: ₹ {fmtCurrency(accBf.op)} + व्याज: ₹ {fmtCurrency(accBf.oi)})</span>
                                               )}
-                                              {' '}+ एकूण जमा (Cr): <span className="font-mono font-bold text-emerald-700">₹ {fmtCurrency(acc.periodTotalCredit ?? 0)}</span>
-                                              {' '}- एकूण नावे (Dr): <span className="font-mono font-bold text-rose-700">₹ {fmtCurrency(acc.periodTotalDebit ?? 0)}</span>
+                                              {' '}+ एकूण जमा (Cr): <span className="font-mono font-bold text-emerald-700">₹ {fmtCurrency(accCr)}</span>
+                                              {' '}- एकूण नावे (Dr): <span className="font-mono font-bold text-rose-700">₹ {fmtCurrency(accDr)}</span>
+                                              {accDirectMisAdj >= 0.01 && (
+                                                <span className="text-amber-900 font-semibold ml-1">
+                                                  (मासिक व्याज वर्ग: ₹ {fmtCurrency(accDirectMisAdj)} — मुद्दल अबाधित)
+                                                </span>
+                                              )}
                                               {' '}={' '}
                                               <strong className="text-slate-950">
-                                                अंतिम शिल्लक (Closing Balance): <span className="font-mono font-bold text-[#5A1A14]">₹ {fmtCurrency(acc.closingBalance ?? 0)}</span>
+                                                अंतिम शिल्लक (Closing Balance): <span className="font-mono font-bold text-[#5A1A14]">₹ {fmtCurrency(accClose)}</span>
                                               </strong>
                                             </>
                                           );
@@ -4233,6 +4271,9 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
                 {hasAnyPassingStatus && (
                   <th className="border border-slate-900 py-1 px-1 text-center">पासिंग</th>
                 )}
+                {reportType === 'MaturityDue' && onNavigate && (
+                  <th className="border border-slate-900 py-1 px-1.5 text-center print:hidden">कृती</th>
+                )}
               </tr>
             </thead>
             <tbody>
@@ -4347,6 +4388,32 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
                       )}
                     </td>
                   )}
+                  {reportType === 'MaturityDue' && onNavigate && (
+                    <td className="border border-slate-900 py-0.5 px-1.5 text-center whitespace-nowrap print:hidden">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          try {
+                            sessionStorage.setItem(
+                              'cbs_active_customer_transfer',
+                              JSON.stringify({
+                                fdAccountId: row.fdAccountID,
+                                customerId: row.customerID,
+                                cifNo: row.cifNo,
+                                customerName: row.customerName || row.memberName,
+                                action: 'Renewal'
+                              })
+                            );
+                          } catch {}
+                          onNavigate('fd-withdrawal', { fdAccountId: row.fdAccountID, customerId: row.customerID, action: 'Renewal' });
+                        }}
+                        className="px-1.5 py-0.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[9.5px] font-bold cursor-pointer"
+                        title="या पावतीचे थेट नूतनीकरण करा"
+                      >
+                        नूतनीकरण ➔
+                      </button>
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>
@@ -4378,6 +4445,9 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
                     </td>
                   )}
                   <td colSpan={1 + (hasAnyPassingStatus ? 1 : 0)} className="border border-slate-900 py-1 px-1 text-center"></td>
+                  {reportType === 'MaturityDue' && onNavigate && (
+                    <td className="border border-slate-900 py-1 px-1 text-center print:hidden"></td>
+                  )}
                 </tr>
               </tfoot>
             )}

@@ -118,8 +118,10 @@ const getCustomerMatchScore = (data: any, rawInput: string): number => {
   const legacyCustInt = legacyCustDigits ? parseInt(legacyCustDigits, 10) : NaN;
 
   const legacyLoan = String(cust.legacyLoanAccountNo || '').toLowerCase().trim();
-  const legacyLoanTokens = legacyLoan ? legacyLoan.split(/[\s,/|]+/).filter(Boolean) : [];
+  const legacyLoanTokens = legacyLoan ? legacyLoan.split(/[\s,/|()]+/).filter(Boolean) : [];
   const loanNo = String(cust.loanAccountNo || '').toLowerCase().trim();
+  const loanTokens = loanNo ? loanNo.split(/[\s,/|()]+/).filter(Boolean) : [];
+  const loanDigitTokens = loanTokens.map((t) => t.replace(/\D/g, '')).filter(Boolean);
   const mobile = String(cust.mobileNo || '').replace(/\D/g, '');
   const aadhaar = String(cust.aadhaarNo || '').replace(/\D/g, '');
   const cId = Number(cust.customerID || 0);
@@ -154,15 +156,23 @@ const getCustomerMatchScore = (data: any, rawInput: string): number => {
     // Tier 3: Exact CustomerID or Legacy Loan/Account No match
     if (cId === queryInt) return 900;
     if (legacyLoan && (legacyLoan === q || legacyLoanTokens.includes(q))) return 850;
+    if (loanTokens.includes(q) || (q.length >= 4 && loanDigitTokens.includes(q))) return 850;
 
     // Tier 4: Prefix matches on CIF / Legacy Customer No / CustomerID / Legacy Loan
     if (cifDigits && String(cifInt).startsWith(q)) return 750;
     if (legacyCust && legacyCust.startsWith(q)) return 700;
     if (cId > 0 && String(cId).startsWith(q)) return 650;
     if (legacyLoan && (legacyLoan.startsWith(q) || legacyLoanTokens.some((t) => t.startsWith(q)))) return 600;
+    if (q.length >= 3 && (loanTokens.some((t) => t.startsWith(q)) || loanDigitTokens.some((t) => t.startsWith(q)))) return 580;
 
     // Tier 5: Substring matches on CIF / Legacy No / Loan No
-    if ((cifDigits && cifDigits.includes(q)) || (legacyCust && legacyCust.includes(q)) || (legacyLoan && legacyLoan.includes(q)) || (loanNo && loanNo.includes(q))) {
+    if (
+      (cifDigits && cifDigits.includes(q)) ||
+      (legacyCust && legacyCust.includes(q)) ||
+      (legacyLoan && legacyLoan.includes(q)) ||
+      (loanNo && loanNo.includes(q)) ||
+      loanDigitTokens.some((t) => t.includes(q))
+    ) {
       return 450;
     }
 

@@ -153,7 +153,7 @@ namespace Bhisi.Api.Services
                     else if (notif.ModuleName == "FD" && notif.EntityName == "FdAccount" && int.TryParse(notif.EntityID, out int fdId))
                     {
                         var fd = await _db.FdAccounts.FindAsync(fdId);
-                        if (fd == null || fd.Status == "Closed" || fd.Status == "Matured_Withdrawn") shouldComplete = true;
+                        if (fd == null || fd.Status == "Closed" || fd.Status == "Renewed" || fd.Status == "Matured_Withdrawn") shouldComplete = true;
                     }
                     else if (notif.ModuleName == "RD" && notif.EntityName == "RdAccount" && int.TryParse(notif.EntityID, out int rdId))
                     {
@@ -436,7 +436,10 @@ namespace Bhisi.Api.Services
             // --- 4. FD Maturity (मुदत ठेव मुदतपूर्ती - ७ दिवसांत किंवा आधीच परिपक्व) ---
             var fdMaturities = await _db.FdAccounts
                 .Include(f => f.Customer)
-                .Where(f => f.BranchID == branchId && f.Status == "Active" && f.MaturityDate.Date <= today.AddDays(7))
+                .Where(f => f.BranchID == branchId &&
+                            (f.Status == "Active" || f.Status == "Matured") &&
+                            f.MaturityDate.Date <= bizToday.AddDays(7))
+                .OrderBy(f => f.MaturityDate)
                 .Take(25)
                 .ToListAsync();
 

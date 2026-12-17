@@ -835,6 +835,8 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
 
   // Closed & Renewed History Modal State (Lazy Paginated)
   const [showClosedHistoryModal, setShowClosedHistoryModal] = useState<boolean>(false);
+  const [showMaturedListDrawer, setShowMaturedListDrawer] = useState<boolean>(false);
+  const [maturedListSearch, setMaturedListSearch] = useState<string>('');
   const [closedHistoryItems, setClosedHistoryItems] = useState<FdAccount[]>([]);
   const [closedHistoryLoading, setClosedHistoryLoading] = useState<boolean>(false);
   const [closedHistorySearch, setClosedHistorySearch] = useState<string>('');
@@ -1358,7 +1360,7 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
 
   const fetchCustomerDirectory = async () => {
     try {
-      const res = await axios.get(`${API_URL}/Customers`, { params: { light: true } });
+      const res = await axios.get(`${API_URL}/Customers`, { params: { lightweight: true } });
       const rows = Array.isArray(res.data) ? res.data : Array.isArray(res.data?.items) ? res.data.items : [];
       if (rows.length > 0) {
         setCustomersDirectory(rows);
@@ -1808,6 +1810,7 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
       let cifStr = useBridge ? (params.get('cifNo') || params.get('cif')) : null;
       let memberIdStr = useBridge ? (params.get('memberId') || params.get('memberID')) : null;
       let customerNameStr = useBridge ? params.get('customerName') : null;
+      let requestedActionStr = useBridge ? (params.get('action') || params.get('mode')) : null;
 
       // Also read universal sessionStorage transfer bridge once
       if (useBridge && !cifStr && !customerIdStr && !memberIdStr && !fdAccountIdStr && !entityIdStr) {
@@ -1821,6 +1824,12 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
               customerIdStr = bridgeData.customerId ? String(bridgeData.customerId) : null;
               memberIdStr = bridgeData.memberId ? String(bridgeData.memberId) : null;
               customerNameStr = bridgeData.customerName || customerNameStr;
+              if (bridgeData.fdAccountId || bridgeData.accountId) {
+                fdAccountIdStr = String(bridgeData.fdAccountId || bridgeData.accountId);
+              }
+              if (bridgeData.action || bridgeData.mode) {
+                requestedActionStr = String(bridgeData.action || bridgeData.mode);
+              }
             }
           }
         } catch (e) {
@@ -1852,6 +1861,10 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
               fetchTodaySummary(acc.branchID);
             }
             selectFdAccount(acc);
+            if (requestedActionStr === 'Renewal' || requestedActionStr === 'MaturityClose' || requestedActionStr === 'PrematureClose') {
+              manualActionChoiceAccIdRef.current = acc.fdAccountID;
+              setActionType(requestedActionStr);
+            }
             setAccounts([acc]);
             setCustomerMatchingFds([acc]);
             fastTrackDone = true;
@@ -2016,8 +2029,18 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
   }, [accounts, selectedSchemeFilterId]);
 
   const customerDirectoryMap = useMemo(() => {
-    const byId = new Map<number, { fullName: string; legacyCustomerNo: string; mobileNo: string; cifNo: string }>();
-    const byCif = new Map<string, { fullName: string; legacyCustomerNo: string; mobileNo: string; cifNo: string }>();
+    type DirCustInfo = {
+      fullName: string;
+      legacyCustomerNo: string;
+      mobileNo: string;
+      cifNo: string;
+      firstNameEng: string;
+      middleNameEng: string;
+      lastNameEng: string;
+      nickName: string;
+    };
+    const byId = new Map<number, DirCustInfo>();
+    const byCif = new Map<string, DirCustInfo>();
 
     for (const c of customersDirectory) {
       if (!c) continue;
@@ -2035,11 +2058,15 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
       const fullName = partsName.length >= fallbackFull.length ? partsName : fallbackFull;
       if (!fullName) continue;
 
-      const info = {
+      const info: DirCustInfo = {
         fullName,
         legacyCustomerNo: String(c.legacyCustomerNo ?? c.LegacyCustomerNo ?? '').trim(),
         mobileNo: String(c.mobileNo ?? c.MobileNo ?? '').trim(),
-        cifNo: cif
+        cifNo: cif,
+        firstNameEng: String(c.firstNameEng ?? c.FirstNameEng ?? '').trim(),
+        middleNameEng: String(c.middleNameEng ?? c.MiddleNameEng ?? '').trim(),
+        lastNameEng: String(c.lastNameEng ?? c.LastNameEng ?? '').trim(),
+        nickName: String(c.nickName ?? c.NickName ?? '').trim()
       };
       if (cid > 0) byId.set(cid, info);
       if (cif) byCif.set(cif.toUpperCase(), info);
@@ -2071,10 +2098,17 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
         fullName: string;
         legacyCustomerNo: string;
         mobileNo: string;
+        firstNameEng: string;
+        middleNameEng: string;
+        lastNameEng: string;
+        nickName: string;
+        hasMaturedFd: boolean;
         fdDisplayNos: string[];
         allNumbers: string[];
       }
     >();
+
+    const refDate = closureDate || activeBusinessDate;
 
     for (const acc of filteredAccountsByScheme) {
       const synthId = getDepositorSyntheticId(acc);
@@ -2088,6 +2122,8 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
       const legNo = (acc.legacyAccountNumber || '').trim();
       const recNo = (acc.receiptNo || '').trim();
       const cbsNo = (acc.accountNo || '').trim();
+      const cbsDigits = cbsNo.replace(/\D/g, '');
+      const isMatAcc = getFdEffectiveStatus(acc, refDate).key === 'Matured';
       const shortTag = legNo
         ? cbsNo && legNo !== cbsNo
           ? `${legNo} (${cbsNo})`
@@ -2104,19 +2140,27 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
           fullName: dispName,
           legacyCustomerNo: dirEntry?.legacyCustomerNo || '',
           mobileNo: dirEntry?.mobileNo || '',
+          firstNameEng: dirEntry?.firstNameEng || '',
+          middleNameEng: dirEntry?.middleNameEng || '',
+          lastNameEng: dirEntry?.lastNameEng || '',
+          nickName: dirEntry?.nickName || '',
+          hasMaturedFd: isMatAcc,
           fdDisplayNos: [],
           allNumbers: []
         };
         grouped.set(synthId, entry);
-      } else if (dispName.length > entry.fullName.length) {
-        entry.fullName = dispName;
+      } else {
+        if (dispName.length > entry.fullName.length) {
+          entry.fullName = dispName;
+        }
+        if (isMatAcc) entry.hasMaturedFd = true;
       }
 
       if (!entry.cifNo && cif) entry.cifNo = cif;
       if (shortTag && !entry.fdDisplayNos.includes(shortTag)) {
         entry.fdDisplayNos.push(shortTag);
       }
-      for (const n of [cbsNo, recNo, legNo, acc.memberCode]) {
+      for (const n of [cbsNo, cbsDigits, recNo, legNo, acc.memberCode]) {
         const cleanN = (n || '').trim();
         if (cleanN && !entry.allNumbers.includes(cleanN)) {
           entry.allNumbers.push(cleanN);
@@ -2127,13 +2171,9 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
     return Array.from(grouped.values()).map((g) => {
       const parts = g.fullName.split(/\s+/).filter(Boolean);
       const shownFdBadge =
-        g.fdDisplayNos.length === 1
-          ? g.fdDisplayNos[0]
-          : g.fdDisplayNos.length === 2
+        g.fdDisplayNos.length <= 3
           ? g.fdDisplayNos.join(', ')
-          : g.fdDisplayNos.length > 2
-          ? `${g.fdDisplayNos[0]} (+${g.fdDisplayNos.length - 1} ठेवी)`
-          : '';
+          : `${g.fdDisplayNos.slice(0, 3).join(', ')} (+${g.fdDisplayNos.length - 3} ठेवी)`;
       return {
         customerID: g.customerID,
         cifNo: g.cifNo,
@@ -2142,12 +2182,47 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
         firstName: parts[0] || g.fullName,
         middleName: parts.length > 2 ? parts.slice(1, -1).join(' ') : '',
         lastName: parts.length > 1 ? parts[parts.length - 1] : '',
+        firstNameEng: g.firstNameEng,
+        middleNameEng: g.middleNameEng,
+        lastNameEng: g.lastNameEng,
+        nickName: g.nickName,
         fullName: g.fullName,
-        legacyLoanAccountNo: shownFdBadge,
+        legacyLoanAccountNo: g.hasMaturedFd ? `${shownFdBadge} • मुदत भरली` : shownFdBadge,
         loanAccountNo: g.allNumbers.join(' ')
       };
     });
-  }, [filteredAccountsByScheme, customerDirectoryMap]);
+  }, [filteredAccountsByScheme, customerDirectoryMap, closureDate, activeBusinessDate]);
+
+  const maturedReadyAccounts = useMemo(() => {
+    const refDate = closureDate || activeBusinessDate;
+    return [...filteredAccountsByScheme]
+      .filter((a) => getFdEffectiveStatus(a, refDate).key === 'Matured')
+      .sort((a, b) => (a.maturityDate || '').localeCompare(b.maturityDate || ''));
+  }, [filteredAccountsByScheme, closureDate, activeBusinessDate]);
+
+  const filteredMaturedReadyAccounts = useMemo(() => {
+    const q = maturedListSearch.trim().toLowerCase();
+    if (!q) return maturedReadyAccounts;
+    const qDigits = q.replace(/\D/g, '');
+    return maturedReadyAccounts.filter((a) => {
+      const fullName = resolveFullDepositorName(a).toLowerCase();
+      const accNo = (a.accountNo || '').toLowerCase();
+      const accDigits = accNo.replace(/\D/g, '');
+      const legNo = (a.legacyAccountNumber || '').toLowerCase();
+      const recNo = (a.receiptNo || '').toLowerCase();
+      const cif = (a.cifNo || '').toLowerCase();
+      const sch = (a.schemeName || '').toLowerCase();
+      return (
+        fullName.includes(q) ||
+        accNo.includes(q) ||
+        (qDigits.length >= 2 && accDigits.includes(qDigits)) ||
+        legNo.includes(q) ||
+        recNo.includes(q) ||
+        cif.includes(q) ||
+        sch.includes(q)
+      );
+    });
+  }, [maturedReadyAccounts, maturedListSearch, customerDirectoryMap]);
 
   const depositorFds = useMemo(() => {
     const activeKey = selectedDepositorKey || (selectedAccount ? getDepositorSyntheticId(selectedAccount) : 0);
@@ -3887,6 +3962,36 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
           {!isPassingMode && (
             <button
               type="button"
+              onClick={() => setShowMaturedListDrawer((prev) => !prev)}
+              className={`px-2.5 py-1 rounded-sm border text-[11px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer shadow-2xs ${
+                showMaturedListDrawer
+                  ? 'bg-emerald-700 text-white border-emerald-700'
+                  : maturedReadyAccounts.length > 0
+                  ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-950 border-emerald-300'
+                  : 'bg-white hover:bg-slate-50 text-gray-700 border-gray-300'
+              }`}
+              title="मुदत भरलेल्या व नूतनीकरणासाठी पात्र असलेल्या मुदत ठेव पावत्यांची थेट यादी पहा"
+            >
+              <Clock className={`w-3.5 h-3.5 ${showMaturedListDrawer ? 'text-white' : 'text-emerald-700'}`} />
+              <span>मुदत भरलेल्या ठेवी (नूतनीकरण पात्र)</span>
+              <span
+                className={`px-1.5 py-0.2 rounded-sm font-mono text-[10px] font-bold ${
+                  showMaturedListDrawer
+                    ? 'bg-white/20 text-white'
+                    : maturedReadyAccounts.length > 0
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-slate-100 text-slate-700'
+                }`}
+              >
+                {maturedReadyAccounts.length}
+              </span>
+              {showMaturedListDrawer ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+            </button>
+          )}
+
+          {!isPassingMode && (
+            <button
+              type="button"
               onClick={() => {
                 setShowReopenModal(true);
                 setReopenSearchTerm('');
@@ -4176,6 +4281,121 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
               <span className="text-emerald-300 block text-[10px]">नवीन मुदतपूर्ती रक्कम (Maturity Amount):</span>
               <strong className="font-mono text-emerald-200 text-xs font-black">₹{fmtAmt(renewedSuccessData.maturityAmount)}</strong>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* 1B. Collapsible Matured / Renewal-Eligible FDs Quick Selection Drawer */}
+      {!isPassingMode && showMaturedListDrawer && (
+        <div className="bg-white rounded-sm shadow-xs border-2 border-emerald-500/80 overflow-hidden">
+          <div className="px-3.5 py-2 bg-emerald-50/90 border-b border-emerald-200 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              <Clock className="w-4 h-4 text-emerald-700" />
+              <span className="font-extrabold text-xs text-emerald-950">
+                मुदत भरलेल्या व नूतनीकरण पात्र मुदत ठेवी यादी ({filteredMaturedReadyAccounts.length} / {maturedReadyAccounts.length})
+              </span>
+              <span className="text-[10.5px] text-emerald-800 font-medium">
+                — कोणत्याही पावतीसमोरील &ldquo;नूतनीकरण करा&rdquo; क्लिक करून थेट नूतनीकरण प्रक्रिया सुरू करा
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={maturedListSearch}
+                  onChange={(e) => setMaturedListSearch(e.target.value)}
+                  placeholder="पावती क्र., जुना क्र., नाव, CIF शोधा..."
+                  className="h-7 pl-7 pr-2 text-xs border border-emerald-300 rounded-sm bg-white text-slate-900 focus:outline-none focus:border-emerald-600 w-56"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowMaturedListDrawer(false)}
+                className="px-2 py-1 rounded-sm bg-white hover:bg-emerald-100 text-emerald-900 border border-emerald-300 text-[11px] font-bold cursor-pointer"
+              >
+                ✕ लपवा
+              </button>
+            </div>
+          </div>
+
+          <div className="max-h-64 overflow-y-auto overflow-x-auto">
+            {filteredMaturedReadyAccounts.length === 0 ? (
+              <div className="p-4 text-center text-xs text-slate-500 font-semibold">
+                निवडलेल्या शाखेत / योजनेत सध्या कोणतीही मुदत भरलेली प्रलंबित मुदत ठेव आढळली नाही.
+              </div>
+            ) : (
+              <table className="w-full text-[11px] text-left border-collapse whitespace-nowrap">
+                <thead className="bg-emerald-900 text-white font-bold text-[10.5px] sticky top-0 z-10">
+                  <tr>
+                    <th className="py-1.5 px-2.5 text-center w-8">#</th>
+                    <th className="py-1.5 px-2.5">ठेव / पावती क्र.</th>
+                    <th className="py-1.5 px-2.5">जुनी पावती</th>
+                    <th className="py-1.5 px-2.5">खातेदाराचे नाव व CIF</th>
+                    <th className="py-1.5 px-2.5">ठेव योजना</th>
+                    <th className="py-1.5 px-2.5 text-right">मुद्दल (₹)</th>
+                    <th className="py-1.5 px-2.5 text-center">दर %</th>
+                    <th className="py-1.5 px-2.5 text-center">मुदतपूर्ती दि.</th>
+                    <th className="py-1.5 px-2.5 text-right">मुदतपूर्ती रक्कम (₹)</th>
+                    <th className="py-1.5 px-2.5 text-center">कृती (Action)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-emerald-100">
+                  {filteredMaturedReadyAccounts.map((item, idx) => {
+                    const isSelectedRow = selectedAccount?.fdAccountID === item.fdAccountID;
+                    const legDisplay = (item.legacyAccountNumber || '').trim() || (item.receiptNo && item.receiptNo !== item.accountNo ? item.receiptNo : '-');
+                    return (
+                      <tr
+                        key={item.fdAccountID}
+                        className={`${isSelectedRow ? 'bg-emerald-100/80 font-semibold' : idx % 2 === 0 ? 'bg-white' : 'bg-emerald-50/30'} hover:bg-emerald-50`}
+                      >
+                        <td className="py-1.5 px-2.5 text-center font-mono text-slate-500">{idx + 1}</td>
+                        <td className="py-1.5 px-2.5 font-mono font-bold text-primary">{item.accountNo}</td>
+                        <td className="py-1.5 px-2.5 font-mono font-bold text-purple-900">{legDisplay}</td>
+                        <td className="py-1.5 px-2.5">
+                          <span className="font-bold text-slate-900">{resolveFullDepositorName(item)}</span>
+                          {item.cifNo && <span className="ml-1.5 text-[10px] font-mono text-slate-500">({item.cifNo})</span>}
+                        </td>
+                        <td className="py-1.5 px-2.5 text-slate-700">{item.schemeName || '-'}</td>
+                        <td className="py-1.5 px-2.5 text-right font-mono font-bold text-slate-900">₹{fmtAmt(item.depositAmount)}</td>
+                        <td className="py-1.5 px-2.5 text-center font-mono text-slate-700">{item.interestRate}%</td>
+                        <td className="py-1.5 px-2.5 text-center font-mono font-bold text-amber-900">{formatDateDisplay(item.maturityDate)}</td>
+                        <td className="py-1.5 px-2.5 text-right font-mono font-bold text-emerald-800">₹{fmtAmt(item.maturityAmount || item.depositAmount)}</td>
+                        <td className="py-1 px-2.5 text-center">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                selectFdAccount(item, false);
+                                manualActionChoiceAccIdRef.current = item.fdAccountID;
+                                setActionType('Renewal');
+                                setShowMaturedListDrawer(false);
+                              }}
+                              className="px-2 py-0.5 rounded-sm bg-emerald-600 hover:bg-emerald-700 text-white text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer shadow-2xs"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              <span>नूतनीकरण करा</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                selectFdAccount(item, false);
+                                manualActionChoiceAccIdRef.current = item.fdAccountID;
+                                setActionType('MaturityClose');
+                                setShowMaturedListDrawer(false);
+                              }}
+                              className="px-2 py-0.5 rounded-sm bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-[10.5px] font-bold cursor-pointer"
+                            >
+                              परतावा
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
           </div>
         </div>
       )}

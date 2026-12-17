@@ -1968,6 +1968,361 @@ namespace Bhisi.Api.Controllers
             }
         }
 
+        // POST: api/LoanAccounts/OpeningBalance/BulkImport
+        [HttpPost("OpeningBalance/BulkImport")]
+        public async Task<IActionResult> BulkImportOpeningBalances([FromBody] LoanOpeningBalanceBulkImportRequestDto request)
+        {
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null) return Conflict(new { message = lockError });
+
+            if (request == null || request.Items == null || request.Items.Count == 0)
+            {
+                return BadRequest(new { message = "इम्पोर्ट करण्यासाठी किमान १ कर्ज आरंभिक शिल्लक नोंद आवश्यक आहे." });
+            }
+
+            if (request.Items.Count > 1000)
+            {
+                return BadRequest(new { message = "एका वेळी कमाल १,००० कर्ज खाती इम्पोर्ट करता येतात. कृपया फाईल दोन भागांत विभाजित करा." });
+            }
+
+            // Pre-load existing legacy account keys for duplicate protection
+            var existingLegacyKeys = new HashSet<string>(
+                (await _context.LoanAccounts
+                    .AsNoTracking()
+                    .Where(l => l.LegacyAccountNumber != null && l.LegacyAccountNumber != "")
+                    .Select(l => new { l.BranchID, l.LoanRateID, l.LegacyAccountNumber })
+                    .ToListAsync())
+                .Select(x => $"{x.BranchID}|{x.LoanRateID}|{x.LegacyAccountNumber!.Trim().ToLowerInvariant()}"),
+                StringComparer.Ordinal);
+
+            var batchLegacyKeys = new HashSet<string>(StringComparer.Ordinal);
+            var rowErrors = new List<object>();
+
+            for (int i = 0; i < request.Items.Count; i++)
+            {
+                var item = request.Items[i];
+                int rowNum = i + 1;
+                if (item.BranchID <= 0 && request.BranchID > 0)
+                {
+                    item.BranchID = request.BranchID;
+                }
+                item.LoanOpeningBalanceID = 0;
+
+                if (item.PurePrincipalBalance <= 0 && item.PrincipalBalance > 0 && item.CapitalizedInterestAmount <= 0)
+                {
+                    item.PurePrincipalBalance = item.PrincipalBalance;
+                }
+                if (item.PrincipalBalance <= 0 && (item.PurePrincipalBalance > 0 || item.CapitalizedInterestAmount > 0))
+                {
+                    item.PrincipalBalance = item.PurePrincipalBalance + item.CapitalizedInterestAmount;
+                }
+                if (!item.DisbursedAmount.HasValue || item.DisbursedAmount.Value <= 0)
+                {
+                    item.DisbursedAmount = item.SanctionedAmount;
+                }
+
+                string? valErr = await ValidateOpeningBalanceDtoAsync(item);
+                if (!string.IsNullOrEmpty(valErr))
+                {
+                    rowErrors.Add(new { rowNumber = rowNum, legacyAccountNumber = item.LegacyAccountNumber ?? "", error = valErr });
+                    continue;
+                }
+
+                string cleanLegacy = (item.LegacyAccountNumber ?? string.Empty).Trim();
+                if (!string.IsNullOrEmpty(cleanLegacy))
+                {
+                    string key = $"{item.BranchID}|{item.LoanRateID}|{cleanLegacy.ToLowerInvariant()}";
+                    if (existingLegacyKeys.Contains(key))
+                    {
+                        rowErrors.Add(new
+                        {
+                            rowNumber = rowNum,
+                            legacyAccountNumber = cleanLegacy,
+                            error = $"जुना कर्ज खाते क्र. '{cleanLegacy}' या शाखेत व कर्ज योजनेत आधीपासून अस्तित्वात आहे."
+                        });
+                        continue;
+                    }
+                    if (!batchLegacyKeys.Add(key))
+                    {
+                        rowErrors.Add(new
+                        {
+                            rowNumber = rowNum,
+                            legacyAccountNumber = cleanLegacy,
+                            error = $"जुना कर्ज खाते क्र. '{cleanLegacy}' एक्सेल फाईलमध्ये एकापेक्षा जास्त वेळा आला आहे."
+                        });
+                        continue;
+                    }
+                }
+            }
+
+            if (rowErrors.Count > 0)
+            {
+                return BadRequest(new
+                {
+                    message = $"एक्सेलमधील {rowErrors.Count} ओळींमध्ये त्रुटी आढळल्या. कोणतेही खाते सेव्ह केलेले नाही — कृपया त्रुटी दुरुस्त करून पुन्हा प्रयत्न करा.",
+                    rowErrors
+                });
+            }
+
+            var rateIds = request.Items.Select(x => x.LoanRateID).Distinct().ToList();
+            var loanRateMap = await _context.LoanRates
+                .Where(r => rateIds.Contains(r.LoanRateID))
+                .ToDictionaryAsync(r => r.LoanRateID);
+
+            var customerIds = request.Items.Where(x => x.CustomerID.HasValue && x.CustomerID.Value > 0).Select(x => x.CustomerID!.Value).Distinct().ToList();
+            var customerMap = customerIds.Count > 0
+                ? await _context.Customers.Where(c => customerIds.Contains(c.CustomerID)).ToDictionaryAsync(c => c.CustomerID)
+                : new Dictionary<int, Customer>();
+            var memberByCustomerMap = customerIds.Count > 0
+                ? (await _context.Members.Where(m => m.CustomerID.HasValue && customerIds.Contains(m.CustomerID.Value)).ToListAsync())
+                    .GroupBy(m => m.CustomerID!.Value)
+                    .ToDictionary(g => g.Key, g => g.First())
+                : new Dictionary<int, Member>();
+
+            using var transaction = await _context.Database.BeginTransactionAsync();
+            try
+            {
+                var createdSummaries = new List<object>();
+                var impactedRateIds = new HashSet<int>();
+                decimal totalSanctioned = 0m;
+                decimal totalPrincipalBalance = 0m;
+                decimal totalInterestBalance = 0m;
+
+                foreach (var dto in request.Items)
+                {
+                    loanRateMap.TryGetValue(dto.LoanRateID, out var loanRate);
+
+                    Customer? customer = null;
+                    Member? borrower = null;
+                    if (dto.CustomerID.HasValue && dto.CustomerID.Value > 0)
+                    {
+                        customerMap.TryGetValue(dto.CustomerID.Value, out customer);
+                        memberByCustomerMap.TryGetValue(dto.CustomerID.Value, out borrower);
+                    }
+                    else if (dto.MemberID.HasValue && dto.MemberID.Value > 0)
+                    {
+                        borrower = await _context.Members.Include(m => m.Customer).FirstOrDefaultAsync(m => m.MemberID == dto.MemberID.Value);
+                        if (borrower != null && borrower.CustomerID > 0)
+                        {
+                            customer = borrower.Customer ?? await _context.Customers.FindAsync(borrower.CustomerID);
+                        }
+                    }
+
+                    string resolvedAccountNo = await ResolveValidLoanAccountNo(dto.BranchID, dto.LoanRateID, dto.LoanAccountNo);
+                    decimal resolvedObPrincipal = (dto.PurePrincipalBalance > 0 || dto.CapitalizedInterestAmount > 0)
+                        ? (dto.PurePrincipalBalance + dto.CapitalizedInterestAmount)
+                        : dto.PrincipalBalance;
+                    decimal resolvedObPure = dto.PurePrincipalBalance > 0 ? dto.PurePrincipalBalance : dto.PrincipalBalance;
+                    DateTime effectiveDisbDate = (dto.LoanDisbursementDate ?? dto.OpeningDate).Date;
+                    DateTime? effectiveMaturityDate = dto.MaturityDate ?? (dto.DurationMonths > 0 ? effectiveDisbDate.AddMonths(dto.DurationMonths) : null);
+
+                    var loanAccount = new LoanAccount
+                    {
+                        BranchID = dto.BranchID,
+                        CustomerID = customer?.CustomerID ?? (borrower?.CustomerID > 0 ? borrower.CustomerID : null),
+                        MemberID = borrower?.MemberID,
+                        LoanRateID = dto.LoanRateID,
+                        LoanAccountNo = resolvedAccountNo,
+                        LegacyAccountNumber = string.IsNullOrWhiteSpace(dto.LegacyAccountNumber) ? null : dto.LegacyAccountNumber.Trim(),
+                        PrincipalBalance = resolvedObPrincipal,
+                        PurePrincipalBalance = resolvedObPure,
+                        CapitalizedInterestAmount = dto.CapitalizedInterestAmount,
+                        InterestBalance = dto.InterestBalance,
+                        OverdueInterestBalance = dto.OverdueInterestBalance,
+                        InterestProvisionBalance = dto.InterestProvisionBalance,
+                        OpeningPrincipalBalance = resolvedObPrincipal,
+                        OpeningPurePrincipalBalance = resolvedObPure,
+                        OpeningCapitalizedInterestAmount = dto.CapitalizedInterestAmount,
+                        OpeningInterestBalance = dto.InterestBalance,
+                        OpeningOverdueInterestBalance = dto.OverdueInterestBalance,
+                        OpeningInterestProvisionBalance = dto.InterestProvisionBalance,
+                        InitialNpaClassification = string.IsNullOrWhiteSpace(dto.InitialNpaClassification) ? "Standard" : dto.InitialNpaClassification.Trim(),
+                        ChargeInterestOnCapitalizedAmount = dto.ChargeInterestOnCapitalizedAmount,
+                        OpeningDate = dto.OpeningDate.Date,
+                        LoanDisbursementDate = effectiveDisbDate,
+                        SanctionedAmount = dto.SanctionedAmount,
+                        InterestRate = dto.InterestRate,
+                        DurationMonths = dto.DurationMonths,
+                        InstallmentAmount = dto.InstallmentAmount,
+                        FirstInstallmentDate = dto.FirstInstallmentDate?.Date,
+                        MaturityDate = effectiveMaturityDate?.Date,
+                        InstallmentFrequency = string.IsNullOrWhiteSpace(dto.InstallmentFrequency) ? "मासिक" : dto.InstallmentFrequency.Trim(),
+                        LastInstallmentPaidDate = dto.LastInstallmentPaidDate?.Date,
+                        Guarantor1CustomerID = dto.Guarantor1CustomerID > 0 ? dto.Guarantor1CustomerID : null,
+                        Guarantor2CustomerID = dto.Guarantor2CustomerID > 0 ? dto.Guarantor2CustomerID : null,
+                        CoCustomerID = dto.CoCustomerID > 0 ? dto.CoCustomerID : null,
+                        CoCustomer2ID = dto.CoCustomer2ID > 0 ? dto.CoCustomer2ID : null,
+                        SecurityDetails = string.IsNullOrWhiteSpace(dto.SecurityDetails) ? null : dto.SecurityDetails.Trim(),
+                        SecurityValue = dto.SecurityValue,
+                        NoOfInstallments = dto.NoOfInstallments > 0 ? dto.NoOfInstallments : dto.DurationMonths,
+                        IsOpeningBalance = true,
+                        Status = "Active"
+                    };
+
+                    _context.LoanAccounts.Add(loanAccount);
+                    await _context.SaveChangesAsync();
+
+                    decimal actualDisbursementAmount = (dto.DisbursedAmount.HasValue && dto.DisbursedAmount.Value > 0)
+                        ? dto.DisbursedAmount.Value
+                        : dto.SanctionedAmount;
+
+                    _context.LoanDisbursements.Add(new LoanDisbursement
+                    {
+                        LoanAccountID = loanAccount.LoanAccountID,
+                        DisbursementDate = effectiveDisbDate,
+                        SanctionedAmount = dto.SanctionedAmount,
+                        DisbursementAmount = actualDisbursementAmount,
+                        ProcessingFee = 0,
+                        ShareDeduction = 0,
+                        InsuranceDeduction = 0,
+                        StationeryCharges = 0,
+                        OtherDeductions = 0,
+                        NetAmountPaid = actualDisbursementAmount,
+                        PaymentMode = "Opening Balance",
+                        Remarks = "Opening Balance (एक्सेल बल्क इम्पोर्ट)",
+                        LoanInstallmentType = loanRate?.LoanInstallmentType
+                    });
+
+                    if (loanRate != null && actualDisbursementAmount > 0)
+                    {
+                        var effectiveSchedule = Services.LoanScheduleGenerator.GeneratePreviewSchedule(new LoanSchedulePreviewRequest
+                        {
+                            LoanRateID = dto.LoanRateID,
+                            LoanAmount = actualDisbursementAmount,
+                            InterestRate = dto.InterestRate,
+                            NoOfInstallments = loanAccount.NoOfInstallments,
+                            DurationMonths = dto.DurationMonths,
+                            InstallmentFrequency = loanAccount.InstallmentFrequency ?? "मासिक",
+                            LoanDisbursementDate = effectiveDisbDate,
+                            FirstInstallmentDate = dto.FirstInstallmentDate,
+                            CustomInstallmentAmount = dto.InstallmentAmount > 0 ? dto.InstallmentAmount : null
+                        }, loanRate);
+
+                        if (effectiveSchedule != null && effectiveSchedule.Any())
+                        {
+                            if (loanAccount.InstallmentAmount <= 0)
+                            {
+                                loanAccount.InstallmentAmount = effectiveSchedule[0].Total;
+                            }
+                            if (loanAccount.NoOfInstallments <= 0)
+                            {
+                                loanAccount.NoOfInstallments = effectiveSchedule.Count;
+                            }
+
+                            decimal totalPrincipalPaid = Math.Max(0, actualDisbursementAmount - resolvedObPure);
+                            foreach (var s in effectiveSchedule)
+                            {
+                                string st = "Pending";
+                                DateTime? paidDate = null;
+                                if (totalPrincipalPaid >= s.Principal)
+                                {
+                                    st = "Paid";
+                                    paidDate = loanAccount.OpeningDate;
+                                    totalPrincipalPaid -= s.Principal;
+                                }
+                                else if (s.Date < DateTime.Today)
+                                {
+                                    st = "Overdue";
+                                    totalPrincipalPaid = 0;
+                                }
+
+                                _context.LoanInstallmentSchedules.Add(new LoanInstallmentSchedule
+                                {
+                                    LoanAccountID = loanAccount.LoanAccountID,
+                                    InstallmentNo = s.No,
+                                    DueDate = s.Date,
+                                    PrincipalAmount = s.Principal,
+                                    InterestAmount = s.Interest,
+                                    TotalAmount = s.Total,
+                                    BalanceAmount = s.Balance,
+                                    Status = st,
+                                    PaidDate = paidDate,
+                                    OpeningBalance = s.OpeningBalance,
+                                    ClosingBalance = s.ClosingBalance,
+                                    Days = s.Days,
+                                    InterestRate = s.InterestRate
+                                });
+                            }
+                        }
+                    }
+
+                    if (loanAccount.SecurityValue > 0)
+                    {
+                        _context.CollateralComplianceLogs.Add(new CollateralComplianceLog
+                        {
+                            LoanAccountID = loanAccount.LoanAccountID,
+                            ValuationDate = effectiveDisbDate,
+                            CollateralValue = loanAccount.SecurityValue,
+                            CollateralDescription = loanAccount.SecurityDetails,
+                            MarginPercent = 0,
+                            IsMarginMaintained = true,
+                            InspectorName = "System (Excel Opening Balance)",
+                            Remarks = "Initial valuation from Excel Opening Balance Import"
+                        });
+                    }
+
+                    await _context.SaveChangesAsync();
+                    await EnsureInitialNpaStatusAsync(loanAccount, dto);
+
+                    impactedRateIds.Add(loanAccount.LoanRateID);
+                    totalSanctioned += loanAccount.SanctionedAmount;
+                    totalPrincipalBalance += loanAccount.PrincipalBalance;
+                    totalInterestBalance += loanAccount.InterestBalance;
+
+                    createdSummaries.Add(new
+                    {
+                        loanAccount.LoanAccountID,
+                        loanAccount.LoanAccountNo,
+                        loanAccount.LegacyAccountNumber,
+                        loanAccount.CustomerID,
+                        loanAccount.LoanRateID,
+                        loanAccount.PrincipalBalance,
+                        loanAccount.InterestBalance
+                    });
+                }
+
+                var (auditUserId, auditUsername, auditIp) = GetAuditContext();
+                _context.AuditLogs.Add(new AuditLog
+                {
+                    UserID = auditUserId,
+                    Username = auditUsername,
+                    Action = "LOAN_OPENING_BALANCE_BULK_IMPORT",
+                    EntityName = "LoanAccount",
+                    Timestamp = DateTime.Now,
+                    IPAddress = auditIp,
+                    Details = $"Loan Opening Balance Excel Bulk Import: {createdSummaries.Count} accounts created. Total Sanctioned: ₹{totalSanctioned:N2}, Total Principal: ₹{totalPrincipalBalance:N2}, Total Interest: ₹{totalInterestBalance:N2}. Operator: {auditUsername} (IP: {auditIp})"
+                });
+                await _context.SaveChangesAsync();
+
+                foreach (int rId in impactedRateIds)
+                {
+                    await SyncLoanSchemeGlOpeningBalanceAsync(rId);
+                }
+
+                await transaction.CommitAsync();
+
+                return Ok(new
+                {
+                    message = $"✅ एकूण {createdSummaries.Count} कर्ज आरंभिक शिल्लक खाती यशस्वीरित्या इम्पोर्ट व GL ताळेबंदाशी सिंक झाली!",
+                    importedCount = createdSummaries.Count,
+                    totalSanctioned,
+                    totalPrincipalBalance,
+                    totalInterestBalance,
+                    accounts = createdSummaries
+                });
+            }
+            catch (DbUpdateException ex) when (ex.InnerException is Microsoft.Data.SqlClient.SqlException sqlEx && (sqlEx.Number == 2601 || sqlEx.Number == 2627))
+            {
+                await transaction.RollbackAsync();
+                return Conflict(new { message = "बल्क इम्पोर्टमध्ये डुप्लिकेट कर्ज खाते क्रमांक आढळला. कृपया पुन्हा प्रयत्न करा." });
+            }
+            catch (Exception ex)
+            {
+                await transaction.RollbackAsync();
+                return StatusCode(500, new { message = "एक्सेल बल्क इम्पोर्ट सेव्ह करताना त्रुटी आली: " + ex.Message });
+            }
+        }
+
         // PUT: api/LoanAccounts/OpeningBalance/5
         [HttpPut("OpeningBalance/{id}")]
         public async Task<IActionResult> PutOpeningBalance(int id, LoanOpeningBalanceDto dto)
@@ -4334,6 +4689,12 @@ namespace Bhisi.Api.Controllers
         public decimal InstallmentAmount { get; set; }
         public string InstallmentFrequency { get; set; } = "मासिक (Monthly)";
         public int NoOfInstallments { get; set; }
+    }
+
+    public class LoanOpeningBalanceBulkImportRequestDto
+    {
+        public int BranchID { get; set; } = 1;
+        public List<LoanOpeningBalanceDto> Items { get; set; } = new();
     }
 
     public class LoanGlReconciliationDto

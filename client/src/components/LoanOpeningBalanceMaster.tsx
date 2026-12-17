@@ -30,10 +30,13 @@ import {
   Sparkles,
   Camera,
   Image as ImageIcon,
-  ZoomIn
+  ZoomIn,
+  Upload,
+  Download
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import DepositCollateralSelectorModal, { EligibleDeposit } from './DepositCollateralSelectorModal';
+import LoanOpeningBalanceExcelImportModal, { downloadLoanObSampleExcel } from './LoanOpeningBalanceExcelImportModal';
 import { safeArray } from '../utils/apiCache';
 import { useAuth } from '../context/AuthContext';
 import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
@@ -180,6 +183,7 @@ export default function LoanOpeningBalanceMaster() {
   const [allAccounts, setAllAccounts] = useState<LoanOpeningBalance[]>([]);
   const accountsLoadedRef = useRef(false);
   const [showListModal, setShowListModal] = useState(false);
+  const [showExcelImportModal, setShowExcelImportModal] = useState(false);
   const [showInstallmentModal, setShowInstallmentModal] = useState(false);
   const [showGoldModal, setShowGoldModal] = useState(false);
   const DEFAULT_ORNAMENTS = [
@@ -1806,6 +1810,43 @@ export default function LoanOpeningBalanceMaster() {
               <span>संपादन रद्द करा</span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() =>
+              downloadLoanObSampleExcel(
+                safeArray(loanRates),
+                safeArray(branches),
+                safeArray(customers),
+                cutoffDate || '2026-03-31'
+              )
+            }
+            className="px-2.5 py-1 bg-[#FFFBF7] hover:bg-amber-50 text-[#7C2418] border border-amber-300 rounded-md text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
+            title="कर्ज आरंभिक शिल्लक बल्क इम्पोर्टसाठी ४-शीट नमुना एक्सेल डाउनलोड करा"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>नमुना एक्सेल</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={obLock.isLocked}
+            onClick={() => {
+              if (!accountsLoadedRef.current) {
+                fetchBalances();
+              }
+              setShowExcelImportModal(true);
+            }}
+            className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white border border-emerald-700 rounded-md text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-xs disabled:opacity-45 disabled:cursor-not-allowed"
+            title={
+              obLock.isLocked
+                ? 'आरंभिक शिल्लक लॉक (Freeze) असल्याने एक्सेल इम्पोर्ट बंद आहे'
+                : 'एक्सेलमधून कर्ज आरंभिक शिल्लक (तारखांसह) बल्क इम्पोर्ट करा'
+            }
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span>एक्सेल इम्पोर्ट</span>
+          </button>
 
           <button
             type="button"
@@ -3469,6 +3510,27 @@ export default function LoanOpeningBalanceMaster() {
           />
         );
       })()}
+
+      {/* 📥 LOAN OPENING BALANCE EXCEL BULK IMPORT MODAL */}
+      <LoanOpeningBalanceExcelImportModal
+        isOpen={showExcelImportModal}
+        onClose={() => setShowExcelImportModal(false)}
+        defaultBranchId={Number(formData.branchID) || Number(lockedBranchId) || 1}
+        defaultLoanRateId={Number(formData.loanRateID) || (safeArray(loanRates)[0]?.loanRateID || 0)}
+        cutoffDate={cutoffDate || '2026-03-31'}
+        branches={safeArray(branches)}
+        loanRates={safeArray(loanRates)}
+        customers={safeArray(customers)}
+        existingAccounts={safeArray(allAccounts)}
+        isLocked={obLock.isLocked}
+        isHOUser={isHOUser}
+        onImportSuccess={(msg) => {
+          alert(msg);
+          accountsLoadedRef.current = false;
+          fetchBalances();
+          fetchGlReconciliation(formData.branchID, formData.loanRateID);
+        }}
+      />
 
     </div>
   );

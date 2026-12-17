@@ -88,6 +88,8 @@ interface PreviewItem {
   targetLoanBalance?: number;
   isAlreadyPaid: boolean;
   isLienMarked: boolean;
+  accountStatus?: string;
+  isPostMaturityPeriod?: boolean;
   warningNote?: string;
   isSelected: boolean;
 }
@@ -290,6 +292,8 @@ export const FdMisInterestPayout: React.FC = () => {
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [loadingExecute, setLoadingExecute] = useState(false);
   const [previewItems, setPreviewItems] = useState<PreviewItem[]>([]);
+  const [includePostMaturity, setIncludePostMaturity] = useState<boolean>(false);
+  const [postMaturityExcludedCount, setPostMaturityExcludedCount] = useState<number>(0);
   const [searchQuery, setSearchQuery] = useState('');
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
@@ -581,10 +585,14 @@ export const FdMisInterestPayout: React.FC = () => {
     setCalcMethod(autoMethod);
     setIsSchemeSyncedMethod(true);
     setPreviewItems([]);
+    setPostMaturityExcludedCount(0);
   };
 
   // 1. Fetch Preview
-  const handleFetchPreview = async () => {
+  const handleFetchPreview = async (overrideIncludePostMaturity?: boolean) => {
+    const effIncludePostMaturity = overrideIncludePostMaturity !== undefined
+      ? overrideIncludePostMaturity
+      : includePostMaturity;
     setError('');
     setSuccess('');
     setLoadingPreview(true);
@@ -604,11 +612,14 @@ export const FdMisInterestPayout: React.FC = () => {
         payoutMonth,
         payoutDate,
         accountingMode,
-        calculationMethod: calcMethod
+        calculationMethod: calcMethod,
+        includePostMaturity: effIncludePostMaturity
       };
 
       const res = await axios.post(`${API_URL}/FdMisPayout/Preview`, payload);
       const data = res.data;
+      const excludedCount = Number(data.postMaturityExcludedCount ?? data.PostMaturityExcludedCount ?? 0);
+      setPostMaturityExcludedCount(excludedCount);
 
       // Sync PayoutLedgers if returned by backend
       const apiLedgers = data.PayoutLedgers || data.payoutLedgers;
@@ -717,9 +728,14 @@ export const FdMisInterestPayout: React.FC = () => {
               payoutMonth
             );
 
+        const isPostMat = Boolean(i.isPostMaturityPeriod ?? i.IsPostMaturityPeriod);
+        const accStatus = String(i.accountStatus ?? i.AccountStatus ?? 'Active');
+
         return {
           ...i,
           ...calcResult,
+          accountStatus: accStatus,
+          isPostMaturityPeriod: isPostMat,
           oldAccountNo: fdOldAcc || undefined,
           legacyAccountNumber: fdOldAcc || undefined,
           tdsAmount: Number(i.tdsAmount) || 0,
@@ -735,14 +751,14 @@ export const FdMisInterestPayout: React.FC = () => {
           targetCreditLedgerName: creditLedgerName,
           originalDisbursementMode: origMode,
           disbursementMode: origMode,
-          isSelected: !i.isAlreadyPaid && calcResult.grossInterest > 0
+          isSelected: !i.isAlreadyPaid && !isPostMat && calcResult.grossInterest > 0
         };
       });
 
       setPreviewItems(items);
-      if (items.length === 0) {
+      if (items.length === 0 && excludedCount === 0) {
         setError('निवडलेल्या महिना व शाखेसाठी कोणतेही सक्रिय मुदत ठेव खाते सापडले नाही.');
-      } else {
+      } else if (items.length > 0) {
         enrichSavingAccountsMetadataIfNeeded(items, branchID);
       }
     } catch (err: any) {
@@ -1298,6 +1314,7 @@ export const FdMisInterestPayout: React.FC = () => {
                 onChange={(e) => {
                   setPayoutYear(parseInt(e.target.value, 10));
                   setPreviewItems([]);
+                  setPostMaturityExcludedCount(0);
                 }}
                 className="w-20 border border-gray-300 rounded-sm px-1.5 py-1 text-xs focus:outline-none focus:border-primary bg-white font-bold"
               >
@@ -1310,6 +1327,7 @@ export const FdMisInterestPayout: React.FC = () => {
                 onChange={(e) => {
                   setPayoutMonth(parseInt(e.target.value, 10));
                   setPreviewItems([]);
+                  setPostMaturityExcludedCount(0);
                 }}
                 className="flex-1 border border-gray-300 rounded-sm px-1.5 py-1 text-xs focus:outline-none focus:border-primary bg-white font-bold"
               >
@@ -1335,7 +1353,7 @@ export const FdMisInterestPayout: React.FC = () => {
             {activeTab === 'payout' ? (
               <button
                 type="button"
-                onClick={handleFetchPreview}
+                onClick={() => handleFetchPreview()}
                 disabled={loadingPreview}
                 className="w-full bg-primary hover:opacity-90 text-white px-3 py-1.5 rounded-sm shadow-xs text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-50"
               >
@@ -1487,6 +1505,38 @@ export const FdMisInterestPayout: React.FC = () => {
       {/* MAIN TAB 1: PAYOUT VIEW */}
       {activeTab === 'payout' && (
         <div className="space-y-2">
+          {/* Post-Maturity Unclosed Accounts Notice & Optional Toggle */}
+          {(postMaturityExcludedCount > 0 || includePostMaturity) && (
+            <div className="bg-amber-50/90 px-3 py-1.5 rounded-sm border border-amber-300 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
+              <div className="flex items-center gap-1.5 font-medium">
+                <AlertCircle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                {!includePostMaturity ? (
+                  <span>
+                    या योजनेतील <strong>{postMaturityExcludedCount}</strong> अन-क्लोज्ड खात्यांची मुदत निवडलेल्या महिन्यापूर्वीच पूर्ण झाली आहे
+                    (मुदतपूर्तीपूर्वीच्या महिन्याचे व्याज काढण्यासाठी वरून संबंधित वर्ष व महिना निवडा).
+                  </span>
+                ) : (
+                  <span>
+                    मुदत भरलेली (अद्याप बंद न केलेली) खाती प्रिव्ह्यूमध्ये समाविष्ट केली आहेत — हवी असलेली खाती टिक करून निवडा.
+                  </span>
+                )}
+              </div>
+              <label className="inline-flex items-center gap-1.5 font-bold text-amber-950 cursor-pointer select-none bg-white px-2 py-0.5 rounded-sm border border-amber-300">
+                <input
+                  type="checkbox"
+                  checked={includePostMaturity}
+                  onChange={(e) => {
+                    const nextVal = e.target.checked;
+                    setIncludePostMaturity(nextVal);
+                    handleFetchPreview(nextVal);
+                  }}
+                  className="rounded-sm border-amber-400 text-primary focus:ring-primary cursor-pointer"
+                />
+                <span>मुदत भरलेली खाती देखील दाखवा</span>
+              </label>
+            </div>
+          )}
+
           {/* Streamlined Single-Row Summary & Action Bar */}
           <div className="bg-white px-3 py-2 rounded-sm border border-gray-200 shadow-2xs flex flex-wrap items-center justify-between gap-2.5 text-xs">
             <div className="flex flex-wrap items-center gap-2.5">
@@ -1619,6 +1669,14 @@ export const FdMisInterestPayout: React.FC = () => {
                               {(item.oldAccountNo || item.legacyAccountNumber) && (
                                 <span className="bg-amber-100 text-amber-950 border border-amber-300 px-1.5 py-0.2 rounded-sm text-[10px] font-extrabold shadow-2xs">
                                   जुना क्र: {item.oldAccountNo || item.legacyAccountNumber}
+                                </span>
+                              )}
+                              {(item.isPostMaturityPeriod || item.accountStatus === 'Matured') && (
+                                <span
+                                  className="bg-orange-100 text-orange-900 border border-orange-300 px-1.5 py-0.2 rounded-sm text-[9.5px] font-bold"
+                                  title={item.maturityDate ? `मुदतपूर्ती दिनांक: ${new Date(item.maturityDate).toLocaleDateString('en-GB')}` : undefined}
+                                >
+                                  • मुदत भरली{item.maturityDate ? ` (${new Date(item.maturityDate).toLocaleDateString('en-GB')})` : ''}
                                 </span>
                               )}
                             </div>

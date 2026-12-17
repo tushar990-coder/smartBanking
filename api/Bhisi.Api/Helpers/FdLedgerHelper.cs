@@ -17,9 +17,52 @@ namespace Bhisi.Api.Helpers
             string vn = (voucherNo ?? string.Empty).Trim().ToUpperInvariant();
 
             return tt == "accrual"
+                || tt == "mis_interest"
                 || tt == "closure_interest"
                 || tt == "interest_capitalized"
                 || vn == "LEG-INT-MIG";
+        }
+
+        public static string? ExtractMisPeriodTag(string? rawNarration, string? voucherNo)
+        {
+            if (!string.IsNullOrWhiteSpace(rawNarration))
+            {
+                var narMatch = System.Text.RegularExpressions.Regex.Match(rawNarration, @"\b(0?[1-9]|1[0-2])/(\d{4})\b");
+                if (narMatch.Success && int.TryParse(narMatch.Groups[1].Value, out int m))
+                {
+                    return $"{m:D2}/{narMatch.Groups[2].Value}";
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(voucherNo))
+            {
+                var vMatch = System.Text.RegularExpressions.Regex.Match(
+                    voucherNo,
+                    @"-MIS-BR\d+-(\d{4})(0[1-9]|1[0-2])-",
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                if (vMatch.Success)
+                {
+                    return $"{vMatch.Groups[2].Value}/{vMatch.Groups[1].Value}";
+                }
+            }
+
+            return null;
+        }
+
+        public static string BuildMisInterestNarration(string? rawNarration, string? voucherNo)
+        {
+            string? period = ExtractMisPeriodTag(rawNarration, voucherNo);
+            return !string.IsNullOrEmpty(period)
+                ? $"मुदत ठेव मासिक व्याज जमा ({period})"
+                : "मुदत ठेव मासिक व्याज जमा";
+        }
+
+        public static string BuildMisPayoutNarration(string? rawNarration, string? voucherNo)
+        {
+            string? period = ExtractMisPeriodTag(rawNarration, voucherNo);
+            return !string.IsNullOrEmpty(period)
+                ? $"मुदत ठेव मासिक व्याज ट्रान्सफर ({period})"
+                : "मुदत ठेव मासिक व्याज ट्रान्सफर";
         }
 
         public static bool IsClosureInterestTransaction(string? transactionType)

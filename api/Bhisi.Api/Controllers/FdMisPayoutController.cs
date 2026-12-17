@@ -44,6 +44,7 @@ namespace Bhisi.Api.Controllers
         public DateTime PayoutDate { get; set; } = DateTime.Today;
         public string AccountingMode { get; set; } = "DirectExpense"; // DirectExpense or ClearPayable
         public string CalculationMethod { get; set; } = "SchemeDefault"; // "SchemeDefault", "Monthly" ((P*R)/1200), or "Daily" ((P*R*Days)/36500)
+        public bool IncludePostMaturity { get; set; } = false;
     }
 
     public class FdMisPreviewItemDto
@@ -88,6 +89,8 @@ namespace Bhisi.Api.Controllers
         public decimal? TargetLoanBalance { get; set; }
         public bool IsAlreadyPaid { get; set; }
         public bool IsLienMarked { get; set; }
+        public string AccountStatus { get; set; } = "Active";
+        public bool IsPostMaturityPeriod { get; set; }
         public string? WarningNote { get; set; }
         public bool IsSelected { get; set; }
     }
@@ -403,7 +406,7 @@ namespace Bhisi.Api.Controllers
             var monthStart = new DateTime(req.PayoutYear, req.PayoutMonth, 1);
             var monthEnd = new DateTime(req.PayoutYear, req.PayoutMonth, daysInMonth);
 
-            // Fetch all active FD accounts in this branch
+            // Fetch all unclosed (Active + Matured) FD accounts in this branch
             var misQuery = _context.FdAccounts
                 .Include(a => a.Customer)
                 .Include(a => a.SavingAccount)
@@ -411,7 +414,7 @@ namespace Bhisi.Api.Controllers
                     .ThenInclude(s => s!.InterestExpenseLedger)
                 .Include(a => a.FdScheme)
                     .ThenInclude(s => s!.InterestPayableLedger)
-                .Where(a => a.BranchID == req.BranchID && a.Status == "Active");
+                .Where(a => a.BranchID == req.BranchID && (a.Status == "Active" || a.Status == "Matured"));
 
             if (req.FdSchemeID.HasValue && req.FdSchemeID.Value > 0)
             {
@@ -459,39 +462,55 @@ namespace Bhisi.Api.Controllers
                 .ToListAsync();
 
             var previewList = new List<FdMisPreviewItemDto>();
+            int postMaturityExcludedCount = 0;
 
             foreach (var acc in activeMisAccounts)
             {
-                // Skip accounts opened after this month or matured before this month
+                // Skip accounts opened after this month
                 if (acc.OpeningDate.Date > monthEnd) continue;
-                if (acc.MaturityDate.Date < monthStart) continue;
+
+                bool isPostMaturityPeriod = acc.MaturityDate.Date < monthStart;
+                if (isPostMaturityPeriod && !req.IncludePostMaturity)
+                {
+                    postMaturityExcludedCount++;
+                    continue;
+                }
 
                 bool isAlreadyPaid = existingPayouts.Any(p => p.FdAccountID == acc.FdAccountID);
 
                 DateTime fromDate;
+                DateTime toDate;
                 bool isBrokenPeriod = false;
 
-                // Broken Period check on opening: strictly after 1st of month
-                if (acc.OpeningDate.Date > monthStart)
+                if (isPostMaturityPeriod)
                 {
-                    fromDate = acc.OpeningDate.Date;
-                    isBrokenPeriod = true;
-                }
-                else
-                {
+                    // Full post-maturity calendar month when explicitly included by operator
                     fromDate = monthStart;
-                }
-
-                // Broken Period check on maturity: strictly before end of month
-                DateTime toDate;
-                if (acc.MaturityDate.Date < monthEnd)
-                {
-                    toDate = acc.MaturityDate.Date;
-                    isBrokenPeriod = true;
+                    toDate = monthEnd;
                 }
                 else
                 {
-                    toDate = monthEnd;
+                    // Broken Period check on opening: strictly after 1st of month
+                    if (acc.OpeningDate.Date > monthStart)
+                    {
+                        fromDate = acc.OpeningDate.Date;
+                        isBrokenPeriod = true;
+                    }
+                    else
+                    {
+                        fromDate = monthStart;
+                    }
+
+                    // Broken Period check on maturity: strictly before end of month
+                    if (acc.MaturityDate.Date < monthEnd)
+                    {
+                        toDate = acc.MaturityDate.Date;
+                        isBrokenPeriod = true;
+                    }
+                    else
+                    {
+                        toDate = monthEnd;
+                    }
                 }
 
                 if (toDate < fromDate) continue;
@@ -711,6 +730,12 @@ namespace Bhisi.Api.Controllers
                     warningNote = "संलग्न बचत खाते बंद/निष्क्रिय आहे. आपण रोख, बँक किंवा बचत लेजर निवडू शकता.";
                 }
 
+                if (isPostMaturityPeriod)
+                {
+                    string matNote = $"मुदतपूर्ती दि. {acc.MaturityDate:dd/MM/yyyy} पूर्ण झाली आहे (अद्याप बंद नाही).";
+                    warningNote = string.IsNullOrWhiteSpace(warningNote) ? matNote : $"{matNote} {warningNote}";
+                }
+
                 previewList.Add(new FdMisPreviewItemDto
                 {
                     FdAccountID = acc.FdAccountID,
@@ -753,8 +778,10 @@ namespace Bhisi.Api.Controllers
                     TargetLoanBalance = targetLoan != null ? (targetLoan.PrincipalBalance + targetLoan.InterestBalance) : null,
                     IsAlreadyPaid = isAlreadyPaid,
                     IsLienMarked = isLienMarked,
+                    AccountStatus = acc.Status ?? "Active",
+                    IsPostMaturityPeriod = isPostMaturityPeriod,
                     WarningNote = warningNote,
-                    IsSelected = !isAlreadyPaid && grossInterest > 0
+                    IsSelected = !isAlreadyPaid && !isPostMaturityPeriod && grossInterest > 0
                 });
             }
 
@@ -767,6 +794,8 @@ namespace Bhisi.Api.Controllers
                 MonthName = new DateTime(req.PayoutYear, req.PayoutMonth, 1).ToString("MMMM yyyy"),
                 TotalAccounts = previewList.Count,
                 PendingAccounts = previewList.Count(x => !x.IsAlreadyPaid),
+                PostMaturityExcludedCount = postMaturityExcludedCount,
+                IncludePostMaturity = req.IncludePostMaturity,
                 TotalGrossInterest = previewList.Where(x => !x.IsAlreadyPaid).Sum(x => x.GrossInterest),
                 TotalLoanAdjustment = previewList.Where(x => !x.IsAlreadyPaid).Sum(x => x.LoanAdjustedAmount),
                 TotalSavingDisbursed = previewList.Where(x => !x.IsAlreadyPaid && x.DisbursementMode == "SavingTransfer").Sum(x => x.NetDisbursedAmount),

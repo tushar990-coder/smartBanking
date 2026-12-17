@@ -1970,8 +1970,8 @@ const LoanCollectionMaster: React.FC<LoanCollectionMasterProps> = ({ onNavigate 
                         })
                     : [];
                 const mergedFees = [...autoGoldFees, ...manualFees];
-                if (autoGoldFees.length > 0) {
-                    setShowFeesPanel(true);
+                if (manualFees.length === 0) {
+                    setShowFeesPanel(false);
                 }
                 calculateInterest(selectedAccount, targetDate, mergedFees);
             } else {
@@ -3877,153 +3877,88 @@ ${c.surchargeCollected > 0 ? `• सरचार्ज: ₹ ${c.surchargeCollec
                                     )}
                                 </div>
 
-                                {/* Gold Loan Priority Banner & Stage-1 Charges-First Panel */}
-                                {accountDetails?.isGoldLoanScheme && (formData.fees || []).some(f => Boolean(f._autoFeeType)) && (
-                                    <div className="p-2.5 bg-white rounded-sm border-2 border-amber-400 space-y-2 shadow-2xs">
-                                        <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-amber-200">
-                                            <div className="flex items-center gap-1.5 text-[11px] font-bold text-amber-950">
-                                                <span>🏅 १. सोने तारण इतर आकारणी — प्रथम वसुली (Charges Deducted First)</span>
-                                                <span className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-300 font-mono text-[10px]">
-                                                    एकूण आकारणी: ₹{totalFeesAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                                {/* Compact Single-Row Gold Loan Auto Charges Strip */}
+                                {accountDetails?.isGoldLoanScheme && (formData.fees || []).some(f => Boolean(f._autoFeeType)) && (() => {
+                                    const autoFeeEntries = (formData.fees || [])
+                                        .map((fee, index) => ({ fee, index }))
+                                        .filter(({ fee }) => Boolean(fee._autoFeeType));
+                                    const autoFeesSum = Math.round(
+                                        autoFeeEntries.reduce((acc, { fee }) => acc + (Number(fee.amount) || 0), 0) * 100
+                                    ) / 100;
+                                    return (
+                                        <div className="p-2 bg-amber-50/40 rounded-sm border border-amber-200 space-y-1.5">
+                                            <div className="flex items-center justify-between gap-2">
+                                                <div className="flex items-center gap-1.5 text-[11px] font-bold text-amber-950">
+                                                    <span>🏅 सोने तारण इतर आकारणी</span>
+                                                    <span className="text-[10px] font-normal text-amber-700">(प्रथम वसुली)</span>
+                                                </div>
+                                                <span className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-300 font-mono text-[10px] font-bold">
+                                                    एकूण: ₹{autoFeesSum.toLocaleString('en-IN')}
                                                 </span>
                                             </div>
-                                            <span className="text-[10px] font-bold text-amber-800 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
-                                                ⚡ क्रम: १) इतर आकारणी ➔ २) दंड व्याज ➔ ३) येणे व्याज ➔ ४) मेंबर व्याज ➔ ५) मुद्दल
-                                            </span>
-                                        </div>
-
-                                        <div className="grid grid-cols-1 md:grid-cols-12 gap-2 items-end">
-                                            <div className="md:col-span-4 p-2 rounded-sm bg-amber-50/90 border border-amber-300">
-                                                <div className="flex items-center justify-between mb-0.5">
-                                                    <label className="block text-[11px] font-bold text-[#4A1410]">
-                                                        एकूण जमा रक्कम (Total ₹) <span className="text-rose-600">*</span>
-                                                    </label>
-                                                    {totalFeesAmount > 0 && (
-                                                        <span className="text-[9.5px] font-mono font-bold text-emerald-700">
-                                                            आधी आकारणी: ₹{totalFeesAmount.toLocaleString('en-IN')}
-                                                        </span>
-                                                    )}
-                                                </div>
-                                                <input
-                                                    type="number"
-                                                    name="totalAmountReceived"
-                                                    value={formData.totalAmountReceived || ''}
-                                                    onChange={handleTotalAmountChange}
-                                                    min="0"
-                                                    disabled={isPassingMode}
-                                                    placeholder="0.00"
-                                                    className={`w-full border border-amber-400 px-2 py-1 rounded-sm font-mono font-bold text-xs text-right h-[30px] focus:outline-none focus:ring-1 focus:ring-[#B44814] ${
-                                                        isPassingMode ? 'bg-slate-100 text-gray-700 cursor-not-allowed' : 'bg-white text-[#4A1410]'
-                                                    }`}
-                                                />
-                                            </div>
-
-                                            <div className="md:col-span-8 space-y-1.5">
-                                                {formData.fees?.map((fee, index) => (
-                                                    <div key={index} className="p-1.5 rounded-sm bg-amber-50/40 border border-amber-200 space-y-1">
-                                                        {fee._autoFeeType && (
-                                                            <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-amber-900 font-semibold">
-                                                                <span>
-                                                                    🏅 {index + 1}) <b>{fee._autoLabel}</b>: {Number(fee._autoRate || 0).toFixed(2)}%{' '}
-                                                                    {fee._autoBasis === 'FlatPrincipal'
-                                                                        ? '(Flat %)'
-                                                                        : fee._autoBasis === 'OverdueFlatPrincipal'
-                                                                            ? '(मुदतीनंतर Flat %)'
-                                                                            : fee._autoBasis === 'OverdueAnnualDays'
-                                                                                ? `(मुदतीनंतर ${fee._autoDays || 0} दिवस)`
-                                                                                : `(${fee._autoDays || 0} दिवस)`} = देय ₹
-                                                                    {Number(fee._autoNetDue ?? fee.amount ?? 0).toLocaleString('en-IN')}
-                                                                    {(fee._autoAlreadyPaid || 0) > 0 && (
-                                                                        <span className="text-emerald-800">
-                                                                            {' '}(एकूण ₹{Number(fee._autoGross || 0).toLocaleString('en-IN')} − आधी वसूल ₹{Number(fee._autoAlreadyPaid).toLocaleString('en-IN')})
-                                                                        </span>
-                                                                    )}
-                                                                </span>
-                                                                <div className="flex items-center gap-1">
+                                            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
+                                                {autoFeeEntries.map(({ fee, index }) => {
+                                                    const basisText =
+                                                        fee._autoBasis === 'FlatPrincipal'
+                                                            ? 'Flat %'
+                                                            : fee._autoBasis === 'OverdueFlatPrincipal'
+                                                                ? 'मुदतीनंतर Flat %'
+                                                                : fee._autoBasis === 'OverdueAnnualDays'
+                                                                    ? `मुदतीनंतर ${fee._autoDays || 0} दि.`
+                                                                    : `${fee._autoDays || 0} दि.`;
+                                                    const tooltipText = `[${fee.ledgerID}] ${fee._autoLabel} • ${Number(fee._autoRate || 0).toFixed(2)}% (${basisText}) = देय ₹${Number(fee._autoNetDue ?? fee.amount ?? 0).toLocaleString('en-IN')}${
+                                                        (fee._autoAlreadyPaid || 0) > 0
+                                                            ? ` (एकूण ₹${Number(fee._autoGross || 0).toLocaleString('en-IN')} − आधी वसूल ₹${Number(fee._autoAlreadyPaid).toLocaleString('en-IN')})`
+                                                            : ''
+                                                    }`;
+                                                    return (
+                                                        <div key={index} className="p-1.5 rounded-sm bg-white border border-amber-200" title={tooltipText}>
+                                                            <div className="flex items-center justify-between gap-1 mb-0.5">
+                                                                <label className="text-[11px] font-bold text-amber-950 truncate">
+                                                                    {fee._autoLabel || `आकारणी ${index + 1}`}
+                                                                </label>
+                                                                <div className="flex items-center gap-1 shrink-0">
                                                                     {fee._isManualFeeOverride && !isPassingMode && (
                                                                         <button
                                                                             type="button"
                                                                             onClick={() => handleResetAutoFeeRow(index)}
-                                                                            className="px-1.5 py-0.2 text-[9px] font-bold bg-amber-200 hover:bg-amber-300 text-amber-950 rounded-xs border border-amber-400 cursor-pointer"
+                                                                            className="px-1 py-0.2 text-[9px] font-bold bg-amber-200/90 hover:bg-amber-300 text-amber-950 rounded-xs border border-amber-400 cursor-pointer"
                                                                             title="सिस्टीमने मोजलेली देय आकारणी पुन्हा लागू करा"
                                                                         >
                                                                             Auto
                                                                         </button>
                                                                     )}
-                                                                    {!isPassingMode && (
-                                                                        <span className="text-[9.5px] text-amber-700 italic">एडिटेबल</span>
-                                                                    )}
+                                                                    <span className="text-[9.5px] font-mono font-semibold text-amber-800">
+                                                                        ₹{Number(fee._autoNetDue ?? 0).toLocaleString('en-IN')}
+                                                                    </span>
                                                                 </div>
                                                             </div>
-                                                        )}
-                                                        <div className="grid grid-cols-12 gap-2 items-center">
-                                                            <div className="col-span-7">
-                                                                <SearchableSelect
-                                                                    options={feeLedgerOptions}
-                                                                    value={fee.ledgerID ? String(fee.ledgerID) : ''}
-                                                                    onChange={(e) => handleFeeChange(index, 'ledgerID', e.target.value)}
-                                                                    disabled={isPassingMode}
-                                                                    placeholder="-- उत्पन्न खाते निवडा --"
-                                                                    searchPlaceholder="लेजर नंबर, कोड किंवा उत्पन्नाचे नाव टाइप करा..."
-                                                                    countLabel="उत्पन्न खाती"
-                                                                    minMenuWidth={360}
-                                                                />
-                                                            </div>
-                                                            <div className="col-span-4">
-                                                                <input
-                                                                    type="number"
-                                                                    value={fee.amount === 0 ? 0 : (fee.amount || '')}
-                                                                    onChange={(e) => handleFeeChange(index, 'amount', e.target.value)}
-                                                                    min="0"
-                                                                    placeholder="रक्कम ₹"
-                                                                    disabled={isPassingMode}
-                                                                    className={`${inputClass} text-right font-mono font-bold border-amber-300`}
-                                                                />
-                                                            </div>
-                                                            <div className="col-span-1 text-center">
-                                                                {!isPassingMode && (
-                                                                    <button
-                                                                        type="button"
-                                                                        onClick={() => {
-                                                                            removeFeeRow(index);
-                                                                            if ((formData.fees?.length || 0) <= 1) {
-                                                                                setShowFeesPanel(false);
-                                                                            }
-                                                                        }}
-                                                                        className="text-rose-500 hover:text-rose-700 p-1 cursor-pointer"
-                                                                        title="हटवा"
-                                                                    >
-                                                                        <Trash2 className="w-3.5 h-3.5" />
-                                                                    </button>
-                                                                )}
-                                                            </div>
+                                                            <input
+                                                                type="number"
+                                                                value={fee.amount === 0 ? 0 : (fee.amount || '')}
+                                                                onChange={(e) => handleFeeChange(index, 'amount', e.target.value)}
+                                                                min="0"
+                                                                placeholder="0.00"
+                                                                disabled={isPassingMode}
+                                                                className={`${inputClass} h-[30px] text-right font-mono font-bold border-amber-300 text-amber-950 bg-white focus:border-amber-600`}
+                                                            />
                                                         </div>
-                                                    </div>
-                                                ))}
+                                                    );
+                                                })}
                                             </div>
                                         </div>
-                                    </div>
-                                )}
-
-                                {accountDetails?.isGoldLoanScheme && (formData.fees || []).some(f => Boolean(f._autoFeeType)) && (
-                                    <div className="text-[11px] font-bold text-slate-700 pt-0.5 flex items-center justify-between">
-                                        <span>२. डिफॉल्ट कर्ज वसुली विभागणी (उरलेल्या रकमेतून: दंड व्याज ➔ येणे व्याज ➔ मेंबर व्याज ➔ मुद्दल)</span>
-                                        <span className="font-mono text-[10.5px] text-primary">
-                                            उरलेली कर्ज वसुली: ₹{Math.max(0, Math.round((enteredTotalAmount - totalFeesAmount) * 100) / 100).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-                                        </span>
-                                    </div>
-                                )}
+                                    );
+                                })()}
 
                                 {/* Total Amount + 5 Split Inputs Grid */}
-                                <div className={`grid grid-cols-2 sm:grid-cols-3 ${accountDetails?.isGoldLoanScheme && (formData.fees || []).some(f => Boolean(f._autoFeeType)) ? 'md:grid-cols-5' : 'md:grid-cols-6'} gap-2.5 items-end`}>
-                                    {!(accountDetails?.isGoldLoanScheme && (formData.fees || []).some(f => Boolean(f._autoFeeType))) && (
+                                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2.5 items-end">
                                     <div className="p-1.5 rounded-sm bg-amber-50/90 border border-amber-200">
                                         <div className="flex items-center justify-between mb-0.5">
                                             <label className="block text-[11px] font-bold text-[#4A1410]">
                                                 एकूण जमा (Total ₹) <span className="text-rose-600">*</span>
                                             </label>
                                             {totalFeesAmount > 0 && (
-                                                <span className="text-[9.5px] font-mono font-bold text-emerald-700" title="या रकमेत इतर वसुली फी समाविष्ट आहे">
+                                                <span className="text-[9.5px] font-mono font-bold text-emerald-700" title="या रकमेत आकारणी / इतर फी समाविष्ट आहे">
                                                     +फी ₹{totalFeesAmount.toLocaleString('en-IN')}
                                                 </span>
                                             )}
@@ -4041,7 +3976,6 @@ ${c.surchargeCollected > 0 ? `• सरचार्ज: ₹ ${c.surchargeCollec
                                             }`}
                                         />
                                     </div>
-                                    )}
 
                                     <div className="p-1.5 rounded-sm bg-orange-50/70 border border-amber-200">
                                         <div className="flex items-center justify-between mb-0.5">
@@ -4177,14 +4111,8 @@ ${c.surchargeCollected > 0 ? `• सरचार्ज: ₹ ${c.surchargeCollec
                                             <button
                                                 type="button"
                                                 onClick={() => {
-                                                    if (!showFeesPanel && (!formData.fees || formData.fees.length === 0)) {
-                                                        setShowFeesPanel(true);
-                                                        addFeeRow();
-                                                    } else if (formData.fees && formData.fees.length > 0) {
-                                                        addFeeRow();
-                                                    } else {
-                                                        setShowFeesPanel(prev => !prev);
-                                                    }
+                                                    setShowFeesPanel(true);
+                                                    addFeeRow();
                                                 }}
                                                 className="text-primary hover:underline font-bold flex items-center gap-1 cursor-pointer"
                                             >
@@ -4192,9 +4120,9 @@ ${c.surchargeCollected > 0 ? `• सरचार्ज: ₹ ${c.surchargeCollec
                                                 <span>इतर वसूल खाते / फी जोडा</span>
                                             </button>
                                         )}
-                                        {formData.fees && formData.fees.length > 0 && (
+                                        {(formData.fees || []).filter(f => !f._autoFeeType).length > 0 && (
                                             <span className="px-1.5 py-0.2 rounded-sm bg-primary/10 text-primary font-mono text-[10px] font-bold">
-                                                {formData.fees.length} फी खाते
+                                                {(formData.fees || []).filter(f => !f._autoFeeType).length} फी खाते
                                             </span>
                                         )}
                                     </div>
@@ -4212,18 +4140,12 @@ ${c.surchargeCollected > 0 ? `• सरचार्ज: ₹ ${c.surchargeCollec
                                     </label>
                                 </div>
 
-                                {/* Expanded Dynamic Fee Rows (For Non-Gold or Manual-only Fees when Gold Top Panel is not active) */}
-                                {!(accountDetails?.isGoldLoanScheme && (formData.fees || []).some(f => Boolean(f._autoFeeType))) &&
-                                    (showFeesPanel || (formData.fees && formData.fees.length > 0)) && (
+                                {/* Expanded Dynamic Manual Fee Rows */}
+                                {(showFeesPanel || (formData.fees || []).some(f => !f._autoFeeType)) && (
                                     <div className="p-2 bg-white rounded-sm border border-gray-200 space-y-1.5">
                                         <div className="flex flex-wrap items-center justify-between gap-1 text-[10.5px] font-bold text-gray-600">
                                             <span>इतर वसूल खाते तपशील (Other Fee Ledgers — फक्त उत्पन्न खाती)</span>
-                                            {accountDetails?.isGoldLoanScheme && (formData.fees || []).some(f => Boolean(f._autoFeeType)) && (
-                                                <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[9.5px] font-bold">
-                                                    🏅 सुवर्ण योजना शुल्क ऑटो-भरले आहे (रक्कम बदलता येईल)
-                                                </span>
-                                            )}
-                                            {(!formData.fees || formData.fees.length === 0) && (
+                                            {(formData.fees || []).filter(f => !f._autoFeeType).length === 0 && (
                                                 <button
                                                     type="button"
                                                     onClick={() => setShowFeesPanel(false)}
@@ -4233,73 +4155,51 @@ ${c.surchargeCollected > 0 ? `• सरचार्ज: ₹ ${c.surchargeCollec
                                                 </button>
                                             )}
                                         </div>
-                                        {formData.fees?.map((fee, index) => (
-                                            <div key={index} className="space-y-0.5">
-                                                {fee._autoFeeType && (
-                                                    <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-amber-900 bg-amber-50/90 border border-amber-200 rounded px-2 py-0.5 font-semibold">
-                                                        <span>
-                                                            🏅 {fee._autoLabel}: {Number(fee._autoRate || 0).toFixed(2)}%{' '}
-                                                            {fee._autoBasis === 'FlatPrincipal'
-                                                                ? '(Flat %)'
-                                                                : fee._autoBasis === 'OverdueFlatPrincipal'
-                                                                    ? '(मुदतीनंतर Flat %)'
-                                                                    : fee._autoBasis === 'OverdueAnnualDays'
-                                                                        ? `(मुदतीनंतर ${fee._autoDays || 0} दिवस)`
-                                                                        : `(${fee._autoDays || 0} दिवस)`} = ₹
-                                                            {Number(fee._autoGross ?? fee.amount ?? 0).toLocaleString('en-IN')}
-                                                            {(fee._autoAlreadyPaid || 0) > 0 && (
-                                                                <span>
-                                                                    {' '}− आधी वसूल ₹{Number(fee._autoAlreadyPaid).toLocaleString('en-IN')} = निव्वळ देय ₹
-                                                                    {Math.max(0, Number(fee._autoGross || 0) - Number(fee._autoAlreadyPaid || 0)).toLocaleString('en-IN')}
-                                                                </span>
-                                                            )}
-                                                        </span>
-                                                        {!isPassingMode && (
-                                                            <span className="text-[9.5px] text-amber-700 italic">एडिटेबल</span>
-                                                        )}
-                                                    </div>
-                                                )}
-                                                <div className="grid grid-cols-12 gap-2 items-center">
-                                                    <div className="col-span-8">
-                                                        <SearchableSelect
-                                                            options={feeLedgerOptions}
-                                                            value={fee.ledgerID ? String(fee.ledgerID) : ''}
-                                                            onChange={(e) => handleFeeChange(index, 'ledgerID', e.target.value)}
-                                                            disabled={isPassingMode}
-                                                            placeholder="-- लेजर क्र. / उत्पन्नाचे खाते शोधा --"
-                                                            searchPlaceholder="लेजर नंबर, कोड किंवा उत्पन्नाचे नाव टाइप करा..."
-                                                            countLabel="उत्पन्न खाती"
-                                                            minMenuWidth={380}
-                                                        />
-                                                    </div>
-                                                    <div className="col-span-3">
-                                                        <input
-                                                            type="number"
-                                                            value={fee.amount === 0 ? 0 : (fee.amount || '')}
-                                                            onChange={(e) => handleFeeChange(index, 'amount', e.target.value)}
-                                                            min="0"
-                                                            placeholder="रक्कम ₹"
-                                                            disabled={isPassingMode}
-                                                            className={`${inputClass} text-right font-mono font-bold`}
-                                                        />
-                                                    </div>
-                                                    <div className="col-span-1 text-center">
-                                                        {!isPassingMode && (
-                                                            <button
-                                                                type="button"
-                                                                onClick={() => {
-                                                                    removeFeeRow(index);
-                                                                    if ((formData.fees?.length || 0) <= 1) {
-                                                                        setShowFeesPanel(false);
-                                                                    }
-                                                                }}
-                                                                className="text-rose-500 hover:text-rose-700 p-1 cursor-pointer"
-                                                                title="हटवा"
-                                                            >
-                                                                <Trash2 className="w-3.5 h-3.5" />
-                                                            </button>
-                                                        )}
-                                                    </div>
+                                        {(formData.fees || [])
+                                            .map((fee, index) => ({ fee, index }))
+                                            .filter(({ fee }) => !fee._autoFeeType)
+                                            .map(({ fee, index }) => (
+                                            <div key={index} className="grid grid-cols-12 gap-2 items-center">
+                                                <div className="col-span-8">
+                                                    <SearchableSelect
+                                                        options={feeLedgerOptions}
+                                                        value={fee.ledgerID ? String(fee.ledgerID) : ''}
+                                                        onChange={(e) => handleFeeChange(index, 'ledgerID', e.target.value)}
+                                                        disabled={isPassingMode}
+                                                        placeholder="-- लेजर क्र. / उत्पन्नाचे खाते शोधा --"
+                                                        searchPlaceholder="लेजर नंबर, कोड किंवा उत्पन्नाचे नाव टाइप करा..."
+                                                        countLabel="उत्पन्न खाती"
+                                                        minMenuWidth={380}
+                                                    />
+                                                </div>
+                                                <div className="col-span-3">
+                                                    <input
+                                                        type="number"
+                                                        value={fee.amount === 0 ? 0 : (fee.amount || '')}
+                                                        onChange={(e) => handleFeeChange(index, 'amount', e.target.value)}
+                                                        min="0"
+                                                        placeholder="रक्कम ₹"
+                                                        disabled={isPassingMode}
+                                                        className={`${inputClass} text-right font-mono font-bold`}
+                                                    />
+                                                </div>
+                                                <div className="col-span-1 text-center">
+                                                    {!isPassingMode && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                const remainingManual = (formData.fees || []).filter((f, i) => i !== index && !f._autoFeeType).length;
+                                                                removeFeeRow(index);
+                                                                if (remainingManual === 0) {
+                                                                    setShowFeesPanel(false);
+                                                                }
+                                                            }}
+                                                            className="text-rose-500 hover:text-rose-700 p-1 cursor-pointer"
+                                                            title="हटवा"
+                                                        >
+                                                            <Trash2 className="w-3.5 h-3.5" />
+                                                        </button>
+                                                    )}
                                                 </div>
                                             </div>
                                         ))}

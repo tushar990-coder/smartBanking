@@ -102,7 +102,13 @@ interface CollectionRow {
   depositDate?: string | null;
   voucherDate?: string | null;
   voucherNo?: string | null;
+  voucherStatus?: string | null;
   isVoucherGenerated?: boolean;
+  paymentMode?: string | null;
+  remittanceDepositId?: number | null;
+  remittanceDepositAmount?: number | null;
+  remittancePaymentMode?: string | null;
+  remittanceReceiptNo?: string | null;
   collectionAmount: number;
   collectionSource: string;
   openingBalance: number;
@@ -118,6 +124,15 @@ interface CollectionRow {
   agentName?: string;
   agentId?: number;
 }
+
+const formatRemittanceModeLabel = (mode?: string | null): string => {
+  const m = String(mode || '').trim().toUpperCase();
+  if (!m || m === 'CASH') return 'रोख';
+  if (m === 'BANK' || m === 'NEFT' || m === 'RTGS' || m === 'IMPS' || m === 'UPI' || m === 'CHEQUE' || m === 'TRANSFER') {
+    return m === 'BANK' ? 'बँक' : `बँक (${m})`;
+  }
+  return m;
+};
 
 const fmtCurrency = (n: number | null | undefined) => {
   return (n || 0).toLocaleString('en-IN', {
@@ -306,7 +321,7 @@ export default function PigmyReports() {
 
   const totalRegisterCollection = filteredCollections.reduce((sum, c) => sum + (c.collectionAmount || 0), 0);
 
-  // Day-wise aggregated summary for Daily Collection Register
+  // Day-wise aggregated summary for Daily Collection Register (including Agent Bank/Sanstha Deposit Date & Amount)
   const dayWiseCollections = (() => {
     const map = new Map<string, {
       dateKey: string;
@@ -316,6 +331,13 @@ export default function PigmyReports() {
       pendingCount: number;
       pendingAmount: number;
       totalAmount: number;
+      depositMap: Map<string, {
+        depositDateKey: string;
+        amount: number;
+        count: number;
+        modes: Set<string>;
+        voucherNos: Set<string>;
+      }>;
     }>();
     filteredCollections.forEach((c) => {
       const dateKey = c.collectionDate ? String(c.collectionDate).split('T')[0] : 'UNKNOWN';
@@ -327,6 +349,7 @@ export default function PigmyReports() {
         pendingCount: 0,
         pendingAmount: 0,
         totalAmount: 0,
+        depositMap: new Map(),
       };
       const amt = Number(c.collectionAmount || 0);
       existing.totalCount += 1;
@@ -334,14 +357,97 @@ export default function PigmyReports() {
       if (c.isVoucherGenerated) {
         existing.remittedCount += 1;
         existing.remittedAmount += amt;
+        const rawDep = c.depositDate || c.voucherDate;
+        const depKey = rawDep ? String(rawDep).split('T')[0] : 'NO_DATE';
+        const depEntry = existing.depositMap.get(depKey) || {
+          depositDateKey: depKey,
+          amount: 0,
+          count: 0,
+          modes: new Set<string>(),
+          voucherNos: new Set<string>(),
+        };
+        depEntry.amount += amt;
+        depEntry.count += 1;
+        const effMode = formatRemittanceModeLabel(c.remittancePaymentMode || c.paymentMode);
+        if (effMode) depEntry.modes.add(effMode);
+        if (c.voucherNo) depEntry.voucherNos.add(c.voucherNo);
+        existing.depositMap.set(depKey, depEntry);
       } else {
         existing.pendingCount += 1;
         existing.pendingAmount += amt;
       }
       map.set(dateKey, existing);
     });
-    return Array.from(map.values()).sort((a, b) => a.dateKey.localeCompare(b.dateKey));
+    return Array.from(map.values())
+      .map((item) => ({
+        dateKey: item.dateKey,
+        totalCount: item.totalCount,
+        remittedCount: item.remittedCount,
+        remittedAmount: item.remittedAmount,
+        pendingCount: item.pendingCount,
+        pendingAmount: item.pendingAmount,
+        totalAmount: item.totalAmount,
+        depositBreakdown: Array.from(item.depositMap.values())
+          .map((d) => ({
+            depositDateKey: d.depositDateKey,
+            amount: d.amount,
+            count: d.count,
+            modes: Array.from(d.modes),
+            voucherNos: Array.from(d.voucherNos),
+          }))
+          .sort((a, b) => a.depositDateKey.localeCompare(b.depositDateKey)),
+      }))
+      .sort((a, b) => a.dateKey.localeCompare(b.dateKey));
   })();
+
+  // Deposit Date-wise consolidated summary (matches actual Bank Passbook / Sanstha Cash Book deposits)
+  const depositDateWiseSummary = (() => {
+    const depMap = new Map<string, {
+      depositDateKey: string;
+      totalAmount: number;
+      receiptCount: number;
+      modes: Set<string>;
+      voucherNos: Set<string>;
+      collectionDates: Set<string>;
+    }>();
+    filteredCollections.forEach((c) => {
+      if (!c.isVoucherGenerated) return;
+      const rawDep = c.depositDate || c.voucherDate;
+      const depKey = rawDep ? String(rawDep).split('T')[0] : 'NO_DATE';
+      const existing = depMap.get(depKey) || {
+        depositDateKey: depKey,
+        totalAmount: 0,
+        receiptCount: 0,
+        modes: new Set<string>(),
+        voucherNos: new Set<string>(),
+        collectionDates: new Set<string>(),
+      };
+      existing.totalAmount += Number(c.collectionAmount || 0);
+      existing.receiptCount += 1;
+      existing.modes.add(formatRemittanceModeLabel(c.remittancePaymentMode || c.paymentMode));
+      if (c.voucherNo) existing.voucherNos.add(c.voucherNo);
+      if (c.collectionDate) existing.collectionDates.add(String(c.collectionDate).split('T')[0]);
+      depMap.set(depKey, existing);
+    });
+    return Array.from(depMap.values())
+      .map((d) => ({
+        depositDateKey: d.depositDateKey,
+        totalAmount: d.totalAmount,
+        receiptCount: d.receiptCount,
+        modes: Array.from(d.modes),
+        voucherNos: Array.from(d.voucherNos),
+        collectionDates: Array.from(d.collectionDates).sort(),
+      }))
+      .sort((a, b) => a.depositDateKey.localeCompare(b.depositDateKey));
+  })();
+
+  const depositDateWiseTotals = depositDateWiseSummary.reduce(
+    (acc, d) => ({
+      receiptCount: acc.receiptCount + d.receiptCount,
+      totalAmount: acc.totalAmount + d.totalAmount,
+    }),
+    { receiptCount: 0, totalAmount: 0 }
+  );
 
   const dayWiseTotals = dayWiseCollections.reduce(
     (acc, d) => ({
@@ -389,22 +495,39 @@ export default function PigmyReports() {
     if (reportType === 'collection-register') {
       if (collectionViewMode === 'summary') {
         if (dayWiseCollections.length === 0) return alert('एक्सपोर्ट करण्यासाठी डेटा नाही.');
-        const summaryRows = dayWiseCollections.map((d, i) => ({
-          'अ.क्र.': i + 1,
-          'वसुली दिनांक': d.dateKey === 'UNKNOWN' ? '-' : formatDisplayDate(d.dateKey),
-          'एकूण पावत्या': d.totalCount,
-          'जमा पावत्या': d.remittedCount,
-          'जमा रक्कम (Remitted ₹)': d.remittedAmount,
-          'एजंटकडे बाकी पावत्या': d.pendingCount,
-          'एजंटकडे बाकी रक्कम (Pending ₹)': d.pendingAmount,
-          'एकूण दिवसवार जमा (₹)': d.totalAmount,
-        }));
+        const summaryRows = dayWiseCollections.map((d, i) => {
+          const depositDatesText = d.depositBreakdown.length === 0
+            ? 'प्रलंबित (Pending)'
+            : d.depositBreakdown.length === 1
+              ? (d.depositBreakdown[0].depositDateKey === 'NO_DATE' ? '-' : formatDisplayDate(d.depositBreakdown[0].depositDateKey))
+              : d.depositBreakdown
+                  .map((b) => `${b.depositDateKey === 'NO_DATE' ? '-' : formatDisplayDate(b.depositDateKey)} (₹${b.amount})`)
+                  .join(', ');
+          const modesText = Array.from(new Set(d.depositBreakdown.flatMap((b) => b.modes))).join(', ') || '-';
+          const vouchersText = Array.from(new Set(d.depositBreakdown.flatMap((b) => b.voucherNos))).join(', ') || '-';
+          return {
+            'अ.क्र.': i + 1,
+            'वसुली दिनांक': d.dateKey === 'UNKNOWN' ? '-' : formatDisplayDate(d.dateKey),
+            'एकूण पावत्या': d.totalCount,
+            'भरणा दिनांक (बँक / संस्था)': depositDatesText,
+            'भरणा पद्धत': modesText,
+            'व्हाउचर क्र.': vouchersText,
+            'भरणा पावत्या': d.remittedCount,
+            'भरणा रक्कम (Remitted ₹)': d.remittedAmount,
+            'एजंटकडे बाकी पावत्या': d.pendingCount,
+            'एजंटकडे बाकी रक्कम (Pending ₹)': d.pendingAmount,
+            'एकूण दिवसवार जमा (₹)': d.totalAmount,
+          };
+        });
         summaryRows.push({
           'अ.क्र.': '' as any,
           'वसुली दिनांक': `एकूण बेरीज (${dayWiseCollections.length} दिवस):`,
           'एकूण पावत्या': dayWiseTotals.totalCount,
-          'जमा पावत्या': dayWiseTotals.remittedCount,
-          'जमा रक्कम (Remitted ₹)': dayWiseTotals.remittedAmount,
+          'भरणा दिनांक (बँक / संस्था)': '',
+          'भरणा पद्धत': '',
+          'व्हाउचर क्र.': '',
+          'भरणा पावत्या': dayWiseTotals.remittedCount,
+          'भरणा रक्कम (Remitted ₹)': dayWiseTotals.remittedAmount,
           'एजंटकडे बाकी पावत्या': dayWiseTotals.pendingCount,
           'एजंटकडे बाकी रक्कम (Pending ₹)': dayWiseTotals.pendingAmount,
           'एकूण दिवसवार जमा (₹)': dayWiseTotals.totalAmount,
@@ -412,6 +535,30 @@ export default function PigmyReports() {
         const ws = XLSX.utils.json_to_sheet(summaryRows);
         const wb = XLSX.utils.book_new();
         XLSX.utils.book_append_sheet(wb, ws, 'Day-wise Summary');
+
+        if (depositDateWiseSummary.length > 0) {
+          const depRows = depositDateWiseSummary.map((dep, i) => ({
+            'अ.क्र.': i + 1,
+            'भरणा दिनांक (बँक / संस्था)': dep.depositDateKey === 'NO_DATE' ? '-' : formatDisplayDate(dep.depositDateKey),
+            'समाविष्ट वसुली दि.': dep.collectionDates.map((cd) => formatDisplayDate(cd)).join(', '),
+            'भरणा पद्धत': dep.modes.join(', ') || '-',
+            'व्हाउचर क्र.': dep.voucherNos.join(', ') || '-',
+            'एकूण पावत्या': dep.receiptCount,
+            'बँक / संस्थेत भरणा रक्कम (₹)': dep.totalAmount,
+          }));
+          depRows.push({
+            'अ.क्र.': '' as any,
+            'भरणा दिनांक (बँक / संस्था)': `एकूण भरणा (${depositDateWiseSummary.length} दिवस):`,
+            'समाविष्ट वसुली दि.': '',
+            'भरणा पद्धत': '',
+            'व्हाउचर क्र.': '',
+            'एकूण पावत्या': depositDateWiseTotals.receiptCount,
+            'बँक / संस्थेत भरणा रक्कम (₹)': depositDateWiseTotals.totalAmount,
+          });
+          const wsDep = XLSX.utils.json_to_sheet(depRows);
+          XLSX.utils.book_append_sheet(wb, wsDep, 'Deposit-wise Summary');
+        }
+
         XLSX.writeFile(wb, `Pigmy_Collection_DayWise_${fromDate}_to_${toDate}.xlsx`);
         return;
       }
@@ -865,14 +1012,15 @@ export default function PigmyReports() {
 
           {/* Table 1: Daily Collection Register */}
           {reportType === 'collection-register' && collectionViewMode === 'summary' && (
-            <div className="overflow-x-auto mt-2">
+            <div className="overflow-x-auto mt-2 space-y-4">
               <table className="cbs-table w-full border-collapse border border-gray-900 text-[10.5px] leading-tight">
                 <thead>
                   <tr className="bg-gray-100/90 text-gray-900 border-b border-gray-900 text-center font-bold whitespace-nowrap">
-                    <th className="border border-gray-900 py-1.5 px-1.5 text-center w-10">#</th>
+                    <th className="border border-gray-900 py-1.5 px-1.5 text-center w-9">#</th>
                     <th className="border border-gray-900 py-1.5 px-2 text-center">वसुली दिनांक</th>
                     <th className="border border-gray-900 py-1.5 px-2 text-center">एकूण पावत्या</th>
-                    <th className="border border-gray-900 py-1.5 px-2 text-right">जमा (Remitted ₹)</th>
+                    <th className="border border-gray-900 py-1.5 px-2 text-center">भरणा दिनांक (बँक / संस्था)</th>
+                    <th className="border border-gray-900 py-1.5 px-2 text-right">भरणा रक्कम (Remitted ₹)</th>
                     <th className="border border-gray-900 py-1.5 px-2 text-right">एजंटकडे बाकी (Pending ₹)</th>
                     <th className="border border-gray-900 py-1.5 px-2 text-right font-extrabold">एकूण दिवसवार जमा (₹)</th>
                     <th className="border border-gray-900 py-1.5 px-2 text-center print:hidden">तपशील</th>
@@ -881,13 +1029,13 @@ export default function PigmyReports() {
                 <tbody>
                   {loading ? (
                     <tr>
-                      <td colSpan={7} className="py-6 text-center text-gray-500 font-semibold border border-gray-900">
+                      <td colSpan={8} className="py-6 text-center text-gray-500 font-semibold border border-gray-900">
                         माहिती लोड होत आहे, कृपया प्रतीक्षा करा...
                       </td>
                     </tr>
                   ) : dayWiseCollections.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="py-6 text-center text-gray-500 font-semibold border border-gray-900">
+                      <td colSpan={8} className="py-6 text-center text-gray-500 font-semibold border border-gray-900">
                         निवडलेल्या कालावधीत कोणतीही पिग्मी जमा नोंद आढळली नाही.
                       </td>
                     </tr>
@@ -906,9 +1054,44 @@ export default function PigmyReports() {
                         <td className="border border-gray-900 py-1 px-2 text-center font-mono font-semibold">
                           {d.totalCount}
                         </td>
+                        <td className="border border-gray-900 py-1 px-2 text-center font-mono whitespace-nowrap">
+                          {d.depositBreakdown.length === 0 ? (
+                            <span className="text-[10px] font-sans font-semibold text-amber-700 print:text-slate-700">प्रलंबित</span>
+                          ) : (
+                            <div className="space-y-0.5">
+                              {d.depositBreakdown.map((b) => (
+                                <div
+                                  key={b.depositDateKey}
+                                  className="text-blue-900 print:text-slate-950 font-semibold"
+                                  title={b.voucherNos.length > 0 ? `व्हाउचर क्र.: ${b.voucherNos.join(', ')}` : undefined}
+                                >
+                                  {b.depositDateKey === 'NO_DATE' ? '-' : formatDisplayDate(b.depositDateKey)}
+                                  {b.modes.length > 0 && (
+                                    <span className="ml-1 text-[9px] font-sans font-normal text-gray-600 print:text-slate-700">
+                                      ({b.modes.join('/')})
+                                    </span>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </td>
                         <td className="border border-gray-900 py-1 px-2 text-right font-mono text-emerald-800 print:text-slate-950 whitespace-nowrap">
-                          ₹ {fmtCurrency(d.remittedAmount)}{' '}
-                          <span className="text-[9.5px] text-gray-500">({d.remittedCount})</span>
+                          {d.depositBreakdown.length <= 1 ? (
+                            <>
+                              ₹ {fmtCurrency(d.remittedAmount)}{' '}
+                              <span className="text-[9.5px] text-gray-500">({d.remittedCount})</span>
+                            </>
+                          ) : (
+                            <div className="space-y-0.5">
+                              {d.depositBreakdown.map((b) => (
+                                <div key={b.depositDateKey}>
+                                  ₹ {fmtCurrency(b.amount)}{' '}
+                                  <span className="text-[9.5px] text-gray-500">({b.count})</span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
                         </td>
                         <td className="border border-gray-900 py-1 px-2 text-right font-mono text-amber-800 print:text-slate-950 whitespace-nowrap">
                           ₹ {fmtCurrency(d.pendingAmount)}{' '}
@@ -946,6 +1129,9 @@ export default function PigmyReports() {
                       <td className="border border-gray-900 py-1.5 px-2 text-center font-mono font-black">
                         {dayWiseTotals.totalCount}
                       </td>
+                      <td className="border border-gray-900 py-1.5 px-2 text-center text-[10px] text-gray-600 font-semibold">
+                        {depositDateWiseSummary.length > 0 ? `${depositDateWiseSummary.length} भरणा दि.` : '-'}
+                      </td>
                       <td className="border border-gray-900 py-1.5 px-2 text-right font-mono font-bold text-emerald-900 print:text-slate-950 whitespace-nowrap">
                         ₹ {fmtCurrency(dayWiseTotals.remittedAmount)}
                       </td>
@@ -960,6 +1146,72 @@ export default function PigmyReports() {
                   </tfoot>
                 )}
               </table>
+
+              {/* Deposit Date-wise Consolidated Summary (Matches Bank Passbook / Cash Book) */}
+              {!loading && depositDateWiseSummary.length > 0 && (
+                <div className="pt-1">
+                  <div className="text-[11px] font-extrabold text-gray-900 mb-1 flex items-center justify-between">
+                    <span>बँक / संस्थेत भरणा दिनांकनिहाय सारांश (Deposit Date-wise Summary)</span>
+                    <span className="text-[10px] font-mono text-gray-600">
+                      एकूण भरणा दिवस: {depositDateWiseSummary.length}
+                    </span>
+                  </div>
+                  <table className="cbs-table w-full border-collapse border border-gray-900 text-[10.5px] leading-tight">
+                    <thead>
+                      <tr className="bg-blue-50/80 print:bg-gray-100 text-gray-900 border-b border-gray-900 text-center font-bold whitespace-nowrap">
+                        <th className="border border-gray-900 py-1 px-1.5 text-center w-9">#</th>
+                        <th className="border border-gray-900 py-1 px-2 text-center">भरणा दिनांक</th>
+                        <th className="border border-gray-900 py-1 px-2 text-left">समाविष्ट वसुली दि.</th>
+                        <th className="border border-gray-900 py-1 px-2 text-center">पद्धत</th>
+                        <th className="border border-gray-900 py-1 px-2 text-left">व्हाउचर क्र.</th>
+                        <th className="border border-gray-900 py-1 px-2 text-center">पावत्या</th>
+                        <th className="border border-gray-900 py-1 px-2 text-right font-extrabold">भरणा रक्कम (₹)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {depositDateWiseSummary.map((dep, idx) => (
+                        <tr
+                          key={dep.depositDateKey}
+                          className={idx % 2 === 1 ? 'bg-slate-50/40' : 'bg-white'}
+                        >
+                          <td className="border border-gray-900 py-1 px-1.5 text-center font-mono">{idx + 1}</td>
+                          <td className="border border-gray-900 py-1 px-2 text-center font-mono font-bold text-blue-900 print:text-slate-950 whitespace-nowrap">
+                            {dep.depositDateKey === 'NO_DATE' ? '-' : formatDisplayDate(dep.depositDateKey)}
+                          </td>
+                          <td className="border border-gray-900 py-1 px-2 text-left font-mono text-[10px] text-gray-800">
+                            {dep.collectionDates.map((cd) => formatDisplayDate(cd)).join(', ')}
+                          </td>
+                          <td className="border border-gray-900 py-1 px-2 text-center text-[10px] font-semibold">
+                            {dep.modes.join(', ') || '-'}
+                          </td>
+                          <td className="border border-gray-900 py-1 px-2 text-left font-mono text-[10px] text-gray-700">
+                            {dep.voucherNos.join(', ') || '-'}
+                          </td>
+                          <td className="border border-gray-900 py-1 px-2 text-center font-mono font-semibold">
+                            {dep.receiptCount}
+                          </td>
+                          <td className="border border-gray-900 py-1 px-2 text-right font-mono font-extrabold text-emerald-950 print:text-slate-950 whitespace-nowrap">
+                            ₹ {fmtCurrency(dep.totalAmount)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                    <tfoot>
+                      <tr className="bg-gray-100 font-bold text-gray-950 border-t-2 border-gray-900 text-[11px]">
+                        <td colSpan={5} className="border border-gray-900 py-1 px-2 text-right uppercase">
+                          एकूण बँक / संस्थेत भरणा बेरीज:
+                        </td>
+                        <td className="border border-gray-900 py-1 px-2 text-center font-mono font-black">
+                          {depositDateWiseTotals.receiptCount}
+                        </td>
+                        <td className="border border-gray-900 py-1 px-2 text-right font-mono font-black text-emerald-950 print:text-slate-950 bg-emerald-100/50 print:bg-transparent whitespace-nowrap">
+                          ₹ {fmtCurrency(depositDateWiseTotals.totalAmount)}
+                        </td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              )}
             </div>
           )}
 

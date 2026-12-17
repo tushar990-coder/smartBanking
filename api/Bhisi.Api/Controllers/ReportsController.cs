@@ -12789,6 +12789,14 @@ namespace Bhisi.Api.Controllers
                     {
                         narration = "मुदत ठेव नूतनीकरण";
                     }
+                    else if (ttLower == "mis_payout" || vnUpper.Contains("-MIS-") || rawNarration.Contains("मासिक व्याज ट्रान्सफर"))
+                    {
+                        narration = FdLedgerHelper.BuildMisPayoutNarration(rawNarration, rawVoucherNo);
+                    }
+                    else if (ttLower == "mis_interest")
+                    {
+                        narration = FdLedgerHelper.BuildMisInterestNarration(rawNarration, rawVoucherNo);
+                    }
                     else if (vnUpper.Contains("INT") || vnUpper.Contains("PROV") || rawNarration.Contains("व्याज जमा") || rawNarration.Contains("व्याज तरतूद") || rawNarration.Contains("Accrued Interest"))
                     {
                         narration = rawNarration.Contains("मुदतपूर्व") || vnUpper.Contains("PRECLOSE")
@@ -12852,6 +12860,56 @@ namespace Bhisi.Api.Controllers
                         PassingStatus = (string?)null,
                         Narration = $"साचलेले जुने व्याज जमा{legPart}"
                     });
+                }
+
+                // Synthesize paired MIS_Interest (Cr) for DirectExpense MIS_Payout (Dr) entries so FD principal is never eroded
+                var misPayoutEntries = fullTxList
+                    .Where(t => t.DebitCredit == "Dr" && string.Equals(t.TransactionType, "MIS_Payout", StringComparison.OrdinalIgnoreCase))
+                    .OrderBy(t => t.TransactionDate.Date)
+                    .ThenBy(t => t.FdTransactionID)
+                    .ToList();
+                if (misPayoutEntries.Count > 0)
+                {
+                    var accrualCredits = fullTxList
+                        .Where(t => t.DebitCredit == "Cr" &&
+                                    (string.Equals(t.TransactionType, "Accrual", StringComparison.OrdinalIgnoreCase) ||
+                                     string.Equals(t.TransactionType, "Interest_Capitalized", StringComparison.OrdinalIgnoreCase) ||
+                                     string.Equals(t.TransactionType, "MIS_Interest", StringComparison.OrdinalIgnoreCase)))
+                        .OrderBy(t => t.TransactionDate.Date)
+                        .ThenBy(t => t.FdTransactionID)
+                        .ToList();
+                    int accIdx = 0;
+                    decimal availAccrualCr = 0m;
+                    int synthMisSeq = 0;
+
+                    foreach (var misDr in misPayoutEntries)
+                    {
+                        while (accIdx < accrualCredits.Count && accrualCredits[accIdx].TransactionDate.Date <= misDr.TransactionDate.Date)
+                        {
+                            availAccrualCr += accrualCredits[accIdx].Amount;
+                            accIdx++;
+                        }
+
+                        decimal coveredByPriorAccrual = Math.Min(availAccrualCr, misDr.Amount);
+                        availAccrualCr = Math.Max(0m, Math.Round(availAccrualCr - coveredByPriorAccrual, 2));
+                        decimal unmatchedMisAmt = Math.Round(misDr.Amount - coveredByPriorAccrual, 2);
+
+                        if (unmatchedMisAmt >= 0.01m)
+                        {
+                            synthMisSeq++;
+                            fullTxList.Add(new
+                            {
+                                FdTransactionID = -1000 - synthMisSeq,
+                                TransactionDate = misDr.TransactionDate,
+                                TransactionType = (string?)"MIS_Interest",
+                                DebitCredit = "Cr",
+                                Amount = unmatchedMisAmt,
+                                VoucherNo = misDr.VoucherNo,
+                                PassingStatus = misDr.PassingStatus,
+                                Narration = FdLedgerHelper.BuildMisInterestNarration(misDr.Narration, misDr.VoucherNo)
+                            });
+                        }
+                    }
                 }
 
                 var closeTx = fullTxList.FirstOrDefault(t => t.DebitCredit == "Dr" && (

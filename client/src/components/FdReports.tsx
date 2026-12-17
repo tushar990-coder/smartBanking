@@ -1065,6 +1065,19 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
     const tt = (txType || '').toLowerCase();
     const leg = legacyNo ? ` (जुनी पावती: ${legacyNo})` : '';
 
+    // 0. Monthly MIS Interest Credit & Payout Transfer (preserve (MM/YYYY) period tag cleanly)
+    if (tt === 'mis_interest' || tt === 'mis_payout' || vn.includes('-MIS-') || raw.includes('मासिक व्याज')) {
+      const narPeriod = raw.match(/\b(0?[1-9]|1[0-2])\/(\d{4})\b/);
+      const vchPeriod = vn.match(/-MIS-BR\d+-(\d{4})(0[1-9]|1[0-2])-/);
+      const periodTag = narPeriod
+        ? ` (${narPeriod[1].padStart(2, '0')}/${narPeriod[2]})`
+        : (vchPeriod ? ` (${vchPeriod[2]}/${vchPeriod[1]})` : '');
+      if (tt === 'mis_interest' || raw.includes('मासिक व्याज जमा')) {
+        return `मुदत ठेव मासिक व्याज जमा${periodTag}`;
+      }
+      return `मुदत ठेव मासिक व्याज ट्रान्सफर${periodTag}`;
+    }
+
     // 1. Accrual / Interest credit
     if (
       tt === 'accrual' ||

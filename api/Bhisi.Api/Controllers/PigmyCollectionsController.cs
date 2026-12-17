@@ -219,6 +219,7 @@ namespace Bhisi.Api.Controllers
                     .ThenInclude(a => a!.Customer)
                 .Include(c => c.Agent)
                 .Include(c => c.Voucher)
+                .Include(c => c.RemittanceDeposit)
                 .AsQueryable();
 
             if (fromDate.HasValue)
@@ -299,10 +300,17 @@ namespace Bhisi.Api.Controllers
                     CustomerNo = c.PigmyAccount != null && c.PigmyAccount.Customer != null ? (c.PigmyAccount.Customer.LegacyCustomerNo ?? c.PigmyAccount.Customer.CIFNo ?? "") : "",
                     AgentId = c.AgentId,
                     AgentName = c.Agent != null ? c.Agent.AgentName : "",
-                    DepositDate = c.Voucher != null ? (DateTime?)c.Voucher.VoucherDate : null,
+                    DepositDate = c.RemittanceDeposit != null
+                        ? (DateTime?)c.RemittanceDeposit.DepositDate
+                        : (c.Voucher != null ? (DateTime?)c.Voucher.VoucherDate : null),
                     VoucherDate = c.Voucher != null ? (DateTime?)c.Voucher.VoucherDate : null,
                     VoucherNo = c.Voucher != null ? c.Voucher.VoucherNo : null,
-                    VoucherStatus = c.Voucher != null ? c.Voucher.Status : null
+                    VoucherStatus = c.Voucher != null ? c.Voucher.Status : null,
+                    RemittanceDepositAmount = c.RemittanceDeposit != null ? (decimal?)c.RemittanceDeposit.Amount : null,
+                    RemittancePaymentMode = c.RemittanceDeposit != null && !string.IsNullOrWhiteSpace(c.RemittanceDeposit.PaymentMode)
+                        ? c.RemittanceDeposit.PaymentMode
+                        : c.PaymentMode,
+                    RemittanceReceiptNo = c.RemittanceDeposit != null ? c.RemittanceDeposit.ReceiptNo : null
                 })
                 .ToListAsync();
 

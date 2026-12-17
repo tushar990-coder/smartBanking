@@ -5265,6 +5265,8 @@ try
 
                 IF OBJECT_ID('dbo.LoanApplications', 'U') IS NOT NULL
                 BEGIN
+                    IF COL_LENGTH('LoanApplications', 'LegacyAccountNumber') IS NULL
+                        ALTER TABLE [dbo].[LoanApplications] ADD [LegacyAccountNumber] NVARCHAR(50) NULL;
                     IF COL_LENGTH('LoanApplications', 'SanctionStatus') IS NULL
                         ALTER TABLE [dbo].[LoanApplications] ADD [SanctionStatus] NVARCHAR(30) NOT NULL CONSTRAINT [DF_LoanApplications_SanctionStatus] DEFAULT N'Pending';
                     IF COL_LENGTH('LoanApplications', 'SanctionNo') IS NULL

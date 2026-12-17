@@ -539,6 +539,38 @@ namespace Bhisi.Api.Controllers
                 closedAfterCutoffIds = postCutoffClosedCols.ToHashSet();
             }
 
+            // Lookup existing legacy loan numbers per customer (for display in pending sanction queue)
+            var custIdsForLegacy = applications
+                .Where(a => a.CustomerID.HasValue && a.CustomerID.Value > 0)
+                .Select(a => a.CustomerID!.Value)
+                .Distinct()
+                .ToList();
+            var legacyLoanLookup = new Dictionary<(int CustomerID, int LoanRateID), string>();
+            var legacyLoanAnyLookup = new Dictionary<int, string>();
+            if (custIdsForLegacy.Count > 0)
+            {
+                for (int i = 0; i < custIdsForLegacy.Count; i += 1000)
+                {
+                    var chunk = custIdsForLegacy.Skip(i).Take(1000).ToList();
+                    var legacyRows = await _context.LoanAccounts
+                        .AsNoTracking()
+                        .Where(l => l.CustomerID.HasValue && chunk.Contains(l.CustomerID.Value) && l.LegacyAccountNumber != null && l.LegacyAccountNumber != "")
+                        .OrderByDescending(l => l.LoanAccountID)
+                        .Select(l => new { CustomerID = l.CustomerID!.Value, l.LoanRateID, l.LegacyAccountNumber })
+                        .ToListAsync();
+                    foreach (var lr in legacyRows)
+                    {
+                        var trimmedLegacy = lr.LegacyAccountNumber?.Trim();
+                        if (string.IsNullOrEmpty(trimmedLegacy)) continue;
+                        var key = (lr.CustomerID, lr.LoanRateID);
+                        if (!legacyLoanLookup.ContainsKey(key))
+                            legacyLoanLookup[key] = trimmedLegacy;
+                        if (!legacyLoanAnyLookup.ContainsKey(lr.CustomerID))
+                            legacyLoanAnyLookup[lr.CustomerID] = trimmedLegacy;
+                    }
+                }
+            }
+
             foreach (var app in applications)
             {
                 var linkedAcc = linkedAccounts.FirstOrDefault(l => 
@@ -549,6 +581,14 @@ namespace Bhisi.Api.Controllers
                 {
                     app.LinkedLoanAccountID = linkedAcc.LoanAccountID;
                     app.LoanAccountNo = linkedAcc.LoanAccountNo;
+                    if (!string.IsNullOrWhiteSpace(linkedAcc.LegacyAccountNumber))
+                    {
+                        app.LegacyLoanAccountNo = linkedAcc.LegacyAccountNumber.Trim();
+                    }
+                    else if (!string.IsNullOrWhiteSpace(app.LegacyAccountNumber))
+                    {
+                        app.LegacyLoanAccountNo = app.LegacyAccountNumber.Trim();
+                    }
 
                     var appDisbursements = disbursements.Where(d => d.LoanAccountID == linkedAcc.LoanAccountID).ToList();
                     app.TotalDisbursedAmount = appDisbursements.Sum(d => d.DisbursementAmount);
@@ -558,6 +598,17 @@ namespace Bhisi.Api.Controllers
                 {
                     app.TotalDisbursedAmount = 0;
                     app.DisbursementCount = 0;
+                    if (!string.IsNullOrWhiteSpace(app.LegacyAccountNumber))
+                    {
+                        app.LegacyLoanAccountNo = app.LegacyAccountNumber.Trim();
+                    }
+                    else if (app.CustomerID.HasValue && app.CustomerID.Value > 0)
+                    {
+                        if (legacyLoanLookup.TryGetValue((app.CustomerID.Value, app.LoanRateID), out var sameSchemeLegacy))
+                            app.LegacyLoanAccountNo = sameSchemeLegacy;
+                        else if (legacyLoanAnyLookup.TryGetValue(app.CustomerID.Value, out var anyLegacy))
+                            app.LegacyLoanAccountNo = anyLegacy;
+                    }
                 }
 
                 var totalDisb = app.TotalDisbursedAmount;
@@ -774,6 +825,23 @@ namespace Bhisi.Api.Controllers
                     }
                 }
 
+                // Normalize & validate LegacyAccountNumber uniqueness within same Branch + Loan Scheme
+                loanApplication.LegacyAccountNumber = string.IsNullOrWhiteSpace(loanApplication.LegacyAccountNumber)
+                    ? null
+                    : loanApplication.LegacyAccountNumber.Trim();
+                if (!string.IsNullOrEmpty(loanApplication.LegacyAccountNumber))
+                {
+                    var dupMsg = await ValidateLegacyAccountNumberUniqueAsync(
+                        loanApplication.BranchID,
+                        loanApplication.LoanRateID,
+                        loanApplication.LegacyAccountNumber,
+                        excludeApplicationId: null);
+                    if (dupMsg != null)
+                    {
+                        return BadRequest(new { message = dupMsg });
+                    }
+                }
+
                 loanApplication.ApplicationNo = $"{branchPrefix}{nextNo:D3}";
                 if (string.IsNullOrWhiteSpace(loanApplication.SanctionStatus))
                 {
@@ -866,6 +934,23 @@ namespace Bhisi.Api.Controllers
                     if (string.IsNullOrWhiteSpace(loanApplication.LoanAccountNo) && !string.IsNullOrWhiteSpace(existing.LoanAccountNo))
                     {
                         loanApplication.LoanAccountNo = existing.LoanAccountNo;
+                    }
+                }
+
+                // Normalize & validate LegacyAccountNumber uniqueness within same Branch + Loan Scheme
+                loanApplication.LegacyAccountNumber = string.IsNullOrWhiteSpace(loanApplication.LegacyAccountNumber)
+                    ? null
+                    : loanApplication.LegacyAccountNumber.Trim();
+                if (!string.IsNullOrEmpty(loanApplication.LegacyAccountNumber))
+                {
+                    var dupMsg = await ValidateLegacyAccountNumberUniqueAsync(
+                        loanApplication.BranchID,
+                        loanApplication.LoanRateID,
+                        loanApplication.LegacyAccountNumber,
+                        excludeApplicationId: id);
+                    if (dupMsg != null)
+                    {
+                        return BadRequest(new { message = dupMsg });
                     }
                 }
 
@@ -1443,6 +1528,43 @@ namespace Bhisi.Api.Controllers
                 var msg = ex.InnerException != null ? ex.InnerException.Message : ex.Message;
                 return BadRequest(new { message = $"कर्ज मंजुरी प्रक्रिया जतन करताना त्रुटी आली: {msg}" });
             }
+        }
+
+        private async Task<string?> ValidateLegacyAccountNumberUniqueAsync(
+            int branchId,
+            int loanRateId,
+            string cleanLegacyNo,
+            int? excludeApplicationId)
+        {
+            var dupAcc = await _context.LoanAccounts
+                .AsNoTracking()
+                .FirstOrDefaultAsync(l =>
+                    l.BranchID == branchId &&
+                    l.LoanRateID == loanRateId &&
+                    l.LegacyAccountNumber != null &&
+                    l.LegacyAccountNumber.Trim() == cleanLegacyNo &&
+                    (!excludeApplicationId.HasValue || l.LoanApplicationID != excludeApplicationId.Value));
+            if (dupAcc != null)
+            {
+                return $"जुना कर्ज खाते क्रमांक '{cleanLegacyNo}' हा या योजनेमध्ये आधीच कर्ज खाते क्र. '{dupAcc.LoanAccountNo}' साठी नोंदवला गेला आहे! एकाच योजनेत जुना खाते क्र. डबल घेता येत नाही.";
+            }
+
+            var dupApp = await _context.LoanApplications
+                .AsNoTracking()
+                .FirstOrDefaultAsync(a =>
+                    a.BranchID == branchId &&
+                    a.LoanRateID == loanRateId &&
+                    a.LegacyAccountNumber != null &&
+                    a.LegacyAccountNumber.Trim() == cleanLegacyNo &&
+                    a.SanctionStatus != "Rejected" &&
+                    a.SanctionStatus != "Cancelled" &&
+                    (!excludeApplicationId.HasValue || a.LoanApplicationID != excludeApplicationId.Value));
+            if (dupApp != null)
+            {
+                return $"जुना कर्ज खाते क्रमांक '{cleanLegacyNo}' हा या योजनेमध्ये आधीच कर्ज अर्ज क्र. '{dupApp.ApplicationNo}' साठी आरक्षित आहे! कृपया पुढील क्रमांक निवडा.";
+            }
+
+            return null;
         }
 
         private bool LoanApplicationExists(int id)

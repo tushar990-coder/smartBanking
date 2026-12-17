@@ -514,3 +514,7 @@ IF OBJECT_ID(N'[dbo].[EmployeeBankDetails]', N'U') IS NOT NULL
    AND COL_LENGTH(N'[dbo].[EmployeeBankDetails]', N'CustomerID') IS NOT NULL
    AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_EmployeeBankDetails_CustomerID' AND object_id = OBJECT_ID(N'[dbo].[EmployeeBankDetails]'))
     EXEC(N'CREATE NONCLUSTERED INDEX [IX_EmployeeBankDetails_CustomerID] ON [dbo].[EmployeeBankDetails] ([CustomerID]);');
+
+IF OBJECT_ID(N'[dbo].[LoanApplications]', N'U') IS NOT NULL
+   AND COL_LENGTH(N'[dbo].[LoanApplications]', N'LegacyAccountNumber') IS NULL
+    ALTER TABLE [dbo].[LoanApplications] ADD [LegacyAccountNumber] NVARCHAR(50) NULL;

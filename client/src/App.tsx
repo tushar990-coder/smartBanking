@@ -32,8 +32,16 @@ import {
   FileCheck,
   Gavel,
   LogOut,
-  Fingerprint
+  Fingerprint,
+  Palette
 } from 'lucide-react';
+import {
+  AppThemeId,
+  THEME_CHANGE_EVENT,
+  applyAppTheme,
+  getSavedAppTheme,
+  toggleAppTheme,
+} from './utils/themeUtils';
 import toast from 'react-hot-toast';
 import CustomerMaster from './components/CustomerMaster';
 import CustomerBulkEntry from './components/CustomerBulkEntry';
@@ -581,14 +589,19 @@ function App() {
     return () => window.removeEventListener('cbsSansthaUpdated', handleSansthaUpdated);
   }, []);
 
-  // Enforce Pastel Maroon Gold as the single permanent default theme
+  const [activeTheme, setActiveTheme] = useState<AppThemeId>(() => getSavedAppTheme());
+  const isBrightTheme = activeTheme === 'bright-prism';
+
+  // Apply saved theme (Pastel Maroon Gold or Bright Prism) and stay synced across components
   useEffect(() => {
-    document.documentElement.setAttribute('data-theme', 'pastel-maroon');
-    document.documentElement.setAttribute('data-bg-theme', 'pastel-warm');
-    try {
-      localStorage.setItem('app-theme', 'pastel-maroon');
-      localStorage.setItem('app-bg-theme', 'pastel-warm');
-    } catch {}
+    const initial = getSavedAppTheme();
+    applyAppTheme(initial);
+    const onThemeChanged = (e: Event) => {
+      const next = (e as CustomEvent)?.detail?.theme as AppThemeId | undefined;
+      setActiveTheme(next || getSavedAppTheme());
+    };
+    window.addEventListener(THEME_CHANGE_EVENT, onThemeChanged);
+    return () => window.removeEventListener(THEME_CHANGE_EVENT, onThemeChanged);
   }, []);
 
   useEffect(() => {
@@ -741,13 +754,23 @@ function App() {
         {/* Network Disconnection Status Monitor Banner */}
         <NetworkStatusBanner />
 
-        {/* Global Header - Slim & Compact Ribbon (Warm Ivory Pastel Theme) */}
-        <header className="h-9 bg-[#FFFBF7]/95 backdrop-blur-md border-b border-amber-200/85 flex justify-between items-center px-2 sm:px-3 shrink-0 shadow-2xs z-10 print:hidden text-xs gap-2">
+        {/* Global Header - Slim & Compact Ribbon (Theme-Aware) */}
+        <header
+          className={`h-9 backdrop-blur-md border-b flex justify-between items-center px-2 sm:px-3 shrink-0 shadow-2xs z-10 print:hidden text-xs gap-2 transition-colors ${
+            isBrightTheme
+              ? 'bg-white/95 border-sky-200/90'
+              : 'bg-[#FFFBF7]/95 border-amber-200/85'
+          }`}
+        >
           {/* Left Zone: Sidebar Toggle + Context */}
-          <div className={`flex items-center space-x-1.5 sm:space-x-2 font-medium text-[#5C3A2E] ${activeTab === 'dashboard' ? 'min-w-0' : 'shrink-0'}`}>
+          <div className={`flex items-center space-x-1.5 sm:space-x-2 font-medium ${isBrightTheme ? 'text-slate-700' : 'text-[#5C3A2E]'} ${activeTab === 'dashboard' ? 'min-w-0' : 'shrink-0'}`}>
             <button
               onClick={() => setIsSidebarOpen(!isSidebarOpen)}
-              className="p-1 rounded hover:bg-amber-100/70 text-[#8C5E4F] hover:text-[#7C2418] transition-colors focus:outline-none shrink-0 cursor-pointer"
+              className={`p-1 rounded transition-colors focus:outline-none shrink-0 cursor-pointer ${
+                isBrightTheme
+                  ? 'hover:bg-sky-100/80 text-slate-500 hover:text-blue-700'
+                  : 'hover:bg-amber-100/70 text-[#8C5E4F] hover:text-[#7C2418]'
+              }`}
               title={isSidebarOpen ? "साईडबार बंद करा (Close Sidebar)" : "साईडबार उघडा (Open Sidebar)"}
             >
               {isSidebarOpen ? <ChevronLeft size={16} /> : <Menu size={16} />}
@@ -755,15 +778,15 @@ function App() {
 
             {activeTab === 'dashboard' && (
               <div className="flex items-center space-x-1 truncate">
-                <span className="text-[#B45309] text-xs">👤</span>
-                <span className="font-bold text-[#5A1A14] truncate text-[11px] sm:text-xs">
-                  {user.username} <span className="hidden sm:inline text-[10px] text-[#8C5E4F] font-normal">({user.role})</span>
+                <span className={`${isBrightTheme ? 'text-blue-600' : 'text-[#B45309]'} text-xs`}>👤</span>
+                <span className={`font-bold truncate text-[11px] sm:text-xs ${isBrightTheme ? 'text-slate-900' : 'text-[#5A1A14]'}`}>
+                  {user.username} <span className={`hidden sm:inline text-[10px] font-normal ${isBrightTheme ? 'text-slate-500' : 'text-[#8C5E4F]'}`}>({user.role})</span>
                 </span>
               </div>
             )}
 
             <div className="hidden sm:flex items-center space-x-1 shrink-0">
-              <span className="text-[#B45309] text-xs">🏢</span>
+              <span className={`${isBrightTheme ? 'text-blue-600' : 'text-[#B45309]'} text-xs`}>🏢</span>
               {(user.role === 'Admin' || user.role === 'SuperAdmin' || user.role === 'Super Admin' || user.role === 'SystemAdmin' || user.role === 'HeadOffice' || user.role === 'HO_Manager' || user.role === 'HO Manager' || user.role === 'Auditor' || user.role === 'GeneralManager' || user.role === 'CEO' || user.role === 'Chairman') && headerBranches.length > 0 ? (
                 <select
                   value={user.branchID}
@@ -779,7 +802,11 @@ function App() {
                       }
                     }
                   }}
-                  className="text-[11px] font-bold text-[#7C2418] border border-amber-300/80 rounded px-1.5 py-0 outline-none focus:border-[#B44814] cursor-pointer bg-amber-50/70 hover:bg-amber-100/70 transition-colors h-6"
+                  className={`text-[11px] font-bold border rounded px-1.5 py-0 outline-none cursor-pointer transition-colors h-6 ${
+                    isBrightTheme
+                      ? 'text-blue-800 border-sky-300/90 focus:border-blue-500 bg-sky-50/80 hover:bg-sky-100/80'
+                      : 'text-[#7C2418] border-amber-300/80 focus:border-[#B44814] bg-amber-50/70 hover:bg-amber-100/70'
+                  }`}
                 >
                   {headerBranches.map((b: any) => (
                     <option key={b.branchID} value={b.branchID}>
@@ -788,21 +815,25 @@ function App() {
                   ))}
                 </select>
               ) : (
-                <span className="font-bold text-[#5A1A14] bg-amber-50/80 px-1.5 py-0 rounded border border-amber-200/80 text-[11px] flex items-center gap-1 shadow-2xs h-6">
+                <span className={`font-bold px-1.5 py-0 rounded border text-[11px] flex items-center gap-1 shadow-2xs h-6 ${
+                  isBrightTheme
+                    ? 'text-blue-900 bg-sky-50/90 border-sky-200/90'
+                    : 'text-[#5A1A14] bg-amber-50/80 border-amber-200/80'
+                }`}>
                   <span>🔒</span> {user.branchName || 'Main Branch'}
                 </span>
               )}
             </div>
 
             {activeTab === 'dashboard' && (
-              <div className="hidden md:flex items-center space-x-1 text-[11px] text-[#6E493C] shrink-0">
-                <span className="text-[#B45309]">📅</span>
+              <div className={`hidden md:flex items-center space-x-1 text-[11px] shrink-0 ${isBrightTheme ? 'text-slate-600' : 'text-[#6E493C]'}`}>
+                <span className={isBrightTheme ? 'text-blue-600' : 'text-[#B45309]'}>📅</span>
                 <span>FY: {user.financialYearCode}</span>
               </div>
             )}
 
             <div className={`${activeTab === 'dashboard' ? 'hidden lg:flex' : 'hidden md:flex'} items-center space-x-1 text-[11px] shrink-0`}>
-              <span className="text-[#B45309]">📆</span>
+              <span className={isBrightTheme ? 'text-blue-600' : 'text-[#B45309]'}>📆</span>
               <span className="text-emerald-700 font-bold">{formatHeaderBusinessDate(user.businessDate)}</span>
             </div>
 
@@ -824,23 +855,35 @@ function App() {
             <div className="flex-1 flex items-center justify-center min-w-0 px-1 sm:px-2">
               <div
                 title={headerSansthaName}
-                className="inline-flex items-center gap-2 pl-1.5 pr-3 h-7 rounded-full border border-[#D97706]/45 shadow-[0_2px_10px_rgba(124,36,24,0.10)] max-w-full min-w-0"
+                className={`inline-flex items-center gap-2 pl-1.5 pr-3 h-7 rounded-full border max-w-full min-w-0 ${
+                  isBrightTheme
+                    ? 'border-sky-300/70 shadow-[0_2px_10px_rgba(37,99,235,0.12)]'
+                    : 'border-[#D97706]/45 shadow-[0_2px_10px_rgba(124,36,24,0.10)]'
+                }`}
                 style={{
-                  background: 'linear-gradient(90deg, #FFFDF9 0%, #FFF6E8 50%, #FFFDF9 100%)',
+                  background: isBrightTheme
+                    ? 'linear-gradient(90deg, #F0F9FF 0%, #FFFFFF 50%, #ECFDF5 100%)'
+                    : 'linear-gradient(90deg, #FFFDF9 0%, #FFF6E8 50%, #FFFDF9 100%)',
                 }}
               >
                 <span
-                  className="w-5 h-5 rounded-full flex items-center justify-center text-white shadow-xs shrink-0 border border-amber-200/60"
+                  className={`w-5 h-5 rounded-full flex items-center justify-center text-white shadow-xs shrink-0 border ${
+                    isBrightTheme ? 'border-sky-200/70' : 'border-amber-200/60'
+                  }`}
                   style={{
-                    background: 'linear-gradient(135deg, #7C2418 0%, #B44814 55%, #D97706 100%)',
+                    background: isBrightTheme
+                      ? 'linear-gradient(135deg, #2563EB 0%, #0EA5E9 52%, #10B981 100%)'
+                      : 'linear-gradient(135deg, #7C2418 0%, #B44814 55%, #D97706 100%)',
                   }}
                 >
                   <Landmark size={11} className="text-white" strokeWidth={2.4} />
                 </span>
-                <span className="font-black text-[#5A1A14] text-[12.5px] sm:text-[13.5px] lg:text-[14px] tracking-wide truncate py-0.5 leading-[1.55]">
+                <span className={`font-black text-[12.5px] sm:text-[13.5px] lg:text-[14px] tracking-wide truncate py-0.5 leading-[1.55] ${
+                  isBrightTheme ? 'text-blue-950' : 'text-[#5A1A14]'
+                }`}>
                   {headerSansthaName}
                 </span>
-                <Sparkles size={11} className="text-[#D97706] shrink-0 hidden sm:inline" />
+                <Sparkles size={11} className={`${isBrightTheme ? 'text-cyan-500' : 'text-[#D97706]'} shrink-0 hidden sm:inline`} />
               </div>
             </div>
           )}
@@ -862,6 +905,18 @@ function App() {
               </>
             )}
             <NotificationCenter onNavigate={handleNavigate} branchId={user?.branchID || 1} />
+            <button
+              onClick={() => toggleAppTheme(activeTheme)}
+              className={`px-2 py-0.5 rounded text-[11px] font-bold transition-colors border h-6 flex items-center justify-center shrink-0 gap-1 shadow-2xs cursor-pointer ${
+                isBrightTheme
+                  ? 'bg-sky-50 text-blue-800 hover:bg-sky-100 border-sky-300'
+                  : 'bg-amber-50 text-[#7C2418] hover:bg-amber-100 border-amber-300'
+              }`}
+              title={isBrightTheme ? 'पेस्टल मरून थीम सुरू करा (Switch to Pastel Maroon)' : 'ब्राईट कलर शेड थीम सुरू करा (Switch to Bright Prism)'}
+            >
+              <Palette size={12} className={isBrightTheme ? 'text-blue-600 shrink-0' : 'text-[#B44814] shrink-0'} />
+              <span className="hidden xl:inline">{isBrightTheme ? 'ब्राईट थीम' : 'थीम'}</span>
+            </button>
             <button
               onClick={() => setShowBiometricModal(true)}
               className="px-2 py-0.5 bg-amber-50 text-[#7C2418] rounded text-[11px] font-bold hover:bg-amber-100 transition-colors border border-amber-300 h-6 flex items-center justify-center shrink-0 gap-1 shadow-2xs cursor-pointer"

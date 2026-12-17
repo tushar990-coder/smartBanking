@@ -710,6 +710,14 @@ namespace Bhisi.Api.Controllers
                         }
                     }
 
+                    // Inherit LegacyAccountNumber from LoanApplication if not explicitly provided on disbursement
+                    if (string.IsNullOrWhiteSpace(disbursement.LoanAccount.LegacyAccountNumber) &&
+                        app != null &&
+                        !string.IsNullOrWhiteSpace(app.LegacyAccountNumber))
+                    {
+                        disbursement.LoanAccount.LegacyAccountNumber = app.LegacyAccountNumber.Trim();
+                    }
+
                     // Validate LegacyAccountNumber duplicate
                     if (!string.IsNullOrWhiteSpace(disbursement.LoanAccount.LegacyAccountNumber))
                     {
@@ -752,7 +760,11 @@ namespace Bhisi.Api.Controllers
                     
                     if (app != null)
                     {
-                        app.LoanAccountNo = loanAcc.LoanAccountNo; 
+                        app.LoanAccountNo = loanAcc.LoanAccountNo;
+                        if (!string.IsNullOrWhiteSpace(loanAcc.LegacyAccountNumber))
+                        {
+                            app.LegacyAccountNumber = loanAcc.LegacyAccountNumber.Trim();
+                        }
                         _context.Entry(app).State = EntityState.Modified;
 
                         // Mark Lien on Pledged Collaterals

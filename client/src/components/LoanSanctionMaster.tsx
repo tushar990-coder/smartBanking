@@ -31,6 +31,7 @@ import {
   ChevronUp
 } from 'lucide-react';
 import CustomerSearchSelect from './common/CustomerSearchSelect';
+import SearchableSelect, { SearchableSelectOption } from './SearchableSelect';
 import CbsDateInput from './common/CbsDateInput';
 import DepositCollateralSelectorModal from './DepositCollateralSelectorModal';
 import LoanSanctionLetterPrintModal from './LoanSanctionLetterPrintModal';
@@ -284,8 +285,8 @@ const LoanSanctionMaster: React.FC<LoanSanctionMasterProps> = ({
     rejectionReason: ''
   });
 
-  const labelClass = 'block text-[11px] leading-[16px] h-[16px] font-bold text-slate-700 mb-1 truncate';
-  const inputClass = 'w-full h-[32px] text-[11.5px] border border-slate-300 rounded px-2.5 py-1 focus:ring-1 focus:ring-primary focus:border-primary focus:outline-none bg-white text-slate-900 font-medium transition duration-150';
+  const labelClass = 'block text-[11px] leading-[15px] h-[15px] font-bold text-slate-700 mb-0.5 truncate';
+  const inputClass = 'w-full h-[30px] text-[11.5px] border border-slate-300 rounded px-2 py-0.5 focus:ring-1 focus:ring-primary focus:border-primary focus:outline-none bg-white text-slate-900 font-medium transition duration-150';
 
   useEffect(() => {
     if (branches.length === 0) {
@@ -1095,8 +1096,50 @@ const LoanSanctionMaster: React.FC<LoanSanctionMasterProps> = ({
     ? `${selectedApp.customer.firstName || ''} ${selectedApp.customer.middleName || ''} ${selectedApp.customer.lastName || ''}`.replace(/\s+/g, ' ').trim()
     : '';
 
+  const pendingQueueOptions = useMemo<SearchableSelectOption[]>(() => {
+    const mapAppToOption = (a: any, statusTag?: string): SearchableSelectOption => {
+      const cName = a.customer
+        ? `${a.customer.firstName || ''} ${a.customer.middleName || ''} ${a.customer.lastName || ''}`.replace(/\s+/g, ' ').trim()
+        : 'अर्जदार';
+      const scheme = a.loanRate?.shortName || a.loanRate?.loanType || 'कर्ज';
+      const legacyCust = String(a.customer?.legacyCustomerNo || '').trim();
+      const legacyLoan = String(a.legacyAccountNumber || a.legacyLoanAccountNo || '').trim();
+      const loanAccNo = String(a.loanAccountNo || '').trim();
+      const cifNo = String(a.customer?.cifNo || '').trim();
+      const holdTag = statusTag || (a.sanctionStatus === 'OnHold' ? ' [होल्ड]' : '');
+
+      const idParts: string[] = [];
+      if (legacyCust) idParts.push(`जुना खा.: ${legacyCust}`);
+      if (legacyLoan) idParts.push(`जुना कर्ज: ${legacyLoan}`);
+      if (loanAccNo) idParts.push(`कर्ज क्र.: ${loanAccNo}`);
+      if (cifNo) idParts.push(`CIF: ${cifNo}`);
+      if (a.applicationNo) idParts.push(`अर्ज: ${a.applicationNo}`);
+
+      const badgeParts: string[] = [];
+      if (legacyCust) badgeParts.push(`खा.${legacyCust}`);
+      if (legacyLoan) badgeParts.push(`कर्ज.${legacyLoan}`);
+
+      return {
+        value: a.loanApplicationID,
+        label: `${cName}${holdTag} — ${scheme} — ₹${Number(a.requestedAmount || 0).toLocaleString('en-IN')}`,
+        subLabel: idParts.join(' | '),
+        badge: badgeParts.length > 0 ? badgeParts.join(' / ') : (cifNo || a.applicationNo || ''),
+        badgeColor: legacyCust || legacyLoan
+          ? 'bg-amber-50 text-amber-900 border-amber-300'
+          : 'bg-slate-100 text-slate-700 border-slate-200'
+      };
+    };
+
+    const opts: SearchableSelectOption[] = [];
+    if (selectedApp && !pendingQueue.some(p => p.loanApplicationID === selectedApp.loanApplicationID)) {
+      opts.push(mapAppToOption(selectedApp, ` [${selectedApp.sanctionStatus || 'Loaded'}]`));
+    }
+    pendingQueue.forEach(a => opts.push(mapAppToOption(a)));
+    return opts;
+  }, [pendingQueue, selectedApp]);
+
   return (
-    <div className="p-3 max-w-7xl mx-auto w-full space-y-2.5 text-[11.5px] font-sans">
+    <div className="p-2 max-w-7xl mx-auto w-full space-y-1.5 text-[11.5px] font-sans">
       {/* Passing Mode Banner */}
       {isPassingMode && (
         <div className="bg-gradient-to-r from-amber-500 via-amber-600 to-amber-700 text-white p-2.5 rounded shadow-xs border border-amber-400 flex flex-wrap items-center justify-between gap-2">
@@ -1121,49 +1164,43 @@ const LoanSanctionMaster: React.FC<LoanSanctionMasterProps> = ({
       )}
 
       {/* Top CBS Header Banner */}
-      <div className="bg-white px-3.5 py-2.5 rounded shadow-xs border border-slate-200 border-b-2 border-b-primary flex flex-wrap justify-between items-center gap-2">
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded bg-primary/10 border border-primary/20 flex items-center justify-center text-primary shrink-0">
-            <Award size={17} className="stroke-[2.3]" />
+      <div className="bg-white px-3 py-1.5 rounded shadow-xs border border-slate-200 border-b-2 border-b-primary flex flex-wrap justify-between items-center gap-2">
+        <div className="flex items-center gap-2">
+          <div className="w-7 h-7 rounded bg-primary/10 border border-primary/20 flex items-center justify-center text-primary shrink-0">
+            <Award size={15} className="stroke-[2.3]" />
           </div>
-          <div>
-            <div className="flex items-center gap-2 flex-wrap">
-              <h1 className="text-sm sm:text-[15px] font-bold text-slate-900 tracking-tight">
-                २. कर्ज मंजुरी व छाननी कक्ष
-              </h1>
-              <span className="text-[11px] font-semibold text-primary font-mono hidden md:inline">(Loan Sanction & Appraisal)</span>
-              {selectedApp && (
-                <span className={`text-[10px] font-black px-2 py-0.5 rounded-full border ${
-                  currentStatus === 'Sanctioned'
-                    ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                    : currentStatus === 'Rejected'
-                    ? 'bg-rose-100 text-rose-800 border-rose-300'
-                    : currentStatus === 'OnHold'
-                    ? 'bg-amber-100 text-amber-900 border-amber-300'
-                    : 'bg-blue-50 text-blue-800 border-blue-200'
-                }`}>
-                  {currentStatus === 'Sanctioned'
-                    ? `मंजूर (${selectedApp.sanctionNo || selectedApp.applicationNo})`
-                    : currentStatus === 'Rejected'
-                    ? `नामंजूर (${selectedApp.applicationNo})`
-                    : currentStatus === 'OnHold'
-                    ? `होल्ड (${selectedApp.applicationNo})`
-                    : `मंजुरी बाकी (${selectedApp.applicationNo})`}
-                </span>
-              )}
-            </div>
-            <p className="text-[11px] text-slate-500 font-medium mt-0.5">
-              कर्ज मंजुरी रक्कम, व्याजदर, ठराव नोंदणी, जामीनदार तपासणी व मंजुरी पत्र
-            </p>
+          <div className="flex items-center gap-2 flex-wrap">
+            <h1 className="text-sm font-bold text-slate-900 tracking-tight">
+              २. कर्ज मंजुरी व छाननी कक्ष
+            </h1>
+            {selectedApp && (
+              <span className={`text-[10px] font-black px-2 py-0.5 rounded-full border ${
+                currentStatus === 'Sanctioned'
+                  ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                  : currentStatus === 'Rejected'
+                  ? 'bg-rose-100 text-rose-800 border-rose-300'
+                  : currentStatus === 'OnHold'
+                  ? 'bg-amber-100 text-amber-900 border-amber-300'
+                  : 'bg-blue-50 text-blue-800 border-blue-200'
+              }`}>
+                {currentStatus === 'Sanctioned'
+                  ? `मंजूर (${selectedApp.sanctionNo || selectedApp.applicationNo})`
+                  : currentStatus === 'Rejected'
+                  ? `नामंजूर (${selectedApp.applicationNo})`
+                  : currentStatus === 'OnHold'
+                  ? `होल्ड (${selectedApp.applicationNo})`
+                  : `मंजुरी बाकी (${selectedApp.applicationNo})`}
+              </span>
+            )}
           </div>
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="flex items-center gap-1.5 flex-wrap">
           {selectedApp && currentStatus === 'Sanctioned' && (
             <button
               type="button"
               onClick={() => setPrintLetterApp(selectedApp)}
-              className="px-3 h-[32px] bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-300 rounded text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              className="px-2.5 h-[28px] bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-300 rounded text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5 text-emerald-700" />
               <span>मंजुरी पत्र (A4)</span>
@@ -1174,7 +1211,7 @@ const LoanSanctionMaster: React.FC<LoanSanctionMasterProps> = ({
             <button
               type="button"
               onClick={() => fetchPendingQueue(selectedBranchId)}
-              className="px-3 h-[32px] bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              className="px-2.5 h-[28px] bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
               title="प्रलंबित यादी रिफ्रेश करा"
             >
               <RotateCcw className="w-3.5 h-3.5" />
@@ -1188,7 +1225,7 @@ const LoanSanctionMaster: React.FC<LoanSanctionMasterProps> = ({
               setShowRegisterModal(true);
               fetchRegisterList(registerBranchFilter, registerStatusTab);
             }}
-            className="px-3 h-[32px] bg-primary hover:opacity-90 text-white rounded text-xs font-bold inline-flex items-center gap-1.5 shadow-xs cursor-pointer"
+            className="px-2.5 h-[28px] bg-primary hover:opacity-90 text-white rounded text-xs font-bold inline-flex items-center gap-1 shadow-xs cursor-pointer"
           >
             <Layers className="w-3.5 h-3.5" />
             <span>मंजुरी नोंदवही</span>
@@ -1198,7 +1235,7 @@ const LoanSanctionMaster: React.FC<LoanSanctionMasterProps> = ({
 
       {/* Pending Application Queue Selector Bar */}
       {!isPassingMode && (
-        <div className="bg-white p-3 rounded border border-slate-200 shadow-xs grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+        <div className="bg-white px-3 py-2 rounded border border-slate-200 shadow-xs grid grid-cols-1 md:grid-cols-12 gap-2 items-end">
           <div className="md:col-span-3">
             <label className={labelClass}>शाखा (Branch)</label>
             <select
@@ -1221,37 +1258,23 @@ const LoanSanctionMaster: React.FC<LoanSanctionMasterProps> = ({
 
           <div className="md:col-span-9">
             <label className={labelClass}>
-              मंजुरीसाठी प्रलंबित कर्ज अर्ज निवडा (Pending Applications Queue — {loadingQueue ? 'लोड होत आहे...' : `${pendingQueue.length} प्रलंबित`}) *
+              मंजुरीसाठी प्रलंबित कर्ज अर्ज निवडा ({loadingQueue ? 'लोड होत आहे...' : `${pendingQueue.length} प्रलंबित`}) *
             </label>
-            <select
+            <SearchableSelect
+              options={pendingQueueOptions}
               value={selectedApp?.loanApplicationID || ''}
               onChange={(e) => {
                 const id = Number(e.target.value);
                 const found = pendingQueue.find(a => a.loanApplicationID === id);
                 if (found) loadApplicationIntoForm(found);
-                else {
-                  setSelectedApp(null);
-                }
+                else if (!id) setSelectedApp(null);
               }}
-              className={`${inputClass} font-bold text-[#4A1410]`}
-            >
-              <option value="">-- छाननी व मंजुरीसाठी प्रलंबित कर्ज अर्ज निवडा --</option>
-              {selectedApp && !pendingQueue.some(p => p.loanApplicationID === selectedApp.loanApplicationID) && (
-                <option value={selectedApp.loanApplicationID}>
-                  [{selectedApp.sanctionStatus || 'Loaded'}] {selectedApp.applicationNo} — {applicantDisplayName} — मागणी: ₹{Number(selectedApp.requestedAmount || 0).toLocaleString('en-IN')}
-                </option>
-              )}
-              {pendingQueue.map((a: any) => {
-                const cName = a.customer ? `${a.customer.firstName || ''} ${a.customer.middleName || ''} ${a.customer.lastName || ''}`.replace(/\s+/g, ' ').trim() : 'अर्जदार';
-                const scheme = a.loanRate?.shortName || a.loanRate?.loanType || 'कर्ज';
-                const holdTag = a.sanctionStatus === 'OnHold' ? ' [⏸️ होल्ड]' : '';
-                return (
-                  <option key={a.loanApplicationID} value={a.loanApplicationID}>
-                    {a.applicationNo}{holdTag} — {cName} ({a.customer?.cifNo || '-'}) — {scheme} — मागणी: ₹{Number(a.requestedAmount || 0).toLocaleString('en-IN')}
-                  </option>
-                );
-              })}
-            </select>
+              placeholder="-- प्रलंबित कर्ज अर्ज निवडा (नाव / जुना खा.क्र. / जुना कर्ज क्र. / CIF / अर्ज क्र.) --"
+              searchPlaceholder="जुना खातेदार क्र., जुना कर्ज क्र., नाव, CIF किंवा अर्ज क्र. शोधा..."
+              countLabel="प्रलंबित अर्ज"
+              emptyMessage="कोणतेही प्रलंबित अर्ज आढळले नाहीत"
+              className="h-[30px] text-[11.5px] font-bold text-[#4A1410]"
+            />
           </div>
         </div>
       )}
@@ -1306,103 +1329,65 @@ const LoanSanctionMaster: React.FC<LoanSanctionMasterProps> = ({
         </div>
       ) : (
         <fieldset disabled={isPassingMode} className="contents">
-          <div className="space-y-2.5">
-            {/* ================================================================= */}
-            {/* TOP COMPACT APPLICATION SUMMARY STRIP (Read-Only Reference)       */}
-            {/* ================================================================= */}
-            <div className="bg-gradient-to-r from-[#FDF4EF] via-white to-[#FEF6EC] p-3 rounded border border-amber-200/90 border-l-4 border-l-primary shadow-xs space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
-                  <FileText className="w-4 h-4 text-primary shrink-0" />
-                  <span className="font-black text-slate-900 text-xs sm:text-sm truncate">
-                    {applicantDisplayName || '-'}
+          <div className="space-y-1.5">
+            {/* Compact Single-Line Non-Duplicated Reference Strip */}
+            <div className="bg-[#FDF8F4] px-3 py-1 rounded border border-amber-200/90 border-l-4 border-l-primary flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 min-w-0">
+                <span className="text-slate-600">
+                  अर्ज दि.: <b className="font-mono text-slate-900">{formatDateSafe(selectedApp.applicationDate)}</b>
+                </span>
+                {selectedApp.customer?.legacyCustomerNo && (
+                  <span className="font-mono font-bold text-[10.5px] text-amber-900 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-300">
+                    जुना खा.क्र.: {selectedApp.customer.legacyCustomerNo}
                   </span>
-                  <span className="font-mono font-bold text-[10.5px] text-primary bg-white px-2 py-0.5 rounded border border-amber-300 shrink-0">
-                    CIF: {selectedApp.customer?.cifNo || '-'}
+                )}
+                {(selectedApp.legacyAccountNumber || selectedApp.legacyLoanAccountNo) && (
+                  <span className="font-mono font-bold text-[10.5px] text-blue-900 bg-blue-50 px-1.5 py-0.5 rounded border border-blue-200">
+                    जुना कर्ज क्र.: {selectedApp.legacyAccountNumber || selectedApp.legacyLoanAccountNo}
                   </span>
-                  {selectedApp.customer?.mobileNo && (
-                    <span className="text-[11px] font-mono text-slate-600">मो.: {selectedApp.customer.mobileNo}</span>
-                  )}
-                  <span className="text-[11px] text-slate-600">
-                    अर्ज क्र.: <b className="font-mono text-slate-900">{selectedApp.applicationNo || '-'}</b> ({formatDateSafe(selectedApp.applicationDate)})
+                )}
+                {selectedApp.loanAccountNo && (
+                  <span className="font-mono text-[10.5px] text-slate-700">
+                    कर्ज क्र.: <b>{selectedApp.loanAccountNo}</b>
                   </span>
-                </div>
-
-                {!isPassingMode && onBackToApplication && (
-                  <button
-                    type="button"
-                    onClick={() => onBackToApplication(selectedApp)}
-                    className="text-[10.5px] px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded font-bold shrink-0 cursor-pointer"
-                    title="मूळ अर्जात दुरुस्ती करण्यासाठी परत जा"
-                  >
-                    अर्ज संपादित करा
-                  </button>
+                )}
+                <span className="text-slate-600">
+                  तारण: <b className="text-slate-900">{form.securityDetails || currentScheme?.securityType || '-'}</b>
+                </span>
+                {form.purpose && (
+                  <span className="text-slate-600 truncate max-w-[200px]" title={form.purpose}>
+                    कारण: <b className="text-slate-800">{form.purpose}</b>
+                  </span>
+                )}
+                {selectedApp.coCustomer && (
+                  <span className="bg-white px-1.5 py-0.5 rounded border border-slate-200 text-[10px] text-slate-700">
+                    सह-कर्जदार १: <b>{`${selectedApp.coCustomer.firstName || ''} ${selectedApp.coCustomer.lastName || ''}`.trim()}</b>
+                  </span>
+                )}
+                {selectedApp.coCustomer2 && (
+                  <span className="bg-white px-1.5 py-0.5 rounded border border-slate-200 text-[10px] text-slate-700">
+                    सह-कर्जदार २: <b>{`${selectedApp.coCustomer2.firstName || ''} ${selectedApp.coCustomer2.lastName || ''}`.trim()}</b>
+                  </span>
                 )}
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-1.5 pt-1.5 border-t border-amber-200/60 text-[10.5px]">
-                <div className="px-2 py-1 rounded bg-white/90 border border-slate-200">
-                  <div className="text-[9.5px] text-slate-500 font-semibold">कर्ज योजना</div>
-                  <div className="font-bold text-slate-900 truncate" title={currentScheme?.loanType || ''}>
-                    {currentScheme?.shortName || currentScheme?.loanType || '-'}
-                  </div>
-                </div>
-                <div className="px-2 py-1 rounded bg-emerald-50/80 border border-emerald-200">
-                  <div className="text-[9.5px] text-emerald-800 font-semibold">मागणी रक्कम</div>
-                  <div className="font-mono font-black text-emerald-900 text-xs">
-                    ₹{Number(selectedApp.requestedAmount || 0).toLocaleString('en-IN')}
-                  </div>
-                </div>
-                <div className="px-2 py-1 rounded bg-white/90 border border-slate-200">
-                  <div className="text-[9.5px] text-slate-500 font-semibold">योजना व्याजदर</div>
-                  <div className="font-mono font-bold text-[#5A1A14]">
-                    {Number(selectedApp.interestRate || currentScheme?.interestRate || 0)}%
-                  </div>
-                </div>
-                <div className="px-2 py-1 rounded bg-white/90 border border-slate-200">
-                  <div className="text-[9.5px] text-slate-500 font-semibold">मागणी मुदत / हप्ते</div>
-                  <div className="font-mono font-bold text-slate-900 truncate">
-                    {selectedApp.durationMonths || 0} महिने ({selectedApp.noOfInstallments || 0} {selectedApp.installmentFrequency || 'मासिक'})
-                  </div>
-                </div>
-                <div className="px-2 py-1 rounded bg-white/90 border border-slate-200">
-                  <div className="text-[9.5px] text-slate-500 font-semibold">तारण प्रकार (ऑटो)</div>
-                  <div className="font-bold text-slate-800 truncate" title={form.securityDetails || currentScheme?.securityType || '-'}>
-                    {form.securityDetails || currentScheme?.securityType || '-'}
-                  </div>
-                </div>
-                <div className="px-2 py-1 rounded bg-white/90 border border-slate-200">
-                  <div className="text-[9.5px] text-slate-500 font-semibold">शाखा / कारण</div>
-                  <div className="font-bold text-slate-800 truncate" title={form.purpose || ''}>
-                    {selectedApp.branch?.branchName || branches.find((b: any) => b.branchID === selectedApp.branchID)?.branchName || '-'}
-                    {form.purpose ? ` • ${form.purpose}` : ''}
-                  </div>
-                </div>
-              </div>
-
-              {(selectedApp.coCustomer || selectedApp.coCustomer2) && (
-                <div className="pt-1 border-t border-amber-200/60 flex flex-wrap gap-1.5 text-[10px]">
-                  {selectedApp.coCustomer && (
-                    <span className="bg-white px-2 py-0.5 rounded border border-slate-200 text-slate-700">
-                      सह-कर्जदार १: <b>{`${selectedApp.coCustomer.firstName || ''} ${selectedApp.coCustomer.lastName || ''}`.trim()}</b>
-                      {selectedApp.coCustomer.cifNo ? ` (${selectedApp.coCustomer.cifNo})` : ''}
-                    </span>
-                  )}
-                  {selectedApp.coCustomer2 && (
-                    <span className="bg-white px-2 py-0.5 rounded border border-slate-200 text-slate-700">
-                      सह-कर्जदार २: <b>{`${selectedApp.coCustomer2.firstName || ''} ${selectedApp.coCustomer2.lastName || ''}`.trim()}</b>
-                      {selectedApp.coCustomer2.cifNo ? ` (${selectedApp.coCustomer2.cifNo})` : ''}
-                    </span>
-                  )}
-                </div>
+              {!isPassingMode && onBackToApplication && (
+                <button
+                  type="button"
+                  onClick={() => onBackToApplication(selectedApp)}
+                  className="text-[10.5px] px-2 py-0.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded font-bold shrink-0 cursor-pointer"
+                  title="मूळ अर्जात दुरुस्ती करण्यासाठी परत जा"
+                >
+                  अर्ज संपादित करा
+                </button>
               )}
             </div>
 
             {/* ================================================================= */}
             {/* SECTION 1: SANCTIONED AMOUNT, RATE & REPAYMENT TERMS              */}
             {/* ================================================================= */}
-            <div className="bg-white p-3 rounded border border-slate-200 border-t-2 border-t-primary space-y-2.5 shadow-xs">
-              <div className="flex items-center justify-between border-b border-slate-200 pb-1.5 flex-wrap gap-1.5">
+            <div className="bg-white px-3 py-2 rounded border border-slate-200 border-t-2 border-t-primary space-y-1.5 shadow-xs">
+              <div className="flex items-center justify-between border-b border-slate-200 pb-1 flex-wrap gap-1.5">
                 <div className="flex items-center gap-1.5">
                   <Percent className="w-3.5 h-3.5 text-primary" />
                   <h2 className="text-xs font-bold text-primary">१. मंजूर कर्ज रक्कम, व्याजदर व परतफेड अटी</h2>
@@ -1437,7 +1422,7 @@ const LoanSanctionMaster: React.FC<LoanSanctionMasterProps> = ({
                 )}
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
                 <div>
                   <label className={labelClass}>मंजूर कर्ज रक्कम (₹) *</label>
                   <input
@@ -1516,7 +1501,7 @@ const LoanSanctionMaster: React.FC<LoanSanctionMasterProps> = ({
                     <button
                       type="button"
                       onClick={handleOpenSchedulePreview}
-                      className="px-2 h-[32px] bg-primary hover:opacity-90 text-white rounded text-[10.5px] font-bold shrink-0 cursor-pointer inline-flex items-center gap-1"
+                      className="px-2 h-[30px] bg-primary hover:opacity-90 text-white rounded text-[10.5px] font-bold shrink-0 cursor-pointer inline-flex items-center gap-1"
                       title="मंजूर हप्ता वेळापत्रक पहा"
                     >
                       <Calculator className="w-3.5 h-3.5" />
@@ -1632,8 +1617,8 @@ const LoanSanctionMaster: React.FC<LoanSanctionMasterProps> = ({
             {/* ================================================================= */}
             {/* SECTION 2: AUTHORITY & BOARD RESOLUTION                           */}
             {/* ================================================================= */}
-            <div className="bg-white p-3 rounded border border-slate-200 border-t-2 border-t-primary space-y-2 shadow-xs">
-              <div className="flex items-center justify-between border-b border-slate-200 pb-1.5">
+            <div className="bg-white px-3 py-2 rounded border border-slate-200 border-t-2 border-t-primary space-y-1.5 shadow-xs">
+              <div className="flex items-center justify-between border-b border-slate-200 pb-1">
                 <div className="flex items-center gap-1.5">
                   <Landmark className="w-3.5 h-3.5 text-primary" />
                   <h2 className="text-xs font-bold text-primary">२. मंजुरी प्राधिकारी व ठराव तपशील</h2>
@@ -1649,7 +1634,7 @@ const LoanSanctionMaster: React.FC<LoanSanctionMasterProps> = ({
                 </label>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
                 <div>
                   <label className={labelClass}>मंजुरी क्र. (Sanction No)</label>
                   <input
@@ -1714,13 +1699,13 @@ const LoanSanctionMaster: React.FC<LoanSanctionMasterProps> = ({
             {/* ================================================================= */}
             {/* SECTION 3: GUARANTORS & DIRECTOR RECOMMENDATION                   */}
             {/* ================================================================= */}
-            <div className="bg-white p-3 rounded border border-slate-200 border-t-2 border-t-primary space-y-2 shadow-xs">
-              <div className="flex items-center gap-1.5 border-b border-slate-200 pb-1.5">
+            <div className="bg-white px-3 py-2 rounded border border-slate-200 border-t-2 border-t-primary space-y-1.5 shadow-xs">
+              <div className="flex items-center gap-1.5 border-b border-slate-200 pb-1">
                 <ShieldCheck className="w-3.5 h-3.5 text-primary" />
                 <h2 className="text-xs font-bold text-primary">३. जामीनदार व संचालक शिफारस</h2>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-2">
                 <div className="md:col-span-4">
                   <label className={labelClass}>जामीनदार १ (Guarantor 1)</label>
                   <CustomerSearchSelect
@@ -1729,7 +1714,7 @@ const LoanSanctionMaster: React.FC<LoanSanctionMasterProps> = ({
                     onChange={(val) => setForm(p => ({ ...p, guarantor1CustomerID: val ? Number(val) : 0 }))}
                     placeholder="-- जामीनदार १ शोधा --"
                     isDisabled={isPassingMode}
-                    controlHeight={32}
+                    controlHeight={30}
                   />
                   {guarantor1Summary && (
                     <div className={`mt-1 px-2 py-1 rounded border text-[10px] flex justify-between items-center gap-1 ${
@@ -1759,7 +1744,7 @@ const LoanSanctionMaster: React.FC<LoanSanctionMasterProps> = ({
                     onChange={(val) => setForm(p => ({ ...p, guarantor2CustomerID: val ? Number(val) : 0 }))}
                     placeholder="-- जामीनदार २ शोधा --"
                     isDisabled={isPassingMode}
-                    controlHeight={32}
+                    controlHeight={30}
                   />
                   {guarantor2Summary && (
                     <div className={`mt-1 px-2 py-1 rounded border text-[10px] flex justify-between items-center gap-1 ${
@@ -1789,7 +1774,7 @@ const LoanSanctionMaster: React.FC<LoanSanctionMasterProps> = ({
                     onChange={(val) => setForm(p => ({ ...p, recommendedByDirectorID: val ? Number(val) : 0 }))}
                     placeholder="-- संचालक --"
                     isDisabled={isPassingMode}
-                    controlHeight={32}
+                    controlHeight={30}
                   />
                   {directorSummary && (
                     <div className="mt-1 px-2 py-1 bg-purple-50 border border-purple-200 rounded text-[10px] text-purple-900 flex justify-between items-center gap-1">
@@ -1818,99 +1803,85 @@ const LoanSanctionMaster: React.FC<LoanSanctionMasterProps> = ({
             </div>
 
             {/* ================================================================= */}
-            {/* BOTTOM DECISION & ACTION BAR                                      */}
+            {/* BOTTOM DECISION & ACTION BAR (Compact Single-Row Layout)          */}
             {/* ================================================================= */}
-            <div className="bg-white p-3 rounded border border-slate-200 shadow-xs space-y-2.5">
-              <div className={`grid grid-cols-1 ${(showRejectInput || form.rejectionReason) ? 'sm:grid-cols-2' : ''} gap-2.5`}>
+            <div className="bg-white px-3 py-2 rounded border border-slate-200 shadow-xs space-y-1.5">
+              {(showRejectInput || form.rejectionReason) && (
                 <div>
-                  <label className={labelClass}>छाननी / शेरा (ऐच्छिक)</label>
+                  <label className="block text-[11px] leading-[15px] h-[15px] font-bold text-rose-700 mb-0.5 truncate">
+                    नामंजूर करण्याचे कारण (Rejection Reason) *
+                  </label>
+                  <input
+                    type="text"
+                    value={form.rejectionReason}
+                    onChange={(e) => setForm(p => ({ ...p, rejectionReason: e.target.value }))}
+                    className={`${inputClass} border-rose-300 bg-rose-50/30`}
+                    placeholder="उदा. अपुरी परतफेड क्षमता / थकबाकी..."
+                    autoFocus
+                  />
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex-1 min-w-[200px] max-w-md">
                   <input
                     type="text"
                     value={form.scrutinyRemarks}
                     onChange={(e) => setForm(p => ({ ...p, scrutinyRemarks: e.target.value }))}
                     className={inputClass}
-                    placeholder="कागदपत्रे पूर्तता / तपासणी शेरा..."
+                    placeholder="छाननी / शेरा (ऐच्छिक): कागदपत्रे पूर्तता / तपासणी शेरा..."
                   />
                 </div>
-                {(showRejectInput || form.rejectionReason) && (
-                  <div>
-                    <label className="block text-[11px] leading-[16px] h-[16px] font-bold text-rose-700 mb-1 truncate">
-                      नामंजूर करण्याचे कारण (Rejection Reason) *
-                    </label>
-                    <input
-                      type="text"
-                      value={form.rejectionReason}
-                      onChange={(e) => setForm(p => ({ ...p, rejectionReason: e.target.value }))}
-                      className={`${inputClass} border-rose-300 bg-rose-50/30`}
-                      placeholder="उदा. अपुरी परतफेड क्षमता / थकबाकी..."
-                      autoFocus
-                    />
-                  </div>
-                )}
-              </div>
 
-              {!isPassingMode && (
-                <div className="pt-2 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                {!isPassingMode && (
                   <div className="flex items-center gap-1.5 flex-wrap">
-                    {onBackToApplication && (
-                      <button
-                        type="button"
-                        onClick={() => onBackToApplication(selectedApp)}
-                        className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 rounded-sm text-xs font-bold cursor-pointer"
-                      >
-                        ← अर्जावर परत जा
-                      </button>
-                    )}
                     <button
                       type="button"
                       disabled={saving}
                       onClick={() => {
                         if (!form.rejectionReason.trim()) {
                           setShowRejectInput(true);
-                          setError('कृपया खालील बॉक्समध्ये नामंजूर करण्याचे कारण लिहा आणि पुन्हा "नामंजूर (Reject)" दाबा.');
+                          setError('कृपया वरील बॉक्समध्ये नामंजूर करण्याचे कारण लिहा आणि पुन्हा "नामंजूर (Reject)" दाबा.');
                           return;
                         }
                         handleDecisionSubmit('Rejected');
                       }}
-                      className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-300 rounded-sm text-xs font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      className="px-2.5 h-[30px] bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-300 rounded-sm text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
                     >
                       <XCircle className="w-3.5 h-3.5" />
-                      <span>नामंजूर (Reject)</span>
+                      <span>नामंजूर</span>
                     </button>
                     <button
                       type="button"
                       disabled={saving}
                       onClick={() => handleDecisionSubmit('OnHold')}
-                      className="px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-sm text-xs font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      className="px-2.5 h-[30px] bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-sm text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
                     >
                       <PauseCircle className="w-3.5 h-3.5" />
-                      <span>होल्ड / त्रुटी</span>
+                      <span>होल्ड</span>
                     </button>
-                  </div>
-
-                  <div className="flex items-center gap-2">
                     <button
                       type="button"
                       disabled={saving}
                       onClick={() => handleDecisionSubmit('Sanctioned')}
-                      className="px-5 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-sm text-xs font-black flex items-center gap-1.5 shadow-xs cursor-pointer disabled:opacity-50"
+                      className="px-4 h-[30px] bg-emerald-700 hover:bg-emerald-800 text-white rounded-sm text-xs font-black inline-flex items-center gap-1.5 shadow-xs cursor-pointer disabled:opacity-50"
                     >
                       <CheckCircle2 className="w-4 h-4" />
-                      <span>{saving ? 'प्रक्रिया सुरू...' : currentStatus === 'Sanctioned' ? 'मंजुरी अद्यतनित करा (Update Sanction)' : 'कर्ज मंजूर करा (Approve & Sanction)'}</span>
+                      <span>{saving ? 'प्रक्रिया सुरू...' : currentStatus === 'Sanctioned' ? 'मंजुरी अद्यतनित करा' : 'कर्ज मंजूर करा (Approve & Sanction)'}</span>
                     </button>
 
                     {currentStatus === 'Sanctioned' && onProceedToDisbursement && (
                       <button
                         type="button"
                         onClick={() => onProceedToDisbursement(selectedApp)}
-                        className="px-4 py-1.5 bg-primary hover:opacity-90 text-white rounded-sm text-xs font-black flex items-center gap-1 shadow-xs cursor-pointer"
+                        className="px-3.5 h-[30px] bg-primary hover:opacity-90 text-white rounded-sm text-xs font-black inline-flex items-center gap-1 shadow-xs cursor-pointer"
                       >
                         <span>वाटप करा ➔</span>
                       </button>
                     )}
                   </div>
-                </div>
-              )}
+                )}
+              </div>
             </div>
           </div>
         </fieldset>

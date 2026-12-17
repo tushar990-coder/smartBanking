@@ -23,9 +23,12 @@ namespace Bhisi.Api.Controllers
             _context = context;
         }
 
-        // GET: api/LoanAccounts/next-account-no?branchId=1&loanRateId=1
+        // GET: api/LoanAccounts/next-account-no?branchId=1&loanRateId=1&excludeApplicationId=5
         [HttpGet("next-account-no")]
-        public async Task<ActionResult<object>> GetNextAccountNo([FromQuery] int? branchId = null, [FromQuery] int? loanRateId = null)
+        public async Task<ActionResult<object>> GetNextAccountNo(
+            [FromQuery] int? branchId = null,
+            [FromQuery] int? loanRateId = null,
+            [FromQuery] int? excludeApplicationId = null)
         {
             int targetBranchId = branchId ?? 1;
             int schemeCodeNum = 201;
@@ -82,6 +85,7 @@ namespace Bhisi.Api.Controllers
             }
 
             // 2. Determine Next Legacy (Old) Account Number for the selected Loan Scheme
+            // Considers BOTH LoanAccounts (including 31/03 Opening Balance & disbursed loans) AND active LoanApplications
             string nextLegacyAccountNo = "1";
             var existingLegacyAccounts = new List<object>();
             if (loanRateId.HasValue && loanRateId.Value > 0)
@@ -95,6 +99,7 @@ namespace Bhisi.Api.Controllers
                     .Select(a => new
                     {
                         loanAccountID = a.LoanAccountID,
+                        loanApplicationID = a.LoanApplicationID,
                         loanAccountNo = a.LoanAccountNo ?? "",
                         legacyAccountNumber = a.LegacyAccountNumber!,
                         firstName = a.Customer != null ? a.Customer.FirstName : null,
@@ -103,31 +108,83 @@ namespace Bhisi.Api.Controllers
                     })
                     .ToListAsync();
 
+                var rawAppLegacyRows = await _context.LoanApplications
+                    .AsNoTracking()
+                    .Where(a => a.BranchID == targetBranchId &&
+                                a.LoanRateID == loanRateId.Value &&
+                                a.LegacyAccountNumber != null &&
+                                a.LegacyAccountNumber != "" &&
+                                a.SanctionStatus != "Rejected" &&
+                                a.SanctionStatus != "Cancelled" &&
+                                (!excludeApplicationId.HasValue || a.LoanApplicationID != excludeApplicationId.Value))
+                    .Select(a => new
+                    {
+                        loanApplicationID = a.LoanApplicationID,
+                        applicationNo = a.ApplicationNo ?? "",
+                        legacyAccountNumber = a.LegacyAccountNumber!,
+                        firstName = a.Customer != null ? a.Customer.FirstName : null,
+                        middleName = a.Customer != null ? a.Customer.MiddleName : null,
+                        lastName = a.Customer != null ? a.Customer.LastName : null
+                    })
+                    .ToListAsync();
+
                 int maxLegacySeq = 0;
-                foreach (var row in rawLegacyRows)
+                var seenLegacyKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                void TrackLegacySeq(string trimmedVal)
                 {
-                    var trimmed = row.legacyAccountNumber.Trim();
-                    if (int.TryParse(trimmed, out int numVal))
+                    if (int.TryParse(trimmedVal, out int numVal))
                     {
                         if (numVal > maxLegacySeq) maxLegacySeq = numVal;
                     }
                     else
                     {
-                        var match = System.Text.RegularExpressions.Regex.Match(trimmed, @"\d+$");
+                        var match = System.Text.RegularExpressions.Regex.Match(trimmedVal, @"\d+$");
                         if (match.Success && int.TryParse(match.Value, out int extractedVal))
                         {
                             if (extractedVal > maxLegacySeq) maxLegacySeq = extractedVal;
                         }
                     }
+                }
+
+                foreach (var row in rawLegacyRows)
+                {
+                    var trimmed = row.legacyAccountNumber.Trim();
+                    if (string.IsNullOrEmpty(trimmed)) continue;
+                    TrackLegacySeq(trimmed);
+                    seenLegacyKeys.Add(trimmed);
 
                     string custName = string.Join(" ", new[] { row.firstName, row.middleName, row.lastName }
                         .Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
                     existingLegacyAccounts.Add(new
                     {
                         row.loanAccountID,
+                        row.loanApplicationID,
                         row.loanAccountNo,
                         legacyAccountNumber = trimmed,
-                        customerName = custName
+                        customerName = custName,
+                        source = "LoanAccount"
+                    });
+                }
+
+                foreach (var appRow in rawAppLegacyRows)
+                {
+                    var trimmed = appRow.legacyAccountNumber.Trim();
+                    if (string.IsNullOrEmpty(trimmed)) continue;
+                    TrackLegacySeq(trimmed);
+                    if (seenLegacyKeys.Contains(trimmed)) continue;
+                    seenLegacyKeys.Add(trimmed);
+
+                    string custName = string.Join(" ", new[] { appRow.firstName, appRow.middleName, appRow.lastName }
+                        .Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
+                    existingLegacyAccounts.Add(new
+                    {
+                        loanAccountID = 0,
+                        loanApplicationID = (int?)appRow.loanApplicationID,
+                        loanAccountNo = appRow.applicationNo,
+                        legacyAccountNumber = trimmed,
+                        customerName = custName,
+                        source = "LoanApplication"
                     });
                 }
 

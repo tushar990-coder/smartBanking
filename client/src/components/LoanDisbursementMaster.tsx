@@ -243,9 +243,11 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
     const [trancheLoadedForBranchId, setTrancheLoadedForBranchId] = useState<number | null>(null);
     const [schemeLegacyAccounts, setSchemeLegacyAccounts] = useState<{
         loanAccountID: number;
+        loanApplicationID?: number | null;
         loanAccountNo: string;
         legacyAccountNumber: string;
         customerName?: string;
+        source?: string;
     }[]>([]);
     const [bankLedgers, setBankLedgers] = useState<any[]>(() => filterBankAccountLedgers(getCachedMasterData<any[]>('/api/Ledgers') || []));
     const [allLedgers, setAllLedgers] = useState<any[]>(() => getCachedMasterData<any[]>('/api/Ledgers') || []);
@@ -353,11 +355,17 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
         }
     };
 
-    const fetchNextLoanAccountNo = async (bId: number, rateId?: number) => {
+    const fetchNextLoanAccountNo = async (
+        bId: number,
+        rateId?: number,
+        options?: { presetLegacyNo?: string; excludeAppId?: number }
+    ) => {
         try {
-            const res = await axios.get('/api/LoanAccounts/next-account-no', {
-                params: { branchId: bId, loanRateId: rateId || 1 }
-            });
+            const params: any = { branchId: bId, loanRateId: rateId || 1 };
+            if (options?.excludeAppId && options.excludeAppId > 0) {
+                params.excludeApplicationId = options.excludeAppId;
+            }
+            const res = await axios.get('/api/LoanAccounts/next-account-no', { params });
             if (res.data) {
                 const nextNo = res.data.formattedAccountNo || res.data.displayAccountNo || res.data.accountNo || res.data.nextAccountNo || '';
                 setAutoLoanAccountNo(nextNo);
@@ -365,8 +373,9 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                     ...prev,
                     loanAccountNo: nextNo
                 }));
-                // Auto-suggest next legacy account number from the highest old account in this scheme
-                const nextLegacy = res.data.nextLegacyAccountNo ? String(res.data.nextLegacyAccountNo) : '1';
+                // Preserve Legacy Loan A/C No entered during Loan Application; otherwise auto-suggest next legacy number
+                const preset = (options?.presetLegacyNo || '').trim();
+                const nextLegacy = preset || (res.data.nextLegacyAccountNo ? String(res.data.nextLegacyAccountNo) : '1');
                 setLegacyLoanAccountNo(nextLegacy);
                 setSchemeLegacyAccounts(Array.isArray(res.data.existingLegacyAccounts) ? res.data.existingLegacyAccounts : []);
             }
@@ -381,10 +390,12 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
             return null;
         }
         const cleanLegacy = legacyLoanAccountNo.trim().toLowerCase();
+        const currentAppId = Number(newAccountData.loanApplicationID || 0);
         const fromSchemeList = schemeLegacyAccounts.find(
             (acc) =>
                 (acc.legacyAccountNumber || '').trim().toLowerCase() === cleanLegacy &&
-                (!newAccountData.loanAccountID || acc.loanAccountID !== newAccountData.loanAccountID)
+                (!newAccountData.loanAccountID || acc.loanAccountID !== newAccountData.loanAccountID) &&
+                (!currentAppId || Number(acc.loanApplicationID || 0) !== currentAppId)
         );
         if (fromSchemeList) {
             return fromSchemeList as any;
@@ -493,7 +504,10 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                 status: "Active",
                 loanAccountNo: 'AUTO'
             });
-            fetchNextLoanAccountNo(draftApplication.branchID || initialBranchId, draftApplication.loanRateID);
+            fetchNextLoanAccountNo(draftApplication.branchID || initialBranchId, draftApplication.loanRateID, {
+                presetLegacyNo: ((draftApplication as any).legacyAccountNumber || (draftApplication as any).legacyLoanAccountNo || '').trim(),
+                excludeAppId: draftApplication.loanApplicationID || (draftApplication as any).loanApplicationId || undefined
+            });
         } else if (editingDisbursement && draftApplication && (!editingId || editingId === editingDisbursement.loanDisbursementID)) {
             const effSanctioned = resolveAppSanctionedAmount(draftApplication);
             setEditingId(editingDisbursement.loanDisbursementID);
@@ -861,11 +875,6 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
         const requireMultiple = Boolean(nextShareConfig.requireMultipleOfFaceValue);
         let calculatedShare = (formData.disbursementAmount || 0) * (sharePercent / 100);
 
-        if (memberShareBalance + calculatedShare > maxShareLimit) {
-            calculatedShare = maxShareLimit - memberShareBalance;
-            if (calculatedShare < 0) calculatedShare = 0;
-        }
-
         if (requireMultiple && calculatedShare > 0 && activeFaceVal > 0) {
             calculatedShare = Math.floor(calculatedShare / activeFaceVal) * activeFaceVal;
         } else {
@@ -882,11 +891,9 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                 next[existingShareIndex] = { ...next[existingShareIndex], amount: calculatedShare };
                 return next;
             }
-            // Always keep the Share Capital row available (even when auto-calculated is ₹0 due to >= ₹10,000 balance)
-            // so the user can directly enter any manual share amount!
             return [{ ledgerID: shareCapitalLedger.ledgerID, amount: calculatedShare, ledgerName: shareCapitalLedger.ledgerName }, ...prev];
         });
-    }, [sharePercent, formData.disbursementAmount, memberShareBalance, shareCapitalLedger, nextShareConfig.faceValue, nextShareConfig.requireMultipleOfFaceValue, isShareManuallyEdited, isPassingMode, editingId]);
+    }, [sharePercent, formData.disbursementAmount, shareCapitalLedger, nextShareConfig.faceValue, nextShareConfig.requireMultipleOfFaceValue, isShareManuallyEdited, isPassingMode, editingId]);
 
     // Recalculate net amount whenever deductions or disbursement amount changes (with no-op bailout)
     useEffect(() => {
@@ -1043,7 +1050,10 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                 });
 
                 if (!app.linkedLoanAccountID) {
-                    fetchNextLoanAccountNo(app.branchID || selectedBranchId, app.loanRateID);
+                    fetchNextLoanAccountNo(app.branchID || selectedBranchId, app.loanRateID, {
+                        presetLegacyNo: ((app as any).legacyAccountNumber || (app as any).legacyLoanAccountNo || '').trim(),
+                        excludeAppId: app.loanApplicationID
+                    });
                 }
 
                 setFormData(prev => ({
@@ -2265,7 +2275,7 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                                                     </span>
                                                     <button
                                                         type="button"
-                                                        onClick={() => fetchNextLoanAccountNo(selectedBranchId, newAccountData.loanRateID)}
+                                                        onClick={() => fetchNextLoanAccountNo(selectedBranchId, newAccountData.loanRateID, { excludeAppId: newAccountData.loanApplicationID || undefined })}
                                                         title="नवीन खाते क्रमांक रिफ्रेश करा"
                                                         className="text-[9.5px] text-[#9A3412] hover:text-[#5A1A14] font-bold underline cursor-pointer"
                                                     >
@@ -2624,38 +2634,19 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                                         applyShareAmountManual(targetAmt);
                                     };
 
-                                    const rawPercentShareAmt = (() => {
-                                        if (maxDisbAmt <= 0 || sharePercent <= 0) return 0;
-                                        let raw = maxDisbAmt * (sharePercent / 100);
-                                        if (requireMultiple && activeShareFaceValue > 0) {
-                                            raw = Math.floor(raw / activeShareFaceValue) * activeShareFaceValue;
-                                        }
-                                        return Math.round(raw * 100) / 100;
-                                    })();
-                                    
+                                    const isShareLimitComplete = memberShareBalance >= maxShareLimit;
+
                                     if (shareAmt <= 0) {
                                         const isMember = Boolean(applicantMember || memberShareBalance > 0 || appObj?.customer?.memberID || accObj?.customer?.memberID);
-                                        if (isMember && memberShareBalance >= maxShareLimit) {
+                                        if (isMember && isShareLimitComplete) {
                                             return (
-                                                <div className="p-1.5 bg-emerald-50 border border-emerald-200 rounded text-[10px] text-emerald-900 flex flex-wrap items-center justify-between gap-1.5">
-                                                    <span className="font-medium">
-                                                        ✅ सभासदांकडे आधीच पूर्ण शेअर्स भांडवल (₹{memberShareBalance.toLocaleString('en-IN')}) जमा असल्याने ऑटो-कपात ₹0 ठेवली आहे. हवी असल्यास वरून मॅन्युअल शेअर रक्कम प्रविष्ट करू शकता.
+                                                <div className="p-1.5 bg-emerald-50 border border-emerald-200 rounded text-[10px] text-emerald-900 flex items-center justify-between gap-1.5">
+                                                    <span className="font-bold">
+                                                        ✅ शेअर मर्यादा पूर्ण
                                                     </span>
-                                                    <div className="flex items-center gap-1.5 shrink-0">
-                                                        {!isPassingMode && rawPercentShareAmt > 0 && shareCapitalLedger && (
-                                                            <button
-                                                                type="button"
-                                                                onClick={() => applyShareAmountManual(rawPercentShareAmt)}
-                                                                className="px-2 py-0.5 bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-400 rounded font-bold text-[9.5px] cursor-pointer shadow-2xs transition"
-                                                                title="मर्यादेपेक्षा अधिक मॅन्युअल शेअर कपात लागू करा"
-                                                            >
-                                                                + {sharePercent}% शेअर्स लागू करा (₹{rawPercentShareAmt.toLocaleString('en-IN')})
-                                                            </button>
-                                                        )}
-                                                        <span className="text-[9px] bg-emerald-100 text-emerald-800 border border-emerald-300 px-1.5 py-0.2 rounded font-bold font-mono">
-                                                            Regular Member (पूर्ण शेअर्स)
-                                                        </span>
-                                                    </div>
+                                                    <span className="text-[9.5px] bg-emerald-100 text-emerald-800 border border-emerald-300 px-1.5 py-0.2 rounded font-bold font-mono">
+                                                        विद्यमान: ₹{memberShareBalance.toLocaleString('en-IN')}
+                                                    </span>
                                                 </div>
                                             );
                                         }
@@ -2689,10 +2680,15 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
 
                                     return (
                                         <div className="p-2 bg-amber-50/90 border border-amber-200 rounded text-[10.5px] shadow-2xs space-y-1.5">
-                                            <div className="font-bold text-[#5A1A14] flex items-center justify-between border-b border-amber-200 pb-0.5">
-                                                <span className="flex items-center gap-1">
+                                            <div className="font-bold text-[#5A1A14] flex flex-wrap items-center justify-between gap-1 border-b border-amber-200 pb-0.5">
+                                                <span className="flex items-center gap-1.5">
                                                     <Percent className="w-3 h-3 text-[#9A3412]" />
                                                     ऑटो शेअर कपात वाटप (Auto Share Allocation)
+                                                    {isShareLimitComplete && (
+                                                        <span className="text-[9.5px] bg-emerald-100 text-emerald-900 border border-emerald-300 px-1.5 py-0.2 rounded font-bold">
+                                                            ✅ शेअर मर्यादा पूर्ण
+                                                        </span>
+                                                    )}
                                                 </span>
                                                 <span className="flex items-center gap-1.5">
                                                     {memberShareBalance > 0 && (

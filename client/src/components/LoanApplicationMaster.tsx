@@ -100,6 +100,9 @@ export interface LoanApplication {
   securityDetails?: string;
   securityValue?: number;
   purpose?: string;
+  loanAccountNo?: string;
+  legacyAccountNumber?: string;
+  legacyLoanAccountNo?: string;
   sanctionStatus?: string;
   sanctionNo?: string;
   sanctionDate?: string;
@@ -393,10 +396,21 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
     recommendedByDirectorID: 0,
     securityDetails: '',
     securityValue: 0,
-    purpose: ''
+    purpose: '',
+    legacyAccountNumber: ''
   };
 
   const [formData, setFormData] = useState<Partial<LoanApplication>>(initialFormState);
+  const [lastSchemeLegacyNo, setLastSchemeLegacyNo] = useState<string>('');
+  const [loadingLegacyNo, setLoadingLegacyNo] = useState<boolean>(false);
+  const [schemeLegacyAccounts, setSchemeLegacyAccounts] = useState<{
+    loanAccountID: number;
+    loanApplicationID?: number | null;
+    loanAccountNo: string;
+    legacyAccountNumber: string;
+    customerName?: string;
+    source?: string;
+  }[]>([]);
   const [showCoBorrowers, setShowCoBorrowers] = useState<boolean>(false);
 
   const fetchNextAppNo = async (targetBranchId?: number) => {
@@ -845,6 +859,57 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
     }
   };
 
+  const fetchNextLegacyLoanNo = async (
+    bId: number,
+    rateId: number,
+    options?: { preserveExisting?: boolean; excludeAppId?: number }
+  ) => {
+    if (!rateId || rateId <= 0) {
+      setLastSchemeLegacyNo('');
+      setSchemeLegacyAccounts([]);
+      if (!options?.preserveExisting) {
+        setFormData(prev => ({ ...prev, legacyAccountNumber: '' }));
+      }
+      return;
+    }
+    setLoadingLegacyNo(true);
+    try {
+      const params: any = { branchId: bId || 1, loanRateId: rateId };
+      if (options?.excludeAppId && options.excludeAppId > 0) {
+        params.excludeApplicationId = options.excludeAppId;
+      }
+      const res = await axios.get('/api/LoanAccounts/next-account-no', { params });
+      if (res.data) {
+        const lastLeg = res.data.lastLegacyAccountNo && String(res.data.lastLegacyAccountNo) !== '0'
+          ? String(res.data.lastLegacyAccountNo)
+          : '';
+        const nextLeg = res.data.nextLegacyAccountNo ? String(res.data.nextLegacyAccountNo) : '1';
+        setLastSchemeLegacyNo(lastLeg);
+        setSchemeLegacyAccounts(Array.isArray(res.data.existingLegacyAccounts) ? res.data.existingLegacyAccounts : []);
+        if (!options?.preserveExisting) {
+          setFormData(prev => ({ ...prev, legacyAccountNumber: nextLeg }));
+        }
+      }
+    } catch (err) {
+      console.error('Failed to fetch next legacy loan account no', err);
+    } finally {
+      setLoadingLegacyNo(false);
+    }
+  };
+
+  const duplicateLegacyAccount = useMemo(() => {
+    const cleanLegacy = (formData.legacyAccountNumber || '').trim().toLowerCase();
+    if (!cleanLegacy || !formData.loanRateID) return null;
+    const currentAppId = Number(formData.loanApplicationID || 0);
+    return (
+      schemeLegacyAccounts.find(
+        (acc) =>
+          (acc.legacyAccountNumber || '').trim().toLowerCase() === cleanLegacy &&
+          (!currentAppId || Number(acc.loanApplicationID || 0) !== currentAppId)
+      ) || null
+    );
+  }, [formData.legacyAccountNumber, formData.loanRateID, formData.loanApplicationID, schemeLegacyAccounts]);
+
   const handleLoanRateChange = (id: number) => {
     const rate = loanRates.find(r => r.loanRateID === id);
     if (rate) {
@@ -858,11 +923,18 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
         durationMonths: rate.durationMonths || prev.durationMonths || 12
       }));
 
+      fetchNextLegacyLoanNo(selectedBranchId, id, {
+        preserveExisting: false,
+        excludeAppId: formData.loanApplicationID || undefined
+      });
+
       if (['FixedDeposit', 'PigmyDeposit', 'RecurringDeposit', 'SavingDeposit'].includes(rate.collateralCategory || '') && formData.customerID && depositCollaterals.length === 0) {
         setShowDepositModal(true);
       }
     } else {
-      setFormData(prev => ({ ...prev, loanRateID: id }));
+      setFormData(prev => ({ ...prev, loanRateID: id, legacyAccountNumber: '' }));
+      setLastSchemeLegacyNo('');
+      setSchemeLegacyAccounts([]);
     }
   };
 
@@ -880,6 +952,8 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
     setAddSecurityError('');
     setGoldItems([]);
     setEditingGoldId(null);
+    setLastSchemeLegacyNo('');
+    setSchemeLegacyAccounts([]);
     stopCamera();
     const targetBranch = selectedBranchId || initialBranchId || 1;
     setFormData({
@@ -908,6 +982,11 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
       return;
     }
 
+    if (duplicateLegacyAccount) {
+      setError(`जुना कर्ज खाते क्र. '${(formData.legacyAccountNumber || '').trim()}' हा या योजनेमध्ये आधीच '${duplicateLegacyAccount.loanAccountNo}' ${duplicateLegacyAccount.customerName ? `(${duplicateLegacyAccount.customerName})` : ''} साठी नोंदवला गेला आहे! कृपया पुढील क्रमांक निवडा.`);
+      return;
+    }
+
     setLoading(true);
     try {
       let savedData: any = null;
@@ -930,6 +1009,7 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
         recommendedByDirectorID: formData.recommendedByDirectorID && Number(formData.recommendedByDirectorID) > 0 ? Number(formData.recommendedByDirectorID) : null,
         firstInstallmentDate: formData.firstInstallmentDate ? formData.firstInstallmentDate : null,
         maturityDate: formData.maturityDate ? formData.maturityDate : null,
+        legacyAccountNumber: (formData.legacyAccountNumber || '').trim() || null,
       };
       delete payload.branch;
       delete payload.customer;
@@ -1086,10 +1166,18 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
       securityDetails: rawApp.securityDetails || rawApp.SecurityDetails || '',
       securityValue: rawApp.securityValue ?? rawApp.SecurityValue ?? 0,
       purpose: rawApp.purpose || rawApp.Purpose || '',
+      legacyAccountNumber: rawApp.legacyAccountNumber || rawApp.LegacyAccountNumber || '',
       applicationDate: rawApp.applicationDate ? String(rawApp.applicationDate).split('T')[0] : '',
       firstInstallmentDate: rawApp.firstInstallmentDate ? String(rawApp.firstInstallmentDate).split('T')[0] : '',
       maturityDate: rawApp.maturityDate ? String(rawApp.maturityDate).split('T')[0] : ''
     });
+
+    if (resolvedRateId > 0) {
+      fetchNextLegacyLoanNo(resolvedBranchId, resolvedRateId, {
+        preserveExisting: true,
+        excludeAppId: resolvedAppId
+      });
+    }
 
     // Fetch collaterals if any
     if (resolvedAppId) {
@@ -1798,11 +1886,13 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
       const custName = a.customer ? `${a.customer.firstName || ''} ${a.customer.lastName || ''}`.toLowerCase() : '';
       const custCif = a.customer?.cifNo ? a.customer.cifNo.toLowerCase() : '';
       const legacyCif = (a.customer as any)?.legacyCustomerNo ? String((a.customer as any).legacyCustomerNo).toLowerCase() : '';
+      const legacyLoan = String((a as any).legacyAccountNumber || (a as any).legacyLoanAccountNo || '').toLowerCase();
       return (
         (a.applicationNo && a.applicationNo.toLowerCase().includes(q)) ||
         custName.includes(q) ||
         custCif.includes(q) ||
         legacyCif.includes(q) ||
+        (legacyLoan && legacyLoan.includes(q)) ||
         (a.loanRate?.loanType && a.loanRate.loanType.toLowerCase().includes(q))
       );
     });
@@ -2031,6 +2121,12 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
                             setSelectedBranchId(newBranchId);
                             setFormData(prev => ({ ...prev, branchID: newBranchId }));
                             fetchNextAppNo(newBranchId);
+                            if (formData.loanRateID && formData.loanRateID > 0) {
+                              fetchNextLegacyLoanNo(newBranchId, formData.loanRateID, {
+                                preserveExisting: false,
+                                excludeAppId: formData.loanApplicationID || undefined
+                              });
+                            }
                           }}
                           disabled={isPassingMode || isEditing || !isHeadOfficeUser(user)}
                           className={`${inputClass} font-semibold ${!isHeadOfficeUser(user) ? 'bg-slate-100 cursor-not-allowed' : ''}`}
@@ -2203,9 +2299,9 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
                   </div>
 
                   <div className="space-y-3">
-                    {/* Row 1: Scheme (5), Requested Amount (4), Interest Rate (3) */}
+                    {/* Row 1: Scheme (4), Old Loan A/C No (3), Requested Amount (3), Interest Rate (2) */}
                     <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-                      <div className="sm:col-span-5">
+                      <div className="sm:col-span-4">
                         <label className={labelClass}>
                           कर्ज योजना (Scheme) <span className="text-red-500">*</span>
                         </label>
@@ -2226,9 +2322,48 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
                         </select>
                       </div>
 
-                      <div className="sm:col-span-4">
+                      <div className="sm:col-span-3">
+                        <div className="flex items-center justify-between gap-1 h-[16px] mb-1.5">
+                          <label className="text-[11px] leading-[16px] font-bold text-slate-700 truncate" title="ओपनिंग बॅलन्स / मागील कर्ज खात्यानंतरचा पुढील जुना कर्ज खाते क्र.">
+                            जुना कर्ज क्र.
+                          </label>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {lastSchemeLegacyNo && (
+                              <span className="text-[9.5px] font-mono font-bold text-amber-800 bg-amber-50 border border-amber-200 px-1 rounded" title={`ओपनिंग / मागील शेवटचा जुना कर्ज क्र.: ${lastSchemeLegacyNo}`}>
+                                मागील:{lastSchemeLegacyNo}
+                              </span>
+                            )}
+                            {!isPassingMode && Boolean(formData.loanRateID) && (
+                              <button
+                                type="button"
+                                onClick={() => fetchNextLegacyLoanNo(selectedBranchId, Number(formData.loanRateID), { preserveExisting: false, excludeAppId: formData.loanApplicationID || undefined })}
+                                disabled={loadingLegacyNo}
+                                className="text-[10px] text-primary hover:underline font-bold cursor-pointer"
+                                title="पुढील जुना कर्ज खाते क्र. रिफ्रेश करा"
+                              >
+                                ↺
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <input
+                          type="text"
+                          name="legacyAccountNumber"
+                          value={formData.legacyAccountNumber || ''}
+                          onChange={handleInputChange}
+                          disabled={isPassingMode}
+                          placeholder={loadingLegacyNo ? '...' : 'उदा. 1401'}
+                          className={`${inputClass} font-mono font-bold ${
+                            duplicateLegacyAccount
+                              ? 'border-rose-500 bg-rose-50 text-rose-900 ring-1 ring-rose-500'
+                              : 'border-amber-300 bg-amber-50/40 text-amber-950'
+                          }`}
+                        />
+                      </div>
+
+                      <div className="sm:col-span-3">
                         <label className={labelClass}>
-                          मागणी रक्कम (Requested ₹) <span className="text-red-500">*</span>
+                          मागणी रक्कम (₹) <span className="text-red-500">*</span>
                         </label>
                         <input
                           ref={requestedAmountInputRef}
@@ -2244,9 +2379,9 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
                         />
                       </div>
 
-                      <div className="sm:col-span-3">
+                      <div className="sm:col-span-2">
                         <label className={labelClass} title="योजनेचा मानक व्याजदर — मंजुरी टप्प्यात बदलता येईल">
-                          योजना व्याज दर (%)
+                          व्याज दर (%)
                         </label>
                         <input
                           type="number"
@@ -2260,6 +2395,12 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
                         />
                       </div>
                     </div>
+
+                    {duplicateLegacyAccount && (
+                      <div className="px-2 py-1 rounded bg-rose-50 border border-rose-300 text-rose-800 text-[10.5px] font-bold">
+                        ⚠️ जुना कर्ज क्र. '{(formData.legacyAccountNumber || '').trim()}' हा या योजनेत आधीच {duplicateLegacyAccount.loanAccountNo} {duplicateLegacyAccount.customerName ? `(${duplicateLegacyAccount.customerName})` : ''} साठी नोंदवला आहे!
+                      </div>
+                    )}
 
                     {/* Row 2: Frequency (3), Duration (3), No of Inst (2), Indicative Inst + Button (4) */}
                     <div className="grid grid-cols-12 gap-2.5">
@@ -2804,7 +2945,12 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
                           </span>
                         </td>
                         <td className="px-2 py-1 border-r border-gray-200 text-left font-mono font-bold text-primary align-middle">
-                          {app.applicationNo}
+                          <div>{app.applicationNo}</div>
+                          {(app.legacyAccountNumber || app.legacyLoanAccountNo) && (
+                            <div className="text-[9.5px] font-bold text-amber-800">
+                              जुना कर्ज: {app.legacyAccountNumber || app.legacyLoanAccountNo}
+                            </div>
+                          )}
                         </td>
                         <td className="px-2 py-1 border-r border-gray-200 text-left align-middle">
                           <div className="font-bold text-gray-900">

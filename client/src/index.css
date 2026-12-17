@@ -15,7 +15,23 @@
 }
 
 :root[data-theme='pastel-maroon'] {
-  --color-primary: #9A3412; /* Pastel Maroon-Terracotta-Gold (Single Default Theme) */
+  --color-primary: #9A3412; /* Pastel Maroon-Terracotta-Gold (Classic Default Theme) */
+}
+
+:root[data-theme='bright-prism'] {
+  --color-primary: #2563EB; /* Bright Multi-Color Prism Theme */
+  --cbs-maroon-deep: #0F172A;
+  --cbs-maroon: #1D4ED8;
+  --cbs-terracotta: #0284C7;
+  --cbs-gold: #06B6D4;
+  --cbs-ivory: #F8FAFF;
+  --cbs-canvas-bg: radial-gradient(circle at 10% 10%, rgba(56, 189, 248, 0.22) 0%, transparent 45%),
+    radial-gradient(circle at 90% 12%, rgba(52, 211, 153, 0.20) 0%, transparent 44%),
+    radial-gradient(circle at 82% 88%, rgba(167, 139, 250, 0.22) 0%, transparent 46%),
+    radial-gradient(circle at 12% 88%, rgba(251, 146, 60, 0.16) 0%, transparent 45%),
+    linear-gradient(135deg, #F0F9FF 0%, #FFFFFF 45%, #F5F3FF 78%, #ECFDF5 100%);
+  --cbs-banner-bg: linear-gradient(125deg, #EFF6FF 0%, #FFFFFF 48%, #ECFEFF 80%, #F5F3FF 100%);
+  --cbs-brand-gradient: linear-gradient(135deg, #2563EB 0%, #0EA5E9 52%, #10B981 100%);
 }
 
 /* Support Tailwind opacity modifiers with --color-primary hex CSS variable */
@@ -63,6 +79,292 @@ main,
 :root[data-bg-theme='pastel-warm'] main,
 :root[data-bg-theme='pastel-warm'] .app-main-content {
   background: linear-gradient(135deg, #FDF2EE 0%, #FFFBF7 46%, #FEF3E2 82%, #FCE3BE 100%) !important;
+}
+
+/* Bright Prism Multi-Color Shade Background */
+:root[data-bg-theme='bright-prism'] body,
+:root[data-bg-theme='bright-prism'] main,
+:root[data-bg-theme='bright-prism'] .app-main-content {
+  background: radial-gradient(circle at 12% 10%, rgba(56, 189, 248, 0.20) 0%, transparent 42%),
+    radial-gradient(circle at 88% 12%, rgba(52, 211, 153, 0.18) 0%, transparent 42%),
+    radial-gradient(circle at 82% 88%, rgba(167, 139, 250, 0.20) 0%, transparent 44%),
+    linear-gradient(135deg, #F0F9FF 0%, #FFFFFF 46%, #F5F3FF 78%, #ECFDF5 100%) !important;
+}
+
+:root[data-theme='bright-prism'] .cbs-page-canvas {
+  background: var(--cbs-canvas-bg);
+}
+
+:root[data-theme='bright-prism'] .cbs-top-banner {
+  background: var(--cbs-banner-bg);
+  border-color: rgba(125, 211, 252, 0.85);
+  color: #0F172A;
+  box-shadow: 0 8px 24px rgba(37, 99, 235, 0.09);
+}
+
+:root[data-theme='bright-prism'] .cbs-top-banner::before {
+  background: linear-gradient(90deg, #2563EB 0%, #06B6D4 35%, #10B981 70%, #8B5CF6 100%);
+}
+
+:root[data-theme='bright-prism'] .cbs-card {
+  border-color: rgba(186, 230, 253, 0.9);
+  box-shadow: 0 4px 16px rgba(37, 99, 235, 0.06);
+}
+
+:root[data-theme='bright-prism'] .cbs-card-header {
+  background: linear-gradient(90deg, #EFF6FF 0%, #FFFFFF 52%, #ECFEFF 100%);
+  border-bottom-color: rgba(186, 230, 253, 0.85);
+  color: #0F172A;
+}
+
+:root[data-theme='bright-prism'] .cbs-btn-primary {
+  background: linear-gradient(135deg, #2563EB 0%, #0EA5E9 55%, #10B981 100%);
+  box-shadow: 0 4px 14px rgba(37, 99, 235, 0.28);
+}
+
+:root[data-theme='bright-prism'] .cbs-table-head,
+:root[data-theme='bright-prism'] .cbs-list-table thead th {
+  background-color: #1E3A8A;
+  color: #F8FAFC;
+  border-bottom-color: rgba(56, 189, 248, 0.45);
+}
+
+:root[data-theme='bright-prism'] .cbs-list-table tbody td {
+  border-bottom-color: #E0F2FE;
+}
+
+:root[data-theme='bright-prism'] .cbs-list-table tbody tr:nth-child(even) {
+  background-color: #F8FBFF;
+}
+
+:root[data-theme='bright-prism'] .cbs-list-table tbody tr:hover {
+  background-color: rgba(224, 242, 254, 0.72);
+}
+
+:root[data-theme='bright-prism'] .custom-scrollbar,
+:root[data-theme='bright-prism'] .sidebar-scrollbar {
+  scrollbar-color: rgba(37, 99, 235, 0.35) transparent;
+}
+
+/* ========================================================================= */
+/* BRIGHT PRISM GLOBAL MULTI-COLOR SHADE THEME (All Forms, Tables & Modals)  */
+/* Strictly scoped to @media screen so A4 printing remains 100% pure B&W     */
+/* ========================================================================= */
+@media screen {
+  /* 1. Dark Maroon Table Headers, Modal Headers & Primary Buttons -> Royal Indigo / Electric Blue */
+  :root[data-theme='bright-prism'] .bg-\[\#5A1A14\],
+  :root[data-theme='bright-prism'] .bg-\[\#4A1410\],
+  :root[data-theme='bright-prism'] .bg-\[\#4A1914\],
+  :root[data-theme='bright-prism'] .bg-\[\#6B2118\] {
+    background-color: #1E3A8A !important;
+    background-image: linear-gradient(90deg, #1E3A8A 0%, #2563EB 58%, #0284C7 100%) !important;
+  }
+
+  :root[data-theme='bright-prism'] .bg-\[\#7C2418\],
+  :root[data-theme='bright-prism'] .bg-\[\#9A3412\],
+  :root[data-theme='bright-prism'] .bg-\[\#B44814\] {
+    background-color: #2563EB !important;
+  }
+
+  :root[data-theme='bright-prism'] .hover\:bg-\[\#5A1A14\]:hover,
+  :root[data-theme='bright-prism'] .hover\:bg-\[\#7C2418\]:hover,
+  :root[data-theme='bright-prism'] .hover\:bg-\[\#9A3412\]:hover,
+  :root[data-theme='bright-prism'] .hover\:bg-\[\#B44814\]:hover {
+    background-color: #1D4ED8 !important;
+  }
+
+  /* 2. Maroon-Terracotta-Gold Gradients -> Bright Blue -> Cyan -> Emerald Prism Gradients */
+  :root[data-theme='bright-prism'] .from-\[\#7C2418\],
+  :root[data-theme='bright-prism'] .from-\[\#5A1A14\],
+  :root[data-theme='bright-prism'] .from-\[\#9A3412\] {
+    --tw-gradient-from: #2563EB var(--tw-gradient-from-position) !important;
+    --tw-gradient-to: rgb(37 99 235 / 0) var(--tw-gradient-to-position) !important;
+    --tw-gradient-stops: var(--tw-gradient-from), var(--tw-gradient-to) !important;
+  }
+
+  :root[data-theme='bright-prism'] .via-\[\#B44814\],
+  :root[data-theme='bright-prism'] .via-\[\#9A3412\] {
+    --tw-gradient-to: rgb(14 165 233 / 0) var(--tw-gradient-to-position) !important;
+    --tw-gradient-stops: var(--tw-gradient-from), #0EA5E9 var(--tw-gradient-via-position), var(--tw-gradient-to) !important;
+  }
+
+  :root[data-theme='bright-prism'] .to-\[\#D97706\],
+  :root[data-theme='bright-prism'] .to-\[\#B44814\],
+  :root[data-theme='bright-prism'] .to-\[\#9A3412\] {
+    --tw-gradient-to: #10B981 var(--tw-gradient-to-position) !important;
+  }
+
+  /* Soft Pastel Header / Strip Gradients -> Luminous Ice Sky -> White -> Soft Mint */
+  :root[data-theme='bright-prism'] .from-\[\#FDF2EE\],
+  :root[data-theme='bright-prism'] .from-\[\#FDF4EF\],
+  :root[data-theme='bright-prism'] .from-\[\#FCEAE4\],
+  :root[data-theme='bright-prism'] .from-\[\#FDF2EE\]\/90 {
+    --tw-gradient-from: #EFF6FF var(--tw-gradient-from-position) !important;
+    --tw-gradient-to: rgb(239 246 255 / 0) var(--tw-gradient-to-position) !important;
+    --tw-gradient-stops: var(--tw-gradient-from), var(--tw-gradient-to) !important;
+  }
+
+  :root[data-theme='bright-prism'] .to-\[\#FEF3E2\],
+  :root[data-theme='bright-prism'] .to-\[\#FEF6EC\],
+  :root[data-theme='bright-prism'] .to-\[\#FCE3BE\],
+  :root[data-theme='bright-prism'] .to-\[\#FEF3E2\]\/80 {
+    --tw-gradient-to: #ECFDF5 var(--tw-gradient-to-position) !important;
+  }
+
+  /* 3. Warm Ivory / Amber / Orange Tint Surfaces -> Bright Sky & Crystal Ice Surfaces */
+  :root[data-theme='bright-prism'] .bg-\[\#FFFBF7\],
+  :root[data-theme='bright-prism'] .bg-\[\#FFFBF7\]\/95,
+  :root[data-theme='bright-prism'] .bg-\[\#FDF8F4\] {
+    background-color: #F8FBFF !important;
+  }
+
+  :root[data-theme='bright-prism'] .bg-\[\#FDF2EE\],
+  :root[data-theme='bright-prism'] .bg-\[\#FDF4EF\],
+  :root[data-theme='bright-prism'] .bg-\[\#FEF3E2\] {
+    background-color: #EFF6FF !important;
+  }
+
+  :root[data-theme='bright-prism'] .bg-amber-50,
+  :root[data-theme='bright-prism'] .bg-amber-50\/30,
+  :root[data-theme='bright-prism'] .bg-amber-50\/40,
+  :root[data-theme='bright-prism'] .bg-amber-50\/50,
+  :root[data-theme='bright-prism'] .bg-amber-50\/60,
+  :root[data-theme='bright-prism'] .bg-amber-50\/70,
+  :root[data-theme='bright-prism'] .bg-amber-50\/75,
+  :root[data-theme='bright-prism'] .bg-amber-50\/80,
+  :root[data-theme='bright-prism'] .bg-amber-50\/90,
+  :root[data-theme='bright-prism'] .bg-amber-50\/95,
+  :root[data-theme='bright-prism'] .bg-orange-50,
+  :root[data-theme='bright-prism'] .bg-orange-50\/40,
+  :root[data-theme='bright-prism'] .bg-orange-50\/50,
+  :root[data-theme='bright-prism'] .bg-orange-50\/60,
+  :root[data-theme='bright-prism'] .bg-orange-50\/80 {
+    background-color: #F0F9FF !important;
+  }
+
+  :root[data-theme='bright-prism'] .bg-amber-100,
+  :root[data-theme='bright-prism'] .bg-amber-100\/70,
+  :root[data-theme='bright-prism'] .bg-amber-100\/80,
+  :root[data-theme='bright-prism'] .bg-orange-100,
+  :root[data-theme='bright-prism'] .hover\:bg-amber-50:hover,
+  :root[data-theme='bright-prism'] .hover\:bg-amber-50\/75:hover,
+  :root[data-theme='bright-prism'] .hover\:bg-amber-100:hover,
+  :root[data-theme='bright-prism'] .hover\:bg-amber-100\/70:hover,
+  :root[data-theme='bright-prism'] .hover\:bg-orange-50:hover,
+  :root[data-theme='bright-prism'] .hover\:bg-orange-50\/50:hover {
+    background-color: #E0F2FE !important;
+  }
+
+  /* 4. Warm Amber Borders & Dividers -> Crisp Sky-Blue / Cyan Borders */
+  :root[data-theme='bright-prism'] .border-amber-100,
+  :root[data-theme='bright-prism'] .border-amber-200,
+  :root[data-theme='bright-prism'] .border-amber-200\/60,
+  :root[data-theme='bright-prism'] .border-amber-200\/70,
+  :root[data-theme='bright-prism'] .border-amber-200\/75,
+  :root[data-theme='bright-prism'] .border-amber-200\/80,
+  :root[data-theme='bright-prism'] .border-amber-200\/85,
+  :root[data-theme='bright-prism'] .border-amber-200\/90,
+  :root[data-theme='bright-prism'] .border-orange-200 {
+    border-color: #BAE6FD !important;
+  }
+
+  :root[data-theme='bright-prism'] .border-amber-300,
+  :root[data-theme='bright-prism'] .border-amber-300\/80,
+  :root[data-theme='bright-prism'] .border-amber-300\/90,
+  :root[data-theme='bright-prism'] .border-amber-400,
+  :root[data-theme='bright-prism'] .border-orange-300,
+  :root[data-theme='bright-prism'] .hover\:border-amber-300:hover {
+    border-color: #7DD3FC !important;
+  }
+
+  :root[data-theme='bright-prism'] .border-amber-400\/25,
+  :root[data-theme='bright-prism'] .border-amber-400\/30,
+  :root[data-theme='bright-prism'] .border-amber-200\/20 {
+    border-color: rgba(186, 230, 253, 0.35) !important;
+  }
+
+  :root[data-theme='bright-prism'] .divide-amber-100 > :not([hidden]) ~ :not([hidden]),
+  :root[data-theme='bright-prism'] .divide-amber-200 > :not([hidden]) ~ :not([hidden]),
+  :root[data-theme='bright-prism'] .divide-amber-200\/55 > :not([hidden]) ~ :not([hidden]) {
+    border-color: #E0F2FE !important;
+  }
+
+  /* 5. Warm Maroon / Terracotta / Brown Typography -> Crisp Navy, Royal Blue & Sky Slate */
+  :root[data-theme='bright-prism'] .text-\[\#4A1410\],
+  :root[data-theme='bright-prism'] .text-\[\#4A1914\],
+  :root[data-theme='bright-prism'] .text-\[\#5A1A14\],
+  :root[data-theme='bright-prism'] .text-\[\#6B2118\] {
+    color: #0F172A !important;
+  }
+
+  :root[data-theme='bright-prism'] .text-\[\#7C2418\],
+  :root[data-theme='bright-prism'] .text-\[\#9A3412\],
+  :root[data-theme='bright-prism'] .text-\[\#B44814\] {
+    color: #1D4ED8 !important;
+  }
+
+  :root[data-theme='bright-prism'] .text-\[\#B45309\],
+  :root[data-theme='bright-prism'] .text-\[\#D97706\],
+  :root[data-theme='bright-prism'] .text-\[\#8C3B2B\],
+  :root[data-theme='bright-prism'] .text-\[\#8C3B2B\]\/80 {
+    color: #0284C7 !important;
+  }
+
+  :root[data-theme='bright-prism'] .text-\[\#5C3A2E\],
+  :root[data-theme='bright-prism'] .text-\[\#6E493C\],
+  :root[data-theme='bright-prism'] .text-\[\#8C5E4F\],
+  :root[data-theme='bright-prism'] .text-\[\#8C4A32\],
+  :root[data-theme='bright-prism'] .text-\[\#A8897C\] {
+    color: #475569 !important;
+  }
+
+  :root[data-theme='bright-prism'] .text-amber-50 {
+    color: #FFFFFF !important;
+  }
+
+  :root[data-theme='bright-prism'] .text-amber-800,
+  :root[data-theme='bright-prism'] .text-amber-900,
+  :root[data-theme='bright-prism'] .text-amber-950 {
+    color: #1E3A8A !important;
+  }
+
+  :root[data-theme='bright-prism'] .hover\:text-\[\#7C2418\]:hover,
+  :root[data-theme='bright-prism'] .hover\:text-\[\#5A1A14\]:hover,
+  :root[data-theme='bright-prism'] .hover\:text-\[\#B44814\]:hover,
+  :root[data-theme='bright-prism'] .group:hover .group-hover\:text-\[\#B45309\],
+  :root[data-theme='bright-prism'] .group:hover .group-hover\:text-\[\#7C2418\] {
+    color: #2563EB !important;
+  }
+
+  :root[data-theme='bright-prism'] .focus\:border-\[\#B44814\]:focus {
+    border-color: #2563EB !important;
+  }
+
+  :root[data-theme='bright-prism'] .focus\:ring-\[\#B44814\]\/15:focus {
+    --tw-ring-color: rgba(37, 99, 235, 0.2) !important;
+  }
+
+  /* 6. Inline Maroon/Pastel Gradients across Master Modals, Cards & Buttons */
+  :root[data-theme='bright-prism'] [style*="gradient"][style*="rgb(124, 36, 24)"]:not([data-theme-swatch]),
+  :root[data-theme='bright-prism'] [style*="gradient"][style*="rgb(90, 26, 20)"]:not([data-theme-swatch]),
+  :root[data-theme='bright-prism'] [style*="gradient"][style*="rgb(154, 52, 18)"]:not([data-theme-swatch]) {
+    background: linear-gradient(135deg, #2563EB 0%, #0EA5E9 52%, #10B981 100%) !important;
+  }
+
+  :root[data-theme='bright-prism'] [style*="gradient"][style*="rgb(253, 242, 238)"]:not([data-theme-swatch]),
+  :root[data-theme='bright-prism'] [style*="gradient"][style*="rgb(252, 234, 228)"]:not([data-theme-swatch]) {
+    background: linear-gradient(125deg, #EFF6FF 0%, #FFFFFF 48%, #ECFEFF 80%, #ECFDF5 100%) !important;
+  }
+
+  :root[data-theme='bright-prism'] .custom-scrollbar::-webkit-scrollbar-thumb,
+  :root[data-theme='bright-prism'] .sidebar-scrollbar::-webkit-scrollbar-thumb {
+    background: rgba(37, 99, 235, 0.28) !important;
+  }
+
+  :root[data-theme='bright-prism'] .custom-scrollbar::-webkit-scrollbar-thumb:hover,
+  :root[data-theme='bright-prism'] .sidebar-scrollbar::-webkit-scrollbar-thumb:hover {
+    background: rgba(2, 132, 199, 0.5) !important;
+  }
 }
 
 /* ========================================================================= */

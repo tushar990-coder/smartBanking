@@ -93,6 +93,9 @@ namespace Bhisi.Api.Models
         [StringLength(50)]
         public string? LoanAccountNo { get; set; } // Generated upon creation
 
+        [StringLength(50)]
+        public string? LegacyAccountNumber { get; set; } // जुना कर्ज खाते क्र. (Auto-next from Opening Balance / Scheme max, editable)
+
         // =========================================================================
         // STAGE 2: LOAN SANCTION & APPRAISAL WORKFLOW FIELDS (कर्ज मंजुरी व छाननी)
         // =========================================================================
@@ -174,6 +177,9 @@ namespace Bhisi.Api.Models
 
         [NotMapped]
         public int? LinkedLoanAccountID { get; set; }
+
+        [NotMapped]
+        public string? LegacyLoanAccountNo { get; set; }
 
         [NotMapped]
         public decimal? MemberShareBalance { get; set; }

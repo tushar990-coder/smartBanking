@@ -8613,6 +8613,15 @@ GO
 PRINT '-> Verified Khatedar 360 performance composite indexes.';
 GO
 
+-- Ensure LoanApplications.LegacyAccountNumber exists (for Old Loan A/C No entry & Auto-Next from Opening Balance)
+IF OBJECT_ID(N'[dbo].[LoanApplications]', N'U') IS NOT NULL
+   AND COL_LENGTH(N'[dbo].[LoanApplications]', N'LegacyAccountNumber') IS NULL
+BEGIN
+    ALTER TABLE [dbo].[LoanApplications] ADD [LegacyAccountNumber] NVARCHAR(50) NULL;
+    PRINT '-> Added LegacyAccountNumber column to LoanApplications.';
+END
+GO
+
 PRINT '  [SUCCESS] SMARTBANKING VPS DATABASE UPDATE COMPLETED WITH ZERO LOSS!  ';
 PRINT '========================================================================';
 GO

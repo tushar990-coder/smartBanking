@@ -13,11 +13,19 @@ import {
   EyeOff, 
   Sparkles,
   AlertCircle,
-  Fingerprint
+  Fingerprint,
+  Palette
 } from 'lucide-react';
 import CbsDateInput from './common/CbsDateInput';
 import { consumeAutoLogoutNotice } from '../utils/authStorage';
 import { isBiometricSupported, loginWithFingerprint } from '../utils/webauthn';
+import {
+  APP_THEMES,
+  AppThemeId,
+  THEME_CHANGE_EVENT,
+  applyAppTheme,
+  getSavedAppTheme,
+} from '../utils/themeUtils';
 
 export default function LoginForm() {
   const { login } = useAuth();
@@ -48,6 +56,19 @@ export default function LoginForm() {
   const [loading, setLoading] = useState(false);
   const [biometricAvailable, setBiometricAvailable] = useState(false);
   const [biometricLoading, setBiometricLoading] = useState(false);
+  const [activeTheme, setActiveTheme] = useState<AppThemeId>(() => getSavedAppTheme());
+  const isBrightTheme = activeTheme === 'bright-prism';
+
+  useEffect(() => {
+    const initial = getSavedAppTheme();
+    applyAppTheme(initial);
+    const onTheme = (e: Event) => {
+      const next = (e as CustomEvent)?.detail?.theme as AppThemeId | undefined;
+      setActiveTheme(next || getSavedAppTheme());
+    };
+    window.addEventListener(THEME_CHANGE_EVENT, onTheme);
+    return () => window.removeEventListener(THEME_CHANGE_EVENT, onTheme);
+  }, []);
 
   useEffect(() => {
     isBiometricSupported().then(setBiometricAvailable).catch(() => setBiometricAvailable(false));
@@ -365,31 +386,32 @@ export default function LoginForm() {
 
   return (
     <div
-      className="min-h-screen flex flex-col items-center justify-center relative p-3 sm:p-5 overflow-hidden font-sans select-none"
+      className="min-h-screen flex flex-col items-center justify-center relative p-3 sm:p-5 overflow-hidden font-sans select-none transition-colors duration-300"
       style={{
-        background:
-          'radial-gradient(circle at 16% 16%, rgba(251,214,205,0.62) 0%, rgba(251,214,205,0) 48%), radial-gradient(circle at 86% 14%, rgba(254,226,184,0.72) 0%, rgba(254,226,184,0) 46%), radial-gradient(circle at 76% 80%, rgba(253,213,155,0.58) 0%, rgba(253,213,155,0) 46%), radial-gradient(circle at 14% 82%, rgba(245,204,196,0.52) 0%, rgba(245,204,196,0) 48%), linear-gradient(135deg, #FDF2EE 0%, #FFFBF7 44%, #FEF3E2 80%, #FCE3BE 100%)',
+        background: isBrightTheme
+          ? 'radial-gradient(circle at 14% 14%, rgba(56,189,248,0.38) 0%, rgba(56,189,248,0) 46%), radial-gradient(circle at 86% 12%, rgba(52,211,153,0.34) 0%, rgba(52,211,153,0) 46%), radial-gradient(circle at 80% 78%, rgba(167,139,250,0.36) 0%, rgba(167,139,250,0) 48%), radial-gradient(circle at 14% 84%, rgba(251,146,60,0.28) 0%, rgba(251,146,60,0) 46%), linear-gradient(135deg, #E0F2FE 0%, #FFFFFF 38%, #F5F3FF 72%, #D1FAE5 100%)'
+          : 'radial-gradient(circle at 16% 16%, rgba(251,214,205,0.62) 0%, rgba(251,214,205,0) 48%), radial-gradient(circle at 86% 14%, rgba(254,226,184,0.72) 0%, rgba(254,226,184,0) 46%), radial-gradient(circle at 76% 80%, rgba(253,213,155,0.58) 0%, rgba(253,213,155,0) 46%), radial-gradient(circle at 14% 82%, rgba(245,204,196,0.52) 0%, rgba(245,204,196,0) 48%), linear-gradient(135deg, #FDF2EE 0%, #FFFBF7 44%, #FEF3E2 80%, #FCE3BE 100%)',
       }}
     >
-      {/* Soft Faint Pastel Maroon-Peach-Gold Pure-Vector Wave Canvas (Zero Images) */}
+      {/* Pure-Vector Wave Canvas (Zero Images) */}
       <div className="absolute inset-0 pointer-events-none overflow-hidden">
         <div
-          className="absolute -top-24 -left-20 w-[440px] h-[440px] rounded-full opacity-35 blur-3xl"
-          style={{ background: 'radial-gradient(circle, #E2A396 0%, transparent 70%)' }}
+          className={`absolute -top-24 -left-20 w-[440px] h-[440px] rounded-full blur-3xl ${isBrightTheme ? 'opacity-45' : 'opacity-35'}`}
+          style={{ background: isBrightTheme ? 'radial-gradient(circle, #38BDF8 0%, transparent 70%)' : 'radial-gradient(circle, #E2A396 0%, transparent 70%)' }}
         />
         <div
           className="absolute top-10 right-8 w-[480px] h-[480px] rounded-full opacity-40 blur-3xl"
-          style={{ background: 'radial-gradient(circle, #FCD396 0%, transparent 70%)' }}
+          style={{ background: isBrightTheme ? 'radial-gradient(circle, #34D399 0%, transparent 70%)' : 'radial-gradient(circle, #FCD396 0%, transparent 70%)' }}
         />
         <div
-          className="absolute bottom-14 left-1/3 w-[540px] h-[340px] rounded-full opacity-30 blur-3xl"
-          style={{ background: 'radial-gradient(circle, #FDBA74 0%, transparent 72%)' }}
+          className={`absolute bottom-14 left-1/3 w-[540px] h-[340px] rounded-full blur-3xl ${isBrightTheme ? 'opacity-38' : 'opacity-30'}`}
+          style={{ background: isBrightTheme ? 'radial-gradient(circle, #A78BFA 0%, transparent 72%)' : 'radial-gradient(circle, #FDBA74 0%, transparent 72%)' }}
         />
 
         <div
           className="absolute inset-0 opacity-[0.16]"
           style={{
-            backgroundImage: 'radial-gradient(#B45309 0.8px, transparent 0.8px)',
+            backgroundImage: isBrightTheme ? 'radial-gradient(#2563EB 0.85px, transparent 0.85px)' : 'radial-gradient(#B45309 0.8px, transparent 0.8px)',
             backgroundSize: '28px 28px',
           }}
         />
@@ -400,23 +422,47 @@ export default function LoginForm() {
           className="absolute bottom-0 left-0 w-full h-[58%] opacity-90"
         >
           <defs>
-            <linearGradient id="loginPastelWave1" x1="0%" y1="50%" x2="100%" y2="30%">
-              <stop offset="0%" stopColor="#A94438" stopOpacity="0.20" />
-              <stop offset="38%" stopColor="#D97742" stopOpacity="0.18" />
-              <stop offset="72%" stopColor="#F59E0B" stopOpacity="0.18" />
-              <stop offset="100%" stopColor="#EA8C2E" stopOpacity="0.24" />
-            </linearGradient>
-            <linearGradient id="loginPastelWave2" x1="0%" y1="60%" x2="100%" y2="40%">
-              <stop offset="0%" stopColor="#B9584A" stopOpacity="0.14" />
-              <stop offset="45%" stopColor="#F59E0B" stopOpacity="0.18" />
-              <stop offset="80%" stopColor="#FBBF24" stopOpacity="0.20" />
-              <stop offset="100%" stopColor="#D97706" stopOpacity="0.22" />
-            </linearGradient>
-            <linearGradient id="loginPastelWave3" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.72" />
-              <stop offset="50%" stopColor="#FFF7ED" stopOpacity="0.55" />
-              <stop offset="100%" stopColor="#FDE6C4" stopOpacity="0.52" />
-            </linearGradient>
+            {isBrightTheme ? (
+              <>
+                <linearGradient id="loginPastelWave1" x1="0%" y1="50%" x2="100%" y2="30%">
+                  <stop offset="0%" stopColor="#2563EB" stopOpacity="0.22" />
+                  <stop offset="35%" stopColor="#06B6D4" stopOpacity="0.24" />
+                  <stop offset="70%" stopColor="#10B981" stopOpacity="0.22" />
+                  <stop offset="100%" stopColor="#8B5CF6" stopOpacity="0.24" />
+                </linearGradient>
+                <linearGradient id="loginPastelWave2" x1="0%" y1="60%" x2="100%" y2="40%">
+                  <stop offset="0%" stopColor="#8B5CF6" stopOpacity="0.18" />
+                  <stop offset="40%" stopColor="#EC4899" stopOpacity="0.16" />
+                  <stop offset="75%" stopColor="#F59E0B" stopOpacity="0.18" />
+                  <stop offset="100%" stopColor="#0EA5E9" stopOpacity="0.22" />
+                </linearGradient>
+                <linearGradient id="loginPastelWave3" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.82" />
+                  <stop offset="50%" stopColor="#E0F2FE" stopOpacity="0.62" />
+                  <stop offset="100%" stopColor="#ECFDF5" stopOpacity="0.65" />
+                </linearGradient>
+              </>
+            ) : (
+              <>
+                <linearGradient id="loginPastelWave1" x1="0%" y1="50%" x2="100%" y2="30%">
+                  <stop offset="0%" stopColor="#A94438" stopOpacity="0.20" />
+                  <stop offset="38%" stopColor="#D97742" stopOpacity="0.18" />
+                  <stop offset="72%" stopColor="#F59E0B" stopOpacity="0.18" />
+                  <stop offset="100%" stopColor="#EA8C2E" stopOpacity="0.24" />
+                </linearGradient>
+                <linearGradient id="loginPastelWave2" x1="0%" y1="60%" x2="100%" y2="40%">
+                  <stop offset="0%" stopColor="#B9584A" stopOpacity="0.14" />
+                  <stop offset="45%" stopColor="#F59E0B" stopOpacity="0.18" />
+                  <stop offset="80%" stopColor="#FBBF24" stopOpacity="0.20" />
+                  <stop offset="100%" stopColor="#D97706" stopOpacity="0.22" />
+                </linearGradient>
+                <linearGradient id="loginPastelWave3" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.72" />
+                  <stop offset="50%" stopColor="#FFF7ED" stopOpacity="0.55" />
+                  <stop offset="100%" stopColor="#FDE6C4" stopOpacity="0.52" />
+                </linearGradient>
+              </>
+            )}
           </defs>
 
           <path
@@ -434,21 +480,59 @@ export default function LoginForm() {
         </svg>
       </div>
 
-      {/* Top Subtle Status Pill (Matches Dashboard Top Strip) */}
-      <div className="relative z-10 mb-3.5 inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-white/82 backdrop-blur-md border border-amber-200/80 shadow-xs text-[11px] font-bold text-[#6B2118]">
-        <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-        <span>SMART BANKING CBS</span>
-        <span className="text-amber-300">&bull;</span>
-        <span className="text-[#8C4A32] font-semibold">को-ऑपरेटिव्ह कोर बँकिंग प्रणाली</span>
+      {/* Top Subtle Status Pill + Compact Theme Switcher */}
+      <div className="relative z-10 mb-3.5 flex flex-wrap items-center justify-center gap-2">
+        <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-white/88 backdrop-blur-md border border-amber-200/80 shadow-xs text-[11px] font-bold text-[#6B2118]">
+          <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+          <span>SMART BANKING CBS</span>
+          <span className={isBrightTheme ? 'text-sky-300' : 'text-amber-300'}>&bull;</span>
+          <span className="text-[#8C4A32] font-semibold">को-ऑपरेटिव्ह कोर बँकिंग प्रणाली</span>
+        </div>
+
+        <div className="inline-flex items-center gap-1 bg-white/90 backdrop-blur-md p-0.5 rounded-full border border-amber-200/80 shadow-xs">
+          <span className="pl-1.5 pr-0.5 flex items-center">
+            <Palette size={11} className={isBrightTheme ? 'text-blue-600' : 'text-[#B45309]'} />
+          </span>
+          {APP_THEMES.map((t) => {
+            const selected = activeTheme === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => applyAppTheme(t.id)}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold transition-all cursor-pointer ${
+                  selected
+                    ? t.id === 'bright-prism'
+                      ? 'bg-gradient-to-r from-blue-600 via-cyan-500 to-emerald-500 text-white shadow-xs'
+                      : 'bg-gradient-to-r from-[#7C2418] via-[#B44814] to-[#D97706] text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/80'
+                }`}
+              >
+                <span
+                  data-theme-swatch="true"
+                  className={`w-2 h-2 rounded-full shrink-0 border ${selected ? 'border-white/90' : 'border-slate-300'}`}
+                  style={{ background: t.swatchGradient }}
+                />
+                <span>{t.nameMr}</span>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
-      {/* Main Warm Ivory Frosted Glass Login Card */}
-      <div className="relative w-full max-w-[400px] rounded-[26px] overflow-hidden backdrop-blur-2xl bg-white/92 border border-amber-200/80 shadow-[0_24px_65px_-14px_rgba(124,36,24,0.18),0_4px_14px_rgba(90,26,20,0.06),inset_0_1px_2px_rgba(255,255,255,1)] z-10 transition-all duration-300">
-        {/* Top Maroon-Saffron Accent Strip */}
+      {/* Main Frosted Glass Login Card */}
+      <div className={`relative w-full max-w-[400px] rounded-[26px] overflow-hidden backdrop-blur-2xl bg-white/94 border border-amber-200/80 z-10 transition-all duration-300 ${
+        isBrightTheme
+          ? 'shadow-[0_24px_65px_-14px_rgba(37,99,235,0.20),0_4px_14px_rgba(14,165,233,0.08),inset_0_1px_2px_rgba(255,255,255,1)]'
+          : 'shadow-[0_24px_65px_-14px_rgba(124,36,24,0.18),0_4px_14px_rgba(90,26,20,0.06),inset_0_1px_2px_rgba(255,255,255,1)]'
+      }`}>
+        {/* Top Accent Strip */}
         <div
           className="h-1.5 w-full"
           style={{
-            background: 'linear-gradient(90deg, #7C2418 0%, #B44814 50%, #D97706 100%)',
+            background: isBrightTheme
+              ? 'linear-gradient(90deg, #2563EB 0%, #06B6D4 35%, #10B981 70%, #8B5CF6 100%)'
+              : 'linear-gradient(90deg, #7C2418 0%, #B44814 50%, #D97706 100%)',
           }}
         />
 
@@ -458,12 +542,22 @@ export default function LoginForm() {
             <div className="relative mb-3 group">
               <div
                 className="absolute inset-0 rounded-2xl blur-lg opacity-35 scale-110 group-hover:opacity-50 transition-opacity"
-                style={{ background: 'linear-gradient(135deg, #8C2D19 0%, #D97706 60%, #F59E0B 100%)' }}
+                style={{
+                  background: isBrightTheme
+                    ? 'linear-gradient(135deg, #2563EB 0%, #06B6D4 50%, #10B981 100%)'
+                    : 'linear-gradient(135deg, #8C2D19 0%, #D97706 60%, #F59E0B 100%)',
+                }}
               />
               <div
-                className="relative w-[54px] h-[54px] rounded-[18px] flex items-center justify-center text-white shadow-[0_10px_24px_rgba(124,36,24,0.32)] border border-white/50"
+                className={`relative w-[54px] h-[54px] rounded-[18px] flex items-center justify-center text-white border border-white/50 ${
+                  isBrightTheme
+                    ? 'shadow-[0_10px_24px_rgba(37,99,235,0.32)]'
+                    : 'shadow-[0_10px_24px_rgba(124,36,24,0.32)]'
+                }`}
                 style={{
-                  background: 'linear-gradient(135deg, #7C2418 0%, #B44814 55%, #D97706 100%)',
+                  background: isBrightTheme
+                    ? 'linear-gradient(135deg, #2563EB 0%, #0EA5E9 52%, #10B981 100%)'
+                    : 'linear-gradient(135deg, #7C2418 0%, #B44814 55%, #D97706 100%)',
                 }}
               >
                 <Landmark size={24} className="text-white drop-shadow-xs" strokeWidth={2} />
@@ -474,7 +568,11 @@ export default function LoginForm() {
               SMART{' '}
               <span
                 className="bg-clip-text text-transparent"
-                style={{ backgroundImage: 'linear-gradient(90deg, #7C2418 0%, #B44814 52%, #D97706 100%)' }}
+                style={{
+                  backgroundImage: isBrightTheme
+                    ? 'linear-gradient(90deg, #2563EB 0%, #06B6D4 52%, #10B981 100%)'
+                    : 'linear-gradient(90deg, #7C2418 0%, #B44814 52%, #D97706 100%)',
+                }}
               >
                 BANKING
               </span>
@@ -493,7 +591,9 @@ export default function LoginForm() {
             <div
               className="w-20 h-0.5 rounded-full my-2 opacity-85"
               style={{
-                background: 'linear-gradient(90deg, #7C2418 0%, #D97706 55%, #F59E0B 100%)',
+                background: isBrightTheme
+                  ? 'linear-gradient(90deg, #2563EB 0%, #06B6D4 40%, #10B981 75%, #8B5CF6 100%)'
+                  : 'linear-gradient(90deg, #7C2418 0%, #D97706 55%, #F59E0B 100%)',
               }}
             />
 
@@ -728,9 +828,15 @@ export default function LoginForm() {
               <button
                 type="submit"
                 disabled={loading || Boolean(dateWarning)}
-                className="w-full py-2.5 px-4 rounded-2xl font-bold text-xs text-white flex items-center justify-center gap-2 cursor-pointer transition-all duration-200 hover:-translate-y-0.5 hover:brightness-105 active:scale-[0.98] shadow-[0_12px_28px_-6px_rgba(124,36,24,0.42),inset_0_1px_1px_rgba(255,255,255,0.35)] border border-white/25 disabled:opacity-60 disabled:cursor-not-allowed group"
+                className={`w-full py-2.5 px-4 rounded-2xl font-bold text-xs text-white flex items-center justify-center gap-2 cursor-pointer transition-all duration-200 hover:-translate-y-0.5 hover:brightness-105 active:scale-[0.98] border border-white/25 disabled:opacity-60 disabled:cursor-not-allowed group ${
+                  isBrightTheme
+                    ? 'shadow-[0_12px_28px_-6px_rgba(37,99,235,0.42),inset_0_1px_1px_rgba(255,255,255,0.35)]'
+                    : 'shadow-[0_12px_28px_-6px_rgba(124,36,24,0.42),inset_0_1px_1px_rgba(255,255,255,0.35)]'
+                }`}
                 style={{
-                  background: 'linear-gradient(135deg, #7C2418 0%, #B44814 55%, #D97706 100%)',
+                  background: isBrightTheme
+                    ? 'linear-gradient(135deg, #2563EB 0%, #0EA5E9 52%, #10B981 100%)'
+                    : 'linear-gradient(135deg, #7C2418 0%, #B44814 55%, #D97706 100%)',
                 }}
               >
                 {loading ? (

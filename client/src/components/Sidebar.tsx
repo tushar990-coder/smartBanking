@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
+import { AppThemeId, THEME_CHANGE_EVENT, getSavedAppTheme } from '../utils/themeUtils';
 import { 
   ChevronLeft, 
   ChevronDown,
@@ -46,6 +47,18 @@ export default function Sidebar({
   user,
   logout
 }: SidebarProps) {
+  const [activeTheme, setActiveTheme] = useState<AppThemeId>(() => getSavedAppTheme());
+
+  useEffect(() => {
+    const onTheme = (e: Event) => {
+      const next = (e as CustomEvent)?.detail?.theme as AppThemeId | undefined;
+      setActiveTheme(next || getSavedAppTheme());
+    };
+    window.addEventListener(THEME_CHANGE_EVENT, onTheme);
+    return () => window.removeEventListener(THEME_CHANGE_EVENT, onTheme);
+  }, []);
+
+  const isBrightTheme = activeTheme === 'bright-prism';
   
   // Helpers to detect active state
   const isCustomerActive = activeTab === 'customers' || activeTab === 'customer-bulk' || activeTab === 'employee-bank';
@@ -109,16 +122,24 @@ export default function Sidebar({
   const getModuleBtnClass = (isActive: boolean) => `
     w-full flex items-center justify-between ${isSidebarOpen ? 'px-2.5' : 'px-0 justify-center'} py-1 rounded-lg text-[11.5px] leading-snug transition-all duration-150 select-none cursor-pointer group ${
       isActive 
-        ? 'bg-gradient-to-r from-[#7C2418]/12 via-[#B44814]/10 to-[#D97706]/12 text-[#5A1A14] font-bold border border-[#D97706]/35 shadow-xs relative before:absolute before:left-0 before:top-1.5 before:bottom-1.5 before:w-1 before:rounded-r-full before:bg-gradient-to-b before:from-[#7C2418] before:via-[#B44814] before:to-[#D97706]' 
-        : 'text-[#5C3A2E] hover:text-[#5A1A14] hover:bg-white/80 font-semibold'
+        ? isBrightTheme
+          ? 'bg-gradient-to-r from-blue-600/12 via-cyan-500/10 to-emerald-500/12 text-blue-900 font-bold border border-sky-300/75 shadow-xs relative before:absolute before:left-0 before:top-1.5 before:bottom-1.5 before:w-1 before:rounded-r-full before:bg-gradient-to-b before:from-blue-600 before:via-cyan-500 before:to-emerald-500'
+          : 'bg-gradient-to-r from-[#7C2418]/12 via-[#B44814]/10 to-[#D97706]/12 text-[#5A1A14] font-bold border border-[#D97706]/35 shadow-xs relative before:absolute before:left-0 before:top-1.5 before:bottom-1.5 before:w-1 before:rounded-r-full before:bg-gradient-to-b before:from-[#7C2418] before:via-[#B44814] before:to-[#D97706]'
+        : isBrightTheme
+          ? 'text-slate-700 hover:text-blue-900 hover:bg-white/90 font-semibold'
+          : 'text-[#5C3A2E] hover:text-[#5A1A14] hover:bg-white/80 font-semibold'
     }
   `;
 
   const getSubItemClass = (isActive: boolean) => `
     px-2 py-0.5 cursor-pointer flex items-center gap-1.5 transition-all duration-150 text-[11px] leading-snug rounded-md select-none group/sub ${
       isActive 
-        ? 'text-[#7C2418] font-bold bg-[#D97706]/12 border border-[#D97706]/25 shadow-2xs' 
-        : 'text-[#6E493C] hover:text-[#5A1A14] hover:bg-white/85 font-medium'
+        ? isBrightTheme
+          ? 'text-blue-800 font-bold bg-sky-100/80 border border-sky-300/60 shadow-2xs'
+          : 'text-[#7C2418] font-bold bg-[#D97706]/12 border border-[#D97706]/25 shadow-2xs'
+        : isBrightTheme
+          ? 'text-slate-600 hover:text-blue-900 hover:bg-white/90 font-medium'
+          : 'text-[#6E493C] hover:text-[#5A1A14] hover:bg-white/85 font-medium'
     }
   `;
 
@@ -126,26 +147,39 @@ export default function Sidebar({
     <span
       className={`w-1.5 h-1.5 rounded-full shrink-0 transition-all ${
         isActive
-          ? 'bg-[#B44814] ring-2 ring-[#F59E0B]/40'
-          : 'bg-amber-300 group-hover/sub:bg-[#D97706]'
+          ? isBrightTheme
+            ? 'bg-blue-600 ring-2 ring-cyan-400/45'
+            : 'bg-[#B44814] ring-2 ring-[#F59E0B]/40'
+          : isBrightTheme
+            ? 'bg-sky-300 group-hover/sub:bg-blue-600'
+            : 'bg-amber-300 group-hover/sub:bg-[#D97706]'
       }`}
     />
   );
 
-  const subMenuContainerClass = "pl-2 pr-1 py-0.5 space-y-0.5 border-l-2 border-[#D97706]/40 ml-3 my-0.5 bg-white/60 rounded-r-lg";
+  const subMenuContainerClass = isBrightTheme
+    ? "pl-2 pr-1 py-0.5 space-y-0.5 border-l-2 border-sky-400/60 ml-3 my-0.5 bg-white/75 rounded-r-lg"
+    : "pl-2 pr-1 py-0.5 space-y-0.5 border-l-2 border-[#D97706]/40 ml-3 my-0.5 bg-white/60 rounded-r-lg";
 
   return (
     <aside 
       className={`relative flex flex-col z-30 h-full print:hidden transition-all duration-200 ease-in-out shrink-0 select-none overflow-hidden ${
         isSidebarOpen ? 'w-[206px]' : 'w-12'
-      } backdrop-blur-xl border-r border-amber-200/80 shadow-[2px_0_16px_rgba(124,36,24,0.08)]`}
+      } backdrop-blur-xl border-r ${
+        isBrightTheme
+          ? 'border-sky-200/90 shadow-[2px_0_18px_rgba(37,99,235,0.08)]'
+          : 'border-amber-200/80 shadow-[2px_0_16px_rgba(124,36,24,0.08)]'
+      }`}
       style={{
-        background:
-          'linear-gradient(180deg, #FDF2EE 0%, #FFFBF7 38%, #FEF3E2 76%, #FCE3BE 100%)',
+        background: isBrightTheme
+          ? 'linear-gradient(180deg, #F0F9FF 0%, #FFFFFF 38%, #F5F3FF 76%, #ECFDF5 100%)'
+          : 'linear-gradient(180deg, #FDF2EE 0%, #FFFBF7 38%, #FEF3E2 76%, #FCE3BE 100%)',
       }}
     >
       {/* Top Header Bar - Matches h-9 Global Header */}
-      <div className={`h-9 flex items-center border-b border-amber-200/75 shrink-0 bg-white/75 backdrop-blur-md relative z-10 ${
+      <div className={`h-9 flex items-center border-b shrink-0 backdrop-blur-md relative z-10 ${
+        isBrightTheme ? 'border-sky-200/85 bg-white/88' : 'border-amber-200/75 bg-white/75'
+      } ${
         isSidebarOpen ? 'justify-between px-2.5' : 'justify-center px-1'
       }`}>
         {isSidebarOpen ? (
@@ -158,16 +192,23 @@ export default function Sidebar({
               className="flex items-center space-x-2 truncate text-left cursor-pointer group/brand focus:outline-none rounded-md py-0.5 pr-1 hover:opacity-95 transition-opacity"
             >
               <div
-                className="w-6 h-6 rounded-md text-white flex items-center justify-center font-black text-[11px] shadow-xs border border-amber-200/60 shrink-0 group-hover/brand:scale-105 transition-transform"
+                className={`w-6 h-6 rounded-md text-white flex items-center justify-center font-black text-[11px] shadow-xs border shrink-0 group-hover/brand:scale-105 transition-transform ${
+                  isBrightTheme ? 'border-sky-200/70' : 'border-amber-200/60'
+                }`}
                 style={{
-                  background: 'linear-gradient(135deg, #7C2418 0%, #B44814 55%, #D97706 100%)',
+                  background: isBrightTheme
+                    ? 'linear-gradient(135deg, #2563EB 0%, #0EA5E9 52%, #10B981 100%)'
+                    : 'linear-gradient(135deg, #7C2418 0%, #B44814 55%, #D97706 100%)',
                 }}
               >
                 S
               </div>
-              <span className="text-[12px] font-black text-[#5A1A14] tracking-wide truncate">
+              <span className={`text-[12px] font-black tracking-wide truncate ${isBrightTheme ? 'text-slate-900' : 'text-[#5A1A14]'}`}>
                 SMART{' '}
-                <span className="bg-gradient-to-r from-[#7C2418] via-[#B44814] to-[#D97706] bg-clip-text text-transparent">
+                <span className={isBrightTheme
+                  ? 'bg-gradient-to-r from-blue-600 via-cyan-500 to-emerald-600 bg-clip-text text-transparent'
+                  : 'bg-gradient-to-r from-[#7C2418] via-[#B44814] to-[#D97706] bg-clip-text text-transparent'
+                }>
                   BANKING
                 </span>
               </span>
@@ -186,9 +227,13 @@ export default function Sidebar({
             type="button"
             onClick={() => handleNavigate('dashboard')}
             aria-label="मुख्य डॅशबोर्ड उघडा"
-            className="w-6 h-6 rounded-md text-white border border-amber-200/60 flex items-center justify-center font-black text-[11px] shadow-xs hover:scale-105 transition-transform cursor-pointer focus:outline-none"
+            className={`w-6 h-6 rounded-md text-white border flex items-center justify-center font-black text-[11px] shadow-xs hover:scale-105 transition-transform cursor-pointer focus:outline-none ${
+              isBrightTheme ? 'border-sky-200/70' : 'border-amber-200/60'
+            }`}
             style={{
-              background: 'linear-gradient(135deg, #7C2418 0%, #B44814 55%, #D97706 100%)',
+              background: isBrightTheme
+                ? 'linear-gradient(135deg, #2563EB 0%, #0EA5E9 52%, #10B981 100%)'
+                : 'linear-gradient(135deg, #7C2418 0%, #B44814 55%, #D97706 100%)',
             }}
             title="मुख्य डॅशबोर्ड उघडा (Go to Dashboard)"
           >

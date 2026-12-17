@@ -662,8 +662,22 @@ const VoucherPosting: React.FC<VoucherPostingProps> = ({ onNavigate }) => {
         v.narration?.includes('कलम ९१') ||
         v.narration?.includes('कायदेशीर खर्च'));
 
+    // 13. Bank / Patsanstha External Borrowings (Disbursement & Repayment)
+    const isBankBorrowing =
+      vNo.startsWith('REC-BRW-') ||
+      vNo.startsWith('PAY-BRW-') ||
+      v.narration?.includes('बाह्य कर्ज उचल') ||
+      v.narration?.includes('बाह्य कर्ज परतफेड') ||
+      narr.includes('external borrowing');
+
     // Navigation execution
-    if (isLoanCollection) {
+    if (isBankBorrowing) {
+      if (onNavigate) {
+        onNavigate('borrowing-repayment', { voucherId: v.voucherID, passingMode: 'true' });
+      } else {
+        window.location.href = `/?tab=borrowing-repayment&voucherId=${v.voucherID}&passingMode=true`;
+      }
+    } else if (isLoanCollection) {
       if (onNavigate) {
         onNavigate('loan-collection', { voucherId: v.voucherID, passingMode: 'true' });
       } else {

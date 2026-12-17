@@ -9,6 +9,7 @@ import {
   Trash2,
   ArrowRightCircle,
   Edit2,
+  RotateCcw,
   X
 } from 'lucide-react';
 import SearchableSelect, { SearchableSelectOption } from './SearchableSelect';
@@ -45,6 +46,40 @@ const FREQUENCIES = [
 const fmtAmt = (n?: number | null) =>
   Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
+/** Rounds positive rupee amounts UP to the next whole rupee (matching backend RoundUpRupee) */
+const roundUpRupee = (n: number) => {
+  if (n <= 0) return 0;
+  const clean = Math.round(n * 1e6) / 1e6;
+  return Math.ceil(clean);
+};
+
+/** Clamps month addition identically to C# DateTime.AddMonths (e.g., 2026-01-31 + 1M => 2026-02-28) */
+const addMonthsClamped = (isoDate: string, addMonths: number): string => {
+  if (!isoDate) return '';
+  const m = isoDate.trim().match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (!m) return '';
+  const origYear = parseInt(m[1], 10);
+  const origMonthIdx = parseInt(m[2], 10) - 1;
+  const origDay = parseInt(m[3], 10);
+
+  const totalMonths = origYear * 12 + origMonthIdx + addMonths;
+  const targetYear = Math.floor(totalMonths / 12);
+  const targetMonthIdx = ((totalMonths % 12) + 12) % 12;
+  const maxDayInTarget = new Date(targetYear, targetMonthIdx + 1, 0).getDate();
+  const clampedDay = Math.min(origDay, maxDayInTarget);
+
+  return `${String(targetYear).padStart(4, '0')}-${String(targetMonthIdx + 1).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`;
+};
+
+const diffDaysIso = (fromIso: string, toIso: string): number => {
+  const f = fromIso.trim().match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  const t = toIso.trim().match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (!f || !t) return 30;
+  const utcFrom = Date.UTC(parseInt(f[1], 10), parseInt(f[2], 10) - 1, parseInt(f[3], 10));
+  const utcTo = Date.UTC(parseInt(t[1], 10), parseInt(t[2], 10) - 1, parseInt(t[3], 10));
+  return Math.max(1, Math.round((utcTo - utcFrom) / 86400000));
+};
+
 export default function BorrowingAccountOpening({ onNavigate }: BorrowingAccountOpeningProps) {
   const { user } = useAuth();
   const activeBizDate = getBusinessDateStr(user?.businessDate);
@@ -56,6 +91,11 @@ export default function BorrowingAccountOpening({ onNavigate }: BorrowingAccount
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [editId, setEditId] = useState<number | null>(null);
+  const [manualOverrides, setManualOverrides] = useState({
+    firstDueDate: false,
+    maturityDate: false,
+    installmentAmount: false
+  });
 
   // Schedule Preview
   const [schedulePreview, setSchedulePreview] = useState<any>(null);
@@ -147,7 +187,7 @@ export default function BorrowingAccountOpening({ onNavigate }: BorrowingAccount
     const tenure = Math.max(1, parseInt(form.tenureMonths || '12', 10) || 12);
     const morat = Math.max(0, parseInt(form.moratoriumMonths || '0', 10) || 0);
     if (form.installmentFrequency === 'Bullet') {
-      setForm((p) => ({ ...p, totalInstallments: '1' }));
+      setForm((p) => (p.totalInstallments === '1' ? p : { ...p, totalInstallments: '1' }));
       return;
     }
     const step =
@@ -155,8 +195,150 @@ export default function BorrowingAccountOpening({ onNavigate }: BorrowingAccount
       form.installmentFrequency === 'HalfYearly' ? 6 :
       form.installmentFrequency === 'Yearly' ? 12 : 1;
     const calcN = Math.max(1, Math.floor(Math.max(1, tenure - morat) / step));
-    setForm((p) => ({ ...p, totalInstallments: String(calcN) }));
+    setForm((p) => (p.totalInstallments === String(calcN) ? p : { ...p, totalInstallments: String(calcN) }));
   }, [form.tenureMonths, form.installmentFrequency, form.moratoriumMonths]);
+
+  // Compute live auto values for First Installment Due Date, Maturity Date, and Installment Amount
+  const autoComputedTerms = useMemo(() => {
+    const isCcOd = form.borrowingType === 'CASH_CREDIT_OD';
+    const tenure = Math.max(1, parseInt(form.tenureMonths || '12', 10) || 12);
+    const morat = Math.max(0, parseInt(form.moratoriumMonths || '0', 10) || 0);
+    const freq = form.installmentFrequency || 'Monthly';
+    const isSingleBullet = freq === 'Bullet';
+    const stepMonths =
+      freq === 'Quarterly' ? 3 :
+      freq === 'HalfYearly' ? 6 :
+      freq === 'Yearly' ? 12 :
+      isSingleBullet ? tenure : 1;
+
+    const n = Math.max(
+      1,
+      parseInt(form.totalInstallments || '0', 10) ||
+        (isSingleBullet ? 1 : Math.max(1, Math.floor(Math.max(1, tenure - morat) / Math.max(1, stepMonths))))
+    );
+
+    const anchorDate = form.isOpeningBalance
+      ? (form.lastInterestPaidDate || form.openingDisbursementDate || form.sanctionDate)
+      : form.sanctionDate;
+    const effMorat = form.isOpeningBalance ? 0 : morat;
+
+    const autoFirstDueDate = isCcOd || !anchorDate ? '' : addMonthsClamped(anchorDate, effMorat + stepMonths);
+
+    const effFirstDueForMaturity =
+      manualOverrides.firstDueDate && form.firstInstallmentDueDate
+        ? form.firstInstallmentDueDate
+        : autoFirstDueDate;
+
+    let autoMaturityDate = '';
+    if (anchorDate) {
+      if (isCcOd) {
+        autoMaturityDate = addMonthsClamped(form.sanctionDate || anchorDate, tenure);
+      } else if (effFirstDueForMaturity) {
+        autoMaturityDate = addMonthsClamped(effFirstDueForMaturity, Math.max(0, n - 1) * stepMonths);
+      } else {
+        autoMaturityDate = addMonthsClamped(anchorDate, tenure);
+      }
+    }
+
+    const rawP = form.isOpeningBalance
+      ? parseFloat(form.openingOutstandingPrincipal || form.sanctionedAmount || '0')
+      : parseFloat(form.sanctionedAmount || '0');
+    const P = roundUpRupee(rawP);
+    const annualRate = Math.max(0, parseFloat(form.borrowingInterestRate || '0') || 0);
+
+    let autoInstallmentAmount = '';
+    if (!isCcOd && P > 0) {
+      const firstDays =
+        anchorDate && effFirstDueForMaturity ? diffDaysIso(anchorDate, effFirstDueForMaturity) : 30 * stepMonths;
+
+      let amt = 0;
+      if (isSingleBullet && n === 1) {
+        const totalInt = roundUpRupee((P * annualRate * firstDays) / 36500);
+        amt = P + totalInt;
+      } else if (form.installmentType === 'Bullet') {
+        const firstInt = roundUpRupee((P * annualRate * firstDays) / 36500);
+        const firstPrin = n === 1 ? P : 0;
+        amt = firstPrin + firstInt;
+      } else if (form.installmentType === 'Flat') {
+        const totalInt = roundUpRupee((P * annualRate * (tenure / 12)) / 100);
+        const curPrin = n === 1 ? P : Math.min(P, roundUpRupee(P / n));
+        const curInt = n === 1 ? totalInt : Math.min(totalInt, roundUpRupee(totalInt / n));
+        amt = curPrin + curInt;
+      } else if (form.installmentType === 'EqualPrincipal') {
+        const firstInt = roundUpRupee((P * annualRate * firstDays) / 36500);
+        const fixedPrin = n === 1 ? P : Math.min(P, roundUpRupee(P / n));
+        amt = fixedPrin + firstInt;
+      } else {
+        const periodicRate = (annualRate / 100) * (stepMonths / 12);
+        if (periodicRate <= 0) {
+          amt = roundUpRupee(P / n);
+        } else {
+          const factor = Math.pow(1 + periodicRate, n);
+          const emi = roundUpRupee((P * periodicRate * factor) / (factor - 1));
+          const firstInt = roundUpRupee(P * periodicRate);
+          if (n === 1 || P + firstInt <= emi) {
+            amt = P + firstInt;
+          } else {
+            const curPrin = Math.min(P, Math.max(0, emi - firstInt));
+            amt = curPrin + firstInt;
+          }
+        }
+      }
+      autoInstallmentAmount = amt > 0 ? String(amt) : '';
+    }
+
+    return {
+      autoFirstDueDate,
+      autoMaturityDate,
+      autoInstallmentAmount
+    };
+  }, [
+    form.borrowingType,
+    form.sanctionDate,
+    form.sanctionedAmount,
+    form.borrowingInterestRate,
+    form.installmentType,
+    form.installmentFrequency,
+    form.tenureMonths,
+    form.totalInstallments,
+    form.moratoriumMonths,
+    form.firstInstallmentDueDate,
+    form.isOpeningBalance,
+    form.openingDisbursementDate,
+    form.openingOutstandingPrincipal,
+    form.lastInterestPaidDate,
+    manualOverrides.firstDueDate
+  ]);
+
+  // Synchronize non-overridden fields with live auto-calculated values
+  useEffect(() => {
+    setForm((prev) => {
+      let changed = false;
+      const next = { ...prev };
+
+      if (!manualOverrides.firstDueDate && prev.firstInstallmentDueDate !== autoComputedTerms.autoFirstDueDate) {
+        next.firstInstallmentDueDate = autoComputedTerms.autoFirstDueDate;
+        changed = true;
+      }
+      if (!manualOverrides.maturityDate && prev.maturityDate !== autoComputedTerms.autoMaturityDate) {
+        next.maturityDate = autoComputedTerms.autoMaturityDate;
+        changed = true;
+      }
+      if (!manualOverrides.installmentAmount && prev.installmentAmount !== autoComputedTerms.autoInstallmentAmount) {
+        next.installmentAmount = autoComputedTerms.autoInstallmentAmount;
+        changed = true;
+      }
+
+      return changed ? next : prev;
+    });
+  }, [
+    autoComputedTerms.autoFirstDueDate,
+    autoComputedTerms.autoMaturityDate,
+    autoComputedTerms.autoInstallmentAmount,
+    manualOverrides.firstDueDate,
+    manualOverrides.maturityDate,
+    manualOverrides.installmentAmount
+  ]);
 
   const liabilityLedgerOptions = useMemo<SearchableSelectOption[]>(() => {
     return ledgers
@@ -197,19 +379,55 @@ export default function BorrowingAccountOpening({ onNavigate }: BorrowingAccount
       return;
     }
     try {
+      const anchorDisbDate = form.isOpeningBalance
+        ? (form.lastInterestPaidDate || form.openingDisbursementDate || form.sanctionDate)
+        : form.sanctionDate;
+      const customAmt =
+        manualOverrides.installmentAmount && parseFloat(form.installmentAmount || '0') > 0
+          ? parseFloat(form.installmentAmount)
+          : null;
+
       const res = await axios.post('/api/Borrowings/preview-schedule', {
-        principalAmount: principal,
+        principalAmount: roundUpRupee(principal),
         annualInterestRate: parseFloat(form.borrowingInterestRate || '0'),
         installmentType: form.installmentType,
         installmentFrequency: form.installmentFrequency,
         tenureMonths: parseInt(form.tenureMonths || '12', 10),
         totalInstallments: parseInt(form.totalInstallments || '12', 10),
-        moratoriumMonths: parseInt(form.moratoriumMonths || '0', 10),
-        disbursementDate: form.sanctionDate,
+        moratoriumMonths: form.isOpeningBalance ? 0 : parseInt(form.moratoriumMonths || '0', 10),
+        disbursementDate: anchorDisbDate,
         firstInstallmentDueDate: form.firstInstallmentDueDate || null,
-        customInstallmentAmount: parseFloat(form.installmentAmount || '0') > 0 ? parseFloat(form.installmentAmount) : null
+        customInstallmentAmount: customAmt ? roundUpRupee(customAmt) : null
       });
-      setSchedulePreview(res.data);
+      const rawData = res.data || {};
+      const rawRows: any[] = Array.isArray(rawData.schedules) ? rawData.schedules : [];
+      let remOpen = roundUpRupee(principal);
+      const normalizedRows = rawRows.map((row, idx) => {
+        const isLast = idx === rawRows.length - 1;
+        const openPrin = remOpen;
+        const prinDue = isLast ? remOpen : Math.min(remOpen, roundUpRupee(Number(row.principalDue || 0)));
+        const intDue = roundUpRupee(Number(row.interestDue || 0));
+        const totalInst = prinDue + intDue;
+        remOpen = Math.max(0, remOpen - prinDue);
+        return {
+          ...row,
+          openingPrincipal: openPrin,
+          principalDue: prinDue,
+          interestDue: intDue,
+          totalInstallmentAmount: totalInst,
+          closingPrincipal: remOpen
+        };
+      });
+      const totPrin = normalizedRows.reduce((s, r) => s + r.principalDue, 0);
+      const totInt = normalizedRows.reduce((s, r) => s + r.interestDue, 0);
+      setSchedulePreview({
+        ...rawData,
+        firstInstallmentAmount: normalizedRows[0]?.totalInstallmentAmount ?? 0,
+        totalPrincipal: totPrin,
+        totalInterest: totInt,
+        totalPayable: totPrin + totInt,
+        schedules: normalizedRows
+      });
     } catch (err: any) {
       toast.error(err.response?.data || 'हप्ता वेळापत्रक तयार करताना त्रुटी आली.');
     }
@@ -251,6 +469,21 @@ export default function BorrowingAccountOpening({ onNavigate }: BorrowingAccount
       toast.error('कृपया मंजूर कर्ज रक्कम प्रविष्ट करा.');
       return;
     }
+    if (form.borrowingType === 'FD_AGAINST_LOAN') {
+      if (!form.pledgedInvestmentAccountID) {
+        toast.error('FD तारण बाह्य कर्जासाठी कृपया संस्थेची सक्रिय गुंतवणूक FD पावती निवडा.');
+        return;
+      }
+      const selFd = investmentAccounts.find((i) => String(i.investmentAccountID) === String(form.pledgedInvestmentAccountID));
+      if (selFd && parseFloat(form.sanctionedAmount || '0') > Number(selFd.principalAmount || 0) + 0.01) {
+        toast.error(`मंजूर रक्कम ही तारण गुंतवणूक FD मुद्दलापेक्षा (₹${fmtAmt(selFd.principalAmount)}) जास्त असू शकत नाही.`);
+        return;
+      }
+    }
+    if (form.isOpeningBalance && parseFloat(form.openingOutstandingPrincipal || '0') <= 0) {
+      toast.error('जूने चालू बाह्य कर्ज (OB) जतन करण्यासाठी आजची देणे मुद्दल बाकी प्रविष्ट करा.');
+      return;
+    }
     if (!form.borrowingLiabilityLedgerID || !form.interestExpenseLedgerID) {
       toast.error('कृपया देणे कर्ज मुद्दल लेजर आणि व्याज खर्च लेजर निवडा.');
       return;
@@ -272,7 +505,7 @@ export default function BorrowingAccountOpening({ onNavigate }: BorrowingAccount
         sanctionedAmount: parseFloat(form.sanctionedAmount || '0'),
         borrowingInterestRate: parseFloat(form.borrowingInterestRate || '0'),
         penalInterestRate: parseFloat(form.penalInterestRate || '0'),
-        interestCalculationMethod: 'Reducing',
+        interestCalculationMethod: form.installmentType === 'Flat' ? 'Flat' : 'Reducing',
         installmentType: form.installmentType,
         installmentFrequency: form.installmentFrequency,
         tenureMonths: parseInt(form.tenureMonths || '12', 10),
@@ -302,6 +535,11 @@ export default function BorrowingAccountOpening({ onNavigate }: BorrowingAccount
       }
 
       setSchedulePreview(null);
+      setManualOverrides({
+        firstDueDate: false,
+        maturityDate: false,
+        installmentAmount: false
+      });
       setForm((prev) => ({
         ...prev,
         externalLoanAccountNo: '',
@@ -324,6 +562,11 @@ export default function BorrowingAccountOpening({ onNavigate }: BorrowingAccount
 
   const handleEdit = (b: any) => {
     setEditId(b.borrowingID);
+    setManualOverrides({
+      firstDueDate: Boolean(b.firstInstallmentDueDate),
+      maturityDate: Boolean(b.maturityDate),
+      installmentAmount: Number(b.installmentAmount || 0) > 0
+    });
     setForm((prev) => ({
       ...prev,
       lenderInstitutionID: b.lenderInstitutionID ? String(b.lenderInstitutionID) : '',
@@ -349,9 +592,26 @@ export default function BorrowingAccountOpening({ onNavigate }: BorrowingAccount
       interestExpenseLedgerID: String(b.interestExpenseLedgerID || ''),
       processingChargesLedgerID: b.processingChargesLedgerID ? String(b.processingChargesLedgerID) : '',
       purposeOrLinkedLoansNote: b.purposeOrLinkedLoansNote || '',
-      remarks: b.remarks || ''
+      remarks: b.remarks || '',
+      isOpeningBalance: Boolean(b.isOpeningBalance),
+      openingDisbursementDate: b.disbursementDate ? b.disbursementDate.split('T')[0] : activeBizDate,
+      openingDisbursedAmount: b.isOpeningBalance ? String(b.disbursedAmount || b.sanctionedAmount || '') : '',
+      openingOutstandingPrincipal: b.isOpeningBalance
+        ? String(b.openingOutstandingPrincipal ?? b.outstandingPrincipal ?? '')
+        : '',
+      lastInterestPaidDate: b.lastInterestPaidDate ? b.lastInterestPaidDate.split('T')[0] : activeBizDate
     }));
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleSyncObToGl = async () => {
+    try {
+      const res = await axios.post('/api/Borrowings/sync-opening-balances');
+      toast.success(res.data?.message || 'आरंभिक शिल्लक GL सोबत सिंक झाली!');
+    } catch (err: any) {
+      const msg = err?.response?.data?.message || err?.response?.data || 'OB सिंक करताना त्रुटी आली.';
+      toast.error(typeof msg === 'string' ? msg : 'OB सिंक करताना त्रुटी आली.');
+    }
   };
 
   const handleDelete = async (b: any) => {
@@ -505,18 +765,27 @@ export default function BorrowingAccountOpening({ onNavigate }: BorrowingAccount
 
         {form.borrowingType === 'FD_AGAINST_LOAN' && (
           <div className="p-2.5 bg-amber-50 border border-amber-200 rounded">
-            <label className="block font-bold text-[#4A1410] mb-0.5">तारण ठेवलेली संस्थेची मुदत ठेव पावती निवडा (Sanstha Investment FD)</label>
+            <label className="block font-bold text-[#4A1410] mb-0.5">तारण ठेवलेली संस्थेची मुदत ठेव पावती निवडा (Sanstha Investment FD) *</label>
             <select
+              required
               value={form.pledgedInvestmentAccountID}
               onChange={(e) => setForm((p) => ({ ...p, pledgedInvestmentAccountID: e.target.value }))}
               className="w-full border border-amber-300 rounded px-2 py-1.5 bg-white font-semibold"
             >
               <option value="">-- सक्रिय गुंतवणूक FD निवडा --</option>
-              {investmentAccounts.map((inv) => (
-                <option key={inv.investmentAccountID} value={inv.investmentAccountID}>
-                  {inv.investmentNo} — {inv.institutionName} (पावती: {inv.depositReceiptNo || '-'}, रक्कम: ₹{fmtAmt(inv.principalAmount)})
-                </option>
-              ))}
+              {investmentAccounts.map((inv) => {
+                const lockedByOther = Boolean(inv.isPledged && inv.pledgedBorrowingID !== editId);
+                return (
+                  <option
+                    key={inv.investmentAccountID}
+                    value={inv.investmentAccountID}
+                    disabled={lockedByOther}
+                  >
+                    {inv.investmentNo} — {inv.institutionName} (पावती: {inv.depositReceiptNo || '-'}, मुद्दल: ₹{fmtAmt(inv.principalAmount)})
+                    {lockedByOther ? ` [तारण: ${inv.pledgedBorrowingNo}]` : ''}
+                  </option>
+                );
+              })}
             </select>
           </div>
         )}
@@ -606,32 +875,98 @@ export default function BorrowingAccountOpening({ onNavigate }: BorrowingAccount
           </div>
 
           <div>
-            <label className="block font-bold text-slate-700 mb-0.5">पहिला हप्ता दिनांक</label>
+            <div className="flex items-center justify-between mb-0.5">
+              <label className="font-bold text-slate-700">पहिला हप्ता दिनांक</label>
+              {manualOverrides.firstDueDate ? (
+                <button
+                  type="button"
+                  onClick={() => setManualOverrides((m) => ({ ...m, firstDueDate: false }))}
+                  className="text-[10px] font-bold text-amber-800 bg-amber-100 hover:bg-amber-200 border border-amber-300 px-1.5 py-0.2 rounded flex items-center gap-0.5 cursor-pointer"
+                  title="स्वयंचलित तारखेवर परत आणा"
+                >
+                  <RotateCcw size={9} /> Auto
+                </button>
+              ) : (
+                <span className="text-[9.5px] font-bold text-emerald-800 bg-emerald-100 border border-emerald-200 px-1.5 rounded">
+                  Auto
+                </span>
+              )}
+            </div>
             <CbsDateInput
               value={form.firstInstallmentDueDate}
-              onChange={(e) => setForm((p) => ({ ...p, firstInstallmentDueDate: e.target.value }))}
+              onChange={(e) => {
+                const val = e.target.value;
+                setManualOverrides((m) => ({ ...m, firstDueDate: Boolean(val) }));
+                setForm((p) => ({ ...p, firstInstallmentDueDate: val }));
+              }}
               className="w-full border border-slate-300 rounded px-2 py-1 font-mono bg-white"
             />
           </div>
 
           <div>
-            <label className="block font-bold text-slate-700 mb-0.5">अंतिम मुदत दिनांक</label>
+            <div className="flex items-center justify-between mb-0.5">
+              <label className="font-bold text-slate-700">अंतिम मुदत दिनांक</label>
+              {manualOverrides.maturityDate ? (
+                <button
+                  type="button"
+                  onClick={() => setManualOverrides((m) => ({ ...m, maturityDate: false }))}
+                  className="text-[10px] font-bold text-amber-800 bg-amber-100 hover:bg-amber-200 border border-amber-300 px-1.5 py-0.2 rounded flex items-center gap-0.5 cursor-pointer"
+                  title="स्वयंचलित अंतिम मुदत तारखेवर परत आणा"
+                >
+                  <RotateCcw size={9} /> Auto
+                </button>
+              ) : (
+                <span className="text-[9.5px] font-bold text-emerald-800 bg-emerald-100 border border-emerald-200 px-1.5 rounded">
+                  Auto
+                </span>
+              )}
+            </div>
             <CbsDateInput
               value={form.maturityDate}
-              onChange={(e) => setForm((p) => ({ ...p, maturityDate: e.target.value }))}
+              onChange={(e) => {
+                const val = e.target.value;
+                setManualOverrides((m) => ({ ...m, maturityDate: Boolean(val) }));
+                setForm((p) => ({ ...p, maturityDate: val }));
+              }}
               className="w-full border border-slate-300 rounded px-2 py-1 font-mono bg-white"
             />
           </div>
 
           <div>
-            <label className="block font-bold text-slate-700 mb-0.5">ऐच्छिक हप्ता रक्कम (₹)</label>
+            <div className="flex items-center justify-between mb-0.5">
+              <label className="font-bold text-slate-700">ऐच्छिक हप्ता रक्कम (₹)</label>
+              {manualOverrides.installmentAmount ? (
+                <button
+                  type="button"
+                  onClick={() => setManualOverrides((m) => ({ ...m, installmentAmount: false }))}
+                  className="text-[10px] font-bold text-amber-800 bg-amber-100 hover:bg-amber-200 border border-amber-300 px-1.5 py-0.2 rounded flex items-center gap-0.5 cursor-pointer"
+                  title="स्वयंचलित हप्ता रकमेवर परत आणा"
+                >
+                  <RotateCcw size={9} /> Auto
+                </button>
+              ) : (
+                <span className="text-[9.5px] font-bold text-emerald-800 bg-emerald-100 border border-emerald-200 px-1.5 rounded">
+                  Auto
+                </span>
+              )}
+            </div>
             <input
               type="number"
               step="0.01"
+              min="0"
               value={form.installmentAmount}
-              onChange={(e) => setForm((p) => ({ ...p, installmentAmount: e.target.value }))}
-              placeholder="Auto EMI"
-              className="w-full border border-slate-300 rounded px-2 py-1 font-mono bg-white"
+              onChange={(e) => {
+                const val = e.target.value;
+                setManualOverrides((m) => ({ ...m, installmentAmount: true }));
+                setForm((p) => ({ ...p, installmentAmount: val }));
+              }}
+              onBlur={() => {
+                if (!form.installmentAmount.trim() && autoComputedTerms.autoInstallmentAmount) {
+                  setManualOverrides((m) => ({ ...m, installmentAmount: false }));
+                }
+              }}
+              placeholder={form.borrowingType === 'CASH_CREDIT_OD' ? 'CC/OD साठी लागू नाही' : 'Auto EMI'}
+              className="w-full border border-slate-300 rounded px-2 py-1 font-mono font-bold text-[#5A1A14] bg-white"
             />
           </div>
 
@@ -741,7 +1076,10 @@ export default function BorrowingAccountOpening({ onNavigate }: BorrowingAccount
             {editId && (
               <button
                 type="button"
-                onClick={() => setEditId(null)}
+                onClick={() => {
+                  setEditId(null);
+                  setManualOverrides({ firstDueDate: false, maturityDate: false, installmentAmount: false });
+                }}
                 className="px-4 py-1.5 border border-slate-300 rounded font-bold text-slate-700 cursor-pointer"
               >
                 रद्द करा
@@ -803,9 +1141,20 @@ export default function BorrowingAccountOpening({ onNavigate }: BorrowingAccount
 
       {/* Created Borrowing Accounts Register */}
       <div className="bg-white border border-slate-300 rounded-sm p-3 shadow-2xs space-y-2">
-        <h2 className="font-bold text-xs text-slate-900 border-b pb-1.5">
-          नोंदणीकृत बाह्य कर्ज खाती यादी ({accountsList.length})
-        </h2>
+        <div className="flex items-center justify-between border-b pb-1.5">
+          <h2 className="font-bold text-xs text-slate-900">
+            नोंदणीकृत बाह्य कर्ज खाती यादी ({accountsList.length})
+          </h2>
+          {accountsList.some((x) => x.isOpeningBalance) && (
+            <button
+              type="button"
+              onClick={handleSyncObToGl}
+              className="px-2.5 py-1 rounded bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300 font-bold text-[10.5px] cursor-pointer"
+            >
+              🔄 आरंभिक शिल्लक (OB) तेरीज/GL सोबत सिंक करा
+            </button>
+          )}
+        </div>
         {loading ? (
           <div className="py-6 text-center text-slate-500">लोड होत आहे...</div>
         ) : (
@@ -873,7 +1222,10 @@ export default function BorrowingAccountOpening({ onNavigate }: BorrowingAccount
                         >
                           <Edit2 size={12} />
                         </button>
-                        {b.status === 'Sanctioned' && b.disbursedAmount === 0 && (
+                        {((b.status === 'Sanctioned' && b.disbursedAmount === 0) ||
+                          (b.isOpeningBalance &&
+                            (!b.disbursements || b.disbursements.length === 0) &&
+                            (!b.repayments || b.repayments.length === 0))) && (
                           <button
                             type="button"
                             onClick={() => handleDelete(b)}

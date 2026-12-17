@@ -255,5 +255,133 @@ namespace Bhisi.Api.Helpers
 
             return (false, 0, mode, $"अवैध पेमेंट पद्धत: '{mode}'. कृपया Bank किंवा Cash निवडा.");
         }
+
+        public const string BorrowingObSyncRemark = "बाह्य कर्ज सुरुवातीची शिल्लक सिंक (Dynamic CBS Engine)";
+
+        /// <summary>
+        /// Deterministically reconstructs the immutable 31/03 Opening Balance principal of an
+        /// <see cref="SansthaBorrowing"/> even after subsequent post-01/04 disbursements, repayments, or closure.
+        /// </summary>
+        public static decimal ResolveImmutableOpeningPrincipal(SansthaBorrowing? borrowing)
+        {
+            if (borrowing == null || !borrowing.IsOpeningBalance)
+                return 0m;
+
+            decimal postDisbursed = (borrowing.Disbursements ?? Enumerable.Empty<SansthaBorrowingDisbursement>())
+                .Sum(d => d.GrossDisbursedAmount);
+            decimal postRepaid = (borrowing.Repayments ?? Enumerable.Empty<SansthaBorrowingRepayment>())
+                .Sum(r => r.PrincipalPaid);
+
+            return Math.Max(0m, Math.Round(borrowing.OutstandingPrincipal + postRepaid - postDisbursed, 2, MidpointRounding.AwayFromZero));
+        }
+
+        /// <summary>
+        /// Synchronizes 31/03 Go-Live Opening Balances of <see cref="SansthaBorrowing"/> accounts
+        /// into <see cref="BranchLedgerOpeningBalance"/> (Credit side) for their mapped BorrowingLiabilityLedgerID,
+        /// ensuring 100% Trial Balance (तेरीज), Balance Sheet (ताळेबंद), and GL-SL parity.
+        /// </summary>
+        public static async Task SyncBorrowingOpeningBalancesAsync(
+            AppDbContext db,
+            int? targetBranchId = null,
+            IEnumerable<int>? extraLedgerIds = null,
+            int actorUserId = 1)
+        {
+            int activeFyId = await BranchLedgerBalanceHelper.GetInitialFinancialYearIdAsync(db);
+            if (activeFyId <= 0) return;
+
+            if (await BranchLedgerBalanceHelper.IsOpeningBalanceLockedAsync(db, activeFyId))
+                return;
+
+            var strayRows = await db.BranchLedgerOpeningBalances
+                .Where(b => b.FinancialYearID != activeFyId &&
+                            b.Remarks != null &&
+                            b.Remarks.Contains("बाह्य कर्ज सुरुवातीची शिल्लक"))
+                .ToListAsync();
+            if (strayRows.Count > 0)
+            {
+                db.BranchLedgerOpeningBalances.RemoveRange(strayRows);
+                await db.SaveChangesAsync();
+            }
+
+            var allKnownBorrowingLedgerIds = await db.SansthaBorrowings
+                .AsNoTracking()
+                .Where(b => b.BorrowingLiabilityLedgerID > 0)
+                .Select(b => b.BorrowingLiabilityLedgerID)
+                .Distinct()
+                .ToListAsync();
+
+            if (extraLedgerIds != null)
+            {
+                foreach (int id in extraLedgerIds.Where(x => x > 0))
+                {
+                    if (!allKnownBorrowingLedgerIds.Contains(id))
+                        allKnownBorrowingLedgerIds.Add(id);
+                }
+            }
+
+            if (allKnownBorrowingLedgerIds.Count == 0) return;
+
+            var obQuery = db.SansthaBorrowings
+                .AsNoTracking()
+                .Include(b => b.Disbursements)
+                .Include(b => b.Repayments)
+                .Where(b => b.IsOpeningBalance);
+
+            if (targetBranchId.HasValue && targetBranchId.Value > 0)
+            {
+                obQuery = obQuery.Where(b => b.BranchID == targetBranchId.Value);
+            }
+
+            var obBorrowings = await obQuery.ToListAsync();
+
+            List<int> branchIdsToSync;
+            if (targetBranchId.HasValue && targetBranchId.Value > 0)
+            {
+                branchIdsToSync = new List<int> { targetBranchId.Value };
+            }
+            else
+            {
+                branchIdsToSync = await db.Branches.AsNoTracking().Select(b => b.BranchID).Distinct().ToListAsync();
+                if (branchIdsToSync.Count == 0) branchIdsToSync.Add(1);
+            }
+
+            var targetBalances = new Dictionary<(int BranchId, int LedgerId), decimal>();
+            foreach (int bId in branchIdsToSync)
+            {
+                foreach (int lId in allKnownBorrowingLedgerIds)
+                {
+                    targetBalances[(bId, lId)] = 0m;
+                }
+            }
+
+            foreach (var brw in obBorrowings)
+            {
+                if (brw.BorrowingLiabilityLedgerID <= 0) continue;
+                decimal obPrin = ResolveImmutableOpeningPrincipal(brw);
+                if (obPrin <= 0m) continue;
+
+                int bId = brw.BranchID > 0 ? brw.BranchID : 1;
+                var key = (bId, brw.BorrowingLiabilityLedgerID);
+                targetBalances[key] = targetBalances.GetValueOrDefault(key, 0m) + obPrin;
+            }
+
+            foreach (var kvp in targetBalances)
+            {
+                decimal neededCr = Math.Round(kvp.Value, 2, MidpointRounding.AwayFromZero);
+                await BranchLedgerBalanceHelper.SetBranchLedgerOpeningBalanceAsync(
+                    db,
+                    kvp.Key.BranchId,
+                    kvp.Key.LedgerId,
+                    neededCr,
+                    "Cr",
+                    BorrowingObSyncRemark,
+                    activeFyId,
+                    createdBy: actorUserId > 0 ? actorUserId : 1,
+                    throwIfLocked: false,
+                    preserveManualWhenZero: neededCr == 0m);
+            }
+
+            await db.SaveChangesAsync();
+        }
     }
 }

@@ -5,7 +5,10 @@ import {
   ArrowDownCircle,
   Search,
   Scale,
-  CheckCircle2
+  CheckCircle2,
+  AlertTriangle,
+  Printer,
+  X
 } from 'lucide-react';
 import SearchableSelect, { SearchableSelectOption } from './SearchableSelect';
 import BankLedgerSelect from './common/BankLedgerSelect';
@@ -36,7 +39,11 @@ export default function BorrowingDisbursementMaster({ onNavigate }: BorrowingDis
   const [submitting, setSubmitting] = useState(false);
 
   const [packetSearch, setPacketSearch] = useState('');
-  const [selectedPacketLoans, setSelectedPacketLoans] = useState<Record<number, { selected: boolean; receiptNo: string }>>({});
+  const [selectedPacketLoans, setSelectedPacketLoans] = useState<
+    Record<number, { selected: boolean; receiptNo: string; allocatedAmount?: string }>
+  >({});
+  const [sansthaName, setSansthaName] = useState('पतसंस्था मर्यादित');
+  const [printDisb, setPrintDisb] = useState<any | null>(null);
 
   const [form, setForm] = useState({
     disbursementDate: activeBizDate,
@@ -53,6 +60,13 @@ export default function BorrowingDisbursementMaster({ onNavigate }: BorrowingDis
   });
 
   useEffect(() => {
+    axios
+      .get('/api/SansthaDetails')
+      .then((r) => {
+        const row = Array.isArray(r.data) ? r.data[0] : r.data;
+        if (row?.sansthaName) setSansthaName(row.sansthaName);
+      })
+      .catch(() => {});
     loadAll();
   }, []);
 
@@ -140,6 +154,11 @@ export default function BorrowingDisbursementMaster({ onNavigate }: BorrowingDis
     [eligiblePackets, selectedPacketLoans]
   );
 
+  const totalSelectedValuation = useMemo(
+    () => selectedPacketsList.reduce((s, p) => s + Number(p.totalValuationAmount || 0), 0),
+    [selectedPacketsList]
+  );
+
   const filteredPackets = useMemo(() => {
     const q = packetSearch.trim().toLowerCase();
     if (!q) return eligiblePackets;
@@ -194,17 +213,28 @@ export default function BorrowingDisbursementMaster({ onNavigate }: BorrowingDis
         remarks: form.remarks,
         goldPledges: selectedPacketsList.map((p) => ({
           loanAccountID: p.loanAccountID,
-          allocatedBorrowedAmount: 0,
+          allocatedBorrowedAmount: parseFloat(selectedPacketLoans[p.loanAccountID]?.allocatedAmount || '0') || 0,
           lenderPledgeReceiptNo: selectedPacketLoans[p.loanAccountID]?.receiptNo || ''
         }))
       });
 
       toast.success(res.data?.message || 'कर्ज रक्कम उचल यशस्वी!');
-      if (onNavigate) {
-        onNavigate('borrowing-repayment', { borrowingId: selectedAccount.borrowingID });
-      } else {
-        await loadAll();
-      }
+      setPrintDisb({
+        disbursementNo: res.data?.disbursementNo || 'DSB-NEW',
+        voucherNo: res.data?.voucherNo || '',
+        disbursementDate: form.disbursementDate,
+        grossDisbursedAmount: grossAmt,
+        processingFeeDeducted: procFee,
+        otherDeductionsAmount: otherDed,
+        netReceivedAmount: netReceived,
+        paymentMode: form.paymentMode,
+        referenceNo: form.referenceNo,
+        remarks: form.remarks,
+        borrowingNo: selectedAccount.borrowingNo,
+        lenderName: selectedAccount.lenderName,
+        externalLoanAccountNo: selectedAccount.externalLoanAccountNo
+      });
+      await loadAll();
     } catch (err: any) {
       toast.error(typeof err.response?.data === 'string' ? err.response.data : 'उचल सेव्ह करताना त्रुटी आली.');
     } finally {
@@ -214,6 +244,7 @@ export default function BorrowingDisbursementMaster({ onNavigate }: BorrowingDis
 
   return (
     <div className="p-3 max-w-7xl mx-auto space-y-3 font-sans text-xs">
+      <div className={printDisb ? 'print:hidden space-y-3' : 'space-y-3'}>
       {/* Header */}
       <div className="bg-primary px-3.5 py-2.5 text-white rounded-sm shadow-sm flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
@@ -390,9 +421,17 @@ export default function BorrowingDisbursementMaster({ onNavigate }: BorrowingDis
             {/* Gold Packet Re-pledge Selector for GOLD_REPLEDGE */}
             {selectedAccount.borrowingType === 'GOLD_REPLEDGE' && (
               <div className="border border-purple-300 rounded p-3 bg-purple-50/30 space-y-2">
+                {selectedPacketsList.length > 0 && totalSelectedValuation > 0 && grossAmt > totalSelectedValuation && (
+                  <div className="p-2 bg-amber-50 border border-amber-300 rounded flex items-center gap-2 text-amber-950 font-bold text-[11px]">
+                    <AlertTriangle size={14} className="text-amber-600 shrink-0" />
+                    <span>
+                      LTV सूचना: उचल रक्कम (₹{fmtAmt(grossAmt)}) ही निवडलेल्या सोने पाकिटांच्या एकूण मूल्यांकनापेक्षा (₹{fmtAmt(totalSelectedValuation)}) जास्त आहे!
+                    </span>
+                  </div>
+                )}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="font-bold text-purple-950">
-                    🏅 पुनर्गहाण ठेवण्यासाठी पात्र ग्राहक सोने तारण पाकिटे निवडा ({selectedPacketsList.length} निवडली | एकूण वजन: {fmtWt(selectedPacketsList.reduce((s, x) => s + Number(x.totalNetWeight || 0), 0))}g)
+                    🏅 पुनर्गहाण ठेवण्यासाठी पात्र ग्राहक सोने तारण पाकिटे निवडा ({selectedPacketsList.length} निवडली | वजन: {fmtWt(selectedPacketsList.reduce((s, x) => s + Number(x.totalNetWeight || 0), 0))}g | मूल्यांकन: ₹{fmtAmt(totalSelectedValuation)})
                   </div>
                   <div className="relative w-64">
                     <Search size={13} className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-400" />
@@ -416,6 +455,7 @@ export default function BorrowingDisbursementMaster({ onNavigate }: BorrowingDis
                         <th className="border px-2 py-1 text-right">निव्वळ वजन</th>
                         <th className="border px-2 py-1 text-right">मूल्यांकन</th>
                         <th className="border px-2 py-1 text-center">मार्जिन (Spread)</th>
+                        <th className="border px-2 py-1 text-right">वाटप रक्कम (ऐच्छिक ₹)</th>
                         <th className="border px-2 py-1 text-left">बाह्य तारण पावती क्र.</th>
                       </tr>
                     </thead>
@@ -423,6 +463,10 @@ export default function BorrowingDisbursementMaster({ onNavigate }: BorrowingDis
                       {filteredPackets.map((pkt) => {
                         const isSel = Boolean(selectedPacketLoans[pkt.loanAccountID]?.selected);
                         const spread = Math.round((Number(pkt.customerInterestRate || 0) - Number(selectedAccount.borrowingInterestRate || 0)) * 100) / 100;
+                        const autoPropShare =
+                          isSel && totalSelectedValuation > 0 && grossAmt > 0
+                            ? Math.round((grossAmt * (Number(pkt.totalValuationAmount || 0) / totalSelectedValuation)) * 100) / 100
+                            : 0;
                         return (
                           <tr key={pkt.loanAccountID} className={isSel ? 'bg-purple-50' : 'hover:bg-slate-50'}>
                             <td className="border px-2 py-1 text-center">
@@ -434,7 +478,8 @@ export default function BorrowingDisbursementMaster({ onNavigate }: BorrowingDis
                                     ...prev,
                                     [pkt.loanAccountID]: {
                                       selected: e.target.checked,
-                                      receiptNo: prev[pkt.loanAccountID]?.receiptNo || ''
+                                      receiptNo: prev[pkt.loanAccountID]?.receiptNo || '',
+                                      allocatedAmount: prev[pkt.loanAccountID]?.allocatedAmount || ''
                                     }
                                   }))
                                 }
@@ -452,13 +497,38 @@ export default function BorrowingDisbursementMaster({ onNavigate }: BorrowingDis
                             </td>
                             <td className="border px-2 py-1">
                               <input
+                                type="number"
+                                step="0.01"
+                                min="0"
+                                disabled={!isSel}
+                                value={selectedPacketLoans[pkt.loanAccountID]?.allocatedAmount || ''}
+                                onChange={(e) =>
+                                  setSelectedPacketLoans((prev) => ({
+                                    ...prev,
+                                    [pkt.loanAccountID]: {
+                                      selected: true,
+                                      receiptNo: prev[pkt.loanAccountID]?.receiptNo || '',
+                                      allocatedAmount: e.target.value
+                                    }
+                                  }))
+                                }
+                                placeholder={isSel && autoPropShare > 0 ? `Auto ₹${fmtAmt(autoPropShare)}` : 'Auto'}
+                                className="w-28 border border-slate-300 rounded px-1.5 py-0.5 text-[10.5px] text-right font-mono"
+                              />
+                            </td>
+                            <td className="border px-2 py-1">
+                              <input
                                 type="text"
                                 disabled={!isSel}
                                 value={selectedPacketLoans[pkt.loanAccountID]?.receiptNo || ''}
                                 onChange={(e) =>
                                   setSelectedPacketLoans((prev) => ({
                                     ...prev,
-                                    [pkt.loanAccountID]: { selected: true, receiptNo: e.target.value }
+                                    [pkt.loanAccountID]: {
+                                      selected: true,
+                                      receiptNo: e.target.value,
+                                      allocatedAmount: prev[pkt.loanAccountID]?.allocatedAmount || ''
+                                    }
                                   }))
                                 }
                                 placeholder="पावती क्र."
@@ -530,6 +600,149 @@ export default function BorrowingDisbursementMaster({ onNavigate }: BorrowingDis
           </>
         )}
       </form>
+
+      {/* Past Disbursements History Table */}
+      {selectedAccount && (selectedAccount.disbursements || []).length > 0 && (
+        <div className="bg-white border border-slate-300 rounded-sm p-3 shadow-2xs space-y-2">
+          <div className="flex items-center justify-between border-b pb-1.5">
+            <h3 className="font-bold text-xs text-slate-900">
+              📜 या खात्यावरील नोंदवलेले निधी उचल व्यवहार ({selectedAccount.disbursements.length})
+            </h3>
+            {onNavigate && (
+              <button
+                type="button"
+                onClick={() => onNavigate('borrowing-repayment', { borrowingId: selectedAccount.borrowingID })}
+                className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10.5px] cursor-pointer"
+              >
+                पुढील टप्पा: ३. हप्ता भरणा →
+              </button>
+            )}
+          </div>
+          <div className="overflow-x-auto">
+            <table className="min-w-full border-collapse text-[11px] leading-tight">
+              <thead className="bg-[#5A1A14] text-amber-50">
+                <tr>
+                  <th className="px-2 py-1.5 text-left">उचल क्र.</th>
+                  <th className="px-2 py-1.5 text-center">दिनांक</th>
+                  <th className="px-2 py-1.5 text-right">एकूण उचल (₹)</th>
+                  <th className="px-2 py-1.5 text-right">कपात (₹)</th>
+                  <th className="px-2 py-1.5 text-right">निव्वळ जमा (₹)</th>
+                  <th className="px-2 py-1.5 text-left">व्हाउचर व स्थिती</th>
+                  <th className="px-2 py-1.5 text-center">पावती</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-amber-100">
+                {selectedAccount.disbursements.map((d: any) => (
+                  <tr key={d.borrowingDisbursementID} className="hover:bg-slate-50">
+                    <td className="px-2 py-1 font-mono font-bold text-primary">{d.disbursementNo}</td>
+                    <td className="px-2 py-1 text-center font-mono">{new Date(d.disbursementDate).toLocaleDateString('en-GB')}</td>
+                    <td className="px-2 py-1 text-right font-mono font-bold">₹{fmtAmt(d.grossDisbursedAmount)}</td>
+                    <td className="px-2 py-1 text-right font-mono text-rose-700">
+                      ₹{fmtAmt(Number(d.processingFeeDeducted || 0) + Number(d.otherDeductionsAmount || 0))}
+                    </td>
+                    <td className="px-2 py-1 text-right font-mono font-bold text-emerald-700">₹{fmtAmt(d.netReceivedAmount)}</td>
+                    <td className="px-2 py-1">
+                      <span className="font-mono font-semibold">{d.voucherNo}</span>{' '}
+                      <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                        d.voucherStatus === 'Approved' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900'
+                      }`}>
+                        {d.voucherStatus || 'Pending'}
+                      </span>
+                    </td>
+                    <td className="px-2 py-1 text-center">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPrintDisb({
+                            ...d,
+                            borrowingNo: selectedAccount.borrowingNo,
+                            lenderName: selectedAccount.lenderName,
+                            externalLoanAccountNo: selectedAccount.externalLoanAccountNo
+                          })
+                        }
+                        className="px-2 py-0.5 bg-slate-100 hover:bg-slate-200 rounded font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Printer size={11} /> प्रिंट
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+      </div>
+
+      {/* Printable Disbursement Advice Modal (Clean Isolated Print) */}
+      {printDisb && (
+        <div className="fixed inset-0 z-50 bg-black/50 print:static print:bg-transparent flex items-center justify-center p-4 print:p-0">
+          <div className="bg-white rounded-sm shadow-2xl print:shadow-none max-w-xl w-full overflow-hidden border border-slate-300 print:border-slate-800">
+            <div className="px-4 py-2.5 bg-[#5A1A14] text-white flex items-center justify-between print:hidden">
+              <span className="text-xs font-bold">बाह्य कर्ज निधी प्राप्ती अ‍ॅडव्हाईस (Disbursement Advice)</span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="px-3 py-1 bg-emerald-500 hover:bg-emerald-600 text-white rounded text-xs font-bold flex items-center gap-1 cursor-pointer"
+                >
+                  <Printer size={13} /> प्रिंट करा
+                </button>
+                <button type="button" onClick={() => setPrintDisb(null)} className="text-amber-100 hover:text-white cursor-pointer">
+                  <X size={15} />
+                </button>
+              </div>
+            </div>
+            <div className="p-5 space-y-3 text-xs text-slate-900">
+              <div className="text-center border-b-2 border-slate-800 pb-2">
+                <div className="text-base font-black">{sansthaName}</div>
+                <div className="text-xs font-bold text-slate-600">बाह्य बँक / पतसंस्था कर्ज उचल जमा व्हाउचर (Borrowing Disbursement Advice)</div>
+              </div>
+              <div className="grid grid-cols-2 gap-2 bg-slate-50 p-2.5 rounded border border-slate-300">
+                <div><strong>उचल क्र.:</strong> {printDisb.disbursementNo}</div>
+                <div><strong>दिनांक:</strong> {new Date(printDisb.disbursementDate).toLocaleDateString('en-GB')}</div>
+                <div><strong>संस्था कर्ज क्र.:</strong> {printDisb.borrowingNo}</div>
+                <div><strong>व्हाउचर क्र.:</strong> {printDisb.voucherNo || '—'}</div>
+                <div className="col-span-2">
+                  <strong>बँक / पतसंस्था:</strong> {printDisb.lenderName}{' '}
+                  {printDisb.externalLoanAccountNo ? `(A/c: ${printDisb.externalLoanAccountNo})` : ''}
+                </div>
+              </div>
+              <table className="w-full border border-slate-400 text-[11px] border-collapse">
+                <thead className="bg-[#5A1A14] text-amber-50">
+                  <tr>
+                    <th className="border px-2 py-1.5 text-left">तपशील</th>
+                    <th className="border px-2 py-1.5 text-right">रक्कम (₹)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td className="border px-2 py-1">मंजूर खात्यातून एकूण उचल (Gross Disbursed)</td>
+                    <td className="border px-2 py-1 text-right font-mono font-bold">₹{fmtAmt(printDisb.grossDisbursedAmount)}</td>
+                  </tr>
+                  {(Number(printDisb.processingFeeDeducted || 0) + Number(printDisb.otherDeductionsAmount || 0)) > 0 && (
+                    <tr>
+                      <td className="border px-2 py-1 text-rose-700">वजा: प्रोसेसिंग फी व बँक कपात</td>
+                      <td className="border px-2 py-1 text-right font-mono text-rose-700">
+                        - ₹{fmtAmt(Number(printDisb.processingFeeDeducted || 0) + Number(printDisb.otherDeductionsAmount || 0))}
+                      </td>
+                    </tr>
+                  )}
+                  <tr className="bg-slate-100 font-black">
+                    <td className="border px-2 py-1">निव्वळ जमा रक्कम (Net Received via {printDisb.paymentMode})</td>
+                    <td className="border px-2 py-1 text-right font-mono text-sm">₹{fmtAmt(printDisb.netReceivedAmount)}</td>
+                  </tr>
+                </tbody>
+              </table>
+              <div className="pt-6 grid grid-cols-3 text-center text-[11px] font-semibold text-slate-700">
+                <div>तयार करणार (Maker)</div>
+                <div>तपासणार (Accountant)</div>
+                <div>शाखा व्यवस्थापक (Manager)</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

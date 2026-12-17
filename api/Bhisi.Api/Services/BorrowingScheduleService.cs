@@ -21,6 +21,17 @@ namespace Bhisi.Api.Services
 
     public static class BorrowingScheduleService
     {
+        /// <summary>
+        /// Rounds any positive rupee amount UP to the next whole rupee (0 decimals),
+        /// avoiding floating-point boundary artifacts (e.g., 10000.0000001 -> 10000, 917.26 -> 918).
+        /// </summary>
+        public static decimal RoundUpRupee(decimal value)
+        {
+            if (value <= 0m) return 0m;
+            decimal clean = Math.Round(value, 6, MidpointRounding.AwayFromZero);
+            return Math.Ceiling(clean);
+        }
+
         public static int ResolveStepMonths(string? frequency, int tenureMonths)
         {
             string f = (frequency ?? "Monthly").Trim();
@@ -38,7 +49,7 @@ namespace Bhisi.Api.Services
             if (input == null || input.PrincipalAmount <= 0m)
                 return list;
 
-            decimal P = Math.Round(input.PrincipalAmount, 2, MidpointRounding.AwayFromZero);
+            decimal P = RoundUpRupee(input.PrincipalAmount);
             decimal annualRate = Math.Max(0m, input.AnnualInterestRate);
             int tenureMonths = input.TenureMonths > 0 ? input.TenureMonths : 12;
             int moratorium = Math.Max(0, input.MoratoriumMonths);
@@ -56,11 +67,11 @@ namespace Bhisi.Api.Services
                 ? input.FirstInstallmentDueDate.Value.Date
                 : disbDate.AddMonths(moratorium + stepMonths);
 
-            // 1. Single Maturity Bullet (Principal + Full Tenure Interest at Maturity)
+            // 1. Single Maturity Bullet (Principal + Full Tenure Interest at Maturity — Rounded Up)
             if (isSingleBullet && n == 1)
             {
                 int days = Math.Max(1, (currentDueDate - disbDate).Days);
-                decimal totalInt = Math.Round((P * annualRate * days) / 36500m, 2, MidpointRounding.AwayFromZero);
+                decimal totalInt = RoundUpRupee((P * annualRate * days) / 36500m);
                 list.Add(new SansthaBorrowingInstallmentSchedule
                 {
                     InstallmentNo = 1,
@@ -68,21 +79,21 @@ namespace Bhisi.Api.Services
                     OpeningPrincipal = P,
                     PrincipalDue = P,
                     InterestDue = totalInt,
-                    TotalInstallmentAmount = Math.Round(P + totalInt, 2, MidpointRounding.AwayFromZero),
+                    TotalInstallmentAmount = P + totalInt,
                     ClosingPrincipal = 0m,
                     Status = "Pending"
                 });
                 return list;
             }
 
-            // 2. Periodic Interest-Only + Bullet Principal on Last Installment
+            // 2. Periodic Interest-Only + Bullet Principal on Last Installment (Rounded Up)
             if (instType.Equals("Bullet", StringComparison.OrdinalIgnoreCase) || instType.Contains("Bullet"))
             {
                 DateTime prevDate = disbDate;
                 for (int i = 1; i <= n; i++)
                 {
                     int days = Math.Max(1, (currentDueDate - prevDate).Days);
-                    decimal interest = Math.Round((P * annualRate * days) / 36500m, 2, MidpointRounding.AwayFromZero);
+                    decimal interest = RoundUpRupee((P * annualRate * days) / 36500m);
                     decimal prin = (i == n) ? P : 0m;
                     decimal closeBal = Math.Max(0m, P - prin);
 
@@ -93,7 +104,7 @@ namespace Bhisi.Api.Services
                         OpeningPrincipal = P,
                         PrincipalDue = prin,
                         InterestDue = interest,
-                        TotalInstallmentAmount = Math.Round(prin + interest, 2, MidpointRounding.AwayFromZero),
+                        TotalInstallmentAmount = prin + interest,
                         ClosingPrincipal = closeBal,
                         Status = "Pending"
                     });
@@ -104,22 +115,22 @@ namespace Bhisi.Api.Services
                 return list;
             }
 
-            // 3. Flat Rate Schedule
+            // 3. Flat Rate Schedule (All Amounts Rounded Up to Whole Rupees)
             if (instType.Equals("Flat", StringComparison.OrdinalIgnoreCase) || instType.Contains("फ्लॅट"))
             {
-                decimal totalInterest = Math.Round((P * annualRate * (tenureMonths / 12m)) / 100m, 2, MidpointRounding.AwayFromZero);
-                decimal prinPerInst = Math.Round(P / n, 2, MidpointRounding.AwayFromZero);
-                decimal intPerInst = Math.Round(totalInterest / n, 2, MidpointRounding.AwayFromZero);
+                decimal totalInterest = RoundUpRupee((P * annualRate * (tenureMonths / 12m)) / 100m);
+                decimal prinPerInst = RoundUpRupee(P / n);
+                decimal intPerInst = RoundUpRupee(totalInterest / n);
                 decimal remPrin = P;
                 decimal remInt = totalInterest;
 
                 for (int i = 1; i <= n; i++)
                 {
-                    decimal curPrin = (i == n) ? remPrin : Math.Min(remPrin, prinPerInst);
-                    decimal curInt = (i == n) ? remInt : Math.Min(remInt, intPerInst);
+                    decimal curPrin = (i == n || remPrin <= prinPerInst) ? remPrin : prinPerInst;
+                    decimal curInt = (i == n || remInt <= intPerInst) ? remInt : intPerInst;
                     decimal openBal = remPrin;
-                    remPrin = Math.Max(0m, Math.Round(remPrin - curPrin, 2, MidpointRounding.AwayFromZero));
-                    remInt = Math.Max(0m, Math.Round(remInt - curInt, 2, MidpointRounding.AwayFromZero));
+                    remPrin = Math.Max(0m, remPrin - curPrin);
+                    remInt = Math.Max(0m, remInt - curInt);
 
                     list.Add(new SansthaBorrowingInstallmentSchedule
                     {
@@ -128,22 +139,23 @@ namespace Bhisi.Api.Services
                         OpeningPrincipal = openBal,
                         PrincipalDue = curPrin,
                         InterestDue = curInt,
-                        TotalInstallmentAmount = Math.Round(curPrin + curInt, 2, MidpointRounding.AwayFromZero),
+                        TotalInstallmentAmount = curPrin + curInt,
                         ClosingPrincipal = remPrin,
                         Status = "Pending"
                     });
 
+                    if (remPrin <= 0m && remInt <= 0m) break;
                     currentDueDate = currentDueDate.AddMonths(stepMonths);
                 }
                 return list;
             }
 
-            // 4. Equal Principal + Reducing Balance Interest (समान मुद्दल + घटते व्याज)
+            // 4. Equal Principal + Reducing Balance Interest (समान मुद्दल + घटते व्याज — Rounded Up)
             if (instType.Equals("EqualPrincipal", StringComparison.OrdinalIgnoreCase) || instType.Contains("मुद्दल"))
             {
                 decimal fixedPrin = input.CustomInstallmentAmount.HasValue && input.CustomInstallmentAmount.Value > 0m && input.CustomInstallmentAmount.Value < P
-                    ? Math.Round(input.CustomInstallmentAmount.Value, 2, MidpointRounding.AwayFromZero)
-                    : Math.Round(P / n, 2, MidpointRounding.AwayFromZero);
+                    ? RoundUpRupee(input.CustomInstallmentAmount.Value)
+                    : RoundUpRupee(P / n);
 
                 decimal bal = P;
                 DateTime prevDate = disbDate;
@@ -151,10 +163,10 @@ namespace Bhisi.Api.Services
                 for (int i = 1; i <= n; i++)
                 {
                     int days = Math.Max(1, (currentDueDate - prevDate).Days);
-                    decimal interest = Math.Round((bal * annualRate * days) / 36500m, 2, MidpointRounding.AwayFromZero);
+                    decimal interest = RoundUpRupee((bal * annualRate * days) / 36500m);
                     decimal curPrin = (i == n || bal <= fixedPrin) ? bal : fixedPrin;
                     decimal openBal = bal;
-                    bal = Math.Max(0m, Math.Round(bal - curPrin, 2, MidpointRounding.AwayFromZero));
+                    bal = Math.Max(0m, bal - curPrin);
 
                     list.Add(new SansthaBorrowingInstallmentSchedule
                     {
@@ -163,7 +175,7 @@ namespace Bhisi.Api.Services
                         OpeningPrincipal = openBal,
                         PrincipalDue = curPrin,
                         InterestDue = interest,
-                        TotalInstallmentAmount = Math.Round(curPrin + interest, 2, MidpointRounding.AwayFromZero),
+                        TotalInstallmentAmount = curPrin + interest,
                         ClosingPrincipal = bal,
                         Status = "Pending"
                     });
@@ -175,44 +187,44 @@ namespace Bhisi.Api.Services
                 return list;
             }
 
-            // 5. Default: Standard Reducing Balance EMI (समान हप्ता)
+            // 5. Default: Standard Reducing Balance EMI (समान हप्ता — All Amounts Rounded Up to Whole Rupees)
             decimal periodicRate = (annualRate / 100m) * (stepMonths / 12m);
             decimal emi;
             if (input.CustomInstallmentAmount.HasValue && input.CustomInstallmentAmount.Value > 0m)
             {
-                emi = Math.Round(input.CustomInstallmentAmount.Value, 2, MidpointRounding.AwayFromZero);
+                emi = RoundUpRupee(input.CustomInstallmentAmount.Value);
             }
             else if (periodicRate <= 0m)
             {
-                emi = Math.Round(P / n, 2, MidpointRounding.AwayFromZero);
+                emi = RoundUpRupee(P / n);
             }
             else
             {
                 double factor = Math.Pow((double)(1m + periodicRate), n);
-                emi = Math.Round(P * periodicRate * (decimal)factor / (decimal)(factor - 1.0), 2, MidpointRounding.AwayFromZero);
+                emi = RoundUpRupee(P * periodicRate * (decimal)factor / (decimal)(factor - 1.0));
             }
 
             decimal remBalance = P;
             for (int i = 1; i <= n; i++)
             {
-                decimal interest = Math.Round(remBalance * periodicRate, 2, MidpointRounding.AwayFromZero);
+                decimal interest = RoundUpRupee(remBalance * periodicRate);
                 decimal curPrin;
                 decimal curTotal;
 
                 if (i == n || remBalance + interest <= emi)
                 {
                     curPrin = remBalance;
-                    curTotal = Math.Round(curPrin + interest, 2, MidpointRounding.AwayFromZero);
+                    curTotal = curPrin + interest;
                 }
                 else
                 {
-                    curPrin = Math.Max(0m, Math.Round(emi - interest, 2, MidpointRounding.AwayFromZero));
+                    curPrin = Math.Max(0m, emi - interest);
                     if (curPrin > remBalance) curPrin = remBalance;
-                    curTotal = Math.Round(curPrin + interest, 2, MidpointRounding.AwayFromZero);
+                    curTotal = curPrin + interest;
                 }
 
                 decimal openBal = remBalance;
-                remBalance = Math.Max(0m, Math.Round(remBalance - curPrin, 2, MidpointRounding.AwayFromZero));
+                remBalance = Math.Max(0m, remBalance - curPrin);
 
                 list.Add(new SansthaBorrowingInstallmentSchedule
                 {
@@ -233,22 +245,153 @@ namespace Bhisi.Api.Services
             return list;
         }
 
+        /// <summary>
+        /// Daily-Product Chronological Accrued Interest Engine.
+        /// Accurately handles multi-tranche drawdowns, revolving CC/OD limits, principal-only part-payments,
+        /// partial interest payments (never wiping unpaid residual accrued interest), Flat vs Reducing method,
+        /// and Opening Balance accounts as of <paramref name="asOfDate"/>.
+        /// </summary>
         public static (decimal AccruedInterest, int Days, DateTime FromDate) CalculateAccruedInterest(
             SansthaBorrowing borrowing,
-            DateTime asOfDate)
+            DateTime asOfDate,
+            IEnumerable<SansthaBorrowingDisbursement>? disbursementsOverride = null,
+            IEnumerable<SansthaBorrowingRepayment>? repaymentsOverride = null)
         {
-            DateTime fromDate = (borrowing.LastInterestPaidDate ?? borrowing.DisbursementDate).Date;
-            if (borrowing.OutstandingPrincipal <= 0m || borrowing.BorrowingInterestRate <= 0m)
+            DateTime targetDate = asOfDate.Date;
+            var allDisbs = (disbursementsOverride ?? borrowing.Disbursements ?? Enumerable.Empty<SansthaBorrowingDisbursement>())
+                .Where(d => d.DisbursementDate.Date <= targetDate &&
+                            (d.Voucher == null || !string.Equals(d.Voucher.Status, "Rejected", StringComparison.OrdinalIgnoreCase)))
+                .OrderBy(d => d.DisbursementDate.Date)
+                .ThenBy(d => d.BorrowingDisbursementID)
+                .ToList();
+
+            var allRepays = (repaymentsOverride ?? borrowing.Repayments ?? Enumerable.Empty<SansthaBorrowingRepayment>())
+                .Where(r => r.RepaymentDate.Date <= targetDate &&
+                            (r.Voucher == null || !string.Equals(r.Voucher.Status, "Rejected", StringComparison.OrdinalIgnoreCase)))
+                .OrderBy(r => r.RepaymentDate.Date)
+                .ThenBy(r => r.BorrowingRepaymentID)
+                .ToList();
+
+            DateTime displayFromDate = (borrowing.LastInterestPaidDate ?? borrowing.DisbursementDate).Date;
+            var lastIntRepay = allRepays.LastOrDefault(r => r.InterestPaid > 0m);
+            if (lastIntRepay != null)
             {
-                return (0m, 0, fromDate);
+                displayFromDate = lastIntRepay.RepaymentDate.Date;
+            }
+            else if (borrowing.IsOpeningBalance)
+            {
+                var firstRepay = (borrowing.Repayments ?? Enumerable.Empty<SansthaBorrowingRepayment>())
+                    .OrderBy(r => r.RepaymentDate.Date)
+                    .ThenBy(r => r.BorrowingRepaymentID)
+                    .FirstOrDefault();
+                displayFromDate = (firstRepay?.PreviousLastInterestPaidDate ?? borrowing.LastInterestPaidDate ?? borrowing.SanctionDate).Date;
+            }
+            else if (allDisbs.Any())
+            {
+                displayFromDate = allDisbs.First().DisbursementDate.Date;
             }
 
-            int days = Math.Max(0, (asOfDate.Date - fromDate).Days);
-            decimal accrued = days > 0
-                ? Math.Round((borrowing.OutstandingPrincipal * borrowing.BorrowingInterestRate * days) / 36500m, 2, MidpointRounding.AwayFromZero)
-                : 0m;
+            if (borrowing.BorrowingInterestRate <= 0m)
+            {
+                return (0m, 0, displayFromDate);
+            }
 
-            return (accrued, days, fromDate);
+            // Build chronological daily balance deltas
+            var dailyDeltas = new SortedDictionary<DateTime, (decimal DisbursedDelta, decimal RepaidPrincipalDelta)>();
+
+            void AddDelta(DateTime dt, decimal disbDelta, decimal repayDelta)
+            {
+                DateTime key = dt.Date;
+                dailyDeltas.TryGetValue(key, out var cur);
+                dailyDeltas[key] = (cur.DisbursedDelta + disbDelta, cur.RepaidPrincipalDelta + repayDelta);
+            }
+
+            if (borrowing.IsOpeningBalance)
+            {
+                decimal obPrin = Helpers.GoldCustodyAndBorrowingHelper.ResolveImmutableOpeningPrincipal(borrowing);
+                var earliestRepayAll = (borrowing.Repayments ?? Enumerable.Empty<SansthaBorrowingRepayment>())
+                    .OrderBy(r => r.RepaymentDate.Date)
+                    .ThenBy(r => r.BorrowingRepaymentID)
+                    .FirstOrDefault();
+                DateTime obAnchor = (earliestRepayAll?.PreviousLastInterestPaidDate
+                                     ?? (allRepays.Count == 0 ? borrowing.LastInterestPaidDate : null)
+                                     ?? borrowing.SanctionDate).Date;
+                if (obPrin > 0m && obAnchor <= targetDate)
+                {
+                    AddDelta(obAnchor, obPrin, 0m);
+                }
+            }
+            else if (!allDisbs.Any() && borrowing.DisbursedAmount > 0m && borrowing.DisbursementDate.Date <= targetDate)
+            {
+                // Legacy single-row borrowing without SansthaBorrowingDisbursements children
+                decimal initialLegacyPrin = Math.Round(
+                    borrowing.OutstandingPrincipal + (borrowing.Repayments ?? Enumerable.Empty<SansthaBorrowingRepayment>()).Sum(r => r.PrincipalPaid),
+                    2,
+                    MidpointRounding.AwayFromZero);
+                if (initialLegacyPrin <= 0m) initialLegacyPrin = borrowing.DisbursedAmount;
+                AddDelta(borrowing.DisbursementDate.Date, initialLegacyPrin, 0m);
+            }
+
+            foreach (var d in allDisbs)
+            {
+                AddDelta(d.DisbursementDate.Date, d.GrossDisbursedAmount, 0m);
+            }
+
+            foreach (var r in allRepays)
+            {
+                if (r.PrincipalPaid > 0m)
+                {
+                    AddDelta(r.RepaymentDate.Date, 0m, r.PrincipalPaid);
+                }
+            }
+
+            if (dailyDeltas.Count == 0)
+            {
+                return (0m, 0, displayFromDate);
+            }
+
+            bool isFlatMethod =
+                string.Equals(borrowing.InterestCalculationMethod, "Flat", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(borrowing.InstallmentType, "Flat", StringComparison.OrdinalIgnoreCase);
+
+            var eventDates = dailyDeltas.Keys.Where(k => k <= targetDate).OrderBy(k => k).ToList();
+            if (eventDates.Count == 0)
+            {
+                return (0m, 0, displayFromDate);
+            }
+
+            decimal runningPrincipal = 0m;
+            decimal cumulativeDisbursed = 0m;
+            decimal grossAccruedUnrounded = 0m;
+
+            for (int i = 0; i < eventDates.Count; i++)
+            {
+                DateTime segStart = eventDates[i];
+                DateTime segEnd = (i + 1 < eventDates.Count) ? eventDates[i + 1] : targetDate;
+
+                var delta = dailyDeltas[segStart];
+                cumulativeDisbursed = Math.Round(cumulativeDisbursed + delta.DisbursedDelta, 2, MidpointRounding.AwayFromZero);
+                runningPrincipal = Math.Max(0m, Math.Round(runningPrincipal + delta.DisbursedDelta - delta.RepaidPrincipalDelta, 2, MidpointRounding.AwayFromZero));
+
+                int segDays = Math.Max(0, (segEnd - segStart).Days);
+                if (segDays > 0 && runningPrincipal > 0.009m)
+                {
+                    decimal basePrincipal = isFlatMethod ? cumulativeDisbursed : runningPrincipal;
+                    grossAccruedUnrounded += (basePrincipal * borrowing.BorrowingInterestRate * segDays) / 36500m;
+                }
+            }
+
+            if (runningPrincipal <= 0.009m && string.Equals(borrowing.Status, "Closed", StringComparison.OrdinalIgnoreCase))
+            {
+                return (0m, 0, displayFromDate);
+            }
+
+            decimal totalGrossAccrued = RoundUpRupee(grossAccruedUnrounded);
+            decimal totalPureInterestPaid = Math.Round(allRepays.Sum(r => r.InterestPaid), 2, MidpointRounding.AwayFromZero);
+            decimal netAccrued = RoundUpRupee(Math.Max(0m, totalGrossAccrued - totalPureInterestPaid));
+            int displayDays = runningPrincipal > 0.009m ? Math.Max(0, (targetDate - displayFromDate).Days) : 0;
+
+            return (netAccrued, displayDays, displayFromDate);
         }
 
         /// <summary>

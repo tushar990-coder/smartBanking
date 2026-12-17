@@ -1229,6 +1229,17 @@ namespace Bhisi.Api.Controllers
                 return NotFound(new { message = "गुंतवणूक खाते सापडले नाही." });
             }
 
+            var linkedBorrowing = await _context.SansthaBorrowings
+                .AsNoTracking()
+                .FirstOrDefaultAsync(b => b.PledgedInvestmentAccountID == id && b.Status != "Closed" && b.Status != "Cancelled");
+            if (linkedBorrowing != null)
+            {
+                return Conflict(new
+                {
+                    message = $"ही गुंतवणूक मुदत ठेव बाह्य कर्ज क्र. '{linkedBorrowing.BorrowingNo}' ({linkedBorrowing.LenderName}) साठी तारण ठेवलेली असल्याने कर्ज बंद होईपर्यंत ठेव डिलीट करता येत नाही."
+                });
+            }
+
             if (account.IsLegacyAccount)
             {
                 string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
@@ -1354,6 +1365,15 @@ namespace Bhisi.Api.Controllers
                 if (!User.IsHeadOfficeAdmin() && account.BranchID != User.GetOperatingBranchId())
                 {
                     return Forbid();
+                }
+
+                var linkedBorrowingOnMat = await _context.SansthaBorrowings
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(b => b.PledgedInvestmentAccountID == account.InvestmentAccountID && b.Status != "Closed" && b.Status != "Cancelled");
+                if (linkedBorrowingOnMat != null)
+                {
+                    await transaction.RollbackAsync();
+                    return BadRequest($"ही मुदत ठेव बाह्य कर्ज क्र. '{linkedBorrowingOnMat.BorrowingNo}' ({linkedBorrowingOnMat.LenderName}) साठी तारण ठेवलेली आहे. कृपया प्रथम बाह्य कर्ज बंद करा.");
                 }
 
                 var dateCheck = await ValidateInvestmentTransactionDateAsync(account.BranchID, request.MaturityDate);
@@ -1563,6 +1583,15 @@ namespace Bhisi.Api.Controllers
                 if (!User.IsHeadOfficeAdmin() && account.BranchID != User.GetOperatingBranchId())
                 {
                     return Forbid();
+                }
+
+                var linkedBorrowingOnPremature = await _context.SansthaBorrowings
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(b => b.PledgedInvestmentAccountID == account.InvestmentAccountID && b.Status != "Closed" && b.Status != "Cancelled");
+                if (linkedBorrowingOnPremature != null)
+                {
+                    await transaction.RollbackAsync();
+                    return BadRequest($"ही मुदत ठेव बाह्य कर्ज क्र. '{linkedBorrowingOnPremature.BorrowingNo}' ({linkedBorrowingOnPremature.LenderName}) साठी तारण ठेवलेली असल्याने कर्ज बंद होईपर्यंत मुदतपूर्व बंद करता येत नाही.");
                 }
 
                 var dateCheck = await ValidateInvestmentTransactionDateAsync(account.BranchID, request.WithdrawalDate);
@@ -2047,6 +2076,22 @@ namespace Bhisi.Api.Controllers
                 await Helpers.VoucherBalanceHelper.EnsureBalancedInContextAsync(_context, renewalVoucher.VoucherID, renewalVoucher.VoucherNo);
                 oldAccount.Status = "Renewed";
                 oldAccount.BookValue = 0m;
+
+                var pledgedBorrowings = await _context.SansthaBorrowings
+                    .Where(b => b.PledgedInvestmentAccountID == oldAccount.InvestmentAccountID && b.Status != "Closed" && b.Status != "Cancelled")
+                    .ToListAsync();
+                foreach (var pb in pledgedBorrowings)
+                {
+                    decimal requiredCover = Math.Max(pb.SanctionedAmount, pb.OutstandingPrincipal);
+                    if (newAccount.PrincipalAmount + 0.01m < requiredCover)
+                    {
+                        await transaction.RollbackAsync();
+                        return BadRequest($"ही मुदत ठेव बाह्य कर्ज क्र. '{pb.BorrowingNo}' (मंजूर/बाकी ₹{requiredCover:N2}) साठी तारण आहे. नूतनीकृत FD मुद्दल (₹{newAccount.PrincipalAmount:N2}) तारण मर्यादेपेक्षा कमी ठेवता येत नाही.");
+                    }
+                    pb.PledgedInvestmentAccountID = newAccount.InvestmentAccountID;
+                    pb.UpdatedAt = DateTime.UtcNow;
+                }
+
                 await _context.SaveChangesAsync();
 
                 await transaction.CommitAsync();

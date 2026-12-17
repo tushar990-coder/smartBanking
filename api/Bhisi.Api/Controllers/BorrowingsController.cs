@@ -81,14 +81,119 @@ namespace Bhisi.Api.Controllers
             return null;
         }
 
+        private async Task<string?> ValidateFdAgainstLoanCollateralAsync(
+            int? pledgedInvestmentId,
+            decimal sanctionedAmount,
+            int? excludeBorrowingId = null)
+        {
+            if (!pledgedInvestmentId.HasValue || pledgedInvestmentId.Value <= 0)
+            {
+                return "संस्थेच्या मुदत ठेवीवर कर्ज (FD Against Loan) घेण्यासाठी तारण ठेवलेली सक्रिय गुंतवणूक FD पावती निवडणे आवश्यक आहे.";
+            }
+
+            var inv = await _context.InvestmentAccounts
+                .AsNoTracking()
+                .FirstOrDefaultAsync(a => a.InvestmentAccountID == pledgedInvestmentId.Value);
+
+            if (inv == null || !string.Equals(inv.Status, "Active", StringComparison.OrdinalIgnoreCase))
+            {
+                return "निवडलेली संस्थेची गुंतवणूक FD पावती सक्रिय (Active) स्थितीत नाही किंवा सापडली नाही.";
+            }
+
+            var conflicting = await _context.SansthaBorrowings
+                .AsNoTracking()
+                .FirstOrDefaultAsync(b =>
+                    b.PledgedInvestmentAccountID == pledgedInvestmentId.Value &&
+                    b.Status != "Closed" &&
+                    b.Status != "Cancelled" &&
+                    (!excludeBorrowingId.HasValue || b.BorrowingID != excludeBorrowingId.Value));
+
+            if (conflicting != null)
+            {
+                return $"निवडलेली गुंतवणूक FD ('{inv.InvestmentNo}') आधीच दुसऱ्या सक्रिय बाह्य कर्ज क्र. '{conflicting.BorrowingNo}' ({conflicting.LenderName}) साठी तारण ठेवलेली आहे.";
+            }
+
+            if (sanctionedAmount > inv.PrincipalAmount + 0.01m)
+            {
+                return $"FD तारण बाह्य कर्जाची मंजूर मर्यादा (₹{sanctionedAmount:N2}) ही तारण ठेवलेल्या गुंतवणूक FD मुद्दलापेक्षा (₹{inv.PrincipalAmount:N2}) जास्त असू शकत नाही.";
+            }
+
+            return null;
+        }
+
+        private static decimal? ResolveEffectiveCustomInstallmentAmount(
+            BorrowingScheduleInput templateInput,
+            decimal referencePrincipal,
+            decimal actualSchedulePrincipal,
+            decimal storedInstallmentAmount,
+            decimal? explicitCustomOverride = null)
+        {
+            if (explicitCustomOverride.HasValue && explicitCustomOverride.Value > 0m)
+            {
+                return Math.Round(explicitCustomOverride.Value, 2, MidpointRounding.AwayFromZero);
+            }
+
+            if (storedInstallmentAmount <= 0m || referencePrincipal <= 0m)
+            {
+                return null;
+            }
+
+            var autoBaseline = BorrowingScheduleService.GenerateSchedule(new BorrowingScheduleInput
+            {
+                PrincipalAmount = referencePrincipal,
+                AnnualInterestRate = templateInput.AnnualInterestRate,
+                InstallmentType = templateInput.InstallmentType,
+                InstallmentFrequency = templateInput.InstallmentFrequency,
+                TenureMonths = templateInput.TenureMonths,
+                TotalInstallments = templateInput.TotalInstallments,
+                MoratoriumMonths = templateInput.MoratoriumMonths,
+                DisbursementDate = templateInput.DisbursementDate,
+                FirstInstallmentDueDate = templateInput.FirstInstallmentDueDate,
+                CustomInstallmentAmount = null
+            });
+
+            decimal stdFirstTotal = autoBaseline.FirstOrDefault()?.TotalInstallmentAmount ?? 0m;
+
+            // If stored amount matches auto-calculated first installment, treat as Auto Mode (not a custom override)
+            if (Math.Abs(storedInstallmentAmount - stdFirstTotal) <= 0.05m)
+            {
+                return null;
+            }
+
+            // On partial tranche disbursement without an explicit tranche override, auto-calculate EMI for the drawn tranche
+            if (Math.Abs(actualSchedulePrincipal - referencePrincipal) > 0.01m)
+            {
+                return null;
+            }
+
+            return Math.Round(storedInstallmentAmount, 2, MidpointRounding.AwayFromZero);
+        }
+
         private async Task<string> GenerateBorrowingNoAsync(int branchId, int year)
         {
-            int seq = await _context.SansthaBorrowings.CountAsync(b => b.BranchID == branchId && b.SanctionDate.Year == year) + 1;
-            string candidate = $"BRW-{branchId}-{year}-{seq:D4}";
+            string prefix = $"BRW-{branchId}-{year}-";
+            var existingNos = await _context.SansthaBorrowings
+                .AsNoTracking()
+                .Where(b => b.BorrowingNo.StartsWith(prefix))
+                .Select(b => b.BorrowingNo)
+                .ToListAsync();
+
+            int maxSeq = 0;
+            foreach (var no in existingNos)
+            {
+                string tail = no.Substring(prefix.Length);
+                if (int.TryParse(tail, out int parsed) && parsed > maxSeq)
+                {
+                    maxSeq = parsed;
+                }
+            }
+
+            int seq = maxSeq + 1;
+            string candidate = $"{prefix}{seq:D4}";
             while (await _context.SansthaBorrowings.AnyAsync(b => b.BorrowingNo == candidate))
             {
                 seq++;
-                candidate = $"BRW-{branchId}-{year}-{seq:D4}";
+                candidate = $"{prefix}{seq:D4}";
             }
             return candidate;
         }
@@ -147,7 +252,23 @@ namespace Bhisi.Api.Controllers
                 extLockersQuery = extLockersQuery.Where(e => e.BranchID == resolvedBranch.Value);
             }
 
-            var investmentAccounts = await invQuery
+            var activeFdPledges = await _context.SansthaBorrowings
+                .AsNoTracking()
+                .Where(b => b.PledgedInvestmentAccountID.HasValue && b.Status != "Closed" && b.Status != "Cancelled")
+                .Select(b => new
+                {
+                    InvestmentAccountID = b.PledgedInvestmentAccountID!.Value,
+                    b.BorrowingID,
+                    b.BorrowingNo,
+                    b.LenderName
+                })
+                .ToListAsync();
+
+            var pledgeByInvId = activeFdPledges
+                .GroupBy(x => x.InvestmentAccountID)
+                .ToDictionary(g => g.Key, g => g.First());
+
+            var rawInvAccounts = await invQuery
                 .OrderByDescending(a => a.InvestmentAccountID)
                 .Select(a => new
                 {
@@ -160,6 +281,24 @@ namespace Bhisi.Api.Controllers
                     a.MaturityDate
                 })
                 .ToListAsync();
+
+            var investmentAccounts = rawInvAccounts.Select(a =>
+            {
+                bool isPledged = pledgeByInvId.TryGetValue(a.InvestmentAccountID, out var pl);
+                return new
+                {
+                    a.InvestmentAccountID,
+                    a.InvestmentNo,
+                    a.DepositReceiptNo,
+                    a.InstitutionName,
+                    a.PrincipalAmount,
+                    a.InterestRate,
+                    a.MaturityDate,
+                    IsPledged = isPledged,
+                    PledgedBorrowingID = isPledged ? (int?)pl!.BorrowingID : null,
+                    PledgedBorrowingNo = isPledged ? pl!.BorrowingNo : null
+                };
+            }).ToList();
 
             var ownLockers = await ownLockersQuery
                 .Select(l => new { l.LockerID, l.CabinetNo, l.LockerNo, l.KeyNo })
@@ -182,10 +321,21 @@ namespace Bhisi.Api.Controllers
 
         // POST: api/Borrowings/lender-institutions
         [HttpPost("lender-institutions")]
+        [Authorize(Roles = "Admin,SuperAdmin,Super Admin,SystemAdmin,HeadOffice,HO_Manager,HO Manager,GeneralManager,CEO,Chairman,Manager,BranchManager,Branch_Manager")]
         public async Task<ActionResult<object>> CreateLenderInstitution([FromBody] CreateLenderInstitutionDto req)
         {
             if (req == null || string.IsNullOrWhiteSpace(req.InstitutionName))
                 return BadRequest("कृपया बँक किंवा पतसंस्थेचे नाव प्रविष्ट करा.");
+
+            string cleanName = req.InstitutionName.Trim();
+            string cleanBranch = (req.InstitutionBranchName ?? string.Empty).Trim();
+            bool duplicate = await _context.InvestmentInstitutions
+                .AsNoTracking()
+                .AnyAsync(i => i.IsActive &&
+                               i.InstitutionName.ToLower() == cleanName.ToLower() &&
+                               (i.InstitutionBranchName ?? "").ToLower() == cleanBranch.ToLower());
+            if (duplicate)
+                return BadRequest($"'{cleanName}' {(string.IsNullOrEmpty(cleanBranch) ? "" : $"({cleanBranch}) ")}ही संस्था आधीच नोंदणीकृत आहे.");
 
             int branchId = User.ResolveBranchId(req.BranchID > 0 ? req.BranchID : 1);
             var inst = new InvestmentInstitution
@@ -339,16 +489,150 @@ namespace Bhisi.Api.Controllers
             return Ok(eligible);
         }
 
+        /// <summary>
+        /// Deterministically reconstructs an AsNoTracking <see cref="SansthaBorrowing"/> entity and its
+        /// child Disbursements, Repayments, and GoldPledges as of <paramref name="cutoffEnd"/> (end-of-day),
+        /// guaranteeing zero future-date leakage under Historical Session Business Date or As-On-Date reports.
+        /// </summary>
+        private static void ApplyHistoricalCutoffSnapshot(SansthaBorrowing b, DateTime cutoffEnd)
+        {
+            var fullDisbs = (b.Disbursements ?? Enumerable.Empty<SansthaBorrowingDisbursement>()).ToList();
+            var fullRepays = (b.Repayments ?? Enumerable.Empty<SansthaBorrowingRepayment>()).ToList();
+            var fullPledges = (b.GoldPledges ?? Enumerable.Empty<SansthaBorrowingGoldPledge>()).ToList();
+
+            decimal obPrin = GoldCustodyAndBorrowingHelper.ResolveImmutableOpeningPrincipal(b);
+            decimal baseObDisbursed = b.IsOpeningBalance
+                ? Math.Max(obPrin, Math.Round(b.DisbursedAmount - fullDisbs.Sum(d => d.GrossDisbursedAmount), 2, MidpointRounding.AwayFromZero))
+                : 0m;
+
+            decimal legacyInitialDisb = (!b.IsOpeningBalance && !fullDisbs.Any() && b.DisbursedAmount > 0m)
+                ? Math.Round(b.OutstandingPrincipal + fullRepays.Sum(r => r.PrincipalPaid), 2, MidpointRounding.AwayFromZero)
+                : 0m;
+            if (!b.IsOpeningBalance && !fullDisbs.Any() && legacyInitialDisb <= 0m && b.DisbursedAmount > 0m)
+            {
+                legacyInitialDisb = b.DisbursedAmount;
+            }
+
+            var filteredDisbs = fullDisbs
+                .Where(d => d.DisbursementDate <= cutoffEnd &&
+                            (d.Voucher == null || !string.Equals(d.Voucher.Status, "Rejected", StringComparison.OrdinalIgnoreCase)))
+                .OrderBy(d => d.DisbursementDate)
+                .ThenBy(d => d.BorrowingDisbursementID)
+                .ToList();
+
+            var filteredRepays = fullRepays
+                .Where(r => r.RepaymentDate <= cutoffEnd &&
+                            (r.Voucher == null || !string.Equals(r.Voucher.Status, "Rejected", StringComparison.OrdinalIgnoreCase)))
+                .OrderBy(r => r.RepaymentDate)
+                .ThenBy(r => r.BorrowingRepaymentID)
+                .ToList();
+
+            var filteredPledges = fullPledges
+                .Where(p => p.PledgedDate <= cutoffEnd)
+                .ToList();
+
+            foreach (var p in filteredPledges)
+            {
+                if (string.Equals(p.PledgeStatus, "Released", StringComparison.OrdinalIgnoreCase) &&
+                    p.ReleasedDate.HasValue &&
+                    p.ReleasedDate.Value > cutoffEnd)
+                {
+                    p.PledgeStatus = "Pledged";
+                    p.ReleasedDate = null;
+                    p.ReleasedOnRepaymentID = null;
+                    p.ReleaseRemarks = null;
+                }
+            }
+
+            b.Disbursements = filteredDisbs;
+            b.Repayments = filteredRepays;
+            b.GoldPledges = filteredPledges;
+
+            decimal disbSumAsOf = Math.Round(filteredDisbs.Sum(d => d.GrossDisbursedAmount), 2, MidpointRounding.AwayFromZero);
+            decimal repayPrinAsOf = Math.Round(filteredRepays.Sum(r => r.PrincipalPaid), 2, MidpointRounding.AwayFromZero);
+            decimal repayIntAsOf = Math.Round(filteredRepays.Sum(r => r.InterestPaid + r.PenalOrChargesPaid), 2, MidpointRounding.AwayFromZero);
+
+            if (b.IsOpeningBalance)
+            {
+                b.DisbursedAmount = Math.Round(baseObDisbursed + disbSumAsOf, 2, MidpointRounding.AwayFromZero);
+                b.OutstandingPrincipal = Math.Max(0m, Math.Round(obPrin + disbSumAsOf - repayPrinAsOf, 2, MidpointRounding.AwayFromZero));
+            }
+            else if (fullDisbs.Any())
+            {
+                b.DisbursedAmount = disbSumAsOf;
+                b.OutstandingPrincipal = Math.Max(0m, Math.Round(disbSumAsOf - repayPrinAsOf, 2, MidpointRounding.AwayFromZero));
+            }
+            else
+            {
+                bool legacyDisbOccurred = b.DisbursementDate <= cutoffEnd;
+                decimal effLegacy = legacyDisbOccurred ? legacyInitialDisb : 0m;
+                b.DisbursedAmount = effLegacy;
+                b.OutstandingPrincipal = Math.Max(0m, Math.Round(effLegacy - repayPrinAsOf, 2, MidpointRounding.AwayFromZero));
+            }
+
+            b.TotalInterestPaid = repayIntAsOf;
+
+            var lastIntRepay = filteredRepays.LastOrDefault(r => r.InterestPaid > 0m);
+            if (lastIntRepay != null)
+            {
+                b.LastInterestPaidDate = lastIntRepay.RepaymentDate.Date;
+            }
+            else if (b.IsOpeningBalance)
+            {
+                var earliestRepayAll = fullRepays.OrderBy(r => r.RepaymentDate).ThenBy(r => r.BorrowingRepaymentID).FirstOrDefault();
+                b.LastInterestPaidDate = earliestRepayAll?.PreviousLastInterestPaidDate ?? (fullRepays.Count == 0 ? b.LastInterestPaidDate : null);
+            }
+            else
+            {
+                b.LastInterestPaidDate = null;
+            }
+
+            // Reconstruct effective lifecycle status as of cutoffEnd
+            bool originallyCancelled = string.Equals(b.Status, "Cancelled", StringComparison.OrdinalIgnoreCase);
+            if (originallyCancelled)
+            {
+                return;
+            }
+
+            if (!b.IsOpeningBalance && b.DisbursedAmount <= 0.009m)
+            {
+                b.Status = "Sanctioned";
+                b.ClosedDate = null;
+            }
+            else if (string.Equals(b.Status, "Closed", StringComparison.OrdinalIgnoreCase) &&
+                     b.ClosedDate.HasValue &&
+                     b.ClosedDate.Value <= cutoffEnd &&
+                     b.OutstandingPrincipal <= 0.009m)
+            {
+                b.Status = "Closed";
+            }
+            else if (b.OutstandingPrincipal <= 0.009m &&
+                     !string.Equals(b.BorrowingType, "CASH_CREDIT_OD", StringComparison.OrdinalIgnoreCase) &&
+                     filteredRepays.Any())
+            {
+                b.Status = "Closed";
+                b.ClosedDate = filteredRepays.Max(r => r.RepaymentDate.Date);
+            }
+            else
+            {
+                b.Status = b.OutstandingPrincipal > 0.009m || b.DisbursedAmount > 0.009m ? "Active" : "Sanctioned";
+                b.ClosedDate = null;
+            }
+        }
+
         // GET: api/Borrowings
         [HttpGet]
         public async Task<ActionResult<object>> GetBorrowings(
             [FromQuery] int? branchId = null,
             [FromQuery] string? status = null,
-            [FromQuery] bool ignoreSessionCutoff = false)
+            [FromQuery] bool ignoreSessionCutoff = false,
+            [FromQuery] DateTime? asOnDate = null)
         {
             int? resolvedBranch = User.ResolveOptionalBranchId(branchId);
             int effBranch = resolvedBranch.HasValue && resolvedBranch.Value > 0 ? resolvedBranch.Value : 1;
-            DateTime businessDate = await ResolveBranchBusinessDateAsync(effBranch);
+            DateTime businessDate = asOnDate.HasValue && asOnDate.Value != default
+                ? asOnDate.Value.Date
+                : await ResolveBranchBusinessDateAsync(effBranch);
 
             var query = _context.SansthaBorrowings
                 .AsNoTracking()
@@ -374,31 +658,39 @@ namespace Bhisi.Api.Controllers
                 query = query.Where(b => b.BranchID == resolvedBranch.Value);
             }
 
-            var sessionCutoffEnd = ignoreSessionCutoff ? (DateTime?)Helpers.UserContextExtensions.ResolveRealTodayCutoffEnd() : User.ResolveSessionCutoffEnd(Request);
+            DateTime? sessionCutoffEnd = asOnDate.HasValue && asOnDate.Value != default
+                ? asOnDate.Value.Date.AddDays(1).AddTicks(-1)
+                : (ignoreSessionCutoff
+                    ? (DateTime?)Helpers.UserContextExtensions.ResolveRealTodayCutoffEnd()
+                    : User.ResolveSessionCutoffEnd(Request));
+
             if (sessionCutoffEnd.HasValue)
             {
                 var cutoff = sessionCutoffEnd.Value;
                 query = query.Where(b => b.SanctionDate <= cutoff);
             }
 
-            if (!string.IsNullOrWhiteSpace(status) && !string.Equals(status, "all", StringComparison.OrdinalIgnoreCase))
-            {
-                query = query.Where(b => b.Status == status.Trim());
-            }
-
             var list = await query
                 .OrderByDescending(b => b.BorrowingID)
                 .ToListAsync();
+
+            var openingPrincipalsMap = list.ToDictionary(
+                b => b.BorrowingID,
+                b => GoldCustodyAndBorrowingHelper.ResolveImmutableOpeningPrincipal(b));
 
             if (sessionCutoffEnd.HasValue)
             {
                 var cutoff = sessionCutoffEnd.Value;
                 foreach (var b in list)
                 {
-                    b.Disbursements = b.Disbursements.Where(d => d.DisbursementDate <= cutoff).ToList();
-                    b.Repayments = b.Repayments.Where(r => r.RepaymentDate <= cutoff).ToList();
-                    b.GoldPledges = b.GoldPledges.Where(p => p.PledgedDate <= cutoff).ToList();
+                    ApplyHistoricalCutoffSnapshot(b, cutoff);
                 }
+            }
+
+            if (!string.IsNullOrWhiteSpace(status) && !string.Equals(status, "all", StringComparison.OrdinalIgnoreCase))
+            {
+                string wantedStatus = status.Trim();
+                list = list.Where(b => string.Equals(b.Status, wantedStatus, StringComparison.OrdinalIgnoreCase)).ToList();
             }
 
             var activeList = list.Where(b => string.Equals(b.Status, "Active", StringComparison.OrdinalIgnoreCase)).ToList();
@@ -592,6 +884,9 @@ namespace Bhisi.Api.Controllers
                     b.LastInterestPaidDate,
                     b.InstallmentAmount,
                     b.IsOpeningBalance,
+                    OpeningOutstandingPrincipal = openingPrincipalsMap.GetValueOrDefault(b.BorrowingID, 0m),
+                    HasPendingVouchers = disbursements.Any(d => d.VoucherStatus == "Pending" || d.VoucherStatus == "Unapproved")
+                                      || repayments.Any(r => r.VoucherStatus == "Pending" || r.VoucherStatus == "Unapproved"),
                     b.BorrowingLiabilityLedgerID,
                     LiabilityLedgerName = b.BorrowingLiabilityLedger?.LedgerName ?? "",
                     b.InterestExpenseLedgerID,
@@ -676,6 +971,8 @@ namespace Bhisi.Api.Controllers
             {
                 string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
                 if (lockError != null) return Conflict(new { message = lockError });
+                if (req.OpeningOutstandingPrincipal <= 0m)
+                    return BadRequest("जूने चालू बाह्य कर्ज (Opening Balance) जतन करण्यासाठी आजची देणे मुद्दल बाकी ₹0 पेक्षा जास्त असणे आवश्यक आहे.");
             }
             else
             {
@@ -696,6 +993,12 @@ namespace Bhisi.Api.Controllers
             }
             if (string.IsNullOrWhiteSpace(lenderName))
                 return BadRequest("कृपया कर्ज देणाऱ्या बँक किंवा पतसंस्थेचे नाव निवडा.");
+
+            if (bType == "FD_AGAINST_LOAN")
+            {
+                string? fdErr = await ValidateFdAgainstLoanCollateralAsync(req.PledgedInvestmentAccountID, req.SanctionedAmount);
+                if (fdErr != null) return BadRequest(fdErr);
+            }
 
             var liabCheck = await GoldCustodyAndBorrowingHelper.ValidateBorrowingLiabilityLedgerAsync(_context, req.BorrowingLiabilityLedgerID);
             if (!liabCheck.IsValid) return BadRequest(liabCheck.ErrorMessage);
@@ -742,12 +1045,16 @@ namespace Bhisi.Api.Controllers
                 DisbursementDate = req.OpeningDisbursementDate?.Date ?? sanctionDate,
                 MaturityDate = effMaturity,
                 SanctionedAmount = Math.Round(req.SanctionedAmount, 2, MidpointRounding.AwayFromZero),
-                DisbursedAmount = req.IsOpeningBalance ? Math.Round(req.OpeningDisbursedAmount > 0 ? req.OpeningDisbursedAmount : req.SanctionedAmount, 2) : 0m,
-                OutstandingPrincipal = req.IsOpeningBalance ? Math.Round(req.OpeningOutstandingPrincipal, 2) : 0m,
+                DisbursedAmount = req.IsOpeningBalance
+                    ? Math.Round(Math.Max(req.OpeningOutstandingPrincipal, req.OpeningDisbursedAmount > 0 ? req.OpeningDisbursedAmount : req.SanctionedAmount), 2, MidpointRounding.AwayFromZero)
+                    : 0m,
+                OutstandingPrincipal = req.IsOpeningBalance ? Math.Round(req.OpeningOutstandingPrincipal, 2, MidpointRounding.AwayFromZero) : 0m,
                 TotalInterestPaid = 0m,
                 BorrowingInterestRate = Math.Round(req.BorrowingInterestRate, 2, MidpointRounding.AwayFromZero),
                 PenalInterestRate = Math.Max(0m, Math.Round(req.PenalInterestRate, 2, MidpointRounding.AwayFromZero)),
-                InterestCalculationMethod = string.IsNullOrWhiteSpace(req.InterestCalculationMethod) ? "Reducing" : req.InterestCalculationMethod.Trim(),
+                InterestCalculationMethod = instType.Equals("Flat", StringComparison.OrdinalIgnoreCase)
+                    ? "Flat"
+                    : (string.IsNullOrWhiteSpace(req.InterestCalculationMethod) ? "Reducing" : req.InterestCalculationMethod.Trim()),
                 InstallmentType = instType,
                 InstallmentFrequency = freq,
                 TenureMonths = tenureMonths,
@@ -755,7 +1062,7 @@ namespace Bhisi.Api.Controllers
                 MoratoriumMonths = Math.Max(0, req.MoratoriumMonths),
                 FirstInstallmentDueDate = req.FirstInstallmentDueDate?.Date,
                 LastInterestPaidDate = req.IsOpeningBalance ? req.LastInterestPaidDate?.Date : null,
-                InstallmentAmount = Math.Max(0m, Math.Round(req.InstallmentAmount, 2, MidpointRounding.AwayFromZero)),
+                InstallmentAmount = BorrowingScheduleService.RoundUpRupee(req.InstallmentAmount),
                 IsOpeningBalance = req.IsOpeningBalance,
                 BorrowingLiabilityLedgerID = req.BorrowingLiabilityLedgerID,
                 InterestExpenseLedgerID = req.InterestExpenseLedgerID,
@@ -772,7 +1079,7 @@ namespace Bhisi.Api.Controllers
 
             if (req.IsOpeningBalance && borrowing.OutstandingPrincipal > 0m && bType != "CASH_CREDIT_OD")
             {
-                var obSchedules = BorrowingScheduleService.GenerateSchedule(new BorrowingScheduleInput
+                var obBaseInput = new BorrowingScheduleInput
                 {
                     PrincipalAmount = borrowing.OutstandingPrincipal,
                     AnnualInterestRate = borrowing.BorrowingInterestRate,
@@ -782,25 +1089,40 @@ namespace Bhisi.Api.Controllers
                     TotalInstallments = borrowing.TotalInstallments,
                     MoratoriumMonths = 0,
                     DisbursementDate = borrowing.LastInterestPaidDate ?? borrowing.SanctionDate,
-                    FirstInstallmentDueDate = borrowing.FirstInstallmentDueDate,
-                    CustomInstallmentAmount = borrowing.InstallmentAmount > 0 ? borrowing.InstallmentAmount : null
-                });
+                    FirstInstallmentDueDate = borrowing.FirstInstallmentDueDate
+                };
+                obBaseInput.CustomInstallmentAmount = ResolveEffectiveCustomInstallmentAmount(
+                    obBaseInput,
+                    borrowing.OutstandingPrincipal,
+                    borrowing.OutstandingPrincipal,
+                    borrowing.InstallmentAmount);
+
+                var obSchedules = BorrowingScheduleService.GenerateSchedule(obBaseInput);
                 foreach (var s in obSchedules)
                 {
                     s.BorrowingID = borrowing.BorrowingID;
                     _context.SansthaBorrowingInstallmentSchedules.Add(s);
                 }
-                if (borrowing.InstallmentAmount <= 0m && obSchedules.Any())
+                if ((borrowing.InstallmentAmount <= 0m || !obBaseInput.CustomInstallmentAmount.HasValue) && obSchedules.Any())
                 {
                     borrowing.InstallmentAmount = obSchedules.First().TotalInstallmentAmount;
                 }
                 await _context.SaveChangesAsync();
             }
 
+            if (req.IsOpeningBalance)
+            {
+                await GoldCustodyAndBorrowingHelper.SyncBorrowingOpeningBalancesAsync(
+                    _context,
+                    branchId,
+                    new[] { borrowing.BorrowingLiabilityLedgerID },
+                    userId);
+            }
+
             return Ok(new
             {
                 message = req.IsOpeningBalance
-                    ? $"आरंभिक बाह्य कर्ज खाते '{borrowing.BorrowingNo}' सक्रिय (Active) म्हणून जतन झाले!"
+                    ? $"आरंभिक बाह्य कर्ज खाते '{borrowing.BorrowingNo}' सक्रिय (Active) म्हणून जतन व तेरीज/ताळेबंद GL सोबत सिंक झाले!"
                     : $"बाह्य कर्ज खाते क्र. '{borrowing.BorrowingNo}' मंजूर (Sanctioned) स्थितीत यशस्वीरीत्या उघडले! आता 'कर्ज रक्कम उचल (Disbursement)' स्क्रीनवरून निधी प्राप्ती नोंदवा.",
                 borrowing.BorrowingID,
                 borrowing.BorrowingNo,
@@ -812,8 +1134,18 @@ namespace Bhisi.Api.Controllers
         [Authorize(Roles = "Admin,SuperAdmin,Super Admin,SystemAdmin,HeadOffice,HO_Manager,HO Manager,GeneralManager,CEO,Chairman,Manager,BranchManager,Branch_Manager")]
         public async Task<ActionResult<object>> UpdateBorrowingAccount(int id, [FromBody] CreateBorrowingAccountDto req)
         {
-            var borrowing = await _context.SansthaBorrowings.FirstOrDefaultAsync(b => b.BorrowingID == id);
+            var borrowing = await _context.SansthaBorrowings
+                .Include(b => b.Disbursements)
+                .Include(b => b.Repayments)
+                .Include(b => b.InstallmentSchedules)
+                .FirstOrDefaultAsync(b => b.BorrowingID == id);
+
             if (borrowing == null) return NotFound("बाह्य कर्ज खाते सापडले नाही.");
+
+            int? userBranch = User.ResolveOptionalBranchId(null);
+            if (userBranch.HasValue && userBranch.Value > 0 && borrowing.BranchID != userBranch.Value)
+                return Forbid();
+
             if (borrowing.IsOpeningBalance)
             {
                 string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
@@ -826,6 +1158,14 @@ namespace Bhisi.Api.Controllers
             var expCheck = await GoldCustodyAndBorrowingHelper.ValidateBorrowingInterestExpenseLedgerAsync(_context, req.InterestExpenseLedgerID);
             if (!expCheck.IsValid) return BadRequest(expCheck.ErrorMessage);
 
+            if (req.ProcessingChargesLedgerID.HasValue && req.ProcessingChargesLedgerID.Value > 0)
+            {
+                var chgCheck = await GoldCustodyAndBorrowingHelper.ValidateBorrowingDeductionOrChargesLedgerAsync(_context, req.ProcessingChargesLedgerID);
+                if (!chgCheck.IsValid) return BadRequest(chgCheck.ErrorMessage);
+            }
+
+            int oldLiabilityLedgerId = borrowing.BorrowingLiabilityLedgerID;
+
             borrowing.ExternalLoanAccountNo = req.ExternalLoanAccountNo?.Trim();
             borrowing.SanctionLetterNo = req.SanctionLetterNo?.Trim();
             borrowing.LenderBranchName = req.LenderBranchName?.Trim();
@@ -833,25 +1173,105 @@ namespace Bhisi.Api.Controllers
             borrowing.Remarks = req.Remarks?.Trim();
             borrowing.ProcessingChargesLedgerID = req.ProcessingChargesLedgerID > 0 ? req.ProcessingChargesLedgerID : null;
 
-            if (string.Equals(borrowing.Status, "Sanctioned", StringComparison.OrdinalIgnoreCase))
+            bool isEditableSanctioned = string.Equals(borrowing.Status, "Sanctioned", StringComparison.OrdinalIgnoreCase);
+            bool isEditableUntransactedOb = borrowing.IsOpeningBalance && !borrowing.Disbursements.Any() && !borrowing.Repayments.Any();
+
+            if (isEditableSanctioned || isEditableUntransactedOb)
             {
-                if (req.SanctionedAmount > 0m) borrowing.SanctionedAmount = Math.Round(req.SanctionedAmount, 2);
-                borrowing.BorrowingInterestRate = Math.Round(req.BorrowingInterestRate, 2);
-                borrowing.PenalInterestRate = Math.Max(0m, Math.Round(req.PenalInterestRate, 2));
+                decimal nextSanctioned = req.SanctionedAmount > 0m
+                    ? Math.Round(req.SanctionedAmount, 2, MidpointRounding.AwayFromZero)
+                    : borrowing.SanctionedAmount;
+
+                if (string.Equals(borrowing.BorrowingType, "FD_AGAINST_LOAN", StringComparison.OrdinalIgnoreCase))
+                {
+                    int? nextPledgedFdId = req.PledgedInvestmentAccountID > 0
+                        ? req.PledgedInvestmentAccountID
+                        : borrowing.PledgedInvestmentAccountID;
+                    string? fdErr = await ValidateFdAgainstLoanCollateralAsync(nextPledgedFdId, nextSanctioned, borrowing.BorrowingID);
+                    if (fdErr != null) return BadRequest(fdErr);
+                    borrowing.PledgedInvestmentAccountID = nextPledgedFdId;
+                }
+
+                if (req.SanctionedAmount > 0m) borrowing.SanctionedAmount = nextSanctioned;
+                borrowing.BorrowingInterestRate = Math.Round(req.BorrowingInterestRate, 2, MidpointRounding.AwayFromZero);
+                borrowing.PenalInterestRate = Math.Max(0m, Math.Round(req.PenalInterestRate, 2, MidpointRounding.AwayFromZero));
                 if (!string.IsNullOrWhiteSpace(req.InstallmentType)) borrowing.InstallmentType = req.InstallmentType.Trim();
                 if (!string.IsNullOrWhiteSpace(req.InstallmentFrequency)) borrowing.InstallmentFrequency = req.InstallmentFrequency.Trim();
+                borrowing.InterestCalculationMethod = borrowing.InstallmentType.Equals("Flat", StringComparison.OrdinalIgnoreCase)
+                    ? "Flat"
+                    : (string.IsNullOrWhiteSpace(req.InterestCalculationMethod) ? "Reducing" : req.InterestCalculationMethod.Trim());
                 if (req.TenureMonths > 0) borrowing.TenureMonths = req.TenureMonths;
                 if (req.TotalInstallments > 0) borrowing.TotalInstallments = req.TotalInstallments;
                 borrowing.MoratoriumMonths = Math.Max(0, req.MoratoriumMonths);
                 borrowing.FirstInstallmentDueDate = req.FirstInstallmentDueDate?.Date;
                 borrowing.MaturityDate = req.MaturityDate?.Date ?? borrowing.SanctionDate.AddMonths(borrowing.TenureMonths);
-                borrowing.InstallmentAmount = Math.Max(0m, Math.Round(req.InstallmentAmount, 2));
+                borrowing.InstallmentAmount = BorrowingScheduleService.RoundUpRupee(req.InstallmentAmount);
                 borrowing.BorrowingLiabilityLedgerID = req.BorrowingLiabilityLedgerID;
                 borrowing.InterestExpenseLedgerID = req.InterestExpenseLedgerID;
+
+                if (isEditableUntransactedOb)
+                {
+                    if (req.OpeningOutstandingPrincipal > 0m)
+                    {
+                        borrowing.OutstandingPrincipal = Math.Round(req.OpeningOutstandingPrincipal, 2, MidpointRounding.AwayFromZero);
+                    }
+                    decimal effObDisb = req.OpeningDisbursedAmount > 0m ? req.OpeningDisbursedAmount : borrowing.SanctionedAmount;
+                    borrowing.DisbursedAmount = Math.Round(Math.Max(borrowing.OutstandingPrincipal, effObDisb), 2, MidpointRounding.AwayFromZero);
+                    if (req.OpeningDisbursementDate.HasValue) borrowing.DisbursementDate = req.OpeningDisbursementDate.Value.Date;
+                    borrowing.LastInterestPaidDate = req.LastInterestPaidDate?.Date;
+                    borrowing.Status = borrowing.OutstandingPrincipal > 0m ? "Active" : "Sanctioned";
+
+                    if (borrowing.InstallmentSchedules.Any())
+                    {
+                        _context.SansthaBorrowingInstallmentSchedules.RemoveRange(borrowing.InstallmentSchedules);
+                        await _context.SaveChangesAsync();
+                    }
+
+                    if (borrowing.OutstandingPrincipal > 0m && !string.Equals(borrowing.BorrowingType, "CASH_CREDIT_OD", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var obEditInput = new BorrowingScheduleInput
+                        {
+                            PrincipalAmount = borrowing.OutstandingPrincipal,
+                            AnnualInterestRate = borrowing.BorrowingInterestRate,
+                            InstallmentType = borrowing.InstallmentType,
+                            InstallmentFrequency = borrowing.InstallmentFrequency,
+                            TenureMonths = borrowing.TenureMonths,
+                            TotalInstallments = borrowing.TotalInstallments,
+                            MoratoriumMonths = 0,
+                            DisbursementDate = borrowing.LastInterestPaidDate ?? borrowing.SanctionDate,
+                            FirstInstallmentDueDate = borrowing.FirstInstallmentDueDate
+                        };
+                        obEditInput.CustomInstallmentAmount = ResolveEffectiveCustomInstallmentAmount(
+                            obEditInput,
+                            borrowing.OutstandingPrincipal,
+                            borrowing.OutstandingPrincipal,
+                            borrowing.InstallmentAmount);
+
+                        var obSchedules = BorrowingScheduleService.GenerateSchedule(obEditInput);
+                        foreach (var s in obSchedules)
+                        {
+                            s.BorrowingID = borrowing.BorrowingID;
+                            _context.SansthaBorrowingInstallmentSchedules.Add(s);
+                        }
+                        if ((borrowing.InstallmentAmount <= 0m || !obEditInput.CustomInstallmentAmount.HasValue) && obSchedules.Any())
+                        {
+                            borrowing.InstallmentAmount = obSchedules.First().TotalInstallmentAmount;
+                        }
+                    }
+                }
             }
 
             borrowing.UpdatedAt = DateTime.UtcNow;
             await _context.SaveChangesAsync();
+
+            if (borrowing.IsOpeningBalance)
+            {
+                await GoldCustodyAndBorrowingHelper.SyncBorrowingOpeningBalancesAsync(
+                    _context,
+                    borrowing.BranchID,
+                    new[] { oldLiabilityLedgerId, borrowing.BorrowingLiabilityLedgerID },
+                    ResolveUserId());
+            }
 
             return Ok(new { message = $"बाह्य कर्ज खाते '{borrowing.BorrowingNo}' अद्ययावत झाले!", borrowing.BorrowingID });
         }
@@ -863,25 +1283,189 @@ namespace Bhisi.Api.Controllers
             var borrowing = await _context.SansthaBorrowings
                 .Include(b => b.Disbursements)
                 .Include(b => b.Repayments)
+                .Include(b => b.InstallmentSchedules)
+                .Include(b => b.GoldPledges)
                 .FirstOrDefaultAsync(b => b.BorrowingID == id);
 
             if (borrowing == null) return NotFound("बाह्य कर्ज खाते सापडले नाही.");
+
+            int? userBranch = User.ResolveOptionalBranchId(null);
+            if (userBranch.HasValue && userBranch.Value > 0 && borrowing.BranchID != userBranch.Value)
+                return Forbid();
+
             if (borrowing.IsOpeningBalance)
             {
                 string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
                 if (lockError != null) return Conflict(new { message = lockError });
             }
-            if (!string.Equals(borrowing.Status, "Sanctioned", StringComparison.OrdinalIgnoreCase) ||
-                borrowing.Disbursements.Any() ||
-                borrowing.Repayments.Any() ||
-                borrowing.DisbursedAmount > 0m)
+
+            bool canDeleteSanctioned = string.Equals(borrowing.Status, "Sanctioned", StringComparison.OrdinalIgnoreCase) &&
+                                       !borrowing.Disbursements.Any() &&
+                                       !borrowing.Repayments.Any() &&
+                                       borrowing.DisbursedAmount <= 0m;
+            bool canDeleteUntransactedOb = borrowing.IsOpeningBalance &&
+                                           !borrowing.Disbursements.Any() &&
+                                           !borrowing.Repayments.Any() &&
+                                           !borrowing.GoldPledges.Any(p => p.PledgeStatus == "Pledged");
+
+            if (!canDeleteSanctioned && !canDeleteUntransactedOb)
             {
-                return BadRequest("फक्त अद्याप रक्कम उचल न झालेली (Sanctioned) बाह्य कर्ज खातीच डिलीट करता येतात.");
+                return BadRequest("फक्त अद्याप व्यवहार न झालेली मंजूर (Sanctioned) किंवा अनलॉक्ड आरंभिक (OB) बाह्य कर्ज खातीच डिलीट करता येतात.");
             }
+
+            int branchId = borrowing.BranchID;
+            int oldLiabilityLedgerId = borrowing.BorrowingLiabilityLedgerID;
+            bool wasOb = borrowing.IsOpeningBalance;
+
+            if (borrowing.InstallmentSchedules.Any())
+                _context.SansthaBorrowingInstallmentSchedules.RemoveRange(borrowing.InstallmentSchedules);
+            if (borrowing.GoldPledges.Any())
+                _context.SansthaBorrowingGoldPledges.RemoveRange(borrowing.GoldPledges);
 
             _context.SansthaBorrowings.Remove(borrowing);
             await _context.SaveChangesAsync();
-            return Ok(new { message = $"मंजूर खाते '{borrowing.BorrowingNo}' हटवण्यात आले." });
+
+            if (wasOb)
+            {
+                await GoldCustodyAndBorrowingHelper.SyncBorrowingOpeningBalancesAsync(
+                    _context,
+                    branchId,
+                    new[] { oldLiabilityLedgerId },
+                    ResolveUserId());
+            }
+
+            return Ok(new { message = $"बाह्य कर्ज खाते '{borrowing.BorrowingNo}' हटवण्यात आले." });
+        }
+
+        // POST: api/Borrowings/sync-opening-balances
+        [HttpPost("sync-opening-balances")]
+        [Authorize(Roles = "Admin,SuperAdmin,Super Admin,SystemAdmin,HeadOffice,HO_Manager,HO Manager,GeneralManager,CEO,Chairman,Manager,BranchManager,Branch_Manager")]
+        public async Task<ActionResult<object>> SyncOpeningBalances([FromQuery] int? branchId = null)
+        {
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null)
+                return Conflict(new { success = false, message = lockError });
+
+            int? resolvedBranch = User.ResolveOptionalBranchId(branchId);
+            await GoldCustodyAndBorrowingHelper.SyncBorrowingOpeningBalancesAsync(_context, resolvedBranch, null, ResolveUserId());
+
+            return Ok(new
+            {
+                success = true,
+                message = "बाह्य कर्ज (Bank Borrowings) आरंभिक शिल्लक तेरीज, ताळेबंद व GL खात्यांशी यशस्वीरीत्या सिंक झाली!"
+            });
+        }
+
+        // GET: api/Borrowings/gl-reconciliation
+        [HttpGet("gl-reconciliation")]
+        public async Task<ActionResult<object>> GetBorrowingGlReconciliation([FromQuery] int? branchId = null, [FromQuery] DateTime? asOnDate = null)
+        {
+            int? resolvedBranch = User.ResolveOptionalBranchId(branchId);
+            int effBranch = resolvedBranch.HasValue && resolvedBranch.Value > 0 ? resolvedBranch.Value : 1;
+            DateTime targetDate = (asOnDate ?? await ResolveBranchBusinessDateAsync(effBranch)).Date;
+
+            var borrowingsQuery = _context.SansthaBorrowings
+                .AsNoTracking()
+                .Include(b => b.BorrowingLiabilityLedger)
+                .Include(b => b.Disbursements)
+                    .ThenInclude(d => d.Voucher)
+                .Include(b => b.Repayments)
+                    .ThenInclude(r => r.Voucher)
+                .Where(b => b.SanctionDate.Date <= targetDate);
+
+            if (resolvedBranch.HasValue && resolvedBranch.Value > 0)
+            {
+                borrowingsQuery = borrowingsQuery.Where(b => b.BranchID == resolvedBranch.Value);
+            }
+
+            var borrowings = await borrowingsQuery.ToListAsync();
+            var ledgerIds = borrowings
+                .Where(b => b.BorrowingLiabilityLedgerID > 0)
+                .Select(b => b.BorrowingLiabilityLedgerID)
+                .Distinct()
+                .ToList();
+
+            var glBalancesSignedDr = await Helpers.BranchLedgerBalanceHelper.GetAsOfLedgerBalancesAsync(
+                _context,
+                ledgerIds,
+                targetDate,
+                resolvedBranch,
+                approvedOnly: true);
+
+            var rows = borrowings
+                .GroupBy(b => new
+                {
+                    b.BorrowingLiabilityLedgerID,
+                    LedgerName = b.BorrowingLiabilityLedger != null ? b.BorrowingLiabilityLedger.LedgerName : $"Ledger #{b.BorrowingLiabilityLedgerID}"
+                })
+                .Select(g =>
+                {
+                    decimal approvedSlCr = 0m;
+                    decimal pendingDisbCr = 0m;
+                    decimal pendingRepayDr = 0m;
+                    int activeAccounts = 0;
+
+                    foreach (var b in g)
+                    {
+                        decimal obCr = GoldCustodyAndBorrowingHelper.ResolveImmutableOpeningPrincipal(b);
+                        decimal appDisb = b.Disbursements
+                            .Where(d => d.DisbursementDate.Date <= targetDate &&
+                                        (d.Voucher == null || Helpers.BranchLedgerBalanceHelper.IsPostedGlVoucherStatus(d.Voucher.Status)))
+                            .Sum(d => d.GrossDisbursedAmount);
+                        decimal appRepay = b.Repayments
+                            .Where(r => r.RepaymentDate.Date <= targetDate &&
+                                        (r.Voucher == null || Helpers.BranchLedgerBalanceHelper.IsPostedGlVoucherStatus(r.Voucher.Status)))
+                            .Sum(r => r.PrincipalPaid);
+
+                        decimal accApprovedBal = Math.Max(0m, Math.Round(obCr + appDisb - appRepay, 2, MidpointRounding.AwayFromZero));
+                        if (accApprovedBal > 0.009m) activeAccounts++;
+                        approvedSlCr += accApprovedBal;
+
+                        pendingDisbCr += b.Disbursements
+                            .Where(d => d.DisbursementDate.Date <= targetDate && d.Voucher != null &&
+                                        string.Equals(d.Voucher.Status, "Pending", StringComparison.OrdinalIgnoreCase))
+                            .Sum(d => d.GrossDisbursedAmount);
+
+                        pendingRepayDr += b.Repayments
+                            .Where(r => r.RepaymentDate.Date <= targetDate && r.Voucher != null &&
+                                        string.Equals(r.Voucher.Status, "Pending", StringComparison.OrdinalIgnoreCase))
+                            .Sum(r => r.PrincipalPaid);
+                    }
+
+                    approvedSlCr = Math.Round(approvedSlCr, 2, MidpointRounding.AwayFromZero);
+                    decimal signedDr = glBalancesSignedDr.GetValueOrDefault(g.Key.BorrowingLiabilityLedgerID, 0m);
+                    decimal glCrBalance = Math.Round(-signedDr, 2, MidpointRounding.AwayFromZero);
+                    decimal diff = Math.Round(glCrBalance - approvedSlCr, 2, MidpointRounding.AwayFromZero);
+
+                    return new
+                    {
+                        ledgerId = g.Key.BorrowingLiabilityLedgerID,
+                        ledgerName = g.Key.LedgerName,
+                        activeAccountsCount = activeAccounts,
+                        subLedgerApprovedPrincipal = approvedSlCr,
+                        glCreditBalance = glCrBalance,
+                        difference = diff,
+                        pendingDisbursementAmount = Math.Round(pendingDisbCr, 2),
+                        pendingRepaymentAmount = Math.Round(pendingRepayDr, 2),
+                        status = Math.Abs(diff) < 0.01m ? "Reconciled" : "Mismatch"
+                    };
+                })
+                .OrderBy(r => r.ledgerName)
+                .ToList();
+
+            decimal totalSl = Math.Round(rows.Sum(r => r.subLedgerApprovedPrincipal), 2);
+            decimal totalGl = Math.Round(rows.Sum(r => r.glCreditBalance), 2);
+            decimal totalDiff = Math.Round(totalGl - totalSl, 2);
+
+            return Ok(new
+            {
+                asOnDate = targetDate,
+                totalSubLedgerApprovedPrincipal = totalSl,
+                totalGlCreditBalance = totalGl,
+                totalDifference = totalDiff,
+                isReconciled = Math.Abs(totalDiff) < 0.01m,
+                ledgers = rows
+            });
         }
 
         // =====================================================================
@@ -899,17 +1483,32 @@ namespace Bhisi.Api.Controllers
                     .ThenInclude(d => d.Voucher)
                 .Include(b => b.InstallmentSchedules)
                 .Include(b => b.Repayments)
+                    .ThenInclude(r => r.Voucher)
                 .Include(b => b.GoldPledges)
                 .FirstOrDefaultAsync(b => b.BorrowingID == id);
 
             if (borrowing == null) return NotFound("बाह्य कर्ज खाते सापडले नाही.");
+
+            int? userBranch = User.ResolveOptionalBranchId(null);
+            if (userBranch.HasValue && userBranch.Value > 0 && borrowing.BranchID != userBranch.Value)
+                return Forbid();
+
             if (string.Equals(borrowing.Status, "Closed", StringComparison.OrdinalIgnoreCase))
                 return BadRequest("हे बाह्य कर्ज खाते बंद (Closed) झालेले आहे.");
 
             bool hasPendingDisb = borrowing.Disbursements.Any(d =>
-                d.Voucher != null && string.Equals(d.Voucher.Status, "Pending", StringComparison.OrdinalIgnoreCase));
+                d.Voucher != null &&
+                (string.Equals(d.Voucher.Status, "Pending", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(d.Voucher.Status, "Unapproved", StringComparison.OrdinalIgnoreCase)));
             if (hasPendingDisb)
-                return BadRequest("या खात्याचे मागील कर्ज वाटप व्हाउचर अद्याप चेकर मंजुरीसाठी प्रलंबित (Pending) आहे.");
+                return BadRequest("या खात्याचे मागील कर्ज वाटप व्हाउचर अद्याप चेकर मंजुरीसाठी प्रलंबित (Pending) आहे. आधी ते पास करा.");
+
+            bool hasPendingRepayOnDisb = borrowing.Repayments.Any(r =>
+                r.Voucher != null &&
+                (string.Equals(r.Voucher.Status, "Pending", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(r.Voucher.Status, "Unapproved", StringComparison.OrdinalIgnoreCase)));
+            if (hasPendingRepayOnDisb)
+                return BadRequest("या खात्याचे परतफेड व्हाउचर अद्याप चेकर मंजुरीसाठी प्रलंबित (Pending) आहे. आधी ते पास करा.");
 
             DateTime disbDate = req.DisbursementDate.Date;
             string? dateErr = await ValidateDateGuardsAsync(borrowing.BranchID, disbDate);
@@ -1085,12 +1684,62 @@ namespace Bhisi.Api.Controllers
                 borrowing.ClosedDate = null;
                 borrowing.UpdatedAt = DateTime.UtcNow;
 
-                // Attach Gold Pledges if any
+                // Attach Gold Pledges if any (with Valuation-Proportional Allocation & Exact Paisa Remainder Balancing)
                 if (validatedGoldPairs.Any())
                 {
-                    decimal defaultSplit = Math.Round(grossAmt / validatedGoldPairs.Count, 2, MidpointRounding.AwayFromZero);
-                    foreach (var (loan, custody, pIn) in validatedGoldPairs)
+                    decimal explicitSum = Math.Round(
+                        validatedGoldPairs
+                            .Where(x => x.Input.AllocatedBorrowedAmount > 0m)
+                            .Sum(x => Math.Round(x.Input.AllocatedBorrowedAmount, 2, MidpointRounding.AwayFromZero)),
+                        2,
+                        MidpointRounding.AwayFromZero);
+
+                    decimal remainingToAutoAllocate = Math.Max(0m, Math.Round(grossAmt - explicitSum, 2, MidpointRounding.AwayFromZero));
+                    var autoIndices = validatedGoldPairs
+                        .Select((item, idx) => new { item, idx })
+                        .Where(x => x.item.Input.AllocatedBorrowedAmount <= 0m)
+                        .ToList();
+
+                    var resolvedAllocations = new decimal[validatedGoldPairs.Count];
+                    for (int i = 0; i < validatedGoldPairs.Count; i++)
                     {
+                        if (validatedGoldPairs[i].Input.AllocatedBorrowedAmount > 0m)
+                        {
+                            resolvedAllocations[i] = Math.Round(validatedGoldPairs[i].Input.AllocatedBorrowedAmount, 2, MidpointRounding.AwayFromZero);
+                        }
+                    }
+
+                    if (autoIndices.Count > 0 && remainingToAutoAllocate > 0m)
+                    {
+                        decimal totalWeight = autoIndices.Sum(x =>
+                            x.item.Custody.TotalValuationAmount > 0m
+                                ? x.item.Custody.TotalValuationAmount
+                                : (x.item.Loan.PrincipalBalance > 0m ? x.item.Loan.PrincipalBalance : 1m));
+                        if (totalWeight <= 0m) totalWeight = autoIndices.Count;
+
+                        decimal allocatedSoFar = 0m;
+                        for (int k = 0; k < autoIndices.Count; k++)
+                        {
+                            var entry = autoIndices[k];
+                            if (k == autoIndices.Count - 1)
+                            {
+                                resolvedAllocations[entry.idx] = Math.Max(0m, Math.Round(remainingToAutoAllocate - allocatedSoFar, 2, MidpointRounding.AwayFromZero));
+                            }
+                            else
+                            {
+                                decimal w = entry.item.Custody.TotalValuationAmount > 0m
+                                    ? entry.item.Custody.TotalValuationAmount
+                                    : (entry.item.Loan.PrincipalBalance > 0m ? entry.item.Loan.PrincipalBalance : 1m);
+                                decimal share = Math.Round(remainingToAutoAllocate * (w / totalWeight), 2, MidpointRounding.AwayFromZero);
+                                resolvedAllocations[entry.idx] = share;
+                                allocatedSoFar = Math.Round(allocatedSoFar + share, 2, MidpointRounding.AwayFromZero);
+                            }
+                        }
+                    }
+
+                    for (int idx = 0; idx < validatedGoldPairs.Count; idx++)
+                    {
+                        var (loan, custody, pIn) = validatedGoldPairs[idx];
                         await _context.Entry(custody).Reference(c => c.OwnLocker).LoadAsync();
                         await _context.Entry(custody).Reference(c => c.ExternalLocker).LoadAsync();
 
@@ -1107,7 +1756,7 @@ namespace Bhisi.Api.Controllers
                             GoldCustodyID = custody.GoldCustodyID,
                             CustomerLoanInterestRate = custRate,
                             InterestSpreadPercent = spread,
-                            AllocatedBorrowedAmount = pIn.AllocatedBorrowedAmount > 0m ? pIn.AllocatedBorrowedAmount : defaultSplit,
+                            AllocatedBorrowedAmount = resolvedAllocations[idx],
                             LenderPledgeReceiptNo = pIn.LenderPledgeReceiptNo?.Trim(),
                             PledgedDate = disbDate,
                             PreviousCustodyStatus = prevStatus,
@@ -1152,7 +1801,7 @@ namespace Bhisi.Api.Controllers
                         await _context.SaveChangesAsync();
                     }
 
-                    var newSchedules = BorrowingScheduleService.GenerateSchedule(new BorrowingScheduleInput
+                    var disbScheduleInput = new BorrowingScheduleInput
                     {
                         PrincipalAmount = borrowing.DisbursedAmount,
                         AnnualInterestRate = borrowing.BorrowingInterestRate,
@@ -1162,9 +1811,28 @@ namespace Bhisi.Api.Controllers
                         TotalInstallments = borrowing.TotalInstallments,
                         MoratoriumMonths = borrowing.MoratoriumMonths,
                         DisbursementDate = borrowing.DisbursementDate,
-                        FirstInstallmentDueDate = borrowing.FirstInstallmentDueDate,
-                        CustomInstallmentAmount = borrowing.InstallmentAmount > 0m ? borrowing.InstallmentAmount : null
-                    });
+                        FirstInstallmentDueDate = borrowing.FirstInstallmentDueDate
+                    };
+                    var sanBaselineInput = new BorrowingScheduleInput
+                    {
+                        PrincipalAmount = borrowing.SanctionedAmount,
+                        AnnualInterestRate = borrowing.BorrowingInterestRate,
+                        InstallmentType = borrowing.InstallmentType,
+                        InstallmentFrequency = borrowing.InstallmentFrequency,
+                        TenureMonths = borrowing.TenureMonths > 0 ? borrowing.TenureMonths : 12,
+                        TotalInstallments = borrowing.TotalInstallments,
+                        MoratoriumMonths = borrowing.MoratoriumMonths,
+                        DisbursementDate = borrowing.SanctionDate,
+                        FirstInstallmentDueDate = borrowing.FirstInstallmentDueDate
+                    };
+                    disbScheduleInput.CustomInstallmentAmount = ResolveEffectiveCustomInstallmentAmount(
+                        sanBaselineInput,
+                        borrowing.SanctionedAmount,
+                        borrowing.DisbursedAmount,
+                        borrowing.InstallmentAmount,
+                        req.CustomInstallmentAmount);
+
+                    var newSchedules = BorrowingScheduleService.GenerateSchedule(disbScheduleInput);
 
                     if (borrowing.Repayments.Any())
                     {
@@ -1177,7 +1845,7 @@ namespace Bhisi.Api.Controllers
                         _context.SansthaBorrowingInstallmentSchedules.Add(s);
                     }
 
-                    if (borrowing.InstallmentAmount <= 0m && newSchedules.Any())
+                    if ((borrowing.InstallmentAmount <= 0m || !disbScheduleInput.CustomInstallmentAmount.HasValue) && newSchedules.Any())
                     {
                         borrowing.InstallmentAmount = newSchedules.First().TotalInstallmentAmount;
                     }
@@ -1290,8 +1958,11 @@ namespace Bhisi.Api.Controllers
         {
             var borrowing = await _context.SansthaBorrowings
                 .AsNoTracking()
+                .Include(b => b.Disbursements)
+                    .ThenInclude(d => d.Voucher)
                 .Include(b => b.InstallmentSchedules)
                 .Include(b => b.Repayments)
+                    .ThenInclude(r => r.Voucher)
                 .Include(b => b.GoldPledges)
                     .ThenInclude(p => p.GoldCustody)
                 .Include(b => b.GoldPledges)
@@ -1300,6 +1971,10 @@ namespace Bhisi.Api.Controllers
                 .FirstOrDefaultAsync(b => b.BorrowingID == id);
 
             if (borrowing == null) return NotFound("बाह्य कर्ज खाते सापडले नाही.");
+
+            int? userBranch = User.ResolveOptionalBranchId(null);
+            if (userBranch.HasValue && userBranch.Value > 0 && borrowing.BranchID != userBranch.Value)
+                return Forbid();
 
             DateTime calcDate = await ResolveBranchBusinessDateAsync(borrowing.BranchID, asOfDate);
             var schedules = borrowing.InstallmentSchedules.OrderBy(s => s.InstallmentNo).ToList();
@@ -1312,17 +1987,17 @@ namespace Bhisi.Api.Controllers
             var overdueRows = schedules.Where(s => s.Status == "Overdue").ToList();
             var nextUnpaid = schedules.FirstOrDefault(s => s.Status != "Paid");
 
-            decimal overduePrin = Math.Round(overdueRows.Sum(s => Math.Max(0m, s.PrincipalDue - s.PrincipalPaid)), 2);
-            decimal overdueInt = Math.Round(overdueRows.Sum(s => Math.Max(0m, s.InterestDue - s.InterestPaid)), 2);
+            decimal overduePrin = BorrowingScheduleService.RoundUpRupee(overdueRows.Sum(s => Math.Max(0m, s.PrincipalDue - s.PrincipalPaid)));
+            decimal overdueInt = BorrowingScheduleService.RoundUpRupee(overdueRows.Sum(s => Math.Max(0m, s.InterestDue - s.InterestPaid)));
 
             decimal suggestedPrin = overdueRows.Any()
                 ? overduePrin
-                : (nextUnpaid != null ? Math.Max(0m, nextUnpaid.PrincipalDue - nextUnpaid.PrincipalPaid) : borrowing.OutstandingPrincipal);
-            if (suggestedPrin > borrowing.OutstandingPrincipal) suggestedPrin = borrowing.OutstandingPrincipal;
+                : (nextUnpaid != null ? BorrowingScheduleService.RoundUpRupee(Math.Max(0m, nextUnpaid.PrincipalDue - nextUnpaid.PrincipalPaid)) : BorrowingScheduleService.RoundUpRupee(borrowing.OutstandingPrincipal));
+            if (suggestedPrin > borrowing.OutstandingPrincipal) suggestedPrin = BorrowingScheduleService.RoundUpRupee(borrowing.OutstandingPrincipal);
 
             decimal suggestedInt = overdueRows.Any()
                 ? Math.Max(overdueInt, accruedInterest)
-                : (nextUnpaid != null ? Math.Max(0m, nextUnpaid.InterestDue - nextUnpaid.InterestPaid) : accruedInterest);
+                : (nextUnpaid != null ? BorrowingScheduleService.RoundUpRupee(Math.Max(0m, nextUnpaid.InterestDue - nextUnpaid.InterestPaid)) : accruedInterest);
 
             return Ok(new
             {
@@ -1376,6 +2051,8 @@ namespace Bhisi.Api.Controllers
 
             var borrowing = await _context.SansthaBorrowings
                 .Include(b => b.DisbursementVoucher)
+                .Include(b => b.Disbursements)
+                    .ThenInclude(d => d.Voucher)
                 .Include(b => b.InstallmentSchedules)
                 .Include(b => b.GoldPledges)
                     .ThenInclude(p => p.GoldCustody)
@@ -1384,19 +2061,41 @@ namespace Bhisi.Api.Controllers
                 .FirstOrDefaultAsync(b => b.BorrowingID == id);
 
             if (borrowing == null) return NotFound("बाह्य कर्ज खाते सापडले नाही.");
+
+            int? userBranch = User.ResolveOptionalBranchId(null);
+            if (userBranch.HasValue && userBranch.Value > 0 && borrowing.BranchID != userBranch.Value)
+                return Forbid();
+
             if (!string.Equals(borrowing.Status, "Active", StringComparison.OrdinalIgnoreCase))
             {
                 return BadRequest($"बाह्य कर्ज '{borrowing.BorrowingNo}' सक्रिय (Active) स्थितीत नाही (सध्या: {borrowing.Status}).");
             }
 
-            if (borrowing.DisbursementVoucher != null &&
-                string.Equals(borrowing.DisbursementVoucher.Status, "Rejected", StringComparison.OrdinalIgnoreCase))
+            if ((borrowing.DisbursementVoucher != null &&
+                 string.Equals(borrowing.DisbursementVoucher.Status, "Rejected", StringComparison.OrdinalIgnoreCase)) ||
+                borrowing.Disbursements.Any(d => d.Voucher != null &&
+                    string.Equals(d.Voucher.Status, "Rejected", StringComparison.OrdinalIgnoreCase)))
             {
-                return BadRequest("या बाह्य कर्जाचे मूळ वाटप व्हाउचर नाकारलेले (Rejected) आहे.");
+                return BadRequest("या बाह्य कर्जाचे वाटप व्हाउचर नाकारलेले (Rejected) आहे.");
+            }
+
+            bool hasUnapprovedDisbursement =
+                (borrowing.DisbursementVoucher != null &&
+                 (string.Equals(borrowing.DisbursementVoucher.Status, "Pending", StringComparison.OrdinalIgnoreCase) ||
+                  string.Equals(borrowing.DisbursementVoucher.Status, "Unapproved", StringComparison.OrdinalIgnoreCase))) ||
+                borrowing.Disbursements.Any(d =>
+                    d.Voucher != null &&
+                    (string.Equals(d.Voucher.Status, "Pending", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(d.Voucher.Status, "Unapproved", StringComparison.OrdinalIgnoreCase)));
+            if (hasUnapprovedDisbursement)
+            {
+                return BadRequest("या बाह्य कर्जाचे निधी उचल (Disbursement) व्हाउचर अद्याप चेकर मंजुरीसाठी प्रलंबित (Pending Passing) आहे. परतफेड करण्यापूर्वी प्रथम उचल व्हाउचर पास करा.");
             }
 
             bool hasPendingRepayment = borrowing.Repayments.Any(r =>
-                r.Voucher != null && string.Equals(r.Voucher.Status, "Pending", StringComparison.OrdinalIgnoreCase));
+                r.Voucher != null &&
+                (string.Equals(r.Voucher.Status, "Pending", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(r.Voucher.Status, "Unapproved", StringComparison.OrdinalIgnoreCase)));
             if (hasPendingRepayment)
             {
                 return BadRequest("या बाह्य कर्जाचे मागील परतफेड व्हाउचर अद्याप प्रलंबित (Pending Passing) आहे. आधी ते पास करा.");
@@ -1556,7 +2255,17 @@ namespace Bhisi.Api.Controllers
                 await _context.SaveChangesAsync();
 
                 borrowing.OutstandingPrincipal = isFullyClosed ? 0m : balAfter;
-                borrowing.TotalInterestPaid = Math.Round(borrowing.TotalInterestPaid + intPaid + penPaid, 2, MidpointRounding.AwayFromZero);
+                var allActiveRepayments = borrowing.Repayments.ToList();
+                if (!allActiveRepayments.Any(r => r.BorrowingRepaymentID == repayment.BorrowingRepaymentID))
+                {
+                    allActiveRepayments.Add(repayment);
+                }
+                borrowing.TotalInterestPaid = Math.Round(
+                    allActiveRepayments
+                        .Where(r => r.Voucher == null || !string.Equals(r.Voucher.Status, "Rejected", StringComparison.OrdinalIgnoreCase))
+                        .Sum(r => r.InterestPaid + r.PenalOrChargesPaid),
+                    2,
+                    MidpointRounding.AwayFromZero);
                 if (intPaid > 0m || isFullyClosed)
                 {
                     borrowing.LastInterestPaidDate = repayDate;
@@ -1645,20 +2354,31 @@ namespace Bhisi.Api.Controllers
         public async Task<ActionResult<object>> GetUpcomingAndOverdueEmis(
             [FromQuery] int? branchId = null,
             [FromQuery] int days = 30,
-            [FromQuery] bool ignoreSessionCutoff = false)
+            [FromQuery] bool ignoreSessionCutoff = false,
+            [FromQuery] DateTime? asOnDate = null)
         {
             int? resolvedBranch = User.ResolveOptionalBranchId(branchId);
             int effBranch = resolvedBranch.HasValue && resolvedBranch.Value > 0 ? resolvedBranch.Value : 1;
-            DateTime businessDate = await ResolveBranchBusinessDateAsync(effBranch);
+            DateTime businessDate = asOnDate.HasValue && asOnDate.Value != default
+                ? asOnDate.Value.Date
+                : await ResolveBranchBusinessDateAsync(effBranch);
             DateTime horizonDate = businessDate.AddDays(Math.Max(0, days));
 
             var query = _context.SansthaBorrowings
                 .AsNoTracking()
+                .Include(b => b.Disbursements)
+                    .ThenInclude(d => d.Voucher)
                 .Include(b => b.InstallmentSchedules)
                 .Include(b => b.Repayments)
-                .Where(b => b.Status == "Active");
+                    .ThenInclude(r => r.Voucher)
+                .Where(b => b.Status != "Cancelled");
 
-            var sessionCutoffEnd = ignoreSessionCutoff ? (DateTime?)Helpers.UserContextExtensions.ResolveRealTodayCutoffEnd() : User.ResolveSessionCutoffEnd(Request);
+            DateTime? sessionCutoffEnd = asOnDate.HasValue && asOnDate.Value != default
+                ? asOnDate.Value.Date.AddDays(1).AddTicks(-1)
+                : (ignoreSessionCutoff
+                    ? (DateTime?)Helpers.UserContextExtensions.ResolveRealTodayCutoffEnd()
+                    : User.ResolveSessionCutoffEnd(Request));
+
             if (resolvedBranch.HasValue && resolvedBranch.Value > 0)
             {
                 query = query.Where(b => b.BranchID == resolvedBranch.Value);
@@ -1669,14 +2389,24 @@ namespace Bhisi.Api.Controllers
                 query = query.Where(b => b.SanctionDate <= cutoff);
             }
 
-            var activeBorrowings = await query.ToListAsync();
+            var candidateBorrowings = await query.ToListAsync();
+            if (sessionCutoffEnd.HasValue)
+            {
+                var cutoff = sessionCutoffEnd.Value;
+                foreach (var b in candidateBorrowings)
+                {
+                    ApplyHistoricalCutoffSnapshot(b, cutoff);
+                }
+            }
+
+            var activeBorrowings = candidateBorrowings
+                .Where(b => string.Equals(b.Status, "Active", StringComparison.OrdinalIgnoreCase))
+                .ToList();
             var dueRows = new List<object>();
 
             foreach (var b in activeBorrowings)
             {
-                var reps = sessionCutoffEnd.HasValue
-                    ? b.Repayments.Where(r => r.RepaymentDate <= sessionCutoffEnd.Value).ToList()
-                    : b.Repayments;
+                var reps = b.Repayments;
                 var schedules = b.InstallmentSchedules.OrderBy(s => s.InstallmentNo).ToList();
                 if (!schedules.Any()) continue;
 
@@ -1728,7 +2458,11 @@ namespace Bhisi.Api.Controllers
 
         // GET: api/Borrowings/{id}/ledger (Account Khatavani & Passbook Statement)
         [HttpGet("{id}/ledger")]
-        public async Task<ActionResult<object>> GetBorrowingLedgerStatement(int id, [FromQuery] bool ignoreSessionCutoff = true)
+        public async Task<ActionResult<object>> GetBorrowingLedgerStatement(
+            int id,
+            [FromQuery] bool ignoreSessionCutoff = false,
+            [FromQuery] DateTime? fromDate = null,
+            [FromQuery] DateTime? toDate = null)
         {
             var b = await _context.SansthaBorrowings
                 .AsNoTracking()
@@ -1747,45 +2481,76 @@ namespace Bhisi.Api.Controllers
                         .ThenInclude(l => l!.Customer)
                 .FirstOrDefaultAsync(x => x.BorrowingID == id);
 
-            var sessionCutoffEnd = ignoreSessionCutoff ? (DateTime?)Helpers.UserContextExtensions.ResolveRealTodayCutoffEnd() : User.ResolveSessionCutoffEnd(Request);
-            if (b == null || (sessionCutoffEnd.HasValue && b.SanctionDate > sessionCutoffEnd.Value))
-                return NotFound("बाह्य कर्ज खाते सापडले नाही.");
+            if (b == null) return NotFound("बाह्य कर्ज खाते सापडले नाही.");
 
-            if (sessionCutoffEnd.HasValue)
+            int? userBranch = User.ResolveOptionalBranchId(null);
+            if (userBranch.HasValue && userBranch.Value > 0 && b.BranchID != userBranch.Value)
+                return Forbid();
+
+            decimal immutableObPrin = GoldCustodyAndBorrowingHelper.ResolveImmutableOpeningPrincipal(b);
+
+            DateTime realTodayEnd = Helpers.UserContextExtensions.ResolveRealTodayCutoffEnd();
+            DateTime? effectiveCutoffEnd = toDate.HasValue && toDate.Value != default
+                ? toDate.Value.Date.AddDays(1).AddTicks(-1)
+                : (ignoreSessionCutoff ? (DateTime?)realTodayEnd : (User.ResolveSessionCutoffEnd(Request) ?? realTodayEnd));
+
+            if (effectiveCutoffEnd.HasValue && effectiveCutoffEnd.Value > realTodayEnd)
             {
-                var cutoff = sessionCutoffEnd.Value;
-                b.Disbursements = b.Disbursements.Where(d => d.DisbursementDate <= cutoff).ToList();
-                b.Repayments = b.Repayments.Where(r => r.RepaymentDate <= cutoff).ToList();
+                effectiveCutoffEnd = realTodayEnd;
             }
 
-            DateTime bizDate = await ResolveBranchBusinessDateAsync(b.BranchID);
+            if (effectiveCutoffEnd.HasValue && b.SanctionDate > effectiveCutoffEnd.Value)
+                return NotFound("निवडलेल्या तारखेपर्यंत हे बाह्य कर्ज खाते अस्तित्वात नव्हते.");
+
+            if (effectiveCutoffEnd.HasValue)
+            {
+                ApplyHistoricalCutoffSnapshot(b, effectiveCutoffEnd.Value);
+            }
+
+            DateTime effAsOfBizDate = toDate.HasValue && toDate.Value != default
+                ? toDate.Value.Date
+                : await ResolveBranchBusinessDateAsync(b.BranchID);
             var schedules = b.InstallmentSchedules.OrderBy(s => s.InstallmentNo).ToList();
             if (schedules.Any() && b.Status == "Active")
             {
-                BorrowingScheduleService.SynchronizeSchedules(b, schedules, b.Repayments, bizDate);
+                BorrowingScheduleService.SynchronizeSchedules(b, schedules, b.Repayments, effAsOfBizDate);
             }
 
             var rawEvents = new List<(DateTime Date, int OrderKey, string TxType, string RefNo, string Particulars, decimal CreditBorrowed, decimal DebitPrincipalPaid, decimal InterestAndCharges, string VoucherNo, string VoucherStatus)>();
 
-            if (b.IsOpeningBalance && !b.Disbursements.Any())
+            if (b.IsOpeningBalance && immutableObPrin > 0m)
             {
                 rawEvents.Add((
-                    b.DisbursementDate,
+                    b.SanctionDate.Date < b.DisbursementDate.Date ? b.SanctionDate.Date : b.DisbursementDate.Date,
                     0,
                     "OPENING",
                     b.BorrowingNo,
-                    "आरंभिक येणे बाह्य कर्ज शिल्लक (Opening Balance)",
-                    b.DisbursedAmount,
+                    "आरंभिक येणे बाह्य कर्ज शिल्लक (31/03 Opening Balance)",
+                    immutableObPrin,
                     0m,
                     0m,
                     "OB",
+                    "Approved"));
+            }
+            else if (!b.IsOpeningBalance && !b.Disbursements.Any() && b.DisbursedAmount > 0m)
+            {
+                rawEvents.Add((
+                    b.DisbursementDate.Date,
+                    0,
+                    "DISBURSEMENT",
+                    b.BorrowingNo,
+                    "बाह्य कर्ज प्रारंभिक उचल",
+                    b.DisbursedAmount,
+                    0m,
+                    0m,
+                    "",
                     "Approved"));
             }
 
             foreach (var d in b.Disbursements.OrderBy(x => x.DisbursementDate).ThenBy(x => x.BorrowingDisbursementID))
             {
                 rawEvents.Add((
-                    d.DisbursementDate,
+                    d.DisbursementDate.Date,
                     1,
                     "DISBURSEMENT",
                     d.DisbursementNo,
@@ -1800,7 +2565,7 @@ namespace Bhisi.Api.Controllers
             foreach (var r in b.Repayments.OrderBy(x => x.RepaymentDate).ThenBy(x => x.BorrowingRepaymentID))
             {
                 rawEvents.Add((
-                    r.RepaymentDate,
+                    r.RepaymentDate.Date,
                     2,
                     "REPAYMENT",
                     r.RepaymentNo ?? $"RPY-{r.BorrowingRepaymentID}",
@@ -1812,16 +2577,50 @@ namespace Bhisi.Api.Controllers
                     r.Voucher?.Status ?? "Approved"));
             }
 
-            decimal runningPrincipal = 0m;
-            var entries = rawEvents
+            var sortedEvents = rawEvents
                 .OrderBy(e => e.Date)
                 .ThenBy(e => e.OrderKey)
-                .Select((e, idx) =>
+                .ToList();
+
+            DateTime? filterStart = fromDate.HasValue && fromDate.Value != default ? fromDate.Value.Date : null;
+            decimal runningPrincipal = 0m;
+            var entries = new List<object>();
+            int sr = 1;
+
+            if (filterStart.HasValue)
+            {
+                var priorEvents = sortedEvents.Where(e => e.Date < filterStart.Value).ToList();
+                var inRangeEvents = sortedEvents.Where(e => e.Date >= filterStart.Value).ToList();
+
+                if (priorEvents.Any())
                 {
-                    runningPrincipal = Math.Max(0m, Math.Round(runningPrincipal + e.CreditBorrowed - e.DebitPrincipalPaid, 2));
-                    return new
+                    decimal bfCr = priorEvents.Sum(e => e.CreditBorrowed);
+                    decimal bfDr = priorEvents.Sum(e => e.DebitPrincipalPaid);
+                    decimal bfInt = priorEvents.Sum(e => e.InterestAndCharges);
+                    runningPrincipal = Math.Max(0m, Math.Round(bfCr - bfDr, 2, MidpointRounding.AwayFromZero));
+
+                    entries.Add(new
                     {
-                        srNo = idx + 1,
+                        srNo = sr++,
+                        date = filterStart.Value,
+                        txType = "OPENING_BF",
+                        refNo = "B/F",
+                        particulars = $"दि. {filterStart.Value:dd/MM/yyyy} पूर्वीची पुढे आणलेली येणे मुद्दल बाकी (Opening B/F)",
+                        creditBorrowed = runningPrincipal,
+                        debitPrincipalPaid = 0m,
+                        interestAndChargesPaid = bfInt,
+                        runningPrincipalBalance = runningPrincipal,
+                        voucherNo = "B/F",
+                        voucherStatus = "Approved"
+                    });
+                }
+
+                foreach (var e in inRangeEvents)
+                {
+                    runningPrincipal = Math.Max(0m, Math.Round(runningPrincipal + e.CreditBorrowed - e.DebitPrincipalPaid, 2, MidpointRounding.AwayFromZero));
+                    entries.Add(new
+                    {
+                        srNo = sr++,
                         date = e.Date,
                         txType = e.TxType,
                         refNo = e.RefNo,
@@ -1832,6 +2631,52 @@ namespace Bhisi.Api.Controllers
                         runningPrincipalBalance = runningPrincipal,
                         voucherNo = e.VoucherNo,
                         voucherStatus = e.VoucherStatus
+                    });
+                }
+            }
+            else
+            {
+                foreach (var e in sortedEvents)
+                {
+                    runningPrincipal = Math.Max(0m, Math.Round(runningPrincipal + e.CreditBorrowed - e.DebitPrincipalPaid, 2, MidpointRounding.AwayFromZero));
+                    entries.Add(new
+                    {
+                        srNo = sr++,
+                        date = e.Date,
+                        txType = e.TxType,
+                        refNo = e.RefNo,
+                        particulars = e.Particulars,
+                        creditBorrowed = e.CreditBorrowed,
+                        debitPrincipalPaid = e.DebitPrincipalPaid,
+                        interestAndChargesPaid = e.InterestAndCharges,
+                        runningPrincipalBalance = runningPrincipal,
+                        voucherNo = e.VoucherNo,
+                        voucherStatus = e.VoucherStatus
+                    });
+                }
+            }
+
+            var pledgesSummary = b.GoldPledges
+                .OrderBy(p => p.BorrowingGoldPledgeID)
+                .Select(p =>
+                {
+                    var cust = p.LoanAccount?.Customer;
+                    string bName = cust != null
+                        ? $"{cust.FirstName} {cust.MiddleName} {cust.LastName}".Replace("  ", " ").Trim()
+                        : $"खाते #{p.LoanAccount?.LoanAccountNo}";
+                    return new
+                    {
+                        p.BorrowingGoldPledgeID,
+                        PacketNumber = p.GoldCustody?.PacketNumber ?? "",
+                        NetWeight = p.GoldCustody?.TotalNetWeight ?? 0m,
+                        ValuationAmount = p.GoldCustody?.TotalValuationAmount ?? 0m,
+                        LoanAccountNo = p.LoanAccount?.LoanAccountNo ?? "",
+                        BorrowerName = bName,
+                        p.AllocatedBorrowedAmount,
+                        p.LenderPledgeReceiptNo,
+                        p.PledgedDate,
+                        p.PledgeStatus,
+                        p.ReleasedDate
                     };
                 })
                 .ToList();
@@ -1860,12 +2705,15 @@ namespace Bhisi.Api.Controllers
                     b.InstallmentFrequency,
                     b.TenureMonths,
                     b.InstallmentAmount,
+                    b.IsOpeningBalance,
+                    OpeningOutstandingPrincipal = immutableObPrin,
                     LiabilityLedgerName = b.BorrowingLiabilityLedger?.LedgerName ?? "",
                     InterestExpenseLedgerName = b.InterestExpenseLedger?.LedgerName ?? "",
                     b.Status,
                     b.ClosedDate
                 },
                 entries,
+                goldPledges = pledgesSummary,
                 schedules = schedules.Select(s => new
                 {
                     s.InstallmentNo,
@@ -1895,6 +2743,9 @@ namespace Bhisi.Api.Controllers
 
             if (voucher == null) return NotFound("व्हाउचर सापडले नाही.");
 
+            int currentUserId = ResolveUserId();
+            bool isSameMaker = voucher.CreatedBy > 0 && voucher.CreatedBy == currentUserId;
+
             var disb = await _context.SansthaBorrowingDisbursements
                 .AsNoTracking()
                 .Include(d => d.Borrowing)
@@ -1902,6 +2753,29 @@ namespace Bhisi.Api.Controllers
 
             if (disb?.Borrowing != null)
             {
+                var linkedPledges = await _context.SansthaBorrowingGoldPledges
+                    .AsNoTracking()
+                    .Include(p => p.GoldCustody)
+                    .Include(p => p.LoanAccount)
+                        .ThenInclude(l => l!.Customer)
+                    .Where(p => p.BorrowingID == disb.BorrowingID &&
+                                (!p.BorrowingDisbursementID.HasValue || p.BorrowingDisbursementID.Value == disb.BorrowingDisbursementID))
+                    .Select(p => new
+                    {
+                        p.BorrowingGoldPledgeID,
+                        PacketNumber = p.GoldCustody != null ? p.GoldCustody.PacketNumber : "",
+                        NetWeight = p.GoldCustody != null ? p.GoldCustody.TotalNetWeight : 0m,
+                        ValuationAmount = p.GoldCustody != null ? p.GoldCustody.TotalValuationAmount : 0m,
+                        LoanAccountNo = p.LoanAccount != null ? p.LoanAccount.LoanAccountNo : "",
+                        BorrowerName = p.LoanAccount != null && p.LoanAccount.Customer != null
+                            ? (p.LoanAccount.Customer.FirstName + " " + p.LoanAccount.Customer.LastName).Trim()
+                            : "",
+                        p.AllocatedBorrowedAmount,
+                        p.LenderPledgeReceiptNo,
+                        p.PledgeStatus
+                    })
+                    .ToListAsync();
+
                 return Ok(new
                 {
                     transactionType = "Disbursement",
@@ -1913,6 +2787,8 @@ namespace Bhisi.Api.Controllers
                         disb.Borrowing.ExternalLoanAccountNo,
                         disb.Borrowing.BorrowingType,
                         disb.Borrowing.BorrowingInterestRate,
+                        disb.Borrowing.SanctionedAmount,
+                        disb.Borrowing.DisbursedAmount,
                         disb.Borrowing.OutstandingPrincipal
                     },
                     details = new
@@ -1920,12 +2796,15 @@ namespace Bhisi.Api.Controllers
                         disb.DisbursementNo,
                         Date = disb.DisbursementDate,
                         Amount = disb.GrossDisbursedAmount,
+                        ProcessingFeeDeducted = disb.ProcessingFeeDeducted,
+                        OtherDeductionsAmount = disb.OtherDeductionsAmount,
                         Deductions = disb.ProcessingFeeDeducted + disb.OtherDeductionsAmount,
                         NetAmount = disb.NetReceivedAmount,
                         disb.PaymentMode,
                         disb.ReferenceNo,
                         disb.Remarks
                     },
+                    goldPledges = linkedPledges,
                     voucher = new
                     {
                         voucher.VoucherID,
@@ -1935,6 +2814,8 @@ namespace Bhisi.Api.Controllers
                         voucher.TotalAmount,
                         voucher.Status,
                         voucher.Narration,
+                        voucher.CreatedBy,
+                        isSameMaker,
                         CanPass = voucher.Status == "Pending" || voucher.Status == "Unapproved",
                         VoucherDetails = voucher.VoucherDetails.Select(vd => new
                         {
@@ -1954,6 +2835,28 @@ namespace Bhisi.Api.Controllers
 
             if (repay?.Borrowing != null)
             {
+                var releasedPledges = await _context.SansthaBorrowingGoldPledges
+                    .AsNoTracking()
+                    .Include(p => p.GoldCustody)
+                    .Include(p => p.LoanAccount)
+                        .ThenInclude(l => l!.Customer)
+                    .Where(p => p.BorrowingID == repay.BorrowingID && p.ReleasedOnRepaymentID == repay.BorrowingRepaymentID)
+                    .Select(p => new
+                    {
+                        p.BorrowingGoldPledgeID,
+                        PacketNumber = p.GoldCustody != null ? p.GoldCustody.PacketNumber : "",
+                        NetWeight = p.GoldCustody != null ? p.GoldCustody.TotalNetWeight : 0m,
+                        ValuationAmount = p.GoldCustody != null ? p.GoldCustody.TotalValuationAmount : 0m,
+                        LoanAccountNo = p.LoanAccount != null ? p.LoanAccount.LoanAccountNo : "",
+                        BorrowerName = p.LoanAccount != null && p.LoanAccount.Customer != null
+                            ? (p.LoanAccount.Customer.FirstName + " " + p.LoanAccount.Customer.LastName).Trim()
+                            : "",
+                        p.AllocatedBorrowedAmount,
+                        p.LenderPledgeReceiptNo,
+                        p.PledgeStatus
+                    })
+                    .ToListAsync();
+
                 return Ok(new
                 {
                     transactionType = "Repayment",
@@ -1965,6 +2868,8 @@ namespace Bhisi.Api.Controllers
                         repay.Borrowing.ExternalLoanAccountNo,
                         repay.Borrowing.BorrowingType,
                         repay.Borrowing.BorrowingInterestRate,
+                        repay.Borrowing.SanctionedAmount,
+                        repay.Borrowing.DisbursedAmount,
                         repay.Borrowing.OutstandingPrincipal
                     },
                     details = new
@@ -1977,10 +2882,13 @@ namespace Bhisi.Api.Controllers
                         repay.InterestPaid,
                         repay.PenalOrChargesPaid,
                         Amount = repay.TotalPaid,
+                        repay.BalanceBeforeRepayment,
+                        repay.BalanceAfterRepayment,
                         repay.PaymentMode,
                         repay.ReferenceNo,
                         repay.Remarks
                     },
+                    goldPledges = releasedPledges,
                     voucher = new
                     {
                         voucher.VoucherID,
@@ -1990,6 +2898,8 @@ namespace Bhisi.Api.Controllers
                         voucher.TotalAmount,
                         voucher.Status,
                         voucher.Narration,
+                        voucher.CreatedBy,
+                        isSameMaker,
                         CanPass = voucher.Status == "Pending" || voucher.Status == "Unapproved",
                         VoucherDetails = voucher.VoucherDetails.Select(vd => new
                         {
@@ -2014,11 +2924,19 @@ namespace Bhisi.Api.Controllers
                 return BadRequest("सोडवण्यासाठी किमान एक सोने पाकीट निवडा.");
 
             var borrowing = await _context.SansthaBorrowings
+                .Include(b => b.Disbursements)
+                    .ThenInclude(d => d.Voucher)
+                .Include(b => b.Repayments)
+                    .ThenInclude(r => r.Voucher)
                 .Include(b => b.GoldPledges)
                     .ThenInclude(p => p.GoldCustody)
                 .FirstOrDefaultAsync(b => b.BorrowingID == id);
 
             if (borrowing == null) return NotFound("बाह्य कर्ज खाते सापडले नाही.");
+
+            int? userBranch = User.ResolveOptionalBranchId(null);
+            if (userBranch.HasValue && userBranch.Value > 0 && borrowing.BranchID != userBranch.Value)
+                return Forbid();
 
             var targetSet = req.GoldCustodyIds.ToHashSet();
             var matchingPledges = borrowing.GoldPledges
@@ -2028,7 +2946,21 @@ namespace Bhisi.Api.Controllers
             if (!matchingPledges.Any())
                 return BadRequest("निवडलेली सोने पाकिटे या कर्जाखाली सध्या पुनर्गहाण नाहीत.");
 
-            DateTime relDate = (req.ReleaseDate ?? await ResolveBranchBusinessDateAsync(borrowing.BranchID)).Date;
+            DateTime bizRelDate = (await ResolveBranchBusinessDateAsync(borrowing.BranchID)).Date;
+            DateTime maxPledgedDate = matchingPledges.Max(p => p.PledgedDate.Date);
+            DateTime relDate = req.ReleaseDate.HasValue && req.ReleaseDate.Value != default
+                ? req.ReleaseDate.Value.Date
+                : (bizRelDate < maxPledgedDate ? maxPledgedDate : bizRelDate);
+
+            string? dateErr = await ValidateDateGuardsAsync(borrowing.BranchID, relDate);
+            if (dateErr != null) return BadRequest(dateErr);
+
+            var invalidChronology = matchingPledges.FirstOrDefault(p => relDate < p.PledgedDate.Date);
+            if (invalidChronology != null)
+            {
+                string pktNo = invalidChronology.GoldCustody?.PacketNumber ?? $"#{invalidChronology.GoldCustodyID}";
+                return BadRequest($"पाकीट '{pktNo}' ची सुटका तारीख ({relDate:dd/MM/yyyy}) ही पुनर्गहाण तारखेपेक्षा ({invalidChronology.PledgedDate:dd/MM/yyyy}) आधीची असू शकत नाही.");
+            }
             int userId = ResolveUserId();
 
             foreach (var pledge in matchingPledges)

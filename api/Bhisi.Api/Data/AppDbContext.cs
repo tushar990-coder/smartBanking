@@ -561,6 +561,17 @@ namespace Bhisi.Api.Data
             modelBuilder.Entity<SansthaBorrowing>(entity =>
             {
                 entity.HasIndex(b => b.BorrowingNo).IsUnique();
+                entity.HasIndex(b => new { b.BranchID, b.Status, b.SanctionDate });
+            });
+
+            modelBuilder.Entity<SansthaBorrowingDisbursement>(entity =>
+            {
+                entity.HasIndex(d => d.DisbursementNo).IsUnique();
+            });
+
+            modelBuilder.Entity<SansthaBorrowingRepayment>(entity =>
+            {
+                entity.HasIndex(r => r.RepaymentNo).IsUnique();
             });
 
             modelBuilder.Entity<SansthaBorrowingGoldPledge>(entity =>

@@ -1037,12 +1037,12 @@ function App() {
         {activeTab === 'loan-interest-posting' && <LoanInterestPostingMaster onNavigate={handleNavigate} />}
         {activeTab === 'loan-bulk-charges' && <LoanBulkChargesMaster onNavigate={handleNavigate} />}
         {activeTab === 'loan-documents' && <LoanDocumentsUpload onNavigate={handleNavigate} />}
-        {(activeTab === 'bank-borrowing' || activeTab === 'borrowing-dashboard') && <BorrowingDashboard onNavigate={handleNavigate} />}
-        {activeTab === 'borrowing-account' && <BorrowingAccountOpening onNavigate={handleNavigate} />}
-        {activeTab === 'borrowing-disbursement' && <BorrowingDisbursementMaster onNavigate={handleNavigate} />}
-        {activeTab === 'borrowing-repayment' && <BorrowingRepaymentMaster onNavigate={handleNavigate} />}
-        {activeTab === 'borrowing-custody' && <BorrowingGoldUnpledgeMaster onNavigate={handleNavigate} />}
-        {activeTab === 'borrowing-reports' && <BorrowingReports onNavigate={handleNavigate} />}
+        {(activeTab === 'bank-borrowing' || activeTab === 'borrowing-dashboard') && <BorrowingDashboard key={`brw-dash-${navKey}`} onNavigate={handleNavigate} />}
+        {activeTab === 'borrowing-account' && <BorrowingAccountOpening key={`brw-acc-${navKey}`} onNavigate={handleNavigate} />}
+        {activeTab === 'borrowing-disbursement' && <BorrowingDisbursementMaster key={`brw-disb-${navKey}`} onNavigate={handleNavigate} />}
+        {activeTab === 'borrowing-repayment' && <BorrowingRepaymentMaster key={`brw-repay-${navKey}`} onNavigate={handleNavigate} />}
+        {activeTab === 'borrowing-custody' && <BorrowingGoldUnpledgeMaster key={`brw-cust-${navKey}`} onNavigate={handleNavigate} />}
+        {activeTab === 'borrowing-reports' && <BorrowingReports key={`brw-rep-${navKey}`} onNavigate={handleNavigate} />}
         {(activeTab === 'loan-ob' || activeTab === 'loan-opening') && <SettingsDashboard defaultCategory="opening-balance" defaultSub="loan-ob" />}
 
         {/* Day End / EOD Module Screens */}

@@ -647,28 +647,40 @@ namespace Bhisi.Api.Helpers
 
             decimal outsideBankLoans = borrowingItems.Sum(i => i.Balance);
 
-            // Fallback: if SansthaBorrowings has active outstanding principals not yet booked to GL
+            // Fallback: if SansthaBorrowings has Opening Balance / Approved principals not yet reflected in mapped GL
             if (outsideBankLoans == 0m)
             {
                 var sbQ = context.SansthaBorrowings.AsNoTracking()
-                    .Where(b => (b.Status == "Active" || b.Status == "Disbursed") && b.DisbursementDate.Date <= asOf);
+                    .Include(b => b.Disbursements)
+                        .ThenInclude(d => d.Voucher)
+                    .Include(b => b.Repayments)
+                        .ThenInclude(r => r.Voucher)
+                    .Where(b => b.SanctionDate.Date <= asOf && b.Status != "Cancelled");
                 if (scopedBranch.HasValue && scopedBranch.Value > 0)
                 {
                     int sbId = scopedBranch.Value;
                     sbQ = sbQ.Where(b => b.BranchID == sbId);
                 }
-                var activeBorrowings = await sbQ
-                    .Select(b => new { b.BorrowingLiabilityLedgerID, b.LenderName, b.BorrowingNo, b.OutstandingPrincipal })
-                    .ToListAsync();
-                if (activeBorrowings.Count > 0)
+                var candidateBorrowings = await sbQ.ToListAsync();
+                foreach (var b in candidateBorrowings)
                 {
-                    outsideBankLoans = activeBorrowings.Sum(b => Math.Max(0m, b.OutstandingPrincipal));
-                    foreach (var b in activeBorrowings.Where(x => x.OutstandingPrincipal > 0m))
+                    decimal obPrin = GoldCustodyAndBorrowingHelper.ResolveImmutableOpeningPrincipal(b);
+                    decimal appDisb = b.Disbursements
+                        .Where(d => d.DisbursementDate.Date <= asOf &&
+                                    (d.Voucher == null || BranchLedgerBalanceHelper.IsPostedGlVoucherStatus(d.Voucher.Status)))
+                        .Sum(d => d.GrossDisbursedAmount);
+                    decimal appRepay = b.Repayments
+                        .Where(r => r.RepaymentDate.Date <= asOf &&
+                                    (r.Voucher == null || BranchLedgerBalanceHelper.IsPostedGlVoucherStatus(r.Voucher.Status)))
+                        .Sum(r => r.PrincipalPaid);
+                    decimal effPrincipal = Math.Max(0m, Math.Round(obPrin + appDisb - appRepay, 2, MidpointRounding.AwayFromZero));
+                    if (effPrincipal > 0m)
                     {
+                        outsideBankLoans += effPrincipal;
                         borrowingItems.Add(new SwanidhiLedgerBalanceItem(
                             b.BorrowingLiabilityLedgerID,
                             $"{b.LenderName} ({b.BorrowingNo})",
-                            b.OutstandingPrincipal));
+                            effPrincipal));
                     }
                 }
             }

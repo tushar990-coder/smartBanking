@@ -157,17 +157,17 @@ export default function BorrowingGoldUnpledgeMaster({ onNavigate }: BorrowingGol
   };
 
   return (
-    <div className="p-4 max-w-7xl mx-auto space-y-4">
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center">
-            <Unlock className="w-5 h-5" />
+    <div className="p-3 max-w-7xl mx-auto space-y-3 font-sans text-xs">
+      <div className="bg-primary px-3.5 py-2.5 text-white rounded-sm shadow-sm flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5">
+          <div className="p-1.5 rounded bg-white/15">
+            <Unlock size={18} />
           </div>
           <div>
-            <h1 className="text-base font-bold text-slate-900">
-              ४. पुनर्गहाण सोने पाकीट सुटका व ट्रॅकिंग (Gold Packet Unpledge & Custody Restore)
+            <h1 className="text-sm md:text-base font-bold">
+              ४. पुनर्गहाण सोने पाकीट सुटका व ट्रॅकिंग (Gold Packet Unpledge &amp; Custody Restore)
             </h1>
-            <p className="text-xs text-slate-500">
+            <p className="text-[10.5px] text-amber-100">
               बाह्य बँक/पतसंस्थेकडे पुनर्गहाण ठेवलेली सभासदांची सोने पाकिटे परत संस्थेच्या तिजोरीत किंवा लॉकरमध्ये घेणे
             </p>
           </div>
@@ -176,7 +176,7 @@ export default function BorrowingGoldUnpledgeMaster({ onNavigate }: BorrowingGol
           <button
             type="button"
             onClick={() => onNavigate('borrowing-dashboard')}
-            className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold"
+            className="px-3 py-1 bg-white/15 hover:bg-white/25 text-white rounded font-bold text-xs cursor-pointer"
           >
             ← डॅशबोर्ड
           </button>
@@ -185,7 +185,7 @@ export default function BorrowingGoldUnpledgeMaster({ onNavigate }: BorrowingGol
 
       {/* Urgent Closed Customer Loan Alert Banner */}
       {closedMemberLoanAlerts.length > 0 && (
-        <div className="bg-rose-50 border-2 border-rose-300 rounded-xl p-4 space-y-2">
+        <div className="bg-rose-50 border border-rose-300 rounded-sm p-3 space-y-2">
           <div className="flex items-center gap-2 text-rose-900 font-bold text-xs">
             <AlertTriangle className="w-4 h-4 text-rose-600" />
             <span>
@@ -211,7 +211,7 @@ export default function BorrowingGoldUnpledgeMaster({ onNavigate }: BorrowingGol
       )}
 
       {/* Borrowing Account Selector & Filters */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 space-y-3">
+      <div className="bg-white rounded-sm border border-slate-300 shadow-2xs p-3 space-y-2.5">
         <div className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
           <div className="md:col-span-2">
             <label className="block text-xs font-bold text-slate-700 mb-1">
@@ -264,8 +264,8 @@ export default function BorrowingGoldUnpledgeMaster({ onNavigate }: BorrowingGol
           कोणतेही सोने पुनर्गहाण बाह्य कर्ज खाते सापडले नाही.
         </div>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          <div className="lg:col-span-8 bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
+          <div className="lg:col-span-8 bg-white rounded-sm border border-slate-300 shadow-2xs overflow-hidden">
             <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
               <span className="text-xs font-bold text-slate-800">
                 🏅 {selectedBorrowing.lenderName} ({selectedBorrowing.borrowingNo}) खालील सोने पाकिटे ({filteredPledges.length})
@@ -294,7 +294,7 @@ export default function BorrowingGoldUnpledgeMaster({ onNavigate }: BorrowingGol
                     const isPledged = p.pledgeStatus === 'Pledged';
                     return (
                       <tr
-                        key={p.borrowingPledgeID}
+                        key={p.borrowingGoldPledgeID || `${p.goldCustodyID}-${p.pledgedDate}`}
                         className={isMemberClosed && isPledged ? 'bg-rose-50/70' : 'hover:bg-slate-50'}
                       >
                         <td className="px-2 py-1 text-center align-middle">
@@ -359,7 +359,7 @@ export default function BorrowingGoldUnpledgeMaster({ onNavigate }: BorrowingGol
           {/* Unpledge Custody Restore Form */}
           <form
             onSubmit={handleUnpledgeSubmit}
-            className="lg:col-span-4 bg-white rounded-xl border border-slate-200 shadow-sm p-4 space-y-3.5 h-fit"
+            className="lg:col-span-4 bg-white rounded-sm border border-slate-300 shadow-2xs p-3.5 space-y-3 h-fit"
           >
             <div className="border-b border-slate-200 pb-2">
               <h3 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
@@ -423,7 +423,7 @@ export default function BorrowingGoldUnpledgeMaster({ onNavigate }: BorrowingGol
                   <option value="">-- बाह्य लॉकर निवडा --</option>
                   {externalLockers.map((l: any) => (
                     <option key={l.externalLockerID} value={l.externalLockerID}>
-                      {l.bankOrSansthaName} — लॉकर {l.lockerNumber}
+                      {l.bankOrSocietyName}{l.bankBranchName ? ` (${l.bankBranchName})` : ''} — लॉकर क्र. {l.lockerNo}
                     </option>
                   ))}
                 </select>

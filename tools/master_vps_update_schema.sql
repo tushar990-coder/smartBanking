@@ -7372,6 +7372,37 @@ BEGIN
 END
 GO
 
+IF OBJECT_ID('dbo.SansthaBorrowings', 'U') IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_SansthaBorrowings_BranchID_Status_SanctionDate' AND object_id = OBJECT_ID('dbo.SansthaBorrowings'))
+BEGIN
+    CREATE NONCLUSTERED INDEX [IX_SansthaBorrowings_BranchID_Status_SanctionDate]
+    ON [dbo].[SansthaBorrowings] ([BranchID], [Status], [SanctionDate]);
+END
+GO
+
+IF OBJECT_ID('dbo.SansthaBorrowingDisbursements', 'U') IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_SansthaBorrowingDisbursements_DisbursementNo' AND object_id = OBJECT_ID('dbo.SansthaBorrowingDisbursements'))
+BEGIN
+    IF NOT EXISTS (SELECT [DisbursementNo] FROM [dbo].[SansthaBorrowingDisbursements] GROUP BY [DisbursementNo] HAVING COUNT(*) > 1)
+        CREATE UNIQUE NONCLUSTERED INDEX [IX_SansthaBorrowingDisbursements_DisbursementNo]
+        ON [dbo].[SansthaBorrowingDisbursements] ([DisbursementNo]);
+    ELSE
+        CREATE NONCLUSTERED INDEX [IX_SansthaBorrowingDisbursements_DisbursementNo]
+        ON [dbo].[SansthaBorrowingDisbursements] ([DisbursementNo]);
+END
+GO
+
+IF OBJECT_ID('dbo.SansthaBorrowingRepayments', 'U') IS NOT NULL
+   AND COL_LENGTH('SansthaBorrowingRepayments', 'RepaymentNo') IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_SansthaBorrowingRepayments_RepaymentNo' AND object_id = OBJECT_ID('dbo.SansthaBorrowingRepayments'))
+BEGIN
+    IF NOT EXISTS (SELECT [RepaymentNo] FROM [dbo].[SansthaBorrowingRepayments] WHERE [RepaymentNo] IS NOT NULL GROUP BY [RepaymentNo] HAVING COUNT(*) > 1)
+        EXEC(N'CREATE UNIQUE NONCLUSTERED INDEX [IX_SansthaBorrowingRepayments_RepaymentNo] ON [dbo].[SansthaBorrowingRepayments] ([RepaymentNo]) WHERE [RepaymentNo] IS NOT NULL;');
+    ELSE
+        EXEC(N'CREATE NONCLUSTERED INDEX [IX_SansthaBorrowingRepayments_RepaymentNo] ON [dbo].[SansthaBorrowingRepayments] ([RepaymentNo]) WHERE [RepaymentNo] IS NOT NULL;');
+END
+GO
+
 -- -----------------------------------------------------------------------------------------
 -- PIGMY SCHEME TENURE DAYS, INTEREST DAYS IN YEAR & MATURITY DATE AUTO-HEAL
 -- -----------------------------------------------------------------------------------------

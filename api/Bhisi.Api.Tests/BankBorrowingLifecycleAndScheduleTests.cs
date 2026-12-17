@@ -266,9 +266,17 @@ namespace Bhisi.Api.Tests
             Assert.Contains(voucher.VoucherDetails, d => d.LedgerID == 402 && d.DrCr == "Dr" && d.Amount == 2500m);
             Assert.Contains(voucher.VoucherDetails, d => d.LedgerID == 201 && d.DrCr == "Cr" && d.Amount == 500000m);
 
-            // Verify 12-month EMI schedule whose PrincipalDue sums strictly to 5,00,000
+            // Verify 12-month EMI schedule whose PrincipalDue sums strictly to 5,00,000 and all amounts are whole rounded-up rupees
             Assert.Equal(12, account.InstallmentSchedules.Count);
             Assert.Equal(500000m, account.InstallmentSchedules.Sum(s => s.PrincipalDue));
+            Assert.All(account.InstallmentSchedules, s =>
+            {
+                Assert.Equal(Math.Truncate(s.OpeningPrincipal), s.OpeningPrincipal);
+                Assert.Equal(Math.Truncate(s.PrincipalDue), s.PrincipalDue);
+                Assert.Equal(Math.Truncate(s.InterestDue), s.InterestDue);
+                Assert.Equal(Math.Truncate(s.TotalInstallmentAmount), s.TotalInstallmentAmount);
+                Assert.Equal(Math.Truncate(s.ClosingPrincipal), s.ClosingPrincipal);
+            });
             Assert.True(account.InstallmentAmount > 43000m);
 
             // Verify Gold Packet Re-pledge & Spread (13% - 9% = +4%)
@@ -586,6 +594,465 @@ namespace Bhisi.Api.Tests
             var custody = await db.GoldLoanCustodies.SingleAsync(c => c.LoanAccountID == 501);
             Assert.Equal("OWN_LOCKER", custody.CustodyStatus);
             Assert.Equal(11, custody.OwnLockerID);
+        }
+
+        [Fact]
+        public async Task OpeningBalance_CreateEditDelete_SyncsBranchLedgerOpeningBalance_AndReconcilesGlVsSl()
+        {
+            await using var db = CreateDbContext();
+            await SeedCoreMastersAsync(db);
+
+            var brwCtrl = new BorrowingsController(db) { ControllerContext = CreateAdminContext("2026-04-01") };
+
+            // 1. Create Go-Live Opening Balance Borrowing of ₹4,00,000 (original ₹6,00,000)
+            var createRes = await brwCtrl.CreateBorrowingAccount(new CreateBorrowingAccountDto
+            {
+                BranchID = 1,
+                LenderName = "महाराष्ट्र राज्य सहकारी बँक",
+                BorrowingType = "TERM_LOAN",
+                SanctionDate = new DateTime(2025, 10, 1),
+                SanctionedAmount = 600000m,
+                BorrowingInterestRate = 9.50m,
+                InstallmentType = "EMI",
+                InstallmentFrequency = "Monthly",
+                TenureMonths = 12,
+                TotalInstallments = 12,
+                BorrowingLiabilityLedgerID = 201,
+                InterestExpenseLedgerID = 401,
+                IsOpeningBalance = true,
+                OpeningDisbursementDate = new DateTime(2025, 10, 1),
+                OpeningDisbursedAmount = 600000m,
+                OpeningOutstandingPrincipal = 400000m,
+                LastInterestPaidDate = new DateTime(2026, 3, 31)
+            });
+            Assert.IsType<OkObjectResult>(createRes.Result);
+
+            var obBrw = await db.SansthaBorrowings.SingleAsync();
+            var glOb = await db.BranchLedgerOpeningBalances.SingleAsync(b => b.BranchID == 1 && b.LedgerID == 201);
+            Assert.Equal(400000m, glOb.OpeningBalance);
+            Assert.Equal("Cr", glOb.OpeningBalanceType);
+
+            // Verify GL-SL Reconciliation is 100% matched (0 difference)
+            var reconRes = await brwCtrl.GetBorrowingGlReconciliation(branchId: 1, asOnDate: new DateTime(2026, 4, 15));
+            var okRecon = Assert.IsType<OkObjectResult>(reconRes.Result);
+            Assert.True((bool)okRecon.Value!.GetType().GetProperty("isReconciled")!.GetValue(okRecon.Value)!);
+            Assert.Equal(400000m, (decimal)okRecon.Value!.GetType().GetProperty("totalGlCreditBalance")!.GetValue(okRecon.Value)!);
+
+            // 2. Edit OB Outstanding Principal from ₹4,00,000 -> ₹4,50,000 before OB Freeze
+            var editRes = await brwCtrl.UpdateBorrowingAccount(obBrw.BorrowingID, new CreateBorrowingAccountDto
+            {
+                BranchID = 1,
+                LenderName = "महाराष्ट्र राज्य सहकारी बँक",
+                BorrowingType = "TERM_LOAN",
+                SanctionedAmount = 600000m,
+                BorrowingInterestRate = 9.50m,
+                InstallmentType = "EMI",
+                InstallmentFrequency = "Monthly",
+                TenureMonths = 12,
+                TotalInstallments = 12,
+                BorrowingLiabilityLedgerID = 201,
+                InterestExpenseLedgerID = 401,
+                IsOpeningBalance = true,
+                OpeningDisbursedAmount = 600000m,
+                OpeningOutstandingPrincipal = 450000m,
+                LastInterestPaidDate = new DateTime(2026, 3, 31)
+            });
+            Assert.IsType<OkObjectResult>(editRes.Result);
+
+            glOb = await db.BranchLedgerOpeningBalances.SingleAsync(b => b.BranchID == 1 && b.LedgerID == 201);
+            Assert.Equal(450000m, glOb.OpeningBalance);
+
+            // 3. Delete untransacted OB account -> GL OB resets cleanly to 0
+            var delRes = await brwCtrl.DeleteSanctionedBorrowingAccount(obBrw.BorrowingID);
+            Assert.IsType<OkObjectResult>(delRes.Result);
+
+            glOb = await db.BranchLedgerOpeningBalances.SingleAsync(b => b.BranchID == 1 && b.LedgerID == 201);
+            Assert.Equal(0m, glOb.OpeningBalance);
+        }
+
+        [Fact]
+        public async Task MakerChecker_PendingDisbursementBlocksRepayment_AndMultiTrancheRollbackRegeneratesSchedule()
+        {
+            await using var db = CreateDbContext();
+            await SeedCoreMastersAsync(db);
+
+            var brwCtrl = new BorrowingsController(db) { ControllerContext = CreateAdminContext("2026-04-01") };
+            var rollbackSvc = new VoucherRollbackAndDeleteService(db);
+
+            await brwCtrl.CreateBorrowingAccount(new CreateBorrowingAccountDto
+            {
+                BranchID = 1,
+                LenderName = "पुणे जिल्हा बँक",
+                BorrowingType = "TERM_LOAN",
+                SanctionDate = new DateTime(2026, 4, 1),
+                SanctionedAmount = 500000m,
+                BorrowingInterestRate = 10.00m,
+                InstallmentType = "EqualPrincipal",
+                InstallmentFrequency = "Monthly",
+                TenureMonths = 10,
+                TotalInstallments = 10,
+                BorrowingLiabilityLedgerID = 201,
+                InterestExpenseLedgerID = 401
+            });
+
+            var brw = await db.SansthaBorrowings.SingleAsync();
+
+            // Tranche 1: ₹3,00,000 (Pending)
+            await brwCtrl.DisburseBorrowing(brw.BorrowingID, new BorrowingDisbursementRequestDto
+            {
+                DisbursementDate = new DateTime(2026, 4, 1),
+                GrossDisbursedAmount = 300000m,
+                PaymentMode = "Bank",
+                BankLedgerID = 102
+            });
+
+            // Repayment while Disbursement voucher is Pending MUST be blocked!
+            var prematureRepay = await brwCtrl.RepayBorrowing(brw.BorrowingID, new BorrowingRepaymentRequestDto
+            {
+                RepaymentDate = new DateTime(2026, 4, 15),
+                PrincipalPaid = 30000m,
+                InterestPaid = 1000m,
+                PaymentMode = "Bank",
+                BankLedgerID = 102
+            });
+            Assert.IsType<BadRequestObjectResult>(prematureRepay.Result);
+
+            // Approve Tranche 1
+            var v1 = await db.Vouchers.SingleAsync();
+            v1.Status = "Approved";
+            await db.SaveChangesAsync();
+
+            // Tranche 2: ₹2,00,000 -> total schedule becomes ₹5,00,000
+            await brwCtrl.DisburseBorrowing(brw.BorrowingID, new BorrowingDisbursementRequestDto
+            {
+                DisbursementDate = new DateTime(2026, 4, 10),
+                GrossDisbursedAmount = 200000m,
+                PaymentMode = "Bank",
+                BankLedgerID = 102
+            });
+            Assert.Equal(500000m, await db.SansthaBorrowingInstallmentSchedules.SumAsync(s => s.PrincipalDue));
+
+            // Roll back Tranche 2 pending voucher -> Schedule MUST regenerate back to ₹3,00,000!
+            var disb2 = await db.SansthaBorrowingDisbursements.OrderByDescending(d => d.BorrowingDisbursementID).FirstAsync();
+            var rbRes = await rollbackSvc.DeleteVoucherWithRollbackAsync(disb2.VoucherID!.Value, new VoucherDeleteRequestContext
+            {
+                UserId = 1,
+                Username = "Checker",
+                UserRole = "Admin",
+                UserBranchId = 1,
+                IsHeadOfficeAdmin = true,
+                Reason = "Tranche 2 rejected"
+            });
+            Assert.True(rbRes.Success, rbRes.Message);
+
+            brw = await db.SansthaBorrowings.Include(b => b.InstallmentSchedules).SingleAsync();
+            Assert.Equal("Active", brw.Status);
+            Assert.Equal(300000m, brw.OutstandingPrincipal);
+            Assert.Equal(300000m, brw.InstallmentSchedules.Sum(s => s.PrincipalDue));
+        }
+
+        [Fact]
+        public async Task DailyProductAccruedInterest_MultiTranche_PartPayment_AndPartialInterest_NeverWipesUnpaidInterest()
+        {
+            await using var db = CreateDbContext();
+            await SeedCoreMastersAsync(db);
+
+            var brwCtrl = new BorrowingsController(db) { ControllerContext = CreateAdminContext("2026-04-01") };
+
+            await brwCtrl.CreateBorrowingAccount(new CreateBorrowingAccountDto
+            {
+                BranchID = 1,
+                LenderName = "DCCB CC Limit",
+                BorrowingType = "CASH_CREDIT_OD",
+                SanctionDate = new DateTime(2026, 4, 1),
+                SanctionedAmount = 1000000m,
+                BorrowingInterestRate = 10.00m,
+                BorrowingLiabilityLedgerID = 201,
+                InterestExpenseLedgerID = 401
+            });
+
+            var brw = await db.SansthaBorrowings.SingleAsync();
+
+            // Day 1 (01/04): Draw ₹2,00,000
+            await brwCtrl.DisburseBorrowing(brw.BorrowingID, new BorrowingDisbursementRequestDto
+            {
+                DisbursementDate = new DateTime(2026, 4, 1),
+                GrossDisbursedAmount = 200000m,
+                PaymentMode = "Bank",
+                BankLedgerID = 102
+            });
+            foreach (var v in await db.Vouchers.ToListAsync()) v.Status = "Approved";
+            await db.SaveChangesAsync();
+
+            // Day 11 (11/04 — 10 days on ₹2L = ₹547.95): Draw Tranche 2 of ₹8,00,000 -> Balance = ₹10,00,000
+            brwCtrl.ControllerContext = CreateAdminContext("2026-04-11");
+            await brwCtrl.DisburseBorrowing(brw.BorrowingID, new BorrowingDisbursementRequestDto
+            {
+                DisbursementDate = new DateTime(2026, 4, 11),
+                GrossDisbursedAmount = 800000m,
+                PaymentMode = "Bank",
+                BankLedgerID = 102
+            });
+            foreach (var v in await db.Vouchers.ToListAsync()) v.Status = "Approved";
+            await db.SaveChangesAsync();
+
+            // Day 21 (21/04 — +10 days on ₹10L = ₹2,739.73 -> cumulative = ₹3,287.67):
+            // Pay Principal-only ₹5,00,000 + Partial Interest ₹1,000.00 (leaves ₹2,287.67 unpaid!)
+            brwCtrl.ControllerContext = CreateAdminContext("2026-04-21");
+            await brwCtrl.RepayBorrowing(brw.BorrowingID, new BorrowingRepaymentRequestDto
+            {
+                RepaymentDate = new DateTime(2026, 4, 21),
+                RepaymentType = "PartPayment",
+                PrincipalPaid = 500000m,
+                InterestPaid = 1000m,
+                PaymentMode = "Bank",
+                BankLedgerID = 102
+            });
+            foreach (var v in await db.Vouchers.ToListAsync()) v.Status = "Approved";
+            await db.SaveChangesAsync();
+
+            // Day 31 (01/05 — +10 days on ₹5L = ₹1,369.86 -> total gross = 547.9452 + 2739.7260 + 1369.8630 = 4657.5342 -> rounded up ₹4,658, minus ₹1,000 paid = ₹3,658)
+            var loaded = await db.SansthaBorrowings
+                .Include(b => b.Disbursements).ThenInclude(d => d.Voucher)
+                .Include(b => b.Repayments).ThenInclude(r => r.Voucher)
+                .SingleAsync();
+            var (accrued, _, _) = BorrowingScheduleService.CalculateAccruedInterest(loaded, new DateTime(2026, 5, 1));
+            Assert.Equal(3658m, accrued);
+        }
+
+        [Fact]
+        public async Task FdAgainstLoan_EnforcesLien_BlocksDuplicatePledge_AndBlocksFdClosureUntilBorrowingClosed()
+        {
+            await using var db = CreateDbContext();
+            await SeedCoreMastersAsync(db);
+
+            db.InvestmentAccounts.Add(new InvestmentAccount
+            {
+                InvestmentAccountID = 701,
+                BranchID = 1,
+                InvestmentNo = "INV-FD-001",
+                DepositReceiptNo = "FDR-9901",
+                PrincipalAmount = 300000m,
+                BookValue = 300000m,
+                InterestRate = 7.5m,
+                InvestmentDate = new DateTime(2026, 1, 1),
+                MaturityDate = new DateTime(2027, 1, 1),
+                Status = "Active"
+            });
+            await db.SaveChangesAsync();
+
+            var brwCtrl = new BorrowingsController(db) { ControllerContext = CreateAdminContext("2026-04-15") };
+            var invCtrl = new InvestmentAccountsController(db) { ControllerContext = CreateAdminContext("2026-04-15") };
+
+            // 1. Over-limit borrowing (> ₹3,00,000 FD principal) must be blocked
+            var overLimitRes = await brwCtrl.CreateBorrowingAccount(new CreateBorrowingAccountDto
+            {
+                BranchID = 1,
+                LenderName = "DCCB",
+                BorrowingType = "FD_AGAINST_LOAN",
+                PledgedInvestmentAccountID = 701,
+                SanctionedAmount = 350000m,
+                BorrowingInterestRate = 8.5m,
+                BorrowingLiabilityLedgerID = 201,
+                InterestExpenseLedgerID = 401
+            });
+            Assert.IsType<BadRequestObjectResult>(overLimitRes.Result);
+
+            // 2. Valid borrowing against FD 701 (₹2,50,000) succeeds
+            var validRes = await brwCtrl.CreateBorrowingAccount(new CreateBorrowingAccountDto
+            {
+                BranchID = 1,
+                LenderName = "DCCB",
+                BorrowingType = "FD_AGAINST_LOAN",
+                PledgedInvestmentAccountID = 701,
+                SanctionedAmount = 250000m,
+                BorrowingInterestRate = 8.5m,
+                BorrowingLiabilityLedgerID = 201,
+                InterestExpenseLedgerID = 401
+            });
+            Assert.IsType<OkObjectResult>(validRes.Result);
+
+            // 3. Second borrowing attempting to pledge the SAME FD 701 must be blocked
+            var dupRes = await brwCtrl.CreateBorrowingAccount(new CreateBorrowingAccountDto
+            {
+                BranchID = 1,
+                LenderName = "Other Bank",
+                BorrowingType = "FD_AGAINST_LOAN",
+                PledgedInvestmentAccountID = 701,
+                SanctionedAmount = 100000m,
+                BorrowingInterestRate = 8.5m,
+                BorrowingLiabilityLedgerID = 201,
+                InterestExpenseLedgerID = 401
+            });
+            Assert.IsType<BadRequestObjectResult>(dupRes.Result);
+
+            // 4. Attempting to Delete or Prematurely Withdraw FD 701 while borrowing is open must be blocked!
+            var delFdRes = await invCtrl.DeleteInvestmentAccount(701);
+            Assert.IsType<ConflictObjectResult>(delFdRes);
+
+            var premFdRes = await invCtrl.PrematureWithdraw(new PrematureWithdrawRequest
+            {
+                InvestmentAccountID = 701,
+                WithdrawalDate = new DateTime(2026, 4, 20),
+                PaymentMode = "Bank",
+                BankLedgerID = 102
+            });
+            Assert.IsType<BadRequestObjectResult>(premFdRes);
+        }
+
+        [Fact]
+        public async Task HistoricalBusinessDateIsolation_ReconstructsActiveBalanceAndPledges_EvenAfterFutureClosure()
+        {
+            await using var db = CreateDbContext();
+            await SeedCoreMastersAsync(db);
+
+            var brwCtrl = new BorrowingsController(db) { ControllerContext = CreateAdminContext("2026-04-10") };
+
+            await brwCtrl.CreateBorrowingAccount(new CreateBorrowingAccountDto
+            {
+                BranchID = 1,
+                LenderName = "कऱ्हाड अर्बन बँक",
+                BorrowingType = "GOLD_REPLEDGE",
+                SanctionDate = new DateTime(2026, 4, 10),
+                SanctionedAmount = 200000m,
+                BorrowingInterestRate = 9.00m,
+                BorrowingLiabilityLedgerID = 201,
+                InterestExpenseLedgerID = 401
+            });
+
+            var brw = await db.SansthaBorrowings.SingleAsync();
+            await brwCtrl.DisburseBorrowing(brw.BorrowingID, new BorrowingDisbursementRequestDto
+            {
+                DisbursementDate = new DateTime(2026, 4, 10),
+                GrossDisbursedAmount = 200000m,
+                PaymentMode = "Bank",
+                BankLedgerID = 102,
+                GoldPledges = new List<BorrowingGoldPledgeInputDto>
+                {
+                    new BorrowingGoldPledgeInputDto { LoanAccountID = 501 }
+                }
+            });
+            foreach (var v in await db.Vouchers.ToListAsync()) v.Status = "Approved";
+            await db.SaveChangesAsync();
+
+            // Close loan completely on 2026-05-20
+            brwCtrl.ControllerContext = CreateAdminContext("2026-05-20");
+            await brwCtrl.RepayBorrowing(brw.BorrowingID, new BorrowingRepaymentRequestDto
+            {
+                RepaymentDate = new DateTime(2026, 5, 20),
+                RepaymentType = "Foreclosure",
+                PrincipalPaid = 200000m,
+                InterestPaid = 1972.60m,
+                PaymentMode = "Bank",
+                BankLedgerID = 102,
+                CloseAccount = true
+            });
+
+            // Now query as-of 2026-04-25 (BEFORE the May 20 closure!)
+            var asOfRes = await brwCtrl.GetBorrowings(branchId: 1, status: "Active", asOnDate: new DateTime(2026, 4, 25));
+            var okAsOf = Assert.IsType<OkObjectResult>(asOfRes.Result);
+            var items = (okAsOf.Value!.GetType().GetProperty("items")!.GetValue(okAsOf.Value) as System.Collections.IEnumerable)!
+                .Cast<object>()
+                .ToList();
+
+            var historicalItem = Assert.Single(items);
+            Assert.Equal("Active", historicalItem.GetType().GetProperty("Status")!.GetValue(historicalItem));
+            Assert.Equal(200000m, (decimal)historicalItem.GetType().GetProperty("OutstandingPrincipal")!.GetValue(historicalItem)!);
+            Assert.Equal(1, (int)historicalItem.GetType().GetProperty("ActivePledgedCount")!.GetValue(historicalItem)!);
+        }
+
+        [Fact]
+        public async Task AutoFilledInstallmentAmount_EqualPrincipalAndPartialDisbursement_RecalculatesCleanly_WhileHonoringManualCustomOverride()
+        {
+            await using var db = CreateDbContext();
+            await SeedCoreMastersAsync(db);
+
+            var brwCtrl = new BorrowingsController(db) { ControllerContext = CreateAdminContext("2026-04-15") };
+
+            // 1. EqualPrincipal ₹1,20,000 for 12M at 10% with auto-filled first installment (₹10,000 prin + ₹1,019.18 int = ₹11,019.18)
+            var autoPreview = BorrowingScheduleService.GenerateSchedule(new BorrowingScheduleInput
+            {
+                PrincipalAmount = 120000m,
+                AnnualInterestRate = 10m,
+                InstallmentType = "EqualPrincipal",
+                InstallmentFrequency = "Monthly",
+                TenureMonths = 12,
+                TotalInstallments = 12,
+                DisbursementDate = new DateTime(2026, 4, 15),
+                FirstInstallmentDueDate = new DateTime(2026, 5, 15)
+            });
+            decimal autoFirstTotal = autoPreview.First().TotalInstallmentAmount;
+
+            await brwCtrl.CreateBorrowingAccount(new CreateBorrowingAccountDto
+            {
+                BranchID = 1,
+                LenderName = "DCCB Auto Test",
+                BorrowingType = "TERM_LOAN",
+                SanctionDate = new DateTime(2026, 4, 15),
+                MaturityDate = new DateTime(2027, 4, 15),
+                FirstInstallmentDueDate = new DateTime(2026, 5, 15),
+                SanctionedAmount = 120000m,
+                BorrowingInterestRate = 10m,
+                InstallmentType = "EqualPrincipal",
+                InstallmentFrequency = "Monthly",
+                TenureMonths = 12,
+                TotalInstallments = 12,
+                InstallmentAmount = autoFirstTotal, // Auto-filled by UI!
+                BorrowingLiabilityLedgerID = 201,
+                InterestExpenseLedgerID = 401
+            });
+
+            var brw = await db.SansthaBorrowings.SingleAsync();
+
+            // Partial Tranche Disbursement of ₹60,000 (half of ₹1,20,000 sanctioned) -> should auto-compute ₹5,000/month principal across all 12 installments!
+            await brwCtrl.DisburseBorrowing(brw.BorrowingID, new BorrowingDisbursementRequestDto
+            {
+                DisbursementDate = new DateTime(2026, 4, 15),
+                GrossDisbursedAmount = 60000m,
+                PaymentMode = "Bank",
+                BankLedgerID = 102
+            });
+
+            var schedules = await db.SansthaBorrowingInstallmentSchedules
+                .Where(s => s.BorrowingID == brw.BorrowingID)
+                .OrderBy(s => s.InstallmentNo)
+                .ToListAsync();
+            Assert.Equal(12, schedules.Count);
+            Assert.All(schedules, s => Assert.Equal(5000m, s.PrincipalDue));
+
+            // 2. Manual Custom EMI Override (e.g. ₹50,000/month instead of auto EMI on ₹2,00,000) MUST be honored!
+            await brwCtrl.CreateBorrowingAccount(new CreateBorrowingAccountDto
+            {
+                BranchID = 1,
+                LenderName = "DCCB Custom EMI",
+                BorrowingType = "TERM_LOAN",
+                SanctionDate = new DateTime(2026, 4, 15),
+                FirstInstallmentDueDate = new DateTime(2026, 5, 15),
+                SanctionedAmount = 200000m,
+                BorrowingInterestRate = 9m,
+                InstallmentType = "EMI",
+                InstallmentFrequency = "Monthly",
+                TenureMonths = 12,
+                TotalInstallments = 12,
+                InstallmentAmount = 50000m, // Manual user override!
+                BorrowingLiabilityLedgerID = 201,
+                InterestExpenseLedgerID = 401
+            });
+
+            var customBrw = await db.SansthaBorrowings.OrderByDescending(b => b.BorrowingID).FirstAsync();
+            await brwCtrl.DisburseBorrowing(customBrw.BorrowingID, new BorrowingDisbursementRequestDto
+            {
+                DisbursementDate = new DateTime(2026, 4, 15),
+                GrossDisbursedAmount = 200000m,
+                PaymentMode = "Bank",
+                BankLedgerID = 102
+            });
+
+            var customSchedules = await db.SansthaBorrowingInstallmentSchedules
+                .Where(s => s.BorrowingID == customBrw.BorrowingID)
+                .OrderBy(s => s.InstallmentNo)
+                .ToListAsync();
+            Assert.Equal(50000m, customSchedules.First().TotalInstallmentAmount);
         }
     }
 }

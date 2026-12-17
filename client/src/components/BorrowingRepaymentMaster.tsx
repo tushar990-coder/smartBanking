@@ -219,14 +219,14 @@ export default function BorrowingRepaymentMaster({ onNavigate }: BorrowingRepaym
       .filter((l) => {
         const acct = (l.accountType || '').toLowerCase();
         if (acct.includes('cash') || acct.includes('bank')) return false;
-        const nature = (l.nature || '').toLowerCase();
-        return nature.includes('expense') || l.groupName?.includes('खर्च') || !nature;
+        const nature = (l.natureOfGroup || '').toLowerCase();
+        return nature === 'expenses';
       })
       .map((l) => ({
         value: String(l.ledgerID),
         label: `${l.ledgerCode ? `${l.ledgerCode} - ` : ''}${l.ledgerName}`,
         subLabel: l.groupName || '',
-        badge: 'Expense GL'
+        badge: 'Expenses (खर्च)'
       }));
   }, [ledgers]);
 
@@ -394,7 +394,7 @@ export default function BorrowingRepaymentMaster({ onNavigate }: BorrowingRepaym
         params: { reason: rejectReason.trim() }
       });
       toast.success(res.data?.message || 'व्हाउचर रद्द करून खाते पूर्ववत केले!');
-      if (onNavigate) onNavigate('vouchers');
+      if (onNavigate) onNavigate('voucher-posting');
     } catch (err: any) {
       const msg = err?.response?.data?.message || err?.response?.data || 'व्हाउचर रद्द करताना त्रुटी आली.';
       toast.error(typeof msg === 'string' ? msg : 'व्हाउचर रद्द करताना त्रुटी आली.');
@@ -423,8 +423,8 @@ export default function BorrowingRepaymentMaster({ onNavigate }: BorrowingRepaym
           </div>
           {onNavigate && (
             <button
-              onClick={() => onNavigate('vouchers')}
-              className="px-3 py-1.5 bg-white border border-amber-300 rounded-lg text-xs font-bold text-amber-900 hover:bg-amber-100"
+              onClick={() => onNavigate('voucher-posting')}
+              className="px-3 py-1.5 bg-white border border-amber-300 rounded text-xs font-bold text-amber-900 hover:bg-amber-100 cursor-pointer"
             >
               ← व्हाउचर पासिंगकडे परत
             </button>
@@ -466,10 +466,47 @@ export default function BorrowingRepaymentMaster({ onNavigate }: BorrowingRepaym
               </div>
             </div>
 
-            <div className="text-xs bg-orange-50/50 border border-amber-100 rounded-lg p-3">
+            <div className="text-xs bg-orange-50/50 border border-amber-100 rounded p-3">
               <div className="font-bold text-[#5A1A14] mb-1">तपशील (Narration):</div>
               <div className="text-slate-700">{passingData.voucher?.narration}</div>
             </div>
+
+            {(passingData.goldPledges || []).length > 0 && (
+              <div className="border border-purple-200 rounded overflow-hidden">
+                <div className="bg-purple-50 px-3 py-1.5 text-xs font-bold text-purple-950">
+                  🏅 संलग्न सोने तारण पाकिटे ({passingData.goldPledges.length})
+                </div>
+                <table className="w-full text-[11px] border-collapse">
+                  <thead className="bg-slate-100 text-slate-700">
+                    <tr>
+                      <th className="border px-2 py-1 text-left">पाकीट क्र.</th>
+                      <th className="border px-2 py-1 text-left">मूळ कर्जदार व खाते</th>
+                      <th className="border px-2 py-1 text-right">निव्वळ वजन</th>
+                      <th className="border px-2 py-1 text-right">वाटप रक्कम (₹)</th>
+                      <th className="border px-2 py-1 text-center">स्थिती</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {passingData.goldPledges.map((gp: any) => (
+                      <tr key={gp.borrowingGoldPledgeID}>
+                        <td className="border px-2 py-1 font-mono font-bold">{gp.packetNumber}</td>
+                        <td className="border px-2 py-1">{gp.borrowerName} ({gp.loanAccountNo})</td>
+                        <td className="border px-2 py-1 text-right font-mono">{fmtWt(gp.netWeight)}g</td>
+                        <td className="border px-2 py-1 text-right font-mono">₹{fmtAmt(gp.allocatedBorrowedAmount)}</td>
+                        <td className="border px-2 py-1 text-center font-bold">{gp.pledgeStatus}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {passingData.voucher?.isSameMaker && passingData.voucher?.canPass && (
+              <div className="p-2.5 bg-amber-50 border border-amber-300 rounded text-xs font-bold text-amber-900 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>सूचना: हे व्हाउचर तुम्ही स्वतः तयार (Maker) केले आहे. संस्थेच्या नियमाप्रमाणे दुसऱ्या चेकरकडून पास करून घ्या किंवा अधिकृत चेकर म्हणून पडताळणी करा.</span>
+              </div>
+            )}
 
             <table className="w-full text-[11px] border border-slate-200 rounded-lg overflow-hidden leading-tight border-collapse">
               <thead className="bg-[#5A1A14] text-amber-50">
@@ -536,28 +573,29 @@ export default function BorrowingRepaymentMaster({ onNavigate }: BorrowingRepaym
   const pastRepayments: any[] = selectedAccount?.repayments || [];
 
   return (
-    <div className="p-4 max-w-7xl mx-auto space-y-4">
+    <div className="p-3 max-w-7xl mx-auto space-y-3 font-sans text-xs">
+      <div className={printRepayment ? 'print:hidden space-y-3' : 'space-y-3'}>
       {/* Header */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center">
-            <CalendarClock className="w-5 h-5" />
+      <div className="bg-primary px-3.5 py-2.5 text-white rounded-sm shadow-sm flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5">
+          <div className="p-1.5 rounded bg-white/15">
+            <CalendarClock size={18} />
           </div>
           <div>
-            <h1 className="text-base font-bold text-slate-900">
-              ३. कर्ज हप्ता भरणा व वेळापत्रक (Loan Repaid & EMI Schedule Tracker)
+            <h1 className="text-sm md:text-base font-bold">
+              ३. कर्ज हप्ता भरणा व वेळापत्रक (Loan Repaid &amp; EMI Schedule Tracker)
             </h1>
-            <p className="text-xs text-slate-500">
+            <p className="text-[10.5px] text-amber-100">
               बाह्य बँक / पतसंस्थेच्या कर्जाचे मासिक हप्ते (EMIs), जमा व्याज, आगाऊ भरणा व पूर्ण परतफेड (Foreclosure)
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           {onNavigate && selectedAccount && (
             <button
               type="button"
               onClick={() => onNavigate('borrowing-reports', { borrowingId: selectedAccount.borrowingID, subTab: 'ledger' })}
-              className="px-3 py-1.5 bg-orange-50 hover:bg-orange-100 text-[#7C2418] border border-amber-200 rounded-lg text-xs font-bold"
+              className="px-2.5 py-1 bg-amber-400 hover:bg-amber-500 text-slate-950 rounded font-bold text-xs cursor-pointer"
             >
               📖 खाते खतावणी पाहा
             </button>
@@ -566,7 +604,7 @@ export default function BorrowingRepaymentMaster({ onNavigate }: BorrowingRepaym
             <button
               type="button"
               onClick={() => onNavigate('borrowing-dashboard')}
-              className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold"
+              className="px-2.5 py-1 bg-white/15 hover:bg-white/25 text-white rounded text-xs font-bold cursor-pointer"
             >
               ← डॅशबोर्ड
             </button>
@@ -584,8 +622,8 @@ export default function BorrowingRepaymentMaster({ onNavigate }: BorrowingRepaym
             <SearchableSelect
               options={activeAccountOptions}
               value={selectedBorrowingId ? String(selectedBorrowingId) : ''}
-              onChange={(val) => {
-                const id = Number(val);
+              onChange={(e) => {
+                const id = Number(e?.target ? e.target.value : e);
                 setSelectedBorrowingId(id);
                 setForm((prev) => ({ ...prev, releaseGoldCustodyIds: [] }));
                 if (id > 0) fetchRepaymentPreview(id, form.repaymentDate, 'RegularEMI');
@@ -876,7 +914,7 @@ export default function BorrowingRepaymentMaster({ onNavigate }: BorrowingRepaym
                   <SearchableSelect
                     options={chargesLedgerOptions}
                     value={form.chargesLedgerID}
-                    onChange={(v) => setForm((prev) => ({ ...prev, chargesLedgerID: v }))}
+                    onChange={(e) => setForm((prev) => ({ ...prev, chargesLedgerID: String(e?.target ? e.target.value : e || '') }))}
                     placeholder="डिफॉल्ट व्याज/शुल्क लेजर..."
                   />
                 </div>
@@ -1013,7 +1051,7 @@ export default function BorrowingRepaymentMaster({ onNavigate }: BorrowingRepaym
                         <option value="">-- बाह्य लॉकर निवडा --</option>
                         {externalLockers.map((l: any) => (
                           <option key={l.externalLockerID} value={l.externalLockerID}>
-                            {l.bankOrSansthaName} — {l.lockerNumber}
+                            {l.bankOrSocietyName}{l.bankBranchName ? ` (${l.bankBranchName})` : ''} — लॉकर क्र. {l.lockerNo}
                           </option>
                         ))}
                       </select>
@@ -1142,11 +1180,12 @@ export default function BorrowingRepaymentMaster({ onNavigate }: BorrowingRepaym
           </div>
         </div>
       )}
+      </div>
 
       {/* Printable Repayment Advice / Voucher Modal */}
       {printRepayment && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl shadow-2xl max-w-xl w-full overflow-hidden">
+        <div className="fixed inset-0 z-50 bg-black/50 print:static print:bg-transparent flex items-center justify-center p-4 print:p-0">
+          <div className="bg-white rounded-sm shadow-2xl print:shadow-none max-w-xl w-full overflow-hidden border border-slate-300 print:border-slate-800">
             <div className="px-4 py-3 bg-slate-900 text-white flex items-center justify-between print:hidden">
               <span className="text-xs font-bold">बाह्य कर्ज परतफेड पेमेंट अ‍ॅडव्हाईस (Repayment Advice)</span>
               <div className="flex items-center gap-2">

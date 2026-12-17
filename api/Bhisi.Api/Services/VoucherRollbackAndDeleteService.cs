@@ -3496,9 +3496,77 @@ namespace Bhisi.Api.Services
 
                 var otherDisbs = await _context.SansthaBorrowingDisbursements
                     .Where(d => d.BorrowingID == brw.BorrowingID)
+                    .OrderBy(d => d.DisbursementDate)
+                    .ThenBy(d => d.BorrowingDisbursementID)
                     .ToListAsync();
 
-                if (!otherDisbs.Any())
+                bool remainsActiveFromOb = brw.IsOpeningBalance && brw.OutstandingPrincipal > 0.009m;
+
+                if (otherDisbs.Any() || remainsActiveFromOb)
+                {
+                    var firstDisb = otherDisbs.FirstOrDefault();
+                    brw.DisbursementVoucherID = firstDisb?.VoucherID;
+                    if (firstDisb != null)
+                    {
+                        brw.DisbursementDate = firstDisb.DisbursementDate;
+                    }
+                    brw.Status = "Active";
+                    brw.ClosedDate = null;
+                    brw.UpdatedAt = DateTime.UtcNow;
+
+                    if (!string.Equals(brw.BorrowingType, "CASH_CREDIT_OD", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var existingSchedules = await _context.SansthaBorrowingInstallmentSchedules
+                            .Where(s => s.BorrowingID == brw.BorrowingID)
+                            .ToListAsync();
+                        if (existingSchedules.Any())
+                        {
+                            _context.SansthaBorrowingInstallmentSchedules.RemoveRange(existingSchedules);
+                            await _context.SaveChangesAsync();
+                        }
+
+                        decimal scheduleBasePrincipal = (!otherDisbs.Any() && brw.IsOpeningBalance)
+                            ? Helpers.GoldCustodyAndBorrowingHelper.ResolveImmutableOpeningPrincipal(brw)
+                            : brw.DisbursedAmount;
+
+                        if (scheduleBasePrincipal > 0.009m)
+                        {
+                            var regenerated = BorrowingScheduleService.GenerateSchedule(new BorrowingScheduleInput
+                            {
+                                PrincipalAmount = scheduleBasePrincipal,
+                                AnnualInterestRate = brw.BorrowingInterestRate,
+                                InstallmentType = brw.InstallmentType,
+                                InstallmentFrequency = brw.InstallmentFrequency,
+                                TenureMonths = brw.TenureMonths > 0 ? brw.TenureMonths : 12,
+                                TotalInstallments = brw.TotalInstallments,
+                                MoratoriumMonths = (!otherDisbs.Any() && brw.IsOpeningBalance) ? 0 : brw.MoratoriumMonths,
+                                DisbursementDate = (!otherDisbs.Any() && brw.IsOpeningBalance)
+                                    ? (brw.LastInterestPaidDate ?? brw.SanctionDate)
+                                    : brw.DisbursementDate,
+                                FirstInstallmentDueDate = brw.FirstInstallmentDueDate,
+                                CustomInstallmentAmount = brw.InstallmentAmount > 0m ? brw.InstallmentAmount : null
+                            });
+
+                            var remainingReps = await _context.SansthaBorrowingRepayments
+                                .Where(r => r.BorrowingID == brw.BorrowingID)
+                                .ToListAsync();
+                            if (remainingReps.Any())
+                            {
+                                DateTime bizDate = await ResolveBranchEffectiveBusinessDateAsync(brw.BranchID, disb.DisbursementDate);
+                                BorrowingScheduleService.SynchronizeSchedules(brw, regenerated, remainingReps, bizDate);
+                            }
+
+                            foreach (var s in regenerated)
+                            {
+                                s.BorrowingID = brw.BorrowingID;
+                                _context.SansthaBorrowingInstallmentSchedules.Add(s);
+                            }
+                        }
+                    }
+
+                    await _context.SaveChangesAsync();
+                }
+                else
                 {
                     var schedules = await _context.SansthaBorrowingInstallmentSchedules
                         .Where(s => s.BorrowingID == brw.BorrowingID)

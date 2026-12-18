@@ -63,7 +63,7 @@ namespace Bhisi.Api.Controllers
                             v.Narration.Contains("आरंभिक शिल्लक") ||
                             v.Narration.Contains("Opening Balance Migration"))) ||
                         (v.VoucherDate <= new DateTime(2026, 3, 31) && (
-                            v.VoucherNo.Contains("-OP-") ||
+                            (v.VoucherNo.Contains("-OP-") && !v.VoucherNo.StartsWith("PAY-INV-OP-")) ||
                             v.VoucherNo.StartsWith("JV-FD-OP-") ||
                             v.VoucherNo.StartsWith("REC-FD-OP-") ||
                             v.VoucherNo.StartsWith("JV-RD-OP-") ||
@@ -144,7 +144,7 @@ namespace Bhisi.Api.Controllers
                     .ThenInclude(vd => vd.ChargeLoanAccount)
                 .Where(v => v.Status == "Pending" &&
                             v.VoucherType != "Opening" &&
-                            !v.VoucherNo.Contains("-OP-") &&
+                            (!v.VoucherNo.Contains("-OP-") || v.VoucherNo.StartsWith("PAY-INV-OP-")) &&
                             !v.VoucherNo.Contains("-IMP-") &&
                             !v.VoucherNo.StartsWith("JV-FD-OP-") &&
                             !v.VoucherNo.StartsWith("REC-FD-OP-") &&
@@ -214,7 +214,7 @@ namespace Bhisi.Api.Controllers
                                 v.Narration.Contains("आरंभिक शिल्लक") ||
                                 v.Narration.Contains("Opening Balance Migration"))) &&
                             !(v.VoucherDate <= new DateTime(2026, 3, 31) && (
-                                v.VoucherNo.Contains("-OP-") ||
+                                (v.VoucherNo.Contains("-OP-") && !v.VoucherNo.StartsWith("PAY-INV-OP-")) ||
                                 v.VoucherNo.StartsWith("JV-FD-OP-") ||
                                 v.VoucherNo.StartsWith("REC-FD-OP-") ||
                                 v.VoucherNo.StartsWith("JV-RD-OP-") ||
@@ -552,7 +552,7 @@ namespace Bhisi.Api.Controllers
                             voucher.Narration.Contains("आरंभिक शिल्लक") ||
                             voucher.Narration.Contains("Opening Balance Migration"))) ||
                         (voucher.VoucherDate <= new DateTime(2026, 3, 31) && (
-                            voucher.VoucherNo.Contains("-OP-") ||
+                            (voucher.VoucherNo.Contains("-OP-") && !voucher.VoucherNo.StartsWith("PAY-INV-OP-")) ||
                             voucher.VoucherNo.StartsWith("JV-FD-OP-") ||
                             voucher.VoucherNo.StartsWith("REC-FD-OP-") ||
                             voucher.VoucherNo.StartsWith("JV-RD-OP-") ||

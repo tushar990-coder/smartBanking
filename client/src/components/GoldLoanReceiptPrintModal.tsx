@@ -59,14 +59,16 @@ interface Props {
   data?: GoldLoanReceiptData;
   receiptData?: GoldLoanReceiptData;
   isOpen?: boolean;
+  inline?: boolean;
   activeSanstha?: any;
-  onClose: () => void;
+  onClose?: () => void;
 }
 
 export default function GoldLoanReceiptPrintModal({ 
   data: propData, 
   receiptData, 
   isOpen = true, 
+  inline = false,
   activeSanstha, 
   onClose 
 }: Props) {
@@ -74,9 +76,23 @@ export default function GoldLoanReceiptPrintModal({
   if (!isOpen || !data) return null;
 
   const [sanstha, setSanstha] = useState<any>(activeSanstha || data.sansthaInfo || null);
-  const [showPhotos, setShowPhotos] = useState<boolean>(true);
+  const showPhotos = true; // Mandatory: always display captured gold photo(s) by default
   const [printCopyType, setPrintCopyType] = useState<'single' | 'dual'>('single');
   const [previewPhoto, setPreviewPhoto] = useState<string | null>(null);
+
+  const resolvePhotoUrl = (raw?: string | null): string | null => {
+    if (!raw || !raw.trim()) return null;
+    const trimmed = raw.trim();
+    if (
+      trimmed.startsWith('data:') ||
+      trimmed.startsWith('http://') ||
+      trimmed.startsWith('https://') ||
+      trimmed.startsWith('/')
+    ) {
+      return trimmed;
+    }
+    return `/${trimmed}`;
+  };
 
   const receiptRef = useRef<HTMLDivElement>(null);
 
@@ -101,6 +117,23 @@ export default function GoldLoanReceiptPrintModal({
   
   const officialValuation = totalValuerVal > 0 ? totalValuerVal : totalSystemVal;
   const valuationInWords = getAmountInWordsMarathi(Math.round(officialValuation));
+
+  // Strip any embedded interest rate percentage from scheme name (e.g. "सोनेतरण 25 %" -> "सोनेतरण")
+  const cleanSchemeName = (data.loanSchemeName || 'सुवर्ण तारण कर्ज')
+    .replace(/\s*\(?\s*[\d०-९]+(?:\.[\d०-९]+)?\s*%\s*(?:p\.?\s*a\.?|वार्षिक)?\s*\)?/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim() || 'सुवर्ण तारण कर्ज';
+
+  // Primary captured gold photo for the right-aligned ID-size photo box in the metadata header
+  const itemsWithPhotos = items
+    .map((it) => ({ ...it, resolvedPhoto: resolvePhotoUrl(it.imagePath) }))
+    .filter((it) => Boolean(it.resolvedPhoto));
+  const primaryGoldPhoto = itemsWithPhotos[0]?.resolvedPhoto || null;
+
+  // Avoid repeating CIF prefix if borrowerName already starts with CIF
+  const showInlineCifBadge = Boolean(
+    data.cifNo && !(data.borrowerName || '').toUpperCase().includes(data.cifNo.toUpperCase())
+  );
 
   // Determine Primary Goldsmith Name and Receipt No from items if not at root
   const primaryValuer = data.valuerName || items.find(i => i.valuerName)?.valuerName || '-';
@@ -153,7 +186,7 @@ export default function GoldLoanReceiptPrintModal({
 📄 *पावती क्र.:* ${data.receiptNo || 'GLR-' + (data.loanAccountID || Date.now())}
 🗓️ *दिनांक:* ${formatDate(data.receiptDate || new Date().toISOString().split('T')[0])}
 🔢 *कर्ज खाते / अर्ज क्र.:* ${accNo}
-📊 *कर्ज योजना:* ${data.loanSchemeName || 'सुवर्ण तारण कर्ज'}
+📊 *कर्ज योजना:* ${cleanSchemeName}
 💰 *मंजूर रक्कम:* ₹${(data.sanctionedAmount || 0).toLocaleString('en-IN')}
 
 📦 *तारण ठेवलेल्या दागिन्यांचा तपशील:*
@@ -215,55 +248,83 @@ ${itemLines}
           </div>
         </div>
 
-        {/* Metadata Grid (Compact CBS Standard) */}
-        <div className="border border-gray-900 p-2 bg-gray-50/50 rounded-xs text-[11px] grid grid-cols-2 sm:grid-cols-4 gap-1.5 mb-2 print:bg-white print:border-gray-900">
-          <div>
-            <span className="text-gray-600 font-medium block text-[10px]">पावती क्र. (Receipt No):</span>
-            <strong className="font-mono text-gray-950 text-xs">
-              {data.receiptNo || `GLR-${new Date().getFullYear()}-${String(data.loanAccountID || data.loanApplicationID || '001').padStart(4, '0')}`}
-            </strong>
-          </div>
-          <div>
-            <span className="text-gray-600 font-medium block text-[10px]">पावती दिनांक (Date):</span>
-            <strong className="font-mono text-gray-950">
-              {formatDate(data.receiptDate || new Date().toISOString().split('T')[0])}
-            </strong>
-          </div>
-          <div>
-            <span className="text-gray-600 font-medium block text-[10px]">कर्ज खाते / अर्ज क्र.:</span>
-            <strong className="font-mono text-gray-950">
-              {data.loanAccountNo || (data.applicationNo ? `अर्ज: ${data.applicationNo}` : '-')}
-            </strong>
-          </div>
-          <div>
-            <span className="text-gray-600 font-medium block text-[10px]">कर्ज योजना (Scheme):</span>
-            <strong className="text-primary font-bold">
-              {data.loanSchemeName || 'सुवर्ण तारण कर्ज'}
-            </strong>
+        {/* Metadata Grid with Right-Aligned ID-Size Gold Photo Box (Compact CBS Standard) */}
+        <div className="border border-gray-900 p-2 bg-gray-50/50 rounded-xs text-[11px] flex items-stretch gap-3 mb-2 print:bg-white print:border-gray-900">
+          <div className="flex-1 grid grid-cols-2 sm:grid-cols-3 gap-x-3 gap-y-1.5 content-between">
+            <div>
+              <span className="text-gray-600 font-medium block text-[10px]">पावती क्र. (Receipt No):</span>
+              <strong className="font-mono text-gray-950 text-xs">
+                {data.receiptNo || `GLR-${new Date().getFullYear()}-${String(data.loanAccountID || data.loanApplicationID || '001').padStart(4, '0')}`}
+              </strong>
+            </div>
+            <div>
+              <span className="text-gray-600 font-medium block text-[10px]">पावती दिनांक (Date):</span>
+              <strong className="font-mono text-gray-950">
+                {formatDate(data.receiptDate || new Date().toISOString().split('T')[0])}
+              </strong>
+            </div>
+            <div>
+              <span className="text-gray-600 font-medium block text-[10px]">कर्ज खाते / अर्ज क्र.:</span>
+              <strong className="font-mono text-gray-950">
+                {data.loanAccountNo || (data.applicationNo ? `अर्ज: ${data.applicationNo}` : '-')}
+              </strong>
+            </div>
+
+            <div>
+              <span className="text-gray-600 font-medium block text-[10px]">कर्ज योजना (Scheme):</span>
+              <strong className="text-primary font-bold">
+                {cleanSchemeName}
+              </strong>
+            </div>
+            <div>
+              <span className="text-gray-600 font-medium block text-[10px]">मोबाईल नंबर:</span>
+              <strong className="font-mono text-gray-950">{data.mobileNo || '-'}</strong>
+            </div>
+            <div>
+              <span className="text-gray-600 font-medium block text-[10px]">मंजूर मर्यादा / रक्कम:</span>
+              <strong className="font-mono text-emerald-800 font-black">
+                ₹{(data.sanctionedAmount || 0).toLocaleString('en-IN')}
+              </strong>
+            </div>
+
+            <div className="col-span-2 sm:col-span-3 pt-0.5 border-t border-gray-200 print:border-gray-400">
+              <span className="text-gray-600 font-medium text-[10px]">कर्जदार सभासद नाव: </span>
+              <strong className="text-gray-950 text-xs">{data.borrowerName}</strong>
+              {showInlineCifBadge && <span className="text-[10px] text-gray-600 ml-1 font-mono">[CIF: {data.cifNo}]</span>}
+              {data.memberCode && <span className="text-[10px] text-gray-600 ml-1 font-mono">[सभासद: {data.memberCode}]</span>}
+            </div>
+
+            {data.address && (
+              <div className="col-span-2 sm:col-span-3 text-[10px] text-gray-700 leading-snug">
+                <span>पत्ता: </span><strong>{data.address}</strong>
+              </div>
+            )}
           </div>
 
-          <div className="col-span-2">
-            <span className="text-gray-600 font-medium block text-[10px]">कर्जदार सभासद नाव:</span>
-            <strong className="text-gray-950 text-xs">{data.borrowerName}</strong>
-            {data.cifNo && <span className="text-[10px] text-gray-600 ml-1 font-mono">[CIF: {data.cifNo}]</span>}
-            {data.memberCode && <span className="text-[10px] text-gray-600 ml-1 font-mono">[सभासद: {data.memberCode}]</span>}
+          {/* Right-Aligned ID-Size Captured Gold Ornament Photo (Mandatory, Always Visible) */}
+          <div className="shrink-0 w-[96px] flex flex-col items-center justify-center border border-gray-800 rounded-xs bg-white p-1 print:border-gray-900">
+            {primaryGoldPhoto ? (
+              <div
+                onClick={() => setPreviewPhoto(primaryGoldPhoto)}
+                className="w-[86px] h-[104px] overflow-hidden rounded-xs border border-gray-300 cursor-pointer"
+                title="सुवर्ण दागिना फोटो (मोठा पाहण्यासाठी क्लिक करा)"
+              >
+                <img
+                  src={primaryGoldPhoto}
+                  alt="Pledged Gold"
+                  className="w-full h-full object-cover block"
+                />
+              </div>
+            ) : (
+              <div className="w-[86px] h-[104px] border border-dashed border-gray-400 rounded-xs flex flex-col items-center justify-center text-gray-400 text-[9px] text-center px-1">
+                <ImageIcon className="w-4 h-4 mb-0.5 opacity-60" />
+                <span>सुवर्ण तारण फोटो</span>
+              </div>
+            )}
+            <span className="text-[8.5px] font-bold text-gray-800 mt-0.5 leading-none">
+              सुवर्ण तारण फोटो
+            </span>
           </div>
-          <div>
-            <span className="text-gray-600 font-medium block text-[10px]">मोबाईल नंबर:</span>
-            <strong className="font-mono text-gray-950">{data.mobileNo || '-'}</strong>
-          </div>
-          <div>
-            <span className="text-gray-600 font-medium block text-[10px]">मंजूर मर्यादा / रक्कम:</span>
-            <strong className="font-mono text-emerald-800 font-black">
-              ₹{(data.sanctionedAmount || 0).toLocaleString('en-IN')}
-            </strong>
-            {data.interestRate ? <span className="text-[9.5px] text-gray-600 ml-1">(@{data.interestRate}% p.a.)</span> : null}
-          </div>
-          {data.address && (
-            <div className="col-span-2 sm:col-span-4 text-[10px] text-gray-700">
-              <span>पत्ता: </span><strong>{data.address}</strong>
-            </div>
-          )}
         </div>
 
         {/* Pledged Gold Ornaments Table */}
@@ -281,7 +342,7 @@ ${itemLines}
                 <th className="border border-gray-900 py-1 px-2 w-[14%] text-right">सोनार मूल्यांकन (₹)</th>
                 <th className="border border-gray-900 py-1 px-2 w-[15%] text-left">शेरा / हॉलमार्क</th>
                 {showPhotos && (
-                  <th className="border border-gray-900 py-1 px-1 w-[8%] text-center no-print-force">फोटो</th>
+                  <th className="border border-gray-900 py-1 px-1 w-[8%] text-center">फोटो</th>
                 )}
               </tr>
             </thead>
@@ -323,21 +384,15 @@ ${itemLines}
                       {item.remarks || '-'}
                     </td>
                     {showPhotos && (
-                      <td className="border border-gray-900 py-0.5 px-1 text-center no-print-force">
-                        {item.imagePath ? (
-                          <button
-                            type="button"
-                            onClick={() => setPreviewPhoto(item.imagePath || null)}
-                            className="inline-block relative group cursor-pointer"
+                      <td className="border border-gray-900 py-0.5 px-1 text-center">
+                        {resolvePhotoUrl(item.imagePath) ? (
+                          <img
+                            src={resolvePhotoUrl(item.imagePath)!}
+                            alt={item.ornamentName || 'Gold'}
+                            onClick={() => setPreviewPhoto(resolvePhotoUrl(item.imagePath))}
+                            className="w-10 h-10 object-cover mx-auto rounded border border-gray-400 print:border-gray-900 cursor-pointer block"
                             title="फोटो मोठा करा"
-                          >
-                            <img
-                              src={item.imagePath}
-                              alt="Gold"
-                              className="w-7 h-7 object-cover mx-auto rounded border border-gray-300"
-                            />
-                            <ZoomIn className="w-3 h-3 text-white absolute inset-0 m-auto opacity-0 group-hover:opacity-100 bg-black/40 rounded p-0.5" />
-                          </button>
+                          />
                         ) : (
                           <span className="text-gray-300 text-[9px]">-</span>
                         )}
@@ -401,6 +456,38 @@ ${itemLines}
           </div>
         </div>
 
+        {/* Additional Captured Gold Ornament Photos Gallery (When 2+ ornaments have photos) */}
+        {itemsWithPhotos.length > 1 && (
+          <div className="mt-2 p-2 border border-gray-800 rounded-xs bg-white print:border-gray-900">
+            <div className="text-[10px] font-bold text-gray-900 mb-1.5 flex items-center gap-1">
+              <ImageIcon className="w-3.5 h-3.5 text-amber-800" />
+              <span>सर्व तारण सुवर्ण दागिन्यांचे छायाचित्र ({itemsWithPhotos.length} फोटो):</span>
+            </div>
+            <div className="flex flex-wrap gap-2.5 items-start">
+              {itemsWithPhotos.map((it, pIdx) => (
+                <div
+                  key={pIdx}
+                  className="border border-gray-400 rounded-xs p-1 bg-slate-50/50 text-center w-24 print:border-gray-800 print:bg-white"
+                >
+                  <img
+                    src={it.resolvedPhoto!}
+                    alt={it.ornamentName || 'Gold Ornament'}
+                    onClick={() => setPreviewPhoto(it.resolvedPhoto)}
+                    className="w-[82px] h-[96px] object-cover rounded-xs border border-gray-300 mx-auto cursor-pointer block"
+                    title="फोटो मोठा करा"
+                  />
+                  <div className="text-[9px] font-bold text-gray-900 mt-1 truncate" title={it.ornamentName}>
+                    {it.ornamentName}
+                  </div>
+                  <div className="text-[8.5px] font-mono text-gray-600">
+                    {fmtWeight(it.netWeight)} g ({it.purity})
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* Statutory Terms & Conditions Box */}
         <div className="mt-2 p-1.5 border border-gray-400 rounded-xs text-[9px] text-gray-800 leading-tight bg-slate-50/40 print:bg-white print:border-gray-700">
           <div className="font-bold text-gray-950 mb-0.5 underline">सुवर्ण तारण नियम, हमी व वैधानिक अटी:</div>
@@ -432,8 +519,105 @@ ${itemLines}
     );
   };
 
+  const contentCard = (
+      <div className={inline ? 'bg-slate-100 rounded-md shadow-xs w-full flex flex-col overflow-hidden border border-amber-300' : 'bg-slate-100 rounded-md shadow-2xl w-full max-w-4xl max-h-[96vh] flex flex-col overflow-hidden border border-amber-300'}>
+        
+        {/* Modal Top Control Bar (Hidden on Print) */}
+        <div className="bg-gradient-to-r from-amber-700 via-amber-800 to-yellow-900 text-white px-4 py-2 flex flex-wrap items-center justify-between gap-2 shadow-sm no-print">
+          <div className="flex items-center gap-2">
+            <Sparkles className="w-5 h-5 text-amber-200" />
+            <div>
+              <h3 className="text-xs sm:text-sm font-bold tracking-wide flex items-center gap-1.5">
+                <span>सुवर्ण कर्ज तारण ठेव पावती व मूल्यांकन प्रमाणपत्र</span>
+                <span className="text-[10px] bg-amber-950/70 text-amber-200 px-1.5 py-0.2 rounded font-mono">
+                  {data.loanAccountNo || data.applicationNo || 'RECEIPT'}
+                </span>
+              </h3>
+              <p className="text-[10px] text-amber-200 font-medium">
+                अधिकृत बँक फॉरमॅट A4 प्रिंट, डिजिटल रेकॉर्ड व थेट WhatsApp शेअर
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {/* Toggle Dual/Single Copy */}
+            <div className="flex items-center bg-amber-950/60 p-0.5 rounded border border-amber-600 text-[10px]">
+              <button
+                type="button"
+                onClick={() => setPrintCopyType('single')}
+                className={`px-2 py-0.5 rounded font-bold transition cursor-pointer ${printCopyType === 'single' ? 'bg-amber-500 text-gray-950' : 'text-amber-200 hover:text-white'}`}
+                title="फक्त १ प्रत प्रिंट करा"
+              >
+                एकल प्रत (Single)
+              </button>
+              <button
+                type="button"
+                onClick={() => setPrintCopyType('dual')}
+                className={`px-2 py-0.5 rounded font-bold transition cursor-pointer ${printCopyType === 'dual' ? 'bg-amber-500 text-gray-950' : 'text-amber-200 hover:text-white'}`}
+                title="सभासद प्रत + बँक प्रत दोन प्रती"
+              >
+                दुहेरी प्रत (Dual)
+              </button>
+            </div>
+
+            {/* WhatsApp Share Button */}
+            <button
+              type="button"
+              onClick={handleWhatsAppShare}
+              className="bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 rounded text-xs font-bold flex items-center gap-1 shadow-2xs transition cursor-pointer"
+              title="ग्राहकाच्या मोबाईलवर WhatsApp पावती पाठवा"
+            >
+              <Share2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">WhatsApp</span>
+            </button>
+
+            {/* Print Button */}
+            <button
+              type="button"
+              onClick={handlePrint}
+              className="bg-primary hover:opacity-90 text-white px-3 py-1 rounded text-xs font-bold flex items-center gap-1 shadow-2xs transition cursor-pointer border border-primary/50"
+              title="A4 पावती प्रिंट करा"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span>प्रिंट (A4)</span>
+            </button>
+
+            {/* Close Button (Modal mode only) */}
+            {!inline && onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="text-white/80 hover:text-white hover:bg-amber-950/80 w-7 h-7 flex items-center justify-center rounded-full transition font-bold text-base cursor-pointer"
+                title="बंद करा"
+              >
+                ✕
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Modal Scrollable Body */}
+        <div className="p-3 overflow-y-auto flex-1 bg-slate-200/70">
+          <div ref={receiptRef} className="print-receipt-modal max-w-3xl mx-auto space-y-4">
+            
+            {/* Copy 1: Member Copy / Main */}
+            {renderSingleReceiptCopy(printCopyType === 'dual' ? 'सभासद प्रत (Borrower Copy)' : 'अधिकृत पावती (Official Collateral Receipt)')}
+
+            {/* Copy 2: Bank Office Copy (if Dual selected) */}
+            {printCopyType === 'dual' && (
+              <div className="pt-2 border-t-2 border-dashed border-gray-400 print:pt-4">
+                {renderSingleReceiptCopy('बँक कार्यालयीन प्रत (Bank Office Copy)')}
+              </div>
+            )}
+
+          </div>
+        </div>
+
+      </div>
+  );
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 backdrop-blur-xs p-2 sm:p-4 overflow-y-auto animate-in fade-in duration-150">
+    <div className={inline ? 'w-full' : 'fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 backdrop-blur-xs p-2 sm:p-4 overflow-y-auto animate-in fade-in duration-150'}>
       
       {/* Print Specific CSS */}
       <style>
@@ -477,109 +661,7 @@ ${itemLines}
         `}
       </style>
 
-      <div className="bg-slate-100 rounded-md shadow-2xl w-full max-w-4xl max-h-[96vh] flex flex-col overflow-hidden border border-amber-300">
-        
-        {/* Modal Top Control Bar (Hidden on Print) */}
-        <div className="bg-gradient-to-r from-amber-700 via-amber-800 to-yellow-900 text-white px-4 py-2 flex flex-wrap items-center justify-between gap-2 shadow-sm no-print">
-          <div className="flex items-center gap-2">
-            <Sparkles className="w-5 h-5 text-amber-200" />
-            <div>
-              <h3 className="text-xs sm:text-sm font-bold tracking-wide flex items-center gap-1.5">
-                <span>सुवर्ण कर्ज तारण ठेव पावती व मूल्यांकन प्रमाणपत्र</span>
-                <span className="text-[10px] bg-amber-950/70 text-amber-200 px-1.5 py-0.2 rounded font-mono">
-                  {data.loanAccountNo || data.applicationNo || 'RECEIPT'}
-                </span>
-              </h3>
-              <p className="text-[10px] text-amber-200 font-medium">
-                अधिकृत बँक फॉरमॅट A4 प्रिंट, डिजिटल रेकॉर्ड व थेट WhatsApp शेअर
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            {/* Toggle Dual/Single Copy */}
-            <div className="flex items-center bg-amber-950/60 p-0.5 rounded border border-amber-600 text-[10px]">
-              <button
-                type="button"
-                onClick={() => setPrintCopyType('single')}
-                className={`px-2 py-0.5 rounded font-bold transition cursor-pointer ${printCopyType === 'single' ? 'bg-amber-500 text-gray-950' : 'text-amber-200 hover:text-white'}`}
-                title="फक्त १ प्रत प्रिंट करा"
-              >
-                एकल प्रत (Single)
-              </button>
-              <button
-                type="button"
-                onClick={() => setPrintCopyType('dual')}
-                className={`px-2 py-0.5 rounded font-bold transition cursor-pointer ${printCopyType === 'dual' ? 'bg-amber-500 text-gray-950' : 'text-amber-200 hover:text-white'}`}
-                title="सभासद प्रत + बँक प्रत दोन प्रती"
-              >
-                दुहेरी प्रत (Dual)
-              </button>
-            </div>
-
-            {/* Toggle Photos */}
-            <label className="flex items-center gap-1 text-[10.5px] font-semibold text-amber-100 cursor-pointer bg-amber-950/50 px-2 py-1 rounded border border-amber-600">
-              <input
-                type="checkbox"
-                checked={showPhotos}
-                onChange={(e) => setShowPhotos(e.target.checked)}
-                className="w-3.5 h-3.5 accent-amber-500 rounded"
-              />
-              <span>फोटो दाखवा</span>
-            </label>
-
-            {/* WhatsApp Share Button */}
-            <button
-              type="button"
-              onClick={handleWhatsAppShare}
-              className="bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 rounded text-xs font-bold flex items-center gap-1 shadow-2xs transition cursor-pointer"
-              title="ग्राहकाच्या मोबाईलवर WhatsApp पावती पाठवा"
-            >
-              <Share2 className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">WhatsApp</span>
-            </button>
-
-            {/* Print Button */}
-            <button
-              type="button"
-              onClick={handlePrint}
-              className="bg-primary hover:opacity-90 text-white px-3 py-1 rounded text-xs font-bold flex items-center gap-1 shadow-2xs transition cursor-pointer border border-primary/50"
-              title="A4 पावती प्रिंट करा"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              <span>प्रिंट (A4)</span>
-            </button>
-
-            {/* Close Button */}
-            <button
-              type="button"
-              onClick={onClose}
-              className="text-white/80 hover:text-white hover:bg-amber-950/80 w-7 h-7 flex items-center justify-center rounded-full transition font-bold text-base cursor-pointer"
-              title="बंद करा"
-            >
-              ✕
-            </button>
-          </div>
-        </div>
-
-        {/* Modal Scrollable Body */}
-        <div className="p-3 overflow-y-auto flex-1 bg-slate-200/70">
-          <div ref={receiptRef} className="print-receipt-modal max-w-3xl mx-auto space-y-4">
-            
-            {/* Copy 1: Member Copy / Main */}
-            {renderSingleReceiptCopy(printCopyType === 'dual' ? 'सभासद प्रत (Borrower Copy)' : 'अधिकृत पावती (Official Collateral Receipt)')}
-
-            {/* Copy 2: Bank Office Copy (if Dual selected) */}
-            {printCopyType === 'dual' && (
-              <div className="pt-2 border-t-2 border-dashed border-gray-400 print:pt-4">
-                {renderSingleReceiptCopy('बँक कार्यालयीन प्रत (Bank Office Copy)')}
-              </div>
-            )}
-
-          </div>
-        </div>
-
-      </div>
+      {contentCard}
 
       {/* Image Zoom Preview Modal */}
       {previewPhoto && (

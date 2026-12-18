@@ -82,7 +82,7 @@ namespace Bhisi.Api.Controllers
                     {
                         query = query.Where(v => v.VoucherDate.Date == targetLoginDate.Value);
                     }
-                    query = query.Where(v => !v.VoucherNo.Contains("-OP-") &&
+                    query = query.Where(v => (!v.VoucherNo.Contains("-OP-") || v.VoucherNo.StartsWith("PAY-INV-OP-")) &&
                                              !v.VoucherNo.StartsWith("JV-FD-OP-") &&
                                              !v.VoucherNo.StartsWith("REC-FD-OP-") &&
                                              !v.VoucherNo.StartsWith("JV-RD-OP-") &&
@@ -869,7 +869,7 @@ namespace Bhisi.Api.Controllers
                                 .ThenInclude(d => d.ChargeLoanAccount)
                                 .Where(v => v.VoucherDate.Date >= sDate && v.VoucherDate.Date <= eDate)
                                 .Where(v => v.Status != "Rejected" && v.Status != "Cancelled")
-                                .Where(v => !v.VoucherNo.Contains("-OP-") &&
+                                .Where(v => (!v.VoucherNo.Contains("-OP-") || v.VoucherNo.StartsWith("PAY-INV-OP-")) &&
                                             !v.VoucherNo.StartsWith("JV-FD-OP-") &&
                                             !v.VoucherNo.StartsWith("REC-FD-OP-") &&
                                             !v.VoucherNo.StartsWith("JV-RD-OP-") &&

@@ -486,6 +486,7 @@ function App() {
     'npa-register': '/reports/npa-register',
     'gold-jewelry-report': '/reports/gold-jewelry',
     'gold-jewelry': '/reports/gold-jewelry',
+    'gold-pledge-receipt-report': '/reports/gold-pledge-receipt',
     'audit-logs': '/reports/audit-logs',
     'ibt-reconciliation-report': '/reports/ibt-reconciliation',
     'loan-outstanding-report': '/reports/loan-outstanding',
@@ -1184,6 +1185,7 @@ function App() {
         {activeTab === 'saving-khatavani-report' && <SavingKhatavaniReport />}
         {activeTab === 'npa-register' && <NpaRegister onNavigate={handleNavigate} />}
         {activeTab === 'gold-jewelry-report' && <GoldJewelryReport onNavigate={handleNavigate} />}
+        {activeTab === 'gold-pledge-receipt-report' && <GoldJewelryReport onNavigate={handleNavigate} receiptCertificateMode />}
         {activeTab === 'loan-rate' && <LoanRateMaster isReportOnly={true} />}
         {activeTab === 'audit-logs' && <AuditLogReport />}
 

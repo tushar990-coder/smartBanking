@@ -1052,12 +1052,21 @@ namespace Bhisi.Api.Controllers
                 await _context.SaveChangesAsync();
 
                 // Create voucher entry if not legacy, or sync opening balances if legacy
+                int? createdVoucherId = null;
+                string? createdVoucherNo = null;
                 if (!account.IsLegacyAccount)
                 {
                     var mapping = await GetVoucherMappingForBranch(account.BranchID, "", account.SchemeID);
 
                     if (mapping != null)
                     {
+                        var userIdClaim = User?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
+                                          ?? User?.FindFirst("UserID")?.Value;
+                        int currentUserId = int.TryParse(userIdClaim, out int uid) && uid > 0
+                            ? uid
+                            : (account.CreatedBy > 0 ? account.CreatedBy : 1);
+                        var approvalStatus = await ApprovalPolicyHelper.DetermineVoucherStatusAsync(_context, account.PrincipalAmount, currentUserId);
+
                         var voucher = new Voucher
                         {
                             BranchID = account.BranchID,
@@ -1066,12 +1075,17 @@ namespace Bhisi.Api.Controllers
                             VoucherType = "Payment",
                             Narration = $"गुंतवणूक खाते उघडले - {account.InvestmentNo}" + (!string.IsNullOrWhiteSpace(account.ReferenceNo) ? $" [संदर्भ/UTR: {account.ReferenceNo.Trim()}]" : ""),
                             TotalAmount = account.PrincipalAmount,
-                            CreatedBy = account.CreatedBy,
+                            Status = approvalStatus.Status,
+                            ApprovedBy = approvalStatus.ApprovedBy,
+                            ApprovedOn = approvalStatus.ApprovedOn,
+                            CreatedBy = currentUserId,
                             CreatedOn = DateTime.Now
                         };
 
                         _context.Vouchers.Add(voucher);
                         await _context.SaveChangesAsync();
+                        createdVoucherId = voucher.VoucherID;
+                        createdVoucherNo = voucher.VoucherNo;
 
                         var debDetail = new VoucherDetail
                         {
@@ -1102,7 +1116,7 @@ namespace Bhisi.Api.Controllers
                 }
 
                 await transaction.CommitAsync();
-                return Ok(new { message = "गुंतवणूक खाते यशस्वीरीत्या उघडले!", account.InvestmentAccountID, account.InvestmentNo });
+                return Ok(new { message = "गुंतवणूक खाते यशस्वीरीत्या उघडले!", account.InvestmentAccountID, account.InvestmentNo, voucherId = createdVoucherId, voucherNo = createdVoucherNo });
             }
             catch (Exception ex)
             {

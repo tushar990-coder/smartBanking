@@ -55,7 +55,7 @@ namespace Bhisi.Api.Services
                             v.VoucherDate >= defaultStart &&
                             (lastClosedDate == null || v.VoucherDate > lastClosedDate.Value) &&
                             v.VoucherType != "Opening" &&
-                            !v.VoucherNo.Contains("-OP-") &&
+                            (!v.VoucherNo.Contains("-OP-") || v.VoucherNo.StartsWith("PAY-INV-OP-")) &&
                             !v.VoucherNo.Contains("-IMP-") &&
                             !v.VoucherNo.StartsWith("JV-FD-OP-") &&
                             !v.VoucherNo.StartsWith("REC-FD-OP-") &&
@@ -139,7 +139,7 @@ namespace Bhisi.Api.Services
                                  v.Status == "Pending" &&
                                  v.VoucherDate >= dayStart &&
                                  v.VoucherDate < dayEnd &&
-                                 !v.VoucherNo.Contains("-OP-") &&
+                                 (!v.VoucherNo.Contains("-OP-") || v.VoucherNo.StartsWith("PAY-INV-OP-")) &&
                                  !v.VoucherNo.Contains("-IMP-") &&
                                  !v.VoucherNo.StartsWith("JV-FD-OP-") &&
                                  !v.VoucherNo.StartsWith("REC-FD-OP-") &&

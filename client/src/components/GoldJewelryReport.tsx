@@ -80,7 +80,24 @@ export interface GoldJewelryReportResponse {
 
 interface GoldJewelryReportProps {
   onNavigate?: (tab: string, params?: any) => void;
+  receiptCertificateMode?: boolean;
 }
+
+const formatShortLoanAccNo = (accNo?: string | null): string => {
+  if (!accNo) return '-';
+  const raw = accNo.trim();
+  // Match BBB-SSS-NNNNNNN-C (e.g. 001-209-0000641-8 -> 209-641)
+  const dashed = raw.match(/^\d{3}-(\d{3})-0*(\d+)-\d$/);
+  if (dashed) return `${dashed[1]}-${dashed[2]}`;
+  // Match 14-digit unformatted CBS number (BBB SSS NNNNNNN C)
+  const digits = raw.replace(/\D/g, '');
+  if (digits.length === 14) {
+    const scheme = digits.slice(3, 6);
+    const serial = digits.slice(6, 13).replace(/^0+/, '') || '0';
+    return `${scheme}-${serial}`;
+  }
+  return raw;
+};
 
 const toMarathiDigits = (val: string | number | null | undefined): string => {
   if (val === null || val === undefined) return '';
@@ -124,7 +141,7 @@ const getSmartInitialAsOfDate = (businessDate?: string): string => {
   return getBusinessDateStr(businessDate);
 };
 
-export default function GoldJewelryReport({ onNavigate }: GoldJewelryReportProps = {}) {
+export default function GoldJewelryReport({ onNavigate, receiptCertificateMode = false }: GoldJewelryReportProps = {}) {
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
@@ -139,8 +156,11 @@ export default function GoldJewelryReport({ onNavigate }: GoldJewelryReportProps
 
   const [selectedBranchId, setSelectedBranchId] = useState<string>(initialBranchId);
   const [selectedLoanId, setSelectedLoanId] = useState<string>('');
+  const [selectedCertKey, setSelectedCertKey] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<string>('Active');
-  const [detailFilter, setDetailFilter] = useState<'all' | 'recorded' | 'pending'>('all');
+  const [detailFilter, setDetailFilter] = useState<'all' | 'recorded' | 'pending'>(
+    receiptCertificateMode ? 'recorded' : 'all'
+  );
   const [custodyFilter, setCustodyFilter] = useState<string>('all');
   const [asOfDate, setAsOfDate] = useState<string>(() => getSmartInitialAsOfDate(user?.businessDate));
   const [searchTerm, setSearchTerm] = useState<string>('');
@@ -264,7 +284,7 @@ export default function GoldJewelryReport({ onNavigate }: GoldJewelryReportProps
     }
   };
 
-  const handleOpenReceipt = (targetItem: GoldJewelryItem) => {
+  const buildReceiptDataForItem = (targetItem: GoldJewelryItem): GoldLoanReceiptData => {
     const accItems = (reportData?.items || []).filter(
       i =>
         !i.isCollateralDetailPending &&
@@ -275,7 +295,7 @@ export default function GoldJewelryReport({ onNavigate }: GoldJewelryReportProps
 
     const targetList = accItems.length > 0 ? accItems : [targetItem];
 
-    const receiptData: GoldLoanReceiptData = {
+    return {
       receiptNo:
         targetItem.valuationReceiptNo ||
         `GLR-${new Date().getFullYear()}-${String(targetItem.loanAccountID || targetItem.goldLoanDetailID || '001').padStart(4, '0')}`,
@@ -315,6 +335,10 @@ export default function GoldJewelryReport({ onNavigate }: GoldJewelryReportProps
       branchName: targetItem.branchName || reportData?.branchName || sansthaDetail?.branchName || 'मुख्य शाखा',
       sansthaInfo: reportData?.sansthaInfo || sansthaDetail
     };
+  };
+
+  const handleOpenReceipt = (targetItem: GoldJewelryItem) => {
+    const receiptData = buildReceiptDataForItem(targetItem);
 
     document.body.classList.remove(
       'cbs-print-a4-portrait',
@@ -721,6 +745,117 @@ export default function GoldJewelryReport({ onNavigate }: GoldJewelryReportProps
     </div>
   );
 
+  // Direct Pledge Receipt & Valuation Certificate Mode (opened from Report Dashboard)
+  if (receiptCertificateMode) {
+    const recordedAccountsMap = new Map<string, GoldJewelryItem>();
+    for (const it of filteredItems) {
+      if (it.isCollateralDetailPending) continue;
+      const key =
+        it.loanAccountID > 0
+          ? String(it.loanAccountID)
+          : it.loanAccountNo || `APP_${it.loanApplicationID || it.goldLoanDetailID}`;
+      if (!recordedAccountsMap.has(key)) {
+        recordedAccountsMap.set(key, it);
+      }
+    }
+    const recordedUniqueAccounts = Array.from(recordedAccountsMap.entries()).map(([key, item]) => ({
+      key,
+      item
+    }));
+    const activeEntry =
+      recordedUniqueAccounts.find((e) => e.key === selectedCertKey) ||
+      recordedUniqueAccounts[0] ||
+      null;
+    const directReceiptData = activeEntry ? buildReceiptDataForItem(activeEntry.item) : null;
+
+    return (
+      <div className="p-2 sm:p-3 space-y-2.5 max-w-5xl mx-auto">
+        {/* Compact Account & Branch Selector Toolbar (Hidden on Print) */}
+        <div className="bg-white border border-amber-300 rounded-md p-2.5 shadow-2xs flex flex-wrap items-center gap-2 no-print">
+          {isHOUser && (
+            <div className="flex items-center gap-1">
+              <label className="text-[11px] font-bold text-slate-700 whitespace-nowrap">शाखा:</label>
+              <select
+                value={selectedBranchId}
+                onChange={(e) => {
+                  setSelectedBranchId(e.target.value);
+                  setSelectedCertKey('');
+                }}
+                className="h-7 border border-slate-300 rounded px-2 text-xs bg-white text-slate-800 font-semibold"
+              >
+                <option value="all">सर्व शाखा</option>
+                {branches.map((b) => (
+                  <option key={b.branchID} value={String(b.branchID)}>
+                    {b.branchName}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <div className="flex items-center gap-1 flex-1 min-w-[240px]">
+            <label className="text-[11px] font-bold text-slate-700 whitespace-nowrap">सुवर्ण कर्ज खाते निवडा:</label>
+            <select
+              value={activeEntry?.key || ''}
+              onChange={(e) => setSelectedCertKey(e.target.value)}
+              className="h-7 flex-1 border border-amber-400 rounded px-2 text-xs bg-amber-50/40 text-slate-900 font-bold"
+            >
+              {recordedUniqueAccounts.length === 0 ? (
+                <option value="">-- दागिने नोंदवलेले कोणतेही सुवर्ण कर्ज खाते नाही --</option>
+              ) : (
+                recordedUniqueAccounts.map(({ key, item }) => (
+                  <option key={key} value={key}>
+                    {formatShortLoanAccNo(item.loanAccountNo)}
+                    {item.legacyAccountNumber ? ` [जुना: ${item.legacyAccountNumber}]` : ''} — {item.borrowerName}
+                  </option>
+                ))
+              )}
+            </select>
+          </div>
+
+          <div className="relative w-44">
+            <Search size={12} className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              placeholder="नाव / खाते / जुना क्र. शोधा..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              className="w-full pl-6 pr-2 h-7 border border-slate-300 rounded text-xs bg-white text-slate-800 focus:outline-none focus:border-primary"
+            />
+          </div>
+
+          <button
+            type="button"
+            onClick={handleFetchReport}
+            disabled={isLoading}
+            className="h-7 bg-primary hover:opacity-90 text-white px-2.5 rounded text-xs font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+          >
+            {isLoading ? <RefreshCw size={12} className="animate-spin" /> : <Search size={12} />}
+            <span>पहा</span>
+          </button>
+        </div>
+
+        {/* Direct Inline A4 Certificate Report */}
+        {isLoading ? (
+          <div className="bg-white border border-slate-200 rounded-md p-10 text-center text-sm font-semibold text-slate-600">
+            सुवर्ण कर्ज तारण ठेव पावती व मूल्यांकन प्रमाणपत्र लोड होत आहे...
+          </div>
+        ) : directReceiptData ? (
+          <GoldLoanReceiptPrintModal
+            inline
+            isOpen={true}
+            receiptData={directReceiptData}
+            activeSanstha={activeSanstha}
+          />
+        ) : (
+          <div className="bg-white border border-amber-200 rounded-md p-10 text-center text-sm font-semibold text-slate-600">
+            निवडलेल्या निकषांनुसार दागिन्यांचा तपशील नोंदवलेले कोणतेही सुवर्ण कर्ज खाते आढळले नाही.
+          </div>
+        )}
+      </div>
+    );
+  }
+
   // Track seen accounts during row render so Sanctioned / Balance amounts are displayed once per account
   const renderedAccountKeys = new Set<string>();
 
@@ -730,8 +865,8 @@ export default function GoldJewelryReport({ onNavigate }: GoldJewelryReportProps
         <CbsReportLayout
           defaultPaperSize="a4-landscape"
         allowPaperSizeToggle={true}
-        reportTitle="सोने जिन्नस यादी"
-        reportSubtitle="Gold Jewelry / Collateral Pledge Register"
+        reportTitle={receiptCertificateMode ? 'सुवर्ण कर्ज तारण ठेव पावती व मूल्यांकन प्रमाणपत्र' : 'सोने जिन्नस यादी'}
+        reportSubtitle={receiptCertificateMode ? 'Gold Loan Pledge Receipt & Valuation Certificate' : 'Gold Jewelry / Collateral Pledge Register'}
         periodText={asOfDate ? `दिनांक ${d(formatDisplayDate(asOfDate))} अखेर` : 'सर्व नोंदी (आजअखेर)'}
         branchName={resolvedBranchName}
         sansthaInfo={activeSanstha}
@@ -757,34 +892,38 @@ export default function GoldJewelryReport({ onNavigate }: GoldJewelryReportProps
         hasData={true}
         preparedBy={preparedByText}
       >
-        <table className="cbs-table w-full border-collapse border border-slate-900 text-xs">
+        <table className="cbs-table cbs-single-row-table w-full border-collapse border border-slate-900 text-[10px] leading-tight">
           <thead>
-            <tr className="bg-slate-100 text-slate-900 border-b border-slate-900 text-center font-bold">
-              <th className="border border-slate-900 py-1.5 px-1 w-[3.5%] text-center">अ.क्र.</th>
-              <th className="border border-slate-900 py-1.5 px-1.5 w-[12%] text-center">कर्ज खाते क्र. व दि.</th>
-              <th className="border border-slate-900 py-1.5 px-2 w-[16%] text-left">कर्जदाराचे नाव</th>
-              <th className="border border-slate-900 py-1.5 px-1.5 w-[11%] text-right">मंजूर कर्ज / बाकी (₹)</th>
-              <th className="border border-slate-900 py-1.5 px-2 w-[16%] text-left">सोने जिन्नस / दागिना तपशील</th>
-              <th className="border border-slate-900 py-1.5 px-1 w-[3.5%] text-center">नग</th>
-              <th className="border border-slate-900 py-1.5 px-1.5 w-[6.5%] text-right">ग्रॉस वजन (g)</th>
-              <th className="border border-slate-900 py-1.5 px-1.5 w-[6.5%] text-right">शुद्ध वजन (g)</th>
-              <th className="border border-slate-900 py-1.5 px-1.5 w-[8%] text-right">सिस्टीम किंमत (₹)</th>
-              <th className="border border-slate-900 py-1.5 px-1.5 w-[8.5%] text-right font-extrabold">सोनार मूल्यांकन (₹)</th>
-              <th className="border border-slate-900 py-1.5 px-1.5 w-[8.5%] text-left">सोनार / पावती क्र.</th>
-              <th className="border border-slate-900 py-1.5 px-1 text-center no-print print:hidden">कृती</th>
+            <tr className="bg-slate-100 text-slate-900 border-b border-slate-900 text-center font-bold whitespace-nowrap">
+              <th className="border border-slate-900 py-1 px-1 text-center">अ.क्र.</th>
+              <th className="border border-slate-900 py-1 px-1 text-center">खाते क्र.</th>
+              <th className="border border-slate-900 py-1 px-1 text-center">जुना क्र.</th>
+              <th className="border border-slate-900 py-1 px-1 text-center">दिनांक</th>
+              <th className="border border-slate-900 py-1 px-1.5 text-left">कर्जदाराचे नाव</th>
+              <th className="border border-slate-900 py-1 px-1 text-right">मंजूर कर्ज (₹)</th>
+              <th className="border border-slate-900 py-1 px-1 text-right">मुद्दल बाकी (₹)</th>
+              <th className="border border-slate-900 py-1 px-1.5 text-left">दागिना तपशील</th>
+              <th className="border border-slate-900 py-1 px-1 text-left">कस्टडी / ठिकाण</th>
+              <th className="border border-slate-900 py-1 px-1 text-center">नग</th>
+              <th className="border border-slate-900 py-1 px-1 text-right">ग्रॉस (g)</th>
+              <th className="border border-slate-900 py-1 px-1 text-right">शुद्ध (g)</th>
+              <th className="border border-slate-900 py-1 px-1 text-right">सिस्टीम (₹)</th>
+              <th className="border border-slate-900 py-1 px-1 text-right font-extrabold">सोनार मूल्य (₹)</th>
+              <th className="border border-slate-900 py-1 px-1 text-left">सोनार / पावती</th>
+              <th className="border border-slate-900 py-1 px-1 text-center no-print print:hidden">कृती</th>
             </tr>
           </thead>
 
           <tbody>
             {isLoading ? (
               <tr>
-                <td colSpan={12} className="border border-slate-900 py-8 text-center text-slate-500 font-semibold">
+                <td colSpan={16} className="border border-slate-900 py-6 text-center text-slate-500 font-semibold">
                   सोने जिन्नस यादी लोड होत आहे, कृपया प्रतीक्षा करा...
                 </td>
               </tr>
             ) : filteredItems.length === 0 ? (
               <tr>
-                <td colSpan={12} className="border border-slate-900 py-8 text-center text-slate-500 font-semibold">
+                <td colSpan={16} className="border border-slate-900 py-6 text-center text-slate-500 font-semibold">
                   निवडलेल्या कालावधीत व निकषांनुसार सोने जिन्नस / सोनेतारण नोंदी आढळल्या नाहीत.
                 </td>
               </tr>
@@ -797,111 +936,127 @@ export default function GoldJewelryReport({ onNavigate }: GoldJewelryReportProps
                 renderedAccountKeys.add(accKey);
 
                 const isPendingDetail = Boolean(item.isCollateralDetailPending);
+                const borrowerTooltip = [
+                  item.borrowerName,
+                  item.loanRateName ? `योजना: ${item.loanRateName}` : '',
+                  item.customerMobile ? `मो.: ${item.customerMobile}` : ''
+                ].filter(Boolean).join(' | ');
+
+                const custodyLabel = item.custodyLocationDisplay
+                  ? (item.isRepledged
+                      ? item.custodyLocationDisplay.replace(/^पुनर्गहाण\s*\(Re-pledged\):\s*/i, 'पुनर्गहाण: ')
+                      : item.custodyLocationDisplay.replace(/^शाखा तिजोरी\s*\(रॅक\/ट्रे:\s*/i, 'तिजोरी: ').replace(/\)$/, ''))
+                  : '-';
+                const custodyFullTitle = [
+                  item.custodyLocationDisplay || '',
+                  item.packetNumber ? `पाकीट: ${item.packetNumber}` : ''
+                ].filter(Boolean).join(' | ');
+
+                const valuerSummary = item.valuerName
+                  ? `${item.valuerName}${item.valuationReceiptNo ? ` (#${d(item.valuationReceiptNo)})` : ''}`
+                  : '-';
+                const valuerTitle = [
+                  item.valuerName || '',
+                  item.valuationReceiptNo ? `पावती: ${item.valuationReceiptNo}` : '',
+                  item.valuationDate ? `दि.: ${formatDisplayDate(item.valuationDate)}` : ''
+                ].filter(Boolean).join(' | ');
 
                 return (
                   <tr
                     key={`${accKey}_${item.goldLoanDetailID || idx}`}
-                    className={`hover:bg-slate-50 text-slate-900 text-[11px] ${
+                    className={`hover:bg-slate-50 text-slate-900 text-[10px] leading-tight ${
                       isPendingDetail ? 'bg-amber-50/30' : ''
                     }`}
                   >
                     {/* 1. Sr. No. */}
-                    <td className="border border-slate-900 py-1 px-1 text-center font-mono font-medium">
+                    <td className="border border-slate-900 py-0.5 px-1 text-center font-mono whitespace-nowrap">
                       {d(idx + 1)}
                     </td>
 
-                    {/* 2. Loan Account No & Date */}
-                    <td className="border border-slate-900 py-1 px-1.5 text-center">
-                      <div className="font-mono font-bold text-slate-900 leading-tight">
-                        {d(item.loanAccountNo)}
-                      </div>
-                      {item.legacyAccountNumber && (
-                        <div className="text-[9.5px] text-slate-600 font-mono">
-                          (जुना: {d(item.legacyAccountNumber)})
-                        </div>
-                      )}
-                      {item.loanDisbursementDate && (
-                        <div className="text-[9.5px] text-slate-500 font-mono">
-                          दि. {d(formatDisplayDate(item.loanDisbursementDate))}
-                        </div>
-                      )}
+                    {/* 2. Loan Account No (Compact Short Format) */}
+                    <td
+                      className="border border-slate-900 py-0.5 px-1 text-center font-mono font-bold text-slate-900 whitespace-nowrap"
+                      title={item.loanAccountNo}
+                    >
+                      <span>{d(formatShortLoanAccNo(item.loanAccountNo))}</span>
                       {item.voucherStatus === 'Pending' && (
-                        <span className="inline-block mt-0.5 px-1 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[8.5px] font-bold">
-                          व्हाउचर प्रलंबित
+                        <span className="ml-1 px-1 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[8.5px] font-bold">
+                          प्रलंबित
                         </span>
                       )}
                       {item.voucherStatus === 'PendingDisbursement' && (
-                        <span className="inline-block mt-0.5 px-1 py-0.2 rounded bg-amber-50 text-[#7C2418] border border-amber-200 text-[8.5px] font-bold">
+                        <span className="ml-1 px-1 rounded bg-amber-50 text-[#7C2418] border border-amber-200 text-[8.5px] font-bold">
                           वाटप बाकी
                         </span>
                       )}
                     </td>
 
-                    {/* 3. Borrower Name & Mobile */}
-                    <td className="border border-slate-900 py-1 px-2">
-                      <div className="font-semibold text-slate-900 leading-snug">
-                        {item.borrowerName}
-                      </div>
-                      <div className="text-[9.5px] text-slate-500 flex flex-wrap items-center gap-x-2">
-                        {item.loanRateName && <span>{item.loanRateName}</span>}
-                        {item.customerMobile && (
-                          <span className="font-mono">मो. {d(item.customerMobile)}</span>
-                        )}
-                      </div>
+                    {/* 3. Legacy Account No */}
+                    <td className="border border-slate-900 py-0.5 px-1 text-center font-mono text-slate-700 whitespace-nowrap">
+                      {item.legacyAccountNumber ? d(item.legacyAccountNumber) : '-'}
                     </td>
 
-                    {/* 4. Sanctioned Amount & Principal Balance (Deduplicated per Account) */}
-                    <td className="border border-slate-900 py-1 px-1.5 cbs-num-cell">
-                      {isFirstForAccount ? (
-                        <div className="leading-tight">
-                          <div className="text-[9.5px] text-slate-500">
-                            मंजूर: {fmtCurrency(item.sanctionedAmount, isMarathi)}
-                          </div>
-                          <div className="font-bold text-slate-950">
-                            {fmtCurrency(item.principalBalance, isMarathi)}
-                          </div>
-                        </div>
+                    {/* 4. Disbursement Date */}
+                    <td className="border border-slate-900 py-0.5 px-1 text-center font-mono text-slate-700 whitespace-nowrap">
+                      {item.loanDisbursementDate ? d(formatDisplayDate(item.loanDisbursementDate)) : '-'}
+                    </td>
+
+                    {/* 5. Borrower Name */}
+                    <td
+                      className="border border-slate-900 py-0.5 px-1.5 font-semibold text-slate-900 whitespace-nowrap max-w-[190px] truncate"
+                      title={borrowerTooltip}
+                    >
+                      {item.borrowerName}
+                    </td>
+
+                    {/* 6. Sanctioned Amount */}
+                    <td className="border border-slate-900 py-0.5 px-1 cbs-num-cell text-slate-700 whitespace-nowrap">
+                      {isFirstForAccount ? fmtCurrency(item.sanctionedAmount, isMarathi) : '-'}
+                    </td>
+
+                    {/* 7. Principal Balance */}
+                    <td className="border border-slate-900 py-0.5 px-1 cbs-num-cell font-bold text-slate-950 whitespace-nowrap">
+                      {isFirstForAccount ? fmtCurrency(item.principalBalance, isMarathi) : '-'}
+                    </td>
+
+                    {/* 8. Ornament Description */}
+                    <td
+                      className="border border-slate-900 py-0.5 px-1.5 whitespace-nowrap max-w-[170px] truncate"
+                      title={
+                        isPendingDetail
+                          ? (item.securityDetails || item.ornamentName || 'दागिन्यांचा तपशील भरणे बाकी')
+                          : `${item.ornamentName || 'सोने दागिना'}${item.purity > 0 ? ` (${item.purity}K)` : ''}${item.remarks ? ` - ${item.remarks}` : ''}`
+                      }
+                    >
+                      {isPendingDetail ? (
+                        <span className="inline-flex items-center gap-0.5 px-1 py-0 rounded bg-amber-100/90 text-amber-950 border border-amber-300 text-[9px] font-bold">
+                          <AlertTriangle size={9} />
+                          <span>
+                            {item.netWeight > 0 || (item.securityValue && item.securityValue > 0)
+                              ? 'सारांश (दागिने बाकी)'
+                              : 'तपशील भरणे बाकी'}
+                          </span>
+                        </span>
                       ) : (
-                        <span className="text-[9.5px] text-slate-400 italic font-sans">
-                          — वरील खात्याप्रमाणे —
+                        <span className="font-semibold text-slate-900">
+                          {item.ornamentName || 'सोने दागिना'}
+                          {item.purity > 0 && (
+                            <span className="ml-1 text-[9.5px] text-amber-800 font-mono font-bold">
+                              ({d(item.purity)}K)
+                            </span>
+                          )}
                         </span>
                       )}
                     </td>
 
-                    {/* 5. Ornament Description */}
-                    <td className="border border-slate-900 py-1 px-2">
-                      {isPendingDetail ? (
-                        <div className="space-y-0.5">
-                          <div className="text-slate-800 font-medium leading-snug">
-                            {item.securityDetails || item.ornamentName || 'सोने तारण कर्ज खाते'}
-                          </div>
-                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-amber-100/90 text-amber-950 border border-amber-300 text-[9px] font-bold">
-                            <AlertTriangle size={9} />
-                            <span>
-                              {item.netWeight > 0 || (item.securityValue && item.securityValue > 0)
-                                ? 'सारांश नोंद (सुट्टे दागिने जोडणे बाकी)'
-                                : 'दागिन्यांचा तपशील भरणे बाकी'}
-                            </span>
-                          </span>
-                        </div>
-                      ) : (
-                        <div>
-                          <div className="font-semibold text-slate-900">
-                            {item.ornamentName || 'सोने दागिना'}
-                            {item.purity > 0 && (
-                              <span className="ml-1 text-[10px] text-amber-800 font-mono font-bold">
-                                ({d(item.purity)}K)
-                              </span>
-                            )}
-                          </div>
-                          {item.remarks && (
-                            <div className="text-[9.5px] text-slate-500 leading-tight">{item.remarks}</div>
-                          )}
-                        </div>
-                      )}
-                      {isFirstForAccount && item.custodyLocationDisplay && (
-                        <div
-                          className={`mt-1 px-1.5 py-0.5 rounded text-[9px] font-semibold leading-snug border ${
+                    {/* 9. Custody / Location */}
+                    <td
+                      className="border border-slate-900 py-0.5 px-1 whitespace-nowrap max-w-[145px] truncate"
+                      title={custodyFullTitle || undefined}
+                    >
+                      {isFirstForAccount && item.custodyLocationDisplay ? (
+                        <span
+                          className={`inline-block px-1 py-0 rounded text-[9px] font-semibold border max-w-full truncate align-middle ${
                             item.isRepledged
                               ? 'bg-rose-50 text-rose-900 border-rose-300'
                               : item.custodyStatus === 'RELEASED_TO_CUSTOMER'
@@ -909,21 +1064,20 @@ export default function GoldJewelryReport({ onNavigate }: GoldJewelryReportProps
                                 : 'bg-slate-100 text-slate-800 border-slate-300'
                           }`}
                         >
-                          <span>📍 {item.custodyLocationDisplay}</span>
-                          {item.packetNumber && (
-                            <span className="ml-1 font-mono font-bold">({d(item.packetNumber)})</span>
-                          )}
-                        </div>
+                          {custodyLabel}
+                        </span>
+                      ) : (
+                        <span className="text-slate-400">-</span>
                       )}
                     </td>
 
-                    {/* 6. Quantity */}
-                    <td className="border border-slate-900 py-1 px-1 text-center font-mono font-semibold">
+                    {/* 10. Quantity */}
+                    <td className="border border-slate-900 py-0.5 px-1 text-center font-mono font-semibold whitespace-nowrap">
                       {isPendingDetail ? (item.quantity > 0 ? d(item.quantity) : '-') : d(item.quantity || 1)}
                     </td>
 
-                    {/* 7. Gross Weight */}
-                    <td className="border border-slate-900 py-1 px-1.5 cbs-num-cell font-mono">
+                    {/* 11. Gross Weight */}
+                    <td className="border border-slate-900 py-0.5 px-1 cbs-num-cell font-mono whitespace-nowrap">
                       {isPendingDetail
                         ? item.grossWeight > 0
                           ? fmtWeight(item.grossWeight, isMarathi)
@@ -931,8 +1085,8 @@ export default function GoldJewelryReport({ onNavigate }: GoldJewelryReportProps
                         : fmtWeight(item.grossWeight, isMarathi)}
                     </td>
 
-                    {/* 8. Net Weight */}
-                    <td className="border border-slate-900 py-1 px-1.5 cbs-num-cell font-mono font-semibold text-slate-950">
+                    {/* 12. Net Weight */}
+                    <td className="border border-slate-900 py-0.5 px-1 cbs-num-cell font-mono font-semibold text-slate-950 whitespace-nowrap">
                       {isPendingDetail
                         ? item.netWeight > 0
                           ? fmtWeight(item.netWeight, isMarathi)
@@ -940,8 +1094,8 @@ export default function GoldJewelryReport({ onNavigate }: GoldJewelryReportProps
                         : fmtWeight(item.netWeight, isMarathi)}
                     </td>
 
-                    {/* 9. System Valuation */}
-                    <td className="border border-slate-900 py-1 px-1.5 cbs-num-cell cbs-amt-bal">
+                    {/* 13. System Valuation */}
+                    <td className="border border-slate-900 py-0.5 px-1 cbs-num-cell cbs-amt-bal whitespace-nowrap">
                       {isPendingDetail
                         ? item.estimatedValue > 0
                           ? fmtCurrency(item.estimatedValue, isMarathi)
@@ -949,8 +1103,8 @@ export default function GoldJewelryReport({ onNavigate }: GoldJewelryReportProps
                         : fmtCurrency(item.estimatedValue, isMarathi)}
                     </td>
 
-                    {/* 10. Goldsmith Valuation */}
-                    <td className="border border-slate-900 py-1 px-1.5 cbs-num-cell cbs-amt-cr font-bold">
+                    {/* 14. Goldsmith Valuation */}
+                    <td className="border border-slate-900 py-0.5 px-1 cbs-num-cell cbs-amt-cr font-bold whitespace-nowrap">
                       {isPendingDetail ? (
                         (item.valuerValuation || item.securityValue || 0) > 0 ? (
                           <span className="text-amber-950 font-bold" title="कर्ज खात्यावरील तारण मूल्यांकन रक्कम">
@@ -966,30 +1120,21 @@ export default function GoldJewelryReport({ onNavigate }: GoldJewelryReportProps
                       )}
                     </td>
 
-                    {/* 11. Goldsmith / Receipt No */}
-                    <td className="border border-slate-900 py-1 px-1.5 text-[10px]">
+                    {/* 15. Goldsmith / Receipt No */}
+                    <td
+                      className="border border-slate-900 py-0.5 px-1 text-[9.5px] whitespace-nowrap max-w-[120px] truncate"
+                      title={valuerTitle || undefined}
+                    >
                       {item.valuerName ? (
-                        <div className="leading-tight">
-                          <span className="font-semibold text-slate-900 block">{item.valuerName}</span>
-                          {item.valuationReceiptNo && (
-                            <span className="text-slate-600 font-mono block">
-                              पावती: {d(item.valuationReceiptNo)}
-                            </span>
-                          )}
-                          {item.valuationDate && (
-                            <span className="text-slate-500 font-mono text-[9px] block">
-                              दि. {d(formatDisplayDate(item.valuationDate))}
-                            </span>
-                          )}
-                        </div>
+                        <span className="font-semibold text-slate-800">{valuerSummary}</span>
                       ) : (
                         <span className="text-slate-400">-</span>
                       )}
                     </td>
 
-                    {/* 12. Screen-only Actions (Hidden on Print) */}
-                    <td className="border border-slate-900 py-1 px-1 text-center no-print print:hidden">
-                      <div className="flex flex-col items-center justify-center gap-1">
+                    {/* 16. Screen-only Actions (Single-row horizontal buttons, Hidden on Print) */}
+                    <td className="border border-slate-900 py-0.5 px-1 text-center no-print print:hidden whitespace-nowrap">
+                      <div className="inline-flex flex-row items-center justify-center gap-1">
                         {item.imagePath && (
                           <button
                             type="button"
@@ -997,7 +1142,7 @@ export default function GoldJewelryReport({ onNavigate }: GoldJewelryReportProps
                             className="inline-block p-0.5 border border-amber-300 rounded hover:border-amber-600 cursor-pointer"
                             title="दागिन्याचा फोटो मोठा करून पहा"
                           >
-                            <img src={item.imagePath} alt="Gold" className="w-5 h-5 object-cover rounded-xs" />
+                            <img src={item.imagePath} alt="Gold" className="w-4 h-4 object-cover rounded-xs" />
                           </button>
                         )}
 
@@ -1006,15 +1151,15 @@ export default function GoldJewelryReport({ onNavigate }: GoldJewelryReportProps
                             <button
                               type="button"
                               onClick={() => handleNavigateToAddGold(item)}
-                              className="px-1.5 py-0.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-[9.5px] font-bold cursor-pointer inline-flex items-center gap-0.5 whitespace-nowrap shadow-2xs"
+                              className="px-1.5 py-0.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-[9px] font-bold cursor-pointer inline-flex items-center gap-0.5 whitespace-nowrap shadow-2xs"
                               title={
                                 item.loanApplicationID && item.loanApplicationID > 0
                                   ? 'कर्ज प्रक्रिया (अर्ज) स्क्रीनवर जाऊन दागिने अपडेट करा'
                                   : 'तारण दस्त व दागिने ट्रॅकिंग स्क्रीनवर जा'
                               }
                             >
-                              <PlusCircle size={10} />
-                              <span>{item.loanApplicationID && item.loanApplicationID > 0 ? 'अर्ज उघडा' : 'ट्रॅकिंग पहा'}</span>
+                              <PlusCircle size={9} />
+                              <span>{item.loanApplicationID && item.loanApplicationID > 0 ? 'अर्ज' : 'ट्रॅकिंग'}</span>
                             </button>
                           )
                         ) : (
@@ -1022,10 +1167,10 @@ export default function GoldJewelryReport({ onNavigate }: GoldJewelryReportProps
                             <button
                               type="button"
                               onClick={() => handleOpenReceipt(item)}
-                              className="px-1.5 py-0.5 bg-amber-100 hover:bg-amber-200 text-amber-950 rounded text-[9.5px] font-bold border border-amber-300 cursor-pointer inline-flex items-center gap-0.5 whitespace-nowrap"
+                              className="px-1.5 py-0.5 bg-amber-100 hover:bg-amber-200 text-amber-950 rounded text-[9px] font-bold border border-amber-300 cursor-pointer inline-flex items-center gap-0.5 whitespace-nowrap"
                               title="सुवर्ण तारण पावती पहा / प्रिंट करा"
                             >
-                              <Receipt size={10} />
+                              <Receipt size={9} />
                               <span>पावती</span>
                             </button>
                           )
@@ -1035,7 +1180,7 @@ export default function GoldJewelryReport({ onNavigate }: GoldJewelryReportProps
                           <button
                             type="button"
                             onClick={() => handleNavigateToCustody(item)}
-                            className="px-1.5 py-0.5 bg-amber-50 hover:bg-amber-100 text-[#5A1A14] rounded text-[9.5px] font-bold border border-amber-300 cursor-pointer whitespace-nowrap"
+                            className="px-1.5 py-0.5 bg-amber-50 hover:bg-amber-100 text-[#5A1A14] rounded text-[9px] font-bold border border-amber-300 cursor-pointer whitespace-nowrap"
                             title="दागिन्यांचे लॉकर / कस्टडी ठिकाण पहा किंवा बदला"
                           >
                             कस्टडी
@@ -1051,45 +1196,43 @@ export default function GoldJewelryReport({ onNavigate }: GoldJewelryReportProps
 
           {filteredItems.length > 0 && (
             <tfoot>
-              <tr className="bg-slate-100 font-bold text-slate-950 border-t-2 border-slate-900 text-xs">
-                <td colSpan={3} className="border border-slate-900 py-1.5 px-3 text-right uppercase tracking-wider">
+              <tr className="bg-slate-100 font-bold text-slate-950 border-t-2 border-slate-900 text-[10px] whitespace-nowrap">
+                <td colSpan={5} className="border border-slate-900 py-1 px-2 text-right uppercase tracking-wider">
                   एकूण (Grand Total) — खाती: {d(metrics.uniqueAccountsCount)}
                 </td>
-                <td className="border border-slate-900 py-1.5 px-1.5 cbs-num-cell leading-tight">
-                  <div className="text-[9.5px] text-slate-600 font-semibold">
-                    मंजूर: ₹ {fmtCurrency(metrics.totalSanctioned, isMarathi)}
-                  </div>
-                  <div className="font-black text-slate-950">
-                    ₹ {fmtCurrency(metrics.totalPrincipalBalance, isMarathi)}
-                  </div>
+                <td className="border border-slate-900 py-1 px-1 cbs-num-cell font-bold text-slate-800">
+                  ₹ {fmtCurrency(metrics.totalSanctioned, isMarathi)}
                 </td>
-                <td className="border border-slate-900 py-1.5 px-2 text-left text-[10.5px] text-slate-700">
+                <td className="border border-slate-900 py-1 px-1 cbs-num-cell font-black text-slate-950">
+                  ₹ {fmtCurrency(metrics.totalPrincipalBalance, isMarathi)}
+                </td>
+                <td colSpan={2} className="border border-slate-900 py-1 px-1.5 text-left text-[9.5px] text-slate-700">
                   जिन्नस: {d(metrics.recordedOrnamentsCount)}
                   {metrics.pendingAccountsCount > 0 && (
-                    <span className="text-amber-800 block text-[9.5px]">
-                      ({d(metrics.pendingAccountsCount)} खाती तपशील बाकी)
+                    <span className="text-amber-800 ml-1">
+                      ({d(metrics.pendingAccountsCount)} बाकी)
                     </span>
                   )}
                 </td>
-                <td className="border border-slate-900 py-1.5 px-1 text-center font-mono font-extrabold">
+                <td className="border border-slate-900 py-1 px-1 text-center font-mono font-extrabold">
                   {d(metrics.totalQuantity)}
                 </td>
-                <td className="border border-slate-900 py-1.5 px-1.5 cbs-num-cell font-extrabold">
+                <td className="border border-slate-900 py-1 px-1 cbs-num-cell font-extrabold">
                   {fmtWeight(metrics.totalGrossWeight, isMarathi)}
                 </td>
-                <td className="border border-slate-900 py-1.5 px-1.5 cbs-num-cell font-extrabold">
+                <td className="border border-slate-900 py-1 px-1 cbs-num-cell font-extrabold">
                   {fmtWeight(metrics.totalNetWeight, isMarathi)}
                 </td>
-                <td className="border border-slate-900 py-1.5 px-1.5 cbs-num-cell cbs-amt-bal font-bold">
+                <td className="border border-slate-900 py-1 px-1 cbs-num-cell cbs-amt-bal font-bold">
                   ₹ {fmtCurrency(metrics.totalEstimatedValue, isMarathi)}
                 </td>
-                <td className="border border-slate-900 py-1.5 px-1.5 cbs-num-cell cbs-amt-cr font-black text-primary bg-primary/10">
+                <td className="border border-slate-900 py-1 px-1 cbs-num-cell cbs-amt-cr font-black text-primary bg-primary/10">
                   ₹ {fmtCurrency(metrics.totalValuerValue, isMarathi)}
                 </td>
-                <td className="border border-slate-900 py-1.5 px-1.5 text-center text-slate-500 text-[10px]">
+                <td className="border border-slate-900 py-1 px-1 text-center text-slate-500">
                   -
                 </td>
-                <td className="border border-slate-900 py-1.5 px-1 text-center no-print print:hidden">
+                <td className="border border-slate-900 py-1 px-1 text-center no-print print:hidden">
                   -
                 </td>
               </tr>

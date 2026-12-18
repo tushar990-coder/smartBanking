@@ -121,7 +121,7 @@ const DayEndDashboard: React.FC = () => {
                     narr.includes('आरंभिक शिल्लक') ||
                     narr.includes('opening balance migration') ||
                     narr.includes('import') ||
-                    vNo.includes('-OP-') ||
+                    (vNo.includes('-OP-') && !vNo.startsWith('PAY-INV-OP-')) ||
                     vNo.includes('-IMP-') ||
                     vNo.startsWith('JV-FD-OP-') ||
                     vNo.startsWith('REC-FD-OP-') ||

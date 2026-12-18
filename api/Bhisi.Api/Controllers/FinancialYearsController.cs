@@ -82,7 +82,7 @@ namespace Bhisi.Api.Controllers
         {
             if (v.VoucherType == "Opening" || v.VoucherType == "Opening Balance") return false;
             string vNo = v.VoucherNo ?? "";
-            if (vNo.Contains("-OP-") ||
+            if ((vNo.Contains("-OP-") && !vNo.StartsWith("PAY-INV-OP-")) ||
                 vNo.Contains("-IMP-") ||
                 vNo.StartsWith("JV-FD-OP-") ||
                 vNo.StartsWith("REC-FD-OP-") ||

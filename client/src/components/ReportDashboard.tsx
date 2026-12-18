@@ -257,6 +257,7 @@ const REPORT_MODULES: ReportModule[] = [
       { id: 'loan-recovery-notice-report', name: 'लवादपूर्व कर्ज फेडीची नोटीस (Notice Report)' },
       { id: 'guarantor-loan-report', name: 'सभासद जामीनदार अहवाल (Guarantor Report)' },
       { id: 'gold-jewelry-report', name: 'सोने तारण जिन्नस यादी (Gold Jewelry List)' },
+      { id: 'gold-pledge-receipt-report', name: 'सुवर्ण कर्ज तारण ठेव पावती व मूल्यांकन प्रमाणपत्र (Gold Pledge Receipt)' },
       { id: 'npa-register', name: 'NPA तरतूद माहिती (NPA Register)' },
       { id: 'interest-waiver-register', name: 'कर्ज व्याज सूट व तडजोड अहवाल (OTS & Waiver)' },
       { id: 'loan-rate', name: 'कर्ज व्याजदर पत्रक (Loan Rate Chart)' }

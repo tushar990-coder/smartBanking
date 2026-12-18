@@ -1704,7 +1704,7 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
             (selectedAccount && selectedAccount.fdAccountID === fdAccountId ? selectedAccount : null) ||
             accounts.find(a => a.fdAccountID === fdAccountId);
           const isDirectLien = Boolean(data.hasDirectLien || matchedAcc?.isLienMarked);
-          setAdjustInLoan(isDirectLien);
+          setAdjustInLoan(false);
           if (isDirectLien && matchedAcc && manualActionChoiceAccIdRef.current !== fdAccountId) {
             const cDt = new Date((asOfDateStr || closureDate || activeBusinessDate) + 'T00:00:00');
             const mDt = new Date(matchedAcc.maturityDate.split('T')[0] + 'T00:00:00');
@@ -3118,7 +3118,7 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
         ? Boolean(activeLoansData?.hasDirectLien)
         : Boolean(selectedAccount.isLienMarked)
     );
-    const isLoanAdjustActive = Boolean(isClosureAction && adjustInLoan && hasActiveLoanForAdjust);
+    const isLoanAdjustActive = false;
 
     if (isClosureAction && hasDirectLienBlock && !isLoanAdjustActive) {
       const lNo = activeLoansData?.directLienLoanNo || selectedAccount.lienLoanAccountNo || 'सक्रिय कर्ज';
@@ -4107,7 +4107,7 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
               )}
             </div>
             <p className="text-[10.5px] text-gray-500">
-              मुदतपूर्ती पेमेंट, मुदतपूर्व परतावा, ठेव नूतनीकरण व तारण कर्ज समायोजन प्रणाली
+              मुदतपूर्ती पेमेंट, मुदतपूर्व परतावा व ठेव नूतनीकरण प्रणाली
             </p>
           </div>
         </div>
@@ -4702,54 +4702,6 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-start">
               {/* ================= LEFT 8 COLUMNS: FD CLOSURE & RENEWAL ENTRY CARD ================= */}
               <div className="lg:col-span-8 bg-white rounded-sm shadow-xs border border-gray-200 border-t-2 border-primary flex flex-col overflow-visible">
-                {/* Card Top Strip: Title + Active Receipt Badge + Inline Today Summary Pills + Reset */}
-                <div className="px-3.5 py-2 bg-slate-50/80 border-b border-gray-200 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="border-l-4 border-primary pl-2 text-primary font-bold text-xs">
-                      क्लोजर व नूतनीकरण नोंद (Closure &amp; Renewal)
-                    </span>
-                    <span className="px-2 py-0.5 rounded-sm bg-primary/10 border border-primary/20 text-primary font-mono text-[10.5px] font-bold">
-                      ठेव क्र.: {acc ? acc.accountNo : 'निवडा'}
-                    </span>
-                    {acc && (acc.legacyAccountNumber?.trim() || (acc.receiptNo && acc.receiptNo !== acc.accountNo)) && (
-                      <span className="px-2 py-0.5 rounded-sm bg-purple-50 border border-purple-200 text-purple-900 font-mono text-[10.5px] font-bold">
-                        पावती/जुना क्र.: {acc.legacyAccountNumber?.trim() || acc.receiptNo}
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
-                    <span className="px-2 py-0.5 rounded-sm bg-emerald-50 border border-emerald-200 text-emerald-800 font-semibold">
-                      आज रोख: <b className="font-mono">₹{fmt(todayTotalCash)}</b>
-                    </span>
-                    <span className="px-2 py-0.5 rounded-sm bg-primary/5 border border-primary/20 text-primary font-semibold">
-                      आज बँक/इतर: <b className="font-mono">₹{fmt(todayTotalBank)}</b>
-                    </span>
-                    <span className="px-2 py-0.5 rounded-sm bg-white border border-gray-300 text-gray-800 font-bold">
-                      आज एकूण: <b className="font-mono text-primary">₹{fmt(todayTotalCash + todayTotalBank)}</b>
-                    </span>
-                    {(todayRenewalCount > 0 || todayClosureCount > 0) && (
-                      <span
-                        className="px-2 py-0.5 rounded-sm bg-amber-50 border border-amber-200 text-amber-900 font-bold"
-                        title={`आजचे क्लोजर: ${todayClosureCount} | आजचे नूतनीकरण: ${todayRenewalCount}`}
-                      >
-                        क्लोजर: <b>{todayClosureCount}</b> • नूतनीकरण: <b>{todayRenewalCount}</b>
-                      </span>
-                    )}
-                    {!isPassingMode && (
-                      <button
-                        type="button"
-                        onClick={handleResetForm}
-                        className="px-2 py-0.5 rounded-sm bg-white hover:bg-slate-100 text-gray-700 border border-gray-300 font-bold flex items-center gap-1 cursor-pointer transition-colors"
-                        title="फॉर्म रिकामा करा (Reset)"
-                      >
-                        <RotateCcw className="w-3 h-3 text-primary" />
-                        <span>रीसेट</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
-
                 <fieldset disabled={isPassingMode} className="min-w-0 p-3.5 space-y-3">
                   {/* STEP 1: FD Scheme Filter (4 cols) + Depositor / Receipt Lookup (8 cols) */}
                   <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
@@ -4947,9 +4899,6 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                                 onChange={(e) => {
                                   manualActionChoiceAccIdRef.current = acc.fdAccountID;
                                   setActionType(e.target.value);
-                                  if (hasDirectLien && activeLoansData?.loans?.length) {
-                                    setAdjustInLoan(true);
-                                  }
                                 }}
                                 className="sr-only"
                               />
@@ -6130,8 +6079,7 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                         <>
                           {/* Direct Lien Block Warning */}
                           {(actionType === 'MaturityClose' || actionType === 'PrematureClose') &&
-                            hasDirectLien &&
-                            !adjustInLoan && (
+                            hasDirectLien && (
                               <div className="bg-red-50 border border-red-300 border-l-4 border-l-red-600 rounded-sm p-2.5 space-y-2 text-xs text-red-950">
                                 <div className="flex items-start gap-2 font-semibold">
                                   <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
@@ -6140,8 +6088,8 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                                     <b>{activeLoansData?.directLienLoanNo || acc.lienLoanAccountNo || 'सक्रिय कर्ज'}</b> चा तारण बोजा आहे. कर्ज बाकी असताना ठेव मोडून थेट परतावा घेता येत नाही.
                                   </span>
                                 </div>
-                                <div className="flex flex-wrap items-center gap-2 pl-6">
-                                  {isMatured && (
+                                {isMatured && (
+                                  <div className="flex flex-wrap items-center gap-2 pl-6">
                                     <button
                                       type="button"
                                       onClick={() => {
@@ -6154,211 +6102,13 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                                       <RefreshCw className="w-3 h-3" />
                                       नूतनीकरण करा (FD Renewal)
                                     </button>
-                                  )}
-                                  {activeLoansData?.loans && activeLoansData.loans.length > 0 && (
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        const firstLn =
-                                          activeLoansData.loans.find((l) => l.loanAccountId === targetLoanAccountId) ||
-                                          activeLoansData.loans[0];
-                                        setAdjustInLoan(true);
-                                        if (firstLn) {
-                                          setTargetLoanAccountId(firstLn.loanAccountId);
-                                          setLoanAdjustmentAmount(String(Math.min(netPayout, firstLn.totalDue)));
-                                        }
-                                        setError('');
-                                      }}
-                                      className="h-7 px-2.5 text-[11px] font-bold bg-amber-600 text-white rounded-sm hover:bg-amber-700 flex items-center gap-1 cursor-pointer"
-                                    >
-                                      🛡️ कर्जात समायोजित करा (Adjust in Loan)
-                                    </button>
-                                  )}
-                                </div>
+                                  </div>
+                                )}
                               </div>
                             )}
 
-                          {/* Active Loan Adjustment Panel */}
-                          {(actionType === 'MaturityClose' || actionType === 'PrematureClose') &&
-                            hasLien &&
-                            activeLoansData &&
-                            Array.isArray(activeLoansData.loans) &&
-                            activeLoansData.loans.length > 0 &&
-                            (() => {
-                              const selectedLoanObj =
-                                activeLoansData.loans.find((l) => l.loanAccountId === targetLoanAccountId) ||
-                                activeLoansData.loans[0];
-                              const maxLoanAdj = selectedLoanObj ? Math.min(netPayout, selectedLoanObj.totalDue) : 0;
-                              const effLoanAdj = adjustInLoan
-                                ? loanAdjustmentAmount !== ''
-                                  ? Math.min(Math.max(0, parseFloat(loanAdjustmentAmount) || 0), maxLoanAdj)
-                                  : maxLoanAdj
-                                : 0;
-                              const surplusAmt = adjustInLoan
-                                ? Math.max(0, Number((netPayout - effLoanAdj).toFixed(2)))
-                                : 0;
-
-                              return (
-                                <div className="bg-amber-50/70 border border-amber-300 rounded-sm p-2.5 space-y-2">
-                                  <label className="flex items-center gap-2 text-xs font-bold text-amber-950 cursor-pointer select-none">
-                                    <input
-                                      type="checkbox"
-                                      checked={adjustInLoan}
-                                      onChange={(e) => {
-                                        const checked = e.target.checked;
-                                        setAdjustInLoan(checked);
-                                        if (checked && selectedLoanObj) {
-                                          setTargetLoanAccountId(selectedLoanObj.loanAccountId);
-                                          setLoanAdjustmentAmount(String(Math.min(netPayout, selectedLoanObj.totalDue)));
-                                        }
-                                      }}
-                                      disabled={isPassingMode}
-                                      className="w-3.5 h-3.5 text-amber-600 rounded"
-                                    />
-                                    <span>
-                                      🛡️ सक्रिय कर्ज खात्यात परतावा रक्कम समायोजित करा (एकूण कर्ज बाकी: ₹
-                                      {fmt(activeLoansData.totalOutstandingLiability || 0)})
-                                    </span>
-                                  </label>
-
-                                  {!hasDirectLien && !adjustInLoan && (
-                                    <p className="text-[11px] text-slate-600 pl-5">
-                                      सदर पावती तारण नाही — थेट बचत/रोख/बँक परतावा घेता येईल किंवा ऐच्छिकपणे कर्जात समायोजित करता येईल.
-                                    </p>
-                                  )}
-
-                                  {adjustInLoan && (
-                                    <div className="space-y-2 pt-2 border-t border-amber-200">
-                                      <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
-                                        <div className="md:col-span-7">
-                                          <label className={labelClass}>
-                                            कर्ज खाते निवडा (Loan A/c) <span className="text-rose-600">*</span>
-                                          </label>
-                                          <select
-                                            value={selectedLoanObj?.loanAccountId || 0}
-                                            onChange={(e) => {
-                                              const newLoanId = parseInt(e.target.value, 10) || 0;
-                                              setTargetLoanAccountId(newLoanId);
-                                              const foundLoan = activeLoansData.loans.find((l) => l.loanAccountId === newLoanId);
-                                              if (foundLoan) {
-                                                setLoanAdjustmentAmount(String(Math.min(netPayout, foundLoan.totalDue)));
-                                              }
-                                            }}
-                                            className={`${ctrl} font-semibold cursor-pointer`}
-                                          >
-                                            {activeLoansData.loans.map((ln) => (
-                                              <option key={ln.loanAccountId} value={ln.loanAccountId}>
-                                                {ln.loanAccountNo} - {ln.loanType} (एकूण येणे: ₹{fmt(ln.totalDue)})
-                                              </option>
-                                            ))}
-                                          </select>
-                                        </div>
-                                        <div className="md:col-span-5">
-                                          <label className={labelClass}>
-                                            कर्जात जमा रक्कम (₹) <span className="text-rose-600">*</span>
-                                          </label>
-                                          <input
-                                            type="number"
-                                            step="0.01"
-                                            min="0.01"
-                                            max={maxLoanAdj}
-                                            value={loanAdjustmentAmount !== '' ? loanAdjustmentAmount : maxLoanAdj}
-                                            onChange={(e) => setLoanAdjustmentAmount(e.target.value)}
-                                            className={`${ctrl} font-mono font-bold text-right`}
-                                          />
-                                          <div className="text-[10px] text-amber-900 font-semibold mt-0.5">
-                                            कमाल: ₹{fmt(maxLoanAdj)} • उर्वरित परतावा:{' '}
-                                            <strong className="text-emerald-800 font-mono">₹{fmt(surplusAmt)}</strong>
-                                          </div>
-                                        </div>
-                                      </div>
-
-                                      {surplusAmt > 0 && (
-                                        <div className="bg-white border border-amber-200 rounded-sm p-2.5 space-y-2">
-                                          <div className="flex flex-wrap items-center justify-between gap-2">
-                                            <span className="text-[11px] font-bold text-[#5A1A14]">
-                                              शिल्लक परतावा वाटप (Surplus Payout: ₹{fmt(surplusAmt)})
-                                            </span>
-                                            <select
-                                              value={surplusPaymentMode}
-                                              onChange={(e) =>
-                                                setSurplusPaymentMode(e.target.value as 'Cash' | 'Bank' | 'Transfer')
-                                              }
-                                              className={`${ctrl} !w-56 font-bold cursor-pointer`}
-                                            >
-                                              <option value="Cash">रोख (Cash)</option>
-                                              <option value="Bank">बँक (Bank)</option>
-                                              <option value="Transfer">बचत खात्यात वर्ग (Saving Transfer)</option>
-                                            </select>
-                                          </div>
-
-                                          {surplusPaymentMode === 'Cash' && (
-                                            <CashLedgerReflectBadge
-                                              branchId={acc.branchID}
-                                              transactionType="Withdrawal"
-                                              customTitle="शिल्लक रोख परतावा खाते"
-                                              className="!py-1.5 !px-2"
-                                            />
-                                          )}
-
-                                          {surplusPaymentMode === 'Bank' && (
-                                            <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
-                                              <div className="md:col-span-8">
-                                                <label className={labelClass}>
-                                                  शिल्लक बँक जी.एल. खाते <span className="text-rose-600">*</span>
-                                                </label>
-                                                <BankLedgerSelect
-                                                  ledgers={allLedgers}
-                                                  value={surplusBankLedgerID}
-                                                  onChange={(id) => setSurplusBankLedgerID(id)}
-                                                  disabled={isPassingMode}
-                                                  hideLabel
-                                                  showCountBadge
-                                                />
-                                              </div>
-                                              <div className="md:col-span-4">
-                                                <label className={labelClass}>धनादेश / UTR क्र.</label>
-                                                <input
-                                                  type="text"
-                                                  value={surplusChequeNo}
-                                                  onChange={(e) => setSurplusChequeNo(e.target.value)}
-                                                  placeholder="Cheque / UTR क्र."
-                                                  className={`${ctrl} font-mono font-bold`}
-                                                />
-                                              </div>
-                                            </div>
-                                          )}
-
-                                          {surplusPaymentMode === 'Transfer' && (
-                                            <SavingAccountTransferSelector
-                                              selectedId={surplusSavingAccountId}
-                                              onSelectId={(id, accObj) => {
-                                                setSurplusSavingAccountId(id);
-                                                if (accObj) cacheSavingAccounts([accObj]);
-                                              }}
-                                              ownAccounts={memberSavingAccounts}
-                                              knownAccountsMap={knownSavingAccountsMap}
-                                              onCacheAccounts={cacheSavingAccounts}
-                                              fdAccount={acc}
-                                              transferAmount={surplusAmt}
-                                              allowCrossBranchIbt={false}
-                                              thirdPartyReason={thirdPartyTransferReason}
-                                              onThirdPartyReasonChange={setThirdPartyTransferReason}
-                                              disabled={isPassingMode}
-                                              ctrlClassName={ctrl}
-                                            />
-                                          )}
-                                        </div>
-                                      )}
-                                    </div>
-                                  )}
-                                </div>
-                              );
-                            })()}
-
                           {/* Primary Payment Mode & Remarks Row (LoanCollectionMaster Style) */}
-                          {!((actionType === 'MaturityClose' || actionType === 'PrematureClose') && adjustInLoan && hasLien) ? (
-                            <div className="space-y-2.5">
+                          <div className="space-y-2.5">
                               <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
                                 <div className="md:col-span-5">
                                   <label className={labelClass}>
@@ -6466,18 +6216,6 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                                 )}
                               </div>
                             </div>
-                          ) : (
-                            <div>
-                              <label className={labelClass}>तपशील / शेरा (Remarks / Narration)</label>
-                              <input
-                                type="text"
-                                value={narration}
-                                onChange={(e) => setNarration(e.target.value)}
-                                placeholder="उदा. मुदत ठेव कर्ज समायोजन परतावा..."
-                                className={inputClass}
-                              />
-                            </div>
-                          )}
                         </>
                       )}
 

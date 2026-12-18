@@ -234,7 +234,7 @@ const VoucherPosting: React.FC<VoucherPostingProps> = ({ onNavigate }) => {
       narr.includes('आरंभिक शिल्लक') ||
       narr.includes('opening balance migration') ||
       (Boolean(isLegacyDate) && (
-        vNo.includes('-OP-') ||
+        (vNo.includes('-OP-') && !vNo.startsWith('PAY-INV-OP-')) ||
         vNo.startsWith('JV-FD-OP-') ||
         vNo.startsWith('REC-FD-OP-') ||
         vNo.startsWith('JV-RD-OP-') ||

@@ -2195,13 +2195,7 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
       const recNo = (acc.receiptNo || '').trim();
       const cbsNo = (acc.accountNo || '').trim();
       const cbsDigits = cbsNo.replace(/\D/g, '');
-      const singleFdBadge = legNo
-        ? cbsNo && legNo !== cbsNo
-          ? `${legNo} (${cbsNo})`
-          : legNo
-        : recNo && cbsNo && recNo !== cbsNo
-        ? `${recNo} (${cbsNo})`
-        : cbsNo || recNo;
+      const singleFdBadge = legNo || recNo || cbsNo;
 
       const allNums = [cbsNo, cbsDigits, recNo, legNo, acc.memberCode]
         .map((n) => (n || '').trim())
@@ -2456,6 +2450,31 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
     (actionType === 'Renewal' && renewalType === 'PrincipalOnly' && paymentMode === 'Transfer' && Boolean(selectedSavingAccountId) && closureDate < todayStr)
   );
 
+  // Whole-rupee round-up & scheme-aware accrued interest helpers (1-to-1 with Backend Math.Ceiling)
+  const roundUp = (n: number): number => {
+    if (!Number.isFinite(n)) return 0;
+    const clean = Number(n.toFixed(4));
+    return clean <= 0 ? 0 : Math.ceil(clean);
+  };
+
+  const isPeriodicSchemeForAccount = (acc: FdAccount | null | undefined): boolean => {
+    if (!acc) return false;
+    const sch = schemes.find((s) => s.fdSchemeID === acc.fdSchemeID || s.schemeName === acc.schemeName);
+    const iType = sch?.interestType || (acc as any).interestType || '';
+    return iType === 'MIS' || iType === 'Monthly Interest';
+  };
+
+  const getSystemAccruedInterest = (acc: FdAccount | null | undefined): number => {
+    if (!acc) return 0;
+    if (isPeriodicSchemeForAccount(acc)) return 0;
+    const principal = roundUp(acc.depositAmount);
+    const totalMaturity =
+      acc.maturityAmount && acc.maturityAmount > acc.depositAmount
+        ? roundUp(acc.maturityAmount)
+        : roundUp(acc.depositAmount + (acc.legacyAccruedInt || 0));
+    return roundUp(Math.max(0, totalMaturity - principal));
+  };
+
   // Overdue calculation helper
   const getOverdueDetails = () => {
     if (!selectedAccount) return { isOverdue: false, overdueDays: 0, overdueInterest: 0, baseAmount: 0, isAllowedByScheme: false, effectiveOverdueRate: 0 };
@@ -2480,7 +2499,7 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
       if (actionType === 'Renewal' && renewalEffectiveFrom === 'MaturityDate') {
         overdueInterest = 0;
       } else {
-        overdueInterest = Math.round((baseAmount * effectiveOverdueRate * overdueDays) / 36500);
+        overdueInterest = roundUp((baseAmount * effectiveOverdueRate * overdueDays) / 36500);
       }
     }
 
@@ -2558,28 +2577,25 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
     const targetScheme = schemes.find(s => s.fdSchemeID === targetSchemeId);
     if (!targetScheme) return null;
 
-    const principal = selectedAccount.depositAmount;
-    const totalMaturity = selectedAccount.maturityAmount && selectedAccount.maturityAmount > selectedAccount.depositAmount
-      ? selectedAccount.maturityAmount
-      : (selectedAccount.depositAmount + (selectedAccount.legacyAccruedInt || 0));
-    const systemAccruedInt = Math.max(0, totalMaturity - principal);
-    const systemOverdueInt = (isOverdue && renewalEffectiveFrom === 'ClosureDate') ? overdueInterest : 0;
+    const principal = roundUp(selectedAccount.depositAmount);
+    const systemAccruedInt = getSystemAccruedInterest(selectedAccount);
+    const systemOverdueInt = (isOverdue && renewalEffectiveFrom === 'ClosureDate') ? roundUp(overdueInterest) : 0;
 
     const effAccrued = (isManualOverride || customAccruedInterest !== '') && customAccruedInterest !== ''
-      ? Math.max(0, parseFloat(customAccruedInterest) || 0)
+      ? roundUp(Math.max(0, parseFloat(customAccruedInterest) || 0))
       : systemAccruedInt;
     const effOverdue = renewalEffectiveFrom === 'MaturityDate'
       ? 0
       : ((isManualOverride || customOverdueInterest !== '') && customOverdueInterest !== ''
-          ? Math.max(0, parseFloat(customOverdueInterest) || 0)
+          ? roundUp(Math.max(0, parseFloat(customOverdueInterest) || 0))
           : systemOverdueInt);
 
     const totalAvailable = principal + effAccrued + effOverdue;
     const newDepositAmount = renewalType === 'PrincipalPlusInterest'
-      ? Math.max(0, Number((totalAvailable - totalManualDeductions).toFixed(2)))
+      ? roundUp(Math.max(0, totalAvailable - totalManualDeductions))
       : principal;
     const interestPayoutAmount = renewalType === 'PrincipalOnly'
-      ? Math.max(0, Number((effAccrued + effOverdue - totalManualDeductions).toFixed(2)))
+      ? roundUp(Math.max(0, effAccrued + effOverdue - totalManualDeductions))
       : 0;
 
     // Simulation effective start date
@@ -2654,17 +2670,17 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
 
       const baseVal = 1.0 + (r / (n * 100.0));
       const exponent = n * (totalDays / 365.0);
-      simMaturityAmount = Math.round(p * Math.pow(baseVal, exponent));
+      simMaturityAmount = roundUp(p * Math.pow(baseVal, exponent));
     } else if (targetScheme.interestType === 'MIS' || targetScheme.interestType === 'Monthly Interest') {
       simMaturityAmount = p;
     } else {
       // Simple Interest
-      simMaturityAmount = Math.round(p * (1.0 + (r * totalDays) / (36500.0)));
+      simMaturityAmount = roundUp(p * (1.0 + (r * totalDays) / (36500.0)));
     }
 
-    const estimatedInterest = Math.max(0, simMaturityAmount - newDepositAmount);
+    const estimatedInterest = roundUp(Math.max(0, simMaturityAmount - newDepositAmount));
     const monthlyPayout = (targetScheme.interestType === 'MIS' || targetScheme.interestType === 'Monthly Interest')
-      ? Math.round((p * r) / 1200.0)
+      ? roundUp((p * r) / 1200.0)
       : 0;
 
     return {
@@ -2807,38 +2823,35 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
   const getTotalFdPayout = () => {
     if (!selectedAccount) return 0;
     if (actionType === 'MaturityClose') {
-      const principal = selectedAccount.depositAmount;
-      const totalMaturity = selectedAccount.maturityAmount && selectedAccount.maturityAmount > selectedAccount.depositAmount
-        ? selectedAccount.maturityAmount
-        : (selectedAccount.depositAmount + (selectedAccount.legacyAccruedInt || 0));
-      const systemAccruedInt = Math.max(0, totalMaturity - principal);
-      const systemOverdueInt = isOverdue ? overdueInterest : 0;
+      const principal = roundUp(selectedAccount.depositAmount);
+      const systemAccruedInt = getSystemAccruedInterest(selectedAccount);
+      const systemOverdueInt = isOverdue ? roundUp(overdueInterest) : 0;
 
       const effAccrued = (isManualOverride || customAccruedInterest !== '') && customAccruedInterest !== ''
-        ? Math.max(0, parseFloat(customAccruedInterest) || 0)
+        ? roundUp(Math.max(0, parseFloat(customAccruedInterest) || 0))
         : systemAccruedInt;
       const effOverdue = (isManualOverride || customOverdueInterest !== '') && customOverdueInterest !== ''
-        ? Math.max(0, parseFloat(customOverdueInterest) || 0)
+        ? roundUp(Math.max(0, parseFloat(customOverdueInterest) || 0))
         : systemOverdueInt;
 
-      return Math.max(0, Number((principal + effAccrued + effOverdue - totalManualDeductions).toFixed(2)));
+      return roundUp(Math.max(0, principal + effAccrued + effOverdue - totalManualDeductions));
     } else if (actionType === 'PrematureClose') {
-      const principal = selectedAccount.depositAmount;
+      const principal = roundUp(selectedAccount.depositAmount);
       const actualDays = Math.max(1, Math.floor((new Date(closureDate).getTime() - new Date(selectedAccount.openingDate).getTime()) / (1000 * 60 * 60 * 24)));
       const ledgers = getSchemeLedgers();
       const resolution = resolvePrematureRateDetails(selectedAccount, ledgers?.scheme, actualDays);
       const prematureRate = prematurePreview?.prematureRate ?? resolution.prematureRate;
-      const systemRecalcInt = prematurePreview?.recalculatedInterest ?? Math.round((principal * prematureRate * actualDays) / 36500);
+      const systemRecalcInt = roundUp(prematurePreview?.recalculatedInterest ?? ((principal * prematureRate * actualDays) / 36500));
 
       const effRecalcInt = (isManualOverride || customPrematureInterest !== '') && customPrematureInterest !== ''
-        ? Math.max(0, parseFloat(customPrematureInterest) || 0)
+        ? roundUp(Math.max(0, parseFloat(customPrematureInterest) || 0))
         : systemRecalcInt;
 
       const isPeriodic = ledgers?.scheme?.interestType === 'MIS' || ledgers?.scheme?.interestType === 'Monthly Interest';
       let grossPremNet = principal + effRecalcInt;
       if (isPeriodic) {
-        const cap = Number(prematurePreview?.alreadyCapitalizedInterest ?? selectedAccount.alreadyCapitalizedInterest ?? 0);
-        const misPaid = Number(prematurePreview?.alreadyAccruedInterest ?? 0);
+        const cap = roundUp(Number(prematurePreview?.alreadyCapitalizedInterest ?? selectedAccount.alreadyCapitalizedInterest ?? 0));
+        const misPaid = roundUp(Number(prematurePreview?.alreadyAccruedInterest ?? 0));
         const misAlready = misPaid + cap;
         if (misAlready > effRecalcInt) {
           grossPremNet = Math.max(0, principal - (misAlready - effRecalcInt));
@@ -2846,7 +2859,7 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
           grossPremNet = principal + Math.max(0, effRecalcInt - misAlready);
         }
       }
-      return Math.max(0, Number((grossPremNet - totalManualDeductions).toFixed(2)));
+      return roundUp(Math.max(0, grossPremNet - totalManualDeductions));
     }
     return 0;
   };
@@ -2858,7 +2871,7 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
     currentInterest: number,
     isPremature: boolean
   ) => {
-    const r2 = (n: number) => Math.round((Number.isFinite(n) ? n : 0) * 100) / 100;
+    const r2 = (n: number) => roundUp(n);
     const safeInt = r2(Math.max(0, Number.isFinite(currentInterest) ? currentInterest : 0));
     const verifiedProvision = r2(
       isPremature
@@ -2870,7 +2883,8 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
         ? Number(prematurePreview?.backedLegacyProvision ?? acc.backedLegacyProvision ?? 0)
         : Number(acc.backedLegacyProvision ?? 0)
     );
-    const effectiveProvision = r2(verifiedProvision + backedLegacyProvision);
+    // Default auto-fill uses ONLY genuinely posted provision (never unposted 31/03 OB/legacy memos)
+    const effectiveProvision = verifiedProvision;
     const verifiedCapitalized = r2(
       isPremature
         ? Number(prematurePreview?.alreadyCapitalizedInterest ?? acc.alreadyCapitalizedInterest ?? 0)
@@ -2882,9 +2896,9 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
         Number(isPremature ? (prematurePreview?.legacyAccruedInterest ?? acc.legacyAccruedInt ?? 0) : (acc.legacyAccruedInt ?? 0))
       )
     );
-    const unbackedLegacyMemo = r2(Math.max(0, rawLegacyAccrued - backedLegacyProvision));
-    const legacyProvisionFallback = r2(Math.max(effectiveProvision, verifiedProvision + rawLegacyAccrued));
-    const totalPostedAvailable = r2(effectiveProvision + verifiedCapitalized);
+    const unbackedLegacyMemo = r2(Math.max(backedLegacyProvision, rawLegacyAccrued));
+    const legacyProvisionFallback = r2(Math.max(verifiedProvision, verifiedProvision + unbackedLegacyMemo));
+    const totalPostedAvailable = r2(verifiedProvision + verifiedCapitalized);
     const accountScheme = schemes.find(s => s.fdSchemeID === acc.fdSchemeID || s.schemeName === acc.schemeName);
     const isPeriodic = accountScheme?.interestType === 'MIS' || accountScheme?.interestType === 'Monthly Interest';
 
@@ -3198,24 +3212,21 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
         remarks: r.remarks?.trim() || null
       }));
 
-    const submitPrincipal = selectedAccount.depositAmount;
-    const submitTotalMat = selectedAccount.maturityAmount && selectedAccount.maturityAmount > submitPrincipal
-      ? selectedAccount.maturityAmount
-      : (submitPrincipal + (selectedAccount.legacyAccruedInt || 0));
-    const submitSysAccrued = Math.max(0, submitTotalMat - submitPrincipal);
+    const submitPrincipal = roundUp(selectedAccount.depositAmount);
+    const submitSysAccrued = getSystemAccruedInterest(selectedAccount);
     const submitActualDays = Math.max(1, Math.floor((new Date(closureDate).getTime() - new Date(selectedAccount.openingDate).getTime()) / (1000 * 60 * 60 * 24)));
     const submitLedgers = getSchemeLedgers();
     const submitRes = resolvePrematureRateDetails(selectedAccount, submitLedgers?.scheme, submitActualDays);
     const submitPremRate = prematurePreview?.prematureRate ?? submitRes.prematureRate;
-    const submitSysRecalc = prematurePreview?.recalculatedInterest ?? Math.round((submitPrincipal * submitPremRate * submitActualDays) / 36500);
+    const submitSysRecalc = roundUp(prematurePreview?.recalculatedInterest ?? ((submitPrincipal * submitPremRate * submitActualDays) / 36500));
     const submitEffInterest = actionType === 'PrematureClose'
-      ? (customPrematureInterest !== '' ? Math.max(0, parseFloat(customPrematureInterest) || 0) : (isManualOverride && customAccruedInterest !== '' ? Math.max(0, parseFloat(customAccruedInterest) || 0) : submitSysRecalc))
-      : ((isManualOverride || customAccruedInterest !== '') && customAccruedInterest !== '' ? Math.max(0, parseFloat(customAccruedInterest) || 0) : submitSysAccrued);
+      ? (customPrematureInterest !== '' ? roundUp(Math.max(0, parseFloat(customPrematureInterest) || 0)) : (isManualOverride && customAccruedInterest !== '' ? roundUp(Math.max(0, parseFloat(customAccruedInterest) || 0)) : submitSysRecalc))
+      : ((isManualOverride || customAccruedInterest !== '') && customAccruedInterest !== '' ? roundUp(Math.max(0, parseFloat(customAccruedInterest) || 0)) : submitSysAccrued);
     const submitEffOverdue = actionType === 'PrematureClose' || (actionType === 'Renewal' && renewalEffectiveFrom === 'MaturityDate')
       ? 0
       : ((isManualOverride || customOverdueInterest !== '') && customOverdueInterest !== ''
-          ? Math.max(0, parseFloat(customOverdueInterest) || 0)
-          : (isOverdue && isAllowedByScheme && applyOverdueInterest ? overdueInterest : 0));
+          ? roundUp(Math.max(0, parseFloat(customOverdueInterest) || 0))
+          : (isOverdue && isAllowedByScheme && applyOverdueInterest ? roundUp(overdueInterest) : 0));
 
     if (totalManualDeductions > 0) {
       if (actionType === 'Renewal' && renewalType === 'PrincipalOnly' && totalManualDeductions > submitEffInterest + submitEffOverdue + 0.001) {
@@ -3576,18 +3587,15 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
       }));
 
     if (actionType === 'MaturityClose') {
-      const principal = selectedAccount.depositAmount;
-      const totalMaturity = selectedAccount.maturityAmount && selectedAccount.maturityAmount > selectedAccount.depositAmount
-        ? selectedAccount.maturityAmount
-        : (selectedAccount.depositAmount + (selectedAccount.legacyAccruedInt || 0));
-      const systemAccruedInt = Math.max(0, totalMaturity - principal);
-      const systemOverdueInt = isOverdue ? overdueInterest : 0;
+      const principal = roundUp(selectedAccount.depositAmount);
+      const systemAccruedInt = getSystemAccruedInterest(selectedAccount);
+      const systemOverdueInt = isOverdue ? roundUp(overdueInterest) : 0;
 
       const accruedInt = (isManualOverride || customAccruedInterest !== '') && customAccruedInterest !== ''
-        ? Math.max(0, parseFloat(customAccruedInterest) || 0)
+        ? roundUp(Math.max(0, parseFloat(customAccruedInterest) || 0))
         : systemAccruedInt;
       const effOverdueInt = (isManualOverride || customOverdueInterest !== '') && customOverdueInterest !== ''
-        ? Math.max(0, parseFloat(customOverdueInterest) || 0)
+        ? roundUp(Math.max(0, parseFloat(customOverdueInterest) || 0))
         : systemOverdueInt;
 
       const split = resolveInterestAccountingSplit(selectedAccount, accruedInt, false);
@@ -3688,14 +3696,14 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
       }
 
     } else if (actionType === 'PrematureClose') {
-      const principal = selectedAccount.depositAmount;
+      const principal = roundUp(selectedAccount.depositAmount);
       const actualDays = Math.max(1, Math.floor((new Date(closureDate).getTime() - new Date(selectedAccount.openingDate).getTime()) / (1000 * 60 * 60 * 24)));
       const resolution = resolvePrematureRateDetails(selectedAccount, ledgers.scheme, actualDays);
       const prematureRate = prematurePreview?.prematureRate ?? resolution.prematureRate;
-      const systemRecalcInt = prematurePreview?.recalculatedInterest ?? Math.round((principal * prematureRate * actualDays) / 36500);
+      const systemRecalcInt = roundUp(prematurePreview?.recalculatedInterest ?? ((principal * prematureRate * actualDays) / 36500));
 
       const recalculatedInterest = (isManualOverride || customPrematureInterest !== '') && customPrematureInterest !== ''
-        ? Math.max(0, parseFloat(customPrematureInterest) || 0)
+        ? roundUp(Math.max(0, parseFloat(customPrematureInterest) || 0))
         : systemRecalcInt;
 
       const split = resolveInterestAccountingSplit(selectedAccount, recalculatedInterest, true);
@@ -3842,22 +3850,19 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
         || targetScheme?.fdLiabilityLedgerName 
         || `${targetScheme?.schemeName || 'नवीन योजना'} - मुदत ठेव देयता खाते`;
 
-      const principal = selectedAccount.depositAmount;
-      const totalMaturity = selectedAccount.maturityAmount && selectedAccount.maturityAmount > selectedAccount.depositAmount
-        ? selectedAccount.maturityAmount
-        : (selectedAccount.depositAmount + (selectedAccount.legacyAccruedInt || 0));
-      const systemAccruedInt = Math.max(0, totalMaturity - principal);
+      const principal = roundUp(selectedAccount.depositAmount);
+      const systemAccruedInt = getSystemAccruedInterest(selectedAccount);
 
       const isRetroactive = isOverdue && renewalEffectiveFrom === 'MaturityDate';
-      const systemOverdueInt = isRetroactive ? 0 : (isOverdue ? overdueInterest : 0);
+      const systemOverdueInt = isRetroactive ? 0 : (isOverdue ? roundUp(overdueInterest) : 0);
 
       const accruedInt = (isManualOverride || customAccruedInterest !== '') && customAccruedInterest !== ''
-        ? Math.max(0, parseFloat(customAccruedInterest) || 0)
+        ? roundUp(Math.max(0, parseFloat(customAccruedInterest) || 0))
         : systemAccruedInt;
       const effOverdueInt = isRetroactive
         ? 0
         : ((isManualOverride || customOverdueInterest !== '') && customOverdueInterest !== ''
-            ? Math.max(0, parseFloat(customOverdueInterest) || 0)
+            ? roundUp(Math.max(0, parseFloat(customOverdueInterest) || 0))
             : systemOverdueInt);
 
       const split = resolveInterestAccountingSplit(selectedAccount, accruedInt, false);
@@ -4615,12 +4620,8 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
           let prematureResolutionInfo: PrematureRateResolution | null = null;
 
           if (acc) {
-            principal = acc.depositAmount;
-            const totalMaturity =
-              acc.maturityAmount && acc.maturityAmount > acc.depositAmount
-                ? acc.maturityAmount
-                : acc.depositAmount + (acc.legacyAccruedInt || 0);
-            systemAccruedInt = Math.max(0, totalMaturity - principal);
+            principal = roundUp(acc.depositAmount);
+            systemAccruedInt = getSystemAccruedInterest(acc);
 
             if (actionType === 'PrematureClose') {
               const actualDays = Math.max(
@@ -4631,11 +4632,11 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
               const resolution = resolvePrematureRateDetails(acc, ledgers?.scheme, actualDays);
               prematureResolutionInfo = resolution;
               const prematureRate = prematurePreview?.prematureRate ?? resolution.prematureRate;
-              systemRecalcInt = prematurePreview?.recalculatedInterest ?? Math.round((principal * prematureRate * actualDays) / 36500);
+              systemRecalcInt = roundUp(prematurePreview?.recalculatedInterest ?? ((principal * prematureRate * actualDays) / 36500));
 
               const effInt =
                 (isManualOverride || customPrematureInterest !== '') && customPrematureInterest !== ''
-                  ? parseFloat(customPrematureInterest) || 0
+                  ? roundUp(Math.max(0, parseFloat(customPrematureInterest) || 0))
                   : systemRecalcInt;
 
               interestPayable = effInt;
@@ -4644,7 +4645,7 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
             } else {
               const effAccrued =
                 (isManualOverride || customAccruedInterest !== '') && customAccruedInterest !== ''
-                  ? Math.max(0, parseFloat(customAccruedInterest) || 0)
+                  ? roundUp(Math.max(0, parseFloat(customAccruedInterest) || 0))
                   : systemAccruedInt;
               interestPayable = effAccrued;
             }
@@ -4652,9 +4653,9 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
             effOverdue =
               actionType !== 'PrematureClose' && !(actionType === 'Renewal' && renewalEffectiveFrom === 'MaturityDate')
                 ? (isManualOverride || customOverdueInterest !== '') && customOverdueInterest !== ''
-                  ? Math.max(0, parseFloat(customOverdueInterest) || 0)
+                  ? roundUp(Math.max(0, parseFloat(customOverdueInterest) || 0))
                   : isOverdue
-                  ? overdueInterest
+                  ? roundUp(overdueInterest)
                   : 0
                 : 0;
 
@@ -4674,11 +4675,18 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
           const hasLien = hasDirectLien || hasAnyActiveLoan;
           const isFullRoll = actionType === 'Renewal' && renewalType === 'PrincipalPlusInterest';
           const finalAmount = isFullRoll
-            ? Math.max(0, Number((principal + interestPayable + effOverdue - totalManualDeductions).toFixed(2)))
+            ? roundUp(Math.max(0, principal + interestPayable + effOverdue - totalManualDeductions))
             : actionType === 'Renewal'
             ? principal
             : netPayout;
-          const fmt = (n: number) => n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+          const fmt = (n: number) => {
+            const val = Number.isFinite(n)
+              ? n < 0
+                ? -roundUp(Math.abs(n))
+                : roundUp(n)
+              : 0;
+            return val.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+          };
           const hasDateError = isBeforeOpeningDate || isBeforeLastAccrual || isFutureDate || isBackdatedSavingsTransfer;
           const submitDisabled = loading || !acc || isPendingMaturityAction || hasDateError;
           const paymentModeLabel =
@@ -4809,7 +4817,7 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                           value={selectedAccId || ''}
                           onChange={handleDepositorSelect}
                           isDisabled={isPassingMode}
-                          accountBadgePrefix="ठेव क्र."
+                          accountBadgePrefix="पावती/जुना क्र."
                           controlHeight={32}
                           placeholder="-- खातेदाराचे नाव, ठेव क्र., जुना FD क्र., पावती क्र. किंवा CIF शोधा --"
                         />
@@ -5477,14 +5485,14 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                                   type="button"
                                   onClick={() => {
                                     const rem = remainingAfterCap;
-                                    const targetLegacyTotal = allocSplit.effectiveProvision + allocSplit.unbackedLegacyMemo;
+                                    const targetLegacyTotal = roundUp(allocSplit.verifiedProvision + allocSplit.unbackedLegacyMemo);
                                     const fillPosted = rem > 0 ? Math.min(rem, targetLegacyTotal) : targetLegacyTotal;
-                                    const fillExpense = Math.max(0, Number((rem - fillPosted).toFixed(2)));
-                                    setPostedIntrDebitInput(fillPosted.toFixed(2));
-                                    setExpenseIntrDebitInput(fillExpense.toFixed(2));
+                                    const fillExpense = roundUp(Math.max(0, rem - fillPosted));
+                                    setPostedIntrDebitInput(String(roundUp(fillPosted)));
+                                    setExpenseIntrDebitInput(String(fillExpense));
                                     if (actionType === 'PrematureClose' && rem === 0 && fillPosted > 0) {
                                       setEnablePrematureReversal(true);
-                                      setPrematureReversalInput(fillPosted.toFixed(2));
+                                      setPrematureReversalInput(String(roundUp(fillPosted)));
                                     }
                                   }}
                                   className="px-2 py-0.5 text-[10px] font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-300 rounded-sm cursor-pointer"
@@ -5530,36 +5538,30 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                             </div>
                             <input
                               type="number"
-                              step="0.01"
+                              step="1"
                               min="0"
-                              value={!acc ? '' : totalBoxDraft !== null ? totalBoxDraft : boxTotalAmount}
+                              value={!acc ? '' : totalBoxDraft !== null ? totalBoxDraft : roundUp(boxTotalAmount)}
                               onFocus={() => {
-                                if (acc) setTotalBoxDraft(String(boxTotalAmount));
+                                if (acc) setTotalBoxDraft(String(roundUp(boxTotalAmount)));
                               }}
                               onBlur={() => setTotalBoxDraft(null)}
                               onChange={(e) => {
                                 if (!acc) return;
                                 const rawStr = e.target.value;
                                 setTotalBoxDraft(rawStr);
-                                const targetTot = Math.max(0, parseFloat(rawStr) || 0);
+                                const targetTot = roundUp(Math.max(0, parseFloat(rawStr) || 0));
                                 let newInt = 0;
                                 if (actionType === 'PrematureClose' && isPeriodic) {
-                                  const misPaid = Number(prematurePreview?.alreadyAccruedInterest ?? 0);
+                                  const misPaid = roundUp(Number(prematurePreview?.alreadyAccruedInterest ?? 0));
                                   const misAlready = misPaid + clearedCap;
-                                  newInt = Math.max(
-                                    0,
-                                    Number((targetTot - principal + misAlready + totalManualDeductions).toFixed(2))
-                                  );
+                                  newInt = roundUp(Math.max(0, targetTot - principal + misAlready + totalManualDeductions));
                                 } else {
-                                  newInt = Math.max(
-                                    0,
-                                    Number((targetTot - principal - effOverdue + totalManualDeductions).toFixed(2))
-                                  );
+                                  newInt = roundUp(Math.max(0, targetTot - principal - effOverdue + totalManualDeductions));
                                 }
                                 setIsManualOverride(true);
                                 if (!manualOverrideReason.trim()) setManualOverrideReason('थेट सेटलमेंट संपादन');
-                                setCustomAccruedInterest(newInt.toFixed(2));
-                                setCustomPrematureInterest(newInt.toFixed(2));
+                                setCustomAccruedInterest(String(newInt));
+                                setCustomPrematureInterest(String(newInt));
                                 setPostedIntrDebitInput('');
                                 setExpenseIntrDebitInput('');
                                 setPrematureReversalInput('');
@@ -5613,14 +5615,14 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                             </div>
                             <input
                               type="number"
-                              step="0.01"
+                              step="1"
                               min="0"
                               value={
                                 !acc
                                   ? 0
                                   : postedIntrDebitInput !== ''
                                   ? postedIntrDebitInput
-                                  : Number(payablePortion.toFixed(2))
+                                  : roundUp(payablePortion)
                               }
                               onChange={(e) => {
                                 if (!acc) return;
@@ -5628,35 +5630,29 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                                 setTotalBoxDraft(null);
                                 setPostedIntrDebitInput(v);
                                 if (!isPeriodic) {
-                                  const num = Math.max(0, parseFloat(v) || 0);
-                                  if (actionType !== 'PrematureClose') {
-                                    if (num <= remainingAfterCap) {
-                                      const autoExp = Math.max(0, Number((remainingAfterCap - num).toFixed(2)));
-                                      setExpenseIntrDebitInput(autoExp.toFixed(2));
-                                    } else {
-                                      setExpenseIntrDebitInput('0');
-                                      const raisedInt = Number((clearedCap + num).toFixed(2));
-                                      setIsManualOverride(true);
-                                      if (!manualOverrideReason.trim()) setManualOverrideReason('थेट सेटलमेंट संपादन');
-                                      setCustomAccruedInterest(raisedInt.toFixed(2));
-                                      setCustomPrematureInterest(raisedInt.toFixed(2));
-                                    }
-                                  } else {
-                                    const targetTotalDr = Number((interestPayable + activePremRev - clearedCap).toFixed(2));
-                                    if (num <= targetTotalDr) {
-                                      const autoExp = Math.max(0, Number((targetTotalDr - num).toFixed(2)));
-                                      setExpenseIntrDebitInput(autoExp.toFixed(2));
-                                    } else {
-                                      setExpenseIntrDebitInput('0');
-                                      const extraRev = Math.max(0, Number((clearedCap + num - interestPayable).toFixed(2)));
-                                      setEnablePrematureReversal(extraRev > 0);
-                                      setPrematureReversalInput(extraRev > 0 ? extraRev.toFixed(2) : '');
-                                    }
+                                  const num = roundUp(Math.max(0, parseFloat(v) || 0));
+                                  // Keep Current Interest Expense fixed (NEVER shift zeroed posted interest into चालू व्याज खर्च!)
+                                  const fixedExp = roundUp(
+                                    expenseIntrDebitInput !== ''
+                                      ? Math.max(0, parseFloat(expenseIntrDebitInput) || 0)
+                                      : expensePortion
+                                  );
+                                  setExpenseIntrDebitInput(String(fixedExp));
+                                  let revToApply = actionType === 'PrematureClose' ? activePremRev : 0;
+                                  if (actionType === 'PrematureClose' && num === 0) {
+                                    setEnablePrematureReversal(false);
+                                    setPrematureReversalInput('');
+                                    revToApply = 0;
                                   }
+                                  const updatedInt = roundUp(Math.max(0, clearedCap + num + fixedExp - revToApply));
+                                  setIsManualOverride(true);
+                                  if (!manualOverrideReason.trim()) setManualOverrideReason('थेट सेटलमेंट संपादन');
+                                  setCustomAccruedInterest(String(updatedInt));
+                                  setCustomPrematureInterest(String(updatedInt));
                                 }
                               }}
                               disabled={!acc || isPassingMode}
-                              placeholder="0.00"
+                              placeholder="0"
                               className={`${inputClass} h-[30px] text-right font-mono font-bold border-emerald-300 text-emerald-950 bg-white focus:border-emerald-600 disabled:bg-slate-100`}
                             />
                           </div>
@@ -5703,14 +5699,14 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                             </div>
                             <input
                               type="number"
-                              step="0.01"
+                              step="1"
                               min="0"
                               value={
                                 !acc
                                   ? 0
                                   : expenseIntrDebitInput !== ''
                                   ? expenseIntrDebitInput
-                                  : Number(expensePortion.toFixed(2))
+                                  : roundUp(expensePortion)
                               }
                               onChange={(e) => {
                                 if (!acc) return;
@@ -5718,31 +5714,30 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                                 setTotalBoxDraft(null);
                                 setExpenseIntrDebitInput(v);
                                 if (!isPeriodic) {
-                                  const num = Math.max(0, parseFloat(v) || 0);
-                                  const fixedPosted =
+                                  const num = roundUp(Math.max(0, parseFloat(v) || 0));
+                                  const fixedPosted = roundUp(
                                     postedIntrDebitInput !== ''
                                       ? Math.max(0, parseFloat(postedIntrDebitInput) || 0)
-                                      : payablePortion;
-                                  const updatedInt = Math.max(
-                                    0,
-                                    Number(
-                                      (
-                                        clearedCap +
+                                      : payablePortion
+                                  );
+                                  const updatedInt = roundUp(
+                                    Math.max(
+                                      0,
+                                      clearedCap +
                                         fixedPosted +
                                         num -
                                         (actionType === 'PrematureClose' ? activePremRev : 0)
-                                      ).toFixed(2)
                                     )
                                   );
                                   setIsManualOverride(true);
                                   if (!manualOverrideReason.trim()) setManualOverrideReason('थेट सेटलमेंट संपादन');
-                                  setPostedIntrDebitInput(fixedPosted.toFixed(2));
-                                  setCustomAccruedInterest(updatedInt.toFixed(2));
-                                  setCustomPrematureInterest(updatedInt.toFixed(2));
+                                  setPostedIntrDebitInput(String(fixedPosted));
+                                  setCustomAccruedInterest(String(updatedInt));
+                                  setCustomPrematureInterest(String(updatedInt));
                                 }
                               }}
                               disabled={!acc || isPassingMode}
-                              placeholder="0.00"
+                              placeholder="0"
                               className={`${inputClass} h-[30px] text-right font-mono font-bold border-amber-300 text-amber-950 bg-white focus:border-amber-600 disabled:bg-slate-100`}
                             />
                           </div>
@@ -5777,14 +5772,14 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                             </div>
                             <input
                               type="number"
-                              step="0.01"
+                              step="1"
                               min="0"
                               value={
                                 isOverdueDisabled
                                   ? 0
                                   : customOverdueInterest !== ''
                                   ? customOverdueInterest
-                                  : Number(effOverdue.toFixed(2))
+                                  : roundUp(effOverdue)
                               }
                               onChange={(e) => {
                                 if (isOverdueDisabled) return;

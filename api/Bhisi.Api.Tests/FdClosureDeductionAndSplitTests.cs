@@ -5,6 +5,7 @@ using System.Security.Claims;
 using System.Threading.Tasks;
 using Bhisi.Api.Controllers;
 using Bhisi.Api.Data;
+using Bhisi.Api.Helpers;
 using Bhisi.Api.Models;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -491,6 +492,106 @@ namespace Bhisi.Api.Tests
             var ok = Assert.IsType<OkObjectResult>(res.Result);
             var list = Assert.IsAssignableFrom<IEnumerable<object>>(ok.Value).ToList();
             Assert.Single(list);
+        }
+
+        [Fact]
+        public async Task ResolveVerifiedPostingBreakdown_IgnoresRejectedAccrualVoucher_ReturnsZeroPostedInterest()
+        {
+            using var db = CreateContext();
+            await SeedBaseEnvironmentAsync(db);
+
+            var fd = new FdAccount
+            {
+                FdAccountID = 21,
+                InstitutionID = 1,
+                BranchID = 1,
+                FinancialYearID = 1,
+                CustomerID = 100,
+                FdSchemeID = 10,
+                AccountNo = "001-405-0000021-9",
+                ReceiptNo = "4",
+                OpeningDate = new DateTime(2025, 4, 1),
+                MaturityDate = new DateTime(2026, 4, 1),
+                DepositAmount = 50000m,
+                InterestRate = 9.0m,
+                MaturityAmount = 54500m,
+                Status = "Active"
+            };
+            db.FdAccounts.Add(fd);
+
+            db.Vouchers.Add(new Voucher
+            {
+                VoucherID = 210,
+                BranchID = 1,
+                VoucherNo = "JV-PROV-REJ",
+                VoucherDate = new DateTime(2026, 3, 31),
+                VoucherType = "Journal",
+                TotalAmount = 2500m,
+                Status = "Rejected",
+                Narration = "Rejected FD Provision"
+            });
+            db.VoucherDetails.AddRange(
+                new VoucherDetail { VoucherID = 210, LedgerID = 403, DrCr = "Dr", Amount = 2500m, CustomerID = 100 },
+                new VoucherDetail { VoucherID = 210, LedgerID = 402, DrCr = "Cr", Amount = 2500m, CustomerID = 100 }
+            );
+            db.FdTransactions.Add(new FdTransaction
+            {
+                BranchID = 1,
+                FdAccountID = 21,
+                VoucherID = 210,
+                TransactionDate = new DateTime(2026, 3, 31),
+                TransactionType = "Accrual",
+                DebitCredit = "Cr",
+                Amount = 2500m
+            });
+            await db.SaveChangesAsync();
+
+            var breakdown = await FdInterestSettlementHelper.ResolveVerifiedPostingBreakdownAsync(db, fd.FdAccountID, 402);
+
+            Assert.Equal(0m, breakdown.VerifiedProvision);
+            Assert.Equal(0m, breakdown.VerifiedCapitalized);
+        }
+
+        [Fact]
+        public async Task PrematurePreview_RoundsUpRecalculatedInterestToWholeRupee()
+        {
+            using var db = CreateContext();
+            await SeedBaseEnvironmentAsync(db);
+
+            var scheme = await db.FdSchemes.FindAsync(10);
+            scheme!.PrematureInterestRate = 7.0m;
+
+            db.FdAccounts.Add(new FdAccount
+            {
+                FdAccountID = 22,
+                InstitutionID = 1,
+                BranchID = 1,
+                FinancialYearID = 1,
+                CustomerID = 100,
+                FdSchemeID = 10,
+                AccountNo = "001-405-0000022-7",
+                ReceiptNo = "31",
+                OpeningDate = new DateTime(2026, 1, 14),
+                MaturityDate = new DateTime(2033, 11, 26),
+                DepositAmount = 80000m,
+                InterestRate = 9.0m,
+                MaturityAmount = 157646m,
+                DurationType = "Months",
+                DurationValue = 94,
+                DurationInDays = 2873,
+                Status = "Active"
+            });
+            await db.SaveChangesAsync();
+
+            // 80,000 * 7% * 338 / 36500 = 5185.7534... -> Math.Ceiling = 5186
+            var ctrl = CreateController(db, "2026-12-18");
+            var res = await ctrl.GetPrematurePreview(22, new DateTime(2026, 12, 18));
+
+            var ok = Assert.IsType<OkObjectResult>(res);
+            var json = System.Text.Json.JsonSerializer.Serialize(ok.Value);
+            using var doc = System.Text.Json.JsonDocument.Parse(json);
+            var recalc = doc.RootElement.GetProperty("recalculatedInterest").GetDecimal();
+            Assert.Equal(5186m, recalc);
         }
     }
 }

@@ -134,7 +134,9 @@ namespace Bhisi.Api.Helpers
             {
                 var liveVouchers = await context.Vouchers
                     .AsNoTracking()
-                    .Where(v => allVoucherIds.Contains(v.VoucherID))
+                    .Where(v => allVoucherIds.Contains(v.VoucherID) &&
+                                v.Status != "Rejected" &&
+                                v.Status != "Cancelled")
                     .Select(v => new { v.VoucherID, v.VoucherNo, v.VoucherType })
                     .ToListAsync();
 

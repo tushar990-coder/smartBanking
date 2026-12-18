@@ -3995,7 +3995,7 @@ namespace Bhisi.Api.Controllers
 
             decimal totalInterest = isPeriodicScheme 
                 ? 0m 
-                : ((account.MaturityAmount > account.DepositAmount)
+                : Math.Ceiling((account.MaturityAmount > account.DepositAmount)
                     ? (account.MaturityAmount - account.DepositAmount)
                     : Math.Max(accruedFromTx, account.LegacyAccruedInt));
 
@@ -4098,8 +4098,8 @@ namespace Bhisi.Api.Controllers
                 {
                     overdueDays = (closureDate.Date - account.MaturityDate.Date).Days;
                     decimal overdueRate = account.FdScheme?.OverdueInterestRate ?? req?.OverdueInterestRate ?? 3.00m;
-                    // CBS Banking Rule: Overdue interest is strictly calculated on Principal (DepositAmount)
-                    overdueInterest = Math.Round((account.DepositAmount * overdueRate * overdueDays) / 36500.0m, 2);
+                    // CBS Banking Rule: Overdue interest is strictly calculated on Principal (DepositAmount) and rounded up to whole rupee
+                    overdueInterest = Math.Ceiling((account.DepositAmount * overdueRate * overdueDays) / 36500.0m);
                 }
             }
 
@@ -5039,7 +5039,7 @@ namespace Bhisi.Api.Controllers
             var (prematureRate, slabRate, penaltyDeduction, matchedSlabText, isMinPeriodViolated, resolutionNote) =
                 ResolvePrematureRate(account, actualDays, effectiveClosureDate);
 
-            decimal recalculatedInterest = Math.Round((account.DepositAmount * prematureRate * actualDays) / 36500.0m, 2);
+            decimal recalculatedInterest = Math.Ceiling((account.DepositAmount * prematureRate * actualDays) / 36500.0m);
 
             bool isPeriodicPayout = account.FdScheme != null &&
                 (account.FdScheme.InterestType == "MIS" || account.FdScheme.InterestType == "Monthly Interest");
@@ -5246,8 +5246,8 @@ namespace Bhisi.Api.Controllers
                     var (prematureRate, slabRate, penaltyDeduction, matchedSlabText, isMinPeriodViolated, rateResolutionNote) =
                         ResolvePrematureRate(account, actualDays, effectiveClosureDate);
 
-                    // 3. Recalculate interest
-                    decimal recalculatedInterest = Math.Round((account.DepositAmount * prematureRate * actualDays) / 36500.0m, 2);
+                    // 3. Recalculate interest (whole-rupee round-up)
+                    decimal recalculatedInterest = Math.Ceiling((account.DepositAmount * prematureRate * actualDays) / 36500.0m);
 
                     // ✍️ Manual Amount Override Support (Legacy Pre-Live Society Reconciliation)
                     if (req?.IsManualAmountOverride == true || req?.CustomAccruedInterest.HasValue == true)
@@ -6240,7 +6240,7 @@ namespace Bhisi.Api.Controllers
 
                     decimal accruedInt = isOldPeriodicScheme
                         ? 0m
-                        : ((oldAccount.MaturityAmount > oldAccount.DepositAmount)
+                        : Math.Ceiling((oldAccount.MaturityAmount > oldAccount.DepositAmount)
                             ? (oldAccount.MaturityAmount - oldAccount.DepositAmount)
                             : Math.Max(accruedFromTx, oldAccount.LegacyAccruedInt));
 
@@ -6262,8 +6262,8 @@ namespace Bhisi.Api.Controllers
                         // Renewing from closure date with overdue interest for the gap
                         overdueDays = (closureDate.Date - oldAccount.MaturityDate.Date).Days;
                         decimal overdueRate = oldAccount.FdScheme?.OverdueInterestRate ?? request.OverdueInterestRate ?? 3.00m;
-                        // CBS Banking Rule: Overdue interest is strictly calculated on Principal (DepositAmount)
-                        overdueInterest = Math.Round((oldAccount.DepositAmount * overdueRate * overdueDays) / 36500.0m, 2);
+                        // CBS Banking Rule: Overdue interest is strictly calculated on Principal (DepositAmount) and rounded up to whole rupee
+                        overdueInterest = Math.Ceiling((oldAccount.DepositAmount * overdueRate * overdueDays) / 36500.0m);
                     }
 
                     // ✍️ Manual Amount Override Support (Legacy Pre-Live Society Reconciliation)
@@ -8444,7 +8444,7 @@ namespace Bhisi.Api.Controllers
                     bool isOldPeriodicScheme = scheme.InterestType == "MIS" || scheme.InterestType == "Monthly Interest";
                     decimal accruedInt = isOldPeriodicScheme
                         ? 0m
-                        : ((oldAccount.MaturityAmount > oldAccount.DepositAmount)
+                        : Math.Ceiling((oldAccount.MaturityAmount > oldAccount.DepositAmount)
                             ? (oldAccount.MaturityAmount - oldAccount.DepositAmount)
                             : Math.Max(accruedFromTx, oldAccount.LegacyAccruedInt));
 

@@ -154,14 +154,14 @@ const getCustomerMatchScore = (data: any, rawInput: string): number => {
     if (legacyCust === q || (!isNaN(legacyCustInt) && legacyCustInt === queryInt)) return 950;
 
     // Tier 3: Exact CustomerID or Legacy Loan/Account No match
-    if (cId === queryInt) return 900;
+    if (!cust.isAccountOption && cId === queryInt) return 900;
     if (legacyLoan && (legacyLoan === q || legacyLoanTokens.includes(q))) return 850;
     if (loanTokens.includes(q) || (q.length >= 4 && loanDigitTokens.includes(q))) return 850;
 
     // Tier 4: Prefix matches on CIF / Legacy Customer No / CustomerID / Legacy Loan
     if (cifDigits && String(cifInt).startsWith(q)) return 750;
     if (legacyCust && legacyCust.startsWith(q)) return 700;
-    if (cId > 0 && String(cId).startsWith(q)) return 650;
+    if (!cust.isAccountOption && cId > 0 && String(cId).startsWith(q)) return 650;
     if (legacyLoan && (legacyLoan.startsWith(q) || legacyLoanTokens.some((t) => t.startsWith(q)))) return 600;
     if (q.length >= 3 && (loanTokens.some((t) => t.startsWith(q)) || loanDigitTokens.some((t) => t.startsWith(q)))) return 580;
 
@@ -275,7 +275,7 @@ export default function CustomerSearchSelect({
       const codeStr = codeParts.join(' | ');
       const label = codeStr ? `[${codeStr}] ${fullName}` : fullName;
 
-      const searchText = `${label} ${fName} ${mName} ${lName} ${fullName} ${fNameEng} ${mNameEng} ${lNameEng} ${fullNameEng} ${nickName} ${cif} ${legacyCust} ${legacyLoan} ${loanNo} ${mobile} ${aadhaar} ${cId}`.toLowerCase();
+      const searchText = `${label} ${fName} ${mName} ${lName} ${fullName} ${fNameEng} ${mNameEng} ${lNameEng} ${fullNameEng} ${nickName} ${cif} ${legacyCust} ${legacyLoan} ${loanNo} ${mobile} ${aadhaar} ${c.isAccountOption ? '' : cId}`.toLowerCase();
 
       result.push({
         value: cId,

@@ -32,7 +32,9 @@ import {
   X,
   Printer,
   FileText,
-  Search
+  Search,
+  Coins,
+  Award
 } from 'lucide-react';
 import CustomerSearchSelect from './common/CustomerSearchSelect';
 import CashLedgerReflectBadge from './common/CashLedgerReflectBadge';
@@ -837,6 +839,9 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
   const [showClosedHistoryModal, setShowClosedHistoryModal] = useState<boolean>(false);
   const [showMaturedListDrawer, setShowMaturedListDrawer] = useState<boolean>(false);
   const [maturedListSearch, setMaturedListSearch] = useState<string>('');
+  const [maturedListItems, setMaturedListItems] = useState<FdAccount[]>([]);
+  const [maturedListLoading, setMaturedListLoading] = useState<boolean>(false);
+  const [maturedListLoadedKey, setMaturedListLoadedKey] = useState<string>('');
   const [closedHistoryItems, setClosedHistoryItems] = useState<FdAccount[]>([]);
   const [closedHistoryLoading, setClosedHistoryLoading] = useState<boolean>(false);
   const [closedHistorySearch, setClosedHistorySearch] = useState<string>('');
@@ -1041,7 +1046,6 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
   const [showVoucherPreview, setShowVoucherPreview] = useState<boolean>(false);
   const [isScheduleModalOpen, setIsScheduleModalOpen] = useState<boolean>(false);
   const [showInlineSchedule, setShowInlineSchedule] = useState<boolean>(false);
-  const [showAdvancedLedgerSplit, setShowAdvancedLedgerSplit] = useState<boolean>(false);
   const [showCustomLedgerPickers, setShowCustomLedgerPickers] = useState<boolean>(false);
 
   // 🛡️ Live Premature Preview State from Backend (RBI Tenor Slabs Resolution)
@@ -1064,6 +1068,34 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
   const [enablePrematureReversal, setEnablePrematureReversal] = useState<boolean>(false);
   const [prematureReversalInput, setPrematureReversalInput] = useState<string>('');
   const [reversalCreditLedgerId, setReversalCreditLedgerId] = useState<number | ''>('');
+  const [deductionRows, setDeductionRows] = useState<{ ledgerID: number | ''; amount: string; remarks?: string }[]>([]);
+  const [showDeductionsPanel, setShowDeductionsPanel] = useState<boolean>(false);
+  const [totalBoxDraft, setTotalBoxDraft] = useState<string | null>(null);
+
+  const totalManualDeductions = useMemo(
+    () =>
+      Math.round(
+        deductionRows.reduce((sum, r) => sum + Math.max(0, parseFloat(r.amount || '0') || 0), 0) * 100
+      ) / 100,
+    [deductionRows]
+  );
+
+  const addDeductionRow = () => {
+    setShowDeductionsPanel(true);
+    setDeductionRows((prev) => [...prev, { ledgerID: '', amount: '', remarks: '' }]);
+  };
+
+  const updateDeductionRow = (idx: number, patch: Partial<{ ledgerID: number | ''; amount: string; remarks?: string }>) => {
+    setDeductionRows((prev) => prev.map((row, i) => (i === idx ? { ...row, ...patch } : row)));
+  };
+
+  const removeDeductionRow = (idx: number) => {
+    setDeductionRows((prev) => {
+      const next = prev.filter((_, i) => i !== idx);
+      if (next.length === 0) setShowDeductionsPanel(false);
+      return next;
+    });
+  };
 
   const handleResetManualOverride = (targetAcc?: FdAccount | null) => {
     const accRef = targetAcc !== undefined ? targetAcc : selectedAccount;
@@ -1080,7 +1112,9 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
     setEnablePrematureReversal(false);
     setPrematureReversalInput('');
     setReversalCreditLedgerId('');
-    setShowAdvancedLedgerSplit(false);
+    setDeductionRows([]);
+    setShowDeductionsPanel(false);
+    setTotalBoxDraft(null);
     setShowCustomLedgerPickers(false);
   };
 
@@ -1094,7 +1128,9 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
     setEnablePrematureReversal(false);
     setPrematureReversalInput('');
     setReversalCreditLedgerId('');
-    setShowAdvancedLedgerSplit(false);
+    setDeductionRows([]);
+    setShowDeductionsPanel(false);
+    setTotalBoxDraft(null);
     setShowCustomLedgerPickers(false);
   }, [selectedAccount?.fdAccountID, isPassingMode]);
 
@@ -1104,6 +1140,7 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
     setExpenseIntrDebitInput('');
     setEnablePrematureReversal(false);
     setPrematureReversalInput('');
+    setTotalBoxDraft(null);
   }, [actionType]);
 
   useEffect(() => {
@@ -1348,6 +1385,11 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
   };
 
   const fetchBranches = async () => {
+    const cached = getCachedMasterData('/api/Branches');
+    if (Array.isArray(cached) && cached.length > 0) {
+      setBranches(cached);
+      return;
+    }
     try {
       const res = await axios.get(`${API_URL}/Branches`);
       if (Array.isArray(res.data)) {
@@ -1359,6 +1401,11 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
   };
 
   const fetchCustomerDirectory = async () => {
+    const cached = getCachedMasterData('/api/Customers?lightweight=true') || getCachedMasterData('/api/Customers');
+    if (Array.isArray(cached) && cached.length > 0) {
+      setCustomersDirectory(cached);
+      return;
+    }
     try {
       const res = await axios.get(`${API_URL}/Customers`, { params: { lightweight: true } });
       const rows = Array.isArray(res.data) ? res.data : Array.isArray(res.data?.items) ? res.data.items : [];
@@ -1367,6 +1414,38 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
       }
     } catch (e) {
       console.error('Error fetching lightweight customer directory', e);
+    }
+  };
+
+  // Lazy On-Click Loader: Fetches Matured & Renewal-Eligible FDs ONLY when operator clicks the drawer button
+  const fetchMaturedReadyList = async (overrideBranchId?: number, force = false) => {
+    const bId = overrideBranchId !== undefined ? overrideBranchId : selectedBranchId;
+    const refDate = closureDate || activeBusinessDate;
+    const cacheKey = `${bId || 0}|${refDate}`;
+    if (!force && maturedListLoadedKey === cacheKey) {
+      return;
+    }
+    setMaturedListLoading(true);
+    try {
+      const params: Record<string, any> = {
+        light: true,
+        activeOnly: true,
+        maturedOnly: true,
+        maturedAsOfDate: refDate
+      };
+      if (bId && bId > 0) params.branchId = bId;
+      const res = await axios.get(`${API_URL}/FdAccounts`, { params });
+      const list: FdAccount[] = (Array.isArray(res.data) ? res.data : []).filter(
+        (a: any) => a.status !== 'Closed' && a.status !== 'Renewed' && getFdEffectiveStatus(a, refDate).key === 'Matured'
+      );
+      list.sort((a, b) => (a.maturityDate || '').localeCompare(b.maturityDate || ''));
+      setMaturedListItems(list);
+      setMaturedListLoadedKey(cacheKey);
+    } catch (err) {
+      console.error('Error lazy-fetching matured FD accounts:', err);
+      setMaturedListItems([]);
+    } finally {
+      setMaturedListLoading(false);
     }
   };
 
@@ -2089,30 +2168,23 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
     return rawName || dirEntry?.fullName || 'खातेदार';
   };
 
-  const depositorCustomers = useMemo(() => {
-    const grouped = new Map<
-      number,
-      {
-        customerID: number;
-        cifNo: string;
-        fullName: string;
-        legacyCustomerNo: string;
-        mobileNo: string;
-        firstNameEng: string;
-        middleNameEng: string;
-        lastNameEng: string;
-        nickName: string;
-        hasMaturedFd: boolean;
-        fdDisplayNos: string[];
-        allNumbers: string[];
-      }
-    >();
-
-    const refDate = closureDate || activeBusinessDate;
-
+  const uniqueDepositorCount = useMemo(() => {
+    const ids = new Set<number>();
     for (const acc of filteredAccountsByScheme) {
-      const synthId = getDepositorSyntheticId(acc);
+      ids.add(getDepositorSyntheticId(acc));
+    }
+    return ids.size;
+  }, [filteredAccountsByScheme]);
+
+  const depositorCustomers = useMemo(() => {
+    const listToRender =
+      selectedAccount && !filteredAccountsByScheme.some((a) => a.fdAccountID === selectedAccount.fdAccountID)
+        ? [selectedAccount, ...filteredAccountsByScheme]
+        : filteredAccountsByScheme;
+
+    return listToRender.map((acc) => {
       const dispName = resolveFullDepositorName(acc);
+      const parts = dispName.split(/\s+/).filter(Boolean);
       const cid = Number(acc.customerID || 0);
       const cif = (acc.cifNo || '').trim();
       const dirEntry =
@@ -2123,8 +2195,7 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
       const recNo = (acc.receiptNo || '').trim();
       const cbsNo = (acc.accountNo || '').trim();
       const cbsDigits = cbsNo.replace(/\D/g, '');
-      const isMatAcc = getFdEffectiveStatus(acc, refDate).key === 'Matured';
-      const shortTag = legNo
+      const singleFdBadge = legNo
         ? cbsNo && legNo !== cbsNo
           ? `${legNo} (${cbsNo})`
           : legNo
@@ -2132,73 +2203,34 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
         ? `${recNo} (${cbsNo})`
         : cbsNo || recNo;
 
-      let entry = grouped.get(synthId);
-      if (!entry) {
-        entry = {
-          customerID: synthId,
-          cifNo: cif || dirEntry?.cifNo || '',
-          fullName: dispName,
-          legacyCustomerNo: dirEntry?.legacyCustomerNo || '',
-          mobileNo: dirEntry?.mobileNo || '',
-          firstNameEng: dirEntry?.firstNameEng || '',
-          middleNameEng: dirEntry?.middleNameEng || '',
-          lastNameEng: dirEntry?.lastNameEng || '',
-          nickName: dirEntry?.nickName || '',
-          hasMaturedFd: isMatAcc,
-          fdDisplayNos: [],
-          allNumbers: []
-        };
-        grouped.set(synthId, entry);
-      } else {
-        if (dispName.length > entry.fullName.length) {
-          entry.fullName = dispName;
-        }
-        if (isMatAcc) entry.hasMaturedFd = true;
-      }
+      const allNums = [cbsNo, cbsDigits, recNo, legNo, acc.memberCode]
+        .map((n) => (n || '').trim())
+        .filter(Boolean);
 
-      if (!entry.cifNo && cif) entry.cifNo = cif;
-      if (shortTag && !entry.fdDisplayNos.includes(shortTag)) {
-        entry.fdDisplayNos.push(shortTag);
-      }
-      for (const n of [cbsNo, cbsDigits, recNo, legNo, acc.memberCode]) {
-        const cleanN = (n || '').trim();
-        if (cleanN && !entry.allNumbers.includes(cleanN)) {
-          entry.allNumbers.push(cleanN);
-        }
-      }
-    }
-
-    return Array.from(grouped.values()).map((g) => {
-      const parts = g.fullName.split(/\s+/).filter(Boolean);
-      const shownFdBadge =
-        g.fdDisplayNos.length <= 3
-          ? g.fdDisplayNos.join(', ')
-          : `${g.fdDisplayNos.slice(0, 3).join(', ')} (+${g.fdDisplayNos.length - 3} ठेवी)`;
       return {
-        customerID: g.customerID,
-        cifNo: g.cifNo,
-        legacyCustomerNo: g.legacyCustomerNo,
-        mobileNo: g.mobileNo,
-        firstName: parts[0] || g.fullName,
+        customerID: acc.fdAccountID,
+        isAccountOption: true,
+        cifNo: cif || dirEntry?.cifNo || '',
+        legacyCustomerNo: dirEntry?.legacyCustomerNo || '',
+        mobileNo: dirEntry?.mobileNo || '',
+        firstName: parts[0] || dispName,
         middleName: parts.length > 2 ? parts.slice(1, -1).join(' ') : '',
         lastName: parts.length > 1 ? parts[parts.length - 1] : '',
-        firstNameEng: g.firstNameEng,
-        middleNameEng: g.middleNameEng,
-        lastNameEng: g.lastNameEng,
-        nickName: g.nickName,
-        fullName: g.fullName,
-        legacyLoanAccountNo: g.hasMaturedFd ? `${shownFdBadge} • मुदत भरली` : shownFdBadge,
-        loanAccountNo: g.allNumbers.join(' ')
+        firstNameEng: dirEntry?.firstNameEng || '',
+        middleNameEng: dirEntry?.middleNameEng || '',
+        lastNameEng: dirEntry?.lastNameEng || '',
+        nickName: dirEntry?.nickName || '',
+        fullName: dispName,
+        legacyLoanAccountNo: singleFdBadge,
+        loanAccountNo: Array.from(new Set(allNums)).join(' ')
       };
     });
-  }, [filteredAccountsByScheme, customerDirectoryMap, closureDate, activeBusinessDate]);
+  }, [filteredAccountsByScheme, selectedAccount, customerDirectoryMap]);
 
   const maturedReadyAccounts = useMemo(() => {
-    const refDate = closureDate || activeBusinessDate;
-    return [...filteredAccountsByScheme]
-      .filter((a) => getFdEffectiveStatus(a, refDate).key === 'Matured')
-      .sort((a, b) => (a.maturityDate || '').localeCompare(b.maturityDate || ''));
-  }, [filteredAccountsByScheme, closureDate, activeBusinessDate]);
+    if (!selectedSchemeFilterId) return maturedListItems;
+    return maturedListItems.filter((a) => Number(a.fdSchemeID) === Number(selectedSchemeFilterId));
+  }, [maturedListItems, selectedSchemeFilterId]);
 
   const filteredMaturedReadyAccounts = useMemo(() => {
     const q = maturedListSearch.trim().toLowerCase();
@@ -2255,52 +2287,25 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
     }
   };
 
-  const handleDepositorSelect = (custKey: number | '', searchQuery?: string) => {
-    if (!custKey) {
+  const handleDepositorSelect = (selectedFdAccId: number | '') => {
+    if (!selectedFdAccId) {
       selectFdAccount(null, false);
       return;
     }
-    const numKey = Number(custKey);
-    setSelectedDepositorKey(numKey);
-    const matching = filteredAccountsByScheme.filter((a) => getDepositorSyntheticId(a) === numKey);
-    setCustomerMatchingFds(matching);
-    if (matching.length === 0) {
+    const targetFdId = Number(selectedFdAccId);
+    const chosenAcc =
+      filteredAccountsByScheme.find((a) => a.fdAccountID === targetFdId) ||
+      accounts.find((a) => a.fdAccountID === targetFdId) ||
+      null;
+    if (!chosenAcc) {
       selectFdAccount(null, false);
       return;
     }
-
-    // Smart auto-match if user typed a specific receipt / legacy / CBS FD number
-    const q = (searchQuery || '').trim().toLowerCase();
-    let bestMatch = matching[0];
-    if (q && matching.length > 1) {
-      const exact = matching.find(
-        (a) =>
-          (a.legacyAccountNumber || '').trim().toLowerCase() === q ||
-          (a.receiptNo || '').trim().toLowerCase() === q ||
-          (a.accountNo || '').trim().toLowerCase() === q
-      );
-      const partial =
-        exact ||
-        matching.find(
-          (a) =>
-            (a.legacyAccountNumber || '').toLowerCase().includes(q) ||
-            (a.receiptNo || '').toLowerCase().includes(q) ||
-            (a.accountNo || '').toLowerCase().includes(q)
-        );
-      if (partial) {
-        bestMatch = partial;
-      } else {
-        const refDate = closureDate || activeBusinessDate;
-        const firstMatured = matching.find((a) => getFdEffectiveStatus(a, refDate).key === 'Matured');
-        if (firstMatured) bestMatch = firstMatured;
-      }
-    } else if (matching.length > 1) {
-      const refDate = closureDate || activeBusinessDate;
-      const firstMatured = matching.find((a) => getFdEffectiveStatus(a, refDate).key === 'Matured');
-      if (firstMatured) bestMatch = firstMatured;
-    }
-
-    selectFdAccount(bestMatch, true);
+    const synthId = getDepositorSyntheticId(chosenAcc);
+    setSelectedDepositorKey(synthId);
+    const matching = filteredAccountsByScheme.filter((a) => getDepositorSyntheticId(a) === synthId);
+    setCustomerMatchingFds(matching.length > 0 ? matching : [chosenAcc]);
+    selectFdAccount(chosenAcc, true);
   };
 
   const handleAccountSelect = (val: any) => {
@@ -2560,16 +2565,22 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
     const systemAccruedInt = Math.max(0, totalMaturity - principal);
     const systemOverdueInt = (isOverdue && renewalEffectiveFrom === 'ClosureDate') ? overdueInterest : 0;
 
-    const effAccrued = isManualOverride && customAccruedInterest !== ''
+    const effAccrued = (isManualOverride || customAccruedInterest !== '') && customAccruedInterest !== ''
       ? Math.max(0, parseFloat(customAccruedInterest) || 0)
       : systemAccruedInt;
-    const effOverdue = isManualOverride && customOverdueInterest !== ''
-      ? Math.max(0, parseFloat(customOverdueInterest) || 0)
-      : systemOverdueInt;
+    const effOverdue = renewalEffectiveFrom === 'MaturityDate'
+      ? 0
+      : ((isManualOverride || customOverdueInterest !== '') && customOverdueInterest !== ''
+          ? Math.max(0, parseFloat(customOverdueInterest) || 0)
+          : systemOverdueInt);
 
     const totalAvailable = principal + effAccrued + effOverdue;
-    const newDepositAmount = renewalType === 'PrincipalPlusInterest' ? totalAvailable : principal;
-    const interestPayoutAmount = renewalType === 'PrincipalOnly' ? (effAccrued + effOverdue) : 0;
+    const newDepositAmount = renewalType === 'PrincipalPlusInterest'
+      ? Math.max(0, Number((totalAvailable - totalManualDeductions).toFixed(2)))
+      : principal;
+    const interestPayoutAmount = renewalType === 'PrincipalOnly'
+      ? Math.max(0, Number((effAccrued + effOverdue - totalManualDeductions).toFixed(2)))
+      : 0;
 
     // Simulation effective start date
     const isRetroactive = isOverdue && renewalEffectiveFrom === 'MaturityDate';
@@ -2695,7 +2706,8 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
     renewalDurationValue,
     renewalDurationType,
     renewalInterestRateInput,
-    isRenewalRateManuallyEdited
+    isRenewalRateManuallyEdited,
+    totalManualDeductions
   ]);
 
   // Auto-populate Renewal Interest Rate from scheme/slab/senior resolution unless operator manually edited it
@@ -2791,7 +2803,7 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
     };
   };
 
-  // Helper to calculate total FD payout for the current action
+  // Helper to calculate total FD payout for the current action (net of any optional deduction ledgers)
   const getTotalFdPayout = () => {
     if (!selectedAccount) return 0;
     if (actionType === 'MaturityClose') {
@@ -2802,14 +2814,14 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
       const systemAccruedInt = Math.max(0, totalMaturity - principal);
       const systemOverdueInt = isOverdue ? overdueInterest : 0;
 
-      const effAccrued = isManualOverride && customAccruedInterest !== ''
+      const effAccrued = (isManualOverride || customAccruedInterest !== '') && customAccruedInterest !== ''
         ? Math.max(0, parseFloat(customAccruedInterest) || 0)
         : systemAccruedInt;
-      const effOverdue = isManualOverride && customOverdueInterest !== ''
+      const effOverdue = (isManualOverride || customOverdueInterest !== '') && customOverdueInterest !== ''
         ? Math.max(0, parseFloat(customOverdueInterest) || 0)
         : systemOverdueInt;
 
-      return principal + effAccrued + effOverdue;
+      return Math.max(0, Number((principal + effAccrued + effOverdue - totalManualDeductions).toFixed(2)));
     } else if (actionType === 'PrematureClose') {
       const principal = selectedAccount.depositAmount;
       const actualDays = Math.max(1, Math.floor((new Date(closureDate).getTime() - new Date(selectedAccount.openingDate).getTime()) / (1000 * 60 * 60 * 24)));
@@ -2823,16 +2835,18 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
         : systemRecalcInt;
 
       const isPeriodic = ledgers?.scheme?.interestType === 'MIS' || ledgers?.scheme?.interestType === 'Monthly Interest';
+      let grossPremNet = principal + effRecalcInt;
       if (isPeriodic) {
         const cap = Number(prematurePreview?.alreadyCapitalizedInterest ?? selectedAccount.alreadyCapitalizedInterest ?? 0);
         const misPaid = Number(prematurePreview?.alreadyAccruedInterest ?? 0);
         const misAlready = misPaid + cap;
         if (misAlready > effRecalcInt) {
-          return Math.max(0, principal - (misAlready - effRecalcInt));
+          grossPremNet = Math.max(0, principal - (misAlready - effRecalcInt));
+        } else {
+          grossPremNet = principal + Math.max(0, effRecalcInt - misAlready);
         }
-        return principal + Math.max(0, effRecalcInt - misAlready);
       }
-      return principal + effRecalcInt;
+      return Math.max(0, Number((grossPremNet - totalManualDeductions).toFixed(2)));
     }
     return 0;
   };
@@ -3164,6 +3178,26 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
       }
     }
 
+    for (const dRow of deductionRows) {
+      const dAmt = parseFloat(dRow.amount || '0') || 0;
+      if (dAmt < 0) {
+        setError('⚠️ कपात / शुल्क रक्कम शून्यापेक्षा कमी असू शकत नाही.');
+        return;
+      }
+      if (dAmt > 0 && (!dRow.ledgerID || Number(dRow.ledgerID) <= 0)) {
+        setError('⚠️ कृपया प्रत्येक इतर कपात / शुल्क रकमेसाठी वैध लेजर खाते निवडा.');
+        return;
+      }
+    }
+
+    const validDeductionsPayload = deductionRows
+      .filter((r) => Number(r.ledgerID) > 0 && (parseFloat(r.amount || '0') || 0) > 0)
+      .map((r) => ({
+        ledgerID: Number(r.ledgerID),
+        amount: Number((parseFloat(r.amount || '0') || 0).toFixed(2)),
+        remarks: r.remarks?.trim() || null
+      }));
+
     const submitPrincipal = selectedAccount.depositAmount;
     const submitTotalMat = selectedAccount.maturityAmount && selectedAccount.maturityAmount > submitPrincipal
       ? selectedAccount.maturityAmount
@@ -3176,7 +3210,27 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
     const submitSysRecalc = prematurePreview?.recalculatedInterest ?? Math.round((submitPrincipal * submitPremRate * submitActualDays) / 36500);
     const submitEffInterest = actionType === 'PrematureClose'
       ? (customPrematureInterest !== '' ? Math.max(0, parseFloat(customPrematureInterest) || 0) : (isManualOverride && customAccruedInterest !== '' ? Math.max(0, parseFloat(customAccruedInterest) || 0) : submitSysRecalc))
-      : (isManualOverride && customAccruedInterest !== '' ? Math.max(0, parseFloat(customAccruedInterest) || 0) : submitSysAccrued);
+      : ((isManualOverride || customAccruedInterest !== '') && customAccruedInterest !== '' ? Math.max(0, parseFloat(customAccruedInterest) || 0) : submitSysAccrued);
+    const submitEffOverdue = actionType === 'PrematureClose' || (actionType === 'Renewal' && renewalEffectiveFrom === 'MaturityDate')
+      ? 0
+      : ((isManualOverride || customOverdueInterest !== '') && customOverdueInterest !== ''
+          ? Math.max(0, parseFloat(customOverdueInterest) || 0)
+          : (isOverdue && isAllowedByScheme && applyOverdueInterest ? overdueInterest : 0));
+
+    if (totalManualDeductions > 0) {
+      if (actionType === 'Renewal' && renewalType === 'PrincipalOnly' && totalManualDeductions > submitEffInterest + submitEffOverdue + 0.001) {
+        setError('⚠️ फक्त मुद्दल नूतनीकरणात इतर कपात / शुल्क रक्कम देय व्याजापेक्षा जास्त असू शकत नाही.');
+        return;
+      }
+      if (actionType === 'Renewal' && renewalType !== 'PrincipalOnly' && totalManualDeductions >= submitPrincipal + submitEffInterest + submitEffOverdue) {
+        setError('⚠️ इतर कपात / शुल्क रक्कम एकूण नूतनीकरण रकमेपेक्षा जास्त किंवा तितकी असू शकत नाही.');
+        return;
+      }
+      if (actionType !== 'Renewal' && getTotalFdPayout() <= 0) {
+        setError('⚠️ इतर कपात / शुल्क रक्कम एकूण परताव्यापेक्षा जास्त किंवा तितकी असू शकत नाही.');
+        return;
+      }
+    }
     const submitSplit = resolveInterestAccountingSplit(selectedAccount, submitEffInterest, actionType === 'PrematureClose');
     const isSubmitPeriodic =
       submitLedgers?.scheme?.interestType === 'MIS' ||
@@ -3243,7 +3297,7 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
       const confirmTransferAmt = isSurplusSavTransfer
         ? surplusVal
         : actionType === 'Renewal'
-        ? submitEffInterest + previewOverdueAmt
+        ? Math.max(0, Number((submitEffInterest + previewOverdueAmt - totalManualDeductions).toFixed(2)))
         : getTotalFdPayout();
       const dispSavNo = activeTargetSavObj.formattedAccountNo || activeTargetSavObj.accountNo;
       const dispSavLegacy = getSavingLegacyNo(activeTargetSavObj);
@@ -3325,17 +3379,18 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
         reversePostedInterestAmount: actionType === 'PrematureClose' && effectiveDebitModeToSend === 'Split'
           ? (isSubmitPeriodic ? Math.max(0, Number((submitSplit.clawbackAmount - submitMisBaseClawback).toFixed(2))) : submitSplit.clawbackAmount)
           : null,
-        reversalCreditLedgerID: actionType === 'PrematureClose' && reversalCreditLedgerId && Number(reversalCreditLedgerId) > 0 ? Number(reversalCreditLedgerId) : null
+        reversalCreditLedgerID: actionType === 'PrematureClose' && reversalCreditLedgerId && Number(reversalCreditLedgerId) > 0 ? Number(reversalCreditLedgerId) : null,
+        deductions: validDeductionsPayload.length > 0 ? validDeductionsPayload : null
       };
 
       if (actionType === 'MaturityClose') {
         const payload = {
           ...basePayload,
-          applyOverdueInterest: isOverdue && isAllowedByScheme ? applyOverdueInterest : false,
+          applyOverdueInterest: (isOverdue && isAllowedByScheme ? applyOverdueInterest : false) || customOverdueInterest !== '',
           overdueInterestRate: isOverdue && isAllowedByScheme && applyOverdueInterest ? effectiveOverdueRate : null,
-          overdueInterestAmount: isOverdue && isAllowedByScheme && applyOverdueInterest 
-            ? (isManualOverride && customOverdueInterest !== '' ? parseFloat(customOverdueInterest) : overdueInterest) 
-            : null
+          overdueInterestAmount: customOverdueInterest !== ''
+            ? parseFloat(customOverdueInterest) || 0
+            : (isOverdue && isAllowedByScheme && applyOverdueInterest ? overdueInterest : null)
         };
         const response = await axios.post(`${API_URL}/FdAccounts/${selectedAccount.fdAccountID}/MaturedClose`, payload);
         const resData = response.data;
@@ -3406,7 +3461,8 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
               : null,
           // पावती क्रमांक धोरण
           receiptNoMode: receiptNoMode,
-          customReceiptNo: receiptNoMode === 'CUSTOM' && customReceiptNo.trim() ? customReceiptNo.trim() : null
+          customReceiptNo: receiptNoMode === 'CUSTOM' && customReceiptNo.trim() ? customReceiptNo.trim() : null,
+          deductions: validDeductionsPayload.length > 0 ? validDeductionsPayload : null
         };
 
         const response = await axios.post(
@@ -3462,6 +3518,12 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
       setCustomerMatchingFds([]);
       setNarration('');
       setActiveLoansData(null);
+      setMaturedListLoadedKey('');
+      if (showMaturedListDrawer) {
+        fetchMaturedReadyList(selectedBranchId, true);
+      } else {
+        setMaturedListItems([]);
+      }
       fetchAccounts(selectedBranchId, true);
       fetchTodaySummary(selectedBranchId);
     } catch (err: any) {
@@ -3505,6 +3567,14 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
       voucherGroup?: string;
     }[] = [];
 
+    const activeDeductionEntries = deductionRows
+      .filter((r) => Number(r.ledgerID) > 0 && (parseFloat(r.amount || '0') || 0) > 0)
+      .map((r) => ({
+        ledgerName: resolveLedgerLabelFromId(Number(r.ledgerID), `कपात लेजर #${r.ledgerID}`),
+        amount: Math.round((parseFloat(r.amount || '0') || 0) * 100) / 100,
+        note: r.remarks?.trim() ? `इतर कपात / शुल्क: ${r.remarks.trim()}` : 'इतर कपात / शुल्क जमा (Settlement Deduction)'
+      }));
+
     if (actionType === 'MaturityClose') {
       const principal = selectedAccount.depositAmount;
       const totalMaturity = selectedAccount.maturityAmount && selectedAccount.maturityAmount > selectedAccount.depositAmount
@@ -3513,10 +3583,10 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
       const systemAccruedInt = Math.max(0, totalMaturity - principal);
       const systemOverdueInt = isOverdue ? overdueInterest : 0;
 
-      const accruedInt = isManualOverride && customAccruedInterest !== ''
+      const accruedInt = (isManualOverride || customAccruedInterest !== '') && customAccruedInterest !== ''
         ? Math.max(0, parseFloat(customAccruedInterest) || 0)
         : systemAccruedInt;
-      const effOverdueInt = isManualOverride && customOverdueInterest !== ''
+      const effOverdueInt = (isManualOverride || customOverdueInterest !== '') && customOverdueInterest !== ''
         ? Math.max(0, parseFloat(customOverdueInterest) || 0)
         : systemOverdueInt;
 
@@ -3525,7 +3595,11 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
       const payableAmount = split.payablePortion;
       const expenseAmount = split.expensePortion;
 
-      const totalPayout = principal + accruedInt + effOverdueInt;
+      const grossMaturityPayout = Math.round((principal + accruedInt + effOverdueInt) * 100) / 100;
+      const netMaturityPayout = Math.max(0, Math.round((grossMaturityPayout - totalManualDeductions) * 100) / 100);
+      const isCashMaturedDual = paymentMode === 'Cash' && !adjustInLoan && totalManualDeductions > 0;
+      const mV1Group = isCashMaturedDual ? 'व्हाउचर १ (पेमेंट - PAY-FD-CLOSE): मुदतपूर्ती ठेव एकूण रोख अदा' : undefined;
+      const mV2Group = isCashMaturedDual ? 'व्हाउचर २ (पावती - REC-FD-CLOSE-DED): कपात / शुल्क रोख जमा' : undefined;
 
       entries.push({
         drCr: 'Dr',
@@ -3534,7 +3608,8 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
           ? `मुद्दल ₹${principal.toLocaleString('en-IN')} + व्याजवर व्याज (On Interest) कॅपिटलाइझ्ड ₹${clearedCapitalized.toLocaleString('en-IN')} निरंक`
           : 'मुदत ठेव मुद्दल खाते कमी करणे (Principal Liability Cleared)',
         amount: principal + clearedCapitalized,
-        isLockedPrincipal: true
+        isLockedPrincipal: true,
+        voucherGroup: mV1Group
       });
 
       if (payableAmount > 0) {
@@ -3542,7 +3617,8 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
           drCr: 'Dr',
           ledgerName: ledgers.interestPayable,
           note: 'आधी पोस्ट/तरतूद केलेले व्याज (POSTING_INTR) नावे करणे',
-          amount: payableAmount
+          amount: payableAmount,
+          voucherGroup: mV1Group
         });
       }
 
@@ -3561,19 +3637,55 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
           note: (noteParts.join(' + ') || 'मुदत ठेव व्याज खर्च (Interest Expense)') + (isManualOverride && (customAccruedInterest !== '' || customOverdueInterest !== '') ? ' [✍️ मॅन्युअल संपादन]' : ''),
           amount: totalExpense,
           isEditable: isManualOverride,
-          editKey: 'overdue'
+          editKey: 'overdue',
+          voucherGroup: mV1Group
         });
       }
 
-      entries.push({
-        drCr: 'Cr',
-        ledgerName: ledgers.cashLedger,
-        note: paymentMode === 'Cash' 
-          ? 'खातेदारास रोख पेमेंट (Cash Payout to Customer)' 
-          : (paymentMode === 'Bank' ? 'बँक ट्रान्सफर / धनादेश परतावा (Bank Payout)' : 'खातेदाराच्या बचत खात्यात वर्ग (SB Credit Payout)'),
-        amount: totalPayout,
-        isBalancing: true
-      });
+      if (isCashMaturedDual) {
+        entries.push({
+          drCr: 'Cr',
+          ledgerName: ledgers.cashLedger,
+          note: 'मुदतपूर्ती एकूण रोख अदा (Gross Cash Payout)',
+          amount: grossMaturityPayout,
+          isBalancing: true,
+          voucherGroup: mV1Group
+        });
+        entries.push({
+          drCr: 'Dr',
+          ledgerName: ledgers.cashLedger,
+          note: 'कपात / शुल्क रोख जमा (Cash Receipt for Deductions)',
+          amount: totalManualDeductions,
+          voucherGroup: mV2Group
+        });
+        for (const dItem of activeDeductionEntries) {
+          entries.push({
+            drCr: 'Cr',
+            ledgerName: dItem.ledgerName,
+            note: dItem.note,
+            amount: dItem.amount,
+            voucherGroup: mV2Group
+          });
+        }
+      } else {
+        entries.push({
+          drCr: 'Cr',
+          ledgerName: ledgers.cashLedger,
+          note: paymentMode === 'Cash' 
+            ? 'खातेदारास रोख पेमेंट (Cash Payout to Customer)' 
+            : (paymentMode === 'Bank' ? 'बँक ट्रान्सफर / धनादेश परतावा (Bank Payout)' : 'खातेदाराच्या बचत खात्यात वर्ग (SB Credit Payout)'),
+          amount: netMaturityPayout,
+          isBalancing: true
+        });
+        for (const dItem of activeDeductionEntries) {
+          entries.push({
+            drCr: 'Cr',
+            ledgerName: dItem.ledgerName,
+            note: dItem.note,
+            amount: dItem.amount
+          });
+        }
+      }
 
     } else if (actionType === 'PrematureClose') {
       const principal = selectedAccount.depositAmount;
@@ -3596,11 +3708,12 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
         ? Number(prematurePreview?.alreadyAccruedInterest ?? 0) + clearedCapitalized
         : 0;
       const misPrincipalClawback = isPeriodicPayout ? Math.max(0, misAlready - recalculatedInterest) : 0;
-      const netPayout = isPeriodicPayout
+      const grossPrematureNet = isPeriodicPayout
         ? (misPrincipalClawback > 0
             ? Math.max(0, principal - misPrincipalClawback)
             : principal + Math.max(0, recalculatedInterest - misAlready))
         : (principal + recalculatedInterest);
+      const netPayout = Math.max(0, Math.round((grossPrematureNet - totalManualDeductions) * 100) / 100);
 
       // Same-Ledger Auto-Netting for preview (mirrors backend FdInterestSettlementHelper.ResolveClosureInterestAllocation)
       let previewExpense = expenseAmount;
@@ -3615,9 +3728,10 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
         }
       }
 
-      const isCashDualPreview = paymentMode === 'Cash' && !adjustInLoan && previewClawback > 0;
+      const totalCashReceiptPreview = Math.round((previewClawback + totalManualDeductions) * 100) / 100;
+      const isCashDualPreview = paymentMode === 'Cash' && !adjustInLoan && totalCashReceiptPreview > 0;
       const v1CashGroup = isCashDualPreview ? 'व्हाउचर १ (पेमेंट - PAY-FD-PRECLOSE): मुदतपूर्व ठेव रोख अदा' : undefined;
-      const v2CashGroup = isCashDualPreview ? 'व्हाउचर २ (पावती - REC-FD-PRECLOSE-REV): जादा व्याज रिव्हर्सल रोख जमा' : undefined;
+      const v2CashGroup = isCashDualPreview ? 'व्हाउचर २ (पावती - REC-FD-PRECLOSE-REV): रिव्हर्सल / कपात रोख जमा' : undefined;
       const grossCashPayout = Math.round((principal + clearedCapitalized + payableAmount + previewExpense) * 100) / 100;
 
       entries.push({
@@ -3666,20 +3780,31 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
         entries.push({
           drCr: 'Dr',
           ledgerName: ledgers.cashLedger,
-          note: 'जास्तीच्या पोस्टिंग व्याज रिव्हर्सल रोख जमा (Cash Receipt for Interest Reversal)',
-          amount: previewClawback,
+          note: 'रिव्हर्सल / कपात रोख जमा (Cash Receipt for Reversal / Deductions)',
+          amount: totalCashReceiptPreview,
           voucherGroup: v2CashGroup
         });
 
-        entries.push({
-          drCr: 'Cr',
-          ledgerName: ledgers.prematurePenalty,
-          note: isPeriodicPayout && misPrincipalClawback >= previewClawback
-            ? 'मासिक मिळालेल्या जास्तीच्या व्याजाची रोख कपात (Clawback Receipt)'
-            : 'जास्तीच्या पोस्टिंग व्याजाची रिव्हर्सल रोख जमा (Interest Expense Reversal)',
-          amount: previewClawback,
-          voucherGroup: v2CashGroup
-        });
+        if (previewClawback > 0) {
+          entries.push({
+            drCr: 'Cr',
+            ledgerName: ledgers.prematurePenalty,
+            note: isPeriodicPayout && misPrincipalClawback >= previewClawback
+              ? 'मासिक मिळालेल्या जास्तीच्या व्याजाची रोख कपात (Clawback Receipt)'
+              : 'जास्तीच्या पोस्टिंग व्याजाची रिव्हर्सल रोख जमा (Interest Expense Reversal)',
+            amount: previewClawback,
+            voucherGroup: v2CashGroup
+          });
+        }
+        for (const dItem of activeDeductionEntries) {
+          entries.push({
+            drCr: 'Cr',
+            ledgerName: dItem.ledgerName,
+            note: dItem.note,
+            amount: dItem.amount,
+            voucherGroup: v2CashGroup
+          });
+        }
       } else {
         entries.push({
           drCr: 'Cr',
@@ -3701,6 +3826,14 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
             amount: previewClawback
           });
         }
+        for (const dItem of activeDeductionEntries) {
+          entries.push({
+            drCr: 'Cr',
+            ledgerName: dItem.ledgerName,
+            note: dItem.note,
+            amount: dItem.amount
+          });
+        }
       }
 
     } else if (actionType === 'Renewal') {
@@ -3718,12 +3851,14 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
       const isRetroactive = isOverdue && renewalEffectiveFrom === 'MaturityDate';
       const systemOverdueInt = isRetroactive ? 0 : (isOverdue ? overdueInterest : 0);
 
-      const accruedInt = isManualOverride && customAccruedInterest !== ''
+      const accruedInt = (isManualOverride || customAccruedInterest !== '') && customAccruedInterest !== ''
         ? Math.max(0, parseFloat(customAccruedInterest) || 0)
         : systemAccruedInt;
-      const effOverdueInt = isManualOverride && customOverdueInterest !== ''
-        ? Math.max(0, parseFloat(customOverdueInterest) || 0)
-        : systemOverdueInt;
+      const effOverdueInt = isRetroactive
+        ? 0
+        : ((isManualOverride || customOverdueInterest !== '') && customOverdueInterest !== ''
+            ? Math.max(0, parseFloat(customOverdueInterest) || 0)
+            : systemOverdueInt);
 
       const split = resolveInterestAccountingSplit(selectedAccount, accruedInt, false);
       const clearedCapitalized = split.clearedCapitalized;
@@ -3732,8 +3867,13 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
 
       const totalVal = principal + accruedInt + effOverdueInt;
 
-      const newDepositAmount = renewalType === 'PrincipalPlusInterest' ? totalVal : principal;
-      const interestPayout = renewalType === 'PrincipalOnly' ? (accruedInt + effOverdueInt) : 0;
+      const newDepositAmount = renewalType === 'PrincipalPlusInterest'
+        ? Math.max(0, Math.round((totalVal - totalManualDeductions) * 100) / 100)
+        : principal;
+      const grossInterestPayout = renewalType === 'PrincipalOnly' ? (accruedInt + effOverdueInt) : 0;
+      const interestPayout = renewalType === 'PrincipalOnly'
+        ? Math.max(0, Math.round((grossInterestPayout - totalManualDeductions) * 100) / 100)
+        : 0;
 
       if (renewalType === 'PrincipalOnly') {
         // Voucher 1: मुदत ठेव मुद्दल नूतनीकरण (कीर्द - JV)
@@ -3757,8 +3897,8 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
         });
 
         // Voucher 2: व्याज परतावा (Payment / JV)
-        if (interestPayout > 0 || isManualOverride || clearedCapitalized > 0) {
-          const v2Group = `व्हाउचर २ (${paymentMode === 'Transfer' ? 'कीर्द - JV' : 'पेमेंट - Payment'}): व्याज परतावा (${paymentMode === 'Cash' ? 'रोख' : paymentMode === 'Bank' ? 'बँक' : 'बचत'})`;
+        if (grossInterestPayout > 0 || isManualOverride || clearedCapitalized > 0) {
+          const v2Group = `व्हाउचर २ (${paymentMode === 'Transfer' || interestPayout <= 0 ? 'कीर्द - JV' : 'पेमेंट - Payment'}): व्याज परतावा (${paymentMode === 'Cash' ? 'रोख' : paymentMode === 'Bank' ? 'बँक' : 'बचत'})`;
 
           if (clearedCapitalized > 0) {
             entries.push({
@@ -3800,16 +3940,27 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
             });
           }
 
-          entries.push({
-            drCr: 'Cr',
-            ledgerName: ledgers.cashLedger,
-            note: (paymentMode === 'Cash' 
-              ? 'केवळ व्याजाची रक्कम रोखीने अदा करणे (Interest Cash Payout)' 
-              : (paymentMode === 'Bank' ? 'व्याज बँक ट्रान्सफरने अदा करणे (Interest Bank Payout)' : 'व्याज बचत खात्यात वर्ग करणे (Interest SB Credit)')) + (isManualOverride ? ' [⚡ स्वयंचलित संतुलित]' : ''),
-            amount: interestPayout,
-            isBalancing: true,
-            voucherGroup: v2Group
-          });
+          if (interestPayout > 0) {
+            entries.push({
+              drCr: 'Cr',
+              ledgerName: ledgers.cashLedger,
+              note: (paymentMode === 'Cash' 
+                ? 'केवळ व्याजाची रक्कम रोखीने अदा करणे (Interest Cash Payout)' 
+                : (paymentMode === 'Bank' ? 'व्याज बँक ट्रान्सफरने अदा करणे (Interest Bank Payout)' : 'व्याज बचत खात्यात वर्ग करणे (Interest SB Credit)')) + (isManualOverride ? ' [⚡ स्वयंचलित संतुलित]' : ''),
+              amount: interestPayout,
+              isBalancing: true,
+              voucherGroup: v2Group
+            });
+          }
+          for (const dItem of activeDeductionEntries) {
+            entries.push({
+              drCr: 'Cr',
+              ledgerName: dItem.ledgerName,
+              note: dItem.note,
+              amount: dItem.amount,
+              voucherGroup: v2Group
+            });
+          }
         }
       } else {
         // PrincipalPlusInterest: Single compound JV
@@ -3858,6 +4009,15 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
           amount: newDepositAmount,
           isBalancing: true
         });
+
+        for (const dItem of activeDeductionEntries) {
+          entries.push({
+            drCr: 'Cr',
+            ledgerName: dItem.ledgerName,
+            note: dItem.note,
+            amount: dItem.amount
+          });
+        }
       }
     }
 
@@ -3914,8 +4074,14 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                         handleResetForm();
                       }
                       setClosedHistoryPage(1);
+                      setMaturedListLoadedKey('');
                       fetchTodaySummary(bId);
                       fetchAccounts(bId, true);
+                      if (showMaturedListDrawer) {
+                        fetchMaturedReadyList(bId, true);
+                      } else {
+                        setMaturedListItems([]);
+                      }
                     }}
                     disabled={isPassingMode}
                     className="text-[11px] font-bold text-gray-800 bg-transparent focus:outline-none cursor-pointer disabled:cursor-not-allowed"
@@ -3962,29 +4128,35 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
           {!isPassingMode && (
             <button
               type="button"
-              onClick={() => setShowMaturedListDrawer((prev) => !prev)}
+              onClick={() => {
+                const nextOpen = !showMaturedListDrawer;
+                setShowMaturedListDrawer(nextOpen);
+                if (nextOpen) {
+                  fetchMaturedReadyList(selectedBranchId, false);
+                }
+              }}
               className={`px-2.5 py-1 rounded-sm border text-[11px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer shadow-2xs ${
                 showMaturedListDrawer
                   ? 'bg-emerald-700 text-white border-emerald-700'
-                  : maturedReadyAccounts.length > 0
-                  ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-950 border-emerald-300'
-                  : 'bg-white hover:bg-slate-50 text-gray-700 border-gray-300'
+                  : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-950 border-emerald-300'
               }`}
-              title="मुदत भरलेल्या व नूतनीकरणासाठी पात्र असलेल्या मुदत ठेव पावत्यांची थेट यादी पहा"
+              title="क्लिक केल्यावरच मुदत भरलेल्या व नूतनीकरणास पात्र मुदत ठेव पावत्यांची यादी लोड होईल"
             >
               <Clock className={`w-3.5 h-3.5 ${showMaturedListDrawer ? 'text-white' : 'text-emerald-700'}`} />
               <span>मुदत भरलेल्या ठेवी (नूतनीकरण पात्र)</span>
-              <span
-                className={`px-1.5 py-0.2 rounded-sm font-mono text-[10px] font-bold ${
-                  showMaturedListDrawer
-                    ? 'bg-white/20 text-white'
-                    : maturedReadyAccounts.length > 0
-                    ? 'bg-emerald-600 text-white'
-                    : 'bg-slate-100 text-slate-700'
-                }`}
-              >
-                {maturedReadyAccounts.length}
-              </span>
+              {maturedListLoadedKey && (
+                <span
+                  className={`px-1.5 py-0.2 rounded-sm font-mono text-[10px] font-bold ${
+                    showMaturedListDrawer
+                      ? 'bg-white/20 text-white'
+                      : maturedReadyAccounts.length > 0
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-slate-100 text-slate-700'
+                  }`}
+                >
+                  {maturedReadyAccounts.length}
+                </span>
+              )}
               {showMaturedListDrawer ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
             </button>
           )}
@@ -4037,6 +4209,9 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
             onClick={() => {
               fetchTodaySummary(selectedBranchId);
               fetchAccounts(selectedBranchId, true);
+              if (showMaturedListDrawer) {
+                fetchMaturedReadyList(selectedBranchId, true);
+              }
               if (showClosedHistoryModal) {
                 fetchClosedHistory(selectedBranchId, closedHistoryPage, closedHistorySearch);
               }
@@ -4285,14 +4460,15 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
         </div>
       )}
 
-      {/* 1B. Collapsible Matured / Renewal-Eligible FDs Quick Selection Drawer */}
+      {/* 1B. Collapsible Matured / Renewal-Eligible FDs Quick Selection Drawer (Lazy-Loaded On Click Only) */}
       {!isPassingMode && showMaturedListDrawer && (
         <div className="bg-white rounded-sm shadow-xs border-2 border-emerald-500/80 overflow-hidden">
           <div className="px-3.5 py-2 bg-emerald-50/90 border-b border-emerald-200 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 flex-wrap">
               <Clock className="w-4 h-4 text-emerald-700" />
               <span className="font-extrabold text-xs text-emerald-950">
-                मुदत भरलेल्या व नूतनीकरण पात्र मुदत ठेवी यादी ({filteredMaturedReadyAccounts.length} / {maturedReadyAccounts.length})
+                मुदत भरलेल्या व नूतनीकरण पात्र मुदत ठेवी यादी
+                {!maturedListLoading && ` (${filteredMaturedReadyAccounts.length} / ${maturedReadyAccounts.length})`}
               </span>
               <span className="text-[10.5px] text-emerald-800 font-medium">
                 — कोणत्याही पावतीसमोरील &ldquo;नूतनीकरण करा&rdquo; क्लिक करून थेट नूतनीकरण प्रक्रिया सुरू करा
@@ -4311,6 +4487,16 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
               </div>
               <button
                 type="button"
+                onClick={() => fetchMaturedReadyList(selectedBranchId, true)}
+                disabled={maturedListLoading}
+                className="px-2 py-1 rounded-sm bg-white hover:bg-emerald-100 text-emerald-900 border border-emerald-300 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                title="यादी रिफ्रेश करा"
+              >
+                <RefreshCw className={`w-3 h-3 ${maturedListLoading ? 'animate-spin' : ''}`} />
+                <span>रिफ्रेश</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setShowMaturedListDrawer(false)}
                 className="px-2 py-1 rounded-sm bg-white hover:bg-emerald-100 text-emerald-900 border border-emerald-300 text-[11px] font-bold cursor-pointer"
               >
@@ -4320,7 +4506,12 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
           </div>
 
           <div className="max-h-64 overflow-y-auto overflow-x-auto">
-            {filteredMaturedReadyAccounts.length === 0 ? (
+            {maturedListLoading ? (
+              <div className="p-5 text-center text-xs text-emerald-900 font-bold flex items-center justify-center gap-2">
+                <RefreshCw className="w-4 h-4 animate-spin text-emerald-700" />
+                <span>मुदत भरलेल्या मुदत ठेवींची यादी लोड होत आहे...</span>
+              </div>
+            ) : filteredMaturedReadyAccounts.length === 0 ? (
               <div className="p-4 text-center text-xs text-slate-500 font-semibold">
                 निवडलेल्या शाखेत / योजनेत सध्या कोणतीही मुदत भरलेली प्रलंबित मुदत ठेव आढळली नाही.
               </div>
@@ -4366,6 +4557,9 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                             <button
                               type="button"
                               onClick={() => {
+                                setAccounts((prev) =>
+                                  prev.some((a) => a.fdAccountID === item.fdAccountID) ? prev : [item, ...prev]
+                                );
                                 selectFdAccount(item, false);
                                 manualActionChoiceAccIdRef.current = item.fdAccountID;
                                 setActionType('Renewal');
@@ -4379,6 +4573,9 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                             <button
                               type="button"
                               onClick={() => {
+                                setAccounts((prev) =>
+                                  prev.some((a) => a.fdAccountID === item.fdAccountID) ? prev : [item, ...prev]
+                                );
                                 selectFdAccount(item, false);
                                 manualActionChoiceAccIdRef.current = item.fdAccountID;
                                 setActionType('MaturityClose');
@@ -4437,7 +4634,7 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
               systemRecalcInt = prematurePreview?.recalculatedInterest ?? Math.round((principal * prematureRate * actualDays) / 36500);
 
               const effInt =
-                isManualOverride && customPrematureInterest !== ''
+                (isManualOverride || customPrematureInterest !== '') && customPrematureInterest !== ''
                   ? parseFloat(customPrematureInterest) || 0
                   : systemRecalcInt;
 
@@ -4446,17 +4643,19 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
               clawback = prematureSplit.clawbackAmount;
             } else {
               const effAccrued =
-                isManualOverride && customAccruedInterest !== ''
+                (isManualOverride || customAccruedInterest !== '') && customAccruedInterest !== ''
                   ? Math.max(0, parseFloat(customAccruedInterest) || 0)
                   : systemAccruedInt;
               interestPayable = effAccrued;
             }
 
             effOverdue =
-              actionType !== 'PrematureClose' && isOverdue
-                ? isManualOverride && customOverdueInterest !== ''
-                  ? parseFloat(customOverdueInterest) || 0
-                  : overdueInterest
+              actionType !== 'PrematureClose' && !(actionType === 'Renewal' && renewalEffectiveFrom === 'MaturityDate')
+                ? (isManualOverride || customOverdueInterest !== '') && customOverdueInterest !== ''
+                  ? Math.max(0, parseFloat(customOverdueInterest) || 0)
+                  : isOverdue
+                  ? overdueInterest
+                  : 0
                 : 0;
 
             netPayout = getTotalFdPayout();
@@ -4475,7 +4674,7 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
           const hasLien = hasDirectLien || hasAnyActiveLoan;
           const isFullRoll = actionType === 'Renewal' && renewalType === 'PrincipalPlusInterest';
           const finalAmount = isFullRoll
-            ? principal + interestPayable + effOverdue
+            ? Math.max(0, Number((principal + interestPayable + effOverdue - totalManualDeductions).toFixed(2)))
             : actionType === 'Renewal'
             ? principal
             : netPayout;
@@ -4578,11 +4777,11 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                             २. ठेवीदार खातेदार / पावती निवडा <span className="text-rose-600">*</span>
                           </span>
                           <span className="text-[10px] font-semibold text-gray-500">
-                            ({depositorCustomers.length} ठेवीदार • {filteredAccountsByScheme.length} ठेवी)
+                            ({uniqueDepositorCount} ठेवीदार • {filteredAccountsByScheme.length} ठेवी)
                           </span>
                         </label>
 
-                        {depositorFds.length > 1 && (
+                        {acc && depositorFds.length > 1 && (
                           <button
                             type="button"
                             onClick={() => {
@@ -4596,10 +4795,10 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                               setShowMultiFdModal(true);
                             }}
                             className="text-[10px] font-bold text-primary bg-primary/10 hover:bg-primary/15 border border-primary/25 px-2 py-0.2 rounded-sm flex items-center gap-1 transition-all cursor-pointer"
-                            title="ठेवीदाराच्या सर्व मुदत ठेवींचा तक्ता उघडा"
+                            title="या खातेदाराच्या इतर मुदत ठेव पावत्यांमधून निवडा"
                           >
                             <Layers className="w-3 h-3 text-primary" />
-                            <span>तक्ता पहा ({depositorFds.length} ठेवी)</span>
+                            <span>पावती बदला ({depositorFds.length} ठेवी)</span>
                           </button>
                         )}
                       </div>
@@ -4607,7 +4806,7 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                       <div className="relative z-30">
                         <CustomerSearchSelect
                           customers={depositorCustomers}
-                          value={selectedDepositorKey}
+                          value={selectedAccId || ''}
                           onChange={handleDepositorSelect}
                           isDisabled={isPassingMode}
                           accountBadgePrefix="ठेव क्र."
@@ -4618,8 +4817,8 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                     </div>
                   </div>
 
-                  {/* Active Depositor Full Name & FD Deposit Number Banner (Shown for BOTH 1 FD and >1 FDs!) */}
-                  {acc && depositorFds.length <= 1 && (
+                  {/* Active Selected FD Deposit & Receipt Banner (Shows ONLY the single selected receipt!) */}
+                  {acc && (
                     <div className="px-3 py-2 bg-teal-50/70 rounded-sm border border-teal-200 border-l-4 border-l-primary flex flex-wrap items-center justify-between gap-2 text-xs">
                       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                         <span className="font-extrabold text-gray-900 text-[12.5px]">
@@ -4643,83 +4842,6 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                         <span className="px-2 py-0.5 rounded-sm bg-amber-50 border border-amber-200 text-[#5A1A14] font-bold">
                           मुद्दल: <b className="font-mono">₹{fmt(acc.depositAmount)}</b> ({acc.interestRate}%)
                         </span>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* 1-Click FD Switcher Strip when Selected Depositor has >1 Active FDs */}
-                  {depositorFds.length > 1 && (
-                    <div className="p-2.5 bg-slate-50/90 rounded-sm border border-gray-200 border-l-4 border-l-primary space-y-1.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                        <span className="font-bold text-gray-900 flex flex-wrap items-center gap-1.5">
-                          <CreditCard className="w-3.5 h-3.5 text-primary" />
-                          <span className="text-primary font-extrabold">
-                            {resolveFullDepositorName(acc || depositorFds[0])}
-                          </span>
-                          <span className="text-gray-600 font-semibold">
-                            — एकूण {depositorFds.length} सक्रिय मुदत ठेवी (ठेव निवडा):
-                          </span>
-                        </span>
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                        {depositorFds.map((fdItem) => {
-                          const isSelected = acc?.fdAccountID === fdItem.fdAccountID;
-                          const effSt = getFdEffectiveStatus(fdItem, closureDate || activeBusinessDate);
-                          const isMat = effSt.key === 'Matured';
-                          const legOrRec = (fdItem.legacyAccountNumber || '').trim() || (fdItem.receiptNo && fdItem.receiptNo !== fdItem.accountNo ? fdItem.receiptNo : '');
-                          return (
-                            <button
-                              key={fdItem.fdAccountID}
-                              type="button"
-                              onClick={() => selectFdAccount(fdItem, true)}
-                              className={`w-full px-2.5 py-2 rounded-sm border text-left transition-all cursor-pointer flex items-start gap-2 text-[11px] ${
-                                isSelected
-                                  ? 'bg-primary text-white border-primary shadow-2xs font-bold'
-                                  : 'bg-white hover:bg-primary/5 text-gray-800 border-gray-300'
-                              }`}
-                            >
-                              <CheckCircle
-                                className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${isSelected ? 'text-white' : 'text-gray-300'}`}
-                              />
-                              <div className="min-w-0 flex-1 space-y-0.5">
-                                <div className="font-mono font-bold leading-tight flex flex-wrap items-center justify-between gap-1">
-                                  <span>ठेव क्र.: {fdItem.accountNo}</span>
-                                  {legOrRec && (
-                                    <span
-                                      className={`px-1.5 py-0.2 rounded-sm text-[10px] shrink-0 ${
-                                        isSelected ? 'bg-white/20 text-white' : 'bg-purple-100 text-purple-900 border border-purple-200'
-                                      }`}
-                                    >
-                                      पावती/जुना: {legOrRec}
-                                    </span>
-                                  )}
-                                </div>
-                                <div className={`text-[10.5px] leading-snug ${isSelected ? 'text-white/95' : 'text-gray-600'}`}>
-                                  <div className="flex flex-wrap items-center justify-between gap-1">
-                                    <span>
-                                      मुद्दल: <b>₹{Number(fdItem.depositAmount || 0).toLocaleString('en-IN')}</b> •{' '}
-                                      {fdItem.schemeName} ({fdItem.interestRate}%)
-                                    </span>
-                                  </div>
-                                  <div className="flex items-center justify-between gap-1 mt-0.5">
-                                    <span>मुदतपूर्ती: {formatDateDisplay(fdItem.maturityDate)}</span>
-                                    <span
-                                      className={`px-1.5 py-0 rounded-xs text-[9.5px] font-bold ${
-                                        isSelected
-                                          ? 'bg-white/20 text-white'
-                                          : isMat
-                                          ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                                          : 'bg-amber-50 text-amber-800 border border-amber-200'
-                                      }`}
-                                    >
-                                      {fdItem.isLienMarked ? '🔒 तारण' : isMat ? 'मुदतपूर्ण' : 'चालू'}
-                                    </span>
-                                  </div>
-                                </div>
-                              </div>
-                            </button>
-                          );
-                        })}
                       </div>
                     </div>
                   )}
@@ -5296,7 +5418,686 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                     )}
                   </div>
 
-                  {/* STEP 3: Lien / Active Loan Adjustment & Payment Mode Execution */}
+                  {/* STEP 4: LoanCollectionMaster-Style 6-Box Amount & Settlement Allocation Panel */}
+                  {(() => {
+                    const allocSplit = acc
+                      ? resolveInterestAccountingSplit(acc, interestPayable, actionType === 'PrematureClose')
+                      : null;
+                    const clearedCap = allocSplit?.clearedCapitalized ?? 0;
+                    const payablePortion = allocSplit?.payablePortion ?? 0;
+                    const expensePortion = allocSplit?.expensePortion ?? 0;
+                    const ledgersPreview = getSchemeLedgers();
+                    const isPeriodic =
+                      ledgersPreview?.scheme?.interestType === 'MIS' ||
+                      ledgersPreview?.scheme?.interestType === 'Monthly Interest';
+                    const remainingAfterCap = Math.max(0, Number((interestPayable - clearedCap).toFixed(2)));
+                    const activePremRev =
+                      actionType === 'PrematureClose'
+                        ? enablePrematureReversal && prematureReversalInput !== ''
+                          ? Math.max(0, parseFloat(prematureReversalInput) || 0)
+                          : clawback
+                        : 0;
+                    const combinedDeductions = Number(((actionType === 'PrematureClose' ? clawback : 0) + totalManualDeductions).toFixed(2));
+                    const boxTotalAmount = !acc
+                      ? 0
+                      : actionType === 'PrematureClose'
+                      ? netPayout
+                      : Math.max(0, Number((principal + interestPayable + effOverdue - totalManualDeductions).toFixed(2)));
+                    const hasAnyCustomEdit =
+                      isManualOverride ||
+                      customAccruedInterest !== '' ||
+                      customPrematureInterest !== '' ||
+                      customOverdueInterest !== '' ||
+                      postedIntrDebitInput !== '' ||
+                      expenseIntrDebitInput !== '' ||
+                      enablePrematureReversal ||
+                      prematureReversalInput !== '' ||
+                      Boolean(postedIntrLedgerId) ||
+                      Boolean(expenseIntrLedgerId) ||
+                      Boolean(reversalCreditLedgerId) ||
+                      deductionRows.length > 0;
+                    const isOverdueDisabled =
+                      !acc ||
+                      isPassingMode ||
+                      actionType === 'PrematureClose' ||
+                      (actionType === 'Renewal' && renewalEffectiveFrom === 'MaturityDate');
+
+                    return (
+                      <div className="bg-amber-50/40 border border-amber-200/80 rounded-sm p-3 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-amber-200/70">
+                          <span className="text-xs font-bold text-gray-800 flex items-center gap-1.5">
+                            <Coins className="w-3.5 h-3.5 text-primary" />
+                            <span>४. रक्कम व परतावा विभागणी (Amount &amp; Settlement Allocation)</span>
+                          </span>
+
+                          {acc && !isPassingMode && (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {allocSplit && allocSplit.unbackedLegacyMemo > 0 && !isPeriodic && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const rem = remainingAfterCap;
+                                    const targetLegacyTotal = allocSplit.effectiveProvision + allocSplit.unbackedLegacyMemo;
+                                    const fillPosted = rem > 0 ? Math.min(rem, targetLegacyTotal) : targetLegacyTotal;
+                                    const fillExpense = Math.max(0, Number((rem - fillPosted).toFixed(2)));
+                                    setPostedIntrDebitInput(fillPosted.toFixed(2));
+                                    setExpenseIntrDebitInput(fillExpense.toFixed(2));
+                                    if (actionType === 'PrematureClose' && rem === 0 && fillPosted > 0) {
+                                      setEnablePrematureReversal(true);
+                                      setPrematureReversalInput(fillPosted.toFixed(2));
+                                    }
+                                  }}
+                                  className="px-2 py-0.5 text-[10px] font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-300 rounded-sm cursor-pointer"
+                                  title="जुने पोस्ट केलेले व्याज (POSTING_INTR) वापरा"
+                                >
+                                  जुने पोस्ट केलेले व्याज ₹{fmt(allocSplit.unbackedLegacyMemo)} वापरा
+                                </button>
+                              )}
+
+                              {hasAnyCustomEdit && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleResetManualOverride()}
+                                  className="px-2 py-0.5 text-[10.5px] font-bold bg-amber-100/80 text-[#5A1A14] hover:bg-amber-200/90 border border-amber-300 rounded-sm transition-colors flex items-center gap-1 cursor-pointer"
+                                  title="सर्व रकमा मूळ ऑटो गणनेवर पूर्ववत करा"
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                  <span>मूळ ऑटो गणना</span>
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* 6-Box Horizontal Pastel Allocation Grid (Identical to LoanCollectionMaster) */}
+                        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2.5 items-end">
+                          {/* Box 1: Total Net Payable / New FD Deposit */}
+                          <div className="p-1.5 rounded-sm bg-amber-50/90 border border-amber-200">
+                            <div className="flex items-center justify-between mb-0.5 gap-1">
+                              <label className="block text-[11px] font-bold text-[#4A1410] truncate">
+                                {isFullRoll
+                                  ? 'नवीन ठेव (Total ₹)'
+                                  : actionType === 'Renewal'
+                                  ? 'एकूण रक्कम (Total ₹)'
+                                  : 'अंतिम देय (Total ₹)'}{' '}
+                                <span className="text-rose-600">*</span>
+                              </label>
+                              {totalManualDeductions > 0 && (
+                                <span className="text-[9px] font-mono font-bold text-purple-800 whitespace-nowrap">
+                                  -कपात ₹{totalManualDeductions.toLocaleString('en-IN')}
+                                </span>
+                              )}
+                            </div>
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              value={!acc ? '' : totalBoxDraft !== null ? totalBoxDraft : boxTotalAmount}
+                              onFocus={() => {
+                                if (acc) setTotalBoxDraft(String(boxTotalAmount));
+                              }}
+                              onBlur={() => setTotalBoxDraft(null)}
+                              onChange={(e) => {
+                                if (!acc) return;
+                                const rawStr = e.target.value;
+                                setTotalBoxDraft(rawStr);
+                                const targetTot = Math.max(0, parseFloat(rawStr) || 0);
+                                let newInt = 0;
+                                if (actionType === 'PrematureClose' && isPeriodic) {
+                                  const misPaid = Number(prematurePreview?.alreadyAccruedInterest ?? 0);
+                                  const misAlready = misPaid + clearedCap;
+                                  newInt = Math.max(
+                                    0,
+                                    Number((targetTot - principal + misAlready + totalManualDeductions).toFixed(2))
+                                  );
+                                } else {
+                                  newInt = Math.max(
+                                    0,
+                                    Number((targetTot - principal - effOverdue + totalManualDeductions).toFixed(2))
+                                  );
+                                }
+                                setIsManualOverride(true);
+                                if (!manualOverrideReason.trim()) setManualOverrideReason('थेट सेटलमेंट संपादन');
+                                setCustomAccruedInterest(newInt.toFixed(2));
+                                setCustomPrematureInterest(newInt.toFixed(2));
+                                setPostedIntrDebitInput('');
+                                setExpenseIntrDebitInput('');
+                                setPrematureReversalInput('');
+                                setEnablePrematureReversal(false);
+                              }}
+                              disabled={!acc || isPassingMode}
+                              placeholder="0.00"
+                              className={`w-full border border-amber-400 px-2 py-1 rounded-sm font-mono font-bold text-xs text-right h-[30px] focus:outline-none focus:ring-1 focus:ring-[#B44814] ${
+                                !acc || isPassingMode ? 'bg-slate-100 text-gray-600 cursor-not-allowed' : 'bg-white text-[#4A1410]'
+                              }`}
+                            />
+                          </div>
+
+                          {/* Box 2: FD Principal (Read-only) */}
+                          <div className="p-1.5 rounded-sm bg-orange-50/70 border border-amber-200">
+                            <div className="flex items-center justify-between mb-0.5 gap-1">
+                              <label className="text-[11px] font-bold text-[#4A1410] truncate">मुद्दल (Principal ₹)</label>
+                              {clearedCap > 0 && (
+                                <span
+                                  className="text-[9px] font-mono font-bold text-orange-700 whitespace-nowrap"
+                                  title="व्याजवर व्याज (On Interest) कॅपिटलाइझ्ड रक्कम"
+                                >
+                                  +कॅप ₹{clearedCap.toLocaleString('en-IN')}
+                                </span>
+                              )}
+                            </div>
+                            <input
+                              type="number"
+                              value={acc ? principal : 0}
+                              readOnly
+                              tabIndex={-1}
+                              placeholder="0.00"
+                              className={`${inputClass} h-[30px] text-right font-mono font-bold border-amber-300 text-[#4A1410] bg-slate-50/90 cursor-default`}
+                            />
+                          </div>
+
+                          {/* Box 3: Posted Interest (पोस्ट केलेले व्याज) */}
+                          <div className="p-1.5 rounded-sm bg-emerald-50/70 border border-emerald-200">
+                            <div className="flex items-center justify-between mb-0.5 gap-1">
+                              <label className="text-[11px] font-bold text-emerald-900 truncate" title="आधी पोस्ट केलेले देणे व्याज (POSTING_INTR)">
+                                पोस्ट केलेले व्याज
+                              </label>
+                              {allocSplit && allocSplit.totalPostedAvailable > 0 && (
+                                <span
+                                  className="text-[9.5px] font-mono font-bold text-emerald-700 whitespace-nowrap"
+                                  title="उपलब्ध पोस्ट केलेले व्याज"
+                                >
+                                  ₹{allocSplit.totalPostedAvailable.toLocaleString('en-IN')}
+                                </span>
+                              )}
+                            </div>
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              value={
+                                !acc
+                                  ? 0
+                                  : postedIntrDebitInput !== ''
+                                  ? postedIntrDebitInput
+                                  : Number(payablePortion.toFixed(2))
+                              }
+                              onChange={(e) => {
+                                if (!acc) return;
+                                const v = e.target.value;
+                                setTotalBoxDraft(null);
+                                setPostedIntrDebitInput(v);
+                                if (!isPeriodic) {
+                                  const num = Math.max(0, parseFloat(v) || 0);
+                                  if (actionType !== 'PrematureClose') {
+                                    if (num <= remainingAfterCap) {
+                                      const autoExp = Math.max(0, Number((remainingAfterCap - num).toFixed(2)));
+                                      setExpenseIntrDebitInput(autoExp.toFixed(2));
+                                    } else {
+                                      setExpenseIntrDebitInput('0');
+                                      const raisedInt = Number((clearedCap + num).toFixed(2));
+                                      setIsManualOverride(true);
+                                      if (!manualOverrideReason.trim()) setManualOverrideReason('थेट सेटलमेंट संपादन');
+                                      setCustomAccruedInterest(raisedInt.toFixed(2));
+                                      setCustomPrematureInterest(raisedInt.toFixed(2));
+                                    }
+                                  } else {
+                                    const targetTotalDr = Number((interestPayable + activePremRev - clearedCap).toFixed(2));
+                                    if (num <= targetTotalDr) {
+                                      const autoExp = Math.max(0, Number((targetTotalDr - num).toFixed(2)));
+                                      setExpenseIntrDebitInput(autoExp.toFixed(2));
+                                    } else {
+                                      setExpenseIntrDebitInput('0');
+                                      const extraRev = Math.max(0, Number((clearedCap + num - interestPayable).toFixed(2)));
+                                      setEnablePrematureReversal(extraRev > 0);
+                                      setPrematureReversalInput(extraRev > 0 ? extraRev.toFixed(2) : '');
+                                    }
+                                  }
+                                }
+                              }}
+                              disabled={!acc || isPassingMode}
+                              placeholder="0.00"
+                              className={`${inputClass} h-[30px] text-right font-mono font-bold border-emerald-300 text-emerald-950 bg-white focus:border-emerald-600 disabled:bg-slate-100`}
+                            />
+                          </div>
+
+                          {/* Box 4: Current Period Interest Expense (चालू व्याज खर्च) */}
+                          <div className="p-1.5 rounded-sm bg-amber-50/80 border border-amber-200">
+                            <div className="flex items-center justify-between mb-0.5 gap-1">
+                              <label className="text-[11px] font-bold text-amber-950 truncate" title="चालू कालावधीचा व्याज खर्च (नफा-तोटा)">
+                                चालू व्याज खर्च
+                              </label>
+                              <div className="flex items-center gap-1 shrink-0">
+                                {(customAccruedInterest !== '' ||
+                                  customPrematureInterest !== '' ||
+                                  expenseIntrDebitInput !== '') &&
+                                  acc &&
+                                  !isPassingMode && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setTotalBoxDraft(null);
+                                        setCustomAccruedInterest('');
+                                        setCustomPrematureInterest('');
+                                        setPostedIntrDebitInput('');
+                                        setExpenseIntrDebitInput('');
+                                        setPrematureReversalInput('');
+                                        setEnablePrematureReversal(false);
+                                        if (customOverdueInterest === '') {
+                                          setIsManualOverride(false);
+                                          setManualOverrideReason('');
+                                        }
+                                      }}
+                                      className="px-1 py-0.2 text-[9px] font-bold bg-amber-200/90 hover:bg-amber-300 text-amber-950 rounded-xs border border-amber-400 cursor-pointer"
+                                      title="सिस्टीमने मोजलेले व्याज पुन्हा लागू करा"
+                                    >
+                                      Auto
+                                    </button>
+                                  )}
+                                {acc && elapsedDaysInfo && elapsedDaysInfo.elapsedDays > 0 && (
+                                  <span className="text-[9.5px] font-mono font-semibold text-amber-800 whitespace-nowrap">
+                                    {elapsedDaysInfo.elapsedDays} दि.
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              value={
+                                !acc
+                                  ? 0
+                                  : expenseIntrDebitInput !== ''
+                                  ? expenseIntrDebitInput
+                                  : Number(expensePortion.toFixed(2))
+                              }
+                              onChange={(e) => {
+                                if (!acc) return;
+                                const v = e.target.value;
+                                setTotalBoxDraft(null);
+                                setExpenseIntrDebitInput(v);
+                                if (!isPeriodic) {
+                                  const num = Math.max(0, parseFloat(v) || 0);
+                                  const fixedPosted =
+                                    postedIntrDebitInput !== ''
+                                      ? Math.max(0, parseFloat(postedIntrDebitInput) || 0)
+                                      : payablePortion;
+                                  const updatedInt = Math.max(
+                                    0,
+                                    Number(
+                                      (
+                                        clearedCap +
+                                        fixedPosted +
+                                        num -
+                                        (actionType === 'PrematureClose' ? activePremRev : 0)
+                                      ).toFixed(2)
+                                    )
+                                  );
+                                  setIsManualOverride(true);
+                                  if (!manualOverrideReason.trim()) setManualOverrideReason('थेट सेटलमेंट संपादन');
+                                  setPostedIntrDebitInput(fixedPosted.toFixed(2));
+                                  setCustomAccruedInterest(updatedInt.toFixed(2));
+                                  setCustomPrematureInterest(updatedInt.toFixed(2));
+                                }
+                              }}
+                              disabled={!acc || isPassingMode}
+                              placeholder="0.00"
+                              className={`${inputClass} h-[30px] text-right font-mono font-bold border-amber-300 text-amber-950 bg-white focus:border-amber-600 disabled:bg-slate-100`}
+                            />
+                          </div>
+
+                          {/* Box 5: Overdue / Post-Maturity Extra Interest */}
+                          <div className="p-1.5 rounded-sm bg-rose-50/70 border border-rose-200">
+                            <div className="flex items-center justify-between mb-0.5 gap-1">
+                              <label className="text-[11px] font-bold text-rose-900 truncate">ओव्हरड्यू व्याज</label>
+                              <div className="flex items-center gap-1 shrink-0">
+                                {customOverdueInterest !== '' && acc && !isPassingMode && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setCustomOverdueInterest('');
+                                      if (customAccruedInterest === '' && customPrematureInterest === '') {
+                                        setIsManualOverride(false);
+                                        setManualOverrideReason('');
+                                      }
+                                    }}
+                                    className="px-1 py-0.2 text-[9px] font-bold bg-rose-100 hover:bg-rose-200 text-rose-900 rounded-xs border border-rose-300 cursor-pointer"
+                                    title="मूळ ओव्हरड्यू व्याज लागू करा"
+                                  >
+                                    Auto
+                                  </button>
+                                )}
+                                {acc && isOverdue && overdueDays > 0 && (
+                                  <span className="text-[9px] font-mono font-semibold text-rose-800 whitespace-nowrap">
+                                    +{overdueDays} दि.
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              value={
+                                isOverdueDisabled
+                                  ? 0
+                                  : customOverdueInterest !== ''
+                                  ? customOverdueInterest
+                                  : Number(effOverdue.toFixed(2))
+                              }
+                              onChange={(e) => {
+                                if (isOverdueDisabled) return;
+                                const val = e.target.value;
+                                setTotalBoxDraft(null);
+                                setIsManualOverride(true);
+                                if (!manualOverrideReason.trim()) setManualOverrideReason('थेट सेटलमेंट संपादन');
+                                setCustomOverdueInterest(val);
+                              }}
+                              disabled={isOverdueDisabled}
+                              placeholder="0.00"
+                              className={`${inputClass} h-[30px] text-right font-mono font-semibold border-rose-300 text-rose-950 bg-white focus:border-rose-500 disabled:bg-slate-100 disabled:text-slate-500`}
+                            />
+                          </div>
+
+                          {/* Box 6: Reversal / Deductions (कपात / वजावट ₹) */}
+                          <div className="p-1.5 rounded-sm bg-purple-50/70 border border-purple-200">
+                            <div className="flex items-center justify-between mb-0.5 gap-1">
+                              <label className="block text-[11px] font-bold text-purple-950 truncate">
+                                कपात / वजावट (₹)
+                              </label>
+                              {actionType === 'PrematureClose' && clawback > 0 && (
+                                <span className="text-[9px] font-mono font-bold text-purple-800 whitespace-nowrap" title="जादा तरतूद व्याज रिव्हर्सल">
+                                  रिव्ह.
+                                </span>
+                              )}
+                            </div>
+                            {acc && actionType === 'PrematureClose' && deductionRows.length === 0 ? (
+                              <input
+                                type="number"
+                                step="0.01"
+                                min="0"
+                                value={
+                                  enablePrematureReversal
+                                    ? prematureReversalInput
+                                    : Number(clawback.toFixed(2))
+                                }
+                                onChange={(e) => {
+                                  const v = e.target.value;
+                                  setTotalBoxDraft(null);
+                                  setEnablePrematureReversal(true);
+                                  if (!isPeriodic) {
+                                    const fixedPosted =
+                                      postedIntrDebitInput !== ''
+                                        ? Math.max(0, parseFloat(postedIntrDebitInput) || 0)
+                                        : payablePortion;
+                                    const fixedExp =
+                                      expenseIntrDebitInput !== ''
+                                        ? Math.max(0, parseFloat(expenseIntrDebitInput) || 0)
+                                        : expensePortion;
+                                    const maxAllowedRev = Math.max(
+                                      0,
+                                      Number((clearedCap + fixedPosted + fixedExp).toFixed(2))
+                                    );
+                                    const rawNum = Math.max(0, parseFloat(v) || 0);
+                                    const clampedRev =
+                                      maxAllowedRev > 0 && rawNum > maxAllowedRev ? maxAllowedRev : rawNum;
+                                    setPrematureReversalInput(
+                                      v === ''
+                                        ? ''
+                                        : rawNum > maxAllowedRev && maxAllowedRev > 0
+                                        ? maxAllowedRev.toFixed(2)
+                                        : v
+                                    );
+                                    const updatedPremInt = Math.max(
+                                      0,
+                                      Number((clearedCap + fixedPosted + fixedExp - clampedRev).toFixed(2))
+                                    );
+                                    setIsManualOverride(true);
+                                    if (!manualOverrideReason.trim()) setManualOverrideReason('थेट सेटलमेंट संपादन');
+                                    setPostedIntrDebitInput(fixedPosted.toFixed(2));
+                                    setExpenseIntrDebitInput(fixedExp.toFixed(2));
+                                    setCustomPrematureInterest(updatedPremInt.toFixed(2));
+                                    setCustomAccruedInterest(updatedPremInt.toFixed(2));
+                                  } else {
+                                    setPrematureReversalInput(v);
+                                  }
+                                }}
+                                disabled={isPassingMode}
+                                placeholder="0.00"
+                                className={`${inputClass} h-[30px] text-right font-mono font-semibold border-purple-300 text-purple-950 bg-white focus:border-purple-500 disabled:bg-slate-100`}
+                              />
+                            ) : (
+                              <input
+                                type="number"
+                                value={acc ? combinedDeductions : 0}
+                                readOnly
+                                onClick={() => {
+                                  if (acc && !isPassingMode && deductionRows.length === 0) {
+                                    addDeductionRow();
+                                  }
+                                }}
+                                placeholder="0.00"
+                                title={
+                                  acc && !isPassingMode && deductionRows.length === 0
+                                    ? 'इतर कपात / टीडीएस / शुल्क जोडण्यासाठी क्लिक करा'
+                                    : 'एकूण कपात व रिव्हर्सल रक्कम'
+                                }
+                                className={`${inputClass} h-[30px] text-right font-mono font-semibold border-purple-300 text-purple-950 ${
+                                  acc && !isPassingMode && deductionRows.length === 0
+                                    ? 'bg-white cursor-pointer hover:border-purple-400'
+                                    : 'bg-slate-50/90 cursor-default'
+                                }`}
+                              />
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Compact Optional Toggles Row: Other Deduction Ledgers, Custom GL Toggle & Special Interest Override */}
+                        <div className="pt-2 border-t border-gray-200 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                          <div className="flex flex-wrap items-center gap-3">
+                            {!isPassingMode && (
+                              <button
+                                type="button"
+                                onClick={addDeductionRow}
+                                disabled={!acc}
+                                className={`font-bold flex items-center gap-1 ${
+                                  acc
+                                    ? 'text-primary hover:underline cursor-pointer'
+                                    : 'text-slate-400 cursor-not-allowed'
+                                }`}
+                              >
+                                <PlusCircle className="w-3.5 h-3.5" />
+                                <span>इतर कपात / शुल्क खाते जोडा</span>
+                              </button>
+                            )}
+                            {deductionRows.length > 0 && (
+                              <span className="px-1.5 py-0.2 rounded-sm bg-purple-100 text-purple-900 border border-purple-200 font-mono text-[10px] font-bold">
+                                {deductionRows.length} कपात खाते (₹{fmt(totalManualDeductions)})
+                              </span>
+                            )}
+                            {acc && !isPassingMode && (
+                              <button
+                                type="button"
+                                onClick={() => setShowCustomLedgerPickers((prev) => !prev)}
+                                className={`text-[10.5px] font-semibold flex items-center gap-1 cursor-pointer ${
+                                  showCustomLedgerPickers ||
+                                  postedIntrLedgerId ||
+                                  expenseIntrLedgerId ||
+                                  reversalCreditLedgerId
+                                    ? 'text-primary font-bold underline'
+                                    : 'text-slate-600 hover:text-primary'
+                                }`}
+                              >
+                                <Edit3 className="w-3 h-3" />
+                                <span>{showCustomLedgerPickers ? 'व्याज लेजर निवड लपवा' : 'व्याज लेजर खाते बदला'}</span>
+                              </button>
+                            )}
+                          </div>
+
+                          <label className="flex items-center gap-1.5 cursor-pointer select-none font-semibold text-amber-900">
+                            <input
+                              type="checkbox"
+                              checked={isManualOverride}
+                              onChange={(e) => {
+                                const checked = e.target.checked;
+                                setIsManualOverride(checked);
+                                if (checked && !manualOverrideReason.trim()) {
+                                  setManualOverrideReason('थेट सेटलमेंट संपादन');
+                                }
+                                if (!checked) {
+                                  handleResetManualOverride();
+                                }
+                              }}
+                              disabled={!acc || isPassingMode}
+                              className="w-3.5 h-3.5 rounded-sm accent-primary cursor-pointer disabled:cursor-not-allowed"
+                            />
+                            <Award className="w-3.5 h-3.5 text-amber-700" />
+                            <span>विशेष व्याज तडजोड / सूट-वाढ सवलत</span>
+                          </label>
+                        </div>
+
+                        {/* Expandable Dynamic Deduction Ledger Rows (TDS / Penalty / Service Fee) */}
+                        {showDeductionsPanel && deductionRows.length > 0 && (
+                          <div className="p-2.5 bg-white border border-purple-200 rounded-sm space-y-2">
+                            <div className="flex items-center justify-between text-[10.5px] font-bold text-purple-950 border-b border-purple-100 pb-1">
+                              <span>इतर कपात / शुल्क लेजर तपशील (जमा - Cr)</span>
+                              <span className="font-mono">एकूण कपात: ₹{fmt(totalManualDeductions)}</span>
+                            </div>
+                            {deductionRows.map((dRow, dIdx) => (
+                              <div key={dIdx} className="grid grid-cols-1 md:grid-cols-12 gap-2 items-center">
+                                <div className="md:col-span-6">
+                                  <SearchableSelect
+                                    options={settlementLedgerOptions}
+                                    value={dRow.ledgerID ? String(dRow.ledgerID) : ''}
+                                    onChange={(e) =>
+                                      updateDeductionRow(dIdx, {
+                                        ledgerID: e.target.value ? Number(e.target.value) : ''
+                                      })
+                                    }
+                                    placeholder="कपात / शुल्क लेजर निवडा (उदा. TDS, सेवा शुल्क)..."
+                                    searchPlaceholder="लेजर नाव किंवा कोड शोधा..."
+                                    className="w-full h-8 border border-gray-300 px-2 py-1 rounded-sm flex justify-between items-center bg-white text-[11px] font-medium text-gray-800 cursor-pointer"
+                                  />
+                                </div>
+                                <div className="md:col-span-3">
+                                  <input
+                                    type="text"
+                                    value={dRow.remarks || ''}
+                                    onChange={(e) => updateDeductionRow(dIdx, { remarks: e.target.value })}
+                                    placeholder="शेरा (ऐच्छिक, उदा. TDS)"
+                                    disabled={isPassingMode}
+                                    className={`${ctrl} text-[11px]`}
+                                  />
+                                </div>
+                                <div className="md:col-span-3 flex items-center gap-1.5">
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    value={dRow.amount}
+                                    onChange={(e) => {
+                                      setTotalBoxDraft(null);
+                                      updateDeductionRow(dIdx, { amount: e.target.value });
+                                    }}
+                                    placeholder="रक्कम ₹"
+                                    disabled={isPassingMode}
+                                    className={`${ctrl} text-right font-mono font-bold border-purple-300 text-purple-950`}
+                                  />
+                                  {!isPassingMode && (
+                                    <button
+                                      type="button"
+                                      onClick={() => removeDeductionRow(dIdx)}
+                                      className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-sm border border-rose-200 cursor-pointer shrink-0"
+                                      title="कपात ओळ काढा"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {/* Optional Custom Interest GL Ledger Pickers (Hidden unless operator clicks 'व्याज लेजर खाते बदला') */}
+                        {acc && showCustomLedgerPickers && (
+                          <div className="p-2.5 bg-white border border-gray-200 rounded-sm grid grid-cols-1 md:grid-cols-3 gap-2 text-[10.5px]">
+                            <div>
+                              <label className="block font-bold text-emerald-900 mb-0.5">पोस्ट केलेले व्याज लेजर (Dr)</label>
+                              <SearchableSelect
+                                options={[
+                                  {
+                                    value: '',
+                                    label: `डीफॉल्ट: ${ledgersPreview?.defaultInterestPayable || 'देणे व्याज खाते'}`
+                                  },
+                                  ...settlementLedgerOptions
+                                ]}
+                                value={postedIntrLedgerId ? String(postedIntrLedgerId) : ''}
+                                onChange={(e) => setPostedIntrLedgerId(e.target.value ? Number(e.target.value) : '')}
+                                placeholder="पोस्ट केलेले व्याज लेजर निवडा..."
+                                searchPlaceholder="लेजर शोधा..."
+                                className="w-full border border-gray-300 px-2 py-1 rounded-sm flex justify-between items-center bg-white text-[10.5px] font-medium text-gray-700 cursor-pointer"
+                              />
+                            </div>
+                            <div>
+                              <label className="block font-bold text-amber-950 mb-0.5">चालू व्याज खर्च लेजर (Dr)</label>
+                              <SearchableSelect
+                                options={[
+                                  {
+                                    value: '',
+                                    label: `डीफॉल्ट: ${ledgersPreview?.defaultInterestExpense || 'व्याज खर्च खाते'}`
+                                  },
+                                  ...settlementLedgerOptions
+                                ]}
+                                value={expenseIntrLedgerId ? String(expenseIntrLedgerId) : ''}
+                                onChange={(e) => setExpenseIntrLedgerId(e.target.value ? Number(e.target.value) : '')}
+                                placeholder="व्याज खर्च लेजर निवडा..."
+                                searchPlaceholder="लेजर शोधा..."
+                                className="w-full border border-gray-300 px-2 py-1 rounded-sm flex justify-between items-center bg-white text-[10.5px] font-medium text-gray-700 cursor-pointer"
+                              />
+                            </div>
+                            {actionType === 'PrematureClose' && (
+                              <div>
+                                <label className="block font-bold text-purple-950 mb-0.5">मुदतपूर्व रिव्हर्सल लेजर (Cr)</label>
+                                <SearchableSelect
+                                  options={[
+                                    {
+                                      value: '',
+                                      label: `डीफॉल्ट: ${ledgersPreview?.defaultPrematurePenalty || 'व्याज खर्च परत खाते'}`
+                                    },
+                                    ...settlementLedgerOptions
+                                  ]}
+                                  value={reversalCreditLedgerId ? String(reversalCreditLedgerId) : ''}
+                                  onChange={(e) => setReversalCreditLedgerId(e.target.value ? Number(e.target.value) : '')}
+                                  placeholder="रिव्हर्सल जमा लेजर निवडा..."
+                                  searchPlaceholder="लेजर शोधा..."
+                                  className="w-full border border-gray-300 px-2 py-1 rounded-sm flex justify-between items-center bg-white text-[10.5px] font-medium text-gray-700 cursor-pointer"
+                                />
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {/* Compact Audit Reason Input when Special Interest Override is active */}
+                        {acc && isManualOverride && (
+                          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 bg-white border border-amber-300 rounded-sm px-2.5 py-1.5 text-[11px]">
+                            <span className="font-bold text-amber-950 whitespace-nowrap">✍️ तडजोड / बदलाचे कारण:</span>
+                            <input
+                              type="text"
+                              value={manualOverrideReason}
+                              onChange={(e) => setManualOverrideReason(e.target.value)}
+                              placeholder="उदा. जुनी संचित व्याज जुळवणी / संचालक मंडळ ठराव..."
+                              disabled={isPassingMode}
+                              className="flex-1 h-7 text-xs border border-amber-200 rounded-sm px-2 bg-amber-50/30 text-slate-900 focus:outline-none focus:border-primary"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+
+                  {/* STEP 5: Lien / Active Loan Adjustment & Payment Mode Execution */}
                   {!acc ? (
                     <div className="p-6 text-center space-y-1.5 border border-dashed border-gray-300 rounded-sm bg-slate-50/50">
                       <BookOpen className="w-6 h-6 text-gray-400 mx-auto" />
@@ -5566,7 +6367,7 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                               <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
                                 <div className="md:col-span-5">
                                   <label className={labelClass}>
-                                    ४. {actionType === 'Renewal' ? 'व्याज पेमेंट पद्धत (Mode)' : 'परतावा पेमेंट पद्धत (Mode)'}{' '}
+                                    ५. {actionType === 'Renewal' ? 'व्याज पेमेंट पद्धत (Mode)' : 'परतावा पेमेंट पद्धत (Mode)'}{' '}
                                     <span className="text-rose-600">*</span>
                                   </label>
                                   <select
@@ -5655,7 +6456,11 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                                       knownAccountsMap={knownSavingAccountsMap}
                                       onCacheAccounts={cacheSavingAccounts}
                                       fdAccount={acc}
-                                      transferAmount={actionType === 'Renewal' ? interestPayable + effOverdue : netPayout}
+                                      transferAmount={
+                                        actionType === 'Renewal'
+                                          ? Math.max(0, Number((interestPayable + effOverdue - totalManualDeductions).toFixed(2)))
+                                          : netPayout
+                                      }
                                       allowCrossBranchIbt={actionType !== 'Renewal'}
                                       thirdPartyReason={thirdPartyTransferReason}
                                       onThirdPartyReasonChange={setThirdPartyTransferReason}
@@ -5749,6 +6554,11 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                         {clawback > 0 && actionType === 'PrematureClose' && (
                           <span className="px-2 py-1 rounded-sm bg-rose-50 border border-rose-200 text-rose-800 font-semibold">
                             रिव्हर्सल: <b className="font-mono">₹{fmt(clawback)}</b>
+                          </span>
+                        )}
+                        {totalManualDeductions > 0 && (
+                          <span className="px-2 py-1 rounded-sm bg-purple-50 border border-purple-200 text-purple-900 font-semibold">
+                            कपात: <b className="font-mono">₹{fmt(totalManualDeductions)}</b>
                           </span>
                         )}
                         <span className="px-2.5 py-1 rounded-sm bg-emerald-50 border border-emerald-200 text-emerald-900 font-bold">
@@ -5981,223 +6791,85 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                         </div>
                       </div>
 
-                      {/* 3. Clean, Simple CBS Settlement Table (Zero Clutter) */}
+                      {/* 3. Clean Read-Only CBS Settlement Summary Table (Zero Duplicate Inputs) */}
                       {(() => {
-                        const currentInt =
-                          actionType === 'PrematureClose'
-                            ? customPrematureInterest !== ''
-                              ? parseFloat(customPrematureInterest) || 0
-                              : systemRecalcInt
-                            : customAccruedInterest !== ''
-                            ? parseFloat(customAccruedInterest) || 0
-                            : systemAccruedInt;
-                        const split = resolveInterestAccountingSplit(acc, currentInt, actionType === 'PrematureClose');
+                        const split = resolveInterestAccountingSplit(acc, interestPayable, actionType === 'PrematureClose');
                         const clearedCap = split.clearedCapitalized;
                         const payablePortion = split.payablePortion;
                         const expensePortion = split.expensePortion;
-                        const hasCap = split.verifiedCapitalized > 0;
-                        const hasProv = split.effectiveProvision > 0;
-                        const hasMemo = split.unbackedLegacyMemo > 0;
-                        const ledgersPreview = getSchemeLedgers();
-                        const isPeriodic =
-                          ledgersPreview?.scheme?.interestType === 'MIS' ||
-                          ledgersPreview?.scheme?.interestType === 'Monthly Interest';
-                        const ledgerOptions = settlementLedgerOptions;
-                        const remainingAfterCapForSplit = Math.max(0, Number((currentInt - clearedCap).toFixed(2)));
-                        const activePremRev =
-                          actionType === 'PrematureClose'
-                            ? enablePrematureReversal && prematureReversalInput !== ''
-                              ? Math.max(0, parseFloat(prematureReversalInput) || 0)
-                              : split.clawbackAmount
-                            : 0;
-                        const hasCustomSplitEdit =
-                          postedIntrDebitInput !== '' ||
-                          expenseIntrDebitInput !== '' ||
-                          Boolean(postedIntrLedgerId) ||
-                          Boolean(expenseIntrLedgerId) ||
-                          Boolean(reversalCreditLedgerId) ||
-                          enablePrematureReversal ||
-                          prematureReversalInput !== '';
-
-                        const interestLabel =
-                          actionType === 'PrematureClose' ? 'मुदतपूर्व देय व्याज' : 'मुदतपूर्ती देय व्याज';
-
-                        const splitSubtitleParts: string[] = [];
-                        if (payablePortion > 0) splitSubtitleParts.push(`तरतूद: ₹${fmt(payablePortion)}`);
-                        if (expensePortion > 0 || payablePortion === 0) {
-                          splitSubtitleParts.push(`चालू खर्च: ₹${fmt(expensePortion)}`);
-                        }
-                        if (clearedCap > 0) splitSubtitleParts.push(`कॅपिटलाइझ्ड: ₹${fmt(clearedCap)}`);
+                        const netRenewalInterestPayout = Math.max(
+                          0,
+                          Number((interestPayable + effOverdue - totalManualDeductions).toFixed(2))
+                        );
 
                         return (
                           <div className="space-y-2">
-                            {/* Single Clean Flat CBS Table */}
                             <div className="border border-gray-200 rounded-sm divide-y divide-gray-200 bg-white overflow-hidden text-xs">
                               {/* Row 1: Principal */}
                               <div className="px-3 py-2 flex items-center justify-between gap-2">
-                                <span className="text-gray-700 font-semibold">ठेव मुद्दल (Principal)</span>
+                                <span className="text-gray-700 font-semibold">
+                                  ठेव मुद्दल (Principal)
+                                  {clearedCap > 0 && (
+                                    <span className="ml-1 text-[10px] font-mono text-amber-800">
+                                      (+कॅप ₹{fmt(clearedCap)})
+                                    </span>
+                                  )}
+                                </span>
                                 <span className="font-mono font-bold text-gray-900">₹ {fmt(principal)}</span>
                               </div>
 
-                              {/* Optional Compact Posted Provision Audit Row (only when > 0) */}
-                              {(hasCap || hasProv || hasMemo) && (
-                                <div className="px-3 py-1.5 bg-slate-50/70 flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
-                                  <span className="text-gray-600 font-medium">
-                                    आधी जमा/तरतूद व्याज
-                                    {hasMemo && !isPeriodic && (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          const rem = remainingAfterCapForSplit;
-                                          const targetLegacyTotal = split.effectiveProvision + split.unbackedLegacyMemo;
-                                          const fillPosted =
-                                            rem > 0 ? Math.min(rem, targetLegacyTotal) : targetLegacyTotal;
-                                          const fillExpense = Math.max(0, Number((rem - fillPosted).toFixed(2)));
-                                          setPostedIntrDebitInput(fillPosted.toFixed(2));
-                                          setExpenseIntrDebitInput(fillExpense.toFixed(2));
-                                          if (actionType === 'PrematureClose' && rem === 0 && fillPosted > 0) {
-                                            setEnablePrematureReversal(true);
-                                            setPrematureReversalInput(fillPosted.toFixed(2));
-                                          }
-                                        }}
-                                        className="ml-1.5 px-1.5 py-0.2 text-[10px] font-bold rounded-xs border border-primary/30 bg-primary/5 text-primary hover:bg-primary/10 cursor-pointer"
-                                        title="जुने संचित व्याज तरतूद खात्यातून वापरा"
-                                      >
-                                        जुनी तरतूद ₹{fmt(split.unbackedLegacyMemo)} वापरा
-                                      </button>
-                                    )}
-                                  </span>
-                                  <span className="font-mono font-semibold text-gray-800">
-                                    ₹ {fmt(split.totalPostedAvailable)}
-                                  </span>
-                                </div>
-                              )}
-
-                              {/* Row 2: Simple Editable Interest */}
-                              <div className="px-3 py-2 flex items-center justify-between gap-2">
-                                <div className="min-w-0">
-                                  <div className="text-gray-800 font-bold leading-tight">{interestLabel}</div>
-                                  <div className="text-[10px] text-gray-500 mt-0.5 truncate">
-                                    {splitSubtitleParts.join(' • ')}
-                                  </div>
-                                </div>
-                                <div className="flex items-center gap-1 shrink-0">
-                                  {(customPrematureInterest !== '' || customAccruedInterest !== '') && (
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setCustomPrematureInterest('');
-                                        setCustomAccruedInterest('');
-                                        setPostedIntrDebitInput('');
-                                        setExpenseIntrDebitInput('');
-                                        setPrematureReversalInput('');
-                                        setEnablePrematureReversal(false);
-                                        if (customOverdueInterest === '') {
-                                          setIsManualOverride(false);
-                                          setManualOverrideReason('');
-                                        }
-                                      }}
-                                      className="p-1 text-gray-400 hover:text-primary hover:bg-slate-100 rounded-sm cursor-pointer"
-                                      title="सिस्टीम व्याज पूर्ववत करा"
-                                    >
-                                      <RotateCcw className="w-3 h-3" />
-                                    </button>
-                                  )}
-                                  <span className="text-gray-400 font-mono text-xs">+ ₹</span>
-                                  <input
-                                    type="number"
-                                    step="0.01"
-                                    min="0"
-                                    value={
-                                      actionType === 'PrematureClose'
-                                        ? customPrematureInterest !== ''
-                                          ? customPrematureInterest
-                                          : customAccruedInterest !== ''
-                                          ? customAccruedInterest
-                                          : systemRecalcInt
-                                        : customAccruedInterest !== ''
-                                        ? customAccruedInterest
-                                        : customPrematureInterest !== ''
-                                        ? customPrematureInterest
-                                        : systemAccruedInt
-                                    }
-                                    onChange={(e) => {
-                                      const val = e.target.value;
-                                      setIsManualOverride(true);
-                                      setManualOverrideReason('थेट सेटलमेंट संपादन');
-                                      setCustomPrematureInterest(val);
-                                      setCustomAccruedInterest(val);
-                                      setPostedIntrDebitInput('');
-                                      setExpenseIntrDebitInput('');
-                                      setPrematureReversalInput('');
-                                      setEnablePrematureReversal(false);
-                                    }}
-                                    className="w-24 h-7 text-right font-mono font-bold text-xs bg-white border border-gray-300 rounded-sm px-2 text-gray-900 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/25"
-                                    title="व्याज रक्कम थेट येथे बदला"
-                                  />
-                                </div>
+                              {/* Row 2: Posted Interest (Always shown so operator clearly sees Posted Interest) */}
+                              <div className="px-3 py-1.5 bg-emerald-50/40 flex items-center justify-between gap-2 text-[11.5px]">
+                                <span className="text-emerald-950 font-semibold">पोस्ट केलेले व्याज (Dr)</span>
+                                <span className="font-mono font-bold text-emerald-800">+ ₹ {fmt(payablePortion)}</span>
                               </div>
 
-                              {/* Row 3: Overdue Interest (only if overdue) */}
-                              {(isOverdue || effOverdue > 0) && (
-                                <div className="px-3 py-2 flex items-center justify-between gap-2">
-                                  <span className="text-gray-700 font-semibold">
-                                    ओव्हरड्यू व्याज ({overdueDays} दि.)
+                              {/* Row 3: Current Period Interest Expense */}
+                              <div className="px-3 py-1.5 flex items-center justify-between gap-2 text-[11.5px]">
+                                <span className="text-gray-700 font-semibold">
+                                  चालू व्याज खर्च ({actionType === 'PrematureClose' ? 'मुदतपूर्व' : 'नफा-तोटा'})
+                                </span>
+                                <span className="font-mono font-bold text-gray-900">+ ₹ {fmt(expensePortion)}</span>
+                              </div>
+
+                              {/* Row 4: Overdue Interest (only if > 0) */}
+                              {effOverdue > 0 && (
+                                <div className="px-3 py-1.5 bg-rose-50/30 flex items-center justify-between gap-2 text-[11.5px]">
+                                  <span className="text-rose-900 font-semibold">
+                                    ओव्हरड्यू / जादा व्याज{overdueDays > 0 ? ` (${overdueDays} दि.)` : ''}
                                   </span>
-                                  <div className="flex items-center gap-1 shrink-0">
-                                    {customOverdueInterest !== '' && (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          setCustomOverdueInterest('');
-                                          if (customAccruedInterest === '' && customPrematureInterest === '') {
-                                            setIsManualOverride(false);
-                                            setManualOverrideReason('');
-                                          }
-                                        }}
-                                        className="p-1 text-gray-400 hover:text-primary hover:bg-slate-100 rounded-sm cursor-pointer"
-                                        title="सिस्टीम ओव्हरड्यू व्याज पूर्ववत करा"
-                                      >
-                                        <RotateCcw className="w-3 h-3" />
-                                      </button>
-                                    )}
-                                    <span className="text-gray-400 font-mono text-xs">+ ₹</span>
-                                    <input
-                                      type="number"
-                                      step="0.01"
-                                      min="0"
-                                      value={customOverdueInterest !== '' ? customOverdueInterest : overdueInterest}
-                                      onChange={(e) => {
-                                        const val = e.target.value;
-                                        setIsManualOverride(true);
-                                        setManualOverrideReason('थेट सेटलमेंट संपादन');
-                                        setCustomOverdueInterest(val);
-                                      }}
-                                      className="w-24 h-7 text-right font-mono font-bold text-xs bg-white border border-gray-300 rounded-sm px-2 text-gray-900 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/25"
-                                      title="ओव्हरड्यू व्याज बदला"
-                                    />
-                                  </div>
+                                  <span className="font-mono font-bold text-rose-800">+ ₹ {fmt(effOverdue)}</span>
                                 </div>
                               )}
 
-                              {/* Row 4: Premature Excess Interest Reversal (Shown ONLY when clawback > 0 so 0.00 never clutters!) */}
+                              {/* Row 5: Premature Excess Posted Interest Reversal (Shown ONLY when clawback > 0) */}
                               {actionType === 'PrematureClose' && clawback > 0 && (
-                                <div className="px-3 py-1.5 bg-rose-50/40 flex items-center justify-between gap-2 text-[11px]">
-                                  <span className="text-rose-800 font-semibold">जादा तरतूद व्याज वजावट (Reversal)</span>
-                                  <span className="font-mono font-bold text-rose-700">₹ {fmt(clawback)}</span>
+                                <div className="px-3 py-1.5 bg-purple-50/40 flex items-center justify-between gap-2 text-[11px]">
+                                  <span className="text-purple-900 font-semibold">जादा पोस्ट केलेले व्याज रिव्हर्सल (Cr)</span>
+                                  <span className="font-mono font-bold text-purple-800">- ₹ {fmt(clawback)}</span>
                                 </div>
                               )}
 
-                              {/* Row 5: Separate Interest Payout info for PrincipalOnly Renewal */}
+                              {/* Row 6: Extra Deduction Ledgers (TDS / Fee) */}
+                              {totalManualDeductions > 0 && (
+                                <div className="px-3 py-1.5 bg-purple-50/60 flex items-center justify-between gap-2 text-[11px]">
+                                  <span className="text-purple-950 font-semibold">
+                                    इतर कपात / शुल्क ({deductionRows.filter((r) => (parseFloat(r.amount || '0') || 0) > 0).length} खाते)
+                                  </span>
+                                  <span className="font-mono font-bold text-purple-900">- ₹ {fmt(totalManualDeductions)}</span>
+                                </div>
+                              )}
+
+                              {/* Row 7: Separate Interest Payout info for PrincipalOnly Renewal */}
                               {actionType === 'Renewal' &&
                                 renewalType === 'PrincipalOnly' &&
-                                interestPayable + effOverdue > 0 && (
+                                (interestPayable + effOverdue > 0) && (
                                   <div className="px-3 py-1.5 bg-emerald-50/50 flex items-center justify-between gap-2 text-[11px]">
                                     <span className="text-emerald-900 font-semibold">
-                                      वेगळा व्याज परतावा ({paymentModeLabel})
+                                      वेगळा निव्वळ व्याज परतावा ({paymentModeLabel})
                                     </span>
                                     <span className="font-mono font-bold text-emerald-800">
-                                      ₹ {fmt(interestPayable + effOverdue)}
+                                      ₹ {fmt(netRenewalInterestPayout)}
                                     </span>
                                   </div>
                                 )}
@@ -6226,35 +6898,13 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                               </div>
                             </div>
 
-                            {/* Compact Utility Links Row (Advanced Ledger Split Toggle + Schedule Chart) */}
+                            {/* Compact Utility Links Row (Schedule Chart + Reset if Overridden) */}
                             <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
-                              <div className="flex items-center gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() => setShowAdvancedLedgerSplit((prev) => !prev)}
-                                  className={`px-2 py-1 rounded-sm border text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
-                                    showAdvancedLedgerSplit || hasCustomSplitEdit
-                                      ? 'bg-primary/10 border-primary/30 text-primary font-bold'
-                                      : 'bg-white hover:bg-slate-50 border-gray-300 text-gray-600'
-                                  }`}
-                                >
-                                  <Edit3 className="w-3 h-3" />
-                                  <span>व्याज खाते विभागणी</span>
-                                  {showAdvancedLedgerSplit ? (
-                                    <ChevronUp className="w-3 h-3" />
-                                  ) : (
-                                    <ChevronDown className="w-3 h-3" />
-                                  )}
-                                </button>
-
-                                {(isManualOverride || hasCustomSplitEdit) && (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleResetManualOverride()}
-                                    className="text-[10.5px] font-bold text-amber-800 hover:underline cursor-pointer"
-                                  >
-                                    ↺ मूळ गणना
-                                  </button>
+                              <div>
+                                {isManualOverride && (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-amber-50 border border-amber-300 text-amber-900 text-[10px] font-bold">
+                                    ✍️ विशेष व्याज तडजोड लागू
+                                  </span>
                                 )}
                               </div>
 
@@ -6272,305 +6922,6 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                                 </span>
                               </button>
                             </div>
-
-                            {/* Optional Collapsible Advanced Ledger Split Panel (Clean Neutral White/Slate — Hidden by Default!) */}
-                            {showAdvancedLedgerSplit && (
-                              <div className="p-2.5 rounded-sm bg-slate-50 border border-gray-200 space-y-2 text-[11px]">
-                                <div className="flex items-center justify-between border-b border-gray-200 pb-1.5">
-                                  <span className="font-bold text-gray-800">व्याज रक्कम विभागणी (ऐच्छिक)</span>
-                                  <button
-                                    type="button"
-                                    onClick={() => setShowCustomLedgerPickers((prev) => !prev)}
-                                    className="text-[10.5px] font-bold text-primary hover:underline cursor-pointer"
-                                  >
-                                    {showCustomLedgerPickers ? 'लेजर निवड लपवा' : 'लेजर खाते बदला'}
-                                  </button>
-                                </div>
-
-                                {/* 1. Provisioned Interest */}
-                                <div className="space-y-1">
-                                  <div className="flex items-center justify-between gap-2">
-                                    <label className="text-gray-700 font-semibold">१. आधी तरतूद व्याज (देणे व्याज)</label>
-                                    <div className="flex items-center gap-1 shrink-0">
-                                      <span className="text-gray-400 font-mono">₹</span>
-                                      <input
-                                        type="number"
-                                        step="0.01"
-                                        min="0"
-                                        value={
-                                          postedIntrDebitInput !== '' ? postedIntrDebitInput : payablePortion.toFixed(2)
-                                        }
-                                        onChange={(e) => {
-                                          const v = e.target.value;
-                                          setPostedIntrDebitInput(v);
-                                          if (!isPeriodic) {
-                                            const num = Math.max(0, parseFloat(v) || 0);
-                                            if (actionType !== 'PrematureClose') {
-                                              const autoExp = Math.max(
-                                                0,
-                                                Number((remainingAfterCapForSplit - num).toFixed(2))
-                                              );
-                                              setExpenseIntrDebitInput(autoExp.toFixed(2));
-                                            } else {
-                                              const targetTotalDr = Number(
-                                                (currentInt + activePremRev - clearedCap).toFixed(2)
-                                              );
-                                              const autoExp = Math.max(0, Number((targetTotalDr - num).toFixed(2)));
-                                              setExpenseIntrDebitInput(autoExp.toFixed(2));
-                                            }
-                                          }
-                                        }}
-                                        className="w-24 h-7 text-right font-mono font-semibold text-xs bg-white border border-gray-300 rounded-sm px-2 text-gray-800 focus:outline-none focus:border-primary"
-                                      />
-                                    </div>
-                                  </div>
-                                  {showCustomLedgerPickers && (
-                                    <SearchableSelect
-                                      options={[
-                                        {
-                                          value: '',
-                                          label: `डीफॉल्ट: ${ledgersPreview?.defaultInterestPayable || 'देणे व्याज खाते'}`
-                                        },
-                                        ...ledgerOptions
-                                      ]}
-                                      value={postedIntrLedgerId ? String(postedIntrLedgerId) : ''}
-                                      onChange={(e) =>
-                                        setPostedIntrLedgerId(e.target.value ? Number(e.target.value) : '')
-                                      }
-                                      placeholder="देणे व्याज लेजर निवडा..."
-                                      searchPlaceholder="लेजर शोधा..."
-                                      className="w-full border border-gray-300 px-2 py-1 rounded-sm flex justify-between items-center bg-white text-[10.5px] font-medium text-gray-700 cursor-pointer"
-                                    />
-                                  )}
-                                </div>
-
-                                {/* 2. Current Interest Expense */}
-                                <div className="space-y-1">
-                                  <div className="flex items-center justify-between gap-2">
-                                    <label className="text-gray-700 font-semibold">२. चालू व्याज खर्च (नफा-तोटा)</label>
-                                    <div className="flex items-center gap-1 shrink-0">
-                                      <span className="text-gray-400 font-mono">₹</span>
-                                      <input
-                                        type="number"
-                                        step="0.01"
-                                        min="0"
-                                        value={
-                                          expenseIntrDebitInput !== ''
-                                            ? expenseIntrDebitInput
-                                            : expensePortion.toFixed(2)
-                                        }
-                                        onChange={(e) => {
-                                          const v = e.target.value;
-                                          setExpenseIntrDebitInput(v);
-                                          if (!isPeriodic) {
-                                            const num = Math.max(0, parseFloat(v) || 0);
-                                            if (actionType !== 'PrematureClose') {
-                                              const autoPost = Math.max(
-                                                0,
-                                                Number((remainingAfterCapForSplit - num).toFixed(2))
-                                              );
-                                              setPostedIntrDebitInput(autoPost.toFixed(2));
-                                            } else {
-                                              const fixedPosted =
-                                                postedIntrDebitInput !== ''
-                                                  ? Math.max(0, parseFloat(postedIntrDebitInput) || 0)
-                                                  : payablePortion;
-                                              const updatedInt = Math.max(
-                                                0,
-                                                Number((clearedCap + fixedPosted + num - activePremRev).toFixed(2))
-                                              );
-                                              setIsManualOverride(true);
-                                              setManualOverrideReason('थेट सेटलमेंट संपादन');
-                                              setPostedIntrDebitInput(fixedPosted.toFixed(2));
-                                              setCustomPrematureInterest(updatedInt.toFixed(2));
-                                              setCustomAccruedInterest(updatedInt.toFixed(2));
-                                            }
-                                          }
-                                        }}
-                                        className="w-24 h-7 text-right font-mono font-semibold text-xs bg-white border border-gray-300 rounded-sm px-2 text-gray-800 focus:outline-none focus:border-primary"
-                                      />
-                                    </div>
-                                  </div>
-                                  {showCustomLedgerPickers && (
-                                    <SearchableSelect
-                                      options={[
-                                        {
-                                          value: '',
-                                          label: `डीफॉल्ट: ${ledgersPreview?.defaultInterestExpense || 'व्याज खर्च खाते'}`
-                                        },
-                                        ...ledgerOptions
-                                      ]}
-                                      value={expenseIntrLedgerId ? String(expenseIntrLedgerId) : ''}
-                                      onChange={(e) =>
-                                        setExpenseIntrLedgerId(e.target.value ? Number(e.target.value) : '')
-                                      }
-                                      placeholder="व्याज खर्च लेजर निवडा..."
-                                      searchPlaceholder="लेजर शोधा..."
-                                      className="w-full border border-gray-300 px-2 py-1 rounded-sm flex justify-between items-center bg-white text-[10.5px] font-medium text-gray-700 cursor-pointer"
-                                    />
-                                  )}
-                                </div>
-
-                                {/* 3. Premature Reversal (Only in Premature Close) */}
-                                {actionType === 'PrematureClose' &&
-                                  (() => {
-                                    const currentIntPrem =
-                                      customPrematureInterest !== ''
-                                        ? parseFloat(customPrematureInterest) || 0
-                                        : systemRecalcInt;
-                                    const premSplit = resolveInterestAccountingSplit(acc, currentIntPrem, true);
-                                    const showRevControls =
-                                      clawback > 0 || enablePrematureReversal || prematureReversalInput !== '';
-
-                                    return (
-                                      <div className="pt-1.5 border-t border-gray-200 space-y-1">
-                                        <div className="flex items-center justify-between gap-2">
-                                          <label className="inline-flex items-center gap-1.5 cursor-pointer text-gray-700 font-semibold select-none">
-                                            <input
-                                              type="checkbox"
-                                              checked={showRevControls}
-                                              onChange={(e) => {
-                                                const checked = e.target.checked;
-                                                if (checked) {
-                                                  setEnablePrematureReversal(true);
-                                                  setPrematureReversalInput((clawback > 0 ? clawback : 0).toFixed(2));
-                                                } else {
-                                                  setEnablePrematureReversal(false);
-                                                  setPrematureReversalInput('');
-                                                  setReversalCreditLedgerId('');
-                                                  if (!isPeriodic) {
-                                                    const fixedPosted =
-                                                      postedIntrDebitInput !== ''
-                                                        ? Math.max(0, parseFloat(postedIntrDebitInput) || 0)
-                                                        : premSplit.payablePortion;
-                                                    const fixedExpense =
-                                                      expenseIntrDebitInput !== ''
-                                                        ? Math.max(0, parseFloat(expenseIntrDebitInput) || 0)
-                                                        : premSplit.expensePortion;
-                                                    const noRevInt = Math.max(
-                                                      0,
-                                                      Number(
-                                                        (
-                                                          premSplit.clearedCapitalized +
-                                                          fixedPosted +
-                                                          fixedExpense
-                                                        ).toFixed(2)
-                                                      )
-                                                    );
-                                                    setIsManualOverride(true);
-                                                    setManualOverrideReason('थेट सेटलमेंट संपादन');
-                                                    setPostedIntrDebitInput(fixedPosted.toFixed(2));
-                                                    setExpenseIntrDebitInput(fixedExpense.toFixed(2));
-                                                    setCustomPrematureInterest(noRevInt.toFixed(2));
-                                                    setCustomAccruedInterest(noRevInt.toFixed(2));
-                                                  }
-                                                }
-                                              }}
-                                              className="rounded border-gray-300 text-primary focus:ring-primary/30"
-                                            />
-                                            <span>३. जादा तरतूद व्याज रिव्हर्सल (Cr)</span>
-                                          </label>
-
-                                          {showRevControls ? (
-                                            <div className="flex items-center gap-1 shrink-0">
-                                              <span className="text-gray-400 font-mono">₹</span>
-                                              <input
-                                                type="number"
-                                                step="0.01"
-                                                min="0"
-                                                value={
-                                                  enablePrematureReversal
-                                                    ? prematureReversalInput
-                                                    : clawback.toFixed(2)
-                                                }
-                                                onChange={(e) => {
-                                                  const v = e.target.value;
-                                                  setEnablePrematureReversal(true);
-                                                  if (!isPeriodic) {
-                                                    const fixedPosted =
-                                                      postedIntrDebitInput !== ''
-                                                        ? Math.max(0, parseFloat(postedIntrDebitInput) || 0)
-                                                        : premSplit.payablePortion;
-                                                    const fixedExp =
-                                                      expenseIntrDebitInput !== ''
-                                                        ? Math.max(0, parseFloat(expenseIntrDebitInput) || 0)
-                                                        : premSplit.expensePortion;
-                                                    const maxAllowedRev = Math.max(
-                                                      0,
-                                                      Number(
-                                                        (
-                                                          premSplit.clearedCapitalized +
-                                                          fixedPosted +
-                                                          fixedExp
-                                                        ).toFixed(2)
-                                                      )
-                                                    );
-                                                    const rawNum = Math.max(0, parseFloat(v) || 0);
-                                                    const clampedRev =
-                                                      maxAllowedRev > 0 && rawNum > maxAllowedRev
-                                                        ? maxAllowedRev
-                                                        : rawNum;
-                                                    setPrematureReversalInput(
-                                                      v === ''
-                                                        ? ''
-                                                        : rawNum > maxAllowedRev && maxAllowedRev > 0
-                                                        ? maxAllowedRev.toFixed(2)
-                                                        : v
-                                                    );
-                                                    const updatedPremInt = Math.max(
-                                                      0,
-                                                      Number(
-                                                        (
-                                                          premSplit.clearedCapitalized +
-                                                          fixedPosted +
-                                                          fixedExp -
-                                                          clampedRev
-                                                        ).toFixed(2)
-                                                      )
-                                                    );
-                                                    setIsManualOverride(true);
-                                                    setManualOverrideReason('थेट सेटलमेंट संपादन');
-                                                    setPostedIntrDebitInput(fixedPosted.toFixed(2));
-                                                    setExpenseIntrDebitInput(fixedExp.toFixed(2));
-                                                    setCustomPrematureInterest(updatedPremInt.toFixed(2));
-                                                    setCustomAccruedInterest(updatedPremInt.toFixed(2));
-                                                  } else {
-                                                    setPrematureReversalInput(v);
-                                                  }
-                                                }}
-                                                className="w-24 h-7 text-right font-mono font-semibold text-xs bg-white border border-gray-300 rounded-sm px-2 text-rose-700 focus:outline-none focus:border-primary"
-                                              />
-                                            </div>
-                                          ) : (
-                                            <span className="font-mono text-gray-400">₹ 0.00</span>
-                                          )}
-                                        </div>
-
-                                        {showRevControls && showCustomLedgerPickers && (
-                                          <SearchableSelect
-                                            options={[
-                                              {
-                                                value: '',
-                                                label: `डीफॉल्ट: ${
-                                                  ledgersPreview?.defaultPrematurePenalty || 'व्याज खर्च परत खाते'
-                                                }`
-                                              },
-                                              ...ledgerOptions
-                                            ]}
-                                            value={reversalCreditLedgerId ? String(reversalCreditLedgerId) : ''}
-                                            onChange={(e) =>
-                                              setReversalCreditLedgerId(e.target.value ? Number(e.target.value) : '')
-                                            }
-                                            placeholder="रिव्हर्सल जमा लेजर निवडा..."
-                                            searchPlaceholder="लेजर शोधा..."
-                                            className="w-full border border-gray-300 px-2 py-1 rounded-sm flex justify-between items-center bg-white text-[10.5px] font-medium text-gray-700 cursor-pointer"
-                                          />
-                                        )}
-                                      </div>
-                                    );
-                                  })()}
-                              </div>
-                            )}
                           </div>
                         );
                       })()}

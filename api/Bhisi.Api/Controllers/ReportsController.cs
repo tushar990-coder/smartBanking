@@ -12648,6 +12648,75 @@ namespace Bhisi.Api.Controllers
             return $"{customer.FirstNameEng} {customer.MiddleNameEng} {customer.LastNameEng}".Replace("  ", " ").Trim();
         }
 
+        private async Task<bool> ShouldMergeSameReceiptRenewalChainsAsync()
+        {
+            var (policy, allowManual, _) = await Helpers.FdRenewalPolicyHelper.GetSansthaRenewalPolicyAsync(_context);
+            if (string.IsNullOrWhiteSpace(policy)) return true;
+            if (string.Equals(policy, Helpers.FdRenewalPolicyHelper.PolicyRetainOriginal, StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (string.Equals(policy, Helpers.FdRenewalPolicyHelper.PolicyHybridChoice, StringComparison.OrdinalIgnoreCase))
+                return true;
+            return allowManual;
+        }
+
+        private static string ResolveEffectiveReceiptKey(string? receiptNo, string? legacyAccountNo, string? accountNo)
+        {
+            string eff = !string.IsNullOrWhiteSpace(receiptNo)
+                ? receiptNo.Trim()
+                : (!string.IsNullOrWhiteSpace(legacyAccountNo) ? legacyAccountNo.Trim() : (accountNo?.Trim() ?? string.Empty));
+            return eff.ToUpperInvariant();
+        }
+
+        private static Dictionary<int, int> BuildRootIdMap(IEnumerable<(int FdAccountID, int? ParentFdAccountID, int? RootFdAccountID)> nodes)
+        {
+            var nodeDict = nodes.ToDictionary(n => n.FdAccountID);
+            var rootMap = new Dictionary<int, int>(nodeDict.Count);
+            foreach (var n in nodeDict.Values)
+            {
+                if (n.RootFdAccountID.HasValue && n.RootFdAccountID.Value > 0)
+                {
+                    rootMap[n.FdAccountID] = n.RootFdAccountID.Value;
+                    continue;
+                }
+                int curr = n.FdAccountID;
+                var visited = new HashSet<int> { curr };
+                while (nodeDict.TryGetValue(curr, out var info) && info.ParentFdAccountID.HasValue && info.ParentFdAccountID.Value > 0)
+                {
+                    int parent = info.ParentFdAccountID.Value;
+                    if (!visited.Add(parent)) break;
+                    curr = parent;
+                    if (nodeDict.TryGetValue(curr, out var pInfo) && pInfo.RootFdAccountID.HasValue && pInfo.RootFdAccountID.Value > 0)
+                    {
+                        curr = pInfo.RootFdAccountID.Value;
+                        break;
+                    }
+                }
+                rootMap[n.FdAccountID] = curr;
+            }
+            return rootMap;
+        }
+
+        private static string BuildSameReceiptChainKey(
+            bool allowSameReceiptMerge,
+            int fdAccountId,
+            int branchId,
+            int customerId,
+            int resolvedRootId,
+            bool isPartOfChain,
+            string? receiptNo,
+            string? legacyAccountNo,
+            string? accountNo)
+        {
+            if (!allowSameReceiptMerge || !isPartOfChain)
+                return $"SINGLE_{fdAccountId}";
+
+            string effReceipt = ResolveEffectiveReceiptKey(receiptNo, legacyAccountNo, accountNo);
+            if (string.IsNullOrEmpty(effReceipt))
+                return $"SINGLE_{fdAccountId}";
+
+            return $"CHAIN_{branchId}_{customerId}_{resolvedRootId}_{effReceipt}";
+        }
+
         private async Task<(List<FdLedgerAccountDto> Accounts, List<FdSchemeLedgerGroupDto> SchemeGroups)> BuildFdAccountLedgersAsync(
             IQueryable<FdAccount> accountsQuery,
             DateTime? fromDate,
@@ -12714,6 +12783,8 @@ namespace Bhisi.Api.Controllers
             DateTime? filterTo = toDate?.Date;
 
             var accountLedgerList = new List<FdLedgerAccountDto>(accounts.Count);
+            var accountTxMetaByAccountId = new Dictionary<int, List<(DateTime Date, int CycleNo, string DebitCredit, decimal EffectiveBalDr, int TxId, FdLedgerTxDto Dto)>>();
+            var accountMetaById = accounts.ToDictionary(a => a.FdAccountID);
             var rawMergedTxByScheme = new Dictionary<int, List<(DateTime Date, string DebitCredit, decimal EffectiveBalDr, int TxId, FdLedgerTxDto Dto)>>();
 
             foreach (var acc in accounts)
@@ -12982,6 +13053,13 @@ namespace Bhisi.Api.Controllers
                     };
                     finalLedgerRows.Add(rowDto);
 
+                    if (!accountTxMetaByAccountId.TryGetValue(acc.FdAccountID, out var accMetaTxList))
+                    {
+                        accMetaTxList = new List<(DateTime Date, int CycleNo, string DebitCredit, decimal EffectiveBalDr, int TxId, FdLedgerTxDto Dto)>();
+                        accountTxMetaByAccountId[acc.FdAccountID] = accMetaTxList;
+                    }
+                    accMetaTxList.Add((tx.TransactionDate, acc.RenewalCycleNo, tx.DebitCredit, effectiveBalDr, tx.FdTransactionID, rowDto));
+
                     schemeMergedList.Add((tx.TransactionDate, tx.DebitCredit, effectiveBalDr, tx.FdTransactionID, new FdLedgerTxDto
                     {
                         FdTransactionID = rowDto.FdTransactionID,
@@ -13046,6 +13124,150 @@ namespace Bhisi.Api.Controllers
                     ClosingBalance = closingBal,
                     Transactions = finalLedgerRows
                 });
+            }
+
+            // Merge same-receipt renewal chains into ONE continuous Khatavani per institutional FdRenewalReceiptPolicy
+            bool allowSameReceiptMerge = await ShouldMergeSameReceiptRenewalChainsAsync();
+            if (allowSameReceiptMerge && accountLedgerList.Count > 1)
+            {
+                var rootMap = BuildRootIdMap(accounts.Select(a => (a.FdAccountID, a.ParentFdAccountID, a.RootFdAccountID)));
+                var childRootSet = new HashSet<int>(
+                    accounts.Where(a => a.ParentFdAccountID.HasValue && a.ParentFdAccountID.Value > 0)
+                            .Select(a => rootMap.TryGetValue(a.FdAccountID, out var rId) ? rId : a.FdAccountID));
+
+                var groupedByChain = accountLedgerList
+                    .GroupBy(dto =>
+                    {
+                        var acc = accountMetaById[dto.FdAccountID];
+                        int rootId = rootMap.TryGetValue(acc.FdAccountID, out var rId) ? rId : acc.FdAccountID;
+                        bool inChain = acc.RenewalCycleNo > 0
+                            || (acc.ParentFdAccountID.HasValue && acc.ParentFdAccountID.Value > 0)
+                            || childRootSet.Contains(rootId);
+                        return BuildSameReceiptChainKey(
+                            allowSameReceiptMerge,
+                            acc.FdAccountID,
+                            acc.BranchID,
+                            acc.CustomerID,
+                            rootId,
+                            inChain,
+                            acc.ReceiptNo,
+                            acc.LegacyAccountNumber,
+                            acc.AccountNo);
+                    })
+                    .ToList();
+
+                var mergedAccountLedgers = new List<FdLedgerAccountDto>(groupedByChain.Count);
+                foreach (var chainGrp in groupedByChain)
+                {
+                    var orderedDtos = chainGrp
+                        .OrderBy(d => accountMetaById[d.FdAccountID].RenewalCycleNo)
+                        .ThenBy(d => accountMetaById[d.FdAccountID].OpeningDate)
+                        .ThenBy(d => d.FdAccountID)
+                        .ToList();
+
+                    if (orderedDtos.Count == 1)
+                    {
+                        mergedAccountLedgers.Add(orderedDtos[0]);
+                        continue;
+                    }
+
+                    var firstDto = orderedDtos.First();
+                    var latestDto = orderedDtos.Last();
+
+                    decimal mergedOpening = orderedDtos.Sum(x => x.OpeningBalance);
+                    decimal mergedOpeningPrincipal = orderedDtos.Sum(x => x.OpeningPrincipalBalance);
+                    decimal mergedOpeningInterest = orderedDtos.Sum(x => x.OpeningInterestBalance);
+                    decimal mergedDebit = orderedDtos.Sum(x => x.PeriodTotalDebit);
+                    decimal mergedCredit = orderedDtos.Sum(x => x.PeriodTotalCredit);
+                    decimal mergedAccruedInt = orderedDtos.Sum(x => x.TotalAccruedInterest);
+
+                    var combinedTxMeta = orderedDtos
+                        .SelectMany(d => accountTxMetaByAccountId.TryGetValue(d.FdAccountID, out var lst)
+                            ? lst
+                            : Enumerable.Empty<(DateTime Date, int CycleNo, string DebitCredit, decimal EffectiveBalDr, int TxId, FdLedgerTxDto Dto)>())
+                        .OrderBy(x => x.Date.Date)
+                        .ThenBy(x => x.CycleNo)
+                        .ThenBy(x => FdLedgerHelper.ResolveTransactionSortRank(x.Dto.TransactionType, x.DebitCredit, x.Dto.VoucherNo))
+                        .ThenBy(x => x.TxId)
+                        .ToList();
+
+                    decimal chainRunning = mergedOpening;
+                    var combinedRows = new List<FdLedgerTxDto>(combinedTxMeta.Count);
+                    foreach (var item in combinedTxMeta)
+                    {
+                        chainRunning += (item.Dto.Credit - item.EffectiveBalDr);
+                        if (Math.Abs(chainRunning) < 0.0001m) chainRunning = 0m;
+                        item.Dto.Balance = chainRunning;
+                        combinedRows.Add(item.Dto);
+                    }
+
+                    decimal mergedClosing = ((latestDto.Status == "Closed" || latestDto.Status == "Closed-Premature") && Math.Abs(chainRunning) < 0.01m)
+                        ? 0m
+                        : chainRunning;
+
+                    // Keep consolidated scheme pool aligned if earlier cycle belonged to a different scheme
+                    foreach (var earlierDto in orderedDtos)
+                    {
+                        if (earlierDto.FdSchemeID != latestDto.FdSchemeID &&
+                            rawMergedTxByScheme.TryGetValue(earlierDto.FdSchemeID, out var oldSchemeList))
+                        {
+                            var toMove = oldSchemeList.Where(x => x.Dto.FdAccountID == earlierDto.FdAccountID).ToList();
+                            if (toMove.Count > 0)
+                            {
+                                oldSchemeList.RemoveAll(x => x.Dto.FdAccountID == earlierDto.FdAccountID);
+                                if (!rawMergedTxByScheme.TryGetValue(latestDto.FdSchemeID, out var targetSchemeList))
+                                {
+                                    targetSchemeList = new List<(DateTime Date, string DebitCredit, decimal EffectiveBalDr, int TxId, FdLedgerTxDto Dto)>();
+                                    rawMergedTxByScheme[latestDto.FdSchemeID] = targetSchemeList;
+                                }
+                                targetSchemeList.AddRange(toMove);
+                            }
+                        }
+                    }
+
+                    mergedAccountLedgers.Add(new FdLedgerAccountDto
+                    {
+                        FdAccountID = latestDto.FdAccountID,
+                        FdSchemeID = latestDto.FdSchemeID,
+                        SchemeCode = latestDto.SchemeCode,
+                        SchemeName = latestDto.SchemeName,
+                        CustomerID = latestDto.CustomerID,
+                        CustomerName = latestDto.CustomerName,
+                        CIFNo = latestDto.CIFNo,
+                        LegacyCustomerNo = latestDto.LegacyCustomerNo,
+                        AccountNo = latestDto.AccountNo,
+                        LegacyAccountNumber = latestDto.LegacyAccountNumber ?? firstDto.LegacyAccountNumber,
+                        OpeningDate = latestDto.OpeningDate,
+                        MaturityDate = latestDto.MaturityDate,
+                        DepositAmount = latestDto.DepositAmount,
+                        InterestRate = latestDto.InterestRate,
+                        MaturityAmount = latestDto.MaturityAmount,
+                        Status = latestDto.Status,
+                        PaymentMode = latestDto.PaymentMode,
+                        NomineeName = latestDto.NomineeName ?? firstDto.NomineeName,
+                        NomineeRelation = latestDto.NomineeRelation ?? firstDto.NomineeRelation,
+                        DurationType = latestDto.DurationType,
+                        DurationValue = latestDto.DurationValue,
+                        DurationInDays = latestDto.DurationInDays,
+                        IsLienMarked = latestDto.IsLienMarked,
+                        LienLoanAccountNo = latestDto.LienLoanAccountNo,
+                        LienAmount = latestDto.LienAmount,
+                        Remarks = latestDto.Remarks,
+                        DurationMonths = latestDto.DurationMonths,
+                        TotalAccruedInterest = mergedAccruedInt,
+                        OpeningBalance = mergedOpening,
+                        OpeningPrincipalBalance = mergedOpeningPrincipal,
+                        OpeningInterestBalance = mergedOpeningInterest,
+                        PeriodTotalDebit = mergedDebit,
+                        PeriodTotalCredit = mergedCredit,
+                        ClosingBalance = mergedClosing,
+                        RenewalCount = orderedDtos.Count - 1,
+                        OriginalOpeningDate = firstDto.OpeningDate,
+                        Transactions = combinedRows
+                    });
+                }
+
+                accountLedgerList = mergedAccountLedgers;
             }
 
             // Group scheme-wise and compute chronological consolidated ledger per scheme
@@ -13140,8 +13362,12 @@ namespace Bhisi.Api.Controllers
                     .Select(f => new
                     {
                         f.FdAccountID,
+                        f.BranchID,
                         f.CustomerID,
                         f.FdSchemeID,
+                        f.ParentFdAccountID,
+                        f.RootFdAccountID,
+                        f.RenewalCycleNo,
                         f.AccountNo,
                         f.LegacyAccountNumber,
                         f.ReceiptNo,
@@ -13162,6 +13388,41 @@ namespace Bhisi.Api.Controllers
                         MobileNo = f.Customer != null ? (f.Customer.MobileNo ?? string.Empty) : string.Empty
                     })
                     .ToListAsync();
+
+                // Deduplicate same-receipt renewal chains so dropdown shows ONE entry (latest cycle) per retained receipt
+                bool allowSameReceiptMerge = await ShouldMergeSameReceiptRenewalChainsAsync();
+                if (allowSameReceiptMerge && rawRows.Count > 1)
+                {
+                    var optRootMap = BuildRootIdMap(rawRows.Select(r => (r.FdAccountID, r.ParentFdAccountID, r.RootFdAccountID)));
+                    var optChildRoots = new HashSet<int>(
+                        rawRows.Where(r => r.ParentFdAccountID.HasValue && r.ParentFdAccountID.Value > 0)
+                               .Select(r => optRootMap.TryGetValue(r.FdAccountID, out var rId) ? rId : r.FdAccountID));
+
+                    rawRows = rawRows
+                        .GroupBy(r =>
+                        {
+                            int rootId = optRootMap.TryGetValue(r.FdAccountID, out var rId) ? rId : r.FdAccountID;
+                            bool inChain = r.RenewalCycleNo > 0
+                                || (r.ParentFdAccountID.HasValue && r.ParentFdAccountID.Value > 0)
+                                || optChildRoots.Contains(rootId);
+                            return BuildSameReceiptChainKey(
+                                allowSameReceiptMerge,
+                                r.FdAccountID,
+                                r.BranchID,
+                                r.CustomerID,
+                                rootId,
+                                inChain,
+                                r.ReceiptNo,
+                                r.LegacyAccountNumber,
+                                r.AccountNo);
+                        })
+                        .Select(g => g
+                            .OrderByDescending(x => x.RenewalCycleNo)
+                            .ThenByDescending(x => x.OpeningDate)
+                            .ThenByDescending(x => x.FdAccountID)
+                            .First())
+                        .ToList();
+                }
 
                 string BuildFullName(string? fName, string? mName, string? lName) =>
                     $"{fName} {mName} {lName}".Replace("  ", " ").Trim();
@@ -13307,7 +13568,49 @@ namespace Bhisi.Api.Controllers
                     accountsQuery = accountsQuery.Where(a => a.CustomerID == targetCustId.Value);
 
                 if (fdAccountId.HasValue && fdAccountId.Value > 0)
-                    accountsQuery = accountsQuery.Where(a => a.FdAccountID == fdAccountId.Value);
+                {
+                    bool allowSameReceiptMerge = await ShouldMergeSameReceiptRenewalChainsAsync();
+                    var targetAcc = await _context.FdAccounts
+                        .AsNoTracking()
+                        .Where(a => a.FdAccountID == fdAccountId.Value)
+                        .Select(a => new { a.FdAccountID, a.BranchID, a.CustomerID, a.ParentFdAccountID, a.RootFdAccountID, a.RenewalCycleNo, a.ReceiptNo, a.LegacyAccountNumber, a.AccountNo })
+                        .FirstOrDefaultAsync();
+
+                    if (allowSameReceiptMerge && targetAcc != null)
+                    {
+                        string targetReceipt = ResolveEffectiveReceiptKey(targetAcc.ReceiptNo, targetAcc.LegacyAccountNumber, targetAcc.AccountNo);
+                        var custChainNodes = await _context.FdAccounts
+                            .AsNoTracking()
+                            .Where(a => a.BranchID == targetAcc.BranchID && a.CustomerID == targetAcc.CustomerID)
+                            .Select(a => new { a.FdAccountID, a.ParentFdAccountID, a.RootFdAccountID, a.RenewalCycleNo, a.ReceiptNo, a.LegacyAccountNumber, a.AccountNo })
+                            .ToListAsync();
+
+                        var rootMap = BuildRootIdMap(custChainNodes.Select(n => (n.FdAccountID, n.ParentFdAccountID, n.RootFdAccountID)));
+                        int targetRootId = rootMap.TryGetValue(targetAcc.FdAccountID, out var rId) ? rId : targetAcc.FdAccountID;
+
+                        var sameReceiptChainIds = custChainNodes
+                            .Where(n =>
+                                (rootMap.TryGetValue(n.FdAccountID, out var nRoot) ? nRoot : n.FdAccountID) == targetRootId &&
+                                ResolveEffectiveReceiptKey(n.ReceiptNo, n.LegacyAccountNumber, n.AccountNo) == targetReceipt)
+                            .Select(n => n.FdAccountID)
+                            .Distinct()
+                            .ToList();
+
+                        if (sameReceiptChainIds.Count > 1)
+                        {
+                            // Expand across full same-receipt chain (ignore scheme filter so parent cycles are never cut off)
+                            accountsQuery = _context.FdAccounts.Where(a => sameReceiptChainIds.Contains(a.FdAccountID));
+                        }
+                        else
+                        {
+                            accountsQuery = accountsQuery.Where(a => a.FdAccountID == fdAccountId.Value);
+                        }
+                    }
+                    else
+                    {
+                        accountsQuery = accountsQuery.Where(a => a.FdAccountID == fdAccountId.Value);
+                    }
+                }
 
                 var (accountLedgers, schemeGroups) = await BuildFdAccountLedgersAsync(accountsQuery, fromDate, toDate);
 

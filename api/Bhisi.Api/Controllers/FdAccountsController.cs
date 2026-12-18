@@ -3460,7 +3460,10 @@ namespace Bhisi.Api.Controllers
                     .ThenInclude(s => s!.InterestExpenseLedger)
                 .Include(a => a.FdScheme)
                     .ThenInclude(s => s!.InterestPayableLedger)
-                .Where(a => a.BranchID == branchId && a.Status == "Active" && a.OpeningDate <= accrualDate)
+                .Where(a => a.BranchID == branchId
+                    && a.Status == "Active"
+                    && a.OpeningDate <= accrualDate
+                    && (a.FdScheme == null || (a.FdScheme.InterestType != "MIS" && a.FdScheme.InterestType != "Monthly Interest")))
                 .ToListAsync();
 
             if (!activeAccounts.Any())
@@ -3547,8 +3550,22 @@ namespace Bhisi.Api.Controllers
                         int days = (toDate - fromDate).Days;
                         if (isFromOpening)
                         {
-                            // In Indian banking, deposit day itself is inclusive (e.g. 01/05/2025 to 30/06/2025 = 61 days)
-                            days += 1;
+                            // For retroactive renewals where OpeningDate == Parent.MaturityDate, avoid +1 overlap day
+                            bool isRetroactiveFromParentMaturity = false;
+                            if (acc.RenewalCycleNo > 0 && acc.ParentFdAccountID.HasValue && acc.ParentFdAccountID.Value > 0)
+                            {
+                                var parentMatDate = await _context.FdAccounts
+                                    .AsNoTracking()
+                                    .Where(p => p.FdAccountID == acc.ParentFdAccountID.Value)
+                                    .Select(p => (DateTime?)p.MaturityDate)
+                                    .FirstOrDefaultAsync();
+                                isRetroactiveFromParentMaturity = parentMatDate.HasValue && parentMatDate.Value.Date == acc.OpeningDate.Date;
+                            }
+                            if (!isRetroactiveFromParentMaturity)
+                            {
+                                // In Indian banking, deposit day itself is inclusive (e.g. 01/05/2025 to 30/06/2025 = 61 days)
+                                days += 1;
+                            }
                         }
 
                         if (days <= 0) continue;
@@ -5008,6 +5025,60 @@ namespace Bhisi.Api.Controllers
             return res.PrematureRate;
         }
 
+        private async Task<decimal> ComputeEffectiveMisPayoutSumForPrematureAsync(FdAccount account)
+        {
+            int id = account.FdAccountID;
+            decimal misPayoutSum = 0m;
+            try
+            {
+                misPayoutSum = await _context.FdMisPayouts
+                    .Where(p => p.FdAccountID == id && p.Status == "Success")
+                    .SumAsync(p => (decimal?)p.GrossInterest) ?? 0m;
+            }
+            catch { /* table might be fresh */ }
+
+            decimal misTxSum = await _context.FdTransactions
+                .Where(t => t.FdAccountID == id && t.TransactionType == "MIS_Payout")
+                .SumAsync(t => (decimal?)t.Amount) ?? 0m;
+            decimal total = Math.Max(misPayoutSum, misTxSum);
+
+            // Include post-OpeningDate MIS payouts made on earlier cycles of the same renewal chain (retroactive renewal)
+            if (account.RenewalCycleNo > 0 && account.RootFdAccountID.HasValue && account.RootFdAccountID.Value > 0)
+            {
+                int rootId = account.RootFdAccountID.Value;
+                var earlierIds = await _context.FdAccounts
+                    .AsNoTracking()
+                    .Where(a => a.FdAccountID != id
+                        && a.BranchID == account.BranchID
+                        && a.CustomerID == account.CustomerID
+                        && (a.RootFdAccountID == rootId || a.FdAccountID == rootId)
+                        && a.RenewalCycleNo < account.RenewalCycleNo)
+                    .Select(a => a.FdAccountID)
+                    .ToListAsync();
+
+                if (earlierIds.Count > 0)
+                {
+                    DateTime cutoffStart = account.OpeningDate.Date;
+                    decimal earlierLogSum = 0m;
+                    try
+                    {
+                        earlierLogSum = await _context.FdMisPayouts
+                            .Where(p => earlierIds.Contains(p.FdAccountID) && p.Status == "Success" && p.PayoutDate >= cutoffStart)
+                            .SumAsync(p => (decimal?)p.GrossInterest) ?? 0m;
+                    }
+                    catch { }
+
+                    decimal earlierTxSum = await _context.FdTransactions
+                        .Where(t => earlierIds.Contains(t.FdAccountID) && t.TransactionType == "MIS_Payout" && t.TransactionDate >= cutoffStart)
+                        .SumAsync(t => (decimal?)t.Amount) ?? 0m;
+
+                    total += Math.Max(earlierLogSum, earlierTxSum);
+                }
+            }
+
+            return total;
+        }
+
         // GET: api/FdAccounts/5/PrematurePreview?closureDate=2026-03-31
         [HttpGet("{id}/PrematurePreview")]
         public async Task<IActionResult> GetPrematurePreview(int id, [FromQuery] DateTime? closureDate = null)
@@ -5052,17 +5123,7 @@ namespace Bhisi.Api.Controllers
             decimal misPayoutSum = 0m;
             if (isPeriodicPayout)
             {
-                try
-                {
-                    misPayoutSum = await _context.FdMisPayouts
-                        .Where(p => p.FdAccountID == id && p.Status == "Success")
-                        .SumAsync(p => (decimal?)p.GrossInterest) ?? 0m;
-                }
-                catch { /* table might be fresh */ }
-                decimal misTxSum = await _context.FdTransactions
-                    .Where(t => t.FdAccountID == id && t.TransactionType == "MIS_Payout")
-                    .SumAsync(t => (decimal?)t.Amount) ?? 0m;
-                misPayoutSum = Math.Max(misPayoutSum, misTxSum);
+                misPayoutSum = await ComputeEffectiveMisPayoutSumForPrematureAsync(account);
             }
             decimal verifiedProvEff = isPeriodicPayout ? 0m : (verifiedProvision + postingBreakdown.BackedLegacyProvision);
             decimal totalPostedInterest = verifiedProvEff + capitalizedInterest;
@@ -5273,17 +5334,7 @@ namespace Bhisi.Api.Controllers
                     decimal misPayoutSum = 0m;
                     if (isPeriodicPayout)
                     {
-                        try
-                        {
-                            misPayoutSum = await _context.FdMisPayouts
-                                .Where(p => p.FdAccountID == id && p.Status == "Success")
-                                .SumAsync(p => (decimal?)p.GrossInterest) ?? 0m;
-                        }
-                        catch { /* table might be fresh */ }
-                        decimal misTxSum = await _context.FdTransactions
-                            .Where(t => t.FdAccountID == id && t.TransactionType == "MIS_Payout")
-                            .SumAsync(t => (decimal?)t.Amount) ?? 0m;
-                        misPayoutSum = Math.Max(misPayoutSum, misTxSum);
+                        misPayoutSum = await ComputeEffectiveMisPayoutSumForPrematureAsync(account);
                     }
 
                     decimal verifiedProvision = isPeriodicPayout
@@ -6520,7 +6571,7 @@ namespace Bhisi.Api.Controllers
 
                         double baseVal = 1.0 + ((double)r / (n * 100.0));
                         double exponent = n * ((double)totalDays / 365.0);
-                        newAccount.MaturityAmount = Math.Round(p * (decimal)Math.Pow(baseVal, exponent), 0, MidpointRounding.AwayFromZero);
+                        newAccount.MaturityAmount = Math.Ceiling(p * (decimal)Math.Pow(baseVal, exponent));
                     }
                     else if (scheme.InterestType == "MIS" || scheme.InterestType == "Monthly Interest")
                     {
@@ -6528,8 +6579,8 @@ namespace Bhisi.Api.Controllers
                     }
                     else
                     {
-                        // Simple Interest: A = P * (1 + (R * totalDays) / (365 * 100))
-                        newAccount.MaturityAmount = Math.Round(p * (1.0m + ((r * (decimal)totalDays) / (365.0m * 100.0m))), 0, MidpointRounding.AwayFromZero);
+                        // Simple Interest: A = P * (1 + (R * totalDays) / (365 * 100)) rounded up to whole rupee
+                        newAccount.MaturityAmount = Math.Ceiling(p * (1.0m + ((r * (decimal)totalDays) / (365.0m * 100.0m))));
                     }
 
                     _context.FdAccounts.Add(newAccount);

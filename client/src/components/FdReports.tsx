@@ -173,6 +173,8 @@ interface FdLedgerAccountItem {
   fdSchemeID?: number;
   schemeCode?: string;
   customerID?: number;
+  renewalCount?: number;
+  originalOpeningDate?: string;
   customerName?: string;
   cifNo?: string;
   legacyCustomerNo?: string;
@@ -411,7 +413,7 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
   });
 
   const [paperSize, setPaperSize] = useState<CbsPaperSize>(() => {
-    return reportType === 'MemberLedger' || reportType === 'CustomerSummary' ? 'a4-portrait' : 'a4-landscape';
+    return reportType === 'CustomerSummary' ? 'a4-portrait' : 'a4-landscape';
   });
   const [signatureTier, setSignatureTier] = useState<CbsSignatureTier>('3-tier');
 
@@ -494,9 +496,69 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
   const [loading, setLoading] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
 
+  const classifyFdLedgerTxAmounts = (tx: {
+    debit?: number;
+    credit?: number;
+    amount?: number;
+    debitCredit?: string;
+    transactionType?: string;
+    voucherNo?: string;
+    narration?: string;
+  }) => {
+    const amt = Math.abs(Number(tx.amount || 0));
+    let dr = Number(tx.debit || 0);
+    let cr = Number(tx.credit || 0);
+    const tt = (tx.transactionType || '').toLowerCase();
+    const vn = (tx.voucherNo || '').toLowerCase();
+    const narr = (tx.narration || '').toLowerCase();
+
+    if (dr === 0 && cr === 0 && amt > 0) {
+      const drcr = (tx.debitCredit || '').trim();
+      const isDr =
+        drcr === 'Dr' ||
+        tt.includes('close') ||
+        tt.includes('payout') ||
+        tt.includes('withdraw') ||
+        tt.includes('matur') ||
+        vn.includes('preclose') ||
+        vn.includes('pmt') ||
+        vn.includes('clo');
+      if (isDr) dr = amt;
+      else cr = amt;
+    }
+
+    const isInterestPosting =
+      cr > 0 &&
+      (tt.includes('accrual') ||
+        tt.includes('interest_cap') ||
+        tt === 'mis_interest' ||
+        tt.includes('interest_post') ||
+        vn.startsWith('jv-fd-int-') ||
+        (tt.includes('interest') && !tt.includes('payout') && !tt.includes('close')));
+
+    const isInterestReturnOrMis =
+      dr > 0 &&
+      (tt === 'mis_payout' ||
+        tt.includes('interest_payout') ||
+        tt.includes('interest_return') ||
+        tt.includes('interest_reversal') ||
+        vn.startsWith('jv-mis-') ||
+        vn.startsWith('pay-fd-int-') ||
+        narr.includes('मासिक व्याज'));
+
+    return {
+      principalDr: isInterestReturnOrMis ? 0 : dr,
+      principalCr: isInterestPosting ? 0 : cr,
+      interestPosted: isInterestPosting ? cr : 0,
+      interestPaid: isInterestReturnOrMis ? dr : 0,
+      rawDr: dr,
+      rawCr: cr
+    };
+  };
+
   const handleReportTypeChange = (nextType: string) => {
     setReportType(nextType);
-    if (nextType === 'MemberLedger' || nextType === 'CustomerSummary') {
+    if (nextType === 'CustomerSummary') {
       setPaperSize('a4-portrait');
     } else {
       setPaperSize('a4-landscape');
@@ -516,7 +578,7 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
       const rt = params.get('reportType');
       if (rt && rt !== reportType) {
         setReportType(rt);
-        if (rt === 'MemberLedger' || rt === 'CustomerSummary') {
+        if (rt === 'CustomerSummary') {
           setPaperSize('a4-portrait');
         } else {
           setPaperSize('a4-landscape');
@@ -1288,8 +1350,10 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
                 'व्यवहार तारीख': bfDate,
                 'व्हाउचर क्र.': 'B/F',
                 'तपशील': 'एकत्रित मागील मुद्दल शिल्लक (Consolidated Opening Principal B/F)',
-                'नावे रक्कम (Dr ₹)': 0,
-                'जमा रक्कम (Cr ₹)': 0,
+                'मुद्दल नावे (Dr ₹)': 0,
+                'मुद्दल जमा (Cr ₹)': 0,
+                'व्याज पोस्टिंग / जमा (₹)': 0,
+                'व्याज अदा / MIS वर्ग (₹)': 0,
                 'शिल्लक रक्कम (Balance ₹)': bf.op
               });
               rows.push({
@@ -1301,8 +1365,10 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
                 'व्यवहार तारीख': bfDate,
                 'व्हाउचर क्र.': 'B/F-INT',
                 'तपशील': `एकत्रित मागील व्याज पोस्टिंग शिल्लक (Opening Interest B/F: + ₹ ${fmtCurrency(bf.oi)})`,
-                'नावे रक्कम (Dr ₹)': 0,
-                'जमा रक्कम (Cr ₹)': 0,
+                'मुद्दल नावे (Dr ₹)': 0,
+                'मुद्दल जमा (Cr ₹)': 0,
+                'व्याज पोस्टिंग / जमा (₹)': bf.oi,
+                'व्याज अदा / MIS वर्ग (₹)': 0,
                 'शिल्लक रक्कम (Balance ₹)': bf.ob
               });
             } else {
@@ -1315,14 +1381,22 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
                 'व्यवहार तारीख': bfDate,
                 'व्हाउचर क्र.': 'B/F',
                 'तपशील': 'एकत्रित आरंभिक शिल्लक (Consolidated Opening B/F)',
-                'नावे रक्कम (Dr ₹)': 0,
-                'जमा रक्कम (Cr ₹)': 0,
+                'मुद्दल नावे (Dr ₹)': 0,
+                'मुद्दल जमा (Cr ₹)': 0,
+                'व्याज पोस्टिंग / जमा (₹)': 0,
+                'व्याज अदा / MIS वर्ग (₹)': 0,
                 'शिल्लक रक्कम (Balance ₹)': bf.ob
               });
             }
           }
 
+          let grpPDr = 0, grpPCr = 0, grpIPost = 0, grpIPaid = 0;
           grp.consolidated.transactions.forEach(tx => {
+            const c = classifyFdLedgerTxAmounts(tx);
+            grpPDr += c.principalDr;
+            grpPCr += c.principalCr;
+            grpIPost += c.interestPosted;
+            grpIPaid += c.interestPaid;
             rows.push({
               'ठेव प्रकार': grp.schemeName,
               'FD पावती क्र.': tx.accountNo || '-',
@@ -1332,8 +1406,10 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
               'व्यवहार तारीख': formatDisplayDate(tx.transactionDate),
               'व्हाउचर क्र.': tx.voucherNo || '-',
               'तपशील': formatSafeFdNarration(tx.narration, tx.transactionType, tx.voucherNo, tx.accountNo, tx.legacyAccountNumber),
-              'नावे रक्कम (Dr ₹)': tx.debit > 0 ? tx.debit : 0,
-              'जमा रक्कम (Cr ₹)': tx.credit > 0 ? tx.credit : 0,
+              'मुद्दल नावे (Dr ₹)': c.principalDr,
+              'मुद्दल जमा (Cr ₹)': c.principalCr,
+              'व्याज पोस्टिंग / जमा (₹)': c.interestPosted,
+              'व्याज अदा / MIS वर्ग (₹)': c.interestPaid,
               'शिल्लक रक्कम (Balance ₹)': tx.balance
             });
           });
@@ -1346,9 +1422,11 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
             'CIF क्र.': '',
             'व्यवहार तारीख': '',
             'व्हाउचर क्र.': '',
-            'तपशील': 'ठेव प्रकार एकूण नावे / जमा / अंतिम शिल्लक',
-            'नावे रक्कम (Dr ₹)': grp.consolidated.periodTotalDebit,
-            'जमा रक्कम (Cr ₹)': grp.consolidated.periodTotalCredit,
+            'तपशील': 'ठेव प्रकार एकूण मुद्दल / व्याज / अंतिम शिल्लक',
+            'मुद्दल नावे (Dr ₹)': grpPDr,
+            'मुद्दल जमा (Cr ₹)': grpPCr,
+            'व्याज पोस्टिंग / जमा (₹)': grpIPost,
+            'व्याज अदा / MIS वर्ग (₹)': grpIPaid,
             'शिल्लक रक्कम (Balance ₹)': grp.consolidated.closingBalance
           });
         });
@@ -1380,16 +1458,20 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
                   ...baseAccCols,
                   'व्हाउचर क्र.': 'B/F',
                   'तपशील': 'मागील मुद्दल शिल्लक (Opening Principal B/F)',
-                  'नावे रक्कम (Dr ₹)': 0,
-                  'जमा रक्कम (Cr ₹)': 0,
+                  'मुद्दल नावे (Dr ₹)': 0,
+                  'मुद्दल जमा (Cr ₹)': 0,
+                  'व्याज पोस्टिंग / जमा (₹)': 0,
+                  'व्याज अदा / MIS वर्ग (₹)': 0,
                   'शिल्लक रक्कम (Balance ₹)': accBf.op
                 });
                 rows.push({
                   ...baseAccCols,
                   'व्हाउचर क्र.': 'B/F-INT',
                   'तपशील': `मागील व्याज पोस्टिंग शिल्लक (Opening Interest B/F: + ₹ ${fmtCurrency(accBf.oi)})`,
-                  'नावे रक्कम (Dr ₹)': 0,
-                  'जमा रक्कम (Cr ₹)': 0,
+                  'मुद्दल नावे (Dr ₹)': 0,
+                  'मुद्दल जमा (Cr ₹)': 0,
+                  'व्याज पोस्टिंग / जमा (₹)': accBf.oi,
+                  'व्याज अदा / MIS वर्ग (₹)': 0,
                   'शिल्लक रक्कम (Balance ₹)': accBf.ob
                 });
               } else {
@@ -1397,14 +1479,22 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
                   ...baseAccCols,
                   'व्हाउचर क्र.': 'B/F',
                   'तपशील': 'आरंभिक शिल्लक (Opening Balance Brought Forward)',
-                  'नावे रक्कम (Dr ₹)': 0,
-                  'जमा रक्कम (Cr ₹)': 0,
+                  'मुद्दल नावे (Dr ₹)': 0,
+                  'मुद्दल जमा (Cr ₹)': 0,
+                  'व्याज पोस्टिंग / जमा (₹)': 0,
+                  'व्याज अदा / MIS वर्ग (₹)': 0,
                   'शिल्लक रक्कम (Balance ₹)': accBf.ob
                 });
               }
             }
 
+            let accPDr = 0, accPCr = 0, accIPost = 0, accIPaid = 0;
             acc.transactions.forEach((tx) => {
+              const c = classifyFdLedgerTxAmounts(tx);
+              accPDr += c.principalDr;
+              accPCr += c.principalCr;
+              accIPost += c.interestPosted;
+              accIPaid += c.interestPaid;
               rows.push({
                 'ठेव प्रकार': acc.schemeName,
                 'FD पावती क्र.': acc.accountNo,
@@ -1419,8 +1509,10 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
                 'व्यवहार तारीख': formatDisplayDate(tx.transactionDate),
                 'व्हाउचर क्र.': tx.voucherNo || '-',
                 'तपशील': formatSafeFdNarration(tx.narration, tx.transactionType, tx.voucherNo, acc.accountNo, acc.legacyAccountNumber),
-                'नावे रक्कम (Dr ₹)': tx.debit > 0 ? tx.debit : 0,
-                'जमा रक्कम (Cr ₹)': tx.credit > 0 ? tx.credit : 0,
+                'मुद्दल नावे (Dr ₹)': c.principalDr,
+                'मुद्दल जमा (Cr ₹)': c.principalCr,
+                'व्याज पोस्टिंग / जमा (₹)': c.interestPosted,
+                'व्याज अदा / MIS वर्ग (₹)': c.interestPaid,
                 'शिल्लक रक्कम (Balance ₹)': tx.balance
               });
             });
@@ -1438,9 +1530,11 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
               'तारण बोजा': '',
               'व्यवहार तारीख': '',
               'व्हाउचर क्र.': '',
-              'तपशील': 'खाते एकूण नावे / जमा / अखेर शिल्लक',
-              'नावे रक्कम (Dr ₹)': acc.periodTotalDebit ?? acc.transactions.reduce((s, t) => s + (t.debit || 0), 0),
-              'जमा रक्कम (Cr ₹)': acc.periodTotalCredit ?? acc.transactions.reduce((s, t) => s + (t.credit || 0), 0),
+              'तपशील': 'खाते एकूण मुद्दल / व्याज / अखेर शिल्लक',
+              'मुद्दल नावे (Dr ₹)': accPDr,
+              'मुद्दल जमा (Cr ₹)': accPCr,
+              'व्याज पोस्टिंग / जमा (₹)': accIPost,
+              'व्याज अदा / MIS वर्ग (₹)': accIPaid,
               'शिल्लक रक्कम (Balance ₹)': acc.closingBalance ?? (acc.transactions[acc.transactions.length - 1]?.balance ?? acc.depositAmount)
             });
           });
@@ -2800,7 +2894,7 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
       signatureTier={signatureTier}
       signatureTitles={signatureTitles}
       onExportExcel={handleExportExcel}
-      extraToolbarControls={extraToolbarControls}
+      toolbarSecondRow={extraToolbarControls}
       isLoading={loading}
       hasData={getHasData()}
       preparedBy={user?.username || 'Admin'}
@@ -3198,19 +3292,34 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
                             </div>
                           </div>
 
-                          {/* Consolidated Chronological Ledger Table */}
+                          {/* Consolidated Chronological Ledger Table (Landscape with Separate Principal & Interest Columns) */}
                           <div className="overflow-x-auto">
-                            <table className="cbs-table w-full border-collapse border border-slate-900 text-xs">
+                            {(() => {
+                              const consTotals = grp.consolidated.transactions.reduce(
+                                (accTot, tx) => {
+                                  const c = classifyFdLedgerTxAmounts(tx);
+                                  accTot.principalDr += c.principalDr;
+                                  accTot.principalCr += c.principalCr;
+                                  accTot.interestPosted += c.interestPosted;
+                                  accTot.interestPaid += c.interestPaid;
+                                  return accTot;
+                                },
+                                { principalDr: 0, principalCr: 0, interestPosted: 0, interestPaid: 0 }
+                              );
+                              return (
+                            <table className="cbs-table cbs-single-row-table w-full border-collapse border border-slate-900 text-[10.5px] leading-tight">
                               <thead>
-                                <tr className="bg-slate-100 text-slate-900 font-bold border-b border-slate-900 text-center">
-                                  <th className="border border-slate-900 py-1.5 px-1 w-[4%]">#</th>
-                                  <th className="border border-slate-900 py-1.5 px-2 w-[10%]">दिनांक</th>
-                                  <th className="border border-slate-900 py-1.5 px-2 w-[16%] text-left">FD पावती (जुनी)</th>
-                                  <th className="border border-slate-900 py-1.5 px-2 w-[12%]">व्हाउचर क्र.</th>
-                                  <th className="border border-slate-900 py-1.5 px-2 w-[24%] text-left">तपशील (Narration)</th>
-                                  <th className="border border-slate-900 py-1.5 px-2 w-[11%] text-right text-rose-900 bg-rose-50/50">नावे Dr (₹)</th>
-                                  <th className="border border-slate-900 py-1.5 px-2 w-[11%] text-right text-emerald-900 bg-emerald-50/50">जमा Cr (₹)</th>
-                                  <th className="border border-slate-900 py-1.5 px-2 w-[12%] text-right text-slate-950 bg-slate-100">एकत्रित शिल्लक (₹)</th>
+                                <tr className="bg-slate-100 text-slate-900 font-bold border-b border-slate-900 text-center whitespace-nowrap">
+                                  <th className="border border-slate-900 py-1 px-1">#</th>
+                                  <th className="border border-slate-900 py-1 px-1.5">दिनांक</th>
+                                  <th className="border border-slate-900 py-1 px-1.5 text-left">FD पावती (जुनी)</th>
+                                  <th className="border border-slate-900 py-1 px-1.5">व्हाउचर क्र.</th>
+                                  <th className="border border-slate-900 py-1 px-1.5 text-left">तपशील (Narration)</th>
+                                  <th className="border border-slate-900 py-1 px-1.5 text-right text-rose-900 bg-rose-50/50">मुद्दल नावे Dr (₹)</th>
+                                  <th className="border border-slate-900 py-1 px-1.5 text-right text-emerald-900 bg-emerald-50/50">मुद्दल जमा Cr (₹)</th>
+                                  <th className="border border-slate-900 py-1 px-1.5 text-right text-teal-900 bg-teal-50/60">व्याज पोस्टिंग (₹)</th>
+                                  <th className="border border-slate-900 py-1 px-1.5 text-right text-amber-950 bg-amber-50/60">व्याज अदा / MIS (₹)</th>
+                                  <th className="border border-slate-900 py-1 px-1.5 text-right text-slate-950 bg-slate-100">शिल्लक (₹)</th>
                                 </tr>
                               </thead>
                               <tbody>
@@ -3226,15 +3335,17 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
                                     return (
                                       <tr className="bg-slate-100/90 font-bold text-slate-800 text-[11px] italic">
                                         <td className="border border-slate-900 py-1 px-1 text-center font-mono text-slate-500">-</td>
-                                        <td className="border border-slate-900 py-1 px-2 text-center font-mono">{bfDateStr}</td>
-                                        <td className="border border-slate-900 py-1 px-2 font-mono text-slate-600">{grp.consolidated.accountsCount} खाती</td>
-                                        <td className="border border-slate-900 py-1 px-2 text-center font-mono text-slate-500">-</td>
+                                        <td className="border border-slate-900 py-1 px-1.5 text-center font-mono">{bfDateStr}</td>
+                                        <td className="border border-slate-900 py-1 px-1.5 font-mono text-slate-600">{grp.consolidated.accountsCount} खाती</td>
+                                        <td className="border border-slate-900 py-1 px-1.5 text-center font-mono text-slate-500">-</td>
                                         <td className="border border-slate-900 py-1 px-2 font-semibold text-slate-700">
                                           एकत्रित मागील शिल्लक (Consolidated Opening B/F)
                                         </td>
-                                        <td className="border border-slate-900 py-1 px-2 text-right font-mono text-slate-400">-</td>
-                                        <td className="border border-slate-900 py-1 px-2 text-right font-mono text-slate-400">-</td>
-                                        <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-slate-950 bg-slate-200/60">
+                                        <td className="border border-slate-900 py-1 px-1.5 text-right font-mono text-slate-400">-</td>
+                                        <td className="border border-slate-900 py-1 px-1.5 text-right font-mono text-slate-400">-</td>
+                                        <td className="border border-slate-900 py-1 px-1.5 text-right font-mono text-slate-400">-</td>
+                                        <td className="border border-slate-900 py-1 px-1.5 text-right font-mono text-slate-400">-</td>
+                                        <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-bold text-slate-950 bg-slate-200/60">
                                           ₹ {fmtCurrency(consBf.ob)}
                                         </td>
                                       </tr>
@@ -3244,32 +3355,35 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
                                     <>
                                       <tr className="bg-slate-100/90 font-bold text-slate-800 text-[11px] italic">
                                         <td className="border border-slate-900 py-1 px-1 text-center font-mono text-slate-500">-</td>
-                                        <td className="border border-slate-900 py-1 px-2 text-center font-mono">{bfDateStr}</td>
-                                        <td className="border border-slate-900 py-1 px-2 font-mono text-slate-600">{grp.consolidated.accountsCount} खाती</td>
-                                        <td className="border border-slate-900 py-1 px-2 text-center font-mono text-slate-500">-</td>
+                                        <td className="border border-slate-900 py-1 px-1.5 text-center font-mono">{bfDateStr}</td>
+                                        <td className="border border-slate-900 py-1 px-1.5 font-mono text-slate-600">{grp.consolidated.accountsCount} खाती</td>
+                                        <td className="border border-slate-900 py-1 px-1.5 text-center font-mono text-slate-500">-</td>
                                         <td className="border border-slate-900 py-1 px-2 font-semibold text-slate-800">
                                           एकत्रित मागील मुद्दल शिल्लक (Opening Principal B/F)
                                         </td>
-                                        <td className="border border-slate-900 py-1 px-2 text-right font-mono text-slate-400">-</td>
-                                        <td className="border border-slate-900 py-1 px-2 text-right font-mono text-slate-400">-</td>
-                                        <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-slate-950 bg-slate-200/60">
+                                        <td className="border border-slate-900 py-1 px-1.5 text-right font-mono text-slate-400">-</td>
+                                        <td className="border border-slate-900 py-1 px-1.5 text-right font-mono text-slate-400">-</td>
+                                        <td className="border border-slate-900 py-1 px-1.5 text-right font-mono text-slate-400">-</td>
+                                        <td className="border border-slate-900 py-1 px-1.5 text-right font-mono text-slate-400">-</td>
+                                        <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-bold text-slate-950 bg-slate-200/60">
                                           ₹ {fmtCurrency(consBf.op)}
                                         </td>
                                       </tr>
-                                      <tr className="bg-emerald-50/60 font-bold text-slate-800 text-[11px]">
+                                      <tr className="bg-teal-50/50 font-bold text-slate-800 text-[11px]">
                                         <td className="border border-slate-900 py-1 px-1 text-center font-mono text-slate-500">-</td>
-                                        <td className="border border-slate-900 py-1 px-2 text-center font-mono">{bfDateStr}</td>
-                                        <td className="border border-slate-900 py-1 px-2 font-mono text-slate-600">{grp.consolidated.accountsCount} खाती</td>
-                                        <td className="border border-slate-900 py-1 px-2 text-center font-mono text-slate-500">-</td>
-                                        <td className="border border-slate-900 py-1 px-2 font-semibold text-emerald-900">
+                                        <td className="border border-slate-900 py-1 px-1.5 text-center font-mono">{bfDateStr}</td>
+                                        <td className="border border-slate-900 py-1 px-1.5 font-mono text-slate-600">{grp.consolidated.accountsCount} खाती</td>
+                                        <td className="border border-slate-900 py-1 px-1.5 text-center font-mono text-slate-500">-</td>
+                                        <td className="border border-slate-900 py-1 px-2 font-semibold text-teal-900">
                                           एकत्रित मागील व्याज पोस्टिंग शिल्लक (Opening Interest B/F)
-                                          <span className="ml-1.5 inline-block px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-900 border border-emerald-300 font-mono text-[10px]">
-                                            + ₹ {fmtCurrency(consBf.oi)}
-                                          </span>
                                         </td>
-                                        <td className="border border-slate-900 py-1 px-2 text-right font-mono text-slate-400">-</td>
-                                        <td className="border border-slate-900 py-1 px-2 text-right font-mono text-slate-400">-</td>
-                                        <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-slate-950 bg-emerald-100/50">
+                                        <td className="border border-slate-900 py-1 px-1.5 text-right font-mono text-slate-400">-</td>
+                                        <td className="border border-slate-900 py-1 px-1.5 text-right font-mono text-slate-400">-</td>
+                                        <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-bold text-teal-800 bg-teal-50/70">
+                                          ₹ {fmtCurrency(consBf.oi)}
+                                        </td>
+                                        <td className="border border-slate-900 py-1 px-1.5 text-right font-mono text-slate-400">-</td>
+                                        <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-bold text-slate-950 bg-teal-100/40">
                                           ₹ {fmtCurrency(consBf.ob)}
                                         </td>
                                       </tr>
@@ -3278,26 +3392,29 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
                                 })()}
                                 {grp.consolidated.transactions.length > 0 ? (
                                   grp.consolidated.transactions.map((tx, tIdx) => {
-                                    const isDebit = Number(tx.debit || 0) > 0;
-                                    const isCredit = Number(tx.credit || 0) > 0;
+                                    const c = classifyFdLedgerTxAmounts(tx);
+                                    const isDebit = c.rawDr > 0;
                                     return (
-                                      <tr key={`${tx.fdTransactionID}-${tx.fdAccountID}-${tIdx}`} className="text-[11px] hover:bg-slate-50">
-                                        <td className="border border-slate-900 py-1 px-1 text-center font-mono text-slate-600">{tIdx + 1}</td>
-                                        <td className="border border-slate-900 py-1 px-2 text-center font-mono">{formatDisplayDate(tx.transactionDate)}</td>
-                                        <td className="border border-slate-900 py-1 px-2 font-mono text-[10px]">
-                                          <div className="font-bold text-primary">{tx.accountNo || '-'}</div>
+                                      <tr key={`${tx.fdTransactionID}-${tx.fdAccountID}-${tIdx}`} className="text-[10.5px] leading-tight hover:bg-slate-50">
+                                        <td className="border border-slate-900 py-0.5 px-1 text-center font-mono text-slate-600 whitespace-nowrap">{tIdx + 1}</td>
+                                        <td className="border border-slate-900 py-0.5 px-1.5 text-center font-mono whitespace-nowrap">{formatDisplayDate(tx.transactionDate)}</td>
+                                        <td
+                                          className="border border-slate-900 py-0.5 px-1.5 font-mono text-[10px] whitespace-nowrap max-w-[175px] truncate"
+                                          title={`${tx.accountNo || '-'}${tx.legacyAccountNumber ? ` (जुनी: ${tx.legacyAccountNumber})` : ''}${customerLedger.isAllCustomers && tx.customerName ? ` - ${tx.customerName}` : ''}`}
+                                        >
+                                          <span className="font-bold text-primary">{tx.accountNo || '-'}</span>
                                           {tx.legacyAccountNumber && (
-                                            <span className="text-amber-800 font-semibold">जुनी: {tx.legacyAccountNumber}</span>
+                                            <span className="ml-1 text-amber-800 font-semibold">({tx.legacyAccountNumber})</span>
                                           )}
                                           {customerLedger.isAllCustomers && tx.customerName && (
-                                            <div className="font-sans text-[9.5px] text-slate-600 truncate">{tx.customerName}</div>
+                                            <span className="ml-1 font-sans text-[9.5px] text-slate-600">{tx.customerName}</span>
                                           )}
                                         </td>
-                                        <td className="border border-slate-900 py-1 px-2 text-center font-mono font-semibold text-[#5A1A14]">
-                                          <div>{tx.voucherNo || '-'}</div>
+                                        <td className="border border-slate-900 py-0.5 px-1.5 text-center font-mono font-semibold text-[#5A1A14] whitespace-nowrap">
+                                          <span>{tx.voucherNo || '-'}</span>
                                           {tx.passingStatus && (
                                             <span
-                                              className={`inline-block mt-0.5 px-1 py-0.2 rounded text-[8.5px] font-bold border ${
+                                              className={`ml-1 inline-block px-1 py-0 rounded text-[8.5px] font-bold border ${
                                                 tx.passingStatus === 'Pending'
                                                   ? 'bg-amber-100 text-amber-800 border-amber-300'
                                                   : 'bg-emerald-50 text-emerald-800 border-emerald-300'
@@ -3307,17 +3424,23 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
                                             </span>
                                           )}
                                         </td>
-                                        <td className="border border-slate-900 py-1 px-2">
+                                        <td className="border border-slate-900 py-0.5 px-1.5 whitespace-nowrap max-w-[260px] truncate" title={formatSafeFdNarration(tx.narration, tx.transactionType, tx.voucherNo, tx.accountNo, tx.legacyAccountNumber)}>
                                           <span>{formatSafeFdNarration(tx.narration, tx.transactionType, tx.voucherNo, tx.accountNo, tx.legacyAccountNumber)}</span>
                                           {renderFdTxTypePill(tx.transactionType, tx.voucherNo, isDebit)}
                                         </td>
-                                        <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-rose-700 bg-rose-50/20">
-                                          {isDebit ? `₹ ${fmtCurrency(tx.debit)}` : <span className="text-slate-300 font-normal">-</span>}
+                                        <td className="border border-slate-900 py-0.5 px-1.5 text-right font-mono font-bold text-rose-700 bg-rose-50/20 whitespace-nowrap">
+                                          {c.principalDr > 0 ? `₹ ${fmtCurrency(c.principalDr)}` : <span className="text-slate-300 font-normal">-</span>}
                                         </td>
-                                        <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-emerald-700 bg-emerald-50/20">
-                                          {isCredit ? `₹ ${fmtCurrency(tx.credit)}` : <span className="text-slate-300 font-normal">-</span>}
+                                        <td className="border border-slate-900 py-0.5 px-1.5 text-right font-mono font-bold text-emerald-700 bg-emerald-50/20 whitespace-nowrap">
+                                          {c.principalCr > 0 ? `₹ ${fmtCurrency(c.principalCr)}` : <span className="text-slate-300 font-normal">-</span>}
                                         </td>
-                                        <td className="border border-slate-900 py-1 px-2 text-right font-mono font-black text-slate-950 bg-slate-50/50">
+                                        <td className="border border-slate-900 py-0.5 px-1.5 text-right font-mono font-bold text-teal-800 bg-teal-50/25 whitespace-nowrap">
+                                          {c.interestPosted > 0 ? `₹ ${fmtCurrency(c.interestPosted)}` : <span className="text-slate-300 font-normal">-</span>}
+                                        </td>
+                                        <td className="border border-slate-900 py-0.5 px-1.5 text-right font-mono font-bold text-amber-900 bg-amber-50/30 whitespace-nowrap">
+                                          {c.interestPaid > 0 ? `₹ ${fmtCurrency(c.interestPaid)}` : <span className="text-slate-300 font-normal">-</span>}
+                                        </td>
+                                        <td className="border border-slate-900 py-0.5 px-1.5 text-right font-mono font-black text-slate-950 bg-slate-50/50 whitespace-nowrap">
                                           ₹ {fmtCurrency(tx.balance)}
                                         </td>
                                       </tr>
@@ -3325,7 +3448,7 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
                                   })
                                 ) : (
                                   <tr>
-                                    <td colSpan={8} className="border border-slate-900 p-4 text-center text-slate-500 italic">
+                                    <td colSpan={10} className="border border-slate-900 p-4 text-center text-slate-500 italic">
                                       निवडलेल्या कालावधीत कोणतेही व्यवहार उपलब्ध नाहीत.
                                     </td>
                                   </tr>
@@ -3336,28 +3459,31 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
                                   <td colSpan={5} className="border border-slate-900 py-1.5 px-3 text-right uppercase tracking-wider">
                                     एकत्रित कालावधी बेरीज ({grp.schemeName}):
                                   </td>
-                                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-bold text-rose-900 bg-rose-100/60">
-                                    ₹ {fmtCurrency(grp.consolidated.periodTotalDebit)}
+                                  <td className="border border-slate-900 py-1.5 px-1.5 text-right font-mono font-bold text-rose-900 bg-rose-100/60 whitespace-nowrap">
+                                    ₹ {fmtCurrency(consTotals.principalDr)}
                                   </td>
-                                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-bold text-emerald-900 bg-emerald-100/60">
-                                    ₹ {fmtCurrency(grp.consolidated.periodTotalCredit)}
+                                  <td className="border border-slate-900 py-1.5 px-1.5 text-right font-mono font-bold text-emerald-900 bg-emerald-100/60 whitespace-nowrap">
+                                    ₹ {fmtCurrency(consTotals.principalCr)}
                                   </td>
-                                  <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-[#4A1410] bg-amber-100/60">
+                                  <td className="border border-slate-900 py-1.5 px-1.5 text-right font-mono font-bold text-teal-900 bg-teal-100/60 whitespace-nowrap">
+                                    ₹ {fmtCurrency(consTotals.interestPosted)}
+                                  </td>
+                                  <td className="border border-slate-900 py-1.5 px-1.5 text-right font-mono font-bold text-amber-950 bg-amber-100/70 whitespace-nowrap">
+                                    ₹ {fmtCurrency(consTotals.interestPaid)}
+                                  </td>
+                                  <td className="border border-slate-900 py-1.5 px-1.5 text-right font-mono font-black text-[#4A1410] bg-amber-100/60 whitespace-nowrap">
                                     ₹ {fmtCurrency(grp.consolidated.closingBalance)}
                                   </td>
                                 </tr>
                                 <tr className="bg-slate-50 text-[10px] text-slate-700 border-t border-slate-300">
-                                  <td colSpan={8} className="py-1 px-3 border border-slate-900">
+                                  <td colSpan={10} className="py-1 px-3 border border-slate-900">
                                     {(() => {
                                       const consBf = resolveOpeningBreakdown(
                                         grp.consolidated.openingBalance,
                                         grp.consolidated.openingPrincipalBalance,
                                         grp.consolidated.openingInterestBalance
                                       );
-                                      const consCr = Number(grp.consolidated.periodTotalCredit ?? 0);
-                                      const consDr = Number(grp.consolidated.periodTotalDebit ?? 0);
                                       const consClose = Number(grp.consolidated.closingBalance ?? 0);
-                                      const consDirectMisAdj = Math.round((consClose - (consBf.ob + consCr - consDr)) * 100) / 100;
                                       return (
                                         <>
                                           <span className="font-semibold text-slate-900">ऑडिट ताळमेळ (Consolidated Balance Equation): </span>
@@ -3365,11 +3491,16 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
                                           {consBf.hasSplit && (
                                             <span className="text-slate-600 ml-1">(मुद्दल: ₹ {fmtCurrency(consBf.op)} + व्याज: ₹ {fmtCurrency(consBf.oi)})</span>
                                           )}
-                                          {' '}+ एकूण जमा (Cr): <span className="font-mono font-bold text-emerald-700">₹ {fmtCurrency(consCr)}</span>
-                                          {' '}- एकूण नावे (Dr): <span className="font-mono font-bold text-rose-700">₹ {fmtCurrency(consDr)}</span>
-                                          {consDirectMisAdj >= 0.01 && (
+                                          {' '}+ मुद्दल जमा: <span className="font-mono font-bold text-emerald-700">₹ {fmtCurrency(consTotals.principalCr)}</span>
+                                          {' '}- मुद्दल नावे: <span className="font-mono font-bold text-rose-700">₹ {fmtCurrency(consTotals.principalDr)}</span>
+                                          {consTotals.interestPosted > 0 && (
+                                            <span className="text-teal-800 font-semibold ml-1">
+                                              | व्याज पोस्टिंग: ₹ {fmtCurrency(consTotals.interestPosted)}
+                                            </span>
+                                          )}
+                                          {consTotals.interestPaid > 0 && (
                                             <span className="text-amber-900 font-semibold ml-1">
-                                              (मासिक व्याज वर्ग: ₹ {fmtCurrency(consDirectMisAdj)} — मुद्दल अबाधित)
+                                              | व्याज अदा / MIS वर्ग: ₹ {fmtCurrency(consTotals.interestPaid)}
                                             </span>
                                           )}
                                           {' '}={' '}
@@ -3383,6 +3514,8 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
                                 </tr>
                               </tfoot>
                             </table>
+                              );
+                            })()}
                           </div>
                         </div>
                       ) : (
@@ -3403,6 +3536,14 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
                                   <span className="text-[11px] font-semibold text-slate-700 bg-white px-2 py-0.5 rounded border border-slate-300">
                                     {acc.schemeName}
                                   </span>
+                                  {(acc.renewalCount || 0) > 0 && (
+                                    <span
+                                      className="text-[10px] font-bold text-indigo-900 bg-indigo-50 border border-indigo-300 px-1.5 py-0.5 rounded"
+                                      title="समान पावती क्रमांकावर नूतनीकरण झालेली अखंड खातावणी"
+                                    >
+                                      नूतनीकरण: {acc.renewalCount} {acc.originalOpeningDate ? `(मूळ दि. ${formatDisplayDate(acc.originalOpeningDate)})` : ''}
+                                    </span>
+                                  )}
                                   {customerLedger.isAllCustomers && acc.customerName && (
                                     <span className="text-[11px] font-bold text-slate-900 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded">
                                       खातेदार: {acc.customerName} {acc.cifNo ? `(${acc.cifNo})` : ''}
@@ -3484,23 +3625,42 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
                                 </div>
                               )}
 
-                              {/* Double-Entry Ledger Table */}
+                              {/* Double-Entry Ledger Table (Landscape with Separate Principal & Interest Columns) */}
                               <div className="overflow-x-auto">
-                                <table className="cbs-table w-full border-collapse border border-slate-900 text-xs">
+                                {(() => {
+                                  const accTotals = (acc.transactions || []).reduce(
+                                    (accTot, tx) => {
+                                      const c = classifyFdLedgerTxAmounts(tx);
+                                      accTot.principalDr += c.principalDr;
+                                      accTot.principalCr += c.principalCr;
+                                      accTot.interestPosted += c.interestPosted;
+                                      accTot.interestPaid += c.interestPaid;
+                                      return accTot;
+                                    },
+                                    { principalDr: 0, principalCr: 0, interestPosted: 0, interestPaid: 0 }
+                                  );
+                                  return (
+                                <table className="cbs-table cbs-single-row-table w-full border-collapse border border-slate-900 text-[10.5px] leading-tight">
                                   <thead>
-                                    <tr className="bg-slate-100 text-slate-900 font-bold border-b border-slate-900 text-center">
-                                      <th className="border border-slate-900 py-1.5 px-1 w-[4%]">#</th>
-                                      <th className="border border-slate-900 py-1.5 px-2 w-[11%]">दिनांक</th>
-                                      <th className="border border-slate-900 py-1.5 px-2 w-[13%]">व्हाउचर क्र.</th>
-                                      <th className="border border-slate-900 py-1.5 px-2 w-[34%] text-left">तपशील (Narration / Details)</th>
-                                      <th className="border border-slate-900 py-1.5 px-2 w-[12%] text-right text-rose-900 bg-rose-50/50">
-                                        नावे रक्कम Dr (₹)
+                                    <tr className="bg-slate-100 text-slate-900 font-bold border-b border-slate-900 text-center whitespace-nowrap">
+                                      <th className="border border-slate-900 py-1 px-1">#</th>
+                                      <th className="border border-slate-900 py-1 px-1.5">दिनांक</th>
+                                      <th className="border border-slate-900 py-1 px-1.5">व्हाउचर क्र.</th>
+                                      <th className="border border-slate-900 py-1 px-1.5 text-left">तपशील (Narration / Details)</th>
+                                      <th className="border border-slate-900 py-1 px-1.5 text-right text-rose-900 bg-rose-50/50">
+                                        मुद्दल नावे Dr (₹)
                                       </th>
-                                      <th className="border border-slate-900 py-1.5 px-2 w-[12%] text-right text-emerald-900 bg-emerald-50/50">
-                                        जमा रक्कम Cr (₹)
+                                      <th className="border border-slate-900 py-1 px-1.5 text-right text-emerald-900 bg-emerald-50/50">
+                                        मुद्दल जमा Cr (₹)
                                       </th>
-                                      <th className="border border-slate-900 py-1.5 px-2 w-[14%] text-right text-slate-950 bg-slate-100">
-                                        शिल्लक रक्कम (₹)
+                                      <th className="border border-slate-900 py-1 px-1.5 text-right text-teal-900 bg-teal-50/60">
+                                        व्याज पोस्टिंग (₹)
+                                      </th>
+                                      <th className="border border-slate-900 py-1 px-1.5 text-right text-amber-950 bg-amber-50/60">
+                                        व्याज अदा / MIS (₹)
+                                      </th>
+                                      <th className="border border-slate-900 py-1 px-1.5 text-right text-slate-950 bg-slate-100">
+                                        शिल्लक (₹)
                                       </th>
                                     </tr>
                                   </thead>
@@ -3520,14 +3680,16 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
                                         return (
                                           <tr className="bg-slate-100/90 font-bold text-slate-800 text-[11px] italic">
                                             <td className="border border-slate-900 py-1 px-1 text-center font-mono text-slate-500">-</td>
-                                            <td className="border border-slate-900 py-1 px-2 text-center font-mono">{accBfDate}</td>
-                                            <td className="border border-slate-900 py-1 px-2 text-center font-mono text-slate-500">-</td>
+                                            <td className="border border-slate-900 py-1 px-1.5 text-center font-mono">{accBfDate}</td>
+                                            <td className="border border-slate-900 py-1 px-1.5 text-center font-mono text-slate-500">-</td>
                                             <td className="border border-slate-900 py-1 px-2 font-semibold text-slate-700">
                                               मागील शिल्लक (Opening Balance B/F)
                                             </td>
-                                            <td className="border border-slate-900 py-1 px-2 text-right font-mono text-slate-400">-</td>
-                                            <td className="border border-slate-900 py-1 px-2 text-right font-mono text-slate-400">-</td>
-                                            <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-slate-950 bg-slate-200/60">
+                                            <td className="border border-slate-900 py-1 px-1.5 text-right font-mono text-slate-400">-</td>
+                                            <td className="border border-slate-900 py-1 px-1.5 text-right font-mono text-slate-400">-</td>
+                                            <td className="border border-slate-900 py-1 px-1.5 text-right font-mono text-slate-400">-</td>
+                                            <td className="border border-slate-900 py-1 px-1.5 text-right font-mono text-slate-400">-</td>
+                                            <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-bold text-slate-950 bg-slate-200/60">
                                               ₹ {fmtCurrency(accBf.ob)}
                                             </td>
                                           </tr>
@@ -3538,30 +3700,33 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
                                         <>
                                           <tr className="bg-slate-100/90 font-bold text-slate-800 text-[11px] italic">
                                             <td className="border border-slate-900 py-1 px-1 text-center font-mono text-slate-500">-</td>
-                                            <td className="border border-slate-900 py-1 px-2 text-center font-mono">{accBfDate}</td>
-                                            <td className="border border-slate-900 py-1 px-2 text-center font-mono text-slate-500">-</td>
+                                            <td className="border border-slate-900 py-1 px-1.5 text-center font-mono">{accBfDate}</td>
+                                            <td className="border border-slate-900 py-1 px-1.5 text-center font-mono text-slate-500">-</td>
                                             <td className="border border-slate-900 py-1 px-2 font-semibold text-slate-800">
                                               मागील मुद्दल शिल्लक (Opening Principal B/F)
                                             </td>
-                                            <td className="border border-slate-900 py-1 px-2 text-right font-mono text-slate-400">-</td>
-                                            <td className="border border-slate-900 py-1 px-2 text-right font-mono text-slate-400">-</td>
-                                            <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-slate-950 bg-slate-200/60">
+                                            <td className="border border-slate-900 py-1 px-1.5 text-right font-mono text-slate-400">-</td>
+                                            <td className="border border-slate-900 py-1 px-1.5 text-right font-mono text-slate-400">-</td>
+                                            <td className="border border-slate-900 py-1 px-1.5 text-right font-mono text-slate-400">-</td>
+                                            <td className="border border-slate-900 py-1 px-1.5 text-right font-mono text-slate-400">-</td>
+                                            <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-bold text-slate-950 bg-slate-200/60">
                                               ₹ {fmtCurrency(accBf.op)}
                                             </td>
                                           </tr>
-                                          <tr className="bg-emerald-50/60 font-bold text-slate-800 text-[11px]">
+                                          <tr className="bg-teal-50/50 font-bold text-slate-800 text-[11px]">
                                             <td className="border border-slate-900 py-1 px-1 text-center font-mono text-slate-500">-</td>
-                                            <td className="border border-slate-900 py-1 px-2 text-center font-mono">{accBfDate}</td>
-                                            <td className="border border-slate-900 py-1 px-2 text-center font-mono text-slate-500">-</td>
-                                            <td className="border border-slate-900 py-1 px-2 font-semibold text-emerald-900">
+                                            <td className="border border-slate-900 py-1 px-1.5 text-center font-mono">{accBfDate}</td>
+                                            <td className="border border-slate-900 py-1 px-1.5 text-center font-mono text-slate-500">-</td>
+                                            <td className="border border-slate-900 py-1 px-2 font-semibold text-teal-900">
                                               मागील व्याज पोस्टिंग शिल्लक (Opening Interest B/F)
-                                              <span className="ml-1.5 inline-block px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-900 border border-emerald-300 font-mono text-[10px]">
-                                                + ₹ {fmtCurrency(accBf.oi)}
-                                              </span>
                                             </td>
-                                            <td className="border border-slate-900 py-1 px-2 text-right font-mono text-slate-400">-</td>
-                                            <td className="border border-slate-900 py-1 px-2 text-right font-mono text-slate-400">-</td>
-                                            <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-slate-950 bg-emerald-100/50">
+                                            <td className="border border-slate-900 py-1 px-1.5 text-right font-mono text-slate-400">-</td>
+                                            <td className="border border-slate-900 py-1 px-1.5 text-right font-mono text-slate-400">-</td>
+                                            <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-bold text-teal-800 bg-teal-50/70">
+                                              ₹ {fmtCurrency(accBf.oi)}
+                                            </td>
+                                            <td className="border border-slate-900 py-1 px-1.5 text-right font-mono text-slate-400">-</td>
+                                            <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-bold text-slate-950 bg-teal-100/40">
                                               ₹ {fmtCurrency(accBf.ob)}
                                             </td>
                                           </tr>
@@ -3571,45 +3736,35 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
 
                                     {acc.transactions && acc.transactions.length > 0 ? (
                                       acc.transactions.map((tx, tIdx) => {
-                                        const amt = Math.abs(Number(tx.amount || 0));
-                                        let dr = Number(tx.debit || 0);
-                                        let cr = Number(tx.credit || 0);
-
-                                        if (dr === 0 && cr === 0 && amt > 0) {
-                                          const drcr = (tx.debitCredit || '').trim();
-                                          const tt = (tx.transactionType || '').toLowerCase();
-                                          const vn = (tx.voucherNo || '').toLowerCase();
-                                          const isDr = drcr === 'Dr' || tt.includes('close') || tt.includes('payout') || tt.includes('withdraw') || tt.includes('matur') || vn.includes('preclose') || vn.includes('pmt') || vn.includes('clo');
-                                          if (isDr) {
-                                            dr = amt;
-                                          } else {
-                                            cr = amt;
-                                          }
-                                        }
-
-                                        const isDebit = dr > 0;
-                                        const isCredit = cr > 0;
-                                        const isAccrual = tx.transactionType?.toLowerCase().includes('accrual') || tx.transactionType?.toLowerCase().includes('interest');
-                                        const isClosure = tx.transactionType?.toLowerCase().includes('closure') || tx.transactionType?.toLowerCase().includes('payout') || isDebit;
+                                        const c = classifyFdLedgerTxAmounts(tx);
+                                        const isDebit = c.rawDr > 0;
+                                        const isInterestRow = c.interestPosted > 0 || c.interestPaid > 0;
+                                        const isClosure = c.principalDr > 0;
 
                                         return (
                                           <tr
                                             key={tx.fdTransactionID || tIdx}
-                                            className={`text-[11px] hover:bg-slate-50 transition-colors ${
-                                              isClosure ? 'bg-rose-50/20' : isAccrual ? 'bg-emerald-50/20' : ''
+                                            className={`text-[10.5px] leading-tight hover:bg-slate-50 transition-colors ${
+                                              isClosure
+                                                ? 'bg-rose-50/20'
+                                                : c.interestPaid > 0
+                                                ? 'bg-amber-50/20'
+                                                : isInterestRow
+                                                ? 'bg-teal-50/20'
+                                                : ''
                                             }`}
                                           >
-                                            <td className="border border-slate-900 py-1 px-1 text-center font-mono text-slate-600">
+                                            <td className="border border-slate-900 py-0.5 px-1 text-center font-mono text-slate-600 whitespace-nowrap">
                                               {tIdx + 1}
                                             </td>
-                                            <td className="border border-slate-900 py-1 px-2 text-center font-mono">
+                                            <td className="border border-slate-900 py-0.5 px-1.5 text-center font-mono whitespace-nowrap">
                                               {formatDisplayDate(tx.transactionDate)}
                                             </td>
-                                            <td className="border border-slate-900 py-1 px-2 text-center font-mono font-semibold text-[#5A1A14]">
-                                              <div>{tx.voucherNo || '-'}</div>
+                                            <td className="border border-slate-900 py-0.5 px-1.5 text-center font-mono font-semibold text-[#5A1A14] whitespace-nowrap">
+                                              <span>{tx.voucherNo || '-'}</span>
                                               {tx.passingStatus && (
                                                 <span
-                                                  className={`inline-block mt-0.5 px-1 py-0.2 rounded text-[8.5px] font-bold border ${
+                                                  className={`ml-1 inline-block px-1 py-0 rounded text-[8.5px] font-bold border ${
                                                     tx.passingStatus === 'Pending'
                                                       ? 'bg-amber-100 text-amber-800 border-amber-300'
                                                       : 'bg-emerald-50 text-emerald-800 border-emerald-300'
@@ -3619,19 +3774,28 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
                                                 </span>
                                               )}
                                             </td>
-                                            <td className="border border-slate-900 py-1 px-2">
+                                            <td
+                                              className="border border-slate-900 py-0.5 px-1.5 whitespace-nowrap max-w-[300px] truncate"
+                                              title={formatSafeFdNarration(tx.narration, tx.transactionType, tx.voucherNo, acc.accountNo, acc.legacyAccountNumber)}
+                                            >
                                               <span className="font-medium text-slate-900">
                                                 {formatSafeFdNarration(tx.narration, tx.transactionType, tx.voucherNo, acc.accountNo, acc.legacyAccountNumber)}
                                               </span>
                                               {renderFdTxTypePill(tx.transactionType, tx.voucherNo, isDebit)}
                                             </td>
-                                            <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-rose-700 bg-rose-50/20">
-                                              {isDebit ? `₹ ${fmtCurrency(dr)}` : <span className="text-slate-300 font-normal">-</span>}
+                                            <td className="border border-slate-900 py-0.5 px-1.5 text-right font-mono font-bold text-rose-700 bg-rose-50/20 whitespace-nowrap">
+                                              {c.principalDr > 0 ? `₹ ${fmtCurrency(c.principalDr)}` : <span className="text-slate-300 font-normal">-</span>}
                                             </td>
-                                            <td className="border border-slate-900 py-1 px-2 text-right font-mono font-bold text-emerald-700 bg-emerald-50/20">
-                                              {isCredit ? `₹ ${fmtCurrency(cr)}` : <span className="text-slate-300 font-normal">-</span>}
+                                            <td className="border border-slate-900 py-0.5 px-1.5 text-right font-mono font-bold text-emerald-700 bg-emerald-50/20 whitespace-nowrap">
+                                              {c.principalCr > 0 ? `₹ ${fmtCurrency(c.principalCr)}` : <span className="text-slate-300 font-normal">-</span>}
                                             </td>
-                                            <td className="border border-slate-900 py-1 px-2 text-right font-mono font-black text-slate-950 bg-slate-50/50">
+                                            <td className="border border-slate-900 py-0.5 px-1.5 text-right font-mono font-bold text-teal-800 bg-teal-50/25 whitespace-nowrap">
+                                              {c.interestPosted > 0 ? `₹ ${fmtCurrency(c.interestPosted)}` : <span className="text-slate-300 font-normal">-</span>}
+                                            </td>
+                                            <td className="border border-slate-900 py-0.5 px-1.5 text-right font-mono font-bold text-amber-900 bg-amber-50/30 whitespace-nowrap">
+                                              {c.interestPaid > 0 ? `₹ ${fmtCurrency(c.interestPaid)}` : <span className="text-slate-300 font-normal">-</span>}
+                                            </td>
+                                            <td className="border border-slate-900 py-0.5 px-1.5 text-right font-mono font-black text-slate-950 bg-slate-50/50 whitespace-nowrap">
                                               ₹ {fmtCurrency(tx.balance)}
                                             </td>
                                           </tr>
@@ -3639,7 +3803,7 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
                                       })
                                     ) : (
                                       <tr>
-                                        <td colSpan={7} className="border border-slate-900 p-4 text-center text-slate-500 italic">
+                                        <td colSpan={9} className="border border-slate-900 p-4 text-center text-slate-500 italic">
                                           निवडलेल्या कालावधीत कोणतेही खातावणी व्यवहार उपलब्ध नाहीत.
                                         </td>
                                       </tr>
@@ -3651,29 +3815,32 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
                                       <td colSpan={4} className="border border-slate-900 py-1.5 px-3 text-right uppercase tracking-wider">
                                         कालावधी एकूण बेरीज (Period Total):
                                       </td>
-                                      <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-bold text-rose-900 bg-rose-100/60">
-                                        ₹ {fmtCurrency(acc.periodTotalDebit ?? 0)}
+                                      <td className="border border-slate-900 py-1.5 px-1.5 text-right font-mono font-bold text-rose-900 bg-rose-100/60 whitespace-nowrap">
+                                        ₹ {fmtCurrency(accTotals.principalDr)}
                                       </td>
-                                      <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-bold text-emerald-900 bg-emerald-100/60">
-                                        ₹ {fmtCurrency(acc.periodTotalCredit ?? 0)}
+                                      <td className="border border-slate-900 py-1.5 px-1.5 text-right font-mono font-bold text-emerald-900 bg-emerald-100/60 whitespace-nowrap">
+                                        ₹ {fmtCurrency(accTotals.principalCr)}
                                       </td>
-                                      <td className="border border-slate-900 py-1.5 px-2 text-right font-mono font-black text-[#4A1410] bg-amber-100/60">
+                                      <td className="border border-slate-900 py-1.5 px-1.5 text-right font-mono font-bold text-teal-900 bg-teal-100/60 whitespace-nowrap">
+                                        ₹ {fmtCurrency(accTotals.interestPosted)}
+                                      </td>
+                                      <td className="border border-slate-900 py-1.5 px-1.5 text-right font-mono font-bold text-amber-950 bg-amber-100/70 whitespace-nowrap">
+                                        ₹ {fmtCurrency(accTotals.interestPaid)}
+                                      </td>
+                                      <td className="border border-slate-900 py-1.5 px-1.5 text-right font-mono font-black text-[#4A1410] bg-amber-100/60 whitespace-nowrap">
                                         ₹ {fmtCurrency(acc.closingBalance ?? (acc.transactions?.slice(-1)[0]?.balance ?? acc.depositAmount))}
                                       </td>
                                     </tr>
 
                                     <tr className="bg-slate-50 text-[10px] text-slate-700 border-t border-slate-300">
-                                      <td colSpan={7} className="py-1 px-3 border border-slate-900">
+                                      <td colSpan={9} className="py-1 px-3 border border-slate-900">
                                         {(() => {
                                           const accBf = resolveOpeningBreakdown(
                                             acc.openingBalance,
                                             acc.openingPrincipalBalance,
                                             acc.openingInterestBalance
                                           );
-                                          const accCr = Number(acc.periodTotalCredit ?? 0);
-                                          const accDr = Number(acc.periodTotalDebit ?? 0);
                                           const accClose = Number(acc.closingBalance ?? 0);
-                                          const accDirectMisAdj = Math.round((accClose - (accBf.ob + accCr - accDr)) * 100) / 100;
                                           return (
                                             <>
                                               <span className="font-semibold text-slate-900">ऑडिट ताळमेळ (Audit Balance Equation): </span>
@@ -3681,11 +3848,16 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
                                               {accBf.hasSplit && (
                                                 <span className="text-slate-600 ml-1">(मुद्दल: ₹ {fmtCurrency(accBf.op)} + व्याज: ₹ {fmtCurrency(accBf.oi)})</span>
                                               )}
-                                              {' '}+ एकूण जमा (Cr): <span className="font-mono font-bold text-emerald-700">₹ {fmtCurrency(accCr)}</span>
-                                              {' '}- एकूण नावे (Dr): <span className="font-mono font-bold text-rose-700">₹ {fmtCurrency(accDr)}</span>
-                                              {accDirectMisAdj >= 0.01 && (
+                                              {' '}+ मुद्दल जमा: <span className="font-mono font-bold text-emerald-700">₹ {fmtCurrency(accTotals.principalCr)}</span>
+                                              {' '}- मुद्दल नावे: <span className="font-mono font-bold text-rose-700">₹ {fmtCurrency(accTotals.principalDr)}</span>
+                                              {accTotals.interestPosted > 0 && (
+                                                <span className="text-teal-800 font-semibold ml-1">
+                                                  | व्याज पोस्टिंग: ₹ {fmtCurrency(accTotals.interestPosted)}
+                                                </span>
+                                              )}
+                                              {accTotals.interestPaid > 0 && (
                                                 <span className="text-amber-900 font-semibold ml-1">
-                                                  (मासिक व्याज वर्ग: ₹ {fmtCurrency(accDirectMisAdj)} — मुद्दल अबाधित)
+                                                  | व्याज अदा / MIS वर्ग: ₹ {fmtCurrency(accTotals.interestPaid)}
                                                 </span>
                                               )}
                                               {' '}={' '}
@@ -3699,6 +3871,8 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
                                     </tr>
                                   </tfoot>
                                 </table>
+                                  );
+                                })()}
                               </div>
                             </div>
                           ))}

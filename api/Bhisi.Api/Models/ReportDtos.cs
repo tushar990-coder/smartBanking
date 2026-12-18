@@ -1151,6 +1151,8 @@ namespace Bhisi.Api.Models
         public decimal PeriodTotalDebit { get; set; }
         public decimal PeriodTotalCredit { get; set; }
         public decimal ClosingBalance { get; set; }
+        public int RenewalCount { get; set; }
+        public string? OriginalOpeningDate { get; set; }
         public List<FdLedgerTxDto> Transactions { get; set; } = new();
     }
 
@@ -1165,6 +1167,8 @@ namespace Bhisi.Api.Models
         public decimal PeriodTotalDebit { get; set; }
         public decimal PeriodTotalCredit { get; set; }
         public decimal ClosingBalance { get; set; }
+        public int RenewalCount { get; set; }
+        public string? OriginalOpeningDate { get; set; }
         public List<FdLedgerTxDto> Transactions { get; set; } = new();
     }
 

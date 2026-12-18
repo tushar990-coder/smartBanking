@@ -457,9 +457,25 @@ namespace Bhisi.Api.Controllers
                 ?? 0;
 
             // Load existing successful payouts for this month/year to prevent duplicate payout attempts
+            // (including across same-receipt / RootFdAccountID renewal chains after retroactive renewal)
             var existingPayouts = await _context.FdMisPayouts
                 .Where(p => p.PayoutYear == req.PayoutYear && p.PayoutMonth == req.PayoutMonth && p.Status == "Success")
                 .ToListAsync();
+
+            var paidAccountIds = new HashSet<int>(existingPayouts.Select(p => p.FdAccountID));
+            var paidRootChainIds = new HashSet<int>();
+            if (paidAccountIds.Count > 0)
+            {
+                var paidRoots = await _context.FdAccounts
+                    .AsNoTracking()
+                    .Where(a => paidAccountIds.Contains(a.FdAccountID))
+                    .Select(a => new { a.FdAccountID, a.RootFdAccountID })
+                    .ToListAsync();
+                foreach (var pr in paidRoots)
+                {
+                    paidRootChainIds.Add(pr.RootFdAccountID.HasValue && pr.RootFdAccountID.Value > 0 ? pr.RootFdAccountID.Value : pr.FdAccountID);
+                }
+            }
 
             var previewList = new List<FdMisPreviewItemDto>();
             int postMaturityExcludedCount = 0;
@@ -476,7 +492,10 @@ namespace Bhisi.Api.Controllers
                     continue;
                 }
 
-                bool isAlreadyPaid = existingPayouts.Any(p => p.FdAccountID == acc.FdAccountID);
+                int accRootId = acc.RootFdAccountID.HasValue && acc.RootFdAccountID.Value > 0
+                    ? acc.RootFdAccountID.Value
+                    : acc.FdAccountID;
+                bool isAlreadyPaid = paidAccountIds.Contains(acc.FdAccountID) || paidRootChainIds.Contains(accRootId);
 
                 DateTime fromDate;
                 DateTime toDate;
@@ -846,14 +865,42 @@ namespace Bhisi.Api.Controllers
                 .Where(a => accountIds.Contains(a.FdAccountID))
                 .ToDictionaryAsync(a => a.FdAccountID);
 
-            // Double check existing payouts for idempotency
-            var alreadyPaidIds = await _context.FdMisPayouts
-                .Where(p => accountIds.Contains(p.FdAccountID) && p.PayoutYear == req.PayoutYear && p.PayoutMonth == req.PayoutMonth && p.Status == "Success")
+            // Double check existing payouts for idempotency (both direct FdAccountID and renewal RootFdAccountID chain)
+            var monthPaidAccountIds = await _context.FdMisPayouts
+                .Where(p => p.PayoutYear == req.PayoutYear && p.PayoutMonth == req.PayoutMonth && p.Status == "Success")
                 .Select(p => p.FdAccountID)
+                .Distinct()
                 .ToListAsync();
 
+            var alreadyPaidIdSet = new HashSet<int>(monthPaidAccountIds);
+            var alreadyPaidRootSet = new HashSet<int>();
+            if (monthPaidAccountIds.Count > 0)
+            {
+                var paidRoots = await _context.FdAccounts
+                    .AsNoTracking()
+                    .Where(a => monthPaidAccountIds.Contains(a.FdAccountID))
+                    .Select(a => new { a.FdAccountID, a.RootFdAccountID })
+                    .ToListAsync();
+                foreach (var pr in paidRoots)
+                {
+                    alreadyPaidRootSet.Add(pr.RootFdAccountID.HasValue && pr.RootFdAccountID.Value > 0 ? pr.RootFdAccountID.Value : pr.FdAccountID);
+                }
+            }
+
             var validItems = req.SelectedItems
-                .Where(x => !alreadyPaidIds.Contains(x.FdAccountID) && x.GrossInterest > 0)
+                .Where(x =>
+                {
+                    if (x.GrossInterest <= 0) return false;
+                    if (alreadyPaidIdSet.Contains(x.FdAccountID)) return false;
+                    if (accounts.TryGetValue(x.FdAccountID, out var accObj))
+                    {
+                        int rootId = accObj.RootFdAccountID.HasValue && accObj.RootFdAccountID.Value > 0
+                            ? accObj.RootFdAccountID.Value
+                            : accObj.FdAccountID;
+                        if (alreadyPaidRootSet.Contains(rootId)) return false;
+                    }
+                    return true;
+                })
                 .ToList();
 
             if (!validItems.Any())

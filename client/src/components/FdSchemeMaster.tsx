@@ -626,7 +626,7 @@ const FdSchemeMaster: React.FC = () => {
       'व्याज परतावा वारंवारता': s.interestPayoutFrequency || 'मुदतीअखेर',
       'किमान रक्कम (₹)': s.minimumAmount,
       'कमाल रक्कम (₹)': s.maximumAmount,
-      'ओव्हरड्यू व्याज नियम': s.allowOverdueInterest ? `अनुज्ञेय (${s.overdueInterestRate || 0}%)` : 'निरंक (बंद)',
+      'ओव्हरड्यू व्याज नियम': s.allowOverdueInterest ? `चालू (${s.overdueInterestRate || 0}%)` : 'बंद',
       'मुदत ठेव देयता खाते': s.fdLiabilityLedger?.ledgerName || 'डिफॉल्ट',
       'स्थिती': s.isActive ? 'सक्रिय' : 'बंद'
     }));
@@ -1466,10 +1466,10 @@ const FdSchemeMaster: React.FC = () => {
               />
               <div>
                 <span className="text-xs font-bold text-gray-900 block">
-                  या ठेव योजनेवर मुदतपूर्तीनंतर ओव्हरड्यू व्याज अनुज्ञेय आहे (Allow Post-Maturity Overdue Interest)
+                  ठेवीची मुदत संपल्यानंतर जादा दिवसांचे व्याज द्यायचे आहे का? (Allow Overdue Interest)
                 </span>
                 <span className="text-[10px] text-gray-500 block mt-0.5">
-                  सदर पर्याय बंद ठेवल्यास मुदत संपल्यानंतर कितीही दिवसांनी ठेवीदार आला तरी मुदतीनंतरचे कोणतेही अतिरिक्त व्याज मिळणार नाही (ऑडिट आक्षेप टाळण्यासाठी).
+                  हा पर्याय बंद (Uncheck) ठेवल्यास ठेवीची मुदत संपल्यानंतर ठेवीदार उशिरा आला तरी मुदतीनंतरचे जादा व्याज मिळणार नाही.
                 </span>
               </div>
             </label>
@@ -1478,7 +1478,7 @@ const FdSchemeMaster: React.FC = () => {
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3 p-3 bg-white rounded border border-amber-200 animate-in fade-in duration-150">
                 <div>
                   <label className={labelClass}>
-                    मान्यताप्राप्त ओव्हरड्यू व्याजदर (% p.a.) <span className="text-red-500">*</span>
+                    मुदत संपल्यानंतरचा व्याजदर (% वार्षिक) <span className="text-red-500">*</span>
                   </label>
                   <div className="relative">
                     <input
@@ -1495,12 +1495,12 @@ const FdSchemeMaster: React.FC = () => {
                     <span className="absolute right-2.5 top-1.5 text-gray-400 font-bold text-xs">%</span>
                   </div>
                   <span className="text-[10px] text-gray-500 block mt-0.5">
-                    सामान्यतः संस्थेचा बचत ठेव दर (उदा. 3.00%).
+                    सहसा बचत खात्याचा व्याजदर (उदा. 3.00%).
                   </span>
                 </div>
 
                 <div>
-                  <label className={labelClass}>ग्रेस पिरियड दिवस (Grace Period Days)</label>
+                  <label className={labelClass}>उशिरा नूतनीकरणासाठी सवलत दिवस (Grace Days)</label>
                   <div className="relative">
                     <input
                       type="number"
@@ -1514,23 +1514,23 @@ const FdSchemeMaster: React.FC = () => {
                     <span className="absolute right-2.5 top-1.5 text-gray-400 font-bold text-[10px]">दिवस</span>
                   </div>
                   <span className="text-[10px] text-gray-500 block mt-0.5">
-                    या कालावधीत नूतनीकरण केल्यास मुदतपूर्तीपासून नूतनीकरण ग्राह्य धरता येईल.
+                    इतक्या दिवसांच्या आत नूतनीकरण केल्यास जुन्या मुदत तारखेपासूनच नूतनीकरण सुरू करता येईल.
                   </span>
                 </div>
 
                 <div>
-                  <label className={labelClass}>उशिरा नूतनीकरण डिफॉल्ट नियम (Renewal Policy)</label>
+                  <label className={labelClass}>ठेव उशिरा नूतनीकरण केल्यास तारीख कोणती घ्यावी?</label>
                   <select
                     name="overdueRenewalPolicy"
                     value={formData.overdueRenewalPolicy}
                     onChange={handleChange}
                     className={`${inputClass} font-bold text-gray-800`}
                   >
-                    <option value="ClosureDate">प्रत्यक्ष व्यवहाराच्या तारखेपासून (From Closure Date)</option>
-                    <option value="MaturityDate">मूळ मुदतपूर्ती तारखेपासून पूर्वलक्षी (Retroactive from Maturity)</option>
+                    <option value="ClosureDate">आजच्या (नूतनीकरण केलेल्या) तारखेपासून</option>
+                    <option value="MaturityDate">जुन्या मुदत संपलेल्या तारखेपासून</option>
                   </select>
                   <span className="text-[10px] text-gray-500 block mt-0.5">
-                    नूतनीकरण करताना स्क्रीनवर आपोआप निवडला जाणारा डीफॉल्ट पर्याय.
+                    नूतनीकरण फॉर्म उघडल्यावर हा पर्याय आपोआप निवडलेला दिसेल.
                   </span>
                 </div>
               </div>

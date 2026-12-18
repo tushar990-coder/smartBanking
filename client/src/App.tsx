@@ -254,7 +254,6 @@ function App() {
       return '';
     }
   });
-  const [showLoginNotifications, setShowLoginNotifications] = useState(false);
   const [showSupportModal, setShowSupportModal] = useState(false);
   const [showBiometricModal, setShowBiometricModal] = useState(false);
   const [systemVersion, setSystemVersion] = useState<string>('2.5.32');
@@ -689,9 +688,8 @@ function App() {
     const currentUsername = user?.username || null;
 
     if (currentUsername && currentUsername !== prevUsername) {
-      // User just logged in or switched account! Always land on Dashboard
+      // User just logged in or switched account! Always land cleanly on Dashboard (no heavy login tasks popup)
       handleNavigate('dashboard');
-      setShowLoginNotifications(true);
       try {
         sessionStorage.removeItem('just_logged_in');
       } catch (_) {}
@@ -974,13 +972,6 @@ function App() {
             </div>
           )}
 
-          {showLoginNotifications && (
-            <TodaysTasksDashboard
-              onNavigate={handleNavigate}
-              showLoginModal={true}
-              onCloseLoginModal={() => setShowLoginNotifications(false)}
-            />
-          )}
           <React.Suspense fallback={<CbsLoader variant="workspace" />}>
           {activeTab === 'dashboard' && <Dashboard onNavigate={handleNavigate} />}
           {activeTab === 'todays-tasks' && <TodaysTasksDashboard onNavigate={handleNavigate} showLoginModal={false} />}

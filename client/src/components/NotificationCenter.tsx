@@ -70,9 +70,11 @@ export default function NotificationCenter({ onNavigate, branchId = 1 }: Notific
     }
   };
 
+  // Lazy-load notifications ONLY when user opens the Notification drawer (zero load on login/navigation)
   useEffect(() => {
+    if (!isOpen) return;
     fetchNotifications();
-  }, [branchId, selectedModule, selectedPriority]);
+  }, [isOpen, branchId, selectedModule, selectedPriority]);
 
   const handleGenerateAuto = async () => {
     try {
@@ -154,10 +156,7 @@ export default function NotificationCenter({ onNavigate, branchId = 1 }: Notific
     <div className="relative inline-block text-left">
       {/* Top Bar Notification Bell Trigger */}
       <button
-        onClick={() => {
-          setIsOpen(!isOpen);
-          if (!isOpen) fetchNotifications();
-        }}
+        onClick={() => setIsOpen((prev) => !prev)}
         className="relative p-1.5 text-[#7C2418] hover:text-[#4A1410] hover:bg-amber-100/70 rounded-lg transition-all border border-amber-200/80 shadow-2xs focus:outline-none cursor-pointer"
         title="सूचना केंद्र (Notification Center)"
       >

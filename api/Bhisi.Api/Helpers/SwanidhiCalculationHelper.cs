@@ -104,10 +104,11 @@ namespace Bhisi.Api.Helpers
 
         private static readonly string[] ExcludedKeywords =
         {
-            "कल्याण", "धर्मादाय", "घसारा", "संशयित बुडीत", "बुडीत कर्ज", "बुडित कर्ज",
+            "कल्याण", "धर्मादाय", "घसारा", "झीज निधी", "झीज", "संशयित बुडीत", "संशयीत बुडीत", "संशयीत व बुडीत",
+            "बुडीत कर्ज", "बुडित कर्ज", "बुडीत निधी", "बुडित निधी", "भाग भांडवल परतफेड", "शेअर परतफेड",
             "चढ उतार", "चढ-उतार", "प्रशिक्षण", "निवडणूक", "शिक्षण निधी",
-            "welfare", "charity", "depreciation", "bad debt", "bddr", "doubtful",
-            "npa provision", "npa reserve", "overdue interest reserve", "oir",
+            "welfare", "charity", "depreciation", "bad debt", "bad & doubtful", "bddr", "doubtful",
+            "share redemption", "capital redemption", "npa provision", "npa reserve", "overdue interest reserve", "oir",
             "fluctuation", "election", "training"
         };
 

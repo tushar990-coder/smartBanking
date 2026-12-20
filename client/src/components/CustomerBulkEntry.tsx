@@ -36,7 +36,8 @@ import CbsDateInput from './common/CbsDateInput';
 export interface BulkCustomerRow {
   id: string; // unique client id
   customerID?: number; // 0 or undefined for new customer, > 0 for existing customer
-  branchID?: number; // preserves true branch for HO multi-branch bulk edits
+  branchID?: number; // preserves true branch for HO multi-branch bulk edits & multi-branch Excel imports
+  invalidBranchCode?: string; // flags unrecognized BranchCode from uploaded Excel
   cifNo?: string; // CIF number if existing
   isExisting?: boolean; // visual flag
   isDirty?: boolean; // true once edited (or newly added with data)
@@ -86,6 +87,8 @@ interface BranchOption {
   branchID: number;
   branchCode: string;
   branchName: string;
+  address?: string;
+  branchType?: string;
 }
 
 interface CustomerBulkEntryProps {
@@ -574,12 +577,16 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
         checkMaxLen(r.nomineeRelation, 50, 'वारसदार नाते', errors);
         checkMaxLen(r.email, 150, 'ईमेल', errors);
 
+        if (r.invalidBranchCode) {
+          errors.push(`अवैध शाखा कोड '${r.invalidBranchCode}' (कृपया वैध शाखा निवडा).`);
+        }
+
         const mob = r.mobileNo.trim();
         if (mob) {
           if (!MOBILE_REGEX.test(mob)) {
             errors.push('मोबाईल नंबर १० अंकी वैध असावा (६-९ ने सुरू).');
           } else if (mobileFreq[mob] > 1) {
-            errors.push(`मोबाईल नंबर '${mob}' ग्रिडमध्ये पुनरावृत्ती (Duplicate) झाला आहे.`);
+            warnings.push(`मोबाईल नंबर '${mob}' ग्रिडमध्ये एकापेक्षा जास्त खातेदारांकडे आहे (कुटुंबातील सदस्य असल्यास पुढे जतन करता येईल).`);
           }
         }
 
@@ -1460,10 +1467,12 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
     }
   };
 
-  // Download Sample Excel Template (with 31/03 Opening RegistrationDate & Verhoeff-valid sample Aadhaar!)
+  // Download Sample Excel Template (with optional BranchCode for Multi-Branch, 31/03 Opening Date & Verhoeff-valid Aadhaar!)
   const handleDownloadSampleTemplate = () => {
+    const activeBranch = branches.find((b) => String(b.branchID) === selectedBranchId);
     const sampleData = [
       {
+        'शाखा कोड (BranchCode)': activeBranch?.branchCode || '',
         'जुना खातेदार क्र (LegacyCustomerNo)': 'OLD-101',
         'नोंदणी दिनांक (RegistrationDate YYYY-MM-DD)': batchRegistrationDate || defaultOpeningRegDate,
         'पहिले नाव (FirstName) *': 'रमेश',
@@ -1568,10 +1577,42 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
             );
             const bDate = parseExcelDate(rawBirthVal, DEFAULT_BIRTH_DATE, true);
 
-            const vill = strVal(['गाव / शहर (Village)', 'गाव (Village)', 'Village'], ['गाव', 'village']) || sansthaDefaults?.village || '';
+            const rawBranchCell = strVal(
+              ['शाखा कोड (BranchCode)', 'शाखा (Branch)', 'BranchCode', 'Branch', 'BranchID', 'शाखा कोड', 'शाखा'],
+              ['branchcode', 'शाखा कोड', 'branchid']
+            );
+            let resolvedBranchObj: BranchOption | undefined = branches.find((b) => String(b.branchID) === selectedBranchId);
+            let rowBranchId: number | undefined = selectedBranchId && Number(selectedBranchId) > 0 ? Number(selectedBranchId) : undefined;
+            let invalidBranchCode: string | undefined = undefined;
+            if (isHoAdmin && rawBranchCell) {
+              const normBranch = rawBranchCell.trim().toLowerCase();
+              const matchedBranch = branches.find(
+                (b) =>
+                  b.branchCode.trim().toLowerCase() === normBranch ||
+                  b.branchName.trim().toLowerCase() === normBranch ||
+                  String(b.branchID) === normBranch ||
+                  b.branchCode.replace(/^0+/, '') === normBranch.replace(/^0+/, '')
+              );
+              if (matchedBranch) {
+                resolvedBranchObj = matchedBranch;
+                rowBranchId = matchedBranch.branchID;
+              } else {
+                invalidBranchCode = rawBranchCell.trim();
+              }
+            }
+            const isHoRowBranch =
+              !resolvedBranchObj ||
+              resolvedBranchObj.branchType === 'HeadOffice' ||
+              resolvedBranchObj.branchID === 1;
+
+            const vill =
+              strVal(['गाव / शहर (Village)', 'गाव (Village)', 'Village'], ['गाव', 'village']) ||
+              (isHoRowBranch ? sansthaDefaults?.village || '' : '');
             const tal = strVal(['तालुका (Taluka)', 'Taluka', 'तालुका'], ['तालुका', 'taluka']) || sansthaDefaults?.taluka || '';
             const dist = strVal(['जिल्हा (District)', 'District', 'जिल्हा'], ['जिल्हा', 'district']) || sansthaDefaults?.district || '';
-            const addr = strVal(['पत्ता (Address)', 'Address', 'पत्ता'], ['पत्ता', 'address']) || sansthaDefaults?.address || '';
+            const addr =
+              strVal(['पत्ता (Address)', 'Address', 'पत्ता'], ['पत्ता', 'address']) ||
+              (isHoRowBranch ? sansthaDefaults?.address || '' : resolvedBranchObj?.address || '');
             const occ = strVal(['व्यवसाय (Occupation)', 'Occupation', 'व्यवसाय'], ['व्यवसाय', 'occupation']) || 'शेती';
             const cType = normalizeCustomerType(strVal(['खातेदार प्रकार (CustomerType)', 'CustomerType'], ['खातेदार प्रकार', 'customertype']));
             const kyc = normalizeKycStatus(strVal(['केवायसी (KYCStatus)', 'केवायसी स्थिती (KYCStatus)', 'KYCStatus'], ['केवायसी', 'kycstatus']));
@@ -1585,6 +1626,8 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
             return createEmptyRow(
               {
                 isDirty: true,
+                branchID: rowBranchId,
+                invalidBranchCode,
                 registrationDate: regDate,
                 firstName: fName,
                 middleName: mName,
@@ -1774,7 +1817,23 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
     const editCount = candidateList.filter(({ row }) => row.customerID && row.customerID > 0).length;
     const effectiveDefaultReg = batchRegistrationDate || defaultOpeningRegDate;
 
-    const confirmMsg = `एकूण ${candidateList.length} वैध नोंदी सेव्ह करायच्या आहेत का?\n(नवीन खातेदार: ${newCount}, बदललेले विद्यमान खातेदार: ${editCount}, डीफॉल्ट नोंदणी दिनांक: ${formatDisplayDateShort(effectiveDefaultReg)})`;
+    // Build branch-wise summary for safe confirmation so HO operators never save into the wrong branch
+    const branchBreakdownMap = new Map<string, number>();
+    candidateList.forEach(({ row }) => {
+      const effBId = row.branchID && row.branchID > 0 ? row.branchID : (selectedBranchId ? Number(selectedBranchId) : 0);
+      const bObj = branches.find((b) => b.branchID === effBId);
+      const label = bObj ? `${bObj.branchName} (${bObj.branchCode})` : (effBId > 0 ? `शाखा #${effBId}` : 'सध्याची शाखा');
+      branchBreakdownMap.set(label, (branchBreakdownMap.get(label) || 0) + 1);
+    });
+    const branchSummaryLine = Array.from(branchBreakdownMap.entries())
+      .map(([lbl, cnt]) => `${lbl}: ${cnt}`)
+      .join(' | ');
+
+    const confirmMsg =
+      `एकूण ${candidateList.length} वैध नोंदी सेव्ह करायच्या आहेत का?\n` +
+      `लक्ष्य शाखा: ${branchSummaryLine}\n` +
+      `नवीन खातेदार: ${newCount}${newCount > 0 && nextCifPreview ? ` (पुढील CIF: ${nextCifPreview} पासून)` : ''}, अपडेट: ${editCount}\n` +
+      `डीफॉल्ट नोंदणी दिनांक: ${formatDisplayDateShort(effectiveDefaultReg)}`;
     if (!window.confirm(confirmMsg)) return;
 
     setIsSaving(true);
@@ -2029,14 +2088,24 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
                 value={selectedBranchId}
                 onChange={(e) => setSelectedBranchId(e.target.value)}
                 className="bg-transparent font-bold text-slate-800 focus:outline-none text-[11px] cursor-pointer"
-                title="नवीन नोंदणीसाठी लक्ष्य शाखा"
+                title="नवीन नोंदणीसाठी डीफॉल्ट लक्ष्य शाखा"
               >
                 {branches.map((b) => (
                   <option key={b.branchID} value={String(b.branchID)}>
-                    {b.branchName}
+                    {b.branchName} ({b.branchCode})
                   </option>
                 ))}
               </select>
+            </div>
+          )}
+
+          {nextCifPreview && (
+            <div
+              className="flex items-center gap-1 bg-emerald-50 border border-emerald-300 rounded-sm px-2 h-6 text-[10.5px] font-bold text-emerald-900 whitespace-nowrap"
+              title="नवीन खातेदारांसाठी पुढील केंद्रीय CIF क्रमांक (सर्व शाखांसाठी सलग)"
+            >
+              <span>पुढील CIF:</span>
+              <span className="font-mono text-emerald-800">{nextCifPreview}</span>
             </div>
           )}
 
@@ -2455,6 +2524,11 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
                 <th className="px-1.5 py-0.5 w-9 text-center border-r border-amber-400/25 whitespace-nowrap">#</th>
                 <th className="px-1.5 py-0.5 min-w-[115px] text-center border-r border-amber-400/25 whitespace-nowrap">प्रकार / CIF</th>
                 <th className="px-1.5 py-0.5 min-w-[54px] text-center border-r border-amber-400/25 whitespace-nowrap">स्थिती</th>
+                {isHoAdmin && branches.length > 1 && (
+                  <th className="px-1.5 py-0.5 min-w-[115px] border-r border-amber-400/25 text-amber-200 font-bold bg-primary/10 whitespace-nowrap">
+                    शाखा (Branch)
+                  </th>
+                )}
                 <th className="px-1.5 py-0.5 min-w-[95px] border-r border-amber-400/25 text-amber-200 font-bold bg-primary/10 whitespace-nowrap">
                   जुना क्र.
                 </th>
@@ -2599,6 +2673,39 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
                         </span>
                       )}
                     </td>
+
+                    {isHoAdmin && branches.length > 1 && (
+                      <td className="p-0 border-r border-slate-200 bg-slate-50/50 align-middle">
+                        {isExisting ? (
+                          <span className="block px-1.5 text-[10px] font-semibold text-slate-600 truncate max-w-[125px]">
+                            {branches.find((b) => b.branchID === row.branchID)?.branchName || `शाखा #${row.branchID || '-'}`}
+                          </span>
+                        ) : (
+                          <select
+                            value={row.branchID && row.branchID > 0 ? String(row.branchID) : selectedBranchId}
+                            onChange={(e) => {
+                              const nextBId = Number(e.target.value) || undefined;
+                              setRows((prev) =>
+                                prev.map((r) =>
+                                  r.id === row.id
+                                    ? { ...r, branchID: nextBId, invalidBranchCode: undefined, isDirty: true }
+                                    : r
+                                )
+                              );
+                            }}
+                            className={`w-full h-[22px] px-1 text-[10.5px] font-semibold bg-transparent focus:bg-white focus:outline-none cursor-pointer ${
+                              row.invalidBranchCode ? 'text-rose-700 bg-rose-50' : 'text-slate-800'
+                            }`}
+                          >
+                            {branches.map((b) => (
+                              <option key={b.branchID} value={String(b.branchID)}>
+                                {b.branchCode} - {b.branchName}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </td>
+                    )}
 
                     <td className="p-0 border-r border-slate-200 bg-primary/5 align-middle">
                       <input

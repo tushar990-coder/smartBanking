@@ -109,7 +109,11 @@ interface Props {
   hideMemberRef?: boolean;
 }
 
-export default function MemberSearchSelect({
+export interface MemberSearchSelectHandle {
+  focus: () => void;
+}
+
+const MemberSearchSelect = React.forwardRef<MemberSearchSelectHandle, Props>(({
   members = [],
   value,
   onChange,
@@ -120,9 +124,19 @@ export default function MemberSearchSelect({
   compact = false,
   valueType = 'memberId',
   hideMemberRef = false
-}: Props) {
+}: Props, ref) => {
+  const wrapperRef = React.useRef<HTMLDivElement>(null);
+  const selectRef = React.useRef<any>(null);
   const isCustomerMode = hideMemberRef || valueType === 'customerId';
   const [searchInput, setSearchInput] = React.useState<string>('');
+
+  React.useImperativeHandle(ref, () => ({
+    focus: () => {
+      if (isDisabled) return;
+      wrapperRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      selectRef.current?.focus();
+    }
+  }), [isDisabled]);
   
   // Transform members into react-select options format
   const options = React.useMemo(() => {
@@ -505,8 +519,9 @@ export default function MemberSearchSelect({
   const effectivePlaceholder = placeholder || (isCustomerMode ? "-- खातेदार शोधा (नाव, CIF किंवा जुना खातेदार नं) --" : "-- सभासद निवडा --");
 
   return (
-    <div className={className}>
+    <div ref={wrapperRef} className={className}>
       <Select
+        ref={selectRef}
         options={sortedOptions}
         components={SELECT_COMPONENTS}
         value={selectedOption}
@@ -606,4 +621,8 @@ export default function MemberSearchSelect({
       />
     </div>
   );
-}
+});
+
+MemberSearchSelect.displayName = 'MemberSearchSelect';
+
+export default MemberSearchSelect;

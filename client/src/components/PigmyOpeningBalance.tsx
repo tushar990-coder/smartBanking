@@ -28,7 +28,7 @@ import {
   Download
 } from 'lucide-react';
 import SearchableSelect from './SearchableSelect';
-import CustomerSearchSelect from './common/CustomerSearchSelect';
+import CustomerSearchSelect, { CustomerSearchSelectHandle } from './common/CustomerSearchSelect';
 import { getCachedMasterArray, safeArray } from '../utils/apiCache';
 import * as XLSX from 'xlsx';
 import CbsDateInput from './common/CbsDateInput';
@@ -90,6 +90,7 @@ export default function PigmyOpeningBalance() {
   } | null>(null);
 
   const formContainerRef = useRef<HTMLDivElement>(null);
+  const customerSelectRef = useRef<CustomerSearchSelectHandle>(null);
   const balanceInputRef = useRef<HTMLInputElement>(null);
   
   const [formData, setFormData] = useState({
@@ -406,6 +407,9 @@ export default function PigmyOpeningBalance() {
 
       resetForm();
       fetchGlReconciliation();
+      if (!showMigratedModal) {
+        setTimeout(() => customerSelectRef.current?.focus(), 80);
+      }
     } catch (error: any) {
       console.error('Error migrating account', error);
       const errMsg = error.response?.data?.message || error.response?.data || 'खाते स्थलांतर करताना त्रुटी आली.';
@@ -940,6 +944,7 @@ export default function PigmyOpeningBalance() {
                   खातेदार निवडा (Customer) <span className="text-red-500">*</span>
                 </label>
                 <CustomerSearchSelect
+                  ref={customerSelectRef}
                   customers={customers}
                   value={formData.customerID ? Number(formData.customerID) : ''}
                   onChange={(val) => setFormData(prev => ({ ...prev, customerID: val ? String(val) : '' }))}

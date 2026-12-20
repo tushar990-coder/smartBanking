@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import axios from 'axios';
-import SearchableSelect from './SearchableSelect';
+import SearchableSelect, { SearchableSelectHandle } from './SearchableSelect';
 import { 
   PlusCircle, 
   List, 
@@ -549,6 +549,7 @@ export default function LoanOpeningBalanceMaster() {
   const [cutoffDate, setCutoffDate] = useState<string>('2025-03-31');
   const [firstFyInfo, setFirstFyInfo] = useState<{ yearCode?: string, startDate?: string } | null>(null);
   const formContainerRef = useRef<HTMLDivElement>(null);
+  const customerSelectRef = useRef<SearchableSelectHandle>(null);
   const interestBalanceInputRef = useRef<HTMLInputElement>(null);
   
   const getDefaultDate = () => {
@@ -1587,6 +1588,9 @@ export default function LoanOpeningBalanceMaster() {
         if (showListModal) fetchBalances();
         fetchGlReconciliation(formData.branchID, formData.loanRateID);
         handleNew();
+        if (!showListModal) {
+          setTimeout(() => customerSelectRef.current?.focus(true), 80);
+        }
       } else {
         const errText = await response.text();
         let displayError = errText;
@@ -1713,6 +1717,9 @@ export default function LoanOpeningBalanceMaster() {
           if (showListModal) fetchBalances();
           fetchGlReconciliation(formData.branchID, formData.loanRateID);
           handleNew();
+        if (!showListModal) {
+          setTimeout(() => customerSelectRef.current?.focus(true), 80);
+        }
         } else {
           const errText = await response.text();
           alert('डिलीट करताना त्रुटी आली: ' + errText);
@@ -1905,6 +1912,7 @@ export default function LoanOpeningBalanceMaster() {
               <div className="lg:col-span-2 sm:col-span-2">
                 <label className={labelClass}>कर्जदार खातेदार (Borrower Customer) <span className="text-red-500">*</span></label>
                 <SearchableSelect 
+                  ref={customerSelectRef}
                   id="loan-borrower-customer"
                   name="customerID" 
                   value={formData.customerID} 

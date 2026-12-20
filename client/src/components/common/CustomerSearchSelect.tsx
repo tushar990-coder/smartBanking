@@ -19,6 +19,10 @@ export interface CustomerOption {
   customerName?: string;
 }
 
+export interface CustomerSearchSelectHandle {
+  focus: () => void;
+}
+
 interface Props {
   customers: (CustomerOption | any)[];
   value: number | string | '' | undefined;
@@ -222,7 +226,7 @@ const filterCustomerOption = (option: any, inputValue: string) => {
   return getCustomerMatchScore(option.data, inputValue) > 0;
 };
 
-export default function CustomerSearchSelect({
+const CustomerSearchSelect = React.forwardRef<CustomerSearchSelectHandle, Props>(({
   customers = [],
   value,
   onChange,
@@ -233,9 +237,19 @@ export default function CustomerSearchSelect({
   menuAlign = 'left',
   controlHeight = 30,
   accountBadgePrefix = 'जुने कर्ज'
-}: Props) {
+}: Props, ref) => {
+  const wrapperRef = React.useRef<HTMLDivElement>(null);
+  const selectRef = React.useRef<any>(null);
   const lastTypedSearchRef = React.useRef<string>('');
   const [searchInput, setSearchInput] = React.useState<string>('');
+
+  React.useImperativeHandle(ref, () => ({
+    focus: () => {
+      if (isDisabled) return;
+      wrapperRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      selectRef.current?.focus();
+    }
+  }), [isDisabled]);
 
   const options = React.useMemo(() => {
     if (!Array.isArray(customers)) return [];
@@ -328,8 +342,9 @@ export default function CustomerSearchSelect({
   }, [numericValue, options]);
 
   return (
-    <div className={className}>
+    <div ref={wrapperRef} className={className}>
       <Select
+        ref={selectRef}
         value={selectedOption}
         menuPortalTarget={typeof document !== 'undefined' ? document.body : null}
         menuPosition="fixed"
@@ -505,4 +520,8 @@ export default function CustomerSearchSelect({
       />
     </div>
   );
-}
+});
+
+CustomerSearchSelect.displayName = 'CustomerSearchSelect';
+
+export default CustomerSearchSelect;

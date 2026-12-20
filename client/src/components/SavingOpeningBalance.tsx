@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 import SearchableSelect from './SearchableSelect';
-import CustomerSearchSelect, { CustomerOption } from './common/CustomerSearchSelect';
+import CustomerSearchSelect, { CustomerOption, CustomerSearchSelectHandle } from './common/CustomerSearchSelect';
 import { useAuth } from '../context/AuthContext';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
 import { getCachedMasterArray, safeArray } from '../utils/apiCache';
@@ -33,6 +33,7 @@ import * as XLSX from 'xlsx';
 import CbsDateInput from './common/CbsDateInput';
 import { useOpeningBalanceLock } from '../hooks/useOpeningBalanceLock';
 import OpeningBalanceLockBanner from './OpeningBalanceLockBanner';
+import SavingOpeningBalanceExcelImportModal from './SavingOpeningBalanceExcelImportModal';
 
 interface CustomerItem extends CustomerOption {
   id?: number;
@@ -59,6 +60,7 @@ const SavingOpeningBalance: React.FC = () => {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [showMigratedModal, setShowMigratedModal] = useState(false);
+  const [showExcelImportModal, setShowExcelImportModal] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [migratedAccounts, setMigratedAccounts] = useState<any[]>([]);
   const [customerSavingAccounts, setCustomerSavingAccounts] = useState<any[]>([]);
@@ -82,6 +84,7 @@ const SavingOpeningBalance: React.FC = () => {
   const [selectedJointCustomerID, setSelectedJointCustomerID] = useState<number | null>(null);
   const [nextAccountNoPreview, setNextAccountNoPreview] = useState<string>('');
   const formContainerRef = useRef<HTMLDivElement>(null);
+  const customerSelectRef = useRef<CustomerSearchSelectHandle>(null);
   const openingBalanceInputRef = useRef<HTMLInputElement>(null);
 
   const API_URL = '/api';
@@ -517,6 +520,8 @@ const SavingOpeningBalance: React.FC = () => {
       migratedAccountsLoadedRef.current = false;
       if (showMigratedModal) {
         await fetchMigratedAccounts();
+      } else {
+        setTimeout(() => customerSelectRef.current?.focus(), 80);
       }
       fetchNextAccountNo(formData.branchID);
     } catch (err: any) {
@@ -692,6 +697,22 @@ const SavingOpeningBalance: React.FC = () => {
             <span>नवीन नोंद</span>
           </button>
 
+          <button
+            type="button"
+            disabled={obLock.isLocked}
+            onClick={() => {
+              if (!migratedAccountsLoadedRef.current) {
+                fetchMigratedAccounts();
+              }
+              setShowExcelImportModal(true);
+            }}
+            className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-2xs"
+            title="एक्सेल फाइलमधून (मल्टी-ब्रांच सपोर्टसह) बचत खाती बल्क इम्पोर्ट करा"
+          >
+            <FileSpreadsheet className="w-4 h-4" />
+            <span>एक्सेल इम्पोर्ट</span>
+          </button>
+
           {/* VIEW LIST BUTTON -> Opens Pop-up List Modal */}
           <button
             type="button"
@@ -795,6 +816,7 @@ const SavingOpeningBalance: React.FC = () => {
                 </label>
                 <div className={isEditMode ? 'opacity-70 pointer-events-none' : ''}>
                   <CustomerSearchSelect
+                    ref={customerSelectRef}
                     customers={customers}
                     value={formData.customerID || ''}
                     onChange={(val) => {
@@ -1535,6 +1557,29 @@ const SavingOpeningBalance: React.FC = () => {
           </div>
         </div>
       )}
+
+      <SavingOpeningBalanceExcelImportModal
+        isOpen={showExcelImportModal}
+        onClose={() => setShowExcelImportModal(false)}
+        defaultBranchId={Number(formData.branchID) || 1}
+        defaultLedgerId={Number(formData.ledgerID) || 0}
+        defaultSchemeId={Number(formData.settingID) > 0 ? Number(formData.settingID) : 0}
+        defaultOpeningDate={formData.openingDate || new Date().toISOString().split('T')[0]}
+        isHOUser={isHOUser}
+        lockedBranchId={lockedBranchId}
+        branches={safeArray(branches)}
+        customers={safeArray(customers)}
+        schemes={safeArray(schemes)}
+        existingAccounts={safeArray(migratedAccounts)}
+        onImportSuccess={(summaryMsg) => {
+          setSuccess(summaryMsg);
+          migratedAccountsLoadedRef.current = false;
+          fetchNextAccountNo(formData.branchID);
+          if (showMigratedModal) {
+            fetchMigratedAccounts();
+          }
+        }}
+      />
 
     </div>
   );

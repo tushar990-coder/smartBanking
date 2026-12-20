@@ -1314,6 +1314,337 @@ namespace Bhisi.Api.Controllers
             }
         }
 
+        public class BulkSavingOpeningRowDto
+        {
+            public int RowIndex { get; set; }
+            public int BranchID { get; set; }
+            public int CustomerID { get; set; }
+            public int? SavingSchemeID { get; set; }
+            public int? SettingID { get; set; }
+            public int LedgerID { get; set; }
+            public string? OldAccountNo { get; set; }
+            public string AccountType { get; set; } = "Personal";
+            public DateTime OpeningDate { get; set; } = DateTime.Today;
+            public decimal OpeningBalance { get; set; } = 0;
+            public decimal InterestRate { get; set; } = 0;
+            public decimal? MinimumBalance { get; set; }
+            public DateTime? LastInterestPostingDate { get; set; }
+            public string Status { get; set; } = "Active";
+            public string? NomineeName { get; set; }
+            public string? NomineeRelation { get; set; }
+            public string? NomineeAddress { get; set; }
+        }
+
+        public class BulkSavingOpeningRequest
+        {
+            public int? DefaultBranchID { get; set; }
+            public bool SaveValidOnly { get; set; } = false;
+            public List<BulkSavingOpeningRowDto> Items { get; set; } = new();
+        }
+
+        // POST: api/SavingAccounts/BulkMigrate
+        [HttpPost("BulkMigrate")]
+        [MigrationLockFilter]
+        public async Task<ActionResult<object>> BulkMigrateSavingAccounts([FromBody] BulkSavingOpeningRequest request)
+        {
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null) return Conflict(new { message = lockError });
+
+            if (request == null || request.Items == null || request.Items.Count == 0)
+            {
+                return BadRequest(new { message = "इम्पोर्ट करण्यासाठी एकही बचत खाते नोंद प्राप्त झाली नाही." });
+            }
+
+            bool isHoAdmin = User?.Identity?.IsAuthenticated == true ? User.IsHeadOfficeAdmin() : true;
+            int operatingBranchId = User?.Identity?.IsAuthenticated == true
+                ? User.ResolveBranchId(request.DefaultBranchID)
+                : (request.DefaultBranchID.HasValue && request.DefaultBranchID.Value > 0 ? request.DefaultBranchID.Value : 1);
+
+            var activeBranches = await _context.Branches.AsNoTracking()
+                .Where(b => b.IsActive)
+                .ToDictionaryAsync(b => b.BranchID, b => b);
+
+            var customerIds = request.Items.Where(x => x.CustomerID > 0).Select(x => x.CustomerID).Distinct().ToList();
+            var existingCustomers = await _context.Customers.AsNoTracking()
+                .Where(c => customerIds.Contains(c.CustomerID) && !c.IsDeleted)
+                .ToDictionaryAsync(c => c.CustomerID, c => c);
+
+            var existingOldAccountPairs = await _context.SavingAccountMasters.AsNoTracking()
+                .Where(s => s.OldAccountNo != null && s.OldAccountNo != "")
+                .Select(s => new { s.BranchID, OldNo = s.OldAccountNo! })
+                .ToListAsync();
+            var existingOldKeySet = existingOldAccountPairs
+                .Select(x => $"{x.BranchID}::{x.OldNo.Trim().ToUpperInvariant()}")
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var batchOldKeySet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var rowErrors = new List<object>();
+            var validRows = new List<(BulkSavingOpeningRowDto Dto, int BranchId, int? SchemeId, int LedgerId, decimal Rate, decimal MinBal)>();
+
+            for (int i = 0; i < request.Items.Count; i++)
+            {
+                var item = request.Items[i];
+                int rowNo = item.RowIndex > 0 ? item.RowIndex : (i + 1);
+                var errs = new List<string>();
+
+                int rowBranchId = isHoAdmin && item.BranchID > 0 ? item.BranchID : operatingBranchId;
+                if (!isHoAdmin && item.BranchID > 0 && item.BranchID != operatingBranchId)
+                {
+                    errs.Add($"दुसऱ्या शाखेचा (BranchID: {item.BranchID}) डेटा अपलोड करण्याची परवानगी नाही.");
+                }
+                else if (activeBranches.Count > 0 && !activeBranches.ContainsKey(rowBranchId))
+                {
+                    errs.Add($"अवैध किंवा निष्क्रिय शाखा क्र. ({rowBranchId}).");
+                }
+
+                if (item.CustomerID <= 0 || !existingCustomers.ContainsKey(item.CustomerID))
+                {
+                    errs.Add("वैध खातेदार (Customer / CIF) सापडला नाही.");
+                }
+
+                if (item.OpeningBalance < 0)
+                {
+                    errs.Add("सुरुवातीची शिल्लक ऋणात्मक (Negative) असू शकत नाही.");
+                }
+
+                string? cleanOldNo = string.IsNullOrWhiteSpace(item.OldAccountNo) ? null : item.OldAccountNo.Trim();
+                if (cleanOldNo != null)
+                {
+                    string oldKey = $"{rowBranchId}::{cleanOldNo.ToUpperInvariant()}";
+                    if (existingOldKeySet.Contains(oldKey))
+                    {
+                        errs.Add($"जुने बचत खाते क्र. '{cleanOldNo}' या शाखेत आधीच नोंदवलेले आहे.");
+                    }
+                    else if (!batchOldKeySet.Add(oldKey))
+                    {
+                        errs.Add($"जुने बचत खाते क्र. '{cleanOldNo}' या एक्सेल फाइलमध्ये एकापेक्षा जास्त वेळा आले आहे.");
+                    }
+                }
+
+                int? targetSchemeId = item.SavingSchemeID ?? item.SettingID;
+                int targetLedgerId = await Helpers.SavingLedgerHelper.TryResolveSavingLiabilityLedgerIdAsync(
+                    _context,
+                    explicitLedgerId: item.LedgerID > 0 ? item.LedgerID : null,
+                    explicitSchemeId: targetSchemeId);
+                if (targetLedgerId <= 0)
+                {
+                    errs.Add(Helpers.SavingLedgerHelper.GetMissingMappingErrorMessage());
+                }
+
+                var matchedScheme = targetLedgerId > 0
+                    ? await Helpers.SavingLedgerHelper.ResolveSavingSchemeAsync(
+                        _context,
+                        explicitSchemeId: targetSchemeId,
+                        explicitLedgerId: targetLedgerId)
+                    : null;
+
+                if ((!targetSchemeId.HasValue || targetSchemeId.Value <= 0) && matchedScheme != null)
+                {
+                    targetSchemeId = matchedScheme.SettingID;
+                }
+
+                decimal effRate = item.InterestRate > 0
+                    ? item.InterestRate
+                    : (matchedScheme?.InterestRate ?? 0m);
+                decimal effMinBal = item.MinimumBalance.HasValue
+                    ? Math.Max(0m, item.MinimumBalance.Value)
+                    : Math.Max(0m, matchedScheme?.MinimumBalance ?? 0m);
+
+                if (errs.Count > 0)
+                {
+                    rowErrors.Add(new { rowIndex = rowNo, errors = errs });
+                }
+                else
+                {
+                    validRows.Add((item, rowBranchId, matchedScheme?.SettingID ?? targetSchemeId, targetLedgerId, effRate, effMinBal));
+                }
+            }
+
+            if (rowErrors.Count > 0 && !request.SaveValidOnly)
+            {
+                return BadRequest(new
+                {
+                    message = $"एकूण {rowErrors.Count} ओळींमध्ये त्रुटी आहेत. कृपया त्या दुरुस्त करून पुन्हा प्रयत्न करा.",
+                    rowErrors
+                });
+            }
+
+            if (validRows.Count == 0)
+            {
+                return BadRequest(new
+                {
+                    message = "इम्पोर्ट करण्यासाठी एकही वैध बचत खाते नोंद सापडली नाही.",
+                    rowErrors
+                });
+            }
+
+            Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction? transaction = null;
+            if (_context.Database.IsRelational())
+            {
+                transaction = await _context.Database.BeginTransactionAsync();
+            }
+
+            try
+            {
+                var createdAccounts = new List<object>(validRows.Count);
+                var ledgerDeltas = new Dictionary<(int BranchId, int LedgerId), decimal>();
+                var branchSummary = new Dictionary<int, (int Count, decimal TotalBalance)>();
+                int userId = User?.Identity?.IsAuthenticated == true ? User.GetUserId() : 1;
+                string username = User?.Identity?.IsAuthenticated == true ? User.GetUsername() : "System";
+
+                foreach (var entry in validRows)
+                {
+                    var dto = entry.Dto;
+                    string generatedAccountNo = await GenerateNextSavingAccountNo(entry.BranchId, entry.SchemeId, incrementSequence: true);
+                    string? cleanOldNo = string.IsNullOrWhiteSpace(dto.OldAccountNo) ? null : dto.OldAccountNo.Trim();
+                    string normType = string.IsNullOrWhiteSpace(dto.AccountType) ? "Personal" : dto.AccountType.Trim();
+                    string normStatus = string.IsNullOrWhiteSpace(dto.Status) ? "Active" : dto.Status.Trim();
+                    DateTime effOpenDate = dto.OpeningDate != default ? dto.OpeningDate : DateTime.Today;
+
+                    var savingAccount = new SavingAccountMaster
+                    {
+                        BranchID = entry.BranchId,
+                        AccountNo = generatedAccountNo,
+                        SavingSchemeID = entry.SchemeId,
+                        CustomerID = dto.CustomerID,
+                        AccountType = normType,
+                        OpeningDate = effOpenDate,
+                        IsLegacyAccount = true,
+                        OldAccountNo = cleanOldNo,
+                        LegacyAccountNumber = cleanOldNo,
+                        LedgerID = entry.LedgerId,
+                        OpeningBalance = dto.OpeningBalance,
+                        CurrentBalance = dto.OpeningBalance,
+                        InterestRate = entry.Rate,
+                        MinimumBalance = entry.MinBal,
+                        Status = normStatus,
+                        NomineeName = string.IsNullOrWhiteSpace(dto.NomineeName) ? null : dto.NomineeName.Trim(),
+                        NomineeRelation = string.IsNullOrWhiteSpace(dto.NomineeRelation) ? null : dto.NomineeRelation.Trim(),
+                        NomineeAddress = string.IsNullOrWhiteSpace(dto.NomineeAddress) ? null : dto.NomineeAddress.Trim(),
+                        LastInterestPostingDate = dto.LastInterestPostingDate,
+                        CreatedBy = userId,
+                        CreatedOn = DateTime.Now
+                    };
+
+                    _context.SavingAccountMasters.Add(savingAccount);
+                    await _context.SaveChangesAsync();
+
+                    _context.CustomerOpeningBalances.Add(new CustomerOpeningBalance
+                    {
+                        CustomerID = dto.CustomerID,
+                        LedgerID = entry.LedgerId,
+                        Amount = dto.OpeningBalance,
+                        BalanceType = "Cr",
+                        SourceModule = "Saving",
+                        CreatedBy = userId,
+                        CreatedOn = DateTime.Now
+                    });
+
+                    _context.SavingTransactions.Add(new SavingTransaction
+                    {
+                        SavingAccountID = savingAccount.SavingAccountID,
+                        CustomerID = dto.CustomerID,
+                        BranchID = entry.BranchId,
+                        TransactionDate = effOpenDate,
+                        TransactionType = "Deposit",
+                        PaymentMode = "Cash",
+                        Amount = dto.OpeningBalance,
+                        BalanceAfterTxn = dto.OpeningBalance,
+                        Narration = "Opening Balance",
+                        CreatedBy = userId,
+                        CreatedOn = DateTime.Now
+                    });
+
+                    var deltaKey = (entry.BranchId, entry.LedgerId);
+                    ledgerDeltas[deltaKey] = ledgerDeltas.TryGetValue(deltaKey, out var prevAmt)
+                        ? prevAmt + dto.OpeningBalance
+                        : dto.OpeningBalance;
+
+                    if (branchSummary.TryGetValue(entry.BranchId, out var bs))
+                        branchSummary[entry.BranchId] = (bs.Count + 1, bs.TotalBalance + dto.OpeningBalance);
+                    else
+                        branchSummary[entry.BranchId] = (1, dto.OpeningBalance);
+
+                    createdAccounts.Add(new
+                    {
+                        savingAccountID = savingAccount.SavingAccountID,
+                        accountNo = savingAccount.AccountNo,
+                        branchID = savingAccount.BranchID,
+                        customerID = savingAccount.CustomerID,
+                        openingBalance = savingAccount.OpeningBalance
+                    });
+                }
+
+                await _context.SaveChangesAsync();
+
+                // Update Branch Ledger Opening Balances per (BranchID, LedgerID)
+                foreach (var kv in ledgerDeltas)
+                {
+                    if (kv.Value > 0)
+                    {
+                        await Helpers.BranchLedgerBalanceHelper.AdjustBranchLedgerOpeningDeltaAsync(
+                            _context,
+                            kv.Key.BranchId > 0 ? kv.Key.BranchId : 1,
+                            kv.Key.LedgerId,
+                            kv.Value,
+                            "Cr",
+                            "बचत ठेव सुरुवातीची शिल्लक (बल्क एक्सेल इम्पोर्ट)");
+                    }
+                }
+
+                string branchSummaryText = string.Join(", ", branchSummary
+                    .OrderBy(kv => kv.Key)
+                    .Select(kv =>
+                    {
+                        string bName = activeBranches.TryGetValue(kv.Key, out var b) ? b.BranchName : $"शाखा #{kv.Key}";
+                        return $"{bName}: {kv.Value.Count} खाती (₹{kv.Value.TotalBalance:N2})";
+                    }));
+
+                _context.AuditLogs.Add(new AuditLog
+                {
+                    UserID = userId,
+                    Username = username,
+                    Action = "SAVING_OPENING_BULK_MIGRATE",
+                    EntityName = "SavingAccountMaster",
+                    EntityID = $"BATCH-{DateTime.Now:yyyyMMddHHmmss}",
+                    Timestamp = DateTime.Now,
+                    IPAddress = HttpContext?.Connection?.RemoteIpAddress?.ToString() ?? "127.0.0.1",
+                    Details = $"बचत खाते सुरुवातीची शिल्लक एक्सेल इम्पोर्ट: {validRows.Count} खाती जतन | {branchSummaryText}",
+                    Status = "SUCCESS"
+                });
+
+                await _context.SaveChangesAsync();
+
+                if (transaction != null) await transaction.CommitAsync();
+
+                return Ok(new
+                {
+                    success = true,
+                    importedCount = validRows.Count,
+                    skippedCount = rowErrors.Count,
+                    totalOpeningBalance = validRows.Sum(v => v.Dto.OpeningBalance),
+                    branchSummary = branchSummaryText,
+                    rowErrors,
+                    accounts = createdAccounts,
+                    message = $"एकूण {validRows.Count} बचत खाती यशस्वीरित्या स्थलांतरित झाली! ({branchSummaryText})"
+                });
+            }
+            catch (Exception ex)
+            {
+                if (transaction != null) await transaction.RollbackAsync();
+                return StatusCode(500, new
+                {
+                    message = "बचत खाते बल्क एक्सेल इम्पोर्ट करताना तांत्रिक त्रुटी आली.",
+                    detail = ex.Message,
+                    innerDetail = ex.InnerException?.Message
+                });
+            }
+            finally
+            {
+                if (transaction != null) await transaction.DisposeAsync();
+            }
+        }
+
         // DTO for updating saving account
         public class UpdateSavingAccountDto
         {

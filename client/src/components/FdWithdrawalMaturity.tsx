@@ -2858,6 +2858,12 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
         } else {
           grossPremNet = principal + Math.max(0, effRecalcInt - misAlready);
         }
+      } else {
+        const premSplit = resolveInterestAccountingSplit(selectedAccount, effRecalcInt, true);
+        grossPremNet = Math.max(
+          0,
+          principal + premSplit.clearedCapitalized + premSplit.payablePortion + premSplit.expensePortion - premSplit.clawbackAmount
+        );
       }
       return roundUp(Math.max(0, grossPremNet - totalManualDeductions));
     }
@@ -2883,8 +2889,6 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
         ? Number(prematurePreview?.backedLegacyProvision ?? acc.backedLegacyProvision ?? 0)
         : Number(acc.backedLegacyProvision ?? 0)
     );
-    // Default auto-fill uses ONLY genuinely posted provision (never unposted 31/03 OB/legacy memos)
-    const effectiveProvision = verifiedProvision;
     const verifiedCapitalized = r2(
       isPremature
         ? Number(prematurePreview?.alreadyCapitalizedInterest ?? acc.alreadyCapitalizedInterest ?? 0)
@@ -2896,7 +2900,11 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
         Number(isPremature ? (prematurePreview?.legacyAccruedInterest ?? acc.legacyAccruedInt ?? 0) : (acc.legacyAccruedInt ?? 0))
       )
     );
-    const unbackedLegacyMemo = r2(Math.max(backedLegacyProvision, rawLegacyAccrued));
+    // Exclude legacy interest already capitalized into FD principal ("On Interest" / दामदुप्पट) so it is NEVER double-counted in Posted Interest
+    const remainingLegacyUnbacked = r2(Math.max(0, rawLegacyAccrued - verifiedCapitalized));
+    const unbackedLegacyMemo = r2(Math.max(backedLegacyProvision, remainingLegacyUnbacked));
+    // For Premature Close, auto-populate Posted Interest with Verified + remaining non-capitalized Legacy Accrued Interest
+    const effectiveProvision = isPremature ? roundUp(verifiedProvision + unbackedLegacyMemo) : verifiedProvision;
     const legacyProvisionFallback = r2(Math.max(verifiedProvision, verifiedProvision + unbackedLegacyMemo));
     const totalPostedAvailable = r2(verifiedProvision + verifiedCapitalized);
     const accountScheme = schemes.find(s => s.fdSchemeID === acc.fdSchemeID || s.schemeName === acc.schemeName);
@@ -2956,11 +2964,13 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
         };
       }
 
+      // Premature Close default: auto-fill Posted Interest (Verified + non-capitalized Legacy) while keeping Current Premature Interest intact.
+      // For capitalized ("On Interest" / दामदुप्पट) schemes where already-capitalized interest exceeds eligible premature interest,
+      // auto-populate the excess reversal in Box 6 (कपात / वजावट) so Net Payable = Principal + Eligible Premature Interest.
       const clearedCapitalized = verifiedCapitalized;
       const payablePortion = effectiveProvision;
-      const alreadyEffective = r2(clearedCapitalized + payablePortion);
-      const expensePortion = r2(Math.max(0, safeInt - alreadyEffective));
-      const clawbackAmount = r2(Math.max(0, alreadyEffective - safeInt));
+      const expensePortion = roundUp(Math.max(0, safeInt - clearedCapitalized));
+      const clawbackAmount = clearedCapitalized > safeInt ? roundUp(clearedCapitalized - safeInt) : 0;
       return {
         verifiedProvision,
         backedLegacyProvision,
@@ -3011,51 +3021,16 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
       };
     }
 
-    // Premature Explicit Dual-Head Split / Reversal
+    // Premature Explicit Dual-Head Split / Reversal (Independent boxes: editing Posted or Deduction never wipes out Current Interest)
     const clearedCapitalized = verifiedCapitalized;
     const hasPostedStr = postedIntrDebitInput !== '';
     const hasExpenseStr = expenseIntrDebitInput !== '';
     const hasRevStr = enablePrematureReversal && prematureReversalInput !== '';
 
-    let payablePortion = 0;
-    let expensePortion = 0;
-    let clawbackAmount = 0;
-
-    if (hasPostedStr && hasExpenseStr) {
-      payablePortion = r2(Math.max(0, parseFloat(postedIntrDebitInput) || 0));
-      expensePortion = r2(Math.max(0, parseFloat(expenseIntrDebitInput) || 0));
-      clawbackAmount = r2(Math.max(0, clearedCapitalized + payablePortion + expensePortion - safeInt));
-    } else if (hasPostedStr) {
-      payablePortion = r2(Math.max(0, parseFloat(postedIntrDebitInput) || 0));
-      const revTarget = hasRevStr ? r2(Math.max(0, parseFloat(prematureReversalInput) || 0)) : 0;
-      expensePortion = r2(Math.max(0, safeInt + revTarget - clearedCapitalized - payablePortion));
-      clawbackAmount = r2(Math.max(0, clearedCapitalized + payablePortion + expensePortion - safeInt));
-    } else if (hasRevStr) {
-      const targetRev = r2(Math.max(0, parseFloat(prematureReversalInput) || 0));
-      if (effectiveProvision > 0) {
-        // Keep full booked POSTING_INTR locked; never reduce payablePortion when operator edits Reversal (Cr)
-        payablePortion = effectiveProvision;
-        expensePortion = r2(Math.max(0, safeInt + targetRev - clearedCapitalized - payablePortion));
-      } else {
-        expensePortion = r2(Math.max(0, safeInt - clearedCapitalized));
-        const neededTotalDr = safeInt + targetRev;
-        let candPosted = r2(neededTotalDr - clearedCapitalized - expensePortion);
-        if (candPosted < 0) {
-          expensePortion = r2(Math.max(0, neededTotalDr - clearedCapitalized));
-          candPosted = r2(Math.max(0, neededTotalDr - clearedCapitalized - expensePortion));
-        }
-        payablePortion = Math.max(0, candPosted);
-      }
-      clawbackAmount = r2(Math.max(0, clearedCapitalized + payablePortion + expensePortion - safeInt));
-    } else if (hasExpenseStr) {
-      expensePortion = r2(Math.max(0, parseFloat(expenseIntrDebitInput) || 0));
-      payablePortion = r2(Math.max(0, safeInt - clearedCapitalized - expensePortion));
-      clawbackAmount = r2(Math.max(0, clearedCapitalized + payablePortion + expensePortion - safeInt));
-    } else {
-      payablePortion = effectiveProvision;
-      expensePortion = r2(Math.max(0, safeInt - clearedCapitalized - payablePortion));
-      clawbackAmount = r2(Math.max(0, clearedCapitalized + payablePortion - safeInt));
-    }
+    const payablePortion = hasPostedStr ? r2(Math.max(0, parseFloat(postedIntrDebitInput) || 0)) : effectiveProvision;
+    const expensePortion = hasExpenseStr ? r2(Math.max(0, parseFloat(expenseIntrDebitInput) || 0)) : roundUp(Math.max(0, safeInt - clearedCapitalized));
+    const defaultAutoClawback = clearedCapitalized > safeInt ? roundUp(clearedCapitalized - safeInt) : 0;
+    const clawbackAmount = hasRevStr ? r2(Math.max(0, parseFloat(prematureReversalInput) || 0)) : defaultAutoClawback;
 
     return {
       verifiedProvision,
@@ -3355,6 +3330,12 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
     submittingRef.current = true;
     setLoading(true);
     try {
+      const premNetInterestEffect = !isSubmitPeriodic && actionType === 'PrematureClose'
+        ? Math.max(0, roundUp(submitSplit.clearedCapitalized + submitSplit.payablePortion + submitSplit.expensePortion - submitSplit.clawbackAmount))
+        : null;
+      const forcePremOverride = actionType === 'PrematureClose' && !isSubmitPeriodic &&
+        (submitSplit.payablePortion > 0 || submitSplit.clawbackAmount > 0 || isManualOverride || customPrematureInterest !== '' || customAccruedInterest !== '');
+
       const basePayload: any = {
         closureDate: closureDate,
         paymentMode: paymentMode,
@@ -3374,14 +3355,16 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
         surplusChequeNo: isLoanAdjustActive && surplusVal > 0 && surplusPaymentMode === 'Bank' ? (surplusChequeNo.trim() || null) : null,
         surplusChequeDate: isLoanAdjustActive && surplusVal > 0 && surplusPaymentMode === 'Bank' ? chequeDate : null,
         // ✍️ Manual Amount Override (Legacy Reconciliation)
-        isManualAmountOverride: Boolean(isManualOverride || customPrematureInterest !== '' || customAccruedInterest !== '' || customOverdueInterest !== ''),
-        customAccruedInterest: (isManualOverride || customPrematureInterest !== '' || customAccruedInterest !== '')
-          ? (actionType === 'PrematureClose' 
-              ? (customPrematureInterest !== '' ? parseFloat(customPrematureInterest) : (customAccruedInterest !== '' ? parseFloat(customAccruedInterest) : null)) 
-              : (customAccruedInterest !== '' ? parseFloat(customAccruedInterest) : (customPrematureInterest !== '' ? parseFloat(customPrematureInterest) : null))) 
-          : null,
+        isManualAmountOverride: Boolean(forcePremOverride || isManualOverride || customPrematureInterest !== '' || customAccruedInterest !== '' || customOverdueInterest !== ''),
+        customAccruedInterest: actionType === 'PrematureClose' && !isSubmitPeriodic
+          ? premNetInterestEffect
+          : ((isManualOverride || customPrematureInterest !== '' || customAccruedInterest !== '')
+              ? (actionType === 'PrematureClose'
+                  ? (customPrematureInterest !== '' ? parseFloat(customPrematureInterest) : (customAccruedInterest !== '' ? parseFloat(customAccruedInterest) : null))
+                  : (customAccruedInterest !== '' ? parseFloat(customAccruedInterest) : (customPrematureInterest !== '' ? parseFloat(customPrematureInterest) : null)))
+              : null),
         customOverdueInterest: (isManualOverride || customOverdueInterest !== '') && customOverdueInterest !== '' ? parseFloat(customOverdueInterest) : null,
-        manualOverrideReason: (isManualOverride || customPrematureInterest !== '' || customAccruedInterest !== '' || customOverdueInterest !== '') ? (manualOverrideReason.trim() || 'थेट सेटलमेंट संपादन') : null,
+        manualOverrideReason: (forcePremOverride || isManualOverride || customPrematureInterest !== '' || customAccruedInterest !== '' || customOverdueInterest !== '') ? (manualOverrideReason.trim() || 'थेट सेटलमेंट संपादन') : null,
         interestDebitMode: effectiveDebitModeToSend,
         postedInterestDebitAmount: effectiveDebitModeToSend === 'Split' ? submitSplit.payablePortion : null,
         postedInterestDebitLedgerID: postedIntrLedgerId && Number(postedIntrLedgerId) > 0 ? Number(postedIntrLedgerId) : null,
@@ -3720,7 +3703,7 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
         ? (misPrincipalClawback > 0
             ? Math.max(0, principal - misPrincipalClawback)
             : principal + Math.max(0, recalculatedInterest - misAlready))
-        : (principal + recalculatedInterest);
+        : Math.max(0, principal + clearedCapitalized + payableAmount + expenseAmount - clawback);
       const netPayout = Math.max(0, Math.round((grossPrematureNet - totalManualDeductions) * 100) / 100);
 
       // Same-Ledger Auto-Netting for preview (mirrors backend FdInterestSettlementHelper.ResolveClosureInterestAllocation)
@@ -5429,7 +5412,7 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
 
                           {acc && !isPassingMode && (
                             <div className="flex flex-wrap items-center gap-1.5">
-                              {allocSplit && allocSplit.unbackedLegacyMemo > 0 && !isPeriodic && (
+                              {allocSplit && allocSplit.unbackedLegacyMemo > 0 && !isPeriodic && actionType !== 'PrematureClose' && (
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -5553,12 +5536,12 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                               <label className="text-[11px] font-bold text-emerald-900 truncate" title="आधी पोस्ट केलेले देणे व्याज (POSTING_INTR)">
                                 पोस्ट केलेले व्याज
                               </label>
-                              {allocSplit && allocSplit.totalPostedAvailable > 0 && (
+                              {allocSplit && allocSplit.effectiveProvision > 0 && (
                                 <span
                                   className="text-[9.5px] font-mono font-bold text-emerald-700 whitespace-nowrap"
-                                  title="उपलब्ध पोस्ट केलेले व्याज"
+                                  title="उपलब्ध पोस्ट केलेले देणे व्याज (POSTING_INTR)"
                                 >
-                                  ₹{allocSplit.totalPostedAvailable.toLocaleString('en-IN')}
+                                  ₹{allocSplit.effectiveProvision.toLocaleString('en-IN')}
                                 </span>
                               )}
                             </div>
@@ -5588,7 +5571,7 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                                   );
                                   setExpenseIntrDebitInput(String(fixedExp));
                                   let revToApply = actionType === 'PrematureClose' ? activePremRev : 0;
-                                  if (actionType === 'PrematureClose' && num === 0) {
+                                  if (actionType === 'PrematureClose' && num === 0 && clearedCap === 0) {
                                     setEnablePrematureReversal(false);
                                     setPrematureReversalInput('');
                                     revToApply = 0;
@@ -5779,30 +5762,20 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                                       expenseIntrDebitInput !== ''
                                         ? Math.max(0, parseFloat(expenseIntrDebitInput) || 0)
                                         : expensePortion;
-                                    const maxAllowedRev = Math.max(
-                                      0,
-                                      Number((clearedCap + fixedPosted + fixedExp).toFixed(2))
-                                    );
+                                    const maxPossibleDed = Math.max(0, principal + clearedCap + fixedPosted + fixedExp);
                                     const rawNum = Math.max(0, parseFloat(v) || 0);
-                                    const clampedRev =
-                                      maxAllowedRev > 0 && rawNum > maxAllowedRev ? maxAllowedRev : rawNum;
-                                    setPrematureReversalInput(
-                                      v === ''
-                                        ? ''
-                                        : rawNum > maxAllowedRev && maxAllowedRev > 0
-                                        ? maxAllowedRev.toFixed(2)
-                                        : v
-                                    );
+                                    const effDed = rawNum > maxPossibleDed ? maxPossibleDed : rawNum;
+                                    setPrematureReversalInput(v === '' ? '' : rawNum > maxPossibleDed ? String(roundUp(maxPossibleDed)) : v);
                                     const updatedPremInt = Math.max(
                                       0,
-                                      Number((clearedCap + fixedPosted + fixedExp - clampedRev).toFixed(2))
+                                      roundUp(clearedCap + fixedPosted + fixedExp - effDed)
                                     );
                                     setIsManualOverride(true);
                                     if (!manualOverrideReason.trim()) setManualOverrideReason('थेट सेटलमेंट संपादन');
-                                    setPostedIntrDebitInput(fixedPosted.toFixed(2));
-                                    setExpenseIntrDebitInput(fixedExp.toFixed(2));
-                                    setCustomPrematureInterest(updatedPremInt.toFixed(2));
-                                    setCustomAccruedInterest(updatedPremInt.toFixed(2));
+                                    setPostedIntrDebitInput(String(roundUp(fixedPosted)));
+                                    setExpenseIntrDebitInput(String(roundUp(fixedExp)));
+                                    setCustomPrematureInterest(String(updatedPremInt));
+                                    setCustomAccruedInterest(String(updatedPremInt));
                                   } else {
                                     setPrematureReversalInput(v);
                                   }
@@ -5836,6 +5809,27 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                             )}
                           </div>
                         </div>
+
+                        {/* Crystal-clear formula strip when FD has Capitalized ("On Interest" / दामदुप्पट) balance */}
+                        {acc && clearedCap > 0 && (
+                          <div className="px-2 py-1 rounded-sm bg-orange-50/90 border border-orange-200/80 text-[10.5px] text-[#5A1A14] flex flex-wrap items-center justify-between gap-1 font-medium">
+                            <span>
+                              एकूण ठेव शिल्लक:{' '}
+                              <strong className="font-mono">₹{fmt(principal + clearedCap)}</strong>{' '}
+                              <span className="text-orange-800">
+                                (मुद्दल ₹{fmt(principal)} + कॅप ₹{fmt(clearedCap)})
+                              </span>
+                            </span>
+                            <span className="font-mono text-[10px] text-slate-700">
+                              अंतिम देय = ₹{fmt(principal + clearedCap)}
+                              {payablePortion > 0 ? ` + पोस्ट ₹${fmt(payablePortion)}` : ''}
+                              {expensePortion > 0 ? ` + चालू ₹${fmt(expensePortion)}` : ''}
+                              {actionType === 'PrematureClose' && activePremRev > 0 ? ` - कपात ₹${fmt(activePremRev)}` : ''}
+                              {totalManualDeductions > 0 ? ` - इतर ₹${fmt(totalManualDeductions)}` : ''} ={' '}
+                              <strong className="text-[#4A1410]">₹{fmt(boxTotalAmount)}</strong>
+                            </span>
+                          </div>
+                        )}
 
                         {/* Compact Optional Toggles Row: Other Deduction Ledgers, Custom GL Toggle & Special Interest Override */}
                         <div className="pt-2 border-t border-gray-200 flex flex-wrap items-center justify-between gap-2 text-[11px]">
@@ -6754,6 +6748,30 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                               </td>
                               <td className="py-1 px-2.5 text-right">Cr: {fmt(totalCr)}</td>
                             </tr>
+                            {(() => {
+                              const hasDualCash = voucherPreview.some((e) => e.voucherGroup?.includes('REC-FD-PRECLOSE-REV'));
+                              if (!hasDualCash) return null;
+                              const cashPaidEntry = voucherPreview.find(
+                                (e) => e.drCr === 'Cr' && e.voucherGroup?.includes('PAY-FD-PRECLOSE')
+                              );
+                              const cashRecEntry = voucherPreview.find(
+                                (e) => e.drCr === 'Dr' && e.voucherGroup?.includes('REC-FD-PRECLOSE-REV')
+                              );
+                              const grossPaid = cashPaidEntry?.amount ?? 0;
+                              const revRec = cashRecEntry?.amount ?? 0;
+                              const netCash = Math.max(0, Math.round((grossPaid - revRec) * 100) / 100);
+                              return (
+                                <tr className="bg-emerald-50/80 border-t border-emerald-200 text-emerald-950 font-sans">
+                                  <td colSpan={3} className="py-1 px-2.5 text-[10px]">
+                                    <span className="font-bold">निव्वळ रोख परतावा:</span>{' '}
+                                    <span className="font-mono font-extrabold">₹{fmt(netCash)}</span>{' '}
+                                    <span className="text-emerald-800 font-mono">
+                                      (अदा ₹{fmt(grossPaid)} − जमा ₹{fmt(revRec)})
+                                    </span>
+                                  </td>
+                                </tr>
+                              );
+                            })()}
                           </tfoot>
                         </table>
                       </div>

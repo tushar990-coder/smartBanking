@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useLayoutEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useMemo, useImperativeHandle } from 'react';
 import ReactDOM from 'react-dom';
 
 export const convertMarathiDigits = (val: string): string => {
@@ -12,6 +12,10 @@ export interface SearchableSelectOption {
   subLabel?: string;
   badge?: string;
   badgeColor?: string;
+}
+
+export interface SearchableSelectHandle {
+  focus: (openMenu?: boolean) => void;
 }
 
 interface SearchableSelectProps {
@@ -56,7 +60,7 @@ const focusPrev = (current: HTMLElement | null) => {
   }
 };
 
-const SearchableSelect: React.FC<SearchableSelectProps> = ({
+const SearchableSelect = React.forwardRef<SearchableSelectHandle, SearchableSelectProps>(({
   id,
   options = [],
   value,
@@ -73,7 +77,7 @@ const SearchableSelect: React.FC<SearchableSelectProps> = ({
   onQuickAdd,
   quickAddLabel = "+ नवीन जोडा",
   minMenuWidth
-}) => {
+}, ref) => {
   const [isOpen, setIsOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [highlightedIndex, setHighlightedIndex] = useState<number>(0);
@@ -95,6 +99,23 @@ const SearchableSelect: React.FC<SearchableSelectProps> = ({
   const triggerRef = useRef<HTMLDivElement>(null);
   const menuPortalRef = useRef<HTMLDivElement>(null);
   const listContainerRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  useImperativeHandle(ref, () => ({
+    focus: (openMenu = true) => {
+      if (disabled) return;
+      triggerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      triggerRef.current?.focus();
+      if (openMenu) {
+        setSearchTerm('');
+        setHighlightedIndex(0);
+        setIsOpen(true);
+        setTimeout(() => {
+          searchInputRef.current?.focus();
+        }, 40);
+      }
+    }
+  }), [disabled]);
 
   const inputId = id ? `${id}-input` : (name ? `${name}-input` : 'searchable-select-input');
   const inputName = name ? `${name}Search` : 'searchableSelectSearch';
@@ -365,6 +386,7 @@ const SearchableSelect: React.FC<SearchableSelectProps> = ({
           <div className="sticky top-0 bg-slate-50 p-2 border-b border-slate-200 z-10 shrink-0">
             <div className="relative flex items-center">
               <input
+                ref={searchInputRef}
                 id={inputId}
                 name={inputName}
                 aria-label={placeholder || "शोधा..."}
@@ -599,6 +621,8 @@ const SearchableSelect: React.FC<SearchableSelectProps> = ({
       )}
     </div>
   );
-};
+});
+
+SearchableSelect.displayName = 'SearchableSelect';
 
 export default SearchableSelect;

@@ -296,7 +296,7 @@ namespace Bhisi.Api.Controllers
             }
 
             var branches = await branchQuery
-                .Select(b => new { b.BranchID, b.BranchCode, b.BranchName })
+                .Select(b => new { b.BranchID, b.BranchCode, b.BranchName, b.Address, b.BranchType })
                 .ToListAsync();
 
             var nextCifSeq = await GetNextCifPreviewAsync();
@@ -444,6 +444,11 @@ namespace Bhisi.Api.Controllers
             bool isHoAdmin = User.IsHeadOfficeAdmin();
             int operatingBranchId = User.ResolveBranchId(fallbackBranchId);
 
+            // Load active branches map for validating per-row BranchID and displaying branch names in duplicate messages
+            var activeBranchesMap = await _context.Branches.AsNoTracking()
+                .Where(b => b.IsActive)
+                .ToDictionaryAsync(b => b.BranchID, b => b.BranchName);
+
             // Resolve true DB BranchID for existing customers (chunked so 2000+ rows never hit SQL parameter limit!)
             var existingRowIds = rows.Where(r => r.CustomerID > 0).Select(r => r.CustomerID).Distinct().ToList();
             var existingBranchPairs = await FetchInChunksAsync(existingRowIds, chunk =>
@@ -517,25 +522,25 @@ namespace Bhisi.Api.Controllers
             var dbMobileRecords = await FetchInChunksAsync(inputMobiles, chunk =>
                 _context.Customers.AsNoTracking()
                     .Where(c => !c.IsDeleted && c.MobileNo != null && chunk.Contains(c.MobileNo))
-                    .Select(c => new { c.CustomerID, c.MobileNo })
+                    .Select(c => new { c.CustomerID, c.MobileNo, c.CIFNo, c.FirstName, c.LastName, c.BranchID })
                     .ToListAsync());
 
             var dbAadhaarRecords = await FetchInChunksAsync(inputAadhaars, chunk =>
                 _context.Customers.AsNoTracking()
                     .Where(c => c.AadhaarNo != null && chunk.Contains(c.AadhaarNo))
-                    .Select(c => new { c.CustomerID, c.AadhaarNo, c.IsDeleted })
+                    .Select(c => new { c.CustomerID, c.AadhaarNo, c.IsDeleted, c.CIFNo, c.FirstName, c.LastName, c.BranchID })
                     .ToListAsync());
 
             var dbPanRecords = await FetchInChunksAsync(inputPans, chunk =>
                 _context.Customers.AsNoTracking()
                     .Where(c => c.PANNo != null && chunk.Contains(c.PANNo))
-                    .Select(c => new { c.CustomerID, c.PANNo, c.IsDeleted })
+                    .Select(c => new { c.CustomerID, c.PANNo, c.IsDeleted, c.CIFNo, c.FirstName, c.LastName, c.BranchID })
                     .ToListAsync());
 
             var dbCkycRecords = await FetchInChunksAsync(inputCkycs, chunk =>
                 _context.Customers.AsNoTracking()
                     .Where(c => c.CKYCNo != null && chunk.Contains(c.CKYCNo))
-                    .Select(c => new { c.CustomerID, c.CKYCNo, c.IsDeleted })
+                    .Select(c => new { c.CustomerID, c.CKYCNo, c.IsDeleted, c.CIFNo, c.FirstName, c.LastName, c.BranchID })
                     .ToListAsync());
 
             var dbLegacyRecords = await FetchInChunksAsync(inputLegacys, chunk =>
@@ -563,6 +568,13 @@ namespace Bhisi.Api.Controllers
                 if (r.CustomerID > 0 && existingCustIdFreq.TryGetValue(r.CustomerID, out int custFreq) && custFreq > 1)
                 {
                     item.Errors.Add("हा विद्यमान खातेदार ग्रिडमध्ये एकापेक्षा जास्त वेळा लोड झाला आहे.");
+                }
+
+                // Validate explicit per-row BranchID for HO multi-branch bulk imports
+                if (r.CustomerID <= 0 && isHoAdmin && r.BranchID.HasValue && r.BranchID.Value > 0 &&
+                    activeBranchesMap.Count > 0 && !activeBranchesMap.ContainsKey(r.BranchID.Value))
+                {
+                    item.Errors.Add($"अवैध किंवा निष्क्रिय शाखा क्रमांक (BranchID: {r.BranchID.Value}).");
                 }
 
                 // Mandatory fields
@@ -617,7 +629,7 @@ namespace Bhisi.Api.Controllers
                     }
                 }
 
-                // Mobile validation
+                // Mobile validation (format is strict error; duplicates are Warnings so family members sharing a mobile can be migrated)
                 if (!string.IsNullOrWhiteSpace(r.MobileNo))
                 {
                     var mob = r.MobileNo.Trim();
@@ -627,11 +639,17 @@ namespace Bhisi.Api.Controllers
                     }
                     else if (mobileFreq.TryGetValue(mob, out int mCount) && mCount > 1)
                     {
-                        item.Errors.Add($"या ग्रिडमध्ये मोबाईल नंबर '{mob}' एकापेक्षा जास्त वेळा आला आहे.");
+                        item.Warnings.Add($"या ग्रिडमध्ये मोबाईल नंबर '{mob}' {mCount} खातेदारांकडे आला आहे (कुटुंबातील सदस्य असल्यास पुढे सुरू ठेवता येईल).");
                     }
-                    else if (dbMobileRecords.Any(c => c.MobileNo == mob && c.CustomerID != r.CustomerID))
+                    else
                     {
-                        item.Errors.Add($"हा मोबाईल नंबर '{mob}' बँकेत आधीच दुसऱ्या ग्राहकाकडे नोंदवला आहे.");
+                        var mobMatch = dbMobileRecords.FirstOrDefault(c => c.MobileNo == mob && c.CustomerID != r.CustomerID);
+                        if (mobMatch != null)
+                        {
+                            string mobBranch = activeBranchesMap.TryGetValue(mobMatch.BranchID, out var bn) ? bn : $"शाखा #{mobMatch.BranchID}";
+                            string mobName = $"{mobMatch.FirstName} {mobMatch.LastName}".Trim();
+                            item.Warnings.Add($"हा मोबाईल नंबर '{mob}' आधीच '{mobName}' (CIF: {mobMatch.CIFNo ?? "-"}, {mobBranch}) यांच्याकडे आहे (कुटुंबातील सदस्य असल्यास पुढे सुरू ठेवता येईल).");
+                        }
                     }
                 }
 
@@ -656,9 +674,12 @@ namespace Bhisi.Api.Controllers
                         var match = dbAadhaarRecords.FirstOrDefault(c => c.AadhaarNo == aadh && c.CustomerID != r.CustomerID);
                         if (match != null)
                         {
+                            string matchBranch = activeBranchesMap.TryGetValue(match.BranchID, out var bn) ? bn : $"शाखा #{match.BranchID}";
+                            string matchName = $"{match.FirstName} {match.LastName}".Trim();
+                            string matchMeta = $"'{matchName}' (CIF: {match.CIFNo ?? "-"}, शाखा: {matchBranch})";
                             item.Errors.Add(match.IsDeleted
-                                ? $"हा आधार क्रमांक '{aadh}' पूर्वी डिलीट केलेल्या ग्राहक नोंदीत आधीच वापरलेला आहे."
-                                : $"हा आधार क्रमांक '{aadh}' बँकेत आधीच दुसऱ्या ग्राहकाकडे नोंदवला आहे.");
+                                ? $"हा आधार क्रमांक '{aadh}' पूर्वी डिलीट केलेल्या नोंदीत {matchMeta} वापरलेला आहे."
+                                : $"हा आधार क्रमांक '{aadh}' आधीच {matchMeta} यांच्या नावे नोंदवला आहे.");
                         }
                     }
                 }
@@ -680,9 +701,12 @@ namespace Bhisi.Api.Controllers
                         var match = dbPanRecords.FirstOrDefault(c => c.PANNo != null && c.PANNo.Equals(pan, StringComparison.OrdinalIgnoreCase) && c.CustomerID != r.CustomerID);
                         if (match != null)
                         {
+                            string matchBranch = activeBranchesMap.TryGetValue(match.BranchID, out var bn) ? bn : $"शाखा #{match.BranchID}";
+                            string matchName = $"{match.FirstName} {match.LastName}".Trim();
+                            string matchMeta = $"'{matchName}' (CIF: {match.CIFNo ?? "-"}, शाखा: {matchBranch})";
                             item.Errors.Add(match.IsDeleted
-                                ? $"हा पॅन नंबर '{pan}' पूर्वी डिलीट केलेल्या ग्राहक नोंदीत आधीच वापरलेला आहे."
-                                : $"हा पॅन नंबर '{pan}' बँकेत आधीच दुसऱ्या ग्राहकाकडे नोंदवला आहे.");
+                                ? $"हा पॅन नंबर '{pan}' पूर्वी डिलीट केलेल्या नोंदीत {matchMeta} वापरलेला आहे."
+                                : $"हा पॅन नंबर '{pan}' आधीच {matchMeta} यांच्या नावे नोंदवला आहे.");
                         }
                     }
                 }
@@ -704,9 +728,12 @@ namespace Bhisi.Api.Controllers
                         var match = dbCkycRecords.FirstOrDefault(c => c.CKYCNo == ckyc && c.CustomerID != r.CustomerID);
                         if (match != null)
                         {
+                            string matchBranch = activeBranchesMap.TryGetValue(match.BranchID, out var bn) ? bn : $"शाखा #{match.BranchID}";
+                            string matchName = $"{match.FirstName} {match.LastName}".Trim();
+                            string matchMeta = $"'{matchName}' (CIF: {match.CIFNo ?? "-"}, शाखा: {matchBranch})";
                             item.Errors.Add(match.IsDeleted
-                                ? $"हा CKYC क्रमांक '{ckyc}' पूर्वी डिलीट केलेल्या ग्राहक नोंदीत आधीच वापरलेला आहे."
-                                : $"हा CKYC क्रमांक '{ckyc}' बँकेत आधीच नोंदवला आहे.");
+                                ? $"हा CKYC क्रमांक '{ckyc}' पूर्वी डिलीट केलेल्या नोंदीत {matchMeta} वापरलेला आहे."
+                                : $"हा CKYC क्रमांक '{ckyc}' आधीच {matchMeta} यांच्या नावे नोंदवला आहे.");
                         }
                     }
                 }
@@ -924,6 +951,7 @@ namespace Bhisi.Api.Controllers
                 await _context.SaveChangesAsync();
 
                 // 3. INSERT New Customers
+                var branchInsertCounts = new Dictionary<int, int>();
                 for (int i = 0; i < toInsert.Count; i++)
                 {
                     var dto = toInsert[i];
@@ -931,6 +959,7 @@ namespace Bhisi.Api.Controllers
                     int rowBranchId = isHoAdmin && dto.BranchID.HasValue && dto.BranchID.Value > 0
                         ? dto.BranchID.Value
                         : targetBranchId;
+                    branchInsertCounts[rowBranchId] = branchInsertCounts.TryGetValue(rowBranchId, out int bc) ? bc + 1 : 1;
 
                     DateTime effectiveRegDate = (dto.RegistrationDate ?? request.DefaultRegistrationDate ?? defaultOpeningDate).Date;
 
@@ -1087,6 +1116,17 @@ namespace Bhisi.Api.Controllers
                 batchRecord.ExecutionTimeMs = sw.ElapsedMilliseconds;
                 await _context.SaveChangesAsync();
 
+                string branchBreakdownSummary = string.Empty;
+                if (branchInsertCounts.Count > 0)
+                {
+                    var bNames = await _context.Branches.AsNoTracking()
+                        .Where(b => branchInsertCounts.Keys.Contains(b.BranchID))
+                        .ToDictionaryAsync(b => b.BranchID, b => b.BranchName);
+                    branchBreakdownSummary = string.Join(", ", branchInsertCounts
+                        .OrderBy(kv => kv.Key)
+                        .Select(kv => $"{(bNames.TryGetValue(kv.Key, out var nm) ? nm : $"शाखा #{kv.Key}")}: {kv.Value}"));
+                }
+
                 _context.AuditLogs.Add(new AuditLog
                 {
                     UserID = userId,
@@ -1096,7 +1136,8 @@ namespace Bhisi.Api.Controllers
                     EntityID = batchRecord.BatchNumber,
                     Timestamp = DateTime.Now,
                     IPAddress = HttpContext.Connection.RemoteIpAddress?.ToString() ?? "127.0.0.1",
-                    Details = $"बल्क ग्राहक: नवीन नोंदवले: {toInsert.Count}, अद्ययावत केले: {actualUpdatedCount}. CIF Range: {startCif} ते {endCif}",
+                    Details = $"बल्क ग्राहक: नवीन नोंदवले: {toInsert.Count}, अद्ययावत केले: {actualUpdatedCount}. CIF Range: {startCif} ते {endCif}" +
+                              (string.IsNullOrEmpty(branchBreakdownSummary) ? string.Empty : $" | शाखानिहाय: {branchBreakdownSummary}"),
                     Status = "SUCCESS"
                 });
                 await _context.SaveChangesAsync();

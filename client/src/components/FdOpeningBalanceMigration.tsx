@@ -5,7 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
 import SearchableSelect from './SearchableSelect';
 import { getCachedMasterData, invalidateApiCache, safeArray } from '../utils/apiCache';
-import CustomerSearchSelect, { CustomerOption } from './common/CustomerSearchSelect';
+import CustomerSearchSelect, { CustomerOption, CustomerSearchSelectHandle } from './common/CustomerSearchSelect';
 import {
   Landmark,
   Layers,
@@ -175,6 +175,7 @@ const FdOpeningBalanceMigration: React.FC = () => {
   const [matchedSlab, setMatchedSlab] = useState<FdSchemeInterestSlab | null>(null);
   const [isManualRateEdited, setIsManualRateEdited] = useState(false);
   const formContainerRef = useRef<HTMLDivElement>(null);
+  const customerSelectRef = useRef<CustomerSearchSelectHandle>(null);
   const depositAmountInputRef = useRef<HTMLInputElement>(null);
   const [syncingFinancials, setSyncingFinancials] = useState(false);
   const [syncResult, setSyncResult] = useState<any>(null);
@@ -1307,6 +1308,8 @@ const FdOpeningBalanceMigration: React.FC = () => {
       migratedLoadedRef.current = false;
       if (showMigratedModal) {
         fetchMigratedAccounts();
+      } else {
+        setTimeout(() => customerSelectRef.current?.focus(), 80);
       }
     } catch (err: any) {
       setError(err.response?.data?.message || err.response?.data || 'माहिती जतन करताना त्रुटी आली.');
@@ -1598,6 +1601,7 @@ const FdOpeningBalanceMigration: React.FC = () => {
                   )}
                 </div>
                 <CustomerSearchSelect
+                  ref={customerSelectRef}
                   customers={customers}
                   value={formData.customerID || ''}
                   onChange={(val) => {

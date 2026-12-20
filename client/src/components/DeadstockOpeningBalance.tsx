@@ -265,6 +265,7 @@ export default function DeadstockOpeningBalance() {
 
       resetForm();
       fetchData();
+      setTimeout(() => assetCodeInputRef.current?.focus(), 80);
     } catch (err: any) {
       console.error('Error saving opening asset', err);
       setError(err.response?.data?.message || err.response?.data || 'डेडस्टॉक नोंद जतन करताना त्रुटी आली.');

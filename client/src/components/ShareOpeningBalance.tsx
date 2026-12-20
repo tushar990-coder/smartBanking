@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import CustomerSearchSelect, { CustomerOption } from './common/CustomerSearchSelect';
+import CustomerSearchSelect, { CustomerOption, CustomerSearchSelectHandle } from './common/CustomerSearchSelect';
 import { invalidateApiCache } from '../utils/apiCache';
 import { getStoredAuthToken } from '../utils/authStorage';
 import { 
@@ -86,6 +86,7 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
   const [editAccountId, setEditAccountId] = useState<number | null>(null);
   const [editCertificateId, setEditCertificateId] = useState<number | null>(null);
   const formRef = useRef<HTMLDivElement>(null);
+  const customerSelectRef = useRef<CustomerSearchSelectHandle>(null);
   const balancesLoadedRef = useRef<boolean>(false);
   
   const [formData, setFormData] = useState({
@@ -544,6 +545,9 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
         if (showListModal) fetchBalances();
         fetchNextMemberCode();
         fetchNextShareConfig();
+        if (!showListModal) {
+          setTimeout(() => customerSelectRef.current?.focus(), 80);
+        }
       } else {
         const errMsg = data.message || data.error || (typeof data === 'string' ? data : '') || 'त्रुटी (Error saving balance).';
         setMessage(errMsg);
@@ -1031,6 +1035,7 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
                 </div>
                 <div className={isEditMode ? 'opacity-70 pointer-events-none' : ''}>
                   <CustomerSearchSelect 
+                    ref={customerSelectRef}
                     customers={members} 
                     value={formData.memberId ? Number(formData.memberId) : ''} 
                     onChange={handleCustomerSelect} 

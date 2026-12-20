@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Wallet, Search, PlusCircle, Save, Trash2, RefreshCw, BookOpen, Layers, AlertCircle } from 'lucide-react';
-import MemberSearchSelect, { MemberOption } from './common/MemberSearchSelect';
+import MemberSearchSelect, { MemberOption, MemberSearchSelectHandle } from './common/MemberSearchSelect';
 import { useOpeningBalanceLock } from '../hooks/useOpeningBalanceLock';
 import OpeningBalanceLockBanner from './OpeningBalanceLockBanner';
 
@@ -43,6 +43,7 @@ export default function MemberOpeningBalanceForm() {
   // Custom dropdown states
   const [showMemberDropdown, setShowMemberDropdown] = useState(false);
   const [memberSearchText, setMemberSearchText] = useState('');
+  const memberSelectRef = useRef<MemberSearchSelectHandle>(null);
   
   useEffect(() => {
     fetchLedgers();
@@ -167,6 +168,7 @@ export default function MemberOpeningBalanceForm() {
         fetchBalances();
         handleNew();
         alert("सभासद बाकी यशस्वीरित्या जतन झाली!");
+        setTimeout(() => memberSelectRef.current?.focus(), 80);
       } else {
         const errText = await response.text();
         alert("जतन करण्यात त्रुटी: " + errText);
@@ -298,6 +300,7 @@ export default function MemberOpeningBalanceForm() {
             <div>
               <label className="block text-[11px] font-bold text-gray-700 mb-1">सभासद (Member / CIF) *</label>
               <MemberSearchSelect
+                ref={memberSelectRef}
                 members={members}
                 value={formData.cifNo ? Number(formData.cifNo) : ''}
                 onChange={(val, selMember) => {

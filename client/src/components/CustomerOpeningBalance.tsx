@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Wallet, Search, PlusCircle, Save, Trash2, RefreshCw, BookOpen, Layers, ArrowUpRight, ArrowDownLeft, AlertCircle, Filter, Edit2, X } from 'lucide-react';
-import CustomerSearchSelect from './common/CustomerSearchSelect';
+import CustomerSearchSelect, { CustomerSearchSelectHandle } from './common/CustomerSearchSelect';
 import { safeArray } from '../utils/apiCache';
 import { useOpeningBalanceLock } from '../hooks/useOpeningBalanceLock';
 import OpeningBalanceLockBanner from './OpeningBalanceLockBanner';
@@ -45,6 +45,7 @@ export default function CustomerOpeningBalanceForm() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   
   const [selectedCustomerId, setSelectedCustomerId] = useState<number | ''>('');
+  const customerSelectRef = useRef<CustomerSearchSelectHandle>(null);
   const [formData, setFormData] = useState({
     ledgerID: '',
     amount: '',
@@ -214,6 +215,7 @@ export default function CustomerOpeningBalanceForm() {
         setFormData(prev => ({ ...prev, amount: '' }));
         setSelectedCustomerId('');
         fetchBalances();
+        setTimeout(() => customerSelectRef.current?.focus(), 80);
       } else {
         const err = await response.json();
         alert("त्रुटी: " + (err.message || "सेव्ह करता आले नाही."));
@@ -421,6 +423,7 @@ export default function CustomerOpeningBalanceForm() {
             <div>
               <label className="block text-[11px] font-bold text-gray-700 mb-1">खातेदार (Customer / CIF) *</label>
               <CustomerSearchSelect
+                ref={customerSelectRef}
                 customers={customers}
                 value={selectedCustomerId}
                 onChange={id => setSelectedCustomerId(id)}

@@ -694,18 +694,19 @@ namespace Bhisi.Api.Helpers
                     }
 
                     revCr = Round2(Math.Max(0m, totalDebits - safeTarget));
-                    if (hasRev && Math.Abs(revCr - Round2(req.ReversePostedInterestAmount!.Value)) > BalanceTolerance)
-                    {
-                        return new FdInterestAllocationResult
-                        {
-                            IsValid = false,
-                            ErrorMessage = $"पोस्टिंग व्याज रिव्हर्सल रक्कम (₹{req.ReversePostedInterestAmount.Value:N2}) आणि नावे व्याजातील तफावत (₹{revCr:N2}) जुळत नाही."
-                        };
-                    }
-                    // Snap minor penny tolerance onto expenseDr when revCr is explicitly asserted
                     if (hasRev)
                     {
-                        revCr = Round2(req.ReversePostedInterestAmount!.Value);
+                        decimal reqRev = Round2(req.ReversePostedInterestAmount!.Value);
+                        bool isManualOverInterestDeduction = hasExpense && req.IsManualAmountOverride && safeTarget == 0m && reqRev > totalDebits;
+                        if (!isManualOverInterestDeduction && Math.Abs(revCr - reqRev) > BalanceTolerance)
+                        {
+                            return new FdInterestAllocationResult
+                            {
+                                IsValid = false,
+                                ErrorMessage = $"पोस्टिंग व्याज रिव्हर्सल रक्कम (₹{reqRev:N2}) आणि नावे व्याजातील तफावत (₹{revCr:N2}) जुळत नाही."
+                            };
+                        }
+                        revCr = reqRev;
                         if (!hasExpense)
                         {
                             expenseDr = Round2(Math.Max(0m, safeTarget + revCr - clearedCap - postedDr));

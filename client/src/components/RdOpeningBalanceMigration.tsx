@@ -22,7 +22,7 @@ import {
   BookOpen
 } from 'lucide-react';
 import SearchableSelect from './SearchableSelect';
-import CustomerSearchSelect, { CustomerOption } from './common/CustomerSearchSelect';
+import CustomerSearchSelect, { CustomerOption, CustomerSearchSelectHandle } from './common/CustomerSearchSelect';
 import { getCachedMasterData } from '../utils/apiCache';
 import * as XLSX from 'xlsx';
 import CbsDateInput from './common/CbsDateInput';
@@ -92,6 +92,7 @@ export default function RdOpeningBalanceMigration() {
   const [showSchedule, setShowSchedule] = useState(false);
 
   const formContainerRef = useRef<HTMLDivElement>(null);
+  const customerSelectRef = useRef<CustomerSearchSelectHandle>(null);
   const installmentInputRef = useRef<HTMLInputElement>(null);
 
   const [formData, setFormData] = useState({
@@ -162,6 +163,8 @@ export default function RdOpeningBalanceMigration() {
       setDeleteTarget(null);
       if (showMigratedModal) {
         fetchMigratedAccounts();
+      } else {
+        setTimeout(() => customerSelectRef.current?.focus(), 80);
       }
       fetchNextAccountNo(formData.branchID || 1, formData.rdSchemeID);
       if (editingAccountId === id) {
@@ -572,6 +575,8 @@ export default function RdOpeningBalanceMigration() {
       setIsSuccess(true);
       if (showMigratedModal) {
         fetchMigratedAccounts();
+      } else {
+        setTimeout(() => customerSelectRef.current?.focus(), 80);
       }
       fetchNextAccountNo(formData.branchID || 1, formData.rdSchemeID);
 
@@ -803,6 +808,7 @@ export default function RdOpeningBalanceMigration() {
                   खातेदार / ग्राहक निवडा (Select Customer / CIF) <span className="text-red-500">*</span>
                 </label>
                 <CustomerSearchSelect
+                  ref={customerSelectRef}
                   customers={customers}
                   value={formData.customerID ? Number(formData.customerID) : ''}
                   onChange={(val) => setFormData(prev => ({ ...prev, customerID: val ? String(val) : '' }))}

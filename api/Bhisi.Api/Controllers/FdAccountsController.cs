@@ -5415,11 +5415,12 @@ namespace Bhisi.Api.Controllers
                     decimal misPrincipalClawback = isPeriodicPayout
                         ? Math.Max(0m, (misPayoutSum + allocation.ClearedCapitalizedInterest) - recalculatedInterest)
                         : 0m;
+                    decimal netInterestEffect = (allocation.ClearedCapitalizedInterest + provisionedToClear + expenseInterestToDebit) - penaltyClawback;
                     decimal grossPrematureNetBeforeDeductions = isPeriodicPayout
                         ? (misPrincipalClawback > 0m
                             ? Math.Max(0m, account.DepositAmount - misPrincipalClawback)
                             : account.DepositAmount + unpaidMisInterest)
-                        : account.DepositAmount + recalculatedInterest;
+                        : Math.Max(0m, account.DepositAmount + netInterestEffect);
 
                     var deductionRes = await ResolveValidatedSettlementDeductionsAsync(req?.Deductions);
                     if (!deductionRes.IsValid)

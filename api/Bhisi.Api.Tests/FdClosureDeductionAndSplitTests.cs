@@ -593,5 +593,233 @@ namespace Bhisi.Api.Tests
             var recalc = doc.RootElement.GetProperty("recalculatedInterest").GetDecimal();
             Assert.Equal(5186m, recalc);
         }
+
+        [Fact]
+        public async Task PrematureClose_WithLegacyPostedAndCurrentInterestAndReversal_ComputesExactNetPayoutAndBalancesVoucher()
+        {
+            using var db = CreateContext();
+            await SeedBaseEnvironmentAsync(db);
+
+            db.FdAccounts.Add(new FdAccount
+            {
+                FdAccountID = 23,
+                InstitutionID = 1,
+                BranchID = 1,
+                FinancialYearID = 1,
+                CustomerID = 100,
+                FdSchemeID = 10,
+                AccountNo = "001-405-0000023-4",
+                ReceiptNo = "230423",
+                OpeningDate = new DateTime(2025, 11, 8),
+                MaturityDate = new DateTime(2026, 12, 8),
+                DepositAmount = 40000m,
+                InterestRate = 9.0m,
+                MaturityAmount = 43600m,
+                LegacyAccruedInt = 1411m,
+                DurationType = "Months",
+                DurationValue = 13,
+                DurationInDays = 395,
+                Status = "Active"
+            });
+            await db.SaveChangesAsync();
+
+            // Principal = 40,000, Posted = 1,411, Current Expense = 1,105, Deduction/Reversal = 1,105 -> NetPayout = 41,411
+            var ctrl = CreateController(db, "2026-04-25");
+            var res = await ctrl.PrematureClose(23, new DateTime(2026, 4, 25), new FdClosureRequest
+            {
+                ClosureDate = new DateTime(2026, 4, 25),
+                PaymentMode = "Transfer",
+                SavingAccountID = 1,
+                IsManualAmountOverride = true,
+                CustomAccruedInterest = 1411m,
+                ManualOverrideReason = "थेट सेटलमेंट संपादन",
+                InterestDebitMode = "Split",
+                PostedInterestDebitAmount = 1411m,
+                ExpenseInterestDebitAmount = 1105m,
+                ReversePostedInterestAmount = 1105m
+            });
+
+            var ok = Assert.IsType<OkObjectResult>(res);
+            var json = System.Text.Json.JsonSerializer.Serialize(ok.Value);
+            using var doc = System.Text.Json.JsonDocument.Parse(json);
+            Assert.Equal(41411m, doc.RootElement.GetProperty("NetPayout").GetDecimal());
+
+            var vch = await db.Vouchers.Include(v => v.VoucherDetails).FirstAsync();
+            decimal sumDr = vch.VoucherDetails.Where(d => d.DrCr == "Dr").Sum(d => d.Amount);
+            decimal sumCr = vch.VoucherDetails.Where(d => d.DrCr == "Cr").Sum(d => d.Amount);
+            Assert.Equal(sumDr, sumCr);
+        }
+
+        [Fact]
+        public async Task PrematureClose_OnInterestCapitalizedScheme_AutoReversal_DoesNotDoubleCountAndBalancesVoucher()
+        {
+            using var db = CreateContext();
+            await SeedBaseEnvironmentAsync(db);
+
+            var scheme = await db.FdSchemes.FindAsync(10);
+            scheme!.InterestPostingMethod = "On Interest";
+            scheme.PrematureInterestRate = 7.0m;
+
+            db.Vouchers.Add(new Voucher
+            {
+                VoucherID = 301,
+                BranchID = 1,
+                VoucherNo = "JV-FD-CAP-001",
+                VoucherDate = new DateTime(2026, 3, 31),
+                VoucherType = "Journal",
+                Status = "Approved",
+                TotalAmount = 4899m,
+                Narration = "Capitalized Interest"
+            });
+
+            db.FdAccounts.Add(new FdAccount
+            {
+                FdAccountID = 24,
+                InstitutionID = 1,
+                BranchID = 1,
+                FinancialYearID = 1,
+                CustomerID = 100,
+                FdSchemeID = 10,
+                AccountNo = "001-405-0000004-1",
+                ReceiptNo = "4",
+                OpeningDate = new DateTime(2019, 4, 3),
+                MaturityDate = new DateTime(2027, 2, 3),
+                DepositAmount = 5000m,
+                InterestRate = 10.0m,
+                MaturityAmount = 10000m,
+                LegacyAccruedInt = 4899m,
+                DurationType = "Months",
+                DurationValue = 94,
+                DurationInDays = 2863,
+                Status = "Active"
+            });
+
+            db.FdTransactions.Add(new FdTransaction
+            {
+                FdAccountID = 24,
+                VoucherID = 301,
+                TransactionDate = new DateTime(2026, 3, 31),
+                TransactionType = "Interest_Capitalized",
+                DebitCredit = "Cr",
+                Amount = 4899m
+            });
+            await db.SaveChangesAsync();
+
+            // Principal = 5,000, Capitalized = 4,899 (total FD liability = 9,899), Eligible Premature = 2,702, Reversal = 2,197 -> Net = 7,702
+            var ctrl = CreateController(db, "2026-12-19");
+            var res = await ctrl.PrematureClose(24, new DateTime(2026, 12, 19), new FdClosureRequest
+            {
+                ClosureDate = new DateTime(2026, 12, 19),
+                PaymentMode = "Transfer",
+                SavingAccountID = 1,
+                IsManualAmountOverride = true,
+                CustomAccruedInterest = 2702m,
+                ManualOverrideReason = "थेट सेटलमेंट संपादन",
+                InterestDebitMode = "Split",
+                PostedInterestDebitAmount = 0m,
+                ExpenseInterestDebitAmount = 0m,
+                ReversePostedInterestAmount = 2197m
+            });
+
+            var ok = Assert.IsType<OkObjectResult>(res);
+            var json = System.Text.Json.JsonSerializer.Serialize(ok.Value);
+            using var doc = System.Text.Json.JsonDocument.Parse(json);
+            Assert.Equal(7702m, doc.RootElement.GetProperty("NetPayout").GetDecimal());
+
+            var vch = await db.Vouchers.Include(v => v.VoucherDetails)
+                .OrderByDescending(v => v.VoucherID)
+                .FirstAsync();
+            decimal sumDr = vch.VoucherDetails.Where(d => d.DrCr == "Dr").Sum(d => d.Amount);
+            decimal sumCr = vch.VoucherDetails.Where(d => d.DrCr == "Cr").Sum(d => d.Amount);
+            Assert.Equal(9899m, sumDr);
+            Assert.Equal(9899m, sumCr);
+            // Must NOT debit Interest Payable (Ledger 402) — zero double-counting of capitalized interest
+            Assert.DoesNotContain(vch.VoucherDetails, d => d.LedgerID == 402 && d.DrCr == "Dr");
+        }
+
+        [Fact]
+        public async Task PrematureClose_OnInterestCapitalizedScheme_FullCapitalizedReversal_ReturnsPrincipalOnly()
+        {
+            using var db = CreateContext();
+            await SeedBaseEnvironmentAsync(db);
+
+            var scheme = await db.FdSchemes.FindAsync(10);
+            scheme!.InterestPostingMethod = "On Interest";
+            scheme.PrematureInterestRate = 7.0m;
+
+            db.Vouchers.Add(new Voucher
+            {
+                VoucherID = 302,
+                BranchID = 1,
+                VoucherNo = "JV-FD-CAP-002",
+                VoucherDate = new DateTime(2026, 3, 31),
+                VoucherType = "Journal",
+                Status = "Approved",
+                TotalAmount = 4899m,
+                Narration = "Capitalized Interest"
+            });
+
+            db.FdAccounts.Add(new FdAccount
+            {
+                FdAccountID = 25,
+                InstitutionID = 1,
+                BranchID = 1,
+                FinancialYearID = 1,
+                CustomerID = 100,
+                FdSchemeID = 10,
+                AccountNo = "001-405-0000005-1",
+                ReceiptNo = "5",
+                OpeningDate = new DateTime(2019, 4, 3),
+                MaturityDate = new DateTime(2027, 2, 3),
+                DepositAmount = 5000m,
+                InterestRate = 10.0m,
+                MaturityAmount = 10000m,
+                LegacyAccruedInt = 4899m,
+                DurationType = "Months",
+                DurationValue = 94,
+                DurationInDays = 2863,
+                Status = "Active"
+            });
+
+            db.FdTransactions.Add(new FdTransaction
+            {
+                FdAccountID = 25,
+                VoucherID = 302,
+                TransactionDate = new DateTime(2026, 3, 31),
+                TransactionType = "Interest_Capitalized",
+                DebitCredit = "Cr",
+                Amount = 4899m
+            });
+            await db.SaveChangesAsync();
+
+            // Manual full reversal of 4,899 -> NetPayout = 5,000 (Principal only)
+            var ctrl = CreateController(db, "2026-12-19");
+            var res = await ctrl.PrematureClose(25, new DateTime(2026, 12, 19), new FdClosureRequest
+            {
+                ClosureDate = new DateTime(2026, 12, 19),
+                PaymentMode = "Transfer",
+                SavingAccountID = 1,
+                IsManualAmountOverride = true,
+                CustomAccruedInterest = 0m,
+                ManualOverrideReason = "थेट सेटलमेंट संपादन",
+                InterestDebitMode = "Split",
+                PostedInterestDebitAmount = 0m,
+                ExpenseInterestDebitAmount = 0m,
+                ReversePostedInterestAmount = 4899m
+            });
+
+            var ok = Assert.IsType<OkObjectResult>(res);
+            var json = System.Text.Json.JsonSerializer.Serialize(ok.Value);
+            using var doc = System.Text.Json.JsonDocument.Parse(json);
+            Assert.Equal(5000m, doc.RootElement.GetProperty("NetPayout").GetDecimal());
+
+            var vch = await db.Vouchers.Include(v => v.VoucherDetails)
+                .OrderByDescending(v => v.VoucherID)
+                .FirstAsync();
+            decimal sumDr = vch.VoucherDetails.Where(d => d.DrCr == "Dr").Sum(d => d.Amount);
+            decimal sumCr = vch.VoucherDetails.Where(d => d.DrCr == "Cr").Sum(d => d.Amount);
+            Assert.Equal(9899m, sumDr);
+            Assert.Equal(9899m, sumCr);
+        }
     }
 }

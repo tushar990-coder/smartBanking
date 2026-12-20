@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
-import SearchableSelect from './SearchableSelect';
+import SearchableSelect, { SearchableSelectHandle } from './SearchableSelect';
 import {
   Briefcase,
   Layers,
@@ -93,6 +93,7 @@ const InvestmentOpeningBalance: React.FC = () => {
   const [editingAccountId, setEditingAccountId] = useState<number | null>(null);
 
   const formContainerRef = useRef<HTMLDivElement>(null);
+  const institutionSelectRef = useRef<SearchableSelectHandle>(null);
   const principalAmountInputRef = useRef<HTMLInputElement>(null);
 
   const API_URL = '/api';
@@ -503,7 +504,11 @@ const InvestmentOpeningBalance: React.FC = () => {
         setSuccess(`${response.data.message || 'गुंतवणूक खाते यशस्वीरीत्या जतन केले!'} (खाते क्र: ${response.data.investmentNo || ''})`);
       }
       resetForm();
-      if (showMigratedModal) fetchMigratedAccounts();
+      if (showMigratedModal) {
+        fetchMigratedAccounts();
+      } else {
+        setTimeout(() => institutionSelectRef.current?.focus(true), 80);
+      }
     } catch (err: any) {
       let errorMsg = 'गुंतवणूक खाते जतन करताना त्रुटी आली.';
       if (typeof err.response?.data === 'string' && err.response.data.trim()) {
@@ -729,6 +734,7 @@ const InvestmentOpeningBalance: React.FC = () => {
                   गुंतवणूक संस्था / बँक <span className="text-red-500">*</span>
                 </label>
                 <SearchableSelect
+                  ref={institutionSelectRef}
                   name="investmentInstitutionID"
                   value={formData.investmentInstitutionID}
                   onChange={handleChange}

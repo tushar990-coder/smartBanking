@@ -1113,6 +1113,12 @@ namespace Bhisi.Api.Models
         public string? VoucherNo { get; set; }
         public string? PassingStatus { get; set; }
         public string Narration { get; set; } = string.Empty;
+        public bool IsInterestPosting { get; set; }
+        public bool IsCapitalizedInterest { get; set; }
+        public decimal InterestCredit { get; set; }
+        public decimal InterestDebit { get; set; }
+        public decimal PrincipalBalance { get; set; }
+        public decimal InterestBalance { get; set; }
     }
 
     public class FdLedgerAccountDto
@@ -1121,6 +1127,8 @@ namespace Bhisi.Api.Models
         public int FdSchemeID { get; set; }
         public string SchemeCode { get; set; } = string.Empty;
         public string SchemeName { get; set; } = string.Empty;
+        public string InterestPostingMethod { get; set; } = "On Principal";
+        public string InterestType { get; set; } = "Maturity";
         public int CustomerID { get; set; }
         public string CustomerName { get; set; } = string.Empty;
         public string CIFNo { get; set; } = string.Empty;

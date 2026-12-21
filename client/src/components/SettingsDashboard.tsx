@@ -81,12 +81,13 @@ const SettingsDashboard: React.FC<SettingsDashboardProps> = ({ defaultCategory, 
     if (defaultSub) setActiveSubTab(defaultSub);
   }, [defaultCategory, defaultSub]);
 
-  // Streamlined 5 Core Categories
+  // Streamlined 6 Core Categories (with dedicated Post-01/04 Data Import Hub)
   const tabs = [
     { id: 'general', label: 'सर्वसाधारण (General)', icon: '⚙️' },
     { id: 'schemes', label: 'योजना मास्टर (Schemes)', icon: '🏛️' },
     { id: 'opening-balance', label: 'सुरुवातीची शिल्लक (Opening Balances)', icon: '⚖️' },
-    { id: 'accounts-import', label: 'खाते व डेटा (Accounts & Import)', icon: '📊' },
+    { id: 'accounts-import', label: 'खाते मास्टर (Chart of Accounts)', icon: '📖' },
+    { id: 'data-import-hub', label: 'डेटा इम्पोर्ट हब — ०१/०४ नंतर (Data Import)', icon: '📥' },
     { id: 'admin', label: 'प्रशासन (Admin & Backup)', icon: '🛡️' }
   ];
 
@@ -133,8 +134,11 @@ const SettingsDashboard: React.FC<SettingsDashboardProps> = ({ defaultCategory, 
     'accounts-import': [
       { id: 'account-group', label: 'खाते गट (Account Groups)', icon: '📁' },
       { id: 'ledger', label: 'खाते माहिती (Ledger Master)', icon: '📖' },
-      { id: 'mapping', label: 'व्हाउचर मॅपिंग (Voucher Mapping)', icon: '📑' },
-      { id: 'data-import', label: 'एक्सेल इम्पोर्ट (Excel Data Import)', icon: '📊' }
+      { id: 'mapping', label: 'व्हाउचर मॅपिंग (Voucher Mapping)', icon: '📑' }
+    ],
+    'data-import-hub': [
+      { id: 'loan-disb-post-import', label: '१. कर्ज वाटप इम्पोर्ट (०१/०४ नंतर)', icon: '💸' },
+      { id: 'loan-coll-post-import', label: '२. कर्ज वसुली इम्पोर्ट (०१/०४ नंतर)', icon: '🧾' }
     ],
     'admin': [
       { id: 'system-update', label: 'सिस्टीम अपडेट व आवृत्ती (System Update)', icon: '🚀' },
@@ -203,7 +207,9 @@ const SettingsDashboard: React.FC<SettingsDashboardProps> = ({ defaultCategory, 
       case 'account-group': return <AccountGroupMaster />;
       case 'ledger': return <LedgerMaster />;
       case 'mapping': return <VoucherMappingMaster />;
-      case 'data-import': return <DataImportMaster />;
+      case 'loan-disb-post-import':
+      case 'data-import': return <DataImportMaster defaultMode="disbursement" />;
+      case 'loan-coll-post-import': return <DataImportMaster defaultMode="collection" />;
       case 'bulk-customer-date': return <BulkCustomerDateMaster />;
       case 'backup': return <DatabaseBackup />;
       case 'license': return <LicenseMaster />;

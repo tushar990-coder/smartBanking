@@ -42,6 +42,7 @@ import BankLedgerSelect from './common/BankLedgerSelect';
 import SearchableSelect from './SearchableSelect';
 import { RawLedgerItem, filterBankAccountLedgers } from '../utils/bankLedgerUtils';
 import { FdInterestScheduleModal, FdScheduleOverdueInfo } from './FdInterestScheduleModal';
+import { FdAccountKhatavaniModal } from './FdAccountKhatavaniModal';
 import { generateFdInterestSchedule, FdScheduleSummary } from '../utils/fdInterestSchedule';
 import FdReceiptPrintModal from './FdReceiptPrintModal';
 import { formatDateDDMMYYYY } from '../utils/dateFormat';
@@ -1045,6 +1046,7 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
   // UI toggle states
   const [showVoucherPreview, setShowVoucherPreview] = useState<boolean>(false);
   const [isScheduleModalOpen, setIsScheduleModalOpen] = useState<boolean>(false);
+  const [isKhatavaniModalOpen, setIsKhatavaniModalOpen] = useState<boolean>(false);
   const [showInlineSchedule, setShowInlineSchedule] = useState<boolean>(false);
   const [showCustomLedgerPickers, setShowCustomLedgerPickers] = useState<boolean>(false);
 
@@ -6536,14 +6538,17 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                               <div className="px-3 py-2 flex items-center justify-between gap-2">
                                 <span className="text-gray-700 font-semibold">
                                   ठेव मुद्दल (Principal)
-                                  {clearedCap > 0 && (
-                                    <span className="ml-1 text-[10px] font-mono text-amber-800">
-                                      (+कॅप ₹{fmt(clearedCap)})
-                                    </span>
-                                  )}
                                 </span>
                                 <span className="font-mono font-bold text-gray-900">₹ {fmt(principal)}</span>
                               </div>
+
+                              {/* Row 1b: Capitalized Interest (On Interest / दामदुप्पट) */}
+                              {clearedCap > 0 && (
+                                <div className="px-3 py-1.5 bg-orange-50/50 flex items-center justify-between gap-2 text-[11.5px]">
+                                  <span className="text-orange-950 font-semibold">कॅपिटलाइझ्ड व्याज (+कॅप Dr)</span>
+                                  <span className="font-mono font-bold text-orange-800">+ ₹ {fmt(clearedCap)}</span>
+                                </div>
+                              )}
 
                               {/* Row 2: Posted Interest (Always shown so operator clearly sees Posted Interest) */}
                               <div className="px-3 py-1.5 bg-emerald-50/40 flex items-center justify-between gap-2 text-[11.5px]">
@@ -6637,16 +6642,12 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
 
                               <button
                                 type="button"
-                                onClick={() => setIsScheduleModalOpen(true)}
-                                className="px-2.5 py-1 rounded-sm bg-white hover:bg-slate-50 text-gray-700 border border-gray-300 text-[11px] font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+                                onClick={() => setIsKhatavaniModalOpen(true)}
+                                className="px-2.5 py-1 rounded-sm bg-amber-50 hover:bg-amber-100 text-[#5A1A14] border border-amber-300 text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer"
+                                title="या मुदत ठेव पावतीची प्रत्यक्ष खातावणी (व्याज पोस्टिंग एन्ट्रीजसह) पहा"
                               >
-                                <Calendar className="w-3 h-3 text-primary" />
-                                <span>
-                                  वेळापत्रक
-                                  {scheduleSummary?.periods && scheduleSummary.periods.length > 0
-                                    ? ` (${scheduleSummary.periods.length})`
-                                    : ''}
-                                </span>
+                                <BookOpen className="w-3 h-3 text-primary" />
+                                <span>ठेव खातावणी</span>
                               </button>
                             </div>
                           </div>
@@ -6783,6 +6784,15 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
           );
         })()}
       </form>
+
+      {/* FD Account Actual Khatavani Modal (Scheme-Aware: On Interest vs On Principal) */}
+      {isKhatavaniModalOpen && selectedAccount && (
+        <FdAccountKhatavaniModal
+          isOpen={isKhatavaniModalOpen}
+          onClose={() => setIsKhatavaniModalOpen(false)}
+          fdAccountId={selectedAccount.fdAccountID}
+        />
+      )}
 
       {/* FD Interest Accrual & Amortization Chart Modal */}
       {isScheduleModalOpen && scheduleSummary && selectedAccount && (

@@ -13092,6 +13092,8 @@ namespace Bhisi.Api.Controllers
                     FdSchemeID = acc.FdSchemeID,
                     SchemeCode = acc.FdScheme?.SchemeCode ?? string.Empty,
                     SchemeName = acc.FdScheme?.SchemeName ?? "Standard Scheme",
+                    InterestPostingMethod = acc.FdScheme?.InterestPostingMethod ?? "On Principal",
+                    InterestType = acc.FdScheme?.InterestType ?? "Maturity",
                     CustomerID = acc.CustomerID,
                     CustomerName = custFullName,
                     CIFNo = cifNo,
@@ -13339,6 +13341,144 @@ namespace Bhisi.Api.Controllers
                 .ToList();
 
             return (accountLedgerList, schemeGroups);
+        }
+
+        // GET: api/Reports/FdAccountKhatavani/123
+        [HttpGet("FdAccountKhatavani/{fdAccountId}")]
+        public async Task<IActionResult> GetFdAccountKhatavani(int fdAccountId)
+        {
+            var target = await _context.FdAccounts
+                .AsNoTracking()
+                .Include(f => f.FdScheme)
+                .FirstOrDefaultAsync(f => f.FdAccountID == fdAccountId);
+            if (target == null)
+            {
+                return NotFound(new { message = "मुदत ठेव खाते सापडले नाही." });
+            }
+
+            bool allowSameReceiptMerge = await ShouldMergeSameReceiptRenewalChainsAsync();
+            var chainIds = new HashSet<int> { target.FdAccountID };
+            if (allowSameReceiptMerge)
+            {
+                int rootId = target.RootFdAccountID.HasValue && target.RootFdAccountID.Value > 0
+                    ? target.RootFdAccountID.Value
+                    : target.FdAccountID;
+                var siblingIds = await _context.FdAccounts
+                    .AsNoTracking()
+                    .Where(f => f.CustomerID == target.CustomerID &&
+                                f.BranchID == target.BranchID &&
+                                (f.FdAccountID == rootId || f.RootFdAccountID == rootId || f.ParentFdAccountID == target.FdAccountID || f.FdAccountID == target.ParentFdAccountID))
+                    .Select(f => f.FdAccountID)
+                    .ToListAsync();
+                foreach (var sid in siblingIds) chainIds.Add(sid);
+            }
+
+            var accountsQuery = _context.FdAccounts
+                .AsNoTracking()
+                .Where(f => chainIds.Contains(f.FdAccountID));
+
+            var (ledgers, _) = await BuildFdAccountLedgersAsync(accountsQuery, null, null);
+            var dto = ledgers.FirstOrDefault(l => l.FdAccountID == fdAccountId) ?? ledgers.FirstOrDefault();
+            if (dto == null)
+            {
+                return NotFound(new { message = "मुदत ठेव खातावणी तपशील उपलब्ध नाही." });
+            }
+
+            // Ensure scheme InterestPostingMethod & InterestType are preserved even after chain merge
+            string postingMethod = target.FdScheme?.InterestPostingMethod ?? dto.InterestPostingMethod ?? "On Principal";
+            string interestType = target.FdScheme?.InterestType ?? dto.InterestType ?? "Maturity";
+            dto.InterestPostingMethod = postingMethod;
+            dto.InterestType = interestType;
+
+            bool isOnInterest = string.Equals(postingMethod, "On Interest", StringComparison.OrdinalIgnoreCase);
+
+            decimal runPrincipal = 0m;
+            decimal runInterest = 0m;
+            decimal runCombined = 0m;
+            decimal totalInterestPosted = 0m;
+            decimal totalInterestPaid = 0m;
+
+            foreach (var tx in dto.Transactions)
+            {
+                string tt = (tx.TransactionType ?? string.Empty).Trim();
+                bool isIntTx = FdLedgerHelper.IsInterestTransaction(tt, tx.VoucherNo);
+                bool isMisPay = string.Equals(tt, "MIS_Payout", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(tt, "Interest_Payout", StringComparison.OrdinalIgnoreCase)
+                    || (string.Equals(tx.DebitCredit, "Dr", StringComparison.OrdinalIgnoreCase) &&
+                        ((tx.VoucherNo ?? string.Empty).Contains("-MIS-", StringComparison.OrdinalIgnoreCase) ||
+                         (tx.Narration ?? string.Empty).Contains("मासिक व्याज", StringComparison.OrdinalIgnoreCase)));
+                bool isCapTx = string.Equals(tt, "Interest_Capitalized", StringComparison.OrdinalIgnoreCase)
+                    || (isOnInterest && isIntTx && string.Equals(tx.DebitCredit, "Cr", StringComparison.OrdinalIgnoreCase));
+
+                tx.IsInterestPosting = isIntTx && string.Equals(tx.DebitCredit, "Cr", StringComparison.OrdinalIgnoreCase);
+                tx.IsCapitalizedInterest = isCapTx;
+
+                if (isOnInterest)
+                {
+                    // On Interest (व्याजावर व्याज): interest postings capitalize into deposit running balance
+                    if (tx.IsInterestPosting)
+                    {
+                        tx.InterestCredit = tx.Credit;
+                        totalInterestPosted += tx.Credit;
+                        runCombined += tx.Credit;
+                    }
+                    else if (isMisPay || (isIntTx && string.Equals(tx.DebitCredit, "Dr", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        tx.InterestDebit = tx.Debit;
+                        totalInterestPaid += tx.Debit;
+                        runCombined = Math.Max(0m, runCombined - tx.Debit);
+                    }
+                    else
+                    {
+                        runPrincipal += (tx.Credit - tx.Debit);
+                        runCombined += (tx.Credit - tx.Debit);
+                    }
+
+                    if (Math.Abs(runCombined) < 0.01m) runCombined = 0m;
+                    tx.PrincipalBalance = Math.Max(0m, runPrincipal);
+                    tx.InterestBalance = Math.Max(0m, runCombined - runPrincipal);
+                    tx.Balance = Math.Max(0m, runCombined);
+                }
+                else
+                {
+                    // On Principal (मुद्दलावर व्याज): principal stays intact; interest postings & payouts tracked separately
+                    if (tx.IsInterestPosting)
+                    {
+                        tx.InterestCredit = tx.Credit;
+                        totalInterestPosted += tx.Credit;
+                        runInterest += tx.Credit;
+                    }
+                    else if (isMisPay || (isIntTx && string.Equals(tx.DebitCredit, "Dr", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        tx.InterestDebit = tx.Debit;
+                        totalInterestPaid += tx.Debit;
+                        runInterest = Math.Max(0m, runInterest - tx.Debit);
+                    }
+                    else
+                    {
+                        runPrincipal += (tx.Credit - tx.Debit);
+                    }
+
+                    if (Math.Abs(runPrincipal) < 0.01m) runPrincipal = 0m;
+                    if (Math.Abs(runInterest) < 0.01m) runInterest = 0m;
+                    tx.PrincipalBalance = Math.Max(0m, runPrincipal);
+                    tx.InterestBalance = Math.Max(0m, runInterest);
+                    tx.Balance = Math.Max(0m, runPrincipal);
+                }
+            }
+
+            return Ok(new
+            {
+                account = dto,
+                interestPostingMethod = postingMethod,
+                interestType,
+                isOnInterest,
+                totalInterestPosted,
+                totalInterestPaid,
+                closingPrincipalBalance = Math.Max(0m, runPrincipal),
+                closingInterestBalance = isOnInterest ? Math.Max(0m, runCombined - runPrincipal) : Math.Max(0m, runInterest),
+                closingCombinedBalance = isOnInterest ? Math.Max(0m, runCombined) : Math.Max(0m, runPrincipal)
+            });
         }
 
         // GET: api/Reports/fd-ledger-options?branchID=&fdSchemeID=

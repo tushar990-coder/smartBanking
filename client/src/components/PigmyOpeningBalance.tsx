@@ -25,7 +25,8 @@ import {
   ShieldCheck,
   ArrowRight,
   Upload,
-  Download
+  Download,
+  Building2
 } from 'lucide-react';
 import SearchableSelect from './SearchableSelect';
 import CustomerSearchSelect, { CustomerSearchSelectHandle } from './common/CustomerSearchSelect';
@@ -34,9 +35,19 @@ import * as XLSX from 'xlsx';
 import CbsDateInput from './common/CbsDateInput';
 import { useOpeningBalanceLock } from '../hooks/useOpeningBalanceLock';
 import OpeningBalanceLockBanner from './OpeningBalanceLockBanner';
+import { useAuth } from '../context/AuthContext';
+import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
 
 export default function PigmyOpeningBalance() {
   const obLock = useOpeningBalanceLock();
+  const { user, globalBranchId } = useAuth();
+  const isHOUser = isHeadOfficeUser(user);
+  const lockedBranchId = getLockedBranchId(user);
+  const activeBranchId = resolveWriteBranchId(user, globalBranchId);
+
+  const [branches, setBranches] = useState<any[]>(
+    () => getCachedMasterArray<any>('/api/Branches')
+  );
   const [customers, setCustomers] = useState<any[]>(
     () => getCachedMasterArray<any>('/api/Customers')
   );
@@ -56,6 +67,11 @@ export default function PigmyOpeningBalance() {
   const [searchTerm, setSearchTerm] = useState('');
   const [modalSchemeFilter, setModalSchemeFilter] = useState('ALL');
   const [modalAgentFilter, setModalAgentFilter] = useState('ALL');
+  const [modalBranchFilter, setModalBranchFilter] = useState<string>(() => (isHOUser ? 'ALL' : String(activeBranchId)));
+  const [selectedAccountIds, setSelectedAccountIds] = useState<number[]>([]);
+  const [bulkTargetBranchId, setBulkTargetBranchId] = useState<string>('');
+  const [bulkRegenerateAccNo, setBulkRegenerateAccNo] = useState<boolean>(true);
+  const [bulkReassigning, setBulkReassigning] = useState<boolean>(false);
   const [editingAccountId, setEditingAccountId] = useState<number | null>(null);
   const [successModalData, setSuccessModalData] = useState<any | null>(null);
   const [glRecon, setGlRecon] = useState<any | null>(null);
@@ -64,10 +80,15 @@ export default function PigmyOpeningBalance() {
   const importFileInputRef = useRef<HTMLInputElement>(null);
   const [showImportModal, setShowImportModal] = useState(false);
   const [importingExcel, setImportingExcel] = useState(false);
+  const [rawExcelImportData, setRawExcelImportData] = useState<{ fileName: string; rawRows: any[] } | null>(null);
   const [excelImportPreview, setExcelImportPreview] = useState<{
     fileName: string;
+    defaultBranchID: number;
     rows: Array<{
       rowNumber: number;
+      branchCodeOrName: string;
+      branchID?: number;
+      branchName: string;
       customerCif: string;
       customerID?: number;
       customerName: string;
@@ -87,6 +108,7 @@ export default function PigmyOpeningBalance() {
       isValid: boolean;
       error?: string;
     }>;
+    branchSummary: Array<{ branchId: number; branchName: string; count: number; totalBalance: number }>;
     schemeSummary: Array<{ schemeId: number; schemeName: string; count: number; totalBalance: number; totalPayable: number }>;
   } | null>(null);
 
@@ -96,7 +118,7 @@ export default function PigmyOpeningBalance() {
   
   const [formData, setFormData] = useState({
     customerID: '',
-    branchID: '1',
+    branchID: String(activeBranchId),
     pigmySchemeID: '',
     pigmyAgentID: '',
     legacyAccountNumber: '',
@@ -109,18 +131,51 @@ export default function PigmyOpeningBalance() {
 
   const [loading, setLoading] = useState(false);
 
+  const getBranchLabel = (branchId?: number | string | null, fallbackName?: string | null): string => {
+    const numId = Number(branchId || 0);
+    const matched = safeArray(branches).find((b: any) => Number(b.branchID) === numId);
+    if (matched) {
+      return matched.branchCode ? `${matched.branchCode} - ${matched.branchName}` : matched.branchName;
+    }
+    if (fallbackName) return fallbackName;
+    if (user?.branchID && Number(user.branchID) === numId && user.branchName) return user.branchName;
+    return numId > 0 ? `शाखा #${numId}` : '-';
+  };
+
+  const getBranchDisplayName = (acc: any): string => {
+    if (acc?.branch?.branchName) return acc.branch.branchName;
+    if (acc?.branchName) return acc.branchName;
+    const matched = safeArray(branches).find((b: any) => Number(b.branchID) === Number(acc?.branchID || 0));
+    if (matched?.branchName) return matched.branchName;
+    if (acc?.branchID && Number(user?.branchID) === Number(acc.branchID) && user?.branchName) return user.branchName;
+    return acc?.branchID ? `शाखा #${acc.branchID}` : '-';
+  };
+
   useEffect(() => {
     fetchMasters();
     const timer = setTimeout(() => {
-      fetchGlReconciliation();
+      fetchGlReconciliation(activeBranchId);
     }, 40);
     return () => clearTimeout(timer);
   }, []);
 
-  const fetchGlReconciliation = async () => {
+  useEffect(() => {
+    if (!editingAccountId) {
+      const nextBranch = resolveWriteBranchId(user, globalBranchId);
+      setFormData(prev => (String(prev.branchID) === String(nextBranch) ? prev : { ...prev, branchID: String(nextBranch) }));
+      fetchGlReconciliation(nextBranch);
+      if (!isHOUser) {
+        setModalBranchFilter(String(nextBranch));
+      }
+    }
+  }, [user?.branchID, globalBranchId]);
+
+  const fetchGlReconciliation = async (branchIdOverride?: string | number) => {
     try {
       setReconciling(true);
-      const res = await api.get('/api/PigmyAccounts/GlReconciliation');
+      const targetBranch = Number(branchIdOverride ?? formData.branchID ?? activeBranchId);
+      const q = Number.isFinite(targetBranch) && targetBranch > 0 ? `?branchId=${targetBranch}` : '';
+      const res = await api.get(`/api/PigmyAccounts/GlReconciliation${q}`);
       if (res.data) setGlRecon(res.data);
     } catch (error) {
       console.error('Failed to fetch Pigmy GL reconciliation', error);
@@ -167,12 +222,15 @@ export default function PigmyOpeningBalance() {
 
   const fetchMasters = async () => {
     try {
-      const [schemesRes, agentsRes, yearsRes] = await Promise.all([
+      const [branchesRes, schemesRes, agentsRes, yearsRes] = await Promise.all([
+        api.get('/api/Branches'),
         api.get('/api/PigmySchemes'),
         api.get('/api/PigmyAgents'),
         api.get('/api/FinancialYears')
       ]);
 
+      const branchList = safeArray(branchesRes.data).filter((b: any) => b.isActive !== false);
+      setBranches(branchList);
       setSchemes(safeArray(schemesRes.data));
       setAgents(safeArray(agentsRes.data));
       const yearsList = safeArray(yearsRes.data);
@@ -186,9 +244,15 @@ export default function PigmyOpeningBalance() {
 
         setFormData(prev => ({
           ...prev,
+          branchID: String(resolveWriteBranchId(user, globalBranchId)),
           financialYear: initialYear.yearCode || '2025-2026',
           asOfDate: computedAsOfDate || prev.asOfDate,
           openingDate: computedAsOfDate || prev.openingDate
+        }));
+      } else {
+        setFormData(prev => ({
+          ...prev,
+          branchID: String(resolveWriteBranchId(user, globalBranchId))
         }));
       }
 
@@ -238,7 +302,7 @@ export default function PigmyOpeningBalance() {
 
     setFormData({
       customerID: '',
-      branchID: '1',
+      branchID: String(resolveWriteBranchId(user, globalBranchId)),
       pigmySchemeID: '',
       pigmyAgentID: '',
       legacyAccountNumber: '',
@@ -254,7 +318,7 @@ export default function PigmyOpeningBalance() {
     setEditingAccountId(acc.pigmyAccountID);
     setFormData({
       customerID: String(acc.customerID || ''),
-      branchID: String(acc.branchID || '1'),
+      branchID: String(acc.branchID || activeBranchId),
       pigmySchemeID: String(acc.pigmySchemeID || ''),
       pigmyAgentID: String(acc.pigmyAgentID || ''),
       legacyAccountNumber: acc.legacyAccountNumber || '',
@@ -349,14 +413,17 @@ export default function PigmyOpeningBalance() {
       if (editingAccountId) {
         const putRes = await api.put(`/api/PigmyAccounts/${editingAccountId}`, {
           pigmyAccountID: editingAccountId,
-          ...payload
+          ...payload,
+          regenerateAccountNoOnBranchChange: true
         });
         const updatedAccount = safeArray(migratedAccounts).find(a => a.pigmyAccountID === editingAccountId);
-        const accNo = updatedAccount?.accountNo || `PG-${editingAccountId}`;
+        const accNo = putRes.data?.accountNo || updatedAccount?.accountNo || `PG-${editingAccountId}`;
+        const updatedBranchId = Number(putRes.data?.branchID || payload.branchID);
+        const updatedBranchObj = safeArray(branches).find((b: any) => Number(b.branchID) === updatedBranchId) || null;
         const updatedLiveTotal = putRes.data?.totalDepositedAmount ?? updatedAccount?.totalDepositedAmount ?? parseFloat(formData.openingBalance || '0');
         setSuccessModalData({
           isEdit: true,
-          accountNo: format14DigitDisplay(accNo),
+          accountNo: putRes.data?.formattedAccountNo || format14DigitDisplay(accNo),
           legacyAccountNumber: formData.legacyAccountNumber.trim() || '-',
           customerName: customerObj ? `${customerObj.firstName || ''} ${customerObj.middleName ? customerObj.middleName + ' ' : ''}${customerObj.lastName || ''}`.trim() : 'खातेदार',
           cifNo: customerObj?.cifNo || '-',
@@ -373,6 +440,12 @@ export default function PigmyOpeningBalance() {
         const updatedLeg = formData.legacyAccountNumber.trim() || null;
         setMigratedAccounts(prev => prev.map(a => a.pigmyAccountID === editingAccountId ? {
           ...a,
+          accountNo: accNo,
+          formattedAccountNo: putRes.data?.formattedAccountNo || format14DigitDisplay(accNo),
+          previousAccountNo: putRes.data?.previousAccountNo ?? a.previousAccountNo,
+          branchID: updatedBranchId,
+          branch: updatedBranchObj || a.branch,
+          branchName: updatedBranchObj?.branchName || a.branchName,
           legacyAccountNumber: updatedLeg,
           oldAccountNo: updatedLeg,
           pigmyAgentID: parseInt(formData.pigmyAgentID),
@@ -431,6 +504,7 @@ export default function PigmyOpeningBalance() {
     if (filteredAccounts.length === 0) return alert('एक्सपोर्ट करण्यासाठी डेटा उपलब्ध नाही.');
     const rows = filteredAccounts.map((acc, i) => ({
       'अ.क्र.': i + 1,
+      'शाखा': getBranchDisplayName(acc),
       'खाते क्र.': acc.accountNo,
       'जुना खाते क्र.': acc.legacyAccountNumber || '-',
       'खातेदार CIF': acc.customer?.cifNo || '-',
@@ -479,14 +553,17 @@ export default function PigmyOpeningBalance() {
   };
 
   const handleDownloadImportTemplate = () => {
+    const activeBranches = safeArray(branches).filter((b: any) => b.isActive !== false);
     const activeSchemes = safeArray(schemes).filter((s: any) => !s.status || s.status === 'Active');
     const activeAgents = safeArray(agents).filter((a: any) => !a.status || a.status === 'Active');
+    const currentBranchLabel = getBranchLabel(formData.branchID || activeBranchId);
     const s1 = activeSchemes[0];
     const s2 = activeSchemes[1] || s1;
     const a1 = activeAgents[0];
 
     const sampleRows = [
       {
+        'शाखा (Branch Name / Code)': currentBranchLabel,
         'खातेदार CIF (Customer CIF)': 'CIF000001',
         'पिग्मी योजना (Pigmy Scheme - अनिवार्य)': s1 ? (s1.schemeCode ? `${s1.schemeCode} - ${s1.schemeName}` : s1.schemeName) : 'पिग्मी ठेव 1',
         'पिग्मी एजंट (Agent Name / ID)': a1 ? a1.agentName : 'Agent 1',
@@ -499,6 +576,7 @@ export default function PigmyOpeningBalance() {
         'शिल्लक दिनांक (As Of Date)': formData.asOfDate || '2026-03-31'
       },
       {
+        'शाखा (Branch Name / Code)': currentBranchLabel,
         'खातेदार CIF (Customer CIF)': 'CIF000002',
         'पिग्मी योजना (Pigmy Scheme - अनिवार्य)': s2 ? (s2.schemeCode ? `${s2.schemeCode} - ${s2.schemeName}` : s2.schemeName) : 'पिग्मी ठेव 2',
         'पिग्मी एजंट (Agent Name / ID)': a1 ? a1.agentName : 'Agent 1',
@@ -517,6 +595,14 @@ export default function PigmyOpeningBalance() {
     XLSX.utils.book_append_sheet(wb, ws1, 'Pigmy_Opening_Import');
 
     const masterInfo = [
+      ...activeBranches.map((b: any) => ({
+        'प्रकार': 'शाखा (Branch)',
+        'ID': b.branchID,
+        'कोड (Code)': b.branchCode || '-',
+        'नाव (Name)': b.branchName,
+        'व्याज पोस्टिंग पद्धत (Posting Method)': '-',
+        'एक्सेलमध्ये लिहिण्याचे नाव': b.branchCode ? `${b.branchCode} - ${b.branchName}` : b.branchName
+      })),
       ...activeSchemes.map((s: any) => ({
         'प्रकार': 'पिग्मी योजना (Scheme)',
         'ID': s.pigmySchemeID,
@@ -530,14 +616,187 @@ export default function PigmyOpeningBalance() {
         'ID': a.pigmyAgentID,
         'कोड (Code)': a.username || `AGT-${a.pigmyAgentID}`,
         'नाव (Name)': a.agentName,
+        'व्याज पोस्टिंग पद्धत (Posting Method)': '-',
         'एक्सेलमध्ये लिहिण्याचे नाव': a.agentName
       }))
     ];
     const ws2 = XLSX.utils.json_to_sheet(masterInfo);
-    XLSX.utils.book_append_sheet(wb, ws2, 'Schemes_&_Agents_Reference');
+    XLSX.utils.book_append_sheet(wb, ws2, 'Branches_Schemes_Agents');
 
     XLSX.writeFile(wb, `Pigmy_MultiScheme_Opening_Template.xlsx`);
-    toast.success('मल्टी-स्कीम पिग्मी एक्सेल टेम्पलेट डाउनलोड झाले!');
+    toast.success('मल्टी-ब्रांच व मल्टी-स्कीम पिग्मी एक्सेल टेम्पलेट डाउनलोड झाले!');
+  };
+
+  const buildImportPreview = (fileName: string, rawRows: any[], fallbackBranchId: number) => {
+    const activeBranches = safeArray(branches).filter((b: any) => b.isActive !== false);
+    const activeSchemes = safeArray(schemes).filter((s: any) => !s.status || s.status === 'Active');
+    const activeAgents = safeArray(agents).filter((a: any) => !a.status || a.status === 'Active');
+    const custList = safeArray(customers);
+    const existingLegacySet = new Set<string>();
+    safeArray(migratedAccounts).forEach((m: any) => {
+      const bId = Number(m.branchID || 0);
+      const sId = Number(m.pigmySchemeID || 0);
+      const leg = String(m.legacyAccountNumber || m.oldAccountNo || '').trim().toUpperCase();
+      if (bId > 0 && sId > 0 && leg) existingLegacySet.add(`${bId}|${sId}|${leg}`);
+    });
+    const fileLegacySet = new Set<string>();
+
+    const parsedRows = rawRows.map((row, idx) => {
+      const keys = Object.keys(row);
+      const pick = (re: RegExp) => {
+        const k = keys.find(key => re.test(key));
+        return k ? row[k] : '';
+      };
+
+      const rawBranch = String(pick(/शाखा|branch/i) || '').trim();
+      const rawCif = String(pick(/cif|member|खातेदार.*कोड|customer/i) || '').trim();
+      const rawScheme = String(pick(/योजना|scheme/i) || '').trim();
+      const rawAgent = String(pick(/एजंट|agent/i) || '').trim();
+      const rawLegacy = String(pick(/जुना|legacy|old/i) || '').trim();
+      const rawOpDate = pick(/उघड|opening\s*date/i);
+      const rawPayable = parseFloat(String(pick(/देणे\s*व्याज|opening\s*payable|payable\s*interest|तरतूद|provision/i) || '0')) || 0;
+      const rawBal = parseFloat(String(pick(/^(?!.*(देणे|payable|तरतूद|provision)).*(शिल्लक|balance|opening\s*balance)/i) || '0')) || 0;
+      const rawDaily = parseFloat(String(pick(/दैनिक|daily/i) || '100')) || 100;
+      const rawFy = String(pick(/वर्ष|financial|fy/i) || formData.financialYear || 'Legacy').trim();
+      const rawAsOf = pick(/शिल्लक दिनांक|as\s*of/i);
+
+      // Resolve Branch
+      let matchedBranch: any = undefined;
+      if (rawBranch) {
+        const lowerBranch = rawBranch.toLowerCase();
+        const prefixBranch = rawBranch.split(/[-–|:]/)[0].trim().toLowerCase();
+        matchedBranch = activeBranches.find((b: any) =>
+          (b.branchCode && String(b.branchCode).trim().toLowerCase() === lowerBranch) ||
+          (b.branchName && String(b.branchName).trim().toLowerCase() === lowerBranch) ||
+          String(b.branchID) === rawBranch ||
+          `${b.branchCode || ''} - ${b.branchName || ''}`.trim().toLowerCase() === lowerBranch ||
+          (b.branchCode && String(b.branchCode).trim().toLowerCase() === prefixBranch) ||
+          (b.branchName && lowerBranch.includes(String(b.branchName).trim().toLowerCase()))
+        );
+      } else {
+        matchedBranch = activeBranches.find((b: any) => Number(b.branchID) === Number(fallbackBranchId))
+          || { branchID: Number(fallbackBranchId), branchName: getBranchLabel(fallbackBranchId) };
+      }
+      const effectiveRowBranchId = matchedBranch?.branchID;
+
+      // Resolve Customer
+      const lowerCif = rawCif.toLowerCase();
+      const matchedCust = custList.find((c: any) =>
+        (c.cifNo && String(c.cifNo).trim().toLowerCase() === lowerCif) ||
+        (c.legacyCustomerNo && String(c.legacyCustomerNo).trim().toLowerCase() === lowerCif) ||
+        String(c.customerID) === rawCif
+      );
+
+      // Resolve Scheme STRICTLY (Never default to Scheme 1)
+      const lowerScheme = rawScheme.toLowerCase();
+      const prefixScheme = rawScheme.split(/[-–|:]/)[0].trim().toLowerCase();
+      const matchedScheme = rawScheme
+        ? activeSchemes.find((s: any) =>
+            (s.schemeCode && String(s.schemeCode).trim().toLowerCase() === lowerScheme) ||
+            (s.schemeName && String(s.schemeName).trim().toLowerCase() === lowerScheme) ||
+            String(s.pigmySchemeID) === rawScheme ||
+            `${s.schemeCode || ''} - ${s.schemeName || ''}`.trim().toLowerCase() === lowerScheme ||
+            (s.schemeCode && String(s.schemeCode).trim().toLowerCase() === prefixScheme) ||
+            String(s.pigmySchemeID) === prefixScheme
+          )
+        : undefined;
+
+      // Resolve Agent
+      const lowerAgent = rawAgent.toLowerCase();
+      const matchedAgent = rawAgent
+        ? activeAgents.find((a: any) =>
+            (a.agentName && String(a.agentName).trim().toLowerCase() === lowerAgent) ||
+            (a.username && String(a.username).trim().toLowerCase() === lowerAgent) ||
+            String(a.pigmyAgentID) === rawAgent ||
+            `agt-${a.pigmyAgentID}` === lowerAgent
+          )
+        : undefined;
+
+      const opDateStr = parseExcelImportDate(rawOpDate, formData.asOfDate || '2026-03-31');
+      const asOfStr = parseExcelImportDate(rawAsOf, opDateStr);
+
+      let err: string | undefined;
+      if (rawBranch && !matchedBranch) err = `शाखा '${rawBranch}' सापडली नाही`;
+      else if (!effectiveRowBranchId) err = 'शाखा निवडावी लागेल';
+      else if (!isHOUser && lockedBranchId && Number(effectiveRowBranchId) !== Number(lockedBranchId)) {
+        err = 'शाखा युजर फक्त आपल्याच शाखेचा डेटा आयात करू शकतो';
+      }
+      else if (!rawCif) err = 'खातेदार CIF रिकामा आहे';
+      else if (custList.length > 0 && !matchedCust) err = `खातेदार '${rawCif}' सापडला नाही`;
+      else if (!rawScheme) err = 'पिग्मी योजना अनिवार्य आहे (Default घेतली जाणार नाही)';
+      else if (!matchedScheme) err = `योजना '${rawScheme}' सापडली नाही`;
+      else if (!matchedScheme.pigmyLiabilityLedgerID) err = `योजना '${matchedScheme.schemeName}' ला देयता लेजर मॅप नाही`;
+      else if (!rawAgent) err = 'पिग्मी एजंट रिकामा आहे';
+      else if (!matchedAgent) err = `एजंट '${rawAgent}' सापडला नाही`;
+      else if (rawBal < 0) err = 'शिल्लक 0 पेक्षा कमी असू शकत नाही';
+      else if (rawPayable < 0) err = 'देणे व्याज तरतूद 0 पेक्षा कमी असू शकत नाही';
+      else if ((rawPayable > 0 || matchedScheme.interestPostingMethod === 'ProvisionToPayable') && !matchedScheme.interestPayableLedgerID) {
+        err = `योजना '${matchedScheme.schemeName}' ला देणे व्याज तरतूद लेजर (Interest Payable GL) मॅप नाही`;
+      }
+      else if (rawLegacy && matchedScheme && effectiveRowBranchId) {
+        const legKey = `${effectiveRowBranchId}|${matchedScheme.pigmySchemeID}|${rawLegacy.toUpperCase()}`;
+        if (existingLegacySet.has(legKey)) {
+          err = `जुना क्र. '${rawLegacy}' या शाखेतील योजनेत आधीच अस्तित्वात आहे`;
+        } else if (fileLegacySet.has(legKey)) {
+          err = `जुना क्र. '${rawLegacy}' या एक्सेल फाईलमध्ये दोनदा आला आहे`;
+        } else {
+          fileLegacySet.add(legKey);
+        }
+      }
+
+      return {
+        rowNumber: idx + 2,
+        branchCodeOrName: rawBranch,
+        branchID: effectiveRowBranchId ? Number(effectiveRowBranchId) : undefined,
+        branchName: matchedBranch?.branchName || rawBranch || '(शाखा नाही)',
+        customerCif: rawCif,
+        customerID: matchedCust?.customerID,
+        customerName: matchedCust ? `${matchedCust.firstName || ''} ${matchedCust.lastName || ''}`.trim() : rawCif || '-',
+        schemeCodeOrName: rawScheme,
+        pigmySchemeID: matchedScheme?.pigmySchemeID,
+        schemeName: matchedScheme?.schemeName || rawScheme || '(योजना नाही)',
+        agentCodeOrName: rawAgent,
+        pigmyAgentID: matchedAgent?.pigmyAgentID,
+        agentName: matchedAgent?.agentName || rawAgent || '-',
+        legacyAccountNumber: rawLegacy,
+        openingDate: opDateStr,
+        openingBalance: rawBal,
+        openingPayableInterest: rawPayable,
+        dailyDepositAmount: rawDaily,
+        financialYear: rawFy,
+        asOfDate: asOfStr,
+        isValid: !err,
+        error: err
+      };
+    });
+
+    const branchMap = new Map<number, { branchId: number; branchName: string; count: number; totalBalance: number }>();
+    const summaryMap = new Map<number, { schemeId: number; schemeName: string; count: number; totalBalance: number; totalPayable: number }>();
+    parsedRows.filter(r => r.isValid).forEach(r => {
+      if (r.branchID) {
+        const bId = Number(r.branchID);
+        const bCur = branchMap.get(bId) || { branchId: bId, branchName: r.branchName, count: 0, totalBalance: 0 };
+        bCur.count += 1;
+        bCur.totalBalance += Number(r.openingBalance || 0);
+        branchMap.set(bId, bCur);
+      }
+      if (r.pigmySchemeID) {
+        const sId = Number(r.pigmySchemeID);
+        const cur = summaryMap.get(sId) || { schemeId: sId, schemeName: r.schemeName, count: 0, totalBalance: 0, totalPayable: 0 };
+        cur.count += 1;
+        cur.totalBalance += Number(r.openingBalance || 0);
+        cur.totalPayable += Number(r.openingPayableInterest || 0);
+        summaryMap.set(sId, cur);
+      }
+    });
+
+    return {
+      fileName,
+      defaultBranchID: Number(fallbackBranchId),
+      rows: parsedRows,
+      branchSummary: Array.from(branchMap.values()).sort((a, b) => a.branchId - b.branchId),
+      schemeSummary: Array.from(summaryMap.values()).sort((a, b) => a.schemeId - b.schemeId)
+    };
   };
 
   const handleImportExcelFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -557,133 +816,9 @@ export default function PigmyOpeningBalance() {
           return;
         }
 
-        const activeSchemes = safeArray(schemes).filter((s: any) => !s.status || s.status === 'Active');
-        const activeAgents = safeArray(agents).filter((a: any) => !a.status || a.status === 'Active');
-        const custList = safeArray(customers);
-        const existingLegacySet = new Set<string>();
-        safeArray(migratedAccounts).forEach((m: any) => {
-          const sId = Number(m.pigmySchemeID || 0);
-          const leg = String(m.legacyAccountNumber || m.oldAccountNo || '').trim().toUpperCase();
-          if (sId > 0 && leg) existingLegacySet.add(`${sId}|${leg}`);
-        });
-        const fileLegacySet = new Set<string>();
-
-        const parsedRows = rawRows.map((row, idx) => {
-          const keys = Object.keys(row);
-          const pick = (re: RegExp) => {
-            const k = keys.find(key => re.test(key));
-            return k ? row[k] : '';
-          };
-
-          const rawCif = String(pick(/cif|member|खातेदार.*कोड|customer/i) || '').trim();
-          const rawScheme = String(pick(/योजना|scheme/i) || '').trim();
-          const rawAgent = String(pick(/एजंट|agent/i) || '').trim();
-          const rawLegacy = String(pick(/जुना|legacy|old/i) || '').trim();
-          const rawOpDate = pick(/उघड|opening\s*date/i);
-          const rawPayable = parseFloat(String(pick(/देणे\s*व्याज|opening\s*payable|payable\s*interest|तरतूद|provision/i) || '0')) || 0;
-          const rawBal = parseFloat(String(pick(/^(?!.*(देणे|payable|तरतूद|provision)).*(शिल्लक|balance|opening\s*balance)/i) || '0')) || 0;
-          const rawDaily = parseFloat(String(pick(/दैनिक|daily/i) || '100')) || 100;
-          const rawFy = String(pick(/वर्ष|financial|fy/i) || formData.financialYear || 'Legacy').trim();
-          const rawAsOf = pick(/शिल्लक दिनांक|as\s*of/i);
-
-          // Resolve Customer
-          const lowerCif = rawCif.toLowerCase();
-          const matchedCust = custList.find((c: any) =>
-            (c.cifNo && String(c.cifNo).trim().toLowerCase() === lowerCif) ||
-            (c.legacyCustomerNo && String(c.legacyCustomerNo).trim().toLowerCase() === lowerCif) ||
-            String(c.customerID) === rawCif
-          );
-
-          // Resolve Scheme STRICTLY (Never default to Scheme 1)
-          const lowerScheme = rawScheme.toLowerCase();
-          const prefixScheme = rawScheme.split(/[-–|:]/)[0].trim().toLowerCase();
-          const matchedScheme = rawScheme
-            ? activeSchemes.find((s: any) =>
-                (s.schemeCode && String(s.schemeCode).trim().toLowerCase() === lowerScheme) ||
-                (s.schemeName && String(s.schemeName).trim().toLowerCase() === lowerScheme) ||
-                String(s.pigmySchemeID) === rawScheme ||
-                `${s.schemeCode || ''} - ${s.schemeName || ''}`.trim().toLowerCase() === lowerScheme ||
-                (s.schemeCode && String(s.schemeCode).trim().toLowerCase() === prefixScheme) ||
-                String(s.pigmySchemeID) === prefixScheme
-              )
-            : undefined;
-
-          // Resolve Agent
-          const lowerAgent = rawAgent.toLowerCase();
-          const matchedAgent = rawAgent
-            ? activeAgents.find((a: any) =>
-                (a.agentName && String(a.agentName).trim().toLowerCase() === lowerAgent) ||
-                (a.username && String(a.username).trim().toLowerCase() === lowerAgent) ||
-                String(a.pigmyAgentID) === rawAgent ||
-                `agt-${a.pigmyAgentID}` === lowerAgent
-              )
-            : undefined;
-
-          const opDateStr = parseExcelImportDate(rawOpDate, formData.asOfDate || '2026-03-31');
-          const asOfStr = parseExcelImportDate(rawAsOf, opDateStr);
-
-          let err: string | undefined;
-          if (!rawCif) err = 'खातेदार CIF रिकामा आहे';
-          else if (custList.length > 0 && !matchedCust) err = `खातेदार '${rawCif}' सापडला नाही`;
-          else if (!rawScheme) err = 'पिग्मी योजना अनिवार्य आहे (Default घेतली जाणार नाही)';
-          else if (!matchedScheme) err = `योजना '${rawScheme}' सापडली नाही`;
-          else if (!matchedScheme.pigmyLiabilityLedgerID) err = `योजना '${matchedScheme.schemeName}' ला देयता लेजर मॅप नाही`;
-          else if (!rawAgent) err = 'पिग्मी एजंट रिकामा आहे';
-          else if (!matchedAgent) err = `एजंट '${rawAgent}' सापडला नाही`;
-          else if (rawBal < 0) err = 'शिल्लक 0 पेक्षा कमी असू शकत नाही';
-          else if (rawPayable < 0) err = 'देणे व्याज तरतूद 0 पेक्षा कमी असू शकत नाही';
-          else if ((rawPayable > 0 || matchedScheme.interestPostingMethod === 'ProvisionToPayable') && !matchedScheme.interestPayableLedgerID) {
-            err = `योजना '${matchedScheme.schemeName}' ला देणे व्याज तरतूद लेजर (Interest Payable GL) मॅप नाही`;
-          }
-          else if (rawLegacy && matchedScheme) {
-            const legKey = `${matchedScheme.pigmySchemeID}|${rawLegacy.toUpperCase()}`;
-            if (existingLegacySet.has(legKey)) {
-              err = `जुना क्र. '${rawLegacy}' या योजनेत आधीच अस्तित्वात आहे`;
-            } else if (fileLegacySet.has(legKey)) {
-              err = `जुना क्र. '${rawLegacy}' या एक्सेल फाईलमध्ये दोनदा आला आहे`;
-            } else {
-              fileLegacySet.add(legKey);
-            }
-          }
-
-          return {
-            rowNumber: idx + 2,
-            customerCif: rawCif,
-            customerID: matchedCust?.customerID,
-            customerName: matchedCust ? `${matchedCust.firstName || ''} ${matchedCust.lastName || ''}`.trim() : rawCif || '-',
-            schemeCodeOrName: rawScheme,
-            pigmySchemeID: matchedScheme?.pigmySchemeID,
-            schemeName: matchedScheme?.schemeName || rawScheme || '(योजना नाही)',
-            agentCodeOrName: rawAgent,
-            pigmyAgentID: matchedAgent?.pigmyAgentID,
-            agentName: matchedAgent?.agentName || rawAgent || '-',
-            legacyAccountNumber: rawLegacy,
-            openingDate: opDateStr,
-            openingBalance: rawBal,
-            openingPayableInterest: rawPayable,
-            dailyDepositAmount: rawDaily,
-            financialYear: rawFy,
-            asOfDate: asOfStr,
-            isValid: !err,
-            error: err
-          };
-        });
-
-        const summaryMap = new Map<number, { schemeId: number; schemeName: string; count: number; totalBalance: number; totalPayable: number }>();
-        parsedRows.filter(r => r.isValid && r.pigmySchemeID).forEach(r => {
-          const sId = Number(r.pigmySchemeID);
-          const cur = summaryMap.get(sId) || { schemeId: sId, schemeName: r.schemeName, count: 0, totalBalance: 0, totalPayable: 0 };
-          cur.count += 1;
-          cur.totalBalance += Number(r.openingBalance || 0);
-          cur.totalPayable += Number(r.openingPayableInterest || 0);
-          summaryMap.set(sId, cur);
-        });
-
-        setExcelImportPreview({
-          fileName: file.name,
-          rows: parsedRows,
-          schemeSummary: Array.from(summaryMap.values()).sort((a, b) => a.schemeId - b.schemeId)
-        });
+        const defaultBId = Number(formData.branchID || activeBranchId);
+        setRawExcelImportData({ fileName: file.name, rawRows });
+        setExcelImportPreview(buildImportPreview(file.name, rawRows, defaultBId));
         setShowImportModal(true);
       } catch (err) {
         console.error('Pigmy opening Excel parse failed', err);
@@ -693,6 +828,11 @@ export default function PigmyOpeningBalance() {
       }
     };
     reader.readAsBinaryString(file);
+  };
+
+  const handleImportDefaultBranchChange = (nextBranchId: number) => {
+    if (!rawExcelImportData) return;
+    setExcelImportPreview(buildImportPreview(rawExcelImportData.fileName, rawExcelImportData.rawRows, nextBranchId));
   };
 
   const handleConfirmExcelImport = async () => {
@@ -709,12 +849,15 @@ export default function PigmyOpeningBalance() {
 
     setImportingExcel(true);
     try {
+      const targetDefaultBranch = Number(excelImportPreview.defaultBranchID || formData.branchID || activeBranchId);
       const payload = {
-        branchID: Number(formData.branchID || 1),
+        branchID: targetDefaultBranch,
         financialYear: formData.financialYear,
         asOfDate: formData.asOfDate,
         rows: validRows.map(r => ({
           rowNumber: r.rowNumber,
+          branchID: r.branchID || targetDefaultBranch,
+          branchCodeOrName: r.branchCodeOrName || null,
           customerID: r.customerID || null,
           customerCif: r.customerCif,
           pigmySchemeID: r.pigmySchemeID || null,
@@ -735,16 +878,57 @@ export default function PigmyOpeningBalance() {
       toast.success(res.data?.message || 'पिग्मी खाती यशस्वीरीत्या आयात झाली!');
       setShowImportModal(false);
       setExcelImportPreview(null);
+      setRawExcelImportData(null);
       if (showMigratedModal) {
-        await Promise.all([fetchMigratedAccounts(), fetchGlReconciliation()]);
+        await Promise.all([fetchMigratedAccounts(), fetchGlReconciliation(targetDefaultBranch)]);
       } else {
-        await fetchGlReconciliation();
+        await fetchGlReconciliation(targetDefaultBranch);
       }
     } catch (err: any) {
       const msg = err.response?.data?.message || err.response?.data || 'एक्सेल आयात करताना त्रुटी आली.';
       toast.error(msg, { duration: 6000 });
     } finally {
       setImportingExcel(false);
+    }
+  };
+
+  const handleBulkReassignBranch = async () => {
+    if (!isHOUser) {
+      toast.error('केवळ मुख्य कार्यालय (Admin/HO) खात्यांची शाखा बदलू शकते.');
+      return;
+    }
+    if (obLock.isLocked) {
+      toast.error('या आर्थिक वर्षाची ३१/०३ आरंभिक शिल्लक लॉक (Freeze) केलेली आहे.');
+      return;
+    }
+    const targetBId = Number(bulkTargetBranchId || 0);
+    if (targetBId <= 0) {
+      toast.error('कृपया नवीन लक्ष्य शाखा निवडा.');
+      return;
+    }
+    if (selectedAccountIds.length === 0) {
+      toast.error('कृपया किमान एक पिग्मी खाते निवडा.');
+      return;
+    }
+    const targetBranchName = getBranchLabel(targetBId);
+    if (!window.confirm(`निवडलेली ${selectedAccountIds.length} पिग्मी खाती '${targetBranchName}' शाखेत हलवायची आहेत का?${bulkRegenerateAccNo ? '\n(नवीन शाखेनुसार 14-अंकी खाते क्रमांक अपडेट होईल आणि दोन्ही शाखांची खतावणी आपोआप सिंक होईल.)' : ''}`)) {
+      return;
+    }
+
+    setBulkReassigning(true);
+    try {
+      const res = await api.post('/api/PigmyAccounts/BulkReassignBranch', {
+        targetBranchID: targetBId,
+        accountIds: selectedAccountIds,
+        regenerateAccountNo: bulkRegenerateAccNo
+      });
+      toast.success(res.data?.message || 'शाखा हस्तांतरण यशस्वी झाले!');
+      setSelectedAccountIds([]);
+      await Promise.all([fetchMigratedAccounts(), fetchGlReconciliation(formData.branchID || activeBranchId)]);
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'शाखा हस्तांतरण करताना त्रुटी आली.', { duration: 6000 });
+    } finally {
+      setBulkReassigning(false);
     }
   };
 
@@ -771,6 +955,9 @@ export default function PigmyOpeningBalance() {
   };
 
   const filteredAccounts = migratedAccounts.filter(acc => {
+    if (modalBranchFilter !== 'ALL' && String(acc.branchID || acc.branch?.branchID || '') !== modalBranchFilter) {
+      return false;
+    }
     if (modalSchemeFilter !== 'ALL' && String(acc.pigmySchemeID || acc.pigmyScheme?.pigmySchemeID || '') !== modalSchemeFilter) {
       return false;
     }
@@ -974,7 +1161,36 @@ export default function PigmyOpeningBalance() {
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
-              <div className="md:col-span-6 lg:col-span-6">
+              <div className="md:col-span-3 lg:col-span-3">
+                <label className={labelClass}>
+                  शाखा (Branch) <span className="text-red-500">*</span>
+                </label>
+                <select
+                  required
+                  disabled={!isHOUser}
+                  className={`${inputClass} ${!isHOUser ? 'bg-slate-100 cursor-not-allowed text-slate-700' : ''}`}
+                  value={formData.branchID}
+                  onChange={(e) => {
+                    const nextBId = e.target.value;
+                    setFormData(prev => ({ ...prev, branchID: nextBId }));
+                    fetchGlReconciliation(nextBId);
+                  }}
+                >
+                  {safeArray(branches).length > 0 ? (
+                    safeArray(branches).map((b: any) => (
+                      <option key={b.branchID} value={String(b.branchID)}>
+                        {b.branchCode ? `${b.branchCode} - ${b.branchName}` : b.branchName}
+                      </option>
+                    ))
+                  ) : (
+                    <option value={String(activeBranchId)}>
+                      {user?.branchName || `शाखा #${activeBranchId}`}
+                    </option>
+                  )}
+                </select>
+              </div>
+
+              <div className="md:col-span-4 lg:col-span-4">
                 <label className={labelClass}>
                   खातेदार निवडा (Customer) <span className="text-red-500">*</span>
                 </label>
@@ -1006,7 +1222,7 @@ export default function PigmyOpeningBalance() {
                 </select>
               </div>
 
-              <div className="md:col-span-3 lg:col-span-3">
+              <div className="md:col-span-2 lg:col-span-2">
                 <label className={labelClass}>
                   पिग्मी एजंट (Select Agent) <span className="text-red-500">*</span>
                 </label>
@@ -1205,6 +1421,23 @@ export default function PigmyOpeningBalance() {
                 </div>
 
                 <select
+                  value={modalBranchFilter}
+                  disabled={!isHOUser}
+                  onChange={(e) => {
+                    setModalBranchFilter(e.target.value);
+                    setSelectedAccountIds([]);
+                  }}
+                  className={`text-[11px] border border-amber-300/90 rounded-md px-2 py-0.5 h-[28px] bg-white text-[#4A1410] font-semibold focus:outline-none focus:border-[#B44814] ${!isHOUser ? 'opacity-80 cursor-not-allowed bg-slate-100' : ''}`}
+                >
+                  {isHOUser && <option value="ALL">सर्व शाखा (All Branches)</option>}
+                  {safeArray(branches).map((b: any) => (
+                    <option key={b.branchID} value={String(b.branchID)}>
+                      {b.branchCode ? `${b.branchCode} - ${b.branchName}` : b.branchName}
+                    </option>
+                  ))}
+                </select>
+
+                <select
                   value={modalSchemeFilter}
                   onChange={(e) => setModalSchemeFilter(e.target.value)}
                   className="text-[11px] border border-amber-300/90 rounded-md px-2 py-0.5 h-[28px] bg-white text-[#4A1410] font-medium focus:outline-none focus:border-[#B44814]"
@@ -1258,12 +1491,85 @@ export default function PigmyOpeningBalance() {
               </div>
             </div>
 
-            {/* Modal Table Content (Ultra-Compact Single-Line 18-Column .cbs-list-table) */}
+            {/* Bulk Branch Reassignment Toolbar (HO/Admin Only) */}
+            {isHOUser && !obLock.isLocked && selectedAccountIds.length > 0 && (
+              <div className="px-3 py-2 bg-amber-100/95 border-b border-amber-400 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold text-[#4A1410]">
+                  <span className="px-2 py-0.5 rounded-full bg-[#7C2418] text-white">
+                    निवडलेली खाती: {selectedAccountIds.length}
+                  </span>
+                  <Building2 className="w-4 h-4 text-[#7C2418]" />
+                  <span>नवीन शाखा:</span>
+                  <select
+                    value={bulkTargetBranchId}
+                    onChange={(e) => setBulkTargetBranchId(e.target.value)}
+                    className="h-[27px] px-2 rounded border border-amber-500 bg-white text-[#4A1410] font-bold text-[11px]"
+                  >
+                    <option value="">-- नवीन शाखा निवडा --</option>
+                    {safeArray(branches).map((b: any) => (
+                      <option key={`bulk-b-${b.branchID}`} value={String(b.branchID)}>
+                        {b.branchCode ? `${b.branchCode} - ${b.branchName}` : b.branchName}
+                      </option>
+                    ))}
+                  </select>
+                  <label className="inline-flex items-center gap-1 cursor-pointer select-none font-semibold text-[#5A1A14]">
+                    <input
+                      type="checkbox"
+                      checked={bulkRegenerateAccNo}
+                      onChange={(e) => setBulkRegenerateAccNo(e.target.checked)}
+                      className="accent-[#7C2418]"
+                    />
+                    <span>नवीन शाखेनुसार 14-अंकी खाते क्र. अपडेट करा</span>
+                  </label>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedAccountIds([])}
+                    className="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded text-[11px] font-bold cursor-pointer"
+                  >
+                    निवड रद्द करा
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleBulkReassignBranch}
+                    disabled={bulkReassigning || !bulkTargetBranchId}
+                    className="px-3.5 py-1 bg-[#7C2418] hover:bg-[#5A1A14] text-white rounded text-[11px] font-bold shadow-xs disabled:opacity-50 cursor-pointer flex items-center gap-1"
+                  >
+                    <RotateCcw className={`w-3.5 h-3.5 ${bulkReassigning ? 'animate-spin' : ''}`} />
+                    <span>{bulkReassigning ? 'हस्तांतरण सुरू...' : '🔄 निवडलेल्या खात्यांची शाखा बदला'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Modal Table Content (Ultra-Compact Single-Line .cbs-list-table) */}
             <div className="flex-1 overflow-auto p-2 bg-[#FFFBF7] slim-scrollbar">
               <div className="bg-white rounded-lg shadow-2xs border border-amber-200/90 overflow-x-auto slim-scrollbar">
-                <table className="cbs-list-table min-w-[1800px]">
+                <table className="cbs-list-table min-w-[1840px]">
                   <thead>
                     <tr>
+                      {isHOUser && !obLock.isLocked && (
+                        <th className="text-center w-8 border-r border-amber-200/20">
+                          <input
+                            type="checkbox"
+                            className="accent-amber-500 cursor-pointer"
+                            title="सर्व खाती निवडा"
+                            checked={
+                              filteredAccounts.length > 0 &&
+                              filteredAccounts.every(a => selectedAccountIds.includes(a.pigmyAccountID))
+                            }
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setSelectedAccountIds(Array.from(new Set([...selectedAccountIds, ...filteredAccounts.map(a => a.pigmyAccountID)])));
+                              } else {
+                                const visibleSet = new Set(filteredAccounts.map(a => a.pigmyAccountID));
+                                setSelectedAccountIds(selectedAccountIds.filter(id => !visibleSet.has(id)));
+                              }
+                            }}
+                          />
+                        </th>
+                      )}
                       <th className="text-center w-10 border-r border-amber-200/20">अ.क्र.</th>
                       <th className="text-center w-24 border-r border-amber-200/20 sticky left-0 bg-[#5A1A14] z-20">कृती</th>
                       <th className="text-left border-r border-amber-200/20">CBS खाते क्र.</th>
@@ -1291,7 +1597,23 @@ export default function PigmyOpeningBalance() {
                       const curBal = Number(acc.totalDepositedAmount ?? 0);
                       const legNo = acc.oldAccountNo || acc.legacyAccountNumber || '';
                       return (
-                        <tr key={acc.pigmyAccountID} className="whitespace-nowrap">
+                        <tr key={acc.pigmyAccountID} className={`whitespace-nowrap ${selectedAccountIds.includes(acc.pigmyAccountID) ? 'bg-amber-50/90' : ''}`}>
+                          {isHOUser && !obLock.isLocked && (
+                            <td className="text-center border-r border-amber-100">
+                              <input
+                                type="checkbox"
+                                className="accent-[#7C2418] cursor-pointer"
+                                checked={selectedAccountIds.includes(acc.pigmyAccountID)}
+                                onChange={(e) => {
+                                  if (e.target.checked) {
+                                    setSelectedAccountIds(prev => (prev.includes(acc.pigmyAccountID) ? prev : [...prev, acc.pigmyAccountID]));
+                                  } else {
+                                    setSelectedAccountIds(prev => prev.filter(id => id !== acc.pigmyAccountID));
+                                  }
+                                }}
+                              />
+                            </td>
+                          )}
                           <td className="text-center font-mono text-[#7A5243] font-bold border-r border-amber-100">{idx + 1}</td>
                           <td className="text-center border-r border-amber-100 sticky left-0 bg-inherit z-10">
                             <div className="inline-flex items-center gap-1">
@@ -1327,7 +1649,7 @@ export default function PigmyOpeningBalance() {
                             {acc.previousAccountNo || '-'}
                           </td>
                           <td className="text-[#5C3A2E] font-medium border-r border-amber-100">
-                            {acc.branchName || acc.branch?.branchName || 'मुख्य शाखा'}
+                            {getBranchDisplayName(acc)}
                           </td>
                           <td className="text-center font-mono font-bold text-[#7C2418] border-r border-amber-100">
                             {acc.customer?.cifNo || acc.cifNo || '-'}
@@ -1379,7 +1701,7 @@ export default function PigmyOpeningBalance() {
                     })}
                     {filteredAccounts.length === 0 && (
                       <tr>
-                        <td colSpan={19} className="px-6 py-10 text-center text-[#8C5E4F] font-bold bg-[#FFFBF7]">
+                        <td colSpan={isHOUser && !obLock.isLocked ? 20 : 19} className="px-6 py-10 text-center text-[#8C5E4F] font-bold bg-[#FFFBF7]">
                           कोणतेही स्थलांतरित पिग्मी खाते सापडले नाही.
                         </td>
                       </tr>
@@ -1388,7 +1710,7 @@ export default function PigmyOpeningBalance() {
                   {filteredAccounts.length > 0 && (
                     <tfoot className="sticky bottom-0 bg-[#FDF4EF] border-t-2 border-amber-300 font-extrabold text-[#4A1410]">
                       <tr className="whitespace-nowrap">
-                        <td colSpan={12} className="px-3 py-1.5 text-right border-r border-amber-200 text-[11px]">
+                        <td colSpan={isHOUser && !obLock.isLocked ? 13 : 12} className="px-3 py-1.5 text-right border-r border-amber-200 text-[11px]">
                           एकूण ({filteredAccounts.length} खाती):
                         </td>
                         <td className="px-2 py-1.5 text-right font-mono text-[11px] border-r border-amber-200">
@@ -1623,6 +1945,22 @@ export default function PigmyOpeningBalance() {
 
             <div className="p-3 bg-slate-50 border-b border-gray-200 flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1.5 bg-white border border-amber-300 rounded px-2 py-0.5">
+                  <Building2 className="w-3.5 h-3.5 text-[#7C2418]" />
+                  <span className="font-bold text-[#5A1A14]">लक्ष्य शाखा (Default):</span>
+                  <select
+                    value={String(excelImportPreview.defaultBranchID)}
+                    disabled={!isHOUser}
+                    onChange={(e) => handleImportDefaultBranchChange(Number(e.target.value))}
+                    className={`font-bold text-[#4A1410] bg-transparent focus:outline-none ${!isHOUser ? 'cursor-not-allowed' : 'cursor-pointer'}`}
+                  >
+                    {safeArray(branches).map((b: any) => (
+                      <option key={`imp-def-b-${b.branchID}`} value={String(b.branchID)}>
+                        {b.branchCode ? `${b.branchCode} - ${b.branchName}` : b.branchName}
+                      </option>
+                    ))}
+                  </select>
+                </div>
                 <span className="px-2 py-0.5 rounded bg-white border border-gray-300 font-bold">
                   एकूण ओळी: {excelImportPreview.rows.length}
                 </span>
@@ -1636,16 +1974,19 @@ export default function PigmyOpeningBalance() {
                 )}
               </div>
 
-              {excelImportPreview.schemeSummary.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {excelImportPreview.schemeSummary.map(ss => (
-                    <span key={`imp-ss-${ss.schemeId}`} className="px-2 py-0.5 rounded bg-orange-50 text-[#5A1A14] border border-amber-200 font-bold">
-                      {ss.schemeName}: {ss.count} खाती (₹{ss.totalBalance.toLocaleString('en-IN')}
-                      {ss.totalPayable > 0 ? ` | तरतूद: ₹${ss.totalPayable.toLocaleString('en-IN')}` : ''})
-                    </span>
-                  ))}
-                </div>
-              )}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {excelImportPreview.branchSummary.map(bs => (
+                  <span key={`imp-bs-${bs.branchId}`} className="px-2 py-0.5 rounded bg-sky-50 text-sky-900 border border-sky-300 font-bold">
+                    🏢 {bs.branchName}: {bs.count} खाती (₹{bs.totalBalance.toLocaleString('en-IN')})
+                  </span>
+                ))}
+                {excelImportPreview.schemeSummary.map(ss => (
+                  <span key={`imp-ss-${ss.schemeId}`} className="px-2 py-0.5 rounded bg-orange-50 text-[#5A1A14] border border-amber-200 font-bold">
+                    {ss.schemeName}: {ss.count} खाती (₹{ss.totalBalance.toLocaleString('en-IN')}
+                    {ss.totalPayable > 0 ? ` | तरतूद: ₹${ss.totalPayable.toLocaleString('en-IN')}` : ''})
+                  </span>
+                ))}
+              </div>
             </div>
 
             <div className="flex-1 overflow-auto p-2 bg-slate-100">
@@ -1653,6 +1994,7 @@ export default function PigmyOpeningBalance() {
                 <thead className="bg-[#5A1A14] sticky top-0 text-amber-50 font-bold border-b border-amber-400/30">
                   <tr>
                     <th className="p-1.5 border-r border-amber-400/25 text-center whitespace-nowrap">ओळ</th>
+                    <th className="p-1.5 border-r border-amber-400/25 whitespace-nowrap">शाखा</th>
                     <th className="p-1.5 border-r border-amber-400/25 whitespace-nowrap">खातेदार (CIF)</th>
                     <th className="p-1.5 border-r border-amber-400/25 whitespace-nowrap">पिग्मी योजना</th>
                     <th className="p-1.5 border-r border-amber-400/25 whitespace-nowrap">एजंट</th>
@@ -1666,6 +2008,11 @@ export default function PigmyOpeningBalance() {
                   {excelImportPreview.rows.map((r) => (
                     <tr key={`imp-row-${r.rowNumber}`} className={r.isValid ? 'hover:bg-emerald-50/40' : 'bg-red-50'}>
                       <td className="p-1.5 border-r border-gray-200 text-center font-mono align-middle">{r.rowNumber}</td>
+                      <td className="p-1.5 border-r border-gray-200 align-middle">
+                        <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-900 border border-sky-200 font-bold whitespace-nowrap">
+                          {r.branchName}
+                        </span>
+                      </td>
                       <td className="p-1.5 border-r border-gray-200 align-middle">
                         <div className="font-bold text-gray-900">{r.customerName}</div>
                         <div className="text-[10px] font-mono text-gray-500">{r.customerCif}</div>

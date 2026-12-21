@@ -17,11 +17,13 @@ import {
   Layers,
   Coins,
   Landmark,
-  Star
+  Star,
+  ExternalLink
 } from 'lucide-react';
+import { openAuthenticatedChildTab } from '../utils/authStorage';
 
 interface ReportDashboardProps {
-  setActiveTab: (tab: string, params?: any) => void;
+  setActiveTab?: (tab: string, params?: any) => void;
 }
 
 interface ReportItem {
@@ -510,22 +512,43 @@ export default function ReportDashboard({ setActiveTab }: ReportDashboardProps) 
   const matchedCount = visibleModules.reduce((s, x) => s + x.reports.length, 0);
   const activeTabKey = normalizedSearch ? '' : selectedModule;
 
-  const handleReportClick = (reportId: string) => {
-    if (reportId.includes('&')) {
-      const [tab, queryString] = reportId.split('&');
+  const buildReportTabUrl = (
+    reportId: string
+  ): { url: string; tab: string; params?: Record<string, string> } => {
+    const ampIdx = reportId.indexOf('&');
+    if (ampIdx > -1) {
+      const tab = reportId.slice(0, ampIdx);
+      const rawQuery = reportId.slice(ampIdx + 1);
+      const parsed = new URLSearchParams(rawQuery);
       const params: Record<string, string> = {};
-      new URLSearchParams(queryString).forEach((val, key) => {
+      parsed.forEach((val, key) => {
         params[key] = val;
       });
+      const serialized = parsed.toString();
+      return {
+        url: serialized
+          ? `/?tab=${encodeURIComponent(tab)}&${serialized}`
+          : `/?tab=${encodeURIComponent(tab)}`,
+        tab,
+        params
+      };
+    }
+    return {
+      url: `/?tab=${encodeURIComponent(reportId)}`,
+      tab: reportId
+    };
+  };
+
+  const handleReportClick = (reportId: string) => {
+    const { url, tab, params } = buildReportTabUrl(reportId);
+    const childWin = openAuthenticatedChildTab(url);
+    if (!childWin) {
+      // Fallback if browser popup blocker blocks opening a new tab
       if (setActiveTab) {
         setActiveTab(tab, params);
       } else {
-        window.location.href = `/?tab=${tab}&${queryString}`;
+        window.location.href = url;
       }
-    } else if (setActiveTab) {
-      setActiveTab(reportId);
-    } else {
-      window.location.href = `/?tab=${reportId}`;
     }
   };
 
@@ -592,9 +615,19 @@ export default function ReportDashboard({ setActiveTab }: ReportDashboardProps) 
         key={reactKey}
         type="button"
         onClick={() => handleReportClick(reportId)}
-        title={name}
-        className={`cbs-report-btn group relative flex flex-col items-center justify-center text-center px-3 py-1.5 h-[42px] border-[1.5px] rounded-md w-full cursor-pointer overflow-hidden ${a.tileBg} ${a.tileBorder}`}
+        onAuxClick={(e) => {
+          if (e.button === 1) {
+            e.preventDefault();
+            handleReportClick(reportId);
+          }
+        }}
+        title={`${name} — नवीन टॅबमध्ये उघडा (Open in New Tab)`}
+        className={`cbs-report-btn group relative flex flex-col items-center justify-center text-center px-3 pr-5 py-1.5 h-[42px] border-[1.5px] rounded-md w-full cursor-pointer overflow-hidden ${a.tileBg} ${a.tileBorder}`}
       >
+        <ExternalLink
+          aria-hidden="true"
+          className="w-2.5 h-2.5 absolute top-1 right-1 opacity-40 group-hover:opacity-95 text-slate-600 transition-opacity pointer-events-none"
+        />
         <span className="text-[11.5px] font-bold text-slate-900 group-hover:text-black truncate max-w-full leading-snug">
           {badgeLabel}. {mr}
         </span>

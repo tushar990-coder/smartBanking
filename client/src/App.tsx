@@ -43,6 +43,7 @@ import {
   toggleAppTheme,
 } from './utils/themeUtils';
 import toast from 'react-hot-toast';
+import { resolveReportDocumentTitle } from './utils/reportTabTitles';
 import CustomerMaster from './components/CustomerMaster';
 import CustomerBulkEntry from './components/CustomerBulkEntry';
 import MemberMaster from './components/MemberMaster';
@@ -622,6 +623,10 @@ function App() {
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
+
+  useEffect(() => {
+    document.title = resolveReportDocumentTitle(activeTab, window.location.search);
+  }, [activeTab, navKey]);
 
   const handleNavigate = (tab: string, params?: any) => {
     let cleanTab = tab;

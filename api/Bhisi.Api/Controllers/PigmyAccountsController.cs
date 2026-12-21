@@ -34,6 +34,8 @@ namespace Bhisi.Api.Controllers
     public class PigmyOpeningImportRowDto
     {
         public int RowNumber { get; set; }
+        public int? BranchID { get; set; }
+        public string? BranchCodeOrName { get; set; }
         public int? CustomerID { get; set; }
         public string? CustomerCif { get; set; }
         public int? PigmySchemeID { get; set; }
@@ -52,10 +54,17 @@ namespace Bhisi.Api.Controllers
 
     public class PigmyOpeningImportRequestDto
     {
-        public int BranchID { get; set; } = 1;
+        public int BranchID { get; set; } = 0;
         public string? FinancialYear { get; set; }
         public DateTime? AsOfDate { get; set; }
         public List<PigmyOpeningImportRowDto> Rows { get; set; } = new List<PigmyOpeningImportRowDto>();
+    }
+
+    public class PigmyBulkReassignBranchRequestDto
+    {
+        public int TargetBranchID { get; set; }
+        public List<int> AccountIds { get; set; } = new List<int>();
+        public bool RegenerateAccountNo { get; set; } = true;
     }
 
     [Route("api/[controller]")]
@@ -330,6 +339,7 @@ namespace Bhisi.Api.Controllers
             var query = _context.PigmyAccounts
                 .AsNoTracking()
                 .AsSplitQuery()
+                .Include(p => p.Branch)
                 .Include(p => p.Customer)
                 .Include(p => p.PigmyScheme)
                 .Include(p => p.PigmyAgent)
@@ -1013,6 +1023,9 @@ namespace Bhisi.Api.Controllers
                 if (agent == null || agent.Status != "Active") return BadRequest("Invalid or inactive Agent.");
 
                 int schemeCodeNum = ResolveSchemeCodeNumeric(scheme);
+                int targetBranchId = User?.Identity?.IsAuthenticated == true
+                    ? User.ResolveRequiredBranchId(request.BranchID > 0 ? request.BranchID : null)
+                    : (request.BranchID > 0 ? request.BranchID : 1);
 
                 string accountNo;
                 if (!string.IsNullOrWhiteSpace(request.AccountNo))
@@ -1032,7 +1045,7 @@ namespace Bhisi.Api.Controllers
                         if (int.TryParse(seqPart, out int sVal) && sVal > 0)
                         {
                             var currentSeq = await _context.PigmyAccountSequences
-                                .FirstOrDefaultAsync(s => s.BranchID == request.BranchID && s.SchemeCodeNumeric == schemeCodeNum);
+                                .FirstOrDefaultAsync(s => s.BranchID == targetBranchId && s.SchemeCodeNumeric == schemeCodeNum);
                             int lastSeq = currentSeq?.LastSequenceNumber ?? 0;
                             if (sVal > lastSeq + 1)
                             {
@@ -1041,11 +1054,11 @@ namespace Bhisi.Api.Controllers
                         }
                     }
 
-                    await SyncSequenceWithAccountNoAsync(request.BranchID, schemeCodeNum, accountNo);
+                    await SyncSequenceWithAccountNoAsync(targetBranchId, schemeCodeNum, accountNo);
                 }
                 else
                 {
-                    accountNo = await GenerateNextPigmyAccountNo(request.BranchID, request.PigmySchemeID, incrementSequence: true);
+                    accountNo = await GenerateNextPigmyAccountNo(targetBranchId, request.PigmySchemeID, incrementSequence: true);
                 }
 
                 int migTenureDays = Services.PigmyInterestCalculationService.ResolveSchemeTenureDays(scheme);
@@ -1055,7 +1068,7 @@ namespace Bhisi.Api.Controllers
                     LegacyAccountNumber = string.IsNullOrWhiteSpace(request.LegacyAccountNumber) ? null : request.LegacyAccountNumber.Trim(),
                     OldAccountNo = string.IsNullOrWhiteSpace(request.LegacyAccountNumber) ? null : request.LegacyAccountNumber.Trim(),
                     CustomerID = customer.CustomerID,
-                    BranchID = request.BranchID,
+                    BranchID = targetBranchId,
                     PigmySchemeID = request.PigmySchemeID,
                     PigmyAgentID = request.PigmyAgentID,
                     OpeningDate = request.OpeningDate,
@@ -1144,9 +1157,14 @@ namespace Bhisi.Api.Controllers
                 return BadRequest(new { message = "आयात करण्यासाठी एक्सेलमध्ये किमान एक नोंद असणे आवश्यक आहे." });
             }
 
-            int branchId = User?.Identity?.IsAuthenticated == true
+            bool isAuthenticated = User?.Identity?.IsAuthenticated == true;
+            bool isHo = !isAuthenticated || User.IsHeadOfficeAdmin();
+            int callerBranchId = isAuthenticated
                 ? User.ResolveRequiredBranchId(request.BranchID > 0 ? request.BranchID : null)
                 : (request.BranchID > 0 ? request.BranchID : 1);
+
+            var allBranches = await _context.Branches.AsNoTracking().Where(b => b.IsActive).ToListAsync();
+            var branchNameMap = allBranches.ToDictionary(b => b.BranchID, b => b.BranchName);
 
             var allSchemes = await _context.PigmySchemes
                 .Include(s => s.Slabs)
@@ -1174,21 +1192,43 @@ namespace Bhisi.Api.Controllers
 
             var existingAccounts = await _context.PigmyAccounts
                 .AsNoTracking()
-                .Where(a => a.BranchID == branchId)
-                .Select(a => new { a.AccountNo, a.PreviousAccountNo, a.PigmySchemeID, a.LegacyAccountNumber, a.OldAccountNo })
+                .Select(a => new { a.BranchID, a.AccountNo, a.PreviousAccountNo, a.PigmySchemeID, a.LegacyAccountNumber, a.OldAccountNo })
                 .ToListAsync();
 
             var usedAccountNos = new HashSet<string>(
                 existingAccounts.SelectMany(a => new[] { a.AccountNo, a.PreviousAccountNo }).Where(x => !string.IsNullOrWhiteSpace(x))!,
                 StringComparer.OrdinalIgnoreCase);
 
-            var usedLegacyByScheme = new HashSet<(int SchemeId, string LegacyNo)>();
+            var usedLegacyByBranchScheme = new HashSet<(int BranchId, int SchemeId, string LegacyNo)>();
             foreach (var exAcc in existingAccounts)
             {
                 if (!string.IsNullOrWhiteSpace(exAcc.LegacyAccountNumber))
-                    usedLegacyByScheme.Add((exAcc.PigmySchemeID, exAcc.LegacyAccountNumber.Trim().ToUpperInvariant()));
+                    usedLegacyByBranchScheme.Add((exAcc.BranchID, exAcc.PigmySchemeID, exAcc.LegacyAccountNumber.Trim().ToUpperInvariant()));
                 if (!string.IsNullOrWhiteSpace(exAcc.OldAccountNo))
-                    usedLegacyByScheme.Add((exAcc.PigmySchemeID, exAcc.OldAccountNo.Trim().ToUpperInvariant()));
+                    usedLegacyByBranchScheme.Add((exAcc.BranchID, exAcc.PigmySchemeID, exAcc.OldAccountNo.Trim().ToUpperInvariant()));
+            }
+
+            int? ResolveBranch(PigmyOpeningImportRowDto row)
+            {
+                if (row.BranchID.HasValue && row.BranchID.Value > 0)
+                {
+                    if (allBranches.Count == 0) return row.BranchID.Value;
+                    return allBranches.Any(b => b.BranchID == row.BranchID.Value) ? row.BranchID.Value : null;
+                }
+                if (!string.IsNullOrWhiteSpace(row.BranchCodeOrName))
+                {
+                    string key = row.BranchCodeOrName.Trim();
+                    string prefix = key.Split(new[] { '-', '|', ':' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Trim() ?? "";
+                    var matched = allBranches.FirstOrDefault(b =>
+                        (!string.IsNullOrWhiteSpace(b.BranchCode) && b.BranchCode.Trim().Equals(key, StringComparison.OrdinalIgnoreCase)) ||
+                        (!string.IsNullOrWhiteSpace(b.BranchName) && b.BranchName.Trim().Equals(key, StringComparison.OrdinalIgnoreCase)) ||
+                        b.BranchID.ToString() == key ||
+                        $"{b.BranchCode} - {b.BranchName}".Trim().Equals(key, StringComparison.OrdinalIgnoreCase) ||
+                        (!string.IsNullOrWhiteSpace(b.BranchCode) && b.BranchCode.Trim().Equals(prefix, StringComparison.OrdinalIgnoreCase)) ||
+                        (!string.IsNullOrWhiteSpace(b.BranchName) && key.Contains(b.BranchName.Trim(), StringComparison.OrdinalIgnoreCase)));
+                    return matched?.BranchID;
+                }
+                return callerBranchId;
             }
 
             PigmyScheme? ResolveScheme(PigmyOpeningImportRowDto row)
@@ -1251,12 +1291,25 @@ namespace Bhisi.Api.Controllers
             }
 
             var validationErrors = new List<string>();
-            var validatedEntries = new List<(PigmyOpeningImportRowDto Row, Customer Cust, PigmyScheme Scheme, PigmyAgent Agent, DateTime OpeningDate, DateTime AsOfDate, string FinYear)>();
+            var validatedEntries = new List<(PigmyOpeningImportRowDto Row, int BranchId, Customer Cust, PigmyScheme Scheme, PigmyAgent Agent, DateTime OpeningDate, DateTime AsOfDate, string FinYear)>();
 
             for (int idx = 0; idx < request.Rows.Count; idx++)
             {
                 var row = request.Rows[idx];
                 int rowNum = row.RowNumber > 0 ? row.RowNumber : (idx + 2);
+
+                int? rowBranchId = ResolveBranch(row);
+                if (!rowBranchId.HasValue || rowBranchId.Value <= 0)
+                {
+                    validationErrors.Add($"ओळ {rowNum}: शाखा सापडली नाही ('{row.BranchCodeOrName ?? row.BranchID?.ToString() ?? "-"}').");
+                    continue;
+                }
+
+                if (isAuthenticated && !isHo && rowBranchId.Value != callerBranchId)
+                {
+                    validationErrors.Add($"ओळ {rowNum}: शाखा युजर दुसऱ्या शाखेची नोंद आयात करू शकत नाही.");
+                    continue;
+                }
 
                 var cust = ResolveCustomer(row);
                 if (cust == null)
@@ -1293,13 +1346,13 @@ namespace Bhisi.Api.Controllers
 
                 if (!string.IsNullOrWhiteSpace(row.LegacyAccountNumber))
                 {
-                    var legKey = (scheme.PigmySchemeID, row.LegacyAccountNumber.Trim().ToUpperInvariant());
-                    if (usedLegacyByScheme.Contains(legKey))
+                    var legKey = (rowBranchId.Value, scheme.PigmySchemeID, row.LegacyAccountNumber.Trim().ToUpperInvariant());
+                    if (usedLegacyByBranchScheme.Contains(legKey))
                     {
-                        validationErrors.Add($"ओळ {rowNum}: जुना खाते क्र. '{row.LegacyAccountNumber}' योजना '{scheme.SchemeName}' मध्ये आधीच नोंदवला आहे.");
+                        validationErrors.Add($"ओळ {rowNum}: जुना खाते क्र. '{row.LegacyAccountNumber}' या शाखेतील योजना '{scheme.SchemeName}' मध्ये आधीच नोंदवला आहे.");
                         continue;
                     }
-                    usedLegacyByScheme.Add(legKey);
+                    usedLegacyByBranchScheme.Add(legKey);
                 }
 
                 if (row.OpeningBalance < 0)
@@ -1331,7 +1384,7 @@ namespace Bhisi.Api.Controllers
                     usedAccountNos.Add(row.AccountNo.Trim());
                 }
 
-                validatedEntries.Add((row, cust, scheme, agent, opDate, asOfDate, finYear));
+                validatedEntries.Add((row, rowBranchId.Value, cust, scheme, agent, opDate, asOfDate, finYear));
             }
 
             if (validationErrors.Any())
@@ -1349,6 +1402,7 @@ namespace Bhisi.Api.Controllers
             try
             {
                 var importedByScheme = new Dictionary<int, (string SchemeName, int Count, decimal Balance, decimal PayableInterest)>();
+                var importedByBranch = new Dictionary<int, (string BranchName, int Count, decimal Balance, decimal PayableInterest)>();
                 var affectedSchemeIds = new HashSet<int>();
                 var payableSyncSchemeIds = new HashSet<int>();
 
@@ -1359,11 +1413,11 @@ namespace Bhisi.Api.Controllers
                     if (!string.IsNullOrWhiteSpace(item.Row.AccountNo))
                     {
                         accountNo = item.Row.AccountNo.Trim();
-                        await SyncSequenceWithAccountNoAsync(branchId, schemeCodeNum, accountNo);
+                        await SyncSequenceWithAccountNoAsync(item.BranchId, schemeCodeNum, accountNo);
                     }
                     else
                     {
-                        accountNo = await GenerateNextPigmyAccountNo(branchId, item.Scheme.PigmySchemeID, incrementSequence: true);
+                        accountNo = await GenerateNextPigmyAccountNo(item.BranchId, item.Scheme.PigmySchemeID, incrementSequence: true);
                     }
 
                     int tenureDays = Services.PigmyInterestCalculationService.ResolveSchemeTenureDays(item.Scheme);
@@ -1375,7 +1429,7 @@ namespace Bhisi.Api.Controllers
                         LegacyAccountNumber = cleanLegacy,
                         OldAccountNo = cleanLegacy,
                         CustomerID = item.Cust.CustomerID,
-                        BranchID = branchId,
+                        BranchID = item.BranchId,
                         PigmySchemeID = item.Scheme.PigmySchemeID,
                         PigmyAgentID = item.Agent.PigmyAgentID,
                         OpeningDate = item.OpeningDate,
@@ -1439,6 +1493,16 @@ namespace Bhisi.Api.Controllers
                     {
                         importedByScheme[item.Scheme.PigmySchemeID] = (agg.SchemeName, agg.Count + 1, agg.Balance + item.Row.OpeningBalance, agg.PayableInterest + cleanRowPayable);
                     }
+
+                    string bName = branchNameMap.TryGetValue(item.BranchId, out var bn) ? bn : $"शाखा #{item.BranchId}";
+                    if (!importedByBranch.TryGetValue(item.BranchId, out var bAgg))
+                    {
+                        importedByBranch[item.BranchId] = (bName, 1, item.Row.OpeningBalance, cleanRowPayable);
+                    }
+                    else
+                    {
+                        importedByBranch[item.BranchId] = (bAgg.BranchName, bAgg.Count + 1, bAgg.Balance + item.Row.OpeningBalance, bAgg.PayableInterest + cleanRowPayable);
+                    }
                 }
 
                 if (transaction != null) await transaction.CommitAsync();
@@ -1450,9 +1514,17 @@ namespace Bhisi.Api.Controllers
 
                 return Ok(new
                 {
-                    message = $"एकूण {validatedEntries.Count} पिग्मी खाती ({affectedSchemeIds.Count} योजना) यशस्वीरीत्या आयात करून खतावणी सिंक झाली!",
+                    message = $"एकूण {validatedEntries.Count} पिग्मी खाती ({importedByBranch.Count} शाखा, {affectedSchemeIds.Count} योजना) यशस्वीरीत्या आयात करून खतावणी सिंक झाली!",
                     importedCount = validatedEntries.Count,
                     totalPayableInterest = importedByScheme.Values.Sum(v => v.PayableInterest),
+                    branches = importedByBranch.Select(kv => new
+                    {
+                        branchID = kv.Key,
+                        branchName = kv.Value.BranchName,
+                        count = kv.Value.Count,
+                        totalBalance = kv.Value.Balance,
+                        totalPayableInterest = kv.Value.PayableInterest
+                    }).ToList(),
                     schemes = importedByScheme.Select(kv => new
                     {
                         pigmySchemeID = kv.Key,
@@ -1477,6 +1549,8 @@ namespace Bhisi.Api.Controllers
         public class PigmyAccountUpdateDto
         {
             public int PigmyAccountID { get; set; }
+            public int? BranchID { get; set; }
+            public bool RegenerateAccountNoOnBranchChange { get; set; } = true;
             public string? LegacyAccountNumber { get; set; }
             public int PigmyAgentID { get; set; }
             public int PigmySchemeID { get; set; }
@@ -1508,30 +1582,119 @@ namespace Bhisi.Api.Controllers
                 return NotFound(new { message = "पिग्मी खाते सापडले नाही." });
             }
 
-            using var transaction = await _context.Database.BeginTransactionAsync();
+            IDbContextTransaction? transaction = _context.Database.IsRelational()
+                ? await _context.Database.BeginTransactionAsync()
+                : null;
             try
             {
                 int oldSchemeId = existing.PigmySchemeID;
                 int targetSchemeId = dto.PigmySchemeID > 0 ? dto.PigmySchemeID : existing.PigmySchemeID;
-                if (dto.LegacyAccountNumber != null)
+                int oldBranchId = existing.BranchID;
+                int targetBranchId = dto.BranchID.HasValue && dto.BranchID.Value > 0 ? dto.BranchID.Value : existing.BranchID;
+                bool branchChanged = targetBranchId != oldBranchId;
+                string oldAccountNo = existing.AccountNo;
+
+                if (branchChanged)
                 {
-                    var trimmed = string.IsNullOrWhiteSpace(dto.LegacyAccountNumber) ? null : dto.LegacyAccountNumber.Trim();
-                    if (!string.IsNullOrWhiteSpace(trimmed))
+                    bool isAuthenticated = User?.Identity?.IsAuthenticated == true;
+                    bool isHo = !isAuthenticated || User.IsHeadOfficeAdmin();
+                    if (!isHo)
+                    {
+                        if (transaction != null) await transaction.RollbackAsync();
+                        return StatusCode(403, new { message = "केवळ मुख्य कार्यालय (Admin/HO) खात्याची शाखा बदलू शकते." });
+                    }
+
+                    bool targetBranchExists = await _context.Branches.AsNoTracking().AnyAsync(b => b.BranchID == targetBranchId);
+                    if (!targetBranchExists)
+                    {
+                        if (transaction != null) await transaction.RollbackAsync();
+                        return BadRequest(new { message = "निवडलेली लक्ष्य शाखा अस्तित्वात नाही." });
+                    }
+
+                    string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+                    if (lockError != null)
+                    {
+                        if (transaction != null) await transaction.RollbackAsync();
+                        return Conflict(new { message = lockError });
+                    }
+
+                    bool hasPostMigrationForBranch = await _context.PigmyTransactions.AsNoTracking()
+                        .AnyAsync(t => t.PigmyAccountID == id &&
+                            t.TransactionType != "OPENING_BALANCE" &&
+                            t.ReferenceId != "SYS-OP-BAL" &&
+                            !(t.TransactionType == "DEPOSIT" &&
+                              (t.Narration.Contains("Initial Opening Deposit") ||
+                               t.Narration.Contains("Pigmy Opening/Historical Balance"))))
+                        || await _context.PigmyCollections.AsNoTracking()
+                            .AnyAsync(c => c.PigmyAccountId == id && c.CollectionSource != "OPENING_IMPORT")
+                        || await _context.PigmyWithdrawals.AsNoTracking()
+                            .AnyAsync(w => w.PigmyAccountID == id)
+                        || await _context.PigmyAccountClosures.AsNoTracking()
+                            .AnyAsync(c => c.PigmyAccountID == id)
+                        || await _context.PigmyInterestLogs.AsNoTracking()
+                            .AnyAsync(l => l.PigmyAccountId == id);
+
+                    if (hasPostMigrationForBranch)
+                    {
+                        if (transaction != null) await transaction.RollbackAsync();
+                        return BadRequest(new
+                        {
+                            message = "या पिग्मी खात्यावर मायग्रेशननंतरचे कलेक्शन / विड्रॉल / व्याज / क्लोजर व्यवहार झाले आहेत. त्यामुळे शाखा बदलता येणार नाही."
+                        });
+                    }
+                }
+
+                string? candidateLegacy = dto.LegacyAccountNumber != null
+                    ? (string.IsNullOrWhiteSpace(dto.LegacyAccountNumber) ? null : dto.LegacyAccountNumber.Trim())
+                    : (string.IsNullOrWhiteSpace(existing.LegacyAccountNumber) ? existing.OldAccountNo : existing.LegacyAccountNumber);
+
+                if (dto.LegacyAccountNumber != null || branchChanged)
+                {
+                    if (!string.IsNullOrWhiteSpace(candidateLegacy))
                     {
                         bool legacyExists = await _context.PigmyAccounts.AnyAsync(p =>
-                            p.BranchID == existing.BranchID &&
+                            p.BranchID == targetBranchId &&
                             p.PigmySchemeID == targetSchemeId &&
                             p.PigmyAccountID != id &&
-                            ((p.LegacyAccountNumber != null && (p.LegacyAccountNumber == trimmed || p.LegacyAccountNumber == dto.LegacyAccountNumber)) ||
-                             (p.OldAccountNo != null && (p.OldAccountNo == trimmed || p.OldAccountNo == dto.LegacyAccountNumber))));
+                            ((p.LegacyAccountNumber != null && p.LegacyAccountNumber == candidateLegacy) ||
+                             (p.OldAccountNo != null && p.OldAccountNo == candidateLegacy)));
                         if (legacyExists)
                         {
-                            await transaction.RollbackAsync();
-                            return BadRequest(new { message = $"जुना पिग्मी खाते क्रमांक '{trimmed}' या योजनेखाली आधीच नोंदवला आहे." });
+                            if (transaction != null) await transaction.RollbackAsync();
+                            return BadRequest(new { message = $"जुना पिग्मी खाते क्रमांक '{candidateLegacy}' निवडलेल्या शाखेतील या योजनेखाली आधीच नोंदवला आहे." });
                         }
                     }
-                    existing.LegacyAccountNumber = trimmed;
-                    existing.OldAccountNo = trimmed;
+                    if (dto.LegacyAccountNumber != null)
+                    {
+                        existing.LegacyAccountNumber = candidateLegacy;
+                        existing.OldAccountNo = candidateLegacy;
+                    }
+                }
+
+                if (branchChanged)
+                {
+                    existing.BranchID = targetBranchId;
+                    if (dto.RegenerateAccountNoOnBranchChange)
+                    {
+                        if (string.IsNullOrWhiteSpace(existing.PreviousAccountNo))
+                        {
+                            existing.PreviousAccountNo = oldAccountNo;
+                        }
+                        existing.AccountNo = await GenerateNextPigmyAccountNo(targetBranchId, targetSchemeId, incrementSequence: true);
+                    }
+                    if (!string.IsNullOrWhiteSpace(oldAccountNo))
+                    {
+                        var opVoucherForBranch = await _context.Vouchers
+                            .FirstOrDefaultAsync(v => v.Narration != null && v.Narration.Contains($"Pigmy Initial Opening Deposit for A/C {oldAccountNo}"));
+                        if (opVoucherForBranch != null)
+                        {
+                            opVoucherForBranch.BranchID = targetBranchId;
+                            if (existing.AccountNo != oldAccountNo)
+                            {
+                                opVoucherForBranch.Narration = opVoucherForBranch.Narration!.Replace(oldAccountNo, existing.AccountNo);
+                            }
+                        }
+                    }
                 }
                 if (dto.PigmyAgentID > 0) existing.PigmyAgentID = dto.PigmyAgentID;
                 if (dto.PigmySchemeID > 0) existing.PigmySchemeID = dto.PigmySchemeID;
@@ -1560,7 +1723,7 @@ namespace Bhisi.Api.Controllers
 
                 if (targetOpeningPayable.HasValue && targetOpeningPayable.Value < 0m)
                 {
-                    await transaction.RollbackAsync();
+                    if (transaction != null) await transaction.RollbackAsync();
                     return BadRequest(new { message = "आरंभीचे देणे व्याज तरतूद रक्कम शून्यापेक्षा कमी असू शकत नाही." });
                 }
 
@@ -1569,7 +1732,7 @@ namespace Bhisi.Api.Controllers
                     var targetSchemeEntity = await _context.PigmySchemes.AsNoTracking().FirstOrDefaultAsync(s => s.PigmySchemeID == targetSchemeId);
                     if (targetSchemeEntity == null || !targetSchemeEntity.InterestPayableLedgerID.HasValue || targetSchemeEntity.InterestPayableLedgerID.Value <= 0)
                     {
-                        await transaction.RollbackAsync();
+                        if (transaction != null) await transaction.RollbackAsync();
                         return BadRequest(new { message = "देणे व्याज तरतूद रक्कम जतन करण्यासाठी या पिग्मी योजनेला 'Interest Payable GL' मॅप करणे आवश्यक आहे." });
                     }
                 }
@@ -1590,7 +1753,7 @@ namespace Bhisi.Api.Controllers
                     string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
                     if (lockError != null)
                     {
-                        await transaction.RollbackAsync();
+                        if (transaction != null) await transaction.RollbackAsync();
                         return Conflict(new { message = lockError });
                     }
                 }
@@ -1613,7 +1776,7 @@ namespace Bhisi.Api.Controllers
 
                     if (hasPostMigrationTxns)
                     {
-                        await transaction.RollbackAsync();
+                        if (transaction != null) await transaction.RollbackAsync();
                         return BadRequest(new
                         {
                             message = "या पिग्मी खात्यावर मायग्रेशननंतरचे कलेक्शन / विड्रॉल / क्लोजर व्यवहार नोंदवले गेले आहेत. त्यामुळे आरंभिक शिल्लक (Opening Balance) किंवा अखेर तारीख बदलता येणार नाही."
@@ -1773,17 +1936,21 @@ namespace Bhisi.Api.Controllers
                 }
 
                 await _context.SaveChangesAsync();
-                await transaction.CommitAsync();
+                if (transaction != null) await transaction.CommitAsync();
 
-                // Auto-sync Pigmy Scheme GL Liability (and Payable if changed) Opening Balance with sub-ledger
-                await SyncPigmyGlOpeningBalanceAsync(existing.PigmySchemeID, syncPayableLedger: openingPayableChanged);
+                // Auto-sync Pigmy Scheme GL Liability (and Payable if changed or branch moved) Opening Balance with sub-ledger
+                await SyncPigmyGlOpeningBalanceAsync(existing.PigmySchemeID, syncPayableLedger: openingPayableChanged || branchChanged);
                 if (oldSchemeId > 0 && oldSchemeId != existing.PigmySchemeID)
                 {
-                    await SyncPigmyGlOpeningBalanceAsync(oldSchemeId, syncPayableLedger: openingPayableChanged);
+                    await SyncPigmyGlOpeningBalanceAsync(oldSchemeId, syncPayableLedger: openingPayableChanged || branchChanged);
                 }
 
                 return Ok(new { 
                     message = "पिग्मी खाते माहिती, सुरुवातीची शिल्लक आणि व्यवहार यशस्वीरीत्या अद्ययावत (Updated) झाले!",
+                    branchID = existing.BranchID,
+                    accountNo = existing.AccountNo,
+                    formattedAccountNo = LuhnHelper.Format14Digit(existing.AccountNo),
+                    previousAccountNo = existing.PreviousAccountNo,
                     openingBalance = opBalRecord?.MigratedBalanceAmount ?? targetOpeningBal ?? existing.TotalDepositedAmount,
                     openingPayableInterest = opBalRecord?.OpeningPayableInterest ?? targetOpeningPayable ?? 0m,
                     totalDepositedAmount = existing.TotalDepositedAmount
@@ -1791,8 +1958,225 @@ namespace Bhisi.Api.Controllers
             }
             catch (Exception ex)
             {
-                await transaction.RollbackAsync();
+                if (transaction != null) await transaction.RollbackAsync();
                 return StatusCode(500, new { message = "अद्ययावत करताना त्रुटी आली: " + ex.Message });
+            }
+            finally
+            {
+                if (transaction != null) await transaction.DisposeAsync();
+            }
+        }
+
+        // POST: api/PigmyAccounts/BulkReassignBranch
+        [HttpPost("BulkReassignBranch")]
+        [MigrationLockFilter]
+        public async Task<IActionResult> BulkReassignBranch([FromBody] PigmyBulkReassignBranchRequestDto request)
+        {
+            bool isAuthenticated = User?.Identity?.IsAuthenticated == true;
+            bool isHo = !isAuthenticated || User.IsHeadOfficeAdmin();
+            if (!isHo)
+            {
+                return StatusCode(403, new { message = "केवळ मुख्य कार्यालय (Admin/HO) खात्यांची शाखा बदलू शकते." });
+            }
+
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null) return Conflict(new { message = lockError });
+
+            if (request == null || request.TargetBranchID <= 0 || request.AccountIds == null || request.AccountIds.Count == 0)
+            {
+                return BadRequest(new { message = "कृपया लक्ष्य शाखा आणि किमान एक पिग्मी खाते निवडा." });
+            }
+
+            var targetBranch = await _context.Branches.AsNoTracking()
+                .FirstOrDefaultAsync(b => b.BranchID == request.TargetBranchID);
+            if (targetBranch == null)
+            {
+                return BadRequest(new { message = "निवडलेली लक्ष्य शाखा अस्तित्वात नाही." });
+            }
+
+            var distinctIds = request.AccountIds.Where(x => x > 0).Distinct().ToList();
+            if (distinctIds.Count == 0)
+            {
+                return BadRequest(new { message = "कृपया वैध पिग्मी खाती निवडा." });
+            }
+
+            var accounts = await _context.PigmyAccounts
+                .Where(a => distinctIds.Contains(a.PigmyAccountID))
+                .ToListAsync();
+
+            if (accounts.Count == 0)
+            {
+                return NotFound(new { message = "निवडलेली पिग्मी खाती सापडली नाहीत." });
+            }
+
+            var accountsToMove = accounts.Where(a => a.BranchID != targetBranch.BranchID).ToList();
+            int skippedCount = accounts.Count - accountsToMove.Count;
+            if (accountsToMove.Count == 0)
+            {
+                return Ok(new
+                {
+                    message = $"सर्व निवडलेली खाती आधीच '{targetBranch.BranchName}' शाखेत आहेत.",
+                    movedCount = 0,
+                    skippedCount,
+                    targetBranchID = targetBranch.BranchID,
+                    targetBranchName = targetBranch.BranchName
+                });
+            }
+
+            var moveIds = accountsToMove.Select(a => a.PigmyAccountID).ToList();
+
+            var txBlocked = await _context.PigmyTransactions.AsNoTracking()
+                .Where(t => moveIds.Contains(t.PigmyAccountID) &&
+                    t.TransactionType != "OPENING_BALANCE" &&
+                    t.ReferenceId != "SYS-OP-BAL" &&
+                    !(t.TransactionType == "DEPOSIT" &&
+                      (t.Narration.Contains("Initial Opening Deposit") ||
+                       t.Narration.Contains("Pigmy Opening/Historical Balance"))))
+                .Select(t => t.PigmyAccountID)
+                .Distinct()
+                .ToListAsync();
+
+            var colBlocked = await _context.PigmyCollections.AsNoTracking()
+                .Where(c => moveIds.Contains(c.PigmyAccountId) && c.CollectionSource != "OPENING_IMPORT")
+                .Select(c => c.PigmyAccountId)
+                .Distinct()
+                .ToListAsync();
+
+            var wdBlocked = await _context.PigmyWithdrawals.AsNoTracking()
+                .Where(w => moveIds.Contains(w.PigmyAccountID))
+                .Select(w => w.PigmyAccountID)
+                .Distinct()
+                .ToListAsync();
+
+            var clBlocked = await _context.PigmyAccountClosures.AsNoTracking()
+                .Where(c => moveIds.Contains(c.PigmyAccountID))
+                .Select(c => c.PigmyAccountID)
+                .Distinct()
+                .ToListAsync();
+
+            var intBlocked = await _context.PigmyInterestLogs.AsNoTracking()
+                .Where(l => moveIds.Contains(l.PigmyAccountId))
+                .Select(l => l.PigmyAccountId)
+                .Distinct()
+                .ToListAsync();
+
+            var blockedIds = txBlocked.Concat(colBlocked).Concat(wdBlocked).Concat(clBlocked).Concat(intBlocked).ToHashSet();
+            if (blockedIds.Count > 0)
+            {
+                var blockedAccNos = accountsToMove
+                    .Where(a => blockedIds.Contains(a.PigmyAccountID))
+                    .Select(a => a.AccountNo)
+                    .Take(5)
+                    .ToList();
+                return BadRequest(new
+                {
+                    message = $"खालील {blockedIds.Count} खात्यांवर मायग्रेशननंतरचे व्यवहार (कलेक्शन/विड्रॉल/व्याज/क्लोजर) झाले असल्यामुळे शाखा बदलता येणार नाही: {string.Join(", ", blockedAccNos)}{(blockedIds.Count > 5 ? "..." : "")}"
+                });
+            }
+
+            // Legacy duplicate check in target branch + scheme
+            var existingTargetLegacies = await _context.PigmyAccounts.AsNoTracking()
+                .Where(a => a.BranchID == targetBranch.BranchID && !moveIds.Contains(a.PigmyAccountID))
+                .Select(a => new { a.PigmySchemeID, a.LegacyAccountNumber, a.OldAccountNo })
+                .ToListAsync();
+
+            var usedLegacyInTarget = new HashSet<(int SchemeId, string LegacyNo)>();
+            foreach (var ex in existingTargetLegacies)
+            {
+                if (!string.IsNullOrWhiteSpace(ex.LegacyAccountNumber))
+                    usedLegacyInTarget.Add((ex.PigmySchemeID, ex.LegacyAccountNumber.Trim().ToUpperInvariant()));
+                if (!string.IsNullOrWhiteSpace(ex.OldAccountNo))
+                    usedLegacyInTarget.Add((ex.PigmySchemeID, ex.OldAccountNo.Trim().ToUpperInvariant()));
+            }
+
+            var collisionErrors = new List<string>();
+            foreach (var acc in accountsToMove)
+            {
+                string? leg = !string.IsNullOrWhiteSpace(acc.LegacyAccountNumber) ? acc.LegacyAccountNumber : acc.OldAccountNo;
+                if (!string.IsNullOrWhiteSpace(leg))
+                {
+                    var key = (acc.PigmySchemeID, leg.Trim().ToUpperInvariant());
+                    if (usedLegacyInTarget.Contains(key))
+                    {
+                        collisionErrors.Add($"खाते क्र. {acc.AccountNo} (जुना क्र. {leg})");
+                    }
+                    else
+                    {
+                        usedLegacyInTarget.Add(key);
+                    }
+                }
+            }
+
+            if (collisionErrors.Count > 0)
+            {
+                return BadRequest(new
+                {
+                    message = $"'{targetBranch.BranchName}' शाखेत खालील जुने खाते क्रमांक आधीच अस्तित्वात आहेत: {string.Join(", ", collisionErrors.Take(10))}"
+                });
+            }
+
+            IDbContextTransaction? transaction = _context.Database.IsRelational()
+                ? await _context.Database.BeginTransactionAsync()
+                : null;
+            try
+            {
+                var affectedSchemeIds = new HashSet<int>();
+                foreach (var acc in accountsToMove)
+                {
+                    string oldAccNo = acc.AccountNo;
+                    acc.BranchID = targetBranch.BranchID;
+
+                    if (request.RegenerateAccountNo)
+                    {
+                        if (string.IsNullOrWhiteSpace(acc.PreviousAccountNo))
+                        {
+                            acc.PreviousAccountNo = oldAccNo;
+                        }
+                        acc.AccountNo = await GenerateNextPigmyAccountNo(targetBranch.BranchID, acc.PigmySchemeID, incrementSequence: true);
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(oldAccNo))
+                    {
+                        var opVoucher = await _context.Vouchers
+                            .FirstOrDefaultAsync(v => v.Narration != null && v.Narration.Contains($"Pigmy Initial Opening Deposit for A/C {oldAccNo}"));
+                        if (opVoucher != null)
+                        {
+                            opVoucher.BranchID = targetBranch.BranchID;
+                            if (acc.AccountNo != oldAccNo)
+                            {
+                                opVoucher.Narration = opVoucher.Narration!.Replace(oldAccNo, acc.AccountNo);
+                            }
+                        }
+                    }
+
+                    affectedSchemeIds.Add(acc.PigmySchemeID);
+                }
+
+                await _context.SaveChangesAsync();
+                if (transaction != null) await transaction.CommitAsync();
+
+                foreach (int sId in affectedSchemeIds)
+                {
+                    await SyncPigmyGlOpeningBalanceAsync(sId, syncPayableLedger: true);
+                }
+
+                return Ok(new
+                {
+                    message = $"{accountsToMove.Count} पिग्मी खाती यशस्वीरीत्या '{targetBranch.BranchName}' शाखेत हलवून दोन्ही शाखांची खतावणी (GL) सिंक केली आहे!",
+                    movedCount = accountsToMove.Count,
+                    skippedCount,
+                    targetBranchID = targetBranch.BranchID,
+                    targetBranchName = targetBranch.BranchName
+                });
+            }
+            catch (Exception ex)
+            {
+                if (transaction != null) await transaction.RollbackAsync();
+                return StatusCode(500, new { message = $"शाखा हस्तांतरण करताना त्रुटी आली: {ex.Message}" });
+            }
+            finally
+            {
+                if (transaction != null) await transaction.DisposeAsync();
             }
         }
 
@@ -2016,18 +2400,39 @@ namespace Bhisi.Api.Controllers
 
         // GET: api/PigmyAccounts/GlReconciliation?branchId=1
         [HttpGet("GlReconciliation")]
-        public async Task<ActionResult<PigmyGlReconciliationResponseDto>> GetGlReconciliation([FromQuery] int branchId = 1)
+        public async Task<ActionResult<PigmyGlReconciliationResponseDto>> GetGlReconciliation([FromQuery] int? branchId = null)
         {
+            int resolvedBranchId;
+            if (User?.Identity?.IsAuthenticated == true)
+            {
+                if (!User.IsHeadOfficeAdmin())
+                {
+                    resolvedBranchId = User.GetOperatingBranchId();
+                }
+                else if (branchId.HasValue)
+                {
+                    resolvedBranchId = branchId.Value; // 0 = all branches, >0 = specific branch
+                }
+                else
+                {
+                    resolvedBranchId = User.GetOperatingBranchId();
+                }
+            }
+            else
+            {
+                resolvedBranchId = branchId ?? 1;
+            }
+
             var schemes = await _context.PigmySchemes.ToListAsync();
             var response = new PigmyGlReconciliationResponseDto();
             var obMap = await Helpers.BranchLedgerBalanceHelper.GetOpeningBalanceMapAsync(
-                _context, branchId > 0 ? branchId : null);
+                _context, resolvedBranchId > 0 ? resolvedBranchId : null);
             var reconAllGroups = await _context.AccountGroups.AsNoTracking().ToListAsync();
             var reconAllLedgers = await _context.Ledgers.AsNoTracking().ToListAsync();
             DateTime reconCutoffDate = await ResolveOpeningCutoffDateAsync();
             var initialSnapshots = await Helpers.PigmyOpeningQueryHelper.GetInitialOpeningSnapshotsAsync(
                 _context,
-                branchId > 0 ? branchId : null,
+                resolvedBranchId > 0 ? resolvedBranchId : null,
                 reconCutoffDate);
 
             decimal grandTotalGl = 0;
@@ -2036,9 +2441,9 @@ namespace Bhisi.Api.Controllers
             int grandTotalAccounts = 0;
 
             var branchPayableAccQuery = _context.PigmyAccounts.AsNoTracking();
-            if (branchId > 0)
+            if (resolvedBranchId > 0)
             {
-                branchPayableAccQuery = branchPayableAccQuery.Where(a => a.BranchID == branchId);
+                branchPayableAccQuery = branchPayableAccQuery.Where(a => a.BranchID == resolvedBranchId);
             }
             var branchPayableAccounts = await branchPayableAccQuery
                 .Select(a => new { a.PigmyAccountID, a.PigmySchemeID })
@@ -2063,7 +2468,7 @@ namespace Bhisi.Api.Controllers
             {
                 var item = new PigmyGlReconciliationDto
                 {
-                    BranchID = branchId,
+                    BranchID = resolvedBranchId,
                     PigmySchemeID = scheme.PigmySchemeID,
                     SchemeName = scheme.SchemeName,
                     SchemeCode = scheme.SchemeCode ?? scheme.PigmySchemeID.ToString("D3"),

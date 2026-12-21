@@ -476,6 +476,7 @@ namespace Bhisi.Api.Controllers
                     : await PigmyOpeningQueryHelper.GetInitialOpeningSnapshotsAsync(_context, effBranchId, initialCutoffDate);
                 int pigmyCount = pigmySnapshots.Count;
                 decimal pigmyPrincipal = Math.Round(pigmySnapshots.Sum(p => p.OpeningBalance), 2, MidpointRounding.AwayFromZero);
+                decimal pigmyPayableSubTotal = Math.Round(pigmySnapshots.Sum(p => p.OpeningPayableInterest), 2, MidpointRounding.AwayFromZero);
                 decimal pigmyGl = SumGlBySide(branchLedgerObs, pigmyLedgerIds, "Cr");
                 decimal pigmyInterestGl = SumGlBySide(branchLedgerObs, pigmyPayableLedgerIds, "Cr");
 
@@ -720,11 +721,15 @@ namespace Bhisi.Api.Controllers
                         interestGlTotal: (!isRdPayableSharedSummary && rdPayableLedgerIds.Count > 0 && (Math.Abs(rdInterestGl) > 0m || rdAccrued > 0m))
                             ? rdInterestGl
                             : (decimal?)null),
-                    BuildCard("pigmy", "पिग्मी ठेव शिल्लक", "Pigmy OB", "Cr", pigmyCount, pigmyPrincipal, 0m,
-                        Math.Abs(pigmyInterestGl) > 0m ? $"देणे पिग्मी व्याज तरतूद (GL: ₹{pigmyInterestGl:N2})" : "-",
+                    BuildCard("pigmy", "पिग्मी ठेव शिल्लक", "Pigmy OB", "Cr", pigmyCount, pigmyPrincipal, pigmyPayableSubTotal,
+                        Math.Abs(pigmyInterestGl) > 0m || pigmyPayableSubTotal > 0m
+                            ? $"देणे पिग्मी व्याज तरतूद (GL: ₹{pigmyInterestGl:N2})"
+                            : "देणे पिग्मी व्याज तरतूद",
                         pigmyPrincipal, pigmyGl,
-                        interestGlTotal: Math.Abs(pigmyInterestGl) > 0m ? pigmyInterestGl : (decimal?)null,
-                        infoOnlyInterestGl: true),
+                        interestGlTotal: (pigmyPayableLedgerIds.Count > 0 && (Math.Abs(pigmyInterestGl) > 0m || pigmyPayableSubTotal > 0m))
+                            ? pigmyInterestGl
+                            : (decimal?)null,
+                        infoOnlyInterestGl: pigmyPayableSubTotal <= 0m && Math.Abs(pigmyInterestGl) > 0m),
                     BuildCard("loan", "कर्ज बाकी शिल्लक", "Loan OB", "Dr", loanCount, loanPrincipal, loanInterest,
                         Math.Abs(loanInterestGl) > 0m ? $"व्याज + दंड बाकी (येणे व्याज GL: ₹{loanInterestGl:N2})" : "व्याज + दंड बाकी",
                         loanPrincipal, loanGl,
@@ -1585,12 +1590,15 @@ namespace Bhisi.Api.Controllers
                             agentName = p.AgentName,
                             schemeCode = p.SchemeCode,
                             schemeName = p.SchemeName,
+                            interestPostingMethod = p.InterestPostingMethod,
                             openingDate = p.OpeningDate != default ? p.OpeningDate.ToString("yyyy-MM-dd") : "",
                             maturityDate = p.MaturityDate != default ? p.MaturityDate.ToString("yyyy-MM-dd") : "",
                             asOfDate = p.AsOfDate.ToString("yyyy-MM-dd"),
                             dailyDepositAmount = p.DailyDepositAmount,
                             interestRate = p.InterestRate,
                             openingBalance = p.OpeningBalance,
+                            capitalizedInterest = p.CapitalizedInterest,
+                            openingPayableInterest = p.OpeningPayableInterest,
                             currentBalance = p.CurrentBalance,
                             isPostedToLedger = p.IsPostedToLedger,
                             status = p.StatusAsOf,
@@ -1608,10 +1616,16 @@ namespace Bhisi.Api.Controllers
                         decimal pigmyModLiabGl = SumGlBySide(pigmyBranchLedgerObs, pigmyModLiabIds, "Cr");
                         decimal pigmyModPayGl = SumGlBySide(pigmyBranchLedgerObs, pigmyModPayIds, "Cr");
                         decimal sumPigmyOb = Math.Round(rows.Sum(r => r.openingBalance), 2);
+                        decimal sumPigmyCapInt = Math.Round(rows.Sum(r => r.capitalizedInterest), 2);
+                        decimal sumPigmyPayable = Math.Round(rows.Sum(r => r.openingPayableInterest), 2);
+                        bool hasPayableRecon = pigmyModPayIds.Count > 0 || Math.Abs(pigmyModPayGl) > 0m || sumPigmyPayable > 0m;
 
                         decimal? schemePigmyGl = null;
                         decimal? schemePigmyDiff = null;
                         bool isSchemeGlExclusive = false;
+                        decimal? schemePigmyPayableGl = null;
+                        decimal? schemePigmyPayableDiff = null;
+                        bool isSchemePayableExclusive = false;
                         bool hasAgentOrRowFilter = (agentId.HasValue && agentId.Value != 0) || hasStatusFilter || !string.IsNullOrEmpty(searchNorm);
                         if (schemeId.HasValue && schemeId.Value > 0 && !hasAgentOrRowFilter)
                         {
@@ -1637,6 +1651,24 @@ namespace Bhisi.Api.Controllers
                                     : Math.Round(deduped.Where(x => siblingPigmySchemeIds.Contains(x.PigmySchemeID)).Sum(x => x.OpeningBalance), 2);
                                 schemePigmyDiff = Math.Round(targetSubTotal - schemePigmyGl.Value, 2);
                             }
+
+                            if (selPigmy?.InterestPayableLedgerID is int selPigmyPayId && selPigmyPayId > 0)
+                            {
+                                schemePigmyPayableGl = SumGlBySide(pigmyBranchLedgerObs, new[] { selPigmyPayId }, "Cr");
+                                var siblingPaySchemeIds = pigmySchemesMetaMod
+                                    .Where(s => s.InterestPayableLedgerID == selPigmyPayId)
+                                    .Select(s => s.PigmySchemeID)
+                                    .ToHashSet();
+                                bool otherPaySchemeHasPayable = deduped.Any(x =>
+                                    x.PigmySchemeID != schemeId.Value &&
+                                    siblingPaySchemeIds.Contains(x.PigmySchemeID) &&
+                                    x.OpeningPayableInterest > 0m);
+                                isSchemePayableExclusive = !otherPaySchemeHasPayable;
+                                decimal targetPaySubTotal = isSchemePayableExclusive
+                                    ? sumPigmyPayable
+                                    : Math.Round(deduped.Where(x => siblingPaySchemeIds.Contains(x.PigmySchemeID)).Sum(x => x.OpeningPayableInterest), 2);
+                                schemePigmyPayableDiff = Math.Round(targetPaySubTotal - schemePigmyPayableGl.Value, 2);
+                            }
                         }
 
                         return Ok(new
@@ -1655,14 +1687,20 @@ namespace Bhisi.Api.Controllers
                             {
                                 count = rows.Count,
                                 openingBalance = sumPigmyOb,
+                                capitalizedInterest = sumPigmyCapInt,
+                                openingPayableInterest = sumPigmyPayable,
                                 currentBalance = Math.Round(rows.Sum(r => r.currentBalance), 2),
                                 dailyDepositAmount = Math.Round(rows.Sum(r => r.dailyDepositAmount), 2),
                                 pigmyLiabilityGl = pigmyModLiabGl,
                                 pigmyLiabilityDiff = Math.Round(sumPigmyOb - pigmyModLiabGl, 2),
-                                pigmyPayableGl = pigmyModPayGl,
+                                pigmyPayableGl = hasPayableRecon ? pigmyModPayGl : (decimal?)null,
+                                pigmyPayableDiff = hasPayableRecon ? Math.Round(sumPigmyPayable - pigmyModPayGl, 2) : (decimal?)null,
                                 schemePigmyGl,
                                 schemePigmyDiff,
-                                isSchemeGlExclusive
+                                isSchemeGlExclusive,
+                                schemePigmyPayableGl,
+                                schemePigmyPayableDiff,
+                                isSchemePayableExclusive
                             },
                             rows
                         });

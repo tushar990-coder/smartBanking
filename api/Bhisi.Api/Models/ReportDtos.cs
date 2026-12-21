@@ -420,6 +420,7 @@ namespace Bhisi.Api.Models
     {
         public int LoanOpeningBalanceID { get; set; } = 0;
         public int BranchID { get; set; } = 1;
+        public string? BranchCodeOrName { get; set; }
         public int? CustomerID { get; set; }
         public int? MemberID { get; set; }
         public int LoanRateID { get; set; }

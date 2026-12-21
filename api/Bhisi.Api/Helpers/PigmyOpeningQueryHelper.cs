@@ -22,12 +22,15 @@ namespace Bhisi.Api.Helpers
         public int PigmySchemeID { get; set; }
         public string SchemeCode { get; set; } = string.Empty;
         public string SchemeName { get; set; } = "पिग्मी योजना";
+        public string InterestPostingMethod { get; set; } = "CapitalizeToPrincipal";
         public DateTime OpeningDate { get; set; }
         public DateTime MaturityDate { get; set; }
         public DateTime AsOfDate { get; set; }
         public decimal DailyDepositAmount { get; set; }
         public decimal InterestRate { get; set; }
         public decimal OpeningBalance { get; set; }
+        public decimal CapitalizedInterest { get; set; }
+        public decimal OpeningPayableInterest { get; set; }
         public decimal CurrentBalance { get; set; }
         public bool IsPostedToLedger { get; set; }
         public string StatusAsOf { get; set; } = "Active";
@@ -330,6 +333,68 @@ namespace Bhisi.Api.Helpers
                    lname.Contains("Pigmy", StringComparison.OrdinalIgnoreCase);
         }
 
+        private static string NormalizePostingMethod(string? method)
+        {
+            return string.Equals(method?.Trim(), "ProvisionToPayable", StringComparison.OrdinalIgnoreCase)
+                ? "ProvisionToPayable"
+                : "CapitalizeToPrincipal";
+        }
+
+        private sealed class ApprovedInterestLogLight
+        {
+            public int PigmyAccountId { get; set; }
+            public DateTime CalcDate { get; set; }
+            public decimal Amount { get; set; }
+            public bool IsPayable { get; set; }
+        }
+
+        private static async Task<Dictionary<int, List<ApprovedInterestLogLight>>> GetApprovedInterestLogsUpToAsync(
+            AppDbContext db,
+            List<int> accountIds,
+            DateTime cutoffEnd)
+        {
+            var map = new Dictionary<int, List<ApprovedInterestLogLight>>();
+            if (accountIds.Count == 0) return map;
+
+            for (int i = 0; i < accountIds.Count; i += 1000)
+            {
+                var chunk = accountIds.Skip(i).Take(1000).ToList();
+                var logs = await db.PigmyInterestLogs.AsNoTracking()
+                    .Where(l => chunk.Contains(l.PigmyAccountId) &&
+                                l.Status != "CANCELLED" &&
+                                l.CalculationDate < cutoffEnd)
+                    .Select(l => new
+                    {
+                        l.PigmyAccountId,
+                        l.CalculationDate,
+                        l.InterestAmount,
+                        l.PostingTarget,
+                        VoucherStatus = l.Voucher != null ? l.Voucher.Status : null
+                    })
+                    .ToListAsync();
+
+                foreach (var l in logs)
+                {
+                    if (IsNonApprovedVoucherStatus(l.VoucherStatus)) continue;
+                    bool isPayable = string.Equals(l.PostingTarget?.Trim(), "Payable", StringComparison.OrdinalIgnoreCase);
+                    if (!map.TryGetValue(l.PigmyAccountId, out var list))
+                    {
+                        list = new List<ApprovedInterestLogLight>();
+                        map[l.PigmyAccountId] = list;
+                    }
+                    list.Add(new ApprovedInterestLogLight
+                    {
+                        PigmyAccountId = l.PigmyAccountId,
+                        CalcDate = l.CalculationDate.Date,
+                        Amount = l.InterestAmount,
+                        IsPayable = isPayable
+                    });
+                }
+            }
+
+            return map;
+        }
+
         /// <summary>
         /// Initial Opening Balance mode (e.g., 31/03/2026 baseline FY).
         /// Reads latest PigmyOpeningBalances per account, includes pre-cutoff regular accounts with
@@ -367,12 +432,14 @@ namespace Bhisi.Api.Helpers
                     PigmySchemeID = p.PigmyAccount != null ? p.PigmyAccount.PigmySchemeID : 0,
                     SchemeCode = p.PigmyAccount != null && p.PigmyAccount.PigmyScheme != null ? p.PigmyAccount.PigmyScheme.SchemeCode : "",
                     SchemeName = p.PigmyAccount != null && p.PigmyAccount.PigmyScheme != null ? p.PigmyAccount.PigmyScheme.SchemeName : "पिग्मी योजना",
+                    InterestPostingMethod = p.PigmyAccount != null && p.PigmyAccount.PigmyScheme != null ? p.PigmyAccount.PigmyScheme.InterestPostingMethod : "CapitalizeToPrincipal",
                     OpeningDate = p.PigmyAccount != null ? p.PigmyAccount.OpeningDate : p.AsOfDate,
                     MaturityDate = p.PigmyAccount != null ? p.PigmyAccount.MaturityDate : default,
                     DailyDepositAmount = p.PigmyAccount != null ? p.PigmyAccount.DailyDepositAmount : 0m,
                     InterestRate = p.PigmyAccount != null ? p.PigmyAccount.InterestRate : 0m,
                     p.AsOfDate,
                     p.MigratedBalanceAmount,
+                    p.OpeningPayableInterest,
                     CurrentBalance = p.PigmyAccount != null ? p.PigmyAccount.TotalDepositedAmount : 0m,
                     p.IsPostedToLedger,
                     Status = p.PigmyAccount != null ? p.PigmyAccount.Status : "Active"
@@ -385,6 +452,11 @@ namespace Bhisi.Api.Helpers
                 .ToList();
 
             var obAccIds = new HashSet<int>(latestObs.Select(x => x.PigmyAccountID));
+
+            DateTime maxObCutoffEnd = latestObs.Count > 0
+                ? latestObs.Select(p => (p.AsOfDate.Date > initialCutoffDate.Date ? p.AsOfDate.Date : initialCutoffDate.Date).AddDays(1)).Max()
+                : initialCutoffDate.Date.AddDays(1);
+            var obInterestLogsMap = await GetApprovedInterestLogsUpToAsync(db, latestObs.Select(x => x.PigmyAccountID).ToList(), maxObCutoffEnd);
 
             // Detect closed accounts WITHOUT a PigmyAccountClosures record whose pre-cutoff transactions settled to ₹0
             var closedWithoutClosureRecIds = latestObs
@@ -431,9 +503,25 @@ namespace Bhisi.Api.Helpers
             foreach (var p in latestObs)
             {
                 decimal obAmt = Math.Round(p.MigratedBalanceAmount, 2, MidpointRounding.AwayFromZero);
-                if (obAmt <= 0.01m) continue;
-
+                decimal obPayable = Math.Round(p.OpeningPayableInterest, 2, MidpointRounding.AwayFromZero);
                 DateTime accCutoff = p.AsOfDate.Date > initialCutoffDate.Date ? p.AsOfDate.Date : initialCutoffDate.Date;
+
+                decimal capLogs = 0m;
+                decimal provLogs = 0m;
+                if (obInterestLogsMap.TryGetValue(p.PigmyAccountID, out var accLogs))
+                {
+                    capLogs = Math.Round(
+                        accLogs.Where(l => !l.IsPayable && l.CalcDate <= accCutoff).Sum(l => l.Amount),
+                        2, MidpointRounding.AwayFromZero);
+                    // Avoid double-counting migrated OpeningPayableInterest with logs dated on/before AsOfDate
+                    provLogs = Math.Round(
+                        accLogs.Where(l => l.IsPayable && l.CalcDate <= accCutoff && (obPayable <= 0m || l.CalcDate > p.AsOfDate.Date)).Sum(l => l.Amount),
+                        2, MidpointRounding.AwayFromZero);
+                }
+                decimal totalPayable = Math.Round(obPayable + provLogs, 2, MidpointRounding.AwayFromZero);
+
+                if (obAmt <= 0.01m && totalPayable <= 0.01m) continue;
+
                 bool hasPostCutoffClosure = approvedClosureMap.TryGetValue(p.PigmyAccountID, out var closeDt);
                 if (hasPostCutoffClosure && closeDt <= accCutoff)
                     continue;
@@ -461,12 +549,15 @@ namespace Bhisi.Api.Helpers
                     PigmySchemeID = p.PigmySchemeID,
                     SchemeCode = (p.SchemeCode ?? string.Empty).Trim(),
                     SchemeName = p.SchemeName ?? "पिग्मी योजना",
+                    InterestPostingMethod = NormalizePostingMethod(p.InterestPostingMethod),
                     OpeningDate = p.OpeningDate.Date,
                     MaturityDate = p.MaturityDate.Date,
                     AsOfDate = p.AsOfDate.Date,
                     DailyDepositAmount = Math.Round(p.DailyDepositAmount, 2, MidpointRounding.AwayFromZero),
                     InterestRate = p.InterestRate,
                     OpeningBalance = obAmt,
+                    CapitalizedInterest = capLogs,
+                    OpeningPayableInterest = totalPayable,
                     CurrentBalance = currentBal,
                     IsPostedToLedger = p.IsPostedToLedger,
                     StatusAsOf = statusAsOf,
@@ -503,6 +594,7 @@ namespace Bhisi.Api.Helpers
                     a.PigmySchemeID,
                     SchemeCode = a.PigmyScheme != null ? a.PigmyScheme.SchemeCode : "",
                     SchemeName = a.PigmyScheme != null ? a.PigmyScheme.SchemeName : "पिग्मी योजना",
+                    InterestPostingMethod = a.PigmyScheme != null ? a.PigmyScheme.InterestPostingMethod : "CapitalizeToPrincipal",
                     a.OpeningDate,
                     a.MaturityDate,
                     a.DailyDepositAmount,
@@ -533,9 +625,19 @@ namespace Bhisi.Api.Helpers
                     .GroupBy(t => t.AccId)
                     .ToDictionary(g => g.Key, g => Math.Round(g.Sum(x => x.Cr - x.Dr), 2, MidpointRounding.AwayFromZero));
 
+                var fbInterestLogsMap = await GetApprovedInterestLogsUpToAsync(db, fbIds, cutoffEnd);
+
                 foreach (var acc in fallbackCandidates)
                 {
-                    if (!fbNetMap.TryGetValue(acc.PigmyAccountID, out var netBal) || netBal <= 0.01m)
+                    fbNetMap.TryGetValue(acc.PigmyAccountID, out var netBal);
+                    decimal fbCapInt = 0m;
+                    decimal fbPayable = 0m;
+                    if (fbInterestLogsMap.TryGetValue(acc.PigmyAccountID, out var accLogs))
+                    {
+                        fbCapInt = Math.Round(accLogs.Where(l => !l.IsPayable).Sum(l => l.Amount), 2, MidpointRounding.AwayFromZero);
+                        fbPayable = Math.Round(accLogs.Where(l => l.IsPayable).Sum(l => l.Amount), 2, MidpointRounding.AwayFromZero);
+                    }
+                    if (netBal <= 0.01m && fbPayable <= 0.01m)
                         continue;
 
                     bool hasFbClosure = approvedClosureMap.TryGetValue(acc.PigmyAccountID, out var closeDt);
@@ -562,12 +664,15 @@ namespace Bhisi.Api.Helpers
                         PigmySchemeID = acc.PigmySchemeID,
                         SchemeCode = (acc.SchemeCode ?? string.Empty).Trim(),
                         SchemeName = acc.SchemeName ?? "पिग्मी योजना",
+                        InterestPostingMethod = NormalizePostingMethod(acc.InterestPostingMethod),
                         OpeningDate = acc.OpeningDate.Date,
                         MaturityDate = acc.MaturityDate.Date,
                         AsOfDate = initialCutoffDate.Date,
                         DailyDepositAmount = Math.Round(acc.DailyDepositAmount, 2, MidpointRounding.AwayFromZero),
                         InterestRate = acc.InterestRate,
-                        OpeningBalance = netBal,
+                        OpeningBalance = Math.Max(0m, netBal),
+                        CapitalizedInterest = fbCapInt,
+                        OpeningPayableInterest = fbPayable,
                         CurrentBalance = currentBal,
                         IsPostedToLedger = true,
                         StatusAsOf = statusAsOf,
@@ -619,6 +724,7 @@ namespace Bhisi.Api.Helpers
                     p.PigmySchemeID,
                     SchemeCode = p.PigmyScheme != null ? p.PigmyScheme.SchemeCode : "",
                     SchemeName = p.PigmyScheme != null ? p.PigmyScheme.SchemeName : "पिग्मी योजना",
+                    InterestPostingMethod = p.PigmyScheme != null ? p.PigmyScheme.InterestPostingMethod : "CapitalizeToPrincipal",
                     p.OpeningDate,
                     p.MaturityDate,
                     p.DailyDepositAmount,
@@ -632,7 +738,7 @@ namespace Bhisi.Api.Helpers
 
             var accIds = accounts.Select(a => a.PigmyAccountID).ToList();
             var allTxs = new List<(int AccId, DateTime TxDate, string TxType, decimal Cr, decimal Dr, string? RefId)>();
-            var obFallback = new Dictionary<int, (decimal Amount, DateTime AsOfDate, bool Posted)>();
+            var obFallback = new Dictionary<int, (decimal Amount, decimal OpeningPayable, DateTime AsOfDate, bool Posted)>();
 
             for (int i = 0; i < accIds.Count; i += 1000)
             {
@@ -649,14 +755,20 @@ namespace Bhisi.Api.Helpers
 
                 var obChunk = await db.PigmyOpeningBalances.AsNoTracking()
                     .Where(o => chunk.Contains(o.PigmyAccountID) && o.AsOfDate < cutoffEnd)
-                    .Select(o => new { o.PigmyAccountID, o.PigmyOpeningBalanceID, o.MigratedBalanceAmount, o.AsOfDate, o.IsPostedToLedger })
+                    .Select(o => new { o.PigmyAccountID, o.PigmyOpeningBalanceID, o.MigratedBalanceAmount, o.OpeningPayableInterest, o.AsOfDate, o.IsPostedToLedger })
                     .ToListAsync();
                 foreach (var grp in obChunk.GroupBy(o => o.PigmyAccountID))
                 {
                     var latest = grp.OrderByDescending(x => x.PigmyOpeningBalanceID).First();
-                    obFallback[grp.Key] = (Math.Round(latest.MigratedBalanceAmount, 2, MidpointRounding.AwayFromZero), latest.AsOfDate.Date, latest.IsPostedToLedger);
+                    obFallback[grp.Key] = (
+                        Math.Round(latest.MigratedBalanceAmount, 2, MidpointRounding.AwayFromZero),
+                        Math.Round(latest.OpeningPayableInterest, 2, MidpointRounding.AwayFromZero),
+                        latest.AsOfDate.Date,
+                        latest.IsPostedToLedger);
                 }
             }
+
+            var asOfInterestLogsMap = await GetApprovedInterestLogsUpToAsync(db, accIds, cutoffEnd);
 
             var nonApprovedVoucherNos = await GetNonApprovedVoucherNosAsync(db, allTxs.Select(t => t.RefId));
             var approvedTxsByAcc = allTxs
@@ -734,7 +846,19 @@ namespace Bhisi.Api.Helpers
                     statusAsOf = currentStatus;
                 }
 
-                if (asOfBal <= 0.01m) continue;
+                decimal obPayableBase = hasOb ? ob.OpeningPayable : 0m;
+                decimal asOfCapLogs = 0m;
+                decimal asOfProvLogs = 0m;
+                if (asOfInterestLogsMap.TryGetValue(acc.PigmyAccountID, out var accLogs))
+                {
+                    asOfCapLogs = Math.Round(accLogs.Where(l => !l.IsPayable).Sum(l => l.Amount), 2, MidpointRounding.AwayFromZero);
+                    asOfProvLogs = Math.Round(
+                        accLogs.Where(l => l.IsPayable && (!hasOb || obPayableBase <= 0m || l.CalcDate > ob.AsOfDate)).Sum(l => l.Amount),
+                        2, MidpointRounding.AwayFromZero);
+                }
+                decimal asOfPayable = Math.Round(obPayableBase + asOfProvLogs, 2, MidpointRounding.AwayFromZero);
+
+                if (asOfBal <= 0.01m && asOfPayable <= 0.01m) continue;
 
                 decimal currentBal = string.Equals(currentStatus, "Closed", StringComparison.OrdinalIgnoreCase)
                     ? 0m
@@ -754,12 +878,15 @@ namespace Bhisi.Api.Helpers
                     PigmySchemeID = acc.PigmySchemeID,
                     SchemeCode = (acc.SchemeCode ?? string.Empty).Trim(),
                     SchemeName = acc.SchemeName ?? "पिग्मी योजना",
+                    InterestPostingMethod = NormalizePostingMethod(acc.InterestPostingMethod),
                     OpeningDate = acc.OpeningDate.Date,
                     MaturityDate = acc.MaturityDate.Date,
                     AsOfDate = effectiveDate,
                     DailyDepositAmount = Math.Round(acc.DailyDepositAmount, 2, MidpointRounding.AwayFromZero),
                     InterestRate = acc.InterestRate,
                     OpeningBalance = asOfBal,
+                    CapitalizedInterest = asOfCapLogs,
+                    OpeningPayableInterest = asOfPayable,
                     CurrentBalance = currentBal,
                     IsPostedToLedger = isPosted,
                     StatusAsOf = statusAsOf,

@@ -537,11 +537,14 @@ const OpeningBalanceReportsMaster: React.FC = () => {
           'खातेदाराचे नाव': r.customerName,
           'एजंट नाव': r.agentName,
           'योजना': r.schemeCode ? `${r.schemeCode} - ${r.schemeName}` : r.schemeName,
+          'व्याज पोस्टिंग पद्धत': r.interestPostingMethod === 'ProvisionToPayable' ? 'देणे व्याज तरतूद' : 'मुद्दलात जमा',
           'उघडल्याची तारीख': fmtDateCell(r.openingDate),
           'मुदतपूर्ती तारीख': fmtDateCell(r.maturityDate),
           'अखेर तारीख': fmtDateCell(r.asOfDate),
           'दैनिक हप्ता (₹)': Number(r.dailyDepositAmount || 0),
           'स्थलांतरित शिल्लक (₹)': Number(r.openingBalance || 0),
+          'मुद्दलात व्याज (₹)': Number(r.capitalizedInterest || 0),
+          'देणे व्याज तरतूद (₹)': Number(r.openingPayableInterest || 0),
           'सध्याची शिल्लक (₹)': Number(r.currentBalance ?? 0),
           'स्थिती (दिनांक अखेर)': r.status,
           'सध्याची स्थिती': r.currentStatus || r.status,
@@ -551,6 +554,8 @@ const OpeningBalanceReportsMaster: React.FC = () => {
 
         const sumPigmyDaily = Number(rows.reduce((s, r) => s + Number(r.dailyDepositAmount || 0), 0).toFixed(2));
         const sumPigmyOb = Number(rows.reduce((s, r) => s + Number(r.openingBalance || 0), 0).toFixed(2));
+        const sumPigmyCapInt = Number(rows.reduce((s, r) => s + Number(r.capitalizedInterest || 0), 0).toFixed(2));
+        const sumPigmyPayInt = Number(rows.reduce((s, r) => s + Number(r.openingPayableInterest || 0), 0).toFixed(2));
         const sumPigmyCur = Number(rows.reduce((s, r) => s + Number(r.currentBalance ?? 0), 0).toFixed(2));
 
         mappedPigmyRows.push({
@@ -561,11 +566,14 @@ const OpeningBalanceReportsMaster: React.FC = () => {
           'खातेदाराचे नाव': `एकूण पिग्मी आरंभिक शिल्लक (${rows.length} खाती)`,
           'एजंट नाव': '',
           'योजना': '',
+          'व्याज पोस्टिंग पद्धत': '',
           'उघडल्याची तारीख': '',
           'मुदतपूर्ती तारीख': '',
           'अखेर तारीख': '',
           'दैनिक हप्ता (₹)': sumPigmyDaily,
           'स्थलांतरित शिल्लक (₹)': sumPigmyOb,
+          'मुद्दलात व्याज (₹)': sumPigmyCapInt,
+          'देणे व्याज तरतूद (₹)': sumPigmyPayInt,
           'सध्याची शिल्लक (₹)': sumPigmyCur,
           'स्थिती (दिनांक अखेर)': '',
           'सध्याची स्थिती': '',
@@ -580,7 +588,12 @@ const OpeningBalanceReportsMaster: React.FC = () => {
             totals.schemePigmyDiff !== undefined && totals.schemePigmyDiff !== null
               ? Number(totals.schemePigmyDiff)
               : Number(totals.pigmyLiabilityDiff ?? sumPigmyOb - effLiabGl);
-          const payGlAmt = Number(totals.pigmyPayableGl || 0);
+          const isSchemePayMode = totals.schemePigmyPayableGl !== undefined && totals.schemePigmyPayableGl !== null;
+          const hasPayGl = isSchemePayMode || (totals.pigmyPayableGl !== undefined && totals.pigmyPayableGl !== null);
+          const effPayGl = isSchemePayMode ? Number(totals.schemePigmyPayableGl) : Number(totals.pigmyPayableGl || 0);
+          const effPayDiff = isSchemePayMode
+            ? Number(totals.schemePigmyPayableDiff ?? sumPigmyPayInt - effPayGl)
+            : Number(totals.pigmyPayableDiff ?? sumPigmyPayInt - effPayGl);
 
           mappedPigmyRows.push({
             'अ.क्र.': '',
@@ -591,15 +604,22 @@ const OpeningBalanceReportsMaster: React.FC = () => {
               ? 'योजना पिग्मी जी.एल. लेजर ओपनिंग (GL)'
               : 'एकूण पिग्मी दायित्व जी.एल. ओपनिंग (GL)',
             'एजंट नाव': '',
-            'योजना': !isSchemeMode && payGlAmt > 0 ? `देणे पिग्मी व्याज GL: ₹${fmtCurrency(payGlAmt)}` : '',
+            'योजना': '',
+            'व्याज पोस्टिंग पद्धत': '',
             'उघडल्याची तारीख': '',
             'मुदतपूर्ती तारीख': '',
             'अखेर तारीख': '',
             'दैनिक हप्ता (₹)': '',
             'स्थलांतरित शिल्लक (₹)': effLiabGl,
+            'मुद्दलात व्याज (₹)': '',
+            'देणे व्याज तरतूद (₹)': hasPayGl ? effPayGl : '',
             'सध्याची शिल्लक (₹)': '',
             'स्थिती (दिनांक अखेर)': Math.abs(effLiabDiff) <= 0.5 ? 'जुळले (₹0.00)' : `तफावत: ₹${fmtCurrency(effLiabDiff)}`,
-            'सध्याची स्थिती': '',
+            'सध्याची स्थिती': hasPayGl
+              ? Math.abs(effPayDiff) <= 0.5
+                ? 'व्याज GL जुळले'
+                : `व्याज तफावत: ₹${fmtCurrency(effPayDiff)}`
+              : '',
             'बंद तारीख': '',
             'GL पोस्टिंग': ''
           });
@@ -1517,6 +1537,9 @@ const OpeningBalanceReportsMaster: React.FC = () => {
       const fdPrincipalSum = isFd ? filteredRows.reduce((s, r) => s + Number(r.depositAmount || 0), 0) : 0;
       const fdCapIntSum = isFd ? filteredRows.reduce((s, r) => s + Number(r.capitalizedInterest ?? 0), 0) : 0;
       const fdProvIntSum = isFd ? filteredRows.reduce((s, r) => s + Number(r.provisionInterest ?? 0), 0) : 0;
+      const pigmyCapIntSum = isPigmy ? filteredRows.reduce((s, r) => s + Number(r.capitalizedInterest ?? 0), 0) : 0;
+      const pigmyPayableSum = isPigmy ? filteredRows.reduce((s, r) => s + Number(r.openingPayableInterest ?? 0), 0) : 0;
+      const pigmyCurrentSum = isPigmy ? filteredRows.reduce((s, r) => s + Number(r.currentBalance ?? 0), 0) : 0;
       const loanRegIntSum = isLoan ? filteredRows.reduce((s, r) => s + Number(r.interestBalance || 0), 0) : 0;
       const loanOverdueSum = isLoan ? filteredRows.reduce((s, r) => s + Number(r.overdueBalance || 0), 0) : 0;
       const shareCountSum = isShare ? filteredRows.reduce((s, r) => s + Number(r.shareCount || 0), 0) : 0;
@@ -1551,7 +1574,7 @@ const OpeningBalanceReportsMaster: React.FC = () => {
         : isRd
         ? filteredRows.reduce((s, r) => s + Number(r.legacyAccruedInt || 0), 0)
         : isPigmy
-        ? filteredRows.reduce((s, r) => s + Number(r.currentBalance ?? 0), 0)
+        ? pigmyPayableSum
         : isShare
         ? filteredRows.reduce((s, r) => s + Number(r.dividendPayable || 0), 0)
         : isInvestment
@@ -1785,7 +1808,7 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                   : isRd
                   ? 'साचलेले व्याज (Accrued Int)'
                   : isPigmy
-                  ? 'सध्याची पिग्मी शिल्लक'
+                  ? 'देणे व्याज तरतूद (Provision Cr)'
                   : isShare
                   ? 'आरंभिक देय लाभांश (Cr)'
                   : isInvestment
@@ -1840,9 +1863,20 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                   {t.isSchemePayableExclusive ? 'योजना देणे व्याज GL' : 'सामायिक योजना व्याज GL'}: ₹ {fmtCurrency(Number(t.schemeRdPayableGl || 0))} {Math.abs(Number(t.schemeRdPayableDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.schemeRdPayableDiff || 0))})`}
                 </span>
               )}
-              {isPigmy && isUnfilteredModule && t.pigmyPayableGl !== undefined && Number(t.pigmyPayableGl || 0) > 0 && (
-                <span className="block text-[9.5px] font-mono font-semibold text-amber-800">
-                  देणे पिग्मी व्याज GL: ₹ {fmtCurrency(Number(t.pigmyPayableGl || 0))}
+              {isPigmy && (
+                <span className="block text-[9.5px] font-mono text-slate-600">
+                  सध्याची शिल्लक: ₹ {fmtCurrency(pigmyCurrentSum)}
+                  {pigmyCapIntSum > 0 ? ` • मुद्दलात व्याज: ₹ ${fmtCurrency(pigmyCapIntSum)}` : ''}
+                </span>
+              )}
+              {isPigmy && isUnfilteredModule && t.pigmyPayableGl !== undefined && t.pigmyPayableGl !== null && (
+                <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(Number(t.pigmyPayableDiff || 0)) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                  देणे पिग्मी व्याज GL: ₹ {fmtCurrency(Number(t.pigmyPayableGl || 0))} {Math.abs(Number(t.pigmyPayableDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.pigmyPayableDiff || 0))})`}
+                </span>
+              )}
+              {isPigmy && !isUnfilteredModule && selectedFilterId && isNoStatusOrSearch && t.schemePigmyPayableGl !== undefined && t.schemePigmyPayableGl !== null && (
+                <span className={`block text-[9.5px] font-mono font-bold ${Math.abs(Number(t.schemePigmyPayableDiff || 0)) <= 0.5 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                  {t.isSchemePayableExclusive ? 'योजना देणे व्याज GL' : 'सामायिक योजना व्याज GL'}: ₹ {fmtCurrency(Number(t.schemePigmyPayableGl || 0))} {Math.abs(Number(t.schemePigmyPayableDiff || 0)) <= 0.5 ? '✓ जुळले' : `(तफावत: ₹ ${fmtCurrency(Number(t.schemePigmyPayableDiff || 0))})`}
                 </span>
               )}
               {isShare && (
@@ -2339,6 +2373,8 @@ const OpeningBalanceReportsMaster: React.FC = () => {
 
       case 'pigmy': {
         const sumOb = filteredRows.reduce((s, r) => s + Number(r.openingBalance || 0), 0);
+        const sumCapInt = filteredRows.reduce((s, r) => s + Number(r.capitalizedInterest || 0), 0);
+        const sumPayable = filteredRows.reduce((s, r) => s + Number(r.openingPayableInterest || 0), 0);
         const sumCur = filteredRows.reduce((s, r) => s + Number(r.currentBalance ?? 0), 0);
         return (
           <div className="overflow-x-auto">
@@ -2354,13 +2390,16 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                   <th className="border border-slate-900 py-1 px-1.5 text-left">योजना</th>
                   <th className="border border-slate-900 py-1 px-1.5">अखेर तारीख</th>
                   <th className="border border-slate-900 py-1 px-1.5 text-right bg-amber-50/70">स्थलांतरित शिल्लक (₹)</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-right text-emerald-900" title="मुद्दलात जमा झालेले पिग्मी व्याज (CapitalizeToPrincipal)">मुद्दलात व्याज (₹)</th>
+                  <th className="border border-slate-900 py-1 px-1.5 text-right text-[#7C2418]" title="देणे पिग्मी व्याज तरतूद (ProvisionToPayable / ३१ मार्च देणे व्याज)">देणे व्याज तरतूद (₹)</th>
                   <th className="border border-slate-900 py-1 px-1.5 text-right">सध्याची शिल्लक (₹)</th>
                   <th className="border border-slate-900 py-1 px-1">स्थिती</th>
                 </tr>
               </thead>
               <tbody>
                 {filteredRows.map((r, i) => {
-                  const schemeTitle = r.schemeCode ? `${r.schemeCode} - ${r.schemeName}` : r.schemeName;
+                  const isProvision = r.interestPostingMethod === 'ProvisionToPayable';
+                  const schemeTitle = `${r.schemeCode ? `${r.schemeCode} - ` : ''}${r.schemeName} (${isProvision ? 'देणे व्याज तरतूद' : 'मुद्दलात जमा'})`;
                   const dateTitle =
                     r.openingDate && r.openingDate !== r.asOfDate
                       ? `अखेर: ${fmtDateCell(r.asOfDate)} | उघडले: ${fmtDateCell(r.openingDate)}`
@@ -2377,19 +2416,34 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                         {r.legacyAccountNo || '-'}
                       </td>
                       <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono font-bold text-[#5A1A14] whitespace-nowrap">{r.cifNo || '-'}</td>
-                      <td className="border border-slate-900 py-[1.5px] px-1.5 font-semibold whitespace-nowrap max-w-[210px] truncate print:max-w-[180px] print:truncate" title={r.customerName}>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 font-semibold whitespace-nowrap max-w-[195px] truncate print:max-w-[165px] print:truncate" title={r.customerName}>
                         {r.customerName}
                       </td>
-                      <td className="border border-slate-900 py-[1.5px] px-1.5 whitespace-nowrap max-w-[150px] truncate print:max-w-[130px] print:truncate" title={r.agentName}>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 whitespace-nowrap max-w-[140px] truncate print:max-w-[115px] print:truncate" title={r.agentName}>
                         {r.agentName}
                       </td>
-                      <td className="border border-slate-900 py-[1.5px] px-1.5 whitespace-nowrap max-w-[130px] truncate print:max-w-[110px] print:truncate" title={schemeTitle}>
-                        {r.schemeName}
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 whitespace-nowrap max-w-[145px] truncate print:max-w-[120px] print:truncate" title={schemeTitle}>
+                        <span>{r.schemeName}</span>
+                        <span className="ml-1 text-[8.5px] text-slate-500 font-mono">{isProvision ? '(तरतूद)' : '(मुद्दलात)'}</span>
                       </td>
                       <td className="border border-slate-900 py-[1.5px] px-1.5 text-center font-mono whitespace-nowrap" title={dateTitle}>
                         {fmtDateCell(r.asOfDate)}
                       </td>
                       <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono font-bold text-emerald-800 bg-amber-50/30 whitespace-nowrap">{fmtCurrency(r.openingBalance)}</td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono text-emerald-800 whitespace-nowrap">
+                        {Number(r.capitalizedInterest || 0) > 0 ? (
+                          <span className="font-bold">{fmtCurrency(r.capitalizedInterest)}</span>
+                        ) : (
+                          <span className="text-slate-400">0.00</span>
+                        )}
+                      </td>
+                      <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono text-[#7C2418] whitespace-nowrap">
+                        {Number(r.openingPayableInterest || 0) > 0 ? (
+                          <span className="font-bold">{fmtCurrency(r.openingPayableInterest)}</span>
+                        ) : (
+                          <span className="text-slate-400">0.00</span>
+                        )}
+                      </td>
                       <td className="border border-slate-900 py-[1.5px] px-1.5 text-right font-mono whitespace-nowrap">{fmtCurrency(r.currentBalance ?? 0)}</td>
                       <td className="border border-slate-900 py-[1.5px] px-1 text-center text-[9.5px] font-bold whitespace-nowrap" title={statusTitle}>
                         <span>{r.status}</span>
@@ -2405,6 +2459,8 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                 <tr className="bg-slate-100 font-bold border-t-2 border-slate-900 whitespace-nowrap">
                   <td colSpan={8} className="border border-slate-900 py-1 px-2 text-right">एकूण पिग्मी आरंभिक शिल्लक ({filteredRows.length} खाती):</td>
                   <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-black text-emerald-900 bg-amber-100/60">₹ {fmtCurrency(sumOb)}</td>
+                  <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-bold text-emerald-900">₹ {fmtCurrency(sumCapInt)}</td>
+                  <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-bold text-[#7C2418]">₹ {fmtCurrency(sumPayable)}</td>
                   <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-bold">₹ {fmtCurrency(sumCur)}</td>
                   <td className="border border-slate-900 py-1 px-1"></td>
                 </tr>

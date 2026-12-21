@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Security.Claims;
+using System.Text.Json;
 using System.Threading.Tasks;
 using Bhisi.Api.Controllers;
 using Bhisi.Api.Data;
@@ -310,6 +311,188 @@ namespace Bhisi.Api.Tests
             Assert.IsType<BadRequestObjectResult>(res);
             var unchanged = await db.PigmyAccounts.SingleAsync();
             Assert.Equal(1, unchanged.BranchID);
+        }
+
+        [Fact]
+        public async Task OpeningBalanceReport_Pigmy_InitialMode_ReturnsOpeningPayableInterestAndReconcilesGl()
+        {
+            using var db = CreateContext();
+            await SeedBaseDataAsync(db);
+
+            var scheme = await db.PigmySchemes.FirstAsync(s => s.PigmySchemeID == 10);
+            scheme.InterestPostingMethod = "ProvisionToPayable";
+            await db.SaveChangesAsync();
+
+            var accountsCtrl = new PigmyAccountsController(db)
+            {
+                ControllerContext = CreateUserContext("Admin", branchId: 1)
+            };
+
+            var importRes = await accountsCtrl.ImportPigmyOpeningBalances(new PigmyOpeningImportRequestDto
+            {
+                BranchID = 1,
+                FinancialYear = "2025-2026",
+                AsOfDate = new DateTime(2026, 3, 31),
+                Rows = new List<PigmyOpeningImportRowDto>
+                {
+                    new PigmyOpeningImportRowDto
+                    {
+                        RowNumber = 2,
+                        CustomerCif = "CIF000101",
+                        SchemeCodeOrName = "301",
+                        AgentCodeOrName = "एजंट रमेश",
+                        LegacyAccountNumber = "801",
+                        OpeningDate = new DateTime(2026, 3, 31),
+                        OpeningBalance = 5000m,
+                        OpeningPayableInterest = 250m
+                    }
+                }
+            });
+            Assert.IsType<OkObjectResult>(importRes);
+
+            var reportCtrl = new OpeningBalanceReportsController(db)
+            {
+                ControllerContext = CreateUserContext("Admin", branchId: 1)
+            };
+
+            var reportRes = await reportCtrl.GetModuleReport("pigmy", branchId: 1, financialYearId: 1);
+            var ok = Assert.IsType<OkObjectResult>(reportRes);
+
+            using var doc = JsonDocument.Parse(JsonSerializer.Serialize(ok.Value));
+            var root = doc.RootElement;
+            var row = root.GetProperty("rows")[0];
+            Assert.Equal("ProvisionToPayable", row.GetProperty("interestPostingMethod").GetString());
+            Assert.Equal(5000m, row.GetProperty("openingBalance").GetDecimal());
+            Assert.Equal(250m, row.GetProperty("openingPayableInterest").GetDecimal());
+            Assert.Equal(0m, row.GetProperty("capitalizedInterest").GetDecimal());
+
+            var totals = root.GetProperty("totals");
+            Assert.Equal(250m, totals.GetProperty("openingPayableInterest").GetDecimal());
+            Assert.Equal(250m, totals.GetProperty("pigmyPayableGl").GetDecimal());
+            Assert.Equal(0m, totals.GetProperty("pigmyPayableDiff").GetDecimal());
+        }
+
+        [Fact]
+        public async Task OpeningBalanceReport_Pigmy_AsOfMode_SeparatesCapitalizedAndProvisionedInterest()
+        {
+            using var db = CreateContext();
+            await SeedBaseDataAsync(db);
+
+            // Second scheme using ProvisionToPayable
+            db.PigmySchemes.Add(new PigmyScheme
+            {
+                PigmySchemeID = 11,
+                SchemeCode = "302",
+                SchemeName = "पिग्मी तरतूद योजना",
+                InterestRate = 7.0m,
+                TenureDays = 365,
+                PigmyLiabilityLedgerID = 301,
+                InterestExpenseLedgerID = 302,
+                InterestPayableLedgerID = 303,
+                InterestPostingMethod = "ProvisionToPayable",
+                Status = "Active"
+            });
+
+            var capAcc = new PigmyAccount
+            {
+                PigmyAccountID = 901,
+                AccountNo = "00130100000011",
+                CustomerID = 101,
+                BranchID = 1,
+                PigmySchemeID = 10, // CapitalizeToPrincipal
+                PigmyAgentID = 20,
+                OpeningDate = new DateTime(2026, 3, 1),
+                MaturityDate = new DateTime(2027, 3, 1),
+                InterestRate = 6.0m,
+                TotalDepositedAmount = 5120m,
+                Status = "Active"
+            };
+            var provAcc = new PigmyAccount
+            {
+                PigmyAccountID = 902,
+                AccountNo = "00130200000012",
+                CustomerID = 102,
+                BranchID = 1,
+                PigmySchemeID = 11, // ProvisionToPayable
+                PigmyAgentID = 20,
+                OpeningDate = new DateTime(2026, 3, 1),
+                MaturityDate = new DateTime(2027, 3, 1),
+                InterestRate = 7.0m,
+                TotalDepositedAmount = 4000m,
+                Status = "Active"
+            };
+            db.PigmyAccounts.AddRange(capAcc, provAcc);
+
+            db.PigmyOpeningBalances.AddRange(
+                new PigmyOpeningBalance
+                {
+                    PigmyAccountID = 901,
+                    FinancialYear = "2025-2026",
+                    AsOfDate = new DateTime(2026, 3, 31),
+                    MigratedBalanceAmount = 5000m,
+                    OpeningPayableInterest = 0m,
+                    IsPostedToLedger = true
+                },
+                new PigmyOpeningBalance
+                {
+                    PigmyAccountID = 902,
+                    FinancialYear = "2025-2026",
+                    AsOfDate = new DateTime(2026, 3, 31),
+                    MigratedBalanceAmount = 4000m,
+                    OpeningPayableInterest = 100m,
+                    IsPostedToLedger = true
+                }
+            );
+
+            db.PigmyInterestLogs.AddRange(
+                new PigmyInterestLog
+                {
+                    PigmyAccountId = 901,
+                    CalculationDate = new DateTime(2026, 9, 30),
+                    PeriodStartDate = new DateTime(2026, 4, 1),
+                    PeriodEndDate = new DateTime(2026, 9, 30),
+                    InterestAmount = 120m,
+                    PostingTarget = "Principal",
+                    Status = "POSTED"
+                },
+                new PigmyInterestLog
+                {
+                    PigmyAccountId = 902,
+                    CalculationDate = new DateTime(2026, 9, 30),
+                    PeriodStartDate = new DateTime(2026, 4, 1),
+                    PeriodEndDate = new DateTime(2026, 9, 30),
+                    InterestAmount = 80m,
+                    PostingTarget = "Payable",
+                    Status = "POSTED"
+                }
+            );
+
+            await db.SaveChangesAsync();
+
+            var reportCtrl = new OpeningBalanceReportsController(db)
+            {
+                ControllerContext = CreateUserContext("Admin", branchId: 1)
+            };
+
+            var reportRes = await reportCtrl.GetModuleReport("pigmy", branchId: 1, asOfDate: new DateTime(2027, 3, 31));
+            var ok = Assert.IsType<OkObjectResult>(reportRes);
+
+            using var doc = JsonDocument.Parse(JsonSerializer.Serialize(ok.Value));
+            var rows = doc.RootElement.GetProperty("rows").EnumerateArray().ToList();
+            Assert.Equal(2, rows.Count);
+
+            var rCap = rows.Single(r => r.GetProperty("id").GetInt32() == 901);
+            var rProv = rows.Single(r => r.GetProperty("id").GetInt32() == 902);
+
+            Assert.Equal(120m, rCap.GetProperty("capitalizedInterest").GetDecimal());
+            Assert.Equal(0m, rCap.GetProperty("openingPayableInterest").GetDecimal());
+
+            Assert.Equal(0m, rProv.GetProperty("capitalizedInterest").GetDecimal());
+            Assert.Equal(180m, rProv.GetProperty("openingPayableInterest").GetDecimal());
+
+            var totals = doc.RootElement.GetProperty("totals");
+            Assert.Equal(120m, totals.GetProperty("capitalizedInterest").GetDecimal());
+            Assert.Equal(180m, totals.GetProperty("openingPayableInterest").GetDecimal());
         }
     }
 }

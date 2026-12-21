@@ -652,6 +652,13 @@ export default function LoanOpeningBalanceMaster() {
     }
   }, [formData.legacyAccountNumber]);
 
+  useEffect(() => {
+    if (!isEditing) {
+      const nextBId = String(resolveWriteBranchId(user, globalBranchId));
+      setFormData(prev => (prev.branchID === nextBId ? prev : { ...prev, branchID: nextBId }));
+    }
+  }, [user?.branchID, globalBranchId]);
+
   const fetchGlReconciliation = async (branchId?: string, loanRateId?: string) => {
     const rawBranch = branchId !== undefined ? branchId : formData.branchID;
     const bId = rawBranch && String(rawBranch).trim() !== '' && !isNaN(Number(rawBranch)) ? String(rawBranch).trim() : '1';
@@ -1825,7 +1832,8 @@ export default function LoanOpeningBalanceMaster() {
                 safeArray(loanRates),
                 safeArray(branches),
                 safeArray(customers),
-                cutoffDate || '2026-03-31'
+                cutoffDate || '2026-03-31',
+                Number(formData.branchID) || Number(lockedBranchId) || 1
               )
             }
             className="px-2.5 py-1 bg-[#FFFBF7] hover:bg-amber-50 text-[#7C2418] border border-amber-300 rounded-md text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"

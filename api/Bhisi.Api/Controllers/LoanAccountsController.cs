@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Bhisi.Api.Data;
 using Bhisi.Api.Models;
 using System.Security.Claims;
@@ -1582,6 +1583,11 @@ namespace Bhisi.Api.Controllers
             string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
             if (lockError != null) return Conflict(new { message = lockError });
 
+            if (User?.Identity?.IsAuthenticated == true)
+            {
+                dto.BranchID = User.ResolveRequiredBranchId(dto.BranchID > 0 ? dto.BranchID : null);
+            }
+
             // Server-Side Guard Clause: Validate negative values, date cut-offs, and financial sanity
             var validationError = await ValidateOpeningBalanceDtoAsync(dto);
             if (!string.IsNullOrEmpty(validationError))
@@ -1985,6 +1991,38 @@ namespace Bhisi.Api.Controllers
                 return BadRequest(new { message = "एका वेळी कमाल १,००० कर्ज खाती इम्पोर्ट करता येतात. कृपया फाईल दोन भागांत विभाजित करा." });
             }
 
+            bool isAuthenticated = User?.Identity?.IsAuthenticated == true;
+            bool isHo = !isAuthenticated || User.IsHeadOfficeAdmin();
+            int callerBranchId = isAuthenticated
+                ? User.ResolveRequiredBranchId(request.BranchID > 0 ? request.BranchID : null)
+                : (request.BranchID > 0 ? request.BranchID : 1);
+
+            var allBranches = await _context.Branches.AsNoTracking().Where(b => b.IsActive).ToListAsync();
+            var branchNameMap = allBranches.ToDictionary(b => b.BranchID, b => b.BranchName);
+
+            int? ResolveBranchId(LoanOpeningBalanceDto item)
+            {
+                if (!string.IsNullOrWhiteSpace(item.BranchCodeOrName))
+                {
+                    string key = item.BranchCodeOrName.Trim();
+                    string prefix = key.Split(new[] { '-', '–', '|', ':' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Trim() ?? "";
+                    var matched = allBranches.FirstOrDefault(b =>
+                        (!string.IsNullOrWhiteSpace(b.BranchCode) && b.BranchCode.Trim().Equals(key, StringComparison.OrdinalIgnoreCase)) ||
+                        (!string.IsNullOrWhiteSpace(b.BranchName) && b.BranchName.Trim().Equals(key, StringComparison.OrdinalIgnoreCase)) ||
+                        b.BranchID.ToString() == key ||
+                        $"{b.BranchCode} - {b.BranchName}".Trim().Equals(key, StringComparison.OrdinalIgnoreCase) ||
+                        (!string.IsNullOrWhiteSpace(b.BranchCode) && b.BranchCode.Trim().Equals(prefix, StringComparison.OrdinalIgnoreCase)) ||
+                        (!string.IsNullOrWhiteSpace(b.BranchName) && key.Contains(b.BranchName.Trim(), StringComparison.OrdinalIgnoreCase)));
+                    return matched?.BranchID;
+                }
+                if (item.BranchID > 0)
+                {
+                    if (allBranches.Count == 0) return item.BranchID;
+                    return allBranches.Any(b => b.BranchID == item.BranchID) ? item.BranchID : null;
+                }
+                return callerBranchId;
+            }
+
             // Pre-load existing legacy account keys for duplicate protection
             var existingLegacyKeys = new HashSet<string>(
                 (await _context.LoanAccounts
@@ -2002,10 +2040,28 @@ namespace Bhisi.Api.Controllers
             {
                 var item = request.Items[i];
                 int rowNum = i + 1;
-                if (item.BranchID <= 0 && request.BranchID > 0)
+                int? resolvedBranchId = ResolveBranchId(item);
+                if (!resolvedBranchId.HasValue || resolvedBranchId.Value <= 0)
                 {
-                    item.BranchID = request.BranchID;
+                    rowErrors.Add(new
+                    {
+                        rowNumber = rowNum,
+                        legacyAccountNumber = item.LegacyAccountNumber ?? "",
+                        error = $"शाखा सापडली नाही ('{item.BranchCodeOrName ?? item.BranchID.ToString()}')."
+                    });
+                    continue;
                 }
+                if (isAuthenticated && !isHo && resolvedBranchId.Value != callerBranchId)
+                {
+                    rowErrors.Add(new
+                    {
+                        rowNumber = rowNum,
+                        legacyAccountNumber = item.LegacyAccountNumber ?? "",
+                        error = "शाखा युजर फक्त आपल्याच शाखेची कर्ज नोंद इम्पोर्ट करू शकतो."
+                    });
+                    continue;
+                }
+                item.BranchID = resolvedBranchId.Value;
                 item.LoanOpeningBalanceID = 0;
 
                 if (item.PurePrincipalBalance <= 0 && item.PrincipalBalance > 0 && item.CapitalizedInterestAmount <= 0)
@@ -2079,11 +2135,14 @@ namespace Bhisi.Api.Controllers
                     .ToDictionary(g => g.Key, g => g.First())
                 : new Dictionary<int, Member>();
 
-            using var transaction = await _context.Database.BeginTransactionAsync();
+            IDbContextTransaction? transaction = _context.Database.IsRelational()
+                ? await _context.Database.BeginTransactionAsync()
+                : null;
             try
             {
                 var createdSummaries = new List<object>();
                 var impactedRateIds = new HashSet<int>();
+                var importedByBranch = new Dictionary<int, (string BranchName, int Count, decimal Sanctioned, decimal Principal, decimal Interest)>();
                 decimal totalSanctioned = 0m;
                 decimal totalPrincipalBalance = 0m;
                 decimal totalInterestBalance = 0m;
@@ -2269,9 +2328,26 @@ namespace Bhisi.Api.Controllers
                     totalPrincipalBalance += loanAccount.PrincipalBalance;
                     totalInterestBalance += loanAccount.InterestBalance;
 
+                    string bName = branchNameMap.TryGetValue(loanAccount.BranchID, out var bn) ? bn : $"शाखा #{loanAccount.BranchID}";
+                    if (!importedByBranch.TryGetValue(loanAccount.BranchID, out var bAgg))
+                    {
+                        importedByBranch[loanAccount.BranchID] = (bName, 1, loanAccount.SanctionedAmount, loanAccount.PrincipalBalance, loanAccount.InterestBalance);
+                    }
+                    else
+                    {
+                        importedByBranch[loanAccount.BranchID] = (
+                            bAgg.BranchName,
+                            bAgg.Count + 1,
+                            bAgg.Sanctioned + loanAccount.SanctionedAmount,
+                            bAgg.Principal + loanAccount.PrincipalBalance,
+                            bAgg.Interest + loanAccount.InterestBalance);
+                    }
+
                     createdSummaries.Add(new
                     {
                         loanAccount.LoanAccountID,
+                        loanAccount.BranchID,
+                        branchName = bName,
                         loanAccount.LoanAccountNo,
                         loanAccount.LegacyAccountNumber,
                         loanAccount.CustomerID,
@@ -2281,6 +2357,7 @@ namespace Bhisi.Api.Controllers
                     });
                 }
 
+                string branchSummaryText = string.Join(", ", importedByBranch.Select(kv => $"{kv.Value.BranchName}: {kv.Value.Count} (₹{kv.Value.Principal:N2})"));
                 var (auditUserId, auditUsername, auditIp) = GetAuditContext();
                 _context.AuditLogs.Add(new AuditLog
                 {
@@ -2290,7 +2367,7 @@ namespace Bhisi.Api.Controllers
                     EntityName = "LoanAccount",
                     Timestamp = DateTime.Now,
                     IPAddress = auditIp,
-                    Details = $"Loan Opening Balance Excel Bulk Import: {createdSummaries.Count} accounts created. Total Sanctioned: ₹{totalSanctioned:N2}, Total Principal: ₹{totalPrincipalBalance:N2}, Total Interest: ₹{totalInterestBalance:N2}. Operator: {auditUsername} (IP: {auditIp})"
+                    Details = $"Loan Opening Balance Excel Bulk Import: {createdSummaries.Count} accounts across {importedByBranch.Count} branch(es) [{branchSummaryText}]. Total Sanctioned: ₹{totalSanctioned:N2}, Total Principal: ₹{totalPrincipalBalance:N2}, Total Interest: ₹{totalInterestBalance:N2}. Operator: {auditUsername} (IP: {auditIp})"
                 });
                 await _context.SaveChangesAsync();
 
@@ -2299,27 +2376,40 @@ namespace Bhisi.Api.Controllers
                     await SyncLoanSchemeGlOpeningBalanceAsync(rId);
                 }
 
-                await transaction.CommitAsync();
+                if (transaction != null) await transaction.CommitAsync();
 
                 return Ok(new
                 {
-                    message = $"✅ एकूण {createdSummaries.Count} कर्ज आरंभिक शिल्लक खाती यशस्वीरित्या इम्पोर्ट व GL ताळेबंदाशी सिंक झाली!",
+                    message = $"✅ एकूण {createdSummaries.Count} कर्ज आरंभिक शिल्लक खाती ({importedByBranch.Count} शाखा) यशस्वीरित्या इम्पोर्ट व GL ताळेबंदाशी सिंक झाली!",
                     importedCount = createdSummaries.Count,
                     totalSanctioned,
                     totalPrincipalBalance,
                     totalInterestBalance,
+                    branches = importedByBranch.Select(kv => new
+                    {
+                        branchID = kv.Key,
+                        branchName = kv.Value.BranchName,
+                        count = kv.Value.Count,
+                        totalSanctioned = kv.Value.Sanctioned,
+                        totalPrincipalBalance = kv.Value.Principal,
+                        totalInterestBalance = kv.Value.Interest
+                    }).ToList(),
                     accounts = createdSummaries
                 });
             }
             catch (DbUpdateException ex) when (ex.InnerException is Microsoft.Data.SqlClient.SqlException sqlEx && (sqlEx.Number == 2601 || sqlEx.Number == 2627))
             {
-                await transaction.RollbackAsync();
+                if (transaction != null) await transaction.RollbackAsync();
                 return Conflict(new { message = "बल्क इम्पोर्टमध्ये डुप्लिकेट कर्ज खाते क्रमांक आढळला. कृपया पुन्हा प्रयत्न करा." });
             }
             catch (Exception ex)
             {
-                await transaction.RollbackAsync();
+                if (transaction != null) await transaction.RollbackAsync();
                 return StatusCode(500, new { message = "एक्सेल बल्क इम्पोर्ट सेव्ह करताना त्रुटी आली: " + ex.Message });
+            }
+            finally
+            {
+                if (transaction != null) await transaction.DisposeAsync();
             }
         }
 

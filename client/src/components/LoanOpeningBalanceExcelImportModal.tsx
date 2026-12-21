@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import * as XLSX from 'xlsx';
 import axios from 'axios';
 import CustomerSearchSelect, { CustomerOption } from './common/CustomerSearchSelect';
@@ -14,7 +14,8 @@ import {
   Save,
   RefreshCw,
   FileSpreadsheet,
-  CheckSquare
+  CheckSquare,
+  Building2
 } from 'lucide-react';
 
 export interface LoanImportCustomer extends CustomerOption {
@@ -48,6 +49,8 @@ export interface ExistingLoanObItem {
 export interface StagingLoanObRow {
   rowKey: string;
   branchID: number;
+  rawBranchHint: string;
+  hasExplicitBranch: boolean;
   loanRateID: number;
   customerID: number;
   rawCustomerHint: string;
@@ -210,18 +213,37 @@ export const downloadLoanObSampleExcel = (
   loanRates: LoanImportRate[],
   branches: any[],
   customers: LoanImportCustomer[] = [],
-  cutoffDateYmd: string = '2026-03-31'
+  cutoffDateYmd: string = '2026-03-31',
+  defaultBranchId?: number
 ) => {
+  const safeBranches = Array.isArray(branches) ? branches.filter((b: any) => b && b.isActive !== false) : [];
+  const matchedBranch =
+    safeBranches.find((b: any) => Number(b.branchID || b.id) === Number(defaultBranchId || 0)) ||
+    safeBranches[0];
+  const sampleBranchLabel = matchedBranch
+    ? matchedBranch.branchCode
+      ? `${matchedBranch.branchCode} - ${matchedBranch.branchName}`
+      : matchedBranch.branchName
+    : '001 - मुख्य शाखा';
+
+  const branchCustomers = matchedBranch
+    ? (Array.isArray(customers) ? customers : []).filter(
+        (c) => Number(c.branchID) === Number(matchedBranch.branchID || matchedBranch.id)
+      )
+    : [];
+  const sampleCustPool = branchCustomers.length > 0 ? branchCustomers : (Array.isArray(customers) ? customers : []);
+
   const sampleRate = loanRates[0];
   const sampleSchemeName = sampleRate ? (sampleRate.shortName || sampleRate.loanType) : 'तारण कर्ज';
   const sampleInterestRate = sampleRate?.interestRate || 12;
   const sampleDuration = sampleRate?.durationMonths || 36;
   const sampleCutoffDmy = formatYmdToDmy(cutoffDateYmd || '2026-03-31');
-  const sampleCust1 = customers[0];
-  const sampleCust2 = customers[1];
+  const sampleCust1 = sampleCustPool[0];
+  const sampleCust2 = sampleCustPool[1];
 
   const templateRows = [
     {
+      'शाखा (Branch Name / Code)': sampleBranchLabel,
       'जुना कर्ज क्र. (Old Loan No)': 'L-101',
       'खातेदार आयडी (Customer ID)': sampleCust1 ? getCustId(sampleCust1) : 101,
       'CIF क्र. (CIF No)': sampleCust1?.cifNo || 'CIF000101',
@@ -254,6 +276,7 @@ export const downloadLoanObSampleExcel = (
       'तारण मूल्य (Security Value)': 150000
     },
     {
+      'शाखा (Branch Name / Code)': sampleBranchLabel,
       'जुना कर्ज क्र. (Old Loan No)': 'L-102',
       'खातेदार आयडी (Customer ID)': sampleCust2 ? getCustId(sampleCust2) : 102,
       'CIF क्र. (CIF No)': sampleCust2?.cifNo || 'CIF000102',
@@ -307,24 +330,28 @@ export const downloadLoanObSampleExcel = (
     'हप्ता प्रकार (Frequency)': r.installmentType || 'मासिक'
   }));
 
-  const branchRefRows = (Array.isArray(branches) ? branches : []).map((b: any) => ({
+  const branchRefRows = safeBranches.map((b: any) => ({
     'शाखा क्र. (BranchID)': b.branchID || b.id,
-    'शाखा नाव (Branch Name)': b.branchName
+    'शाखा कोड (Branch Code)': b.branchCode || '-',
+    'शाखा नाव (Branch Name)': b.branchName,
+    'एक्सेलमध्ये लिहिण्याचे नाव': b.branchCode ? `${b.branchCode} - ${b.branchName}` : b.branchName
   }));
 
   const instructionsRows = [
     { 'क्र.': 1, 'सूचना (Instructions)': 'शीट १ (Loan_Opening_Import) मधील नमुना २ ओळी काढून आपला प्रत्यक्ष डेटा भरा.' },
-    { 'क्र.': 2, 'सूचना (Instructions)': 'खातेदार ओळखण्यासाठी Customer ID, CIF No, जुना खातेदार क्र., मोबाईल किंवा पूर्ण नाव यापैकी किमान एक अचूक भरा (Customers_Ref शीट पहा).' },
-    { 'क्र.': 3, 'सूचना (Instructions)': 'तारखा DD/MM/YYYY (उदा. 31/03/2026), YYYY-MM-DD किंवा Excel Date कोणत्याही फॉरमॅटमध्ये चालतील; मराठी अंकही चालतात.' },
-    { 'क्र.': 4, 'सूचना (Instructions)': `कर्ज वाटप दिनांक, बाकी दिनांक व शेवटचा हप्ता दिनांक कट-ऑफ दिनांकाच्या (${sampleCutoffDmy}) आधीचे किंवा त्या दिवशीचेच असावेत.` },
-    { 'क्र.': 5, 'सूचना (Instructions)': 'वाटप रक्कम <= मंजूर रक्कम आणि शुद्ध मुद्दल बाकी <= वाटप रक्कम असणे बंधनकारक आहे.' },
-    { 'क्र.': 6, 'सूचना (Instructions)': 'अंतिम मुदत दिनांक किंवा हप्ता रक्कम रिकामा ठेवल्यास सिस्टम कालावधी व व्याजदरानुसार आपोआप गणना करेल.' },
-    { 'क्र.': 7, 'सूचना (Instructions)': 'सेव्ह केल्यावर प्रत्येक खात्याचा १४-अंकी CBS खाते क्र., हप्ता वेळापत्रक व GL ताळेबंद शिल्लक आपोआप सिंक होईल.' }
+    { 'क्र.': 2, 'सूचना (Instructions)': "पहिले कॉलम 'शाखा (Branch Name / Code)' साठी Branches_Ref शीटमधील नाव/कोड वापरा. HO युजर एकाच एक्सेलमध्ये अनेक शाखांचा डेटा अपलोड करू शकतो; शाखा युजर फक्त आपल्याच शाखेचा डेटा अपलोड करू शकतो. कॉलम रिकामा ठेवल्यास डीफॉल्ट/लॉगिन शाखा घेतली जाते." },
+    { 'क्र.': 3, 'सूचना (Instructions)': 'खातेदार ओळखण्यासाठी Customer ID, CIF No, जुना खातेदार क्र., मोबाईल किंवा पूर्ण नाव यापैकी किमान एक अचूक भरा (Customers_Ref शीट पहा).' },
+    { 'क्र.': 4, 'सूचना (Instructions)': 'तारखा DD/MM/YYYY (उदा. 31/03/2026), YYYY-MM-DD किंवा Excel Date कोणत्याही फॉरमॅटमध्ये चालतील; मराठी अंकही चालतात.' },
+    { 'क्र.': 5, 'सूचना (Instructions)': `कर्ज वाटप दिनांक, बाकी दिनांक व शेवटचा हप्ता दिनांक कट-ऑफ दिनांकाच्या (${sampleCutoffDmy}) आधीचे किंवा त्या दिवशीचेच असावेत.` },
+    { 'क्र.': 6, 'सूचना (Instructions)': 'वाटप रक्कम <= मंजूर रक्कम आणि शुद्ध मुद्दल बाकी <= वाटप रक्कम असणे बंधनकारक आहे.' },
+    { 'क्र.': 7, 'सूचना (Instructions)': 'अंतिम मुदत दिनांक किंवा हप्ता रक्कम रिकामा ठेवल्यास सिस्टम कालावधी व व्याजदरानुसार आपोआप गणना करेल.' },
+    { 'क्र.': 8, 'सूचना (Instructions)': 'सेव्ह केल्यावर प्रत्येक खात्याचा १४-अंकी CBS खाते क्र. (शाखा कोडानुसार), हप्ता वेळापत्रक व त्या-त्या शाखेची GL ताळेबंद शिल्लक आपोआप सिंक होईल.' }
   ];
 
   const wb = XLSX.utils.book_new();
   const wsMain = XLSX.utils.json_to_sheet(templateRows);
   wsMain['!cols'] = [
+    { wch: 24 },
     { wch: 16 }, { wch: 14 }, { wch: 14 }, { wch: 14 }, { wch: 26 }, { wch: 14 },
     { wch: 24 }, { wch: 18 }, { wch: 18 }, { wch: 18 }, { wch: 18 }, { wch: 18 },
     { wch: 16 }, { wch: 16 }, { wch: 18 }, { wch: 16 }, { wch: 14 }, { wch: 14 },
@@ -381,6 +408,46 @@ export default function LoanOpeningBalanceExcelImportModal({
   const [selectedDefaultRateId, setSelectedDefaultRateId] = useState<number>(
     defaultLoanRateId || loanRates[0]?.loanRateID || 0
   );
+
+  useEffect(() => {
+    if (defaultBranchId && defaultBranchId > 0) {
+      setSelectedBranchId(defaultBranchId);
+    }
+  }, [defaultBranchId, isOpen]);
+
+  const activeBranches = useMemo(
+    () => (Array.isArray(branches) ? branches.filter((b: any) => b && b.isActive !== false) : []),
+    [branches]
+  );
+
+  const getBranchLabel = (bId: number): string => {
+    const found = activeBranches.find((b: any) => Number(b.branchID || b.id) === Number(bId));
+    if (!found) return bId > 0 ? `शाखा #${bId}` : '(शाखा नाही)';
+    return found.branchCode ? `${found.branchCode} - ${found.branchName}` : found.branchName;
+  };
+
+  const matchBranch = (rawBranch: any): { branchID: number; matched: boolean; raw: string } => {
+    const raw = String(rawBranch ?? '').trim();
+    if (!raw) return { branchID: selectedBranchId || defaultBranchId || 1, matched: true, raw: '' };
+    const low = raw.toLowerCase();
+    const prefix = raw.split(/[-–|:]/)[0].trim().toLowerCase();
+    const hit = activeBranches.find((b: any) => {
+      const id = String(b.branchID || b.id || '');
+      const code = String(b.branchCode || '').trim().toLowerCase();
+      const name = String(b.branchName || '').trim().toLowerCase();
+      return (
+        id === raw ||
+        (code && code === low) ||
+        (name && name === low) ||
+        (code && name && `${code} - ${name}` === low) ||
+        (code && code === prefix) ||
+        (name && low.includes(name))
+      );
+    });
+    return hit
+      ? { branchID: Number(hit.branchID || hit.id), matched: true, raw }
+      : { branchID: 0, matched: false, raw };
+  };
   const [rows, setRows] = useState<StagingLoanObRow[]>([]);
   const [selectedRowKeys, setSelectedRowKeys] = useState<Set<string>>(new Set());
   const [showOnlyErrors, setShowOnlyErrors] = useState<boolean>(false);
@@ -514,6 +581,10 @@ export default function LoanOpeningBalanceExcelImportModal({
           const allEmpty = Object.values(r).every((v) => String(v ?? '').trim() === '');
           if (allEmpty) return;
 
+          const branchRaw = pickCell(r, ['शाखा', 'branch', 'branch name', 'branch code', 'branchid', 'शाखा नाव', 'शाखा क्र']);
+          const branchMatch = matchBranch(branchRaw);
+          const hasExplicitBranch = String(branchRaw ?? '').trim() !== '';
+
           const oldLoanNo = toAsciiDigits(
             pickCell(r, ['जुना कर्ज क्र', 'old loan no', 'legacyaccountnumber', 'legacy account', 'loan no', 'खाते क्र'])
           ).trim();
@@ -569,7 +640,9 @@ export default function LoanOpeningBalanceExcelImportModal({
 
           parsed.push({
             rowKey,
-            branchID: selectedBranchId || defaultBranchId || 1,
+            branchID: hasExplicitBranch ? (branchMatch.matched ? branchMatch.branchID : 0) : (selectedBranchId || defaultBranchId || 1),
+            rawBranchHint: branchMatch.raw,
+            hasExplicitBranch,
             loanRateID: matchedRate?.loanRateID || selectedDefaultRateId || 0,
             customerID: matchedCustId,
             rawCustomerHint: [cifRaw, oldCustRaw, nameRaw].filter(Boolean).join(' • '),
@@ -624,6 +697,11 @@ export default function LoanOpeningBalanceExcelImportModal({
       const errors: string[] = [];
       const principalBalance = Math.round((Number(r.purePrincipalBalance || 0) + Number(r.capitalizedInterestAmount || 0)) * 100) / 100;
 
+      if (!r.branchID || r.branchID <= 0) {
+        errors.push(r.rawBranchHint ? `शाखा '${r.rawBranchHint}' सापडली नाही` : 'शाखा निवडलेली नाही');
+      } else if (!isHOUser && defaultBranchId > 0 && Number(r.branchID) !== Number(defaultBranchId)) {
+        errors.push('शाखा युजर फक्त आपल्याच शाखेची नोंद इम्पोर्ट करू शकतो');
+      }
       if (!r.customerID || r.customerID <= 0) errors.push('कर्जदार खातेदार निवडलेला नाही');
       if (!r.loanRateID || r.loanRateID <= 0) errors.push('कर्ज योजना निवडलेली नाही');
       if (!r.openingDate) errors.push('बाकी दिनांक आवश्यक');
@@ -680,8 +758,23 @@ export default function LoanOpeningBalanceExcelImportModal({
     const totalInterest = selectedValidatedRows.reduce((s, r) => s + Number(r.interestBalance || 0), 0);
     const totalOverdue = selectedValidatedRows.reduce((s, r) => s + Number(r.overdueInterestBalance || 0), 0);
     const selectedInvalid = selectedValidatedRows.filter((r) => !r.isValid).length;
-    return { validCount, errorCount, totalSanctioned, totalPrincipal, totalInterest, totalOverdue, selectedInvalid };
-  }, [validatedRows, selectedValidatedRows]);
+    const branchMap = new Map<number, { branchId: number; branchName: string; count: number; totalPrincipal: number }>();
+    selectedValidatedRows.forEach((r) => {
+      if (r.branchID > 0) {
+        const cur = branchMap.get(r.branchID) || {
+          branchId: r.branchID,
+          branchName: getBranchLabel(r.branchID),
+          count: 0,
+          totalPrincipal: 0
+        };
+        cur.count += 1;
+        cur.totalPrincipal += Number(r.principalBalance || 0);
+        branchMap.set(r.branchID, cur);
+      }
+    });
+    const branchBreakdown = Array.from(branchMap.values()).sort((a, b) => a.branchId - b.branchId);
+    return { validCount, errorCount, totalSanctioned, totalPrincipal, totalInterest, totalOverdue, selectedInvalid, branchBreakdown };
+  }, [validatedRows, selectedValidatedRows, activeBranches]);
 
   const updateRow = (rowKey: string, patch: Partial<StagingLoanObRow>) => {
     setRows((prev) =>
@@ -707,6 +800,8 @@ export default function LoanOpeningBalanceExcelImportModal({
       {
         rowKey: key,
         branchID: selectedBranchId || defaultBranchId || 1,
+        rawBranchHint: '',
+        hasExplicitBranch: false,
         loanRateID: defRate?.loanRateID || 0,
         customerID: 0,
         rawCustomerHint: '',
@@ -773,6 +868,7 @@ export default function LoanOpeningBalanceExcelImportModal({
         items: selectedValidatedRows.map((r) => ({
           loanOpeningBalanceID: 0,
           branchID: r.branchID || selectedBranchId || defaultBranchId || 1,
+          branchCodeOrName: null,
           customerID: r.customerID,
           loanRateID: r.loanRateID,
           legacyAccountNumber: r.legacyAccountNumber || null,
@@ -857,7 +953,7 @@ export default function LoanOpeningBalanceExcelImportModal({
           <div className="flex items-center gap-1.5 flex-wrap">
             <button
               type="button"
-              onClick={() => downloadLoanObSampleExcel(loanRates, branches, customers, effectiveCutoff)}
+              onClick={() => downloadLoanObSampleExcel(loanRates, branches, customers, effectiveCutoff, selectedBranchId || defaultBranchId)}
               className="px-2.5 py-1 rounded bg-white hover:bg-amber-50 text-[#7C2418] border border-amber-300 text-[11px] font-bold flex items-center gap-1 cursor-pointer shadow-2xs"
             >
               <Download className="w-3.5 h-3.5" />
@@ -893,21 +989,31 @@ export default function LoanOpeningBalanceExcelImportModal({
         {/* Defaults & Target GL Tally Bar */}
         <div className="px-3.5 py-2 bg-white border-b border-amber-200/80 flex flex-wrap items-center justify-between gap-2 shrink-0 text-[11px]">
           <div className="flex flex-wrap items-center gap-2">
-            {isHOUser && branches.length > 0 && (
+            {isHOUser && activeBranches.length > 0 ? (
               <div className="flex items-center gap-1">
+                <Building2 className="w-3.5 h-3.5 text-[#7C2418]" />
                 <span className="font-bold text-slate-600">डीफॉल्ट शाखा:</span>
                 <select
                   value={selectedBranchId}
-                  onChange={(e) => setSelectedBranchId(Number(e.target.value))}
+                  onChange={(e) => {
+                    const nextBId = Number(e.target.value);
+                    setSelectedBranchId(nextBId);
+                    setRows((prev) => prev.map((r) => (r.hasExplicitBranch ? r : { ...r, branchID: nextBId })));
+                  }}
                   className="h-7 border border-amber-300 rounded px-2 text-[11px] font-semibold bg-amber-50/40 text-slate-800"
                 >
-                  {branches.map((b: any) => (
+                  {activeBranches.map((b: any) => (
                     <option key={b.branchID} value={b.branchID}>
-                      {b.branchName}
+                      {b.branchCode ? `${b.branchCode} - ${b.branchName}` : b.branchName}
                     </option>
                   ))}
                 </select>
               </div>
+            ) : (
+              <span className="inline-flex items-center gap-1 h-7 px-2 rounded bg-amber-50 border border-amber-300 text-[#5A1A14] font-bold">
+                <Building2 className="w-3.5 h-3.5" />
+                <span>शाखा: {getBranchLabel(selectedBranchId || defaultBranchId)}</span>
+              </span>
             )}
 
             <div className="flex items-center gap-1">
@@ -1004,6 +1110,21 @@ export default function LoanOpeningBalanceExcelImportModal({
                 थकीत व्याज: <b className="font-mono">₹ {fmtMoney(summary.totalOverdue)}</b>
               </span>
             )}
+            {summary.branchBreakdown.length > 0 && (
+              <>
+                <span className="text-slate-300">|</span>
+                <div className="flex flex-wrap items-center gap-1">
+                  {summary.branchBreakdown.map((bb) => (
+                    <span
+                      key={`loan-imp-bb-${bb.branchId}`}
+                      className="px-2 py-0.5 rounded bg-sky-50 border border-sky-300 text-sky-900 font-bold text-[10.5px]"
+                    >
+                      🏢 {bb.branchName}: {bb.count} खाती (₹{fmtMoney(bb.totalPrincipal)})
+                    </span>
+                  ))}
+                </div>
+              </>
+            )}
           </div>
         )}
 
@@ -1049,7 +1170,7 @@ export default function LoanOpeningBalanceExcelImportModal({
               <div className="flex items-center gap-2 pt-1">
                 <button
                   type="button"
-                  onClick={() => downloadLoanObSampleExcel(loanRates, branches, customers, effectiveCutoff)}
+                  onClick={() => downloadLoanObSampleExcel(loanRates, branches, customers, effectiveCutoff, selectedBranchId || defaultBranchId)}
                   className="px-3.5 py-2 rounded-lg bg-amber-50 hover:bg-amber-100 text-[#7C2418] border border-amber-300 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                 >
                   <Download className="w-4 h-4" />
@@ -1088,6 +1209,7 @@ export default function LoanOpeningBalanceExcelImportModal({
                     </th>
                     <th className="py-1.5 px-1.5 text-center">#</th>
                     <th className="py-1.5 px-2 text-center">स्थिती</th>
+                    <th className="py-1.5 px-2 min-w-[155px]">शाखा *</th>
                     <th className="py-1.5 px-2">जुना कर्ज क्र.</th>
                     <th className="py-1.5 px-2 min-w-[230px]">कर्जदार खातेदार *</th>
                     <th className="py-1.5 px-2 min-w-[160px]">कर्ज योजना *</th>
@@ -1140,6 +1262,39 @@ export default function LoanOpeningBalanceExcelImportModal({
                             <XCircle className="w-3.5 h-3.5" />
                             <span className="text-[9.5px]">{row.errors.length}</span>
                           </span>
+                        )}
+                      </td>
+                      <td className="py-1 px-1.5 min-w-[155px]">
+                        {isHOUser ? (
+                          <select
+                            value={row.branchID || 0}
+                            onChange={(e) =>
+                              updateRow(row.rowKey, {
+                                branchID: Number(e.target.value),
+                                hasExplicitBranch: true,
+                                rawBranchHint: ''
+                              })
+                            }
+                            className={`h-6 w-full border rounded px-1 text-[10.5px] font-semibold ${
+                              !row.branchID ? 'border-rose-400 bg-rose-50 text-rose-900' : 'border-slate-300 bg-white'
+                            }`}
+                          >
+                            <option value={0}>-- शाखा निवडा --</option>
+                            {activeBranches.map((b: any) => (
+                              <option key={`row-b-${b.branchID}`} value={b.branchID}>
+                                {b.branchCode ? `${b.branchCode} - ${b.branchName}` : b.branchName}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <span className="inline-block px-1.5 py-0.5 rounded bg-slate-100 border border-slate-300 font-semibold text-slate-800">
+                            {row.branchID > 0 ? getBranchLabel(row.branchID) : (row.rawBranchHint || '-')}
+                          </span>
+                        )}
+                        {!row.branchID && row.rawBranchHint && (
+                          <div className="text-[9px] text-rose-700 truncate max-w-[150px]" title={row.rawBranchHint}>
+                            Excel: {row.rawBranchHint}
+                          </div>
                         )}
                       </td>
                       <td className="py-1 px-1.5">

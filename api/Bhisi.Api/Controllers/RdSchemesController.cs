@@ -88,6 +88,13 @@ namespace Bhisi.Api.Controllers
             return Ok(new { nextCode = $"{nextNum}", nextNumeric = nextNum });
         }
 
+        private static string NormalizeInterestPostingMethod(string? method)
+        {
+            return string.Equals(method?.Trim(), "CapitalizeToPrincipal", StringComparison.OrdinalIgnoreCase)
+                ? "CapitalizeToPrincipal"
+                : "ProvisionToPayable";
+        }
+
         // POST: api/RdSchemes
         [HttpPost]
         [Authorize(Roles = "Admin,Manager,SuperAdmin,HeadOffice")]
@@ -98,6 +105,20 @@ namespace Bhisi.Api.Controllers
             rdScheme.Branch = null;
             if (string.IsNullOrWhiteSpace(rdScheme.InterestMethod)) rdScheme.InterestMethod = "Quarterly";
             if (string.IsNullOrWhiteSpace(rdScheme.CompoundingFrequency)) rdScheme.CompoundingFrequency = "Quarterly";
+            rdScheme.InterestPostingMethod = NormalizeInterestPostingMethod(rdScheme.InterestPostingMethod);
+
+            if (rdScheme.InterestPostingMethod == "ProvisionToPayable" &&
+                (!rdScheme.InterestPayableLedgerID.HasValue || rdScheme.InterestPayableLedgerID.Value <= 0))
+            {
+                return BadRequest(new { message = "व्याज पोस्टिंग पद्धत 'देणे व्याज तरतूद (Provision / Interest Payable)' निवडल्यास कृपया '२. आरडी देणे व्याज खाते (Interest Payable GL)' मॅप करा." });
+            }
+
+            if (rdScheme.InterestPostingMethod == "CapitalizeToPrincipal" &&
+                (!rdScheme.RdLiabilityLedgerID.HasValue || rdScheme.RdLiabilityLedgerID.Value <= 0 ||
+                 !rdScheme.InterestExpenseLedgerID.HasValue || rdScheme.InterestExpenseLedgerID.Value <= 0))
+            {
+                return BadRequest(new { message = "व्याज पोस्टिंग पद्धत 'मुद्दलात जमा (Capitalize)' निवडल्यास कृपया 'आरडी ठेव देयता खाते' व 'आरडी व्याज खर्च खाते' मॅप करा." });
+            }
             if (rdScheme.GracePeriodDays <= 0) rdScheme.GracePeriodDays = 5;
             rdScheme.PenaltyAmount = Math.Max(0m, rdScheme.PenaltyAmount);
             rdScheme.PrematurePenaltyRate = Math.Max(0m, rdScheme.PrematurePenaltyRate);
@@ -165,6 +186,20 @@ namespace Bhisi.Api.Controllers
             existing.IsActive = rdScheme.IsActive;
             if (!string.IsNullOrWhiteSpace(rdScheme.CompoundingFrequency)) existing.CompoundingFrequency = rdScheme.CompoundingFrequency;
             if (rdScheme.GracePeriodDays > 0) existing.GracePeriodDays = rdScheme.GracePeriodDays;
+
+            string normalizedPostingMethod = NormalizeInterestPostingMethod(rdScheme.InterestPostingMethod);
+            if (normalizedPostingMethod == "ProvisionToPayable" &&
+                (!rdScheme.InterestPayableLedgerID.HasValue || rdScheme.InterestPayableLedgerID.Value <= 0))
+            {
+                return BadRequest(new { message = "व्याज पोस्टिंग पद्धत 'देणे व्याज तरतूद (Provision / Interest Payable)' निवडल्यास कृपया '२. आरडी देणे व्याज खाते (Interest Payable GL)' मॅप करा." });
+            }
+            if (normalizedPostingMethod == "CapitalizeToPrincipal" &&
+                (!rdScheme.RdLiabilityLedgerID.HasValue || rdScheme.RdLiabilityLedgerID.Value <= 0 ||
+                 !rdScheme.InterestExpenseLedgerID.HasValue || rdScheme.InterestExpenseLedgerID.Value <= 0))
+            {
+                return BadRequest(new { message = "व्याज पोस्टिंग पद्धत 'मुद्दलात जमा (Capitalize)' निवडल्यास कृपया 'आरडी ठेव देयता खाते' व 'आरडी व्याज खर्च खाते' मॅप करा." });
+            }
+            existing.InterestPostingMethod = normalizedPostingMethod;
             
             existing.AllowOverdueInterest = rdScheme.AllowOverdueInterest;
             existing.OverdueInterestRate = rdScheme.OverdueInterestRate;

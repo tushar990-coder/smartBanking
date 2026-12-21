@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Bhisi.Api.Data;
 using Bhisi.Api.Models;
 using Bhisi.Api.Filters;
@@ -21,6 +22,7 @@ namespace Bhisi.Api.Controllers
         public int PigmyAgentID { get; set; }
         public DateTime OpeningDate { get; set; }
         public decimal OpeningBalance { get; set; }
+        public decimal OpeningPayableInterest { get; set; } = 0m;
         public string? PaymentMode { get; set; } = "Cash";
         public int? BankLedgerId { get; set; }
         
@@ -42,6 +44,7 @@ namespace Bhisi.Api.Controllers
         public string? LegacyAccountNumber { get; set; }
         public DateTime? OpeningDate { get; set; }
         public decimal OpeningBalance { get; set; }
+        public decimal OpeningPayableInterest { get; set; } = 0m;
         public decimal DailyDepositAmount { get; set; } = 100m;
         public string? FinancialYear { get; set; }
         public DateTime? AsOfDate { get; set; }
@@ -285,6 +288,7 @@ namespace Bhisi.Api.Controllers
                 if (opBalMap.TryGetValue(acc.PigmyAccountID, out var ob))
                 {
                     acc.OpeningBalance = ob.MigratedBalanceAmount;
+                    acc.OpeningPayableInterest = ob.OpeningPayableInterest;
                     acc.FinancialYear = ob.FinancialYear;
                     acc.AsOfDate = ob.AsOfDate;
                     migratedIds.Add(acc.PigmyAccountID);
@@ -292,6 +296,7 @@ namespace Bhisi.Api.Controllers
                 else if (preCutoffTxMap.TryGetValue(acc.PigmyAccountID, out var preNet))
                 {
                     acc.OpeningBalance = preNet;
+                    acc.OpeningPayableInterest = 0m;
                     acc.AsOfDate = cutoffDate;
                     migratedIds.Add(acc.PigmyAccountID);
                 }
@@ -299,6 +304,7 @@ namespace Bhisi.Api.Controllers
                 {
                     // Never fall back to live TotalDepositedAmount so post-FY collections never inflate Opening Balance
                     acc.OpeningBalance = 0m;
+                    acc.OpeningPayableInterest = 0m;
                 }
             }
 
@@ -971,7 +977,14 @@ namespace Bhisi.Api.Controllers
             string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
             if (lockError != null) return Conflict(new { message = lockError });
 
-            using var transaction = await _context.Database.BeginTransactionAsync();
+            if (request.OpeningPayableInterest < 0m)
+            {
+                return BadRequest(new { message = "आरंभीचे देणे व्याज तरतूद रक्कम शून्यापेक्षा कमी असू शकत नाही." });
+            }
+
+            IDbContextTransaction? transaction = _context.Database.IsRelational()
+                ? await _context.Database.BeginTransactionAsync()
+                : null;
             try
             {
                 if (request.CustomerID <= 0)
@@ -986,6 +999,15 @@ namespace Bhisi.Api.Controllers
                     .Include(s => s.Slabs)
                     .FirstOrDefaultAsync(s => s.PigmySchemeID == request.PigmySchemeID);
                 if (scheme == null || scheme.Status != "Active") return BadRequest("Invalid or inactive Scheme.");
+
+                if (request.OpeningPayableInterest > 0m &&
+                    (!scheme.InterestPayableLedgerID.HasValue || scheme.InterestPayableLedgerID.Value <= 0))
+                {
+                    return BadRequest(new
+                    {
+                        message = $"पिग्मी योजना '{scheme.SchemeName}' साठी देणे व्याज तरतूद लेजर (Interest Payable GL) मॅप केलेले नाही. कृपया प्रथम पिग्मी योजना मास्टरमध्ये लेजर मॅप करा."
+                    });
+                }
 
                 var agent = await _context.PigmyAgents.FindAsync(request.PigmyAgentID);
                 if (agent == null || agent.Status != "Active") return BadRequest("Invalid or inactive Agent.");
@@ -1048,7 +1070,8 @@ namespace Bhisi.Api.Controllers
                 _context.PigmyAccounts.Add(pigmyAccount);
                 await _context.SaveChangesAsync();
 
-                if (request.OpeningBalance > 0)
+                decimal cleanOpeningPayable = Math.Round(request.OpeningPayableInterest, 2, MidpointRounding.AwayFromZero);
+                if (request.OpeningBalance > 0 || cleanOpeningPayable > 0)
                 {
                     DateTime asOfDate = request.AsOfDate ?? request.OpeningDate;
 
@@ -1058,6 +1081,7 @@ namespace Bhisi.Api.Controllers
                         FinancialYear = request.FinancialYear ?? "Legacy",
                         AsOfDate = asOfDate,
                         MigratedBalanceAmount = request.OpeningBalance,
+                        OpeningPayableInterest = cleanOpeningPayable,
                         MigrationRemarks = "Migrated from previous software/year",
                         IsPostedToLedger = true,
                         MigratedOn = DateTime.Now,
@@ -1065,36 +1089,45 @@ namespace Bhisi.Api.Controllers
                     };
                     _context.PigmyOpeningBalances.Add(openingBalanceRecord);
 
-                    var ledgerEntry = new PigmyTransaction
+                    if (request.OpeningBalance > 0)
                     {
-                        PigmyAccountID = pigmyAccount.PigmyAccountID,
-                        TransactionDate = asOfDate,
-                        ValueDate = asOfDate,
-                        TransactionType = "OPENING_BALANCE",
-                        CrAmount = request.OpeningBalance,
-                        DrAmount = 0,
-                        BalanceAmount = request.OpeningBalance,
-                        Narration = $"Account Opening Deposit / Migration (As Of {asOfDate:dd/MM/yyyy})",
-                        ReferenceId = "SYS-OP-BAL",
-                        PostedOn = DateTime.Now,
-                        MakerId = 1
-                    };
-                    _context.PigmyTransactions.Add(ledgerEntry);
+                        var ledgerEntry = new PigmyTransaction
+                        {
+                            PigmyAccountID = pigmyAccount.PigmyAccountID,
+                            TransactionDate = asOfDate,
+                            ValueDate = asOfDate,
+                            TransactionType = "OPENING_BALANCE",
+                            CrAmount = request.OpeningBalance,
+                            DrAmount = 0,
+                            BalanceAmount = request.OpeningBalance,
+                            Narration = $"Account Opening Deposit / Migration (As Of {asOfDate:dd/MM/yyyy})",
+                            ReferenceId = "SYS-OP-BAL",
+                            PostedOn = DateTime.Now,
+                            MakerId = 1
+                        };
+                        _context.PigmyTransactions.Add(ledgerEntry);
+                    }
                     await _context.SaveChangesAsync();
                 }
 
-                await transaction.CommitAsync();
+                if (transaction != null) await transaction.CommitAsync();
 
                 // Auto-sync Pigmy Scheme GL Liability Opening Balance with sub-ledger
-                await SyncPigmyGlOpeningBalanceAsync(pigmyAccount.PigmySchemeID);
+                await SyncPigmyGlOpeningBalanceAsync(pigmyAccount.PigmySchemeID, syncPayableLedger: cleanOpeningPayable > 0m);
 
+                pigmyAccount.OpeningBalance = request.OpeningBalance;
+                pigmyAccount.OpeningPayableInterest = cleanOpeningPayable;
                 pigmyAccount.FormattedAccountNo = LuhnHelper.Format14Digit(pigmyAccount.AccountNo);
                 return CreatedAtAction("GetPigmyAccount", new { id = pigmyAccount.PigmyAccountID }, pigmyAccount);
             }
             catch (Exception ex)
             {
-                await transaction.RollbackAsync();
+                if (transaction != null) await transaction.RollbackAsync();
                 return StatusCode(500, $"Internal server error: {ex.Message}");
+            }
+            finally
+            {
+                if (transaction != null) await transaction.DisposeAsync();
             }
         }
 
@@ -1275,6 +1308,20 @@ namespace Bhisi.Api.Controllers
                     continue;
                 }
 
+                if (row.OpeningPayableInterest < 0)
+                {
+                    validationErrors.Add($"ओळ {rowNum}: आरंभीचे देणे व्याज तरतूद रक्कम शून्यापेक्षा कमी असू शकत नाही.");
+                    continue;
+                }
+
+                bool isProvisionScheme = string.Equals(scheme.InterestPostingMethod?.Trim(), "ProvisionToPayable", StringComparison.OrdinalIgnoreCase);
+                if ((row.OpeningPayableInterest > 0m || isProvisionScheme) &&
+                    (!scheme.InterestPayableLedgerID.HasValue || scheme.InterestPayableLedgerID.Value <= 0))
+                {
+                    validationErrors.Add($"ओळ {rowNum}: पिग्मी योजना '{scheme.SchemeName}' ला देणे व्याज तरतूद लेजर (Interest Payable GL) मॅप केलेले नाही.");
+                    continue;
+                }
+
                 DateTime opDate = row.OpeningDate?.Date ?? (request.AsOfDate?.Date ?? new DateTime(2026, 3, 31));
                 DateTime asOfDate = row.AsOfDate?.Date ?? request.AsOfDate?.Date ?? opDate;
                 string finYear = !string.IsNullOrWhiteSpace(row.FinancialYear) ? row.FinancialYear.Trim() : (request.FinancialYear ?? "Legacy");
@@ -1296,11 +1343,14 @@ namespace Bhisi.Api.Controllers
                 });
             }
 
-            using var transaction = await _context.Database.BeginTransactionAsync();
+            IDbContextTransaction? transaction = _context.Database.IsRelational()
+                ? await _context.Database.BeginTransactionAsync()
+                : null;
             try
             {
-                var importedByScheme = new Dictionary<int, (string SchemeName, int Count, decimal Balance)>();
+                var importedByScheme = new Dictionary<int, (string SchemeName, int Count, decimal Balance, decimal PayableInterest)>();
                 var affectedSchemeIds = new HashSet<int>();
+                var payableSyncSchemeIds = new HashSet<int>();
 
                 foreach (var item in validatedEntries)
                 {
@@ -1341,7 +1391,8 @@ namespace Bhisi.Api.Controllers
                     _context.PigmyAccounts.Add(pigmyAccount);
                     await _context.SaveChangesAsync();
 
-                    if (item.Row.OpeningBalance > 0)
+                    decimal cleanRowPayable = Math.Round(item.Row.OpeningPayableInterest, 2, MidpointRounding.AwayFromZero);
+                    if (item.Row.OpeningBalance > 0 || cleanRowPayable > 0)
                     {
                         _context.PigmyOpeningBalances.Add(new PigmyOpeningBalance
                         {
@@ -1349,65 +1400,77 @@ namespace Bhisi.Api.Controllers
                             FinancialYear = item.FinYear,
                             AsOfDate = item.AsOfDate,
                             MigratedBalanceAmount = item.Row.OpeningBalance,
+                            OpeningPayableInterest = cleanRowPayable,
                             MigrationRemarks = "Multi-Scheme Excel Opening Balance Import",
                             IsPostedToLedger = true,
                             MigratedOn = DateTime.Now,
                             MigratedBy = 1
                         });
 
-                        _context.PigmyTransactions.Add(new PigmyTransaction
+                        if (item.Row.OpeningBalance > 0)
                         {
-                            PigmyAccountID = pigmyAccount.PigmyAccountID,
-                            TransactionDate = item.AsOfDate,
-                            ValueDate = item.AsOfDate,
-                            TransactionType = "OPENING_BALANCE",
-                            CrAmount = item.Row.OpeningBalance,
-                            DrAmount = 0,
-                            BalanceAmount = item.Row.OpeningBalance,
-                            Narration = $"Account Opening Deposit / Excel Import (As Of {item.AsOfDate:dd/MM/yyyy})",
-                            ReferenceId = "SYS-OP-BAL",
-                            PostedOn = DateTime.Now,
-                            MakerId = 1
-                        });
+                            _context.PigmyTransactions.Add(new PigmyTransaction
+                            {
+                                PigmyAccountID = pigmyAccount.PigmyAccountID,
+                                TransactionDate = item.AsOfDate,
+                                ValueDate = item.AsOfDate,
+                                TransactionType = "OPENING_BALANCE",
+                                CrAmount = item.Row.OpeningBalance,
+                                DrAmount = 0,
+                                BalanceAmount = item.Row.OpeningBalance,
+                                Narration = $"Account Opening Deposit / Excel Import (As Of {item.AsOfDate:dd/MM/yyyy})",
+                                ReferenceId = "SYS-OP-BAL",
+                                PostedOn = DateTime.Now,
+                                MakerId = 1
+                            });
+                        }
 
                         await _context.SaveChangesAsync();
                     }
 
                     affectedSchemeIds.Add(item.Scheme.PigmySchemeID);
+                    if (cleanRowPayable > 0m) payableSyncSchemeIds.Add(item.Scheme.PigmySchemeID);
+
                     if (!importedByScheme.TryGetValue(item.Scheme.PigmySchemeID, out var agg))
                     {
-                        importedByScheme[item.Scheme.PigmySchemeID] = (item.Scheme.SchemeName, 1, item.Row.OpeningBalance);
+                        importedByScheme[item.Scheme.PigmySchemeID] = (item.Scheme.SchemeName, 1, item.Row.OpeningBalance, cleanRowPayable);
                     }
                     else
                     {
-                        importedByScheme[item.Scheme.PigmySchemeID] = (agg.SchemeName, agg.Count + 1, agg.Balance + item.Row.OpeningBalance);
+                        importedByScheme[item.Scheme.PigmySchemeID] = (agg.SchemeName, agg.Count + 1, agg.Balance + item.Row.OpeningBalance, agg.PayableInterest + cleanRowPayable);
                     }
                 }
 
-                await transaction.CommitAsync();
+                if (transaction != null) await transaction.CommitAsync();
 
                 foreach (int sId in affectedSchemeIds)
                 {
-                    await SyncPigmyGlOpeningBalanceAsync(sId);
+                    await SyncPigmyGlOpeningBalanceAsync(sId, syncPayableLedger: payableSyncSchemeIds.Contains(sId));
                 }
 
                 return Ok(new
                 {
                     message = $"एकूण {validatedEntries.Count} पिग्मी खाती ({affectedSchemeIds.Count} योजना) यशस्वीरीत्या आयात करून खतावणी सिंक झाली!",
                     importedCount = validatedEntries.Count,
+                    totalPayableInterest = importedByScheme.Values.Sum(v => v.PayableInterest),
                     schemes = importedByScheme.Select(kv => new
                     {
                         pigmySchemeID = kv.Key,
                         schemeName = kv.Value.SchemeName,
                         count = kv.Value.Count,
-                        totalBalance = kv.Value.Balance
+                        totalBalance = kv.Value.Balance,
+                        totalPayableInterest = kv.Value.PayableInterest
                     }).ToList()
                 });
             }
             catch (Exception ex)
             {
-                await transaction.RollbackAsync();
+                if (transaction != null) await transaction.RollbackAsync();
                 return StatusCode(500, new { message = $"पिग्मी एक्सेल आयात करताना त्रुटी आली: {ex.Message}" });
+            }
+            finally
+            {
+                if (transaction != null) await transaction.DisposeAsync();
             }
         }
 
@@ -1419,6 +1482,7 @@ namespace Bhisi.Api.Controllers
             public int PigmySchemeID { get; set; }
             public decimal TotalDepositedAmount { get; set; }
             public decimal? OpeningBalance { get; set; }
+            public decimal? OpeningPayableInterest { get; set; }
             public string? FinancialYear { get; set; }
             public DateTime? AsOfDate { get; set; }
             public DateTime? OpeningDate { get; set; }
@@ -1490,14 +1554,38 @@ namespace Bhisi.Api.Controllers
                 // Only modify Opening Balance when explicitly passed in dto.OpeningBalance —
                 // NEVER copy live dto.TotalDepositedAmount into PigmyOpeningBalances (prevents double-counting post-opening collections!).
                 decimal? targetOpeningBal = dto.OpeningBalance;
+                decimal? targetOpeningPayable = dto.OpeningPayableInterest.HasValue
+                    ? Math.Round(dto.OpeningPayableInterest.Value, 2, MidpointRounding.AwayFromZero)
+                    : null;
+
+                if (targetOpeningPayable.HasValue && targetOpeningPayable.Value < 0m)
+                {
+                    await transaction.RollbackAsync();
+                    return BadRequest(new { message = "आरंभीचे देणे व्याज तरतूद रक्कम शून्यापेक्षा कमी असू शकत नाही." });
+                }
+
+                if (targetOpeningPayable.HasValue && targetOpeningPayable.Value > 0m)
+                {
+                    var targetSchemeEntity = await _context.PigmySchemes.AsNoTracking().FirstOrDefaultAsync(s => s.PigmySchemeID == targetSchemeId);
+                    if (targetSchemeEntity == null || !targetSchemeEntity.InterestPayableLedgerID.HasValue || targetSchemeEntity.InterestPayableLedgerID.Value <= 0)
+                    {
+                        await transaction.RollbackAsync();
+                        return BadRequest(new { message = "देणे व्याज तरतूद रक्कम जतन करण्यासाठी या पिग्मी योजनेला 'Interest Payable GL' मॅप करणे आवश्यक आहे." });
+                    }
+                }
+
                 bool openingAmtChanged = targetOpeningBal.HasValue && (
                     opBalRecord == null
                         ? targetOpeningBal.Value > 0m
                         : Math.Abs(opBalRecord.MigratedBalanceAmount - targetOpeningBal.Value) > 0.01m);
+                bool openingPayableChanged = targetOpeningPayable.HasValue && (
+                    opBalRecord == null
+                        ? targetOpeningPayable.Value > 0m
+                        : Math.Abs(opBalRecord.OpeningPayableInterest - targetOpeningPayable.Value) > 0.01m);
                 bool asOfDateChanged = dto.AsOfDate.HasValue && dto.AsOfDate.Value != default &&
                     opBalRecord != null && opBalRecord.AsOfDate.Date != dto.AsOfDate.Value.Date;
 
-                if (openingAmtChanged || asOfDateChanged || (opBalRecord != null && dto.PigmySchemeID > 0 && dto.PigmySchemeID != oldSchemeId))
+                if (openingAmtChanged || openingPayableChanged || asOfDateChanged || (opBalRecord != null && dto.PigmySchemeID > 0 && dto.PigmySchemeID != oldSchemeId))
                 {
                     string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
                     if (lockError != null)
@@ -1659,19 +1747,45 @@ namespace Bhisi.Api.Controllers
                     existing.TotalDepositedAmount = dto.TotalDepositedAmount;
                 }
 
+                if (openingPayableChanged && targetOpeningPayable.HasValue)
+                {
+                    if (opBalRecord != null)
+                    {
+                        opBalRecord.OpeningPayableInterest = targetOpeningPayable.Value;
+                        opBalRecord.MigratedOn = DateTime.UtcNow;
+                    }
+                    else if (targetOpeningPayable.Value > 0m)
+                    {
+                        opBalRecord = new PigmyOpeningBalance
+                        {
+                            PigmyAccountID = id,
+                            FinancialYear = !string.IsNullOrWhiteSpace(dto.FinancialYear) ? dto.FinancialYear : "Legacy",
+                            AsOfDate = dto.AsOfDate ?? dto.OpeningDate ?? existing.OpeningDate,
+                            MigratedBalanceAmount = targetOpeningBal ?? 0m,
+                            OpeningPayableInterest = targetOpeningPayable.Value,
+                            MigrationRemarks = "Migrated from previous software/year (Payable Updated)",
+                            IsPostedToLedger = true,
+                            MigratedOn = DateTime.UtcNow,
+                            MigratedBy = 1
+                        };
+                        _context.PigmyOpeningBalances.Add(opBalRecord);
+                    }
+                }
+
                 await _context.SaveChangesAsync();
                 await transaction.CommitAsync();
 
-                // Auto-sync Pigmy Scheme GL Liability Opening Balance with sub-ledger (both new & old schemes if changed)
-                await SyncPigmyGlOpeningBalanceAsync(existing.PigmySchemeID);
+                // Auto-sync Pigmy Scheme GL Liability (and Payable if changed) Opening Balance with sub-ledger
+                await SyncPigmyGlOpeningBalanceAsync(existing.PigmySchemeID, syncPayableLedger: openingPayableChanged);
                 if (oldSchemeId > 0 && oldSchemeId != existing.PigmySchemeID)
                 {
-                    await SyncPigmyGlOpeningBalanceAsync(oldSchemeId);
+                    await SyncPigmyGlOpeningBalanceAsync(oldSchemeId, syncPayableLedger: openingPayableChanged);
                 }
 
                 return Ok(new { 
                     message = "पिग्मी खाते माहिती, सुरुवातीची शिल्लक आणि व्यवहार यशस्वीरीत्या अद्ययावत (Updated) झाले!",
                     openingBalance = opBalRecord?.MigratedBalanceAmount ?? targetOpeningBal ?? existing.TotalDepositedAmount,
+                    openingPayableInterest = opBalRecord?.OpeningPayableInterest ?? targetOpeningPayable ?? 0m,
                     totalDepositedAmount = existing.TotalDepositedAmount
                 });
             }
@@ -1918,7 +2032,32 @@ namespace Bhisi.Api.Controllers
 
             decimal grandTotalGl = 0;
             decimal grandTotalSl = 0;
+            decimal grandTotalPayableSl = 0;
             int grandTotalAccounts = 0;
+
+            var branchPayableAccQuery = _context.PigmyAccounts.AsNoTracking();
+            if (branchId > 0)
+            {
+                branchPayableAccQuery = branchPayableAccQuery.Where(a => a.BranchID == branchId);
+            }
+            var branchPayableAccounts = await branchPayableAccQuery
+                .Select(a => new { a.PigmyAccountID, a.PigmySchemeID })
+                .ToListAsync();
+            var branchPayableAccIds = branchPayableAccounts.Select(a => a.PigmyAccountID).ToList();
+            var latestOpeningPayableMap = new Dictionary<int, decimal>();
+            for (int i = 0; i < branchPayableAccIds.Count; i += 1000)
+            {
+                var chunk = branchPayableAccIds.Skip(i).Take(1000).ToList();
+                var obs = await _context.PigmyOpeningBalances
+                    .AsNoTracking()
+                    .Where(o => chunk.Contains(o.PigmyAccountID))
+                    .Select(o => new { o.PigmyOpeningBalanceID, o.PigmyAccountID, o.OpeningPayableInterest })
+                    .ToListAsync();
+                foreach (var grp in obs.GroupBy(o => o.PigmyAccountID))
+                {
+                    latestOpeningPayableMap[grp.Key] = grp.OrderByDescending(x => x.PigmyOpeningBalanceID).First().OpeningPayableInterest;
+                }
+            }
 
             foreach (var scheme in schemes)
             {
@@ -1928,8 +2067,45 @@ namespace Bhisi.Api.Controllers
                     PigmySchemeID = scheme.PigmySchemeID,
                     SchemeName = scheme.SchemeName,
                     SchemeCode = scheme.SchemeCode ?? scheme.PigmySchemeID.ToString("D3"),
-                    PigmyLiabilityLedgerID = scheme.PigmyLiabilityLedgerID
+                    PigmyLiabilityLedgerID = scheme.PigmyLiabilityLedgerID,
+                    InterestPostingMethod = string.Equals(scheme.InterestPostingMethod?.Trim(), "ProvisionToPayable", StringComparison.OrdinalIgnoreCase)
+                        ? "ProvisionToPayable"
+                        : "CapitalizeToPrincipal",
+                    InterestPayableLedgerID = scheme.InterestPayableLedgerID
                 };
+
+                if (scheme.InterestPayableLedgerID.HasValue && scheme.InterestPayableLedgerID.Value > 0)
+                {
+                    var payLedger = reconAllLedgers.FirstOrDefault(l => l.LedgerID == scheme.InterestPayableLedgerID.Value);
+                    item.InterestPayableLedgerName = payLedger?.LedgerName ?? string.Empty;
+                    if (obMap.TryGetValue(scheme.InterestPayableLedgerID.Value, out var payGlOb))
+                    {
+                        item.GlPayableOpeningBalance = Math.Max(0m, Math.Round(payGlOb.Cr - payGlOb.Dr, 2, MidpointRounding.AwayFromZero));
+                    }
+                }
+
+                decimal schemePayableSl = Math.Round(
+                    branchPayableAccounts
+                        .Where(a => a.PigmySchemeID == scheme.PigmySchemeID)
+                        .Sum(a => latestOpeningPayableMap.TryGetValue(a.PigmyAccountID, out var pv) ? pv : 0m),
+                    2,
+                    MidpointRounding.AwayFromZero);
+                item.SlTotalOpeningPayableInterest = schemePayableSl;
+                if (scheme.InterestPayableLedgerID.HasValue && scheme.InterestPayableLedgerID.Value > 0)
+                {
+                    var paySiblingIds = schemes
+                        .Where(s => s.InterestPayableLedgerID == scheme.InterestPayableLedgerID.Value)
+                        .Select(s => s.PigmySchemeID)
+                        .ToHashSet();
+                    decimal totalPaySlForLedger = Math.Round(
+                        branchPayableAccounts
+                            .Where(a => paySiblingIds.Contains(a.PigmySchemeID))
+                            .Sum(a => latestOpeningPayableMap.TryGetValue(a.PigmyAccountID, out var pv) ? pv : 0m),
+                        2,
+                        MidpointRounding.AwayFromZero);
+                    item.PayableDifference = Math.Round(item.GlPayableOpeningBalance - totalPaySlForLedger, 2, MidpointRounding.AwayFromZero);
+                }
+                grandTotalPayableSl += schemePayableSl;
 
                 Ledger? ledger = null;
                 if (scheme.PigmyLiabilityLedgerID.HasValue && scheme.PigmyLiabilityLedgerID.Value > 0)
@@ -2029,6 +2205,17 @@ namespace Bhisi.Api.Controllers
             grandTotalGl = resolvedLiabilityIds.Sum(id =>
                 obMap.TryGetValue(id, out var glOb) ? Math.Max(0m, glOb.Cr - glOb.Dr) : 0m);
 
+            var payableLedgerIds = schemes
+                .Where(s => s.InterestPayableLedgerID.HasValue && s.InterestPayableLedgerID.Value > 0)
+                .Select(s => s.InterestPayableLedgerID!.Value)
+                .Distinct()
+                .ToList();
+            decimal grandTotalPayableGl = Math.Round(
+                payableLedgerIds.Sum(id => obMap.TryGetValue(id, out var payGlOb) ? Math.Max(0m, payGlOb.Cr - payGlOb.Dr) : 0m),
+                2,
+                MidpointRounding.AwayFromZero);
+            grandTotalPayableSl = Math.Round(grandTotalPayableSl, 2, MidpointRounding.AwayFromZero);
+
             response.Summary = new PigmyGlReconciliationDto
             {
                 SchemeName = "सर्व पिग्मी योजना (एकूण बेरीज)",
@@ -2036,6 +2223,9 @@ namespace Bhisi.Api.Controllers
                 SlTotalMigratedBalance = grandTotalSl,
                 TotalAccountsCount = grandTotalAccounts,
                 Difference = grandTotalGl - grandTotalSl,
+                GlPayableOpeningBalance = grandTotalPayableGl,
+                SlTotalOpeningPayableInterest = grandTotalPayableSl,
+                PayableDifference = Math.Round(grandTotalPayableGl - grandTotalPayableSl, 2, MidpointRounding.AwayFromZero),
                 Status = (grandTotalGl - grandTotalSl) == 0 ? "Reconciled" : "Difference",
                 StatusMessage = (grandTotalGl - grandTotalSl) == 0 
                     ? "सर्व योजनांचा मुख्य खतावणी आणि ताळेबंद ताळमेळ १००% अचूक आहे." 
@@ -2045,9 +2235,9 @@ namespace Bhisi.Api.Controllers
             return Ok(response);
         }
 
-        private Task SyncPigmyGlOpeningBalanceAsync(int schemeId)
+        private Task SyncPigmyGlOpeningBalanceAsync(int schemeId, bool syncPayableLedger = false)
         {
-            return Helpers.PigmyOpeningQueryHelper.SyncPigmySchemeGlOpeningBalanceAsync(_context, schemeId);
+            return Helpers.PigmyOpeningQueryHelper.SyncPigmySchemeGlOpeningBalanceAsync(_context, schemeId, syncPayableLedger);
         }
     }
 
@@ -2057,11 +2247,17 @@ namespace Bhisi.Api.Controllers
         public int PigmySchemeID { get; set; }
         public string SchemeName { get; set; } = string.Empty;
         public string SchemeCode { get; set; } = string.Empty;
+        public string InterestPostingMethod { get; set; } = "CapitalizeToPrincipal";
         public int? PigmyLiabilityLedgerID { get; set; }
         public string PigmyLiabilityLedgerName { get; set; } = string.Empty;
         public decimal GlLiabilityOpeningBalance { get; set; }
         public string GlOpeningBalanceType { get; set; } = "Cr";
         public decimal SlTotalMigratedBalance { get; set; }
+        public int? InterestPayableLedgerID { get; set; }
+        public string InterestPayableLedgerName { get; set; } = string.Empty;
+        public decimal GlPayableOpeningBalance { get; set; }
+        public decimal SlTotalOpeningPayableInterest { get; set; }
+        public decimal PayableDifference { get; set; }
         public int TotalAccountsCount { get; set; }
         public decimal Difference { get; set; } // GL - SL
         public string Status { get; set; } = "Pending"; // "Reconciled", "Difference", "NoLedger"

@@ -268,6 +268,15 @@ export default function PigmyKhatavaniReport() {
           <span className="text-slate-500 block text-[9.5px] uppercase font-semibold">योजना / व्याजदर</span>
           <strong className="text-slate-900 text-[11px] truncate block">
             {reportData.schemeName || 'पिग्मी ठेव'}{reportData.interestRate > 0 ? ` (${reportData.interestRate}%)` : ''}
+            <span
+              className={`inline-block ml-1.5 px-1.5 py-0 rounded text-[9px] font-bold border ${
+                reportData.interestPostingMethod === 'ProvisionToPayable'
+                  ? 'bg-amber-50 text-amber-900 border-amber-300'
+                  : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+              }`}
+            >
+              {reportData.interestPostingMethod === 'ProvisionToPayable' ? 'देणे व्याज तरतूद' : 'मुद्दलात जमा'}
+            </span>
           </strong>
         </div>
         <div>
@@ -295,15 +304,31 @@ export default function PigmyKhatavaniReport() {
       {/* Tertiary Interest & Collection Metrics Row */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 items-center text-xs pt-1 border-t border-slate-200">
         <div>
-          <span className="text-slate-500 block text-[9.5px] uppercase font-semibold">एकूण जमा केलेले व्याज</span>
+          <span className="text-slate-500 block text-[9.5px] uppercase font-semibold">
+            {reportData.interestPostingMethod === 'ProvisionToPayable' || (reportData.totalProvisionedInterest || 0) > 0
+              ? 'एकूण देणे व्याज तरतूद'
+              : 'एकूण जमा केलेले व्याज'}
+          </span>
           <strong className="text-emerald-800 font-mono text-[11px]">
-            ₹ {fmtCurrency(reportData.totalPostedInterest)}
+            ₹ {fmtCurrency(
+              reportData.interestPostingMethod === 'ProvisionToPayable' || (reportData.totalProvisionedInterest || 0) > 0
+                ? reportData.totalProvisionedInterest
+                : reportData.totalPostedInterest
+            )}
           </strong>
         </div>
         <div>
-          <span className="text-slate-500 block text-[9.5px] uppercase font-semibold">कालावधीतील जमा व्याज</span>
+          <span className="text-slate-500 block text-[9.5px] uppercase font-semibold">
+            {reportData.interestPostingMethod === 'ProvisionToPayable' || (reportData.periodProvisionedInterest || 0) > 0
+              ? 'कालावधीतील व्याज तरतूद'
+              : 'कालावधीतील जमा व्याज'}
+          </span>
           <strong className="text-emerald-700 font-mono text-[11px]">
-            ₹ {fmtCurrency(reportData.periodPostedInterest)}
+            ₹ {fmtCurrency(
+              reportData.interestPostingMethod === 'ProvisionToPayable' || (reportData.periodProvisionedInterest || 0) > 0
+                ? reportData.periodProvisionedInterest
+                : reportData.periodPostedInterest
+            )}
           </strong>
         </div>
         <div>
@@ -508,6 +533,7 @@ export default function PigmyKhatavaniReport() {
                 {transactions.map((row: any, idx: number) => {
                   const isOpening = row.transactionType === 'OPENING_BALANCE' || row.transactionType === 'Opening';
                   const isInterest = row.isInterest || row.transactionType === 'INTEREST';
+                  const isInterestProvision = row.transactionType === 'INTEREST_PROVISION';
                   const displaySrNo = isOpening ? '-' : ++txCounter;
                   return (
                     <tr
@@ -517,6 +543,8 @@ export default function PigmyKhatavaniReport() {
                           ? 'bg-amber-50/60 font-semibold'
                           : isInterest
                           ? 'bg-emerald-50/70 border-l-4 border-l-emerald-600 font-medium'
+                          : isInterestProvision
+                          ? 'bg-amber-50/70 border-l-4 border-l-amber-500 font-medium'
                           : idx % 2 === 1
                           ? 'bg-slate-50/35'
                           : 'bg-white'
@@ -558,6 +586,11 @@ export default function PigmyKhatavaniReport() {
                         {isInterest && (
                           <span className="inline-block px-1 py-0 rounded text-[8.5px] font-black bg-emerald-100 text-emerald-900 border border-emerald-300 mr-1 shrink-0">
                             व्याज जमा
+                          </span>
+                        )}
+                        {isInterestProvision && (
+                          <span className="inline-block px-1 py-0 rounded text-[8.5px] font-black bg-amber-100 text-amber-900 border border-amber-300 mr-1 shrink-0">
+                            व्याज तरतूद
                           </span>
                         )}
                         <span>{row.particulars}</span>

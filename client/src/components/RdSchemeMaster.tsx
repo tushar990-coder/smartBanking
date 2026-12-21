@@ -49,6 +49,7 @@ interface RdScheme {
   interestRate: number;
   interestMethod: string;
   compoundingFrequency?: string;
+  interestPostingMethod?: string;
   penaltyAmount: number;
   prematurePenaltyRate: number;
   effectiveDate: string;
@@ -92,6 +93,7 @@ export default function RdSchemeMaster() {
     interestRate: 8.0,
     interestMethod: '',
     compoundingFrequency: '',
+    interestPostingMethod: 'ProvisionToPayable',
     penaltyAmount: 0,
     prematurePenaltyRate: 1.0,
     effectiveDate: new Date().toISOString().split('T')[0],
@@ -201,6 +203,7 @@ export default function RdSchemeMaster() {
       interestRate: scheme.interestRate ?? 8.0,
       interestMethod: scheme.interestMethod || '',
       compoundingFrequency: scheme.compoundingFrequency || '',
+      interestPostingMethod: scheme.interestPostingMethod === 'CapitalizeToPrincipal' ? 'CapitalizeToPrincipal' : 'ProvisionToPayable',
       penaltyAmount: scheme.penaltyAmount ?? 0,
       prematurePenaltyRate: scheme.prematurePenaltyRate ?? 1.0,
       effectiveDate: scheme.effectiveDate ? scheme.effectiveDate.split('T')[0] : new Date().toISOString().split('T')[0],
@@ -271,6 +274,7 @@ export default function RdSchemeMaster() {
       interestRate: 8.0,
       interestMethod: '',
       compoundingFrequency: '',
+      interestPostingMethod: 'ProvisionToPayable',
       penaltyAmount: 0,
       prematurePenaltyRate: 1.0,
       effectiveDate: new Date().toISOString().split('T')[0],
@@ -308,6 +312,23 @@ export default function RdSchemeMaster() {
 
     if (!formData.compoundingFrequency) {
       setError('⚠️ कृपया व्याज पोस्टिंग वारंवारता (Interest Posting Frequency) निवडा.');
+      return;
+    }
+
+    if (
+      (formData.interestPostingMethod || 'ProvisionToPayable') === 'ProvisionToPayable' &&
+      (!formData.interestPayableLedgerID || Number(formData.interestPayableLedgerID) <= 0)
+    ) {
+      setError('⚠️ व्याज पोस्टिंग पद्धत "देणे व्याज तरतूद (Provision / Interest Payable)" निवडल्यास कृपया "२. आरडी देणे व्याज खाते (Interest Payable GL)" मॅप करा.');
+      return;
+    }
+
+    if (
+      formData.interestPostingMethod === 'CapitalizeToPrincipal' &&
+      (!formData.rdLiabilityLedgerID || Number(formData.rdLiabilityLedgerID) <= 0 ||
+        !formData.interestExpenseLedgerID || Number(formData.interestExpenseLedgerID) <= 0)
+    ) {
+      setError('⚠️ व्याज पोस्टिंग पद्धत "मुद्दलात जमा (Capitalize)" निवडल्यास कृपया "आरडी ठेव देयता खाते" व "आरडी व्याज खर्च खाते" मॅप करा.');
       return;
     }
 
@@ -373,6 +394,7 @@ export default function RdSchemeMaster() {
       'व्याजदर (%)': s.interestRate,
       'व्याज आकारणी पद्धत': s.interestMethod || 'Compound',
       'पोस्टिंग वारंवारता': s.compoundingFrequency || 'Quarterly',
+      'व्याज पोस्टिंग पद्धत': s.interestPostingMethod === 'CapitalizeToPrincipal' ? 'मुद्दलात जमा (Capitalize)' : 'देणे व्याज तरतूद (Provision)',
       'थकीत हप्ता दंड (₹/दर १०० रु.)': s.penaltyAmount ?? 0,
       'मुदतपूर्व कपात दर (%)': s.prematurePenaltyRate,
       'आरडी ठेव देयता खाते': s.rdLiabilityLedger?.ledgerName || 'डिफॉल्ट',
@@ -736,6 +758,37 @@ export default function RdSchemeMaster() {
               </div>
             </div>
 
+            {/* Interest Posting Method Setting (Provision vs Capitalize) */}
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center bg-[#FFFBF7] border border-amber-200/80 rounded-sm p-2.5">
+              <div className="md:col-span-5">
+                <label className={labelClass}>
+                  व्याज पोस्टिंग पद्धत (Interest Posting Method) <span className="text-red-500">*</span>
+                </label>
+                <select
+                  name="interestPostingMethod"
+                  value={formData.interestPostingMethod}
+                  onChange={handleChange}
+                  className={`${inputClass} font-bold text-[#5A1A14] border-amber-300`}
+                >
+                  <option value="ProvisionToPayable">देणे व्याज तरतूद करणे (Provision / Interest Payable)</option>
+                  <option value="CapitalizeToPrincipal">मुद्दलात जमा करणे (Capitalize to Principal)</option>
+                </select>
+              </div>
+              <div className="md:col-span-7 text-[10.5px] leading-snug">
+                {formData.interestPostingMethod === 'CapitalizeToPrincipal' ? (
+                  <div className="bg-emerald-50 border border-emerald-200 text-emerald-950 rounded px-2.5 py-1.5 font-medium">
+                    <span className="font-bold text-emerald-900">📌 मुद्दलात जमा (Capitalize):</span>{' '}
+                    व्याज पोस्टिंगच्या वेळी <strong>Dr व्याज खर्च / Cr आरडी ठेव देयता खाते</strong> अशी नोंद होईल व व्याज थेट ग्राहकाच्या आरडी शिलकीत जमा होईल.
+                  </div>
+                ) : (
+                  <div className="bg-amber-50 border border-amber-300 text-amber-950 rounded px-2.5 py-1.5 font-medium">
+                    <span className="font-bold text-amber-900">📌 देणे व्याज तरतूद (Provision):</span>{' '}
+                    व्याज पोस्टिंगच्या वेळी <strong>Dr व्याज खर्च / Cr देणे व्याज तरतूद खाते</strong> अशी नोंद होईल. ग्राहकाची आरडी मुद्दल शिल्लक बदलणार नाही; खाते बंद करताना तरतूद व्याज आपोआप अदा होईल. (खाली क्र. २ देणे व्याज तरतूद लेजर मॅप करणे अनिवार्य आहे.)
+                  </div>
+                )}
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-2 gap-2.5">
               <div>
                 <label className={labelClass}>
@@ -844,7 +897,13 @@ export default function RdSchemeMaster() {
 
               <div>
                 <label className="block text-[11px] font-bold text-gray-800 mb-0.5">
-                  २. आरडी देणे व्याज खाते (RD Interest Payable Ledger)
+                  २. आरडी देणे व्याज खाते (RD Interest Payable Ledger —{' '}
+                  {(formData.interestPostingMethod || 'ProvisionToPayable') === 'ProvisionToPayable' ? (
+                    <span className="text-red-600">अनिवार्य *</span>
+                  ) : (
+                    'ऐच्छिक'
+                  )}
+                  )
                 </label>
                 <SearchableSelect
                   name="interestPayableLedgerID"
@@ -854,7 +913,9 @@ export default function RdSchemeMaster() {
                   placeholder="-- लेजर निवडा --"
                 />
                 <span className="text-[10px] text-gray-500 block mt-0.5">
-                  साचलेले देय व्याज (Accrued Interest) खाते.
+                  {(formData.interestPostingMethod || 'ProvisionToPayable') === 'ProvisionToPayable'
+                    ? 'देणे व्याज तरतूद पद्धतीसाठी व्याज पोस्टिंग या खात्यावर जमा (Cr) व खाते बंद करताना नावे (Dr) होते.'
+                    : 'साचलेले देय व्याज (Accrued Interest) खाते.'}
                 </span>
               </div>
 
@@ -1093,7 +1154,16 @@ export default function RdSchemeMaster() {
                         <td className="text-center font-bold text-[#5A1A14] whitespace-nowrap">{s.durationMonths} महिने</td>
                         <td className="text-right font-bold text-emerald-700 font-mono whitespace-nowrap">{s.interestRate}%</td>
                         <td className="text-center text-[#5A1A14] whitespace-nowrap">
-                          {s.interestMethod || 'चक्रवाढ'} ({s.compoundingFrequency || 'त्रैमासिक'})
+                          <div>{s.interestMethod || 'चक्रवाढ'} ({s.compoundingFrequency || 'त्रैमासिक'})</div>
+                          <span
+                            className={`inline-block mt-0.5 px-1.5 py-0.5 rounded text-[9.5px] font-bold border ${
+                              s.interestPostingMethod === 'CapitalizeToPrincipal'
+                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                : 'bg-amber-50 text-amber-900 border-amber-300'
+                            }`}
+                          >
+                            {s.interestPostingMethod === 'CapitalizeToPrincipal' ? 'मुद्दलात जमा' : 'देणे व्याज तरतूद'}
+                          </span>
                         </td>
                         <td className="text-right font-mono text-amber-800 whitespace-nowrap">₹{s.penaltyAmount ?? 0}/१००</td>
                         <td className="text-right font-mono text-rose-700 whitespace-nowrap">{s.prematurePenaltyRate}%</td>

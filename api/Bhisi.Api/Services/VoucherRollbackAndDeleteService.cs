@@ -1637,12 +1637,17 @@ namespace Bhisi.Api.Services
                     if (rdAcc != null)
                     {
                         rdAcc.CumulativeInterestAccrued = Math.Max(0m, Math.Round(rdAcc.CumulativeInterestAccrued - acc.InterestAmount, 2, MidpointRounding.AwayFromZero));
+                        if (string.Equals(acc.PostingTarget?.Trim(), "Principal", StringComparison.OrdinalIgnoreCase))
+                        {
+                            rdAcc.TotalDepositedAmount = Math.Max(0m, Math.Round(rdAcc.TotalDepositedAmount - acc.InterestAmount, 2, MidpointRounding.AwayFromZero));
+                        }
                         _context.Entry(rdAcc).State = EntityState.Modified;
                     }
                 }
 
                 var rdAccrualTxs = await _context.RdTransactions
-                    .Where(t => t.VoucherID.HasValue && voucherIds.Contains(t.VoucherID.Value) && t.TransactionType == "Accrual")
+                    .Where(t => t.VoucherID.HasValue && voucherIds.Contains(t.VoucherID.Value) &&
+                                (t.TransactionType == "Accrual" || t.TransactionType == "InterestCapitalized"))
                     .ToListAsync();
                 if (rdAccrualTxs.Any())
                 {
@@ -1985,21 +1990,28 @@ namespace Bhisi.Api.Services
                 var vNoList = voucherNos.ToList();
                 foreach (var log in pigmyIntLogs)
                 {
+                    bool isProvisionLog = string.Equals(log.PostingTarget?.Trim(), "Payable", StringComparison.OrdinalIgnoreCase);
+
                     var pAcc = await _context.PigmyAccounts.FindAsync(log.PigmyAccountId);
                     if (pAcc != null)
                     {
-                        pAcc.TotalDepositedAmount = Math.Max(0m, Math.Round(pAcc.TotalDepositedAmount - log.InterestAmount, 2, MidpointRounding.AwayFromZero));
-                        _context.Entry(pAcc).State = EntityState.Modified;
+                        if (!isProvisionLog)
+                        {
+                            pAcc.TotalDepositedAmount = Math.Max(0m, Math.Round(pAcc.TotalDepositedAmount - log.InterestAmount, 2, MidpointRounding.AwayFromZero));
+                            _context.Entry(pAcc).State = EntityState.Modified;
+                        }
                         affectedPigmyAccountIds.Add(pAcc.PigmyAccountID);
                     }
 
                     var accountIntTxs = await _context.PigmyTransactions
                         .Where(pt => pt.PigmyAccountID == log.PigmyAccountId &&
-                                     pt.TransactionType == "INTEREST")
+                                     (pt.TransactionType == "INTEREST" || pt.TransactionType == "INTEREST_PROVISION"))
                         .ToListAsync();
                     var intTxs = accountIntTxs
-                        .Where(pt => (pt.Narration != null && vNoList.Any(vn => pt.Narration.Contains(vn, StringComparison.OrdinalIgnoreCase))) ||
-                                     (Math.Abs(pt.CrAmount - log.InterestAmount) < 0.01m && pt.TransactionDate.Date == log.CalculationDate.Date))
+                        .Where(pt => (!string.IsNullOrWhiteSpace(pt.ReferenceId) && vNoList.Any(vn => string.Equals(pt.ReferenceId.Trim(), vn.Trim(), StringComparison.OrdinalIgnoreCase))) ||
+                                     (pt.Narration != null && vNoList.Any(vn => pt.Narration.Contains(vn, StringComparison.OrdinalIgnoreCase))) ||
+                                     (!isProvisionLog && pt.TransactionType == "INTEREST" && Math.Abs(pt.CrAmount - log.InterestAmount) < 0.01m && pt.TransactionDate.Date == log.CalculationDate.Date) ||
+                                     (isProvisionLog && pt.TransactionType == "INTEREST_PROVISION" && pt.TransactionDate.Date == log.CalculationDate.Date))
                         .ToList();
 
                     if (intTxs.Any())

@@ -45,6 +45,12 @@ namespace Bhisi.Api.Models
         [StringLength(50)]
         public string? InterestPostingFrequency { get; set; }
 
+        /// <summary>
+        /// "CapitalizeToPrincipal" (मुद्दलात जमा) or "ProvisionToPayable" (देणे व्याज तरतूद / Provision).
+        /// </summary>
+        [StringLength(30)]
+        public string InterestPostingMethod { get; set; } = "CapitalizeToPrincipal";
+
         // Dynamic Interest & Penalty Slabs
         public virtual ICollection<PigmySchemeInterestSlab> Slabs { get; set; } = new List<PigmySchemeInterestSlab>();
 

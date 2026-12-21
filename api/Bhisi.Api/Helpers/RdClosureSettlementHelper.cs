@@ -53,6 +53,16 @@ namespace Bhisi.Api.Helpers
             return (glProvisioned, subLedgerAccrued);
         }
 
+        public static async Task<decimal> GetAlreadyCapitalizedRdInterestAsync(
+            AppDbContext context,
+            int rdAccountId)
+        {
+            return await context.RdInterestAccruals
+                .AsNoTracking()
+                .Where(a => a.RdAccountID == rdAccountId && a.PostingTarget == "Principal")
+                .SumAsync(a => (decimal?)a.InterestAmount) ?? 0m;
+        }
+
         public static RdSettlementBreakdown BuildSettlementBreakdown(
             decimal principal,
             decimal glProvisionedInterest,
@@ -645,6 +655,7 @@ namespace Bhisi.Api.Helpers
             }
 
             var (alreadyAccruedInt, _) = await ComputeRdAccrualStateAsync(context, account);
+            decimal alreadyCapitalizedInt = await GetAlreadyCapitalizedRdInterestAsync(context, account.RdAccountID);
             bool isTermCompleted = account.Status == "Matured" ||
                                    (account.DurationMonths > 0 && account.TotalPaidInstallments >= account.DurationMonths) ||
                                    effClosureDate.Date >= account.MaturityDate.Date;
@@ -926,7 +937,9 @@ namespace Bhisi.Api.Helpers
             decimal recalculatedInterest = Math.Max(0m, Math.Round((decimal)totalPrematureMat - totalDepositSoFar));
 
             var (alreadyAccruedInt, _) = await ComputeRdAccrualStateAsync(context, account);
-            decimal calculatedPayout = account.TotalDepositedAmount + recalculatedInterest;
+            decimal alreadyCapitalizedInt = await GetAlreadyCapitalizedRdInterestAsync(context, account.RdAccountID);
+            decimal netAdditionalInterest = Math.Max(0m, Math.Round(recalculatedInterest - alreadyCapitalizedInt, 2, MidpointRounding.AwayFromZero));
+            decimal calculatedPayout = account.TotalDepositedAmount + netAdditionalInterest;
 
             var settlement = BuildSettlementBreakdown(
                 account.TotalDepositedAmount,
@@ -1183,6 +1196,7 @@ namespace Bhisi.Api.Helpers
             }
 
             var (alreadyAccruedInt, _) = await ComputeRdAccrualStateAsync(context, oldAccount);
+            _ = await GetAlreadyCapitalizedRdInterestAsync(context, oldAccount.RdAccountID);
             bool isTermCompleted = oldAccount.Status == "Matured" ||
                                    (oldAccount.DurationMonths > 0 && oldAccount.TotalPaidInstallments >= oldAccount.DurationMonths) ||
                                    effClosureDate >= oldAccount.MaturityDate.Date;

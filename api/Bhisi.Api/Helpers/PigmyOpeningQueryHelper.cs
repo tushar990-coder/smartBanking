@@ -808,7 +808,7 @@ namespace Bhisi.Api.Helpers
         /// Re-syncs the Pigmy Liability GL Opening Balance in BranchLedgerOpeningBalances for a scheme
         /// (and all sibling schemes sharing the same liability ledger) across every branch.
         /// </summary>
-        public static async Task SyncPigmySchemeGlOpeningBalanceAsync(AppDbContext db, int schemeId)
+        public static async Task SyncPigmySchemeGlOpeningBalanceAsync(AppDbContext db, int schemeId, bool syncPayableLedger = false)
         {
             try
             {
@@ -873,6 +873,55 @@ namespace Bhisi.Api.Helpers
 
                     await BranchLedgerBalanceHelper.SetBranchLedgerOpeningBalanceAsync(
                         db, bId, liabilityLedgerId, totalOpeningCr, "Cr", "पिग्मी सुरुवातीची शिल्लक सिंक", initialFyId);
+                }
+
+                if (scheme.InterestPayableLedgerID.HasValue && scheme.InterestPayableLedgerID.Value > 0)
+                {
+                    int payableLedgerId = scheme.InterestPayableLedgerID.Value;
+                    var payableSchemeIds = await db.PigmySchemes
+                        .Where(s => s.InterestPayableLedgerID == payableLedgerId)
+                        .Select(s => s.PigmySchemeID)
+                        .ToListAsync();
+                    if (!payableSchemeIds.Contains(schemeId))
+                        payableSchemeIds.Add(schemeId);
+
+                    var payableAccounts = await db.PigmyAccounts
+                        .AsNoTracking()
+                        .Where(a => payableSchemeIds.Contains(a.PigmySchemeID))
+                        .Select(a => new { a.PigmyAccountID, a.BranchID })
+                        .ToListAsync();
+
+                    var payableAccIds = payableAccounts.Select(a => a.PigmyAccountID).ToList();
+                    var latestPayableMap = new Dictionary<int, decimal>();
+                    for (int i = 0; i < payableAccIds.Count; i += 1000)
+                    {
+                        var chunk = payableAccIds.Skip(i).Take(1000).ToList();
+                        var obs = await db.PigmyOpeningBalances
+                            .AsNoTracking()
+                            .Where(o => chunk.Contains(o.PigmyAccountID))
+                            .Select(o => new { o.PigmyOpeningBalanceID, o.PigmyAccountID, o.OpeningPayableInterest })
+                            .ToListAsync();
+                        foreach (var grp in obs.GroupBy(o => o.PigmyAccountID))
+                        {
+                            latestPayableMap[grp.Key] = grp.OrderByDescending(x => x.PigmyOpeningBalanceID).First().OpeningPayableInterest;
+                        }
+                    }
+
+                    foreach (int bId in allBranchIds)
+                    {
+                        decimal totalOpeningPayableCr = Math.Round(
+                            payableAccounts
+                                .Where(a => a.BranchID == bId)
+                                .Sum(a => latestPayableMap.TryGetValue(a.PigmyAccountID, out var pv) ? pv : 0m),
+                            2,
+                            MidpointRounding.AwayFromZero);
+
+                        if (totalOpeningPayableCr > 0m || syncPayableLedger)
+                        {
+                            await BranchLedgerBalanceHelper.SetBranchLedgerOpeningBalanceAsync(
+                                db, bId, payableLedgerId, totalOpeningPayableCr, "Cr", "पिग्मी देणे व्याज तरतूद सुरुवातीची शिल्लक सिंक", initialFyId);
+                        }
+                    }
                 }
 
                 await db.SaveChangesAsync();

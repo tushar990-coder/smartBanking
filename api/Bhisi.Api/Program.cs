@@ -700,6 +700,21 @@ try
             IF COL_LENGTH('PigmySchemes', 'InterestPostingFrequency') IS NULL
                 ALTER TABLE [dbo].[PigmySchemes] ADD [InterestPostingFrequency] nvarchar(50) NULL;
 
+            IF COL_LENGTH('PigmySchemes', 'InterestPostingMethod') IS NULL
+                ALTER TABLE [dbo].[PigmySchemes] ADD [InterestPostingMethod] nvarchar(30) NOT NULL CONSTRAINT DF_PigmySchemes_InterestPostingMethod DEFAULT ('CapitalizeToPrincipal');
+
+            IF OBJECT_ID(N'[dbo].[PigmyInterestLogs]', N'U') IS NOT NULL AND COL_LENGTH('PigmyInterestLogs', 'PostingTarget') IS NULL
+                ALTER TABLE [dbo].[PigmyInterestLogs] ADD [PostingTarget] nvarchar(20) NOT NULL CONSTRAINT DF_PigmyInterestLogs_PostingTarget DEFAULT ('Principal');
+
+            IF OBJECT_ID('PigmyOpeningBalances', 'U') IS NOT NULL AND COL_LENGTH('PigmyOpeningBalances', 'OpeningPayableInterest') IS NULL
+                ALTER TABLE PigmyOpeningBalances ADD OpeningPayableInterest DECIMAL(18,2) NOT NULL DEFAULT 0;
+
+            IF OBJECT_ID('RdSchemes', 'U') IS NOT NULL AND COL_LENGTH('RdSchemes', 'InterestPostingMethod') IS NULL
+                ALTER TABLE [dbo].[RdSchemes] ADD [InterestPostingMethod] nvarchar(30) NOT NULL CONSTRAINT DF_RdSchemes_InterestPostingMethod DEFAULT ('ProvisionToPayable');
+
+            IF OBJECT_ID('RdInterestAccruals', 'U') IS NOT NULL AND COL_LENGTH('RdInterestAccruals', 'PostingTarget') IS NULL
+                ALTER TABLE [dbo].[RdInterestAccruals] ADD [PostingTarget] nvarchar(20) NOT NULL CONSTRAINT DF_RdInterestAccruals_PostingTarget DEFAULT ('Payable');
+
             IF OBJECT_ID(N'[dbo].[RDInstallmentSchedules]', N'U') IS NULL
             BEGIN
                 CREATE TABLE [dbo].[RDInstallmentSchedules] (

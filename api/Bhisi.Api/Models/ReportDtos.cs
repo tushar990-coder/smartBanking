@@ -768,6 +768,9 @@ namespace Bhisi.Api.Models
         public decimal TotalDepositedAmount { get; set; }
         public decimal CumulativeInterestAccrued { get; set; }
         public decimal LegacyAccruedInt { get; set; }
+        public string InterestPostingMethod { get; set; } = "ProvisionToPayable";
+        public decimal TotalCapitalizedInterest { get; set; }
+        public decimal TotalProvisionedInterest { get; set; }
         public decimal CurrentTotalBalance { get; set; }
 
         public decimal PeriodOpeningBalance { get; set; }
@@ -842,6 +845,9 @@ namespace Bhisi.Api.Models
 
         public decimal TotalPostedInterest { get; set; }
         public decimal PeriodPostedInterest { get; set; }
+        public string InterestPostingMethod { get; set; } = "CapitalizeToPrincipal";
+        public decimal TotalProvisionedInterest { get; set; }
+        public decimal PeriodProvisionedInterest { get; set; }
         public int DelayedTransactionsCount { get; set; }
         public int MaxDelayDays { get; set; }
 

@@ -57,6 +57,13 @@ namespace Bhisi.Api.Controllers
             return pigmyScheme;
         }
 
+        private static string NormalizeInterestPostingMethod(string? method)
+        {
+            return string.Equals(method?.Trim(), "ProvisionToPayable", StringComparison.OrdinalIgnoreCase)
+                ? "ProvisionToPayable"
+                : "CapitalizeToPrincipal";
+        }
+
         // PUT: api/PigmySchemes/5
         [HttpPut("{id}")]
         [Authorize(Roles = "Admin,Manager,SuperAdmin,HeadOffice")]
@@ -71,6 +78,14 @@ namespace Bhisi.Api.Controllers
             if (existing == null)
             {
                 return NotFound(new { message = "पिग्मी योजना सापडली नाही." });
+            }
+
+            pigmyScheme.InterestPostingMethod = NormalizeInterestPostingMethod(pigmyScheme.InterestPostingMethod);
+
+            if (pigmyScheme.InterestPostingMethod == "ProvisionToPayable" &&
+                (!pigmyScheme.InterestPayableLedgerID.HasValue || pigmyScheme.InterestPayableLedgerID.Value <= 0))
+            {
+                return BadRequest(new { message = "व्याज पोस्टिंग पद्धत 'देणे व्याज तरतूद (Provision / Interest Payable)' निवडल्यास कृपया '३. पिग्मी देणे व्याज तरतूद खाते (Interest Payable GL)' मॅप करा." });
             }
 
             var ledgerCheck = await Helpers.PigmySettlementHelper.ValidatePigmySchemeMappingsAsync(_context, pigmyScheme);
@@ -104,6 +119,7 @@ namespace Bhisi.Api.Controllers
             existing.PenaltyInterestRate = pigmyScheme.PenaltyInterestRate;
             existing.InterestCalculationMethod = pigmyScheme.InterestCalculationMethod;
             existing.InterestPostingFrequency = pigmyScheme.InterestPostingFrequency;
+            existing.InterestPostingMethod = pigmyScheme.InterestPostingMethod;
 
             // Synchronize Slabs
             if (pigmyScheme.Slabs != null)
@@ -167,6 +183,14 @@ namespace Bhisi.Api.Controllers
         [Authorize(Roles = "Admin,Manager,SuperAdmin,HeadOffice")]
         public async Task<ActionResult<PigmyScheme>> PostPigmyScheme(PigmyScheme pigmyScheme)
         {
+            pigmyScheme.InterestPostingMethod = NormalizeInterestPostingMethod(pigmyScheme.InterestPostingMethod);
+
+            if (pigmyScheme.InterestPostingMethod == "ProvisionToPayable" &&
+                (!pigmyScheme.InterestPayableLedgerID.HasValue || pigmyScheme.InterestPayableLedgerID.Value <= 0))
+            {
+                return BadRequest(new { message = "व्याज पोस्टिंग पद्धत 'देणे व्याज तरतूद (Provision / Interest Payable)' निवडल्यास कृपया '३. पिग्मी देणे व्याज तरतूद खाते (Interest Payable GL)' मॅप करा." });
+            }
+
             var ledgerCheck = await Helpers.PigmySettlementHelper.ValidatePigmySchemeMappingsAsync(_context, pigmyScheme);
             if (!ledgerCheck.IsValid)
             {

@@ -53,6 +53,7 @@ interface RdScheme {
   schemeCode: string;
   schemeCodeNumeric?: number;
   interestRate: number;
+  interestPostingMethod?: string;
   durationMonths: number;
   installmentAmount: number;
   minimumInstallment?: number;
@@ -1040,7 +1041,7 @@ export default function RdAccountOpening({
                           <option value="">--- योजना निवडा ---</option>
                           {(Array.isArray(schemes) ? schemes : []).map((s, idx) => (
                             <option key={`scheme-${s.rdSchemeID ?? '0'}-${idx}`} value={s.rdSchemeID}>
-                              {s.schemeName} (कोड: {s.schemeCode || s.schemeCodeNumeric || 501})
+                              {s.schemeName} (कोड: {s.schemeCode || s.schemeCodeNumeric || 501}) [{s.interestPostingMethod === 'CapitalizeToPrincipal' ? 'मुद्दलात जमा' : 'देणे व्याज तरतूद'}]
                             </option>
                           ))}
                         </select>
@@ -1379,7 +1380,7 @@ export default function RdAccountOpening({
                       <div className="flex items-center justify-between p-2 text-[10px] text-slate-500 bg-slate-50/50">
                         <span>व्याजदर / पद्धत:</span>
                         <span className="font-semibold text-emerald-700">
-                          {formData.interestRate}% ({(Array.isArray(schemes) ? schemes : []).find(s => s.rdSchemeID === parseInt(String(formData.rdSchemeID), 10))?.interestMethod || 'Compound'})
+                          {formData.interestRate}% ({(Array.isArray(schemes) ? schemes : []).find(s => s.rdSchemeID === parseInt(String(formData.rdSchemeID), 10))?.interestMethod || 'Compound'} • {(Array.isArray(schemes) ? schemes : []).find(s => s.rdSchemeID === parseInt(String(formData.rdSchemeID), 10))?.interestPostingMethod === 'CapitalizeToPrincipal' ? 'मुद्दलात जमा' : 'देणे व्याज तरतूद'})
                         </span>
                       </div>
                       <div className="flex items-center justify-between p-2">

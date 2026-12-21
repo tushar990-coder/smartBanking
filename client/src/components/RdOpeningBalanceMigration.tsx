@@ -19,7 +19,9 @@ import {
   IndianRupee,
   Calendar,
   UserCheck,
-  BookOpen
+  BookOpen,
+  Upload,
+  Download
 } from 'lucide-react';
 import SearchableSelect from './SearchableSelect';
 import CustomerSearchSelect, { CustomerOption, CustomerSearchSelectHandle } from './common/CustomerSearchSelect';
@@ -41,6 +43,9 @@ interface RdScheme {
   prematurePenaltyRate?: number;
   interestMethod?: string;
   compoundingFrequency?: string;
+  interestPostingMethod?: string;
+  rdLiabilityLedgerID?: number | null;
+  interestPayableLedgerID?: number | null;
   rdLiabilityLedger?: { ledgerName: string };
   interestExpenseLedger?: { ledgerName: string };
   isActive?: boolean;
@@ -94,6 +99,39 @@ export default function RdOpeningBalanceMigration() {
   const formContainerRef = useRef<HTMLDivElement>(null);
   const customerSelectRef = useRef<CustomerSearchSelectHandle>(null);
   const installmentInputRef = useRef<HTMLInputElement>(null);
+  const importFileInputRef = useRef<HTMLInputElement>(null);
+  const [showImportModal, setShowImportModal] = useState(false);
+  const [importingExcel, setImportingExcel] = useState(false);
+  const [excelImportPreview, setExcelImportPreview] = useState<{
+    fileName: string;
+    rows: Array<{
+      rowNumber: number;
+      branchCodeOrName: string;
+      branchID?: number;
+      branchName: string;
+      customerCif: string;
+      customerID?: number;
+      customerName: string;
+      schemeCodeOrName: string;
+      rdSchemeID?: number;
+      schemeName: string;
+      postingMethod: string;
+      legacyAccountNumber: string;
+      passbookNo: string;
+      openingDate: string;
+      installmentAmount: number;
+      durationMonths: number;
+      interestRate: number;
+      totalPaidInstallments: number;
+      totalDepositedAmount: number;
+      legacyAccruedInt: number;
+      nomineeName: string;
+      nomineeRelation: string;
+      isValid: boolean;
+      error?: string;
+    }>;
+    schemeSummary: Array<{ schemeId: number; schemeName: string; count: number; totalDeposited: number; totalAccruedInt: number }>;
+  } | null>(null);
 
   const [formData, setFormData] = useState({
     branchID: resolveWriteBranchId(user),
@@ -622,6 +660,340 @@ export default function RdOpeningBalanceMigration() {
     XLSX.writeFile(wb, `RD_Opening_Balances_${new Date().toISOString().split('T')[0]}.xlsx`);
   };
 
+  const parseExcelImportDate = (val: any, fallback: string): string => {
+    if (val === undefined || val === null || val === '') return fallback;
+    if (val instanceof Date && !isNaN(val.getTime())) {
+      const y = val.getFullYear();
+      const m = String(val.getMonth() + 1).padStart(2, '0');
+      const d = String(val.getDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    }
+    if (typeof val === 'number' && val > 20000) {
+      const utcDays = Math.floor(val - 25569);
+      const dt = new Date(utcDays * 86400 * 1000);
+      if (!isNaN(dt.getTime())) {
+        return dt.toISOString().split('T')[0];
+      }
+    }
+    const str = String(val).trim();
+    if (/^\d{4}-\d{2}-\d{2}/.test(str)) return str.substring(0, 10);
+    const dmy = str.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})/);
+    if (dmy) {
+      const d = String(parseInt(dmy[1], 10)).padStart(2, '0');
+      const m = String(parseInt(dmy[2], 10)).padStart(2, '0');
+      let y = parseInt(dmy[3], 10);
+      if (y < 100) y += 2000;
+      return `${y}-${m}-${d}`;
+    }
+    return fallback;
+  };
+
+  const handleDownloadImportTemplate = () => {
+    const activeSchemes = (Array.isArray(schemes) ? schemes : []).filter((s: any) => s.isActive !== false);
+    const activeBranches = Array.isArray(branches) ? branches : [];
+    const s1 = activeSchemes[0];
+    const s2 = activeSchemes[1] || s1;
+    const b1 = activeBranches[0];
+    const defaultDate = getMaxOpeningDate();
+
+    const sampleRows = [
+      {
+        'शाखा (Branch - HO साठी)': b1 ? (b1 as any).branchName : 'मुख्य शाखा',
+        'खातेदार CIF (Customer CIF)': 'CIF000001',
+        'आरडी योजना (RD Scheme - अनिवार्य)': s1 ? `${s1.schemeCode} - ${s1.schemeName}` : '501 - आवर्ती ठेव',
+        'जुना खाते क्र. (Legacy A/c No)': 'RD-101',
+        'पासबुक क्र. (Passbook No)': 'PB-101',
+        'उघडल्याचा दिनांक (Opening Date)': defaultDate,
+        'मासिक हप्ता (Installment ₹)': 1000,
+        'कालावधी महिने (Duration)': s1?.durationMonths || 12,
+        'व्याजदर (Interest Rate %)': s1?.interestRate || 8,
+        'भरलेले हप्ते (Paid Installments)': 6,
+        'जमा मुद्दल शिल्लक (Deposited Amount ₹)': 6000,
+        'साचलेले जुने व्याज / तरतूद (Accrued Int ₹)': 0,
+        'वारसदार नाव (Nominee)': '',
+        'नाते (Relation)': ''
+      },
+      {
+        'शाखा (Branch - HO साठी)': b1 ? (b1 as any).branchName : 'मुख्य शाखा',
+        'खातेदार CIF (Customer CIF)': 'CIF000002',
+        'आरडी योजना (RD Scheme - अनिवार्य)': s2 ? `${s2.schemeCode} - ${s2.schemeName}` : '501 - आवर्ती ठेव',
+        'जुना खाते क्र. (Legacy A/c No)': 'RD-102',
+        'पासबुक क्र. (Passbook No)': 'PB-102',
+        'उघडल्याचा दिनांक (Opening Date)': defaultDate,
+        'मासिक हप्ता (Installment ₹)': 500,
+        'कालावधी महिने (Duration)': s2?.durationMonths || 24,
+        'व्याजदर (Interest Rate %)': s2?.interestRate || 8.5,
+        'भरलेले हप्ते (Paid Installments)': 12,
+        'जमा मुद्दल शिल्लक (Deposited Amount ₹)': 6000,
+        'साचलेले जुने व्याज / तरतूद (Accrued Int ₹)': 250,
+        'वारसदार नाव (Nominee)': '',
+        'नाते (Relation)': ''
+      }
+    ];
+
+    const wb = XLSX.utils.book_new();
+    const ws1 = XLSX.utils.json_to_sheet(sampleRows);
+    XLSX.utils.book_append_sheet(wb, ws1, 'RD_Opening_Import');
+
+    const refRows = [
+      ...activeSchemes.map((s: any) => ({
+        'प्रकार': 'आरडी योजना (RD Scheme)',
+        'ID': s.rdSchemeID,
+        'कोड (Code)': s.schemeCode,
+        'नाव (Name)': s.schemeName,
+        'व्याजदर (%)': s.interestRate,
+        'कालावधी (महिने)': s.durationMonths,
+        'व्याज पोस्टिंग पद्धत (Posting Method)': s.interestPostingMethod === 'CapitalizeToPrincipal' ? 'मुद्दलात जमा (Capitalize)' : 'देणे व्याज तरतूद (Provision)',
+        'एक्सेलमध्ये लिहिण्याचे नाव': `${s.schemeCode} - ${s.schemeName}`
+      })),
+      ...activeBranches.map((b: any) => ({
+        'प्रकार': 'शाखा (Branch)',
+        'ID': b.branchID,
+        'कोड (Code)': b.branchCode || String(b.branchID),
+        'नाव (Name)': b.branchName,
+        'व्याजदर (%)': '',
+        'कालावधी (महिने)': '',
+        'व्याज पोस्टिंग पद्धत (Posting Method)': '',
+        'एक्सेलमध्ये लिहिण्याचे नाव': b.branchName
+      }))
+    ];
+    const ws2 = XLSX.utils.json_to_sheet(refRows);
+    XLSX.utils.book_append_sheet(wb, ws2, 'Schemes_&_Branches_Reference');
+
+    XLSX.writeFile(wb, 'RD_MultiScheme_Opening_Template.xlsx');
+    setMessage('मल्टी-स्कीम आरडी एक्सेल टेम्पलेट डाउनलोड झाले!');
+    setIsSuccess(true);
+  };
+
+  const handleImportExcelFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = (evt) => {
+      try {
+        const bstr = evt.target?.result;
+        const wb = XLSX.read(bstr, { type: 'binary', cellDates: true });
+        const ws = wb.Sheets[wb.SheetNames[0]];
+        const rawRows: any[] = XLSX.utils.sheet_to_json(ws, { defval: '' });
+
+        if (!rawRows || rawRows.length === 0) {
+          setMessage('एक्सेल शीटमध्ये डेटा आढळला नाही.');
+          setIsSuccess(false);
+          return;
+        }
+
+        const activeSchemes = (Array.isArray(schemes) ? schemes : []).filter((s: any) => s.isActive !== false);
+        const branchList = Array.isArray(branches) ? branches : [];
+        const custList = Array.isArray(customers) ? customers : [];
+        const callerBrId = Number(formData.branchID || resolveWriteBranchId(user) || 1);
+
+        const existingLegacySet = new Set<string>();
+        (Array.isArray(migratedAccounts) ? migratedAccounts : []).forEach((m: any) => {
+          const bId = Number(m.branchID || 0);
+          const sId = Number(m.rdSchemeID || 0);
+          const leg = String(m.legacyAccountNumber || '').trim().toUpperCase();
+          if (bId > 0 && sId > 0 && leg) existingLegacySet.add(`${bId}|${sId}|${leg}`);
+        });
+        const fileLegacySet = new Set<string>();
+
+        const parsedRows = rawRows.map((row, idx) => {
+          const keys = Object.keys(row);
+          const pick = (re: RegExp) => {
+            const k = keys.find(key => re.test(key));
+            return k ? row[k] : '';
+          };
+
+          const rawBranch = String(pick(/शाखा|branch/i) || '').trim();
+          const rawCif = String(pick(/cif|member|खातेदार.*कोड|customer/i) || '').trim();
+          const rawScheme = String(pick(/योजना|scheme/i) || '').trim();
+          const rawLegacy = String(pick(/जुना|legacy|old/i) || '').trim();
+          const rawPassbook = String(pick(/पासबुक|passbook/i) || '').trim();
+          const rawOpDate = pick(/उघड|opening\s*date/i);
+          const rawInst = parseFloat(String(pick(/मासिक|हप्ता.*₹|installment\s*₹|installment\s*amount|^installment/i) || '0')) || 0;
+          const rawDur = parseInt(String(pick(/कालावधी|duration|महिने/i) || '0'), 10) || 0;
+          const rawRate = parseFloat(String(pick(/व्याजदर|interest\s*rate|rate/i) || '0')) || 0;
+          const rawPaidCount = parseInt(String(pick(/भरलेले|paid\s*installments|हप्ते\s*संख्या|paid\s*count/i) || '0'), 10) || 0;
+          const rawAccrued = parseFloat(String(pick(/साचलेले|तरतूद|accrued|payable|देणे\s*व्याज/i) || '0')) || 0;
+          const rawDeposited = parseFloat(String(pick(/^(?!.*(व्याज|accrued|payable|तरतूद)).*(जमा|मुद्दल|deposited|opening\s*balance)/i) || '0')) || 0;
+          const rawNominee = String(pick(/वारसदार|nominee/i) || '').trim();
+          const rawRelation = String(pick(/नाते|relation/i) || '').trim();
+
+          // Resolve Branch
+          const lowerBr = rawBranch.toLowerCase();
+          const matchedBranch = rawBranch
+            ? branchList.find((b: any) =>
+                (b.branchCode && String(b.branchCode).trim().toLowerCase() === lowerBr) ||
+                (b.branchName && String(b.branchName).trim().toLowerCase() === lowerBr) ||
+                String(b.branchID) === rawBranch
+              )
+            : branchList.find((b: any) => Number(b.branchID) === callerBrId);
+          const resolvedBranchId = matchedBranch?.branchID ?? (rawBranch ? undefined : callerBrId);
+
+          // Resolve Customer
+          const lowerCif = rawCif.toLowerCase();
+          const matchedCust = custList.find((c: any) =>
+            (c.cifNo && String(c.cifNo).trim().toLowerCase() === lowerCif) ||
+            (c.legacyCustomerNo && String(c.legacyCustomerNo).trim().toLowerCase() === lowerCif) ||
+            String(c.customerID) === rawCif
+          );
+
+          // Resolve Scheme STRICTLY (Never default to Scheme #1)
+          const lowerScheme = rawScheme.toLowerCase();
+          const prefixScheme = rawScheme.split(/[-–|:]/)[0].trim().toLowerCase();
+          const matchedScheme = rawScheme
+            ? activeSchemes.find((s: any) =>
+                (s.schemeCode && String(s.schemeCode).trim().toLowerCase() === lowerScheme) ||
+                (s.schemeName && String(s.schemeName).trim().toLowerCase() === lowerScheme) ||
+                String(s.rdSchemeID) === rawScheme ||
+                `${s.schemeCode} - ${s.schemeName}`.trim().toLowerCase() === lowerScheme ||
+                (s.schemeCode && String(s.schemeCode).trim().toLowerCase() === prefixScheme) ||
+                String(s.rdSchemeID) === prefixScheme
+              )
+            : undefined;
+
+          const opDateStr = parseExcelImportDate(rawOpDate, getMaxOpeningDate());
+          const durationMonths = rawDur > 0 ? rawDur : (matchedScheme?.durationMonths || 12);
+          const interestRate = rawRate > 0 ? rawRate : (matchedScheme?.interestRate || 0);
+          const depositedAmount = rawDeposited > 0 ? rawDeposited : (rawInst > 0 && rawPaidCount > 0 ? rawInst * rawPaidCount : 0);
+          const paidInstallments = rawPaidCount > 0 ? rawPaidCount : (rawInst > 0 && depositedAmount > 0 ? Math.floor(depositedAmount / rawInst) : 0);
+          const isProvisionScheme = matchedScheme?.interestPostingMethod !== 'CapitalizeToPrincipal';
+
+          let err: string | undefined;
+          if (!resolvedBranchId) err = `शाखा '${rawBranch}' सापडली नाही`;
+          else if (!isHOUser && resolvedBranchId !== callerBrId) err = `इतर शाखेचा (#${resolvedBranchId}) डेटा आयात करता येत नाही`;
+          else if (!rawCif) err = 'खातेदार CIF रिकामा आहे';
+          else if (custList.length > 0 && !matchedCust) err = `खातेदार '${rawCif}' सापडला नाही`;
+          else if (!rawScheme) err = 'आरडी योजना अनिवार्य आहे (Default घेतली जाणार नाही)';
+          else if (!matchedScheme) err = `आरडी योजना '${rawScheme}' सापडली नाही`;
+          else if (!matchedScheme.rdLiabilityLedgerID) err = `योजना '${matchedScheme.schemeName}' ला ठेव देयता लेजर मॅप नाही`;
+          else if ((rawAccrued > 0 || isProvisionScheme) && !matchedScheme.interestPayableLedgerID) {
+            err = `योजना '${matchedScheme.schemeName}' ला देणे व्याज तरतूद लेजर (Interest Payable GL) मॅप नाही`;
+          } else if (rawInst <= 0) err = 'मासिक हप्ता रक्कम 0 पेक्षा जास्त असणे आवश्यक आहे';
+          else if (rawAccrued < 0) err = 'साचलेले व्याज 0 पेक्षा कमी असू शकत नाही';
+          else if (depositedAmount < 0 || paidInstallments < 0) err = 'भरलेले हप्ते किंवा मुद्दल 0 पेक्षा कमी असू शकत नाही';
+          else if (rawLegacy && matchedScheme && resolvedBranchId) {
+            const legKey = `${resolvedBranchId}|${matchedScheme.rdSchemeID}|${rawLegacy.toUpperCase()}`;
+            if (existingLegacySet.has(legKey)) {
+              err = `जुना क्र. '${rawLegacy}' या शाखेत व योजनेत आधीच अस्तित्वात आहे`;
+            } else if (fileLegacySet.has(legKey)) {
+              err = `जुना क्र. '${rawLegacy}' या एक्सेल फाईलमध्ये दोनदा आला आहे`;
+            } else {
+              fileLegacySet.add(legKey);
+            }
+          }
+
+          return {
+            rowNumber: idx + 2,
+            branchCodeOrName: rawBranch,
+            branchID: resolvedBranchId,
+            branchName: matchedBranch?.branchName || (resolvedBranchId ? `शाखा #${resolvedBranchId}` : rawBranch || '-'),
+            customerCif: rawCif,
+            customerID: matchedCust?.customerID,
+            customerName: matchedCust ? `${matchedCust.firstName || ''} ${matchedCust.lastName || ''}`.trim() : rawCif || '-',
+            schemeCodeOrName: rawScheme,
+            rdSchemeID: matchedScheme?.rdSchemeID,
+            schemeName: matchedScheme?.schemeName || rawScheme || '(योजना नाही)',
+            postingMethod: matchedScheme?.interestPostingMethod === 'CapitalizeToPrincipal' ? 'CapitalizeToPrincipal' : 'ProvisionToPayable',
+            legacyAccountNumber: rawLegacy,
+            passbookNo: rawPassbook,
+            openingDate: opDateStr,
+            installmentAmount: rawInst,
+            durationMonths,
+            interestRate,
+            totalPaidInstallments: paidInstallments,
+            totalDepositedAmount: depositedAmount,
+            legacyAccruedInt: rawAccrued,
+            nomineeName: rawNominee,
+            nomineeRelation: rawRelation,
+            isValid: !err,
+            error: err
+          };
+        });
+
+        const summaryMap = new Map<number, { schemeId: number; schemeName: string; count: number; totalDeposited: number; totalAccruedInt: number }>();
+        parsedRows.filter(r => r.isValid && r.rdSchemeID).forEach(r => {
+          const sId = Number(r.rdSchemeID);
+          const cur = summaryMap.get(sId) || { schemeId: sId, schemeName: r.schemeName, count: 0, totalDeposited: 0, totalAccruedInt: 0 };
+          cur.count += 1;
+          cur.totalDeposited += Number(r.totalDepositedAmount || 0);
+          cur.totalAccruedInt += Number(r.legacyAccruedInt || 0);
+          summaryMap.set(sId, cur);
+        });
+
+        setExcelImportPreview({
+          fileName: file.name,
+          rows: parsedRows,
+          schemeSummary: Array.from(summaryMap.values()).sort((a, b) => a.schemeId - b.schemeId)
+        });
+        setShowImportModal(true);
+      } catch (err) {
+        console.error('RD opening Excel parse failed', err);
+        setMessage('एक्सेल फाईल वाचताना त्रुटी आली.');
+        setIsSuccess(false);
+      } finally {
+        if (importFileInputRef.current) importFileInputRef.current.value = '';
+      }
+    };
+    reader.readAsBinaryString(file);
+  };
+
+  const handleConfirmExcelImport = async () => {
+    if (!excelImportPreview) return;
+    const validRows = excelImportPreview.rows.filter(r => r.isValid);
+    if (validRows.length === 0) {
+      setMessage('आयात करण्यासाठी वैध नोंदी नाहीत.');
+      setIsSuccess(false);
+      return;
+    }
+    if (excelImportPreview.rows.some(r => !r.isValid)) {
+      setMessage('कृपया प्रथम एक्सेलमधील सर्व त्रुटी दुरुस्त करून पुन्हा अपलोड करा.');
+      setIsSuccess(false);
+      return;
+    }
+
+    setImportingExcel(true);
+    try {
+      const payload = {
+        branchID: Number(formData.branchID || 1),
+        rows: validRows.map(r => ({
+          rowNumber: r.rowNumber,
+          branchID: r.branchID || null,
+          branchCodeOrName: r.branchCodeOrName || null,
+          customerID: r.customerID || null,
+          customerCif: r.customerCif,
+          rdSchemeID: r.rdSchemeID || null,
+          schemeCodeOrName: r.schemeCodeOrName,
+          legacyAccountNumber: r.legacyAccountNumber || null,
+          passbookNo: r.passbookNo || null,
+          openingDate: r.openingDate,
+          installmentAmount: r.installmentAmount,
+          durationMonths: r.durationMonths,
+          interestRate: r.interestRate,
+          totalPaidInstallments: r.totalPaidInstallments,
+          totalDepositedAmount: r.totalDepositedAmount,
+          legacyAccruedInt: r.legacyAccruedInt || 0,
+          nomineeName: r.nomineeName || null,
+          nomineeRelation: r.nomineeRelation || null
+        }))
+      };
+
+      const res = await api.post('/RdAccounts/Import', payload);
+      setMessage(res.data?.message || 'आरडी खाती यशस्वीरीत्या आयात झाली!');
+      setIsSuccess(true);
+      setShowImportModal(false);
+      setExcelImportPreview(null);
+      await fetchMigratedAccounts();
+      fetchNextAccountNo(formData.branchID || 1, formData.rdSchemeID);
+    } catch (err: any) {
+      const msg = err.response?.data?.message || err.response?.data || 'एक्सेल आयात करताना त्रुटी आली.';
+      setMessage(msg);
+      setIsSuccess(false);
+    } finally {
+      setImportingExcel(false);
+    }
+  };
+
   const formatDateDisplay = (raw?: string | null) => {
     if (!raw) return '-';
     const s = String(raw).trim().split('T')[0];
@@ -734,6 +1106,35 @@ export default function RdOpeningBalanceMigration() {
 
           <button
             type="button"
+            onClick={handleDownloadImportTemplate}
+            disabled={obLock.isLocked}
+            className="px-2.5 py-1.5 bg-white/90 hover:bg-amber-50 text-[#5A1A14] border border-amber-300/90 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs disabled:opacity-50"
+            title="मल्टी-स्कीम आरडी एक्सेल टेम्पलेट डाउनलोड करा"
+          >
+            <Download className="w-3.5 h-3.5 text-[#B44814]" />
+            <span>📥 एक्सेल टेम्पलेट</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => importFileInputRef.current?.click()}
+            disabled={obLock.isLocked}
+            className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs disabled:opacity-50"
+            title="एकापेक्षा जास्त आरडी योजनांची व शाखांची खाती एक्सेलमधून आयात करा"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span>📤 मल्टी-स्कीम एक्सेल आयात</span>
+          </button>
+          <input
+            type="file"
+            ref={importFileInputRef}
+            onChange={handleImportExcelFile}
+            accept=".xlsx, .xls, .csv"
+            className="hidden"
+          />
+
+          <button
+            type="button"
             onClick={() => resetForm()}
             className="px-2.5 py-1.5 bg-white/90 hover:bg-amber-50 text-[#5A1A14] border border-amber-300/90 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
             title="नवीन फॉर्म रिकामा करा"
@@ -824,7 +1225,7 @@ export default function RdOpeningBalanceMigration() {
                   <option value="">-- योजना निवडा --</option>
                   {schemes.map((s) => (
                     <option key={s.rdSchemeID} value={s.rdSchemeID}>
-                      {s.schemeName} ({s.interestRate}%)
+                      {s.schemeName} ({s.interestRate}% • {s.interestPostingMethod === 'CapitalizeToPrincipal' ? 'मुद्दलात जमा' : 'देणे व्याज तरतूद'})
                     </option>
                   ))}
                 </select>
@@ -972,6 +1373,9 @@ export default function RdOpeningBalanceMigration() {
                   onChange={handleChange}
                   className={`${inputClass} font-mono`}
                 />
+                <span className="text-[9.5px] text-amber-800 font-medium block mt-0.5">
+                  देणे आवर्ती ठेव व्याज (Interest Payable GL) मध्ये स्वतंत्र नोंद होऊन क्लोजरला आपोआप समायोजित होईल.
+                </span>
               </div>
 
               <div>
@@ -1460,6 +1864,131 @@ export default function RdOpeningBalanceMigration() {
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>{loading ? 'हटवत आहे...' : 'होय, डिलीट करा (Delete)'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MULTI-SCHEME & MULTI-BRANCH RD EXCEL IMPORT PREVIEW MODAL */}
+      {showImportModal && excelImportPreview && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center z-[80] p-2 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-md shadow-2xl border border-gray-300 max-w-[97vw] xl:max-w-[1480px] w-full max-h-[92vh] flex flex-col overflow-hidden">
+            <div className="bg-emerald-700 text-white px-4 py-2.5 flex justify-between items-center shrink-0">
+              <div className="flex items-center gap-2">
+                <FileSpreadsheet className="w-5 h-5" />
+                <h2 className="text-sm font-bold">
+                  मल्टी-स्कीम आरडी आरंभिक शिल्लक एक्सेल आयात ({excelImportPreview.fileName})
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => { setShowImportModal(false); setExcelImportPreview(null); }}
+                className="text-white/80 hover:text-white p-1 rounded cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-3 bg-slate-50 border-b border-gray-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="px-2 py-0.5 rounded bg-white border border-gray-300 font-bold">
+                  एकूण ओळी: {excelImportPreview.rows.length}
+                </span>
+                <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 border border-emerald-300 font-bold">
+                  ✓ वैध: {excelImportPreview.rows.filter(r => r.isValid).length}
+                </span>
+                {excelImportPreview.rows.some(r => !r.isValid) && (
+                  <span className="px-2 py-0.5 rounded bg-red-100 text-red-900 border border-red-300 font-bold">
+                    ✕ अवैध: {excelImportPreview.rows.filter(r => !r.isValid).length}
+                  </span>
+                )}
+              </div>
+
+              {excelImportPreview.schemeSummary.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {excelImportPreview.schemeSummary.map(ss => (
+                    <span key={`rd-imp-ss-${ss.schemeId}`} className="px-2 py-0.5 rounded bg-orange-50 text-[#5A1A14] border border-amber-200 font-bold">
+                      {ss.schemeName}: {ss.count} खाती (मुद्दल: ₹{ss.totalDeposited.toLocaleString('en-IN')}
+                      {ss.totalAccruedInt > 0 ? ` | साचलेले व्याज: ₹${ss.totalAccruedInt.toLocaleString('en-IN')}` : ''})
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="flex-1 overflow-auto p-2 bg-slate-100">
+              <table className="w-full text-left border-collapse text-[11px] bg-white border border-gray-200 leading-tight">
+                <thead className="bg-[#5A1A14] sticky top-0 text-amber-50 font-bold border-b border-amber-400/30">
+                  <tr>
+                    <th className="p-1.5 border-r border-amber-400/25 text-center whitespace-nowrap">ओळ</th>
+                    <th className="p-1.5 border-r border-amber-400/25 whitespace-nowrap">शाखा</th>
+                    <th className="p-1.5 border-r border-amber-400/25 whitespace-nowrap">खातेदार (CIF)</th>
+                    <th className="p-1.5 border-r border-amber-400/25 whitespace-nowrap">आरडी योजना</th>
+                    <th className="p-1.5 border-r border-amber-400/25 whitespace-nowrap">जुना क्र.</th>
+                    <th className="p-1.5 border-r border-amber-400/25 text-right whitespace-nowrap">हप्ता (₹)</th>
+                    <th className="p-1.5 border-r border-amber-400/25 text-center whitespace-nowrap">भरलेले हप्ते</th>
+                    <th className="p-1.5 border-r border-amber-400/25 text-right whitespace-nowrap">जमा मुद्दल (₹)</th>
+                    <th className="p-1.5 border-r border-amber-400/25 text-right whitespace-nowrap">साचलेले व्याज (₹)</th>
+                    <th className="p-1.5 whitespace-nowrap">स्थिती / त्रुटी</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-amber-100">
+                  {excelImportPreview.rows.map((r) => (
+                    <tr key={`rd-imp-row-${r.rowNumber}`} className={r.isValid ? 'hover:bg-emerald-50/40' : 'bg-red-50'}>
+                      <td className="p-1.5 border-r border-gray-200 text-center font-mono align-middle">{r.rowNumber}</td>
+                      <td className="p-1.5 border-r border-gray-200 align-middle whitespace-nowrap">{r.branchName}</td>
+                      <td className="p-1.5 border-r border-gray-200 align-middle">
+                        <div className="font-bold text-gray-900">{r.customerName}</div>
+                        <div className="text-[10px] font-mono text-gray-500">{r.customerCif}</div>
+                      </td>
+                      <td className="p-1.5 border-r border-gray-200 align-middle">
+                        <div className="font-bold text-[#7C2418]">{r.schemeName}</div>
+                        <span className={`inline-block text-[9px] px-1 rounded border font-bold ${
+                          r.postingMethod === 'CapitalizeToPrincipal'
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                            : 'bg-amber-50 text-amber-900 border-amber-300'
+                        }`}>
+                          {r.postingMethod === 'CapitalizeToPrincipal' ? 'मुद्दलात जमा' : 'देणे व्याज तरतूद'}
+                        </span>
+                      </td>
+                      <td className="p-1.5 border-r border-gray-200 font-mono align-middle">{r.legacyAccountNumber || '-'}</td>
+                      <td className="p-1.5 border-r border-gray-200 text-right font-mono align-middle">₹{r.installmentAmount.toLocaleString('en-IN')}</td>
+                      <td className="p-1.5 border-r border-gray-200 text-center font-mono align-middle">{r.totalPaidInstallments}/{r.durationMonths}</td>
+                      <td className="p-1.5 border-r border-gray-200 text-right font-mono font-bold text-emerald-700 align-middle">
+                        ₹{r.totalDepositedAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                      </td>
+                      <td className="p-1.5 border-r border-gray-200 text-right font-mono font-bold text-amber-800 align-middle">
+                        {r.legacyAccruedInt > 0 ? `₹${r.legacyAccruedInt.toLocaleString('en-IN', { minimumFractionDigits: 2 })}` : '-'}
+                      </td>
+                      <td className="p-1.5 align-middle">
+                        {r.isValid ? (
+                          <span className="px-1.5 py-0.5 bg-emerald-100 text-emerald-800 rounded font-bold">✓ वैध</span>
+                        ) : (
+                          <span className="text-red-700 font-bold">❌ {r.error}</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="p-3 bg-white border-t border-gray-200 flex justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => { setShowImportModal(false); setExcelImportPreview(null); }}
+                className="px-4 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded text-xs font-bold cursor-pointer"
+              >
+                रद्द करा
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmExcelImport}
+                disabled={importingExcel || excelImportPreview.rows.some(r => !r.isValid) || excelImportPreview.rows.length === 0}
+                className="px-5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-xs font-bold disabled:opacity-50 cursor-pointer"
+              >
+                {importingExcel ? 'आयात सुरू आहे...' : `सर्व ${excelImportPreview.rows.filter(r => r.isValid).length} खाती आयात करा`}
               </button>
             </div>
           </div>

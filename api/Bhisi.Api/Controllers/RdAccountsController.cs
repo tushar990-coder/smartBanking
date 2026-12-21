@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Bhisi.Api.Data;
 using Bhisi.Api.Models;
 using Bhisi.Api.Helpers;
@@ -997,6 +998,479 @@ namespace Bhisi.Api.Controllers
             }
 
             return Ok(account);
+        }
+
+        public class RdOpeningImportRowDto
+        {
+            public int RowNumber { get; set; }
+            public int? BranchID { get; set; }
+            public string? BranchCodeOrName { get; set; }
+            public int? CustomerID { get; set; }
+            public string? CustomerCif { get; set; }
+            public int? RdSchemeID { get; set; }
+            public string? SchemeCodeOrName { get; set; }
+            public string? LegacyAccountNumber { get; set; }
+            public string? PassbookNo { get; set; }
+            public DateTime? OpeningDate { get; set; }
+            public decimal InstallmentAmount { get; set; }
+            public int? DurationMonths { get; set; }
+            public decimal? InterestRate { get; set; }
+            public int? TotalPaidInstallments { get; set; }
+            public decimal? TotalDepositedAmount { get; set; }
+            public decimal LegacyAccruedInt { get; set; } = 0m;
+            public DateTime? MaturityDate { get; set; }
+            public decimal? MaturityAmount { get; set; }
+            public string? NomineeName { get; set; }
+            public string? NomineeRelation { get; set; }
+            public string? Remarks { get; set; }
+        }
+
+        public class RdOpeningImportRequestDto
+        {
+            public int BranchID { get; set; } = 1;
+            public List<RdOpeningImportRowDto> Rows { get; set; } = new List<RdOpeningImportRowDto>();
+        }
+
+        // POST: api/RdAccounts/Import
+        [HttpPost("Import")]
+        [Authorize]
+        public async Task<IActionResult> ImportRdOpeningBalances([FromBody] RdOpeningImportRequestDto request)
+        {
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null)
+            {
+                return Conflict(new { message = lockError });
+            }
+
+            if (request == null || request.Rows == null || request.Rows.Count == 0)
+            {
+                return BadRequest(new { message = "आयात करण्यासाठी एक्सेलमध्ये किमान एक नोंद असणे आवश्यक आहे." });
+            }
+
+            bool isHo = User?.Identity?.IsAuthenticated == true && User.IsHeadOfficeAdmin();
+            int callerBranchId = User?.Identity?.IsAuthenticated == true
+                ? User.ResolveRequiredBranchId(request.BranchID > 0 ? request.BranchID : null)
+                : (request.BranchID > 0 ? request.BranchID : 1);
+
+            var allBranches = await _context.Branches.AsNoTracking().Where(b => b.IsActive).ToListAsync();
+            var allSchemes = await _context.RdSchemes.AsNoTracking().Where(s => s.IsActive).ToListAsync();
+            if (!allSchemes.Any())
+            {
+                return BadRequest(new { message = "सिस्टीममध्ये कोणतीही सक्रिय आरडी योजना उपलब्ध नाही." });
+            }
+
+            var allCustomers = await _context.Customers.AsNoTracking().Where(c => !c.IsDeleted).ToListAsync();
+            var memberToCustomerId = await _context.Members
+                .AsNoTracking()
+                .Where(m => m.CustomerID.HasValue && m.CustomerID.Value > 0)
+                .Select(m => new { m.MemberCode, m.LegacyMemberNo, CustomerID = m.CustomerID!.Value })
+                .ToListAsync();
+
+            var existingLegacyRows = await _context.RdAccounts
+                .AsNoTracking()
+                .Where(a => a.LegacyAccountNumber != null && a.LegacyAccountNumber != "")
+                .Select(a => new { a.BranchID, a.RdSchemeID, a.LegacyAccountNumber })
+                .ToListAsync();
+
+            var usedLegacyByBranchScheme = new HashSet<(int BranchId, int SchemeId, string LegacyNo)>();
+            foreach (var ex in existingLegacyRows)
+            {
+                if (!string.IsNullOrWhiteSpace(ex.LegacyAccountNumber))
+                {
+                    usedLegacyByBranchScheme.Add((ex.BranchID, ex.RdSchemeID, ex.LegacyAccountNumber.Trim().ToUpperInvariant()));
+                }
+            }
+
+            int initialFyId = await Helpers.BranchLedgerBalanceHelper.GetInitialFinancialYearIdAsync(_context);
+            DateTime initialFyStart = initialFyId > 0
+                ? await _context.FinancialYears.AsNoTracking()
+                    .Where(fy => fy.FinancialYearID == initialFyId)
+                    .Select(fy => fy.StartDate.Date)
+                    .FirstOrDefaultAsync()
+                : default;
+            DateTime maxOpeningDate = initialFyStart != default ? initialFyStart.AddDays(-1) : DateTime.Today;
+
+            int? ResolveBranch(RdOpeningImportRowDto row)
+            {
+                if (row.BranchID.HasValue && row.BranchID.Value > 0)
+                {
+                    return allBranches.Any(b => b.BranchID == row.BranchID.Value) ? row.BranchID.Value : null;
+                }
+                if (!string.IsNullOrWhiteSpace(row.BranchCodeOrName))
+                {
+                    string key = row.BranchCodeOrName.Trim();
+                    string prefix = key.Split(new[] { '-', '|', ':' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Trim() ?? "";
+                    var matched = allBranches.FirstOrDefault(b =>
+                        (!string.IsNullOrWhiteSpace(b.BranchCode) && b.BranchCode.Trim().Equals(key, StringComparison.OrdinalIgnoreCase)) ||
+                        (!string.IsNullOrWhiteSpace(b.BranchName) && b.BranchName.Trim().Equals(key, StringComparison.OrdinalIgnoreCase)) ||
+                        b.BranchID.ToString() == key ||
+                        (!string.IsNullOrWhiteSpace(b.BranchCode) && b.BranchCode.Trim().Equals(prefix, StringComparison.OrdinalIgnoreCase)) ||
+                        (!string.IsNullOrWhiteSpace(b.BranchName) && key.Contains(b.BranchName.Trim(), StringComparison.OrdinalIgnoreCase)));
+                    return matched?.BranchID;
+                }
+                return callerBranchId;
+            }
+
+            Customer? ResolveCustomer(RdOpeningImportRowDto row)
+            {
+                if (row.CustomerID.HasValue && row.CustomerID.Value > 0)
+                {
+                    return allCustomers.FirstOrDefault(c => c.CustomerID == row.CustomerID.Value);
+                }
+                if (string.IsNullOrWhiteSpace(row.CustomerCif)) return null;
+                string key = row.CustomerCif.Trim();
+                var cust = allCustomers.FirstOrDefault(c =>
+                    (!string.IsNullOrWhiteSpace(c.CIFNo) && c.CIFNo.Trim().Equals(key, StringComparison.OrdinalIgnoreCase)) ||
+                    (!string.IsNullOrWhiteSpace(c.LegacyCustomerNo) && c.LegacyCustomerNo.Trim().Equals(key, StringComparison.OrdinalIgnoreCase)));
+                if (cust != null) return cust;
+
+                var mLink = memberToCustomerId.FirstOrDefault(m =>
+                    (!string.IsNullOrWhiteSpace(m.MemberCode) && m.MemberCode.Trim().Equals(key, StringComparison.OrdinalIgnoreCase)) ||
+                    (!string.IsNullOrWhiteSpace(m.LegacyMemberNo) && m.LegacyMemberNo.Trim().Equals(key, StringComparison.OrdinalIgnoreCase)));
+                return mLink != null ? allCustomers.FirstOrDefault(c => c.CustomerID == mLink.CustomerID) : null;
+            }
+
+            RdScheme? ResolveScheme(RdOpeningImportRowDto row)
+            {
+                if (row.RdSchemeID.HasValue && row.RdSchemeID.Value > 0)
+                {
+                    return allSchemes.FirstOrDefault(s => s.RdSchemeID == row.RdSchemeID.Value);
+                }
+                if (string.IsNullOrWhiteSpace(row.SchemeCodeOrName))
+                {
+                    return null; // NEVER default to Scheme #1 when scheme is omitted
+                }
+                string clean = row.SchemeCodeOrName.Trim();
+                var exact = allSchemes.FirstOrDefault(s =>
+                    (!string.IsNullOrWhiteSpace(s.SchemeCode) && s.SchemeCode.Trim().Equals(clean, StringComparison.OrdinalIgnoreCase)) ||
+                    s.SchemeName.Trim().Equals(clean, StringComparison.OrdinalIgnoreCase) ||
+                    s.RdSchemeID.ToString() == clean ||
+                    s.SchemeCodeNumeric.ToString() == clean ||
+                    $"{s.SchemeCode} - {s.SchemeName}".Trim().Equals(clean, StringComparison.OrdinalIgnoreCase));
+                if (exact != null) return exact;
+
+                string prefix = clean.Split(new[] { '-', '|', ':' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Trim() ?? "";
+                return allSchemes.FirstOrDefault(s =>
+                    (!string.IsNullOrWhiteSpace(s.SchemeCode) && s.SchemeCode.Trim().Equals(prefix, StringComparison.OrdinalIgnoreCase)) ||
+                    s.RdSchemeID.ToString() == prefix ||
+                    s.SchemeCodeNumeric.ToString() == prefix ||
+                    clean.Contains(s.SchemeName.Trim(), StringComparison.OrdinalIgnoreCase));
+            }
+
+            static decimal ComputeExpectedMaturity(decimal installment, int months, decimal rate, string? method)
+            {
+                if (installment <= 0m || months <= 0) return 0m;
+                bool isSimpleOrFlat =
+                    method?.Contains("Simple", StringComparison.OrdinalIgnoreCase) == true ||
+                    method?.Contains("Flat", StringComparison.OrdinalIgnoreCase) == true;
+                if (isSimpleOrFlat)
+                {
+                    decimal totalDep = installment * months;
+                    decimal si = totalDep * (months + 1) / 2m * (rate / 1200m);
+                    return Math.Round(totalDep + si, 0, MidpointRounding.AwayFromZero);
+                }
+                double r = (double)rate;
+                double p = (double)installment;
+                double totalMat = 0d;
+                for (int k = 1; k <= months; k++)
+                {
+                    totalMat += p * Math.Pow(1.0 + (r / 400.0), k / 3.0);
+                }
+                return Math.Round((decimal)totalMat, 0, MidpointRounding.AwayFromZero);
+            }
+
+            var validationErrors = new List<string>();
+            var validatedEntries = new List<(
+                RdOpeningImportRowDto Row,
+                int BranchId,
+                Customer Cust,
+                RdScheme Scheme,
+                DateTime OpeningDate,
+                int DurationMonths,
+                decimal InterestRate,
+                int PaidInstallments,
+                decimal DepositedAmount,
+                decimal AccruedInt,
+                DateTime MaturityDate,
+                decimal MaturityAmount)>();
+
+            for (int idx = 0; idx < request.Rows.Count; idx++)
+            {
+                var row = request.Rows[idx];
+                int rowNum = row.RowNumber > 0 ? row.RowNumber : (idx + 2);
+
+                int? branchId = ResolveBranch(row);
+                if (!branchId.HasValue || branchId.Value <= 0)
+                {
+                    validationErrors.Add($"ओळ {rowNum}: शाखा सापडली नाही ('{row.BranchCodeOrName ?? row.BranchID?.ToString() ?? "-"}').");
+                    continue;
+                }
+                if (!isHo && branchId.Value != callerBranchId)
+                {
+                    validationErrors.Add($"ओळ {rowNum}: तुम्हाला इतर शाखेचा (शाखा #{branchId.Value}) डेटा आयात करण्याचा अधिकार नाही.");
+                    continue;
+                }
+
+                var cust = ResolveCustomer(row);
+                if (cust == null)
+                {
+                    validationErrors.Add($"ओळ {rowNum}: खातेदार सापडला नाही (CIF/ID: '{row.CustomerCif ?? row.CustomerID?.ToString() ?? "-"}').");
+                    continue;
+                }
+                if (!string.Equals(cust.Status, "Active", StringComparison.OrdinalIgnoreCase))
+                {
+                    validationErrors.Add($"ओळ {rowNum}: खातेदार '{cust.CIFNo}' चे स्टेटस '{cust.Status}' असल्याने RD खाते आयात करता येत नाही.");
+                    continue;
+                }
+
+                var scheme = ResolveScheme(row);
+                if (scheme == null)
+                {
+                    validationErrors.Add($"ओळ {rowNum}: आरडी योजना अनिवार्य आहे किंवा सापडली नाही ('{row.SchemeCodeOrName ?? row.RdSchemeID?.ToString() ?? "रिकामी"}').");
+                    continue;
+                }
+                if (!scheme.RdLiabilityLedgerID.HasValue || scheme.RdLiabilityLedgerID.Value <= 0)
+                {
+                    validationErrors.Add($"ओळ {rowNum}: आरडी योजना '{scheme.SchemeName}' ला ठेव देयता लेजर (RD Liability GL) मॅप केलेले नाही.");
+                    continue;
+                }
+
+                bool isProvisionScheme = string.Equals(scheme.InterestPostingMethod?.Trim(), "ProvisionToPayable", StringComparison.OrdinalIgnoreCase);
+                if ((row.LegacyAccruedInt > 0m || isProvisionScheme) &&
+                    (!scheme.InterestPayableLedgerID.HasValue || scheme.InterestPayableLedgerID.Value <= 0))
+                {
+                    validationErrors.Add($"ओळ {rowNum}: आरडी योजना '{scheme.SchemeName}' ला देणे व्याज तरतूद लेजर (Interest Payable GL) मॅप केलेले नाही.");
+                    continue;
+                }
+
+                if (row.InstallmentAmount <= 0m)
+                {
+                    validationErrors.Add($"ओळ {rowNum}: मासिक हप्ता रक्कम ₹० पेक्षा जास्त असणे आवश्यक आहे.");
+                    continue;
+                }
+                if (row.LegacyAccruedInt < 0m)
+                {
+                    validationErrors.Add($"ओळ {rowNum}: साचलेले जुने व्याज (Accrued Int) शून्यापेक्षा कमी असू शकत नाही.");
+                    continue;
+                }
+                if ((row.TotalDepositedAmount ?? 0m) < 0m || (row.TotalPaidInstallments ?? 0) < 0)
+                {
+                    validationErrors.Add($"ओळ {rowNum}: भरलेले हप्ते किंवा जमा रक्कम शून्यापेक्षा कमी असू शकत नाही.");
+                    continue;
+                }
+
+                if (!string.IsNullOrWhiteSpace(row.LegacyAccountNumber))
+                {
+                    var legKey = (branchId.Value, scheme.RdSchemeID, row.LegacyAccountNumber.Trim().ToUpperInvariant());
+                    if (usedLegacyByBranchScheme.Contains(legKey))
+                    {
+                        validationErrors.Add($"ओळ {rowNum}: जुना खाते क्र. '{row.LegacyAccountNumber}' शाखा #{branchId.Value} व योजना '{scheme.SchemeName}' मध्ये आधीच नोंदवला आहे.");
+                        continue;
+                    }
+                    usedLegacyByBranchScheme.Add(legKey);
+                }
+
+                int durationMonths = (row.DurationMonths ?? 0) > 0
+                    ? row.DurationMonths!.Value
+                    : (scheme.DurationMonths > 0 ? scheme.DurationMonths : 12);
+                decimal interestRate = (row.InterestRate ?? 0m) > 0m ? row.InterestRate!.Value : scheme.InterestRate;
+                DateTime openingDate = row.OpeningDate?.Date ?? maxOpeningDate;
+
+                int paidInstallments;
+                decimal depositedAmount;
+                if (row.TotalDepositedAmount.HasValue && row.TotalDepositedAmount.Value > 0m)
+                {
+                    depositedAmount = Math.Round(row.TotalDepositedAmount.Value, 2, MidpointRounding.AwayFromZero);
+                    paidInstallments = (row.TotalPaidInstallments.HasValue && row.TotalPaidInstallments.Value > 0)
+                        ? row.TotalPaidInstallments.Value
+                        : (int)Math.Floor(depositedAmount / row.InstallmentAmount);
+                }
+                else
+                {
+                    paidInstallments = Math.Max(0, row.TotalPaidInstallments ?? 0);
+                    depositedAmount = Math.Round(row.InstallmentAmount * paidInstallments, 2, MidpointRounding.AwayFromZero);
+                }
+
+                decimal accruedInt = Math.Round(row.LegacyAccruedInt, 2, MidpointRounding.AwayFromZero);
+                DateTime maturityDate = row.MaturityDate?.Date ?? openingDate.AddMonths(durationMonths);
+                decimal maturityAmount = (row.MaturityAmount.HasValue && row.MaturityAmount.Value > 0m)
+                    ? Math.Round(row.MaturityAmount.Value, 2, MidpointRounding.AwayFromZero)
+                    : ComputeExpectedMaturity(row.InstallmentAmount, durationMonths, interestRate, scheme.InterestMethod);
+
+                validatedEntries.Add((row, branchId.Value, cust, scheme, openingDate, durationMonths, interestRate, paidInstallments, depositedAmount, accruedInt, maturityDate, maturityAmount));
+            }
+
+            if (validationErrors.Any())
+            {
+                return BadRequest(new
+                {
+                    message = $"एक्सेल डेटा पडताळणीत {validationErrors.Count} त्रुटी आढळल्या; कोणतीही नोंद सेव्ह केली नाही.",
+                    errors = validationErrors
+                });
+            }
+
+            int userId = User?.Identity?.IsAuthenticated == true && User.GetUserId() > 0 ? User.GetUserId() : 1;
+            IDbContextTransaction? transaction = _context.Database.IsRelational()
+                ? await _context.Database.BeginTransactionAsync()
+                : null;
+            try
+            {
+                var summaryByScheme = new Dictionary<int, (string SchemeName, int Count, decimal Deposited, decimal Accrued)>();
+
+                foreach (var item in validatedEntries)
+                {
+                    string rawNext = await GenerateNextRdAccountNo(item.BranchId, item.Scheme.RdSchemeID, incrementSequence: true);
+                    string formattedAccNo = LuhnHelper.Format14Digit(rawNext);
+                    int fyId = (await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(_context, item.OpeningDate, null, User))?.FinancialYearID ?? 1;
+                    string? cleanLegacy = string.IsNullOrWhiteSpace(item.Row.LegacyAccountNumber) ? null : item.Row.LegacyAccountNumber.Trim();
+
+                    var rdAccount = new RdAccount
+                    {
+                        BranchID = item.BranchId,
+                        FinancialYearID = fyId,
+                        CustomerID = item.Cust.CustomerID,
+                        RdSchemeID = item.Scheme.RdSchemeID,
+                        AccountNo = formattedAccNo,
+                        LegacyAccountNumber = cleanLegacy,
+                        PassbookNo = string.IsNullOrWhiteSpace(item.Row.PassbookNo) ? null : item.Row.PassbookNo.Trim(),
+                        AccountType = "Single",
+                        OpeningDate = item.OpeningDate,
+                        InstallmentAmount = item.Row.InstallmentAmount,
+                        DurationMonths = item.DurationMonths,
+                        InterestRate = item.InterestRate,
+                        MaturityDate = item.MaturityDate,
+                        MaturityAmount = item.MaturityAmount,
+                        TotalPaidInstallments = item.PaidInstallments,
+                        TotalDepositedAmount = item.DepositedAmount,
+                        LegacyAccruedInt = item.AccruedInt,
+                        CumulativeInterestAccrued = item.AccruedInt,
+                        NomineeName = string.IsNullOrWhiteSpace(item.Row.NomineeName) ? null : item.Row.NomineeName.Trim(),
+                        NomineeRelation = string.IsNullOrWhiteSpace(item.Row.NomineeRelation) ? null : item.Row.NomineeRelation.Trim(),
+                        IsLegacyAccount = true,
+                        Status = "Active",
+                        CreatedBy = userId,
+                        CreatedDate = DateTime.Now
+                    };
+
+                    _context.RdAccounts.Add(rdAccount);
+                    await _context.SaveChangesAsync();
+
+                    var openingVoucherNo = $"JV-RD-OP-{formattedAccNo}";
+                    var opVoucher = await _context.Vouchers.FirstOrDefaultAsync(v => v.VoucherNo == openingVoucherNo);
+                    if (opVoucher == null)
+                    {
+                        opVoucher = new Voucher
+                        {
+                            BranchID = item.BranchId,
+                            VoucherNo = openingVoucherNo,
+                            VoucherDate = item.OpeningDate,
+                            VoucherType = "Journal",
+                            TotalAmount = item.DepositedAmount,
+                            Narration = $"आवर्ती ठेव आरंभिक शिल्लक स्थलांतर (RD Opening Excel Import): {formattedAccNo}",
+                            Status = "Approved",
+                            ApprovedBy = userId,
+                            ApprovedOn = DateTime.Now,
+                            CreatedBy = userId,
+                            CreatedOn = DateTime.Now
+                        };
+                        _context.Vouchers.Add(opVoucher);
+                        await _context.SaveChangesAsync();
+                    }
+
+                    _context.RdTransactions.Add(new RdTransaction
+                    {
+                        BranchID = item.BranchId,
+                        RdAccountID = rdAccount.RdAccountID,
+                        VoucherID = opVoucher.VoucherID,
+                        TransactionDate = item.OpeningDate,
+                        TransactionType = "Installment",
+                        InstallmentNo = item.PaidInstallments,
+                        DebitCredit = "Cr",
+                        PrincipalAmount = item.DepositedAmount,
+                        PenaltyAmount = 0m,
+                        InterestAmount = 0m,
+                        BalanceAfterTxn = item.DepositedAmount,
+                        Narration = $"मायग्रेटेड आरडी खाते सुरुवाती शिल्लक (Excel Import): {formattedAccNo}",
+                        CreatedBy = userId
+                    });
+
+                    if (item.AccruedInt > 0m)
+                    {
+                        // Keep exact phrase "मायग्रेटेड आरडी संचित व्याज" so RdClosureSettlementHelper excludes it from nonMigrationCr (no double counting!)
+                        _context.RdTransactions.Add(new RdTransaction
+                        {
+                            BranchID = item.BranchId,
+                            RdAccountID = rdAccount.RdAccountID,
+                            VoucherID = opVoucher.VoucherID,
+                            TransactionDate = item.OpeningDate,
+                            TransactionType = "Accrual",
+                            DebitCredit = "Cr",
+                            PrincipalAmount = 0m,
+                            PenaltyAmount = 0m,
+                            InterestAmount = item.AccruedInt,
+                            BalanceAfterTxn = item.DepositedAmount,
+                            Narration = $"मायग्रेटेड आरडी संचित व्याज: {formattedAccNo}",
+                            CreatedBy = userId
+                        });
+                    }
+
+                    await _context.SaveChangesAsync();
+
+                    await Helpers.RdInstallmentCollectionRollbackHelper.ReconcileRdSchedulesWithDepositedAmountAsync(
+                        _context,
+                        rdAccount,
+                        deletedVoucherIds: null,
+                        fallbackPaidDate: item.OpeningDate);
+
+                    if (!summaryByScheme.TryGetValue(item.Scheme.RdSchemeID, out var agg))
+                    {
+                        summaryByScheme[item.Scheme.RdSchemeID] = (item.Scheme.SchemeName, 1, item.DepositedAmount, item.AccruedInt);
+                    }
+                    else
+                    {
+                        summaryByScheme[item.Scheme.RdSchemeID] = (agg.SchemeName, agg.Count + 1, agg.Deposited + item.DepositedAmount, agg.Accrued + item.AccruedInt);
+                    }
+                }
+
+                if (transaction != null) await transaction.CommitAsync();
+
+                try
+                {
+                    await SyncRdOpeningBalancesInternalAsync();
+                }
+                catch (Exception syncEx)
+                {
+                    Console.WriteLine($"Error auto-syncing RD opening balances after import: {syncEx.Message}");
+                }
+
+                decimal totalDeposited = summaryByScheme.Values.Sum(v => v.Deposited);
+                decimal totalAccrued = summaryByScheme.Values.Sum(v => v.Accrued);
+
+                return Ok(new
+                {
+                    message = $"एकूण {validatedEntries.Count} आरडी खाती ({summaryByScheme.Count} योजना) यशस्वीरीत्या आयात करून खतावणी सिंक झाली!",
+                    importedCount = validatedEntries.Count,
+                    totalDeposited,
+                    totalAccruedInterest = totalAccrued,
+                    schemes = summaryByScheme.Select(kv => new
+                    {
+                        rdSchemeID = kv.Key,
+                        schemeName = kv.Value.SchemeName,
+                        count = kv.Value.Count,
+                        totalDeposited = kv.Value.Deposited,
+                        totalAccruedInterest = kv.Value.Accrued
+                    }).ToList()
+                });
+            }
+            catch (Exception ex)
+            {
+                if (transaction != null) await transaction.RollbackAsync();
+                return StatusCode(500, new { message = $"आरडी एक्सेल आयात करताना त्रुटी आली: {ex.Message}" });
+            }
+            finally
+            {
+                if (transaction != null) await transaction.DisposeAsync();
+            }
         }
 
         // PUT: api/RdAccounts/5
@@ -2060,113 +2534,349 @@ namespace Bhisi.Api.Controllers
             return Ok(result);
         }
 
-        // POST: api/RdAccounts/AccrueInterest
-        [HttpPost("AccrueInterest")]
-        public async Task<IActionResult> AccrueInterest([FromQuery] int branchId, [FromQuery] DateTime accrualDate)
+        public class RdInterestPreviewResult
         {
-            var activeAccounts = await _context.RdAccounts
-                .Include(r => r.RdScheme)
-                .Where(r => r.BranchID == branchId && (r.Status == "Active" || r.Status == "Matured"))
-                .ToListAsync();
+            public int RdAccountId { get; set; }
+            public int RdSchemeId { get; set; }
+            public string AccountNo { get; set; } = string.Empty;
+            public string CustomerName { get; set; } = string.Empty;
+            public string SchemeName { get; set; } = string.Empty;
+            public string PostingMethod { get; set; } = "ProvisionToPayable";
+            public decimal InterestRate { get; set; }
+            public decimal PrincipalBase { get; set; }
+            public DateTime FromDate { get; set; }
+            public int Days { get; set; }
+            public decimal CalculatedInterest { get; set; }
+        }
 
-            if (!activeAccounts.Any())
+        private async Task<List<RdInterestPreviewResult>> ComputeRdAccrualPreviewRowsAsync(
+            int branchId,
+            DateTime accrualDate,
+            int? rdSchemeId = null)
+        {
+            var q = _context.RdAccounts
+                .AsNoTracking()
+                .Include(r => r.RdScheme)
+                .Include(r => r.Customer)
+                .Where(r => r.BranchID == branchId && (r.Status == "Active" || r.Status == "Matured"));
+
+            if (rdSchemeId.HasValue && rdSchemeId.Value > 0)
             {
-                return Ok("No active RD accounts found for interest provision.");
+                q = q.Where(r => r.RdSchemeID == rdSchemeId.Value);
             }
 
-            using (var transaction = await _context.Database.BeginTransactionAsync())
+            var activeAccounts = await q.ToListAsync();
+            if (!activeAccounts.Any()) return new List<RdInterestPreviewResult>();
+
+            var accIds = activeAccounts.Select(a => a.RdAccountID).ToList();
+            var allAccruals = await _context.RdInterestAccruals
+                .AsNoTracking()
+                .Where(a => accIds.Contains(a.RdAccountID))
+                .ToListAsync();
+            var accrualMap = allAccruals.GroupBy(a => a.RdAccountID).ToDictionary(g => g.Key, g => g.ToList());
+
+            var results = new List<RdInterestPreviewResult>();
+            foreach (var acc in activeAccounts)
             {
-                try
+                accrualMap.TryGetValue(acc.RdAccountID, out var accLogs);
+                var lastAccrual = accLogs?.OrderByDescending(a => a.AccrualDate).FirstOrDefault();
+                if (lastAccrual != null && lastAccrual.AccrualDate.Date >= accrualDate.Date)
                 {
-                    decimal totalProvisionAmount = 0;
-                    var defaultScheme = activeAccounts.FirstOrDefault()?.RdScheme;
-                    var expenseLedger = await GetExpenseLedgerAsync(defaultScheme);
-                    var payableLedger = await GetPayableLedgerAsync(defaultScheme);
+                    continue;
+                }
 
-                    if (expenseLedger == null || payableLedger == null)
+                DateTime fromDate = lastAccrual?.AccrualDate.Date ?? acc.OpeningDate.Date;
+                int days = (accrualDate.Date - fromDate.Date).Days;
+                if (days <= 0) continue;
+
+                decimal alreadyCapitalized = accLogs?
+                    .Where(a => string.Equals(a.PostingTarget?.Trim(), "Principal", StringComparison.OrdinalIgnoreCase))
+                    .Sum(a => a.InterestAmount) ?? 0m;
+
+                bool isSimpleOrFlat =
+                    acc.RdScheme?.InterestMethod?.Contains("Simple", StringComparison.OrdinalIgnoreCase) == true ||
+                    acc.RdScheme?.InterestMethod?.Contains("Flat", StringComparison.OrdinalIgnoreCase) == true;
+
+                decimal principalBase = isSimpleOrFlat
+                    ? Math.Max(0m, acc.TotalDepositedAmount - alreadyCapitalized)
+                    : acc.TotalDepositedAmount;
+
+                decimal calculatedInt = Math.Round((principalBase * acc.InterestRate * days) / 36500.0m, 0, MidpointRounding.AwayFromZero);
+                if (calculatedInt <= 0m) continue;
+
+                string postingMethod = string.Equals(acc.RdScheme?.InterestPostingMethod?.Trim(), "CapitalizeToPrincipal", StringComparison.OrdinalIgnoreCase)
+                    ? "CapitalizeToPrincipal"
+                    : "ProvisionToPayable";
+
+                string custName = acc.Customer != null
+                    ? string.Join(" ", new[] { acc.Customer.FirstName, acc.Customer.MiddleName, acc.Customer.LastName }
+                        .Where(s => !string.IsNullOrWhiteSpace(s))).Trim()
+                    : string.Empty;
+
+                results.Add(new RdInterestPreviewResult
+                {
+                    RdAccountId = acc.RdAccountID,
+                    RdSchemeId = acc.RdSchemeID,
+                    AccountNo = acc.AccountNo,
+                    CustomerName = custName,
+                    SchemeName = acc.RdScheme?.SchemeName ?? "आवर्ती ठेव (RD)",
+                    PostingMethod = postingMethod,
+                    InterestRate = acc.InterestRate,
+                    PrincipalBase = principalBase,
+                    FromDate = fromDate,
+                    Days = days,
+                    CalculatedInterest = calculatedInt
+                });
+            }
+
+            return results;
+        }
+
+        // GET: api/RdAccounts/PreviewInterestAccrual
+        [HttpGet("PreviewInterestAccrual")]
+        public async Task<ActionResult<IEnumerable<RdInterestPreviewResult>>> PreviewInterestAccrual(
+            [FromQuery] int branchId,
+            [FromQuery] DateTime accrualDate,
+            [FromQuery] int? rdSchemeId = null)
+        {
+            var rows = await ComputeRdAccrualPreviewRowsAsync(branchId, accrualDate, rdSchemeId);
+            return Ok(rows);
+        }
+
+        // POST: api/RdAccounts/AccrueInterest
+        [HttpPost("AccrueInterest")]
+        public async Task<IActionResult> AccrueInterest(
+            [FromQuery] int branchId,
+            [FromQuery] DateTime accrualDate,
+            [FromQuery] int? rdSchemeId = null)
+        {
+            var previewRows = await ComputeRdAccrualPreviewRowsAsync(branchId, accrualDate, rdSchemeId);
+            if (!previewRows.Any())
+            {
+                return Ok(new
+                {
+                    message = "या तारखेसाठी पोस्ट करण्यासाठी कोणतेही RD व्याज शिल्लक नाही.",
+                    count = 0,
+                    totalAmount = 0m
+                });
+            }
+
+            var previewIds = previewRows.Select(p => p.RdAccountId).ToList();
+            var trackedAccounts = await _context.RdAccounts
+                .Include(r => r.RdScheme)
+                .Where(r => previewIds.Contains(r.RdAccountID))
+                .ToListAsync();
+            var accountById = trackedAccounts.ToDictionary(a => a.RdAccountID);
+
+            var schemeGroups = previewRows
+                .GroupBy(p => p.RdSchemeId)
+                .ToList();
+
+            var schemeLedgers = new Dictionary<int, (Ledger Expense, Ledger? Payable, Ledger? Liability, bool IsCapitalize)>();
+            foreach (var grp in schemeGroups)
+            {
+                var sampleAcc = accountById[grp.First().RdAccountId];
+                var scheme = sampleAcc.RdScheme;
+                bool isCapitalize = string.Equals(scheme?.InterestPostingMethod?.Trim(), "CapitalizeToPrincipal", StringComparison.OrdinalIgnoreCase);
+
+                var expenseLedger = await GetExpenseLedgerAsync(scheme);
+                if (expenseLedger == null)
+                {
+                    return BadRequest(new { message = $"RD योजना '{scheme?.SchemeName ?? grp.Key.ToString()}' साठी 'व्याज खर्च खाते' मॅप केलेले नाही." });
+                }
+
+                Ledger? payableLedger = null;
+                Ledger? liabilityLedger = null;
+                if (isCapitalize)
+                {
+                    liabilityLedger = await GetLiabilityLedgerAsync(scheme);
+                    if (liabilityLedger == null)
                     {
-                        return BadRequest("Required ledgers not found.");
+                        return BadRequest(new { message = $"RD योजना '{scheme?.SchemeName ?? grp.Key.ToString()}' साठी 'आरडी ठेव देयता खाते' मॅप केलेले नाही." });
                     }
-
-                    var voucher = new Voucher
+                }
+                else
+                {
+                    payableLedger = await GetPayableLedgerAsync(scheme);
+                    if (payableLedger == null)
                     {
-                        BranchID = branchId,
-                        VoucherNo = $"JV-RD-PROV-{accrualDate:yyyyMMdd}",
-                        VoucherDate = accrualDate,
-                        VoucherType = "Journal",
-                        TotalAmount = 0,
-                        Narration = $"आरडी व्याज तरतूद (RD Interest Provision): {accrualDate:dd/MM/yyyy}",
-                        CreatedBy = 1,
-                        CreatedOn = DateTime.Now
-                    };
-                    _context.Vouchers.Add(voucher);
-                    await _context.SaveChangesAsync();
+                        return BadRequest(new { message = $"RD योजना '{scheme?.SchemeName ?? grp.Key.ToString()}' साठी 'आरडी देणे व्याज तरतूद खाते' मॅप केलेले नाही." });
+                    }
+                }
 
-                    foreach (var acc in activeAccounts)
+                schemeLedgers[grp.Key] = (expenseLedger, payableLedger, liabilityLedger, isCapitalize);
+            }
+
+            int userId = User?.Identity?.IsAuthenticated == true && User.GetUserId() > 0 ? User.GetUserId() : 1;
+            int activeFyId = (await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(_context, accrualDate, null, User))?.FinancialYearID ?? 1;
+
+            IDbContextTransaction? transaction = _context.Database.IsRelational()
+                ? await _context.Database.BeginTransactionAsync()
+                : null;
+            try
+            {
+                var lastVoucher = await _context.Vouchers.OrderByDescending(v => v.VoucherID).FirstOrDefaultAsync();
+                int nextSeq = (lastVoucher?.VoucherID ?? 0) + 1;
+                decimal totalAmount = previewRows.Sum(r => r.CalculatedInterest);
+
+                bool hasCap = schemeLedgers.Values.Any(v => v.IsCapitalize);
+                bool hasProv = schemeLedgers.Values.Any(v => !v.IsCapitalize);
+                string narrationPrefix = hasCap && !hasProv
+                    ? "आरडी मुद्दलात व्याज जमा (RD Interest Capitalization)"
+                    : (hasCap && hasProv ? "आरडी व्याज पोस्टिंग व तरतूद" : "आरडी देणे व्याज तरतूद (RD Interest Provision)");
+
+                var voucher = new Voucher
+                {
+                    BranchID = branchId,
+                    VoucherNo = $"JV-RD-INT-{accrualDate:yyyyMMdd}-{nextSeq:D4}",
+                    VoucherDate = accrualDate,
+                    VoucherType = "Journal",
+                    Status = "Pending",
+                    TotalAmount = totalAmount,
+                    Narration = $"{narrationPrefix}: {accrualDate:dd/MM/yyyy}",
+                    CreatedBy = userId,
+                    CreatedOn = DateTime.Now
+                };
+                _context.Vouchers.Add(voucher);
+                await _context.SaveChangesAsync();
+
+                foreach (var grp in schemeGroups)
+                {
+                    var (expenseLedger, payableLedger, liabilityLedger, isCapitalize) = schemeLedgers[grp.Key];
+                    decimal schemeTotal = grp.Sum(x => x.CalculatedInterest);
+                    if (schemeTotal <= 0m) continue;
+
+                    _context.VoucherDetails.Add(new VoucherDetail
                     {
-                        // Standard calculation: monthly interest on cumulative balance
-                        // Interest = (Deposited Principal * Rate * 90) / 36500 (Quarterly approximation)
-                        var lastAccrual = await _context.RdInterestAccruals
-                            .Where(a => a.RdAccountID == acc.RdAccountID)
-                            .OrderByDescending(a => a.AccrualDate)
-                            .FirstOrDefaultAsync();
+                        VoucherID = voucher.VoucherID,
+                        LedgerID = expenseLedger.LedgerID,
+                        DrCr = "Dr",
+                        Amount = schemeTotal
+                    });
 
-                        DateTime fromDate = lastAccrual?.AccrualDate ?? acc.OpeningDate;
-                        int days = (accrualDate - fromDate).Days;
-                        if (days <= 0) continue;
-
-                        decimal quarterlyInt = Math.Round((acc.TotalDepositedAmount * acc.InterestRate * days) / 36500.0m, 0, MidpointRounding.AwayFromZero);
-
-                        if (quarterlyInt > 0)
+                    if (isCapitalize)
+                    {
+                        _context.VoucherDetails.Add(new VoucherDetail
                         {
-                            totalProvisionAmount += quarterlyInt;
-
-                            _context.RdInterestAccruals.Add(new RdInterestAccrual
-                            {
-                                BranchID = branchId,
-                                RdAccountID = acc.RdAccountID,
-                                VoucherID = voucher.VoucherID,
-                                AccrualDate = accrualDate,
-                                InterestAmount = quarterlyInt,
-                                IsPosted = true
-                            });
-
-                            _context.RdTransactions.Add(new RdTransaction
-                            {
-                                BranchID = branchId,
-                                RdAccountID = acc.RdAccountID,
-                                VoucherID = voucher.VoucherID,
-                                TransactionDate = accrualDate,
-                                TransactionType = "Accrual",
-                                DebitCredit = "Cr",
-                                PrincipalAmount = 0,
-                                PenaltyAmount = 0,
-                                InterestAmount = quarterlyInt
-                            });
-                        }
-                    }
-
-                    if (totalProvisionAmount > 0)
-                    {
-                        voucher.TotalAmount = totalProvisionAmount;
-                        _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = expenseLedger.LedgerID, DrCr = "Dr", Amount = totalProvisionAmount });
-                        _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = payableLedger.LedgerID, DrCr = "Cr", Amount = totalProvisionAmount });
-                        
-                        await _context.SaveChangesAsync();
-                        await transaction.CommitAsync();
-                        return Ok($"Successfully provisioned RD interest: ₹{totalProvisionAmount:F2}");
+                            VoucherID = voucher.VoucherID,
+                            LedgerID = liabilityLedger!.LedgerID,
+                            DrCr = "Cr",
+                            Amount = schemeTotal
+                        });
                     }
                     else
                     {
-                        await transaction.RollbackAsync();
-                        return Ok("No interest to provision.");
+                        foreach (var item in grp)
+                        {
+                            var acc = accountById[item.RdAccountId];
+                            _context.VoucherDetails.Add(new VoucherDetail
+                            {
+                                VoucherID = voucher.VoucherID,
+                                LedgerID = payableLedger!.LedgerID,
+                                CustomerID = acc.CustomerID > 0 ? acc.CustomerID : null,
+                                DrCr = "Cr",
+                                Amount = item.CalculatedInterest
+                            });
+                        }
                     }
                 }
-                catch (Exception ex)
+
+                await _context.SaveChangesAsync();
+                await VoucherBalanceHelper.EnsureBalancedInContextAsync(_context, voucher.VoucherID, voucher.VoucherNo);
+
+                foreach (var item in previewRows)
                 {
-                    await transaction.RollbackAsync();
-                    return BadRequest("Failed to process provision: " + ex.Message);
+                    var acc = accountById[item.RdAccountId];
+                    bool isCapitalize = schemeLedgers[item.RdSchemeId].IsCapitalize;
+
+                    acc.CumulativeInterestAccrued = Math.Round(acc.CumulativeInterestAccrued + item.CalculatedInterest, 2, MidpointRounding.AwayFromZero);
+
+                    if (isCapitalize)
+                    {
+                        acc.TotalDepositedAmount = Math.Round(acc.TotalDepositedAmount + item.CalculatedInterest, 2, MidpointRounding.AwayFromZero);
+
+                        _context.RdInterestAccruals.Add(new RdInterestAccrual
+                        {
+                            BranchID = branchId,
+                            FinancialYearID = activeFyId,
+                            RdAccountID = acc.RdAccountID,
+                            VoucherID = voucher.VoucherID,
+                            AccrualDate = accrualDate,
+                            InterestAmount = item.CalculatedInterest,
+                            IsPosted = true,
+                            PostingTarget = "Principal",
+                            CreatedBy = userId
+                        });
+
+                        _context.RdTransactions.Add(new RdTransaction
+                        {
+                            BranchID = branchId,
+                            RdAccountID = acc.RdAccountID,
+                            VoucherID = voucher.VoucherID,
+                            TransactionDate = accrualDate,
+                            TransactionType = "InterestCapitalized",
+                            DebitCredit = "Cr",
+                            PrincipalAmount = item.CalculatedInterest,
+                            PenaltyAmount = 0,
+                            InterestAmount = item.CalculatedInterest,
+                            BalanceAfterTxn = acc.TotalDepositedAmount,
+                            Narration = $"आरडी मुद्दलात व्याज जमा ({item.FromDate:dd/MM/yyyy} ते {accrualDate:dd/MM/yyyy}) - {voucher.VoucherNo}",
+                            CreatedBy = userId
+                        });
+                    }
+                    else
+                    {
+                        _context.RdInterestAccruals.Add(new RdInterestAccrual
+                        {
+                            BranchID = branchId,
+                            FinancialYearID = activeFyId,
+                            RdAccountID = acc.RdAccountID,
+                            VoucherID = voucher.VoucherID,
+                            AccrualDate = accrualDate,
+                            InterestAmount = item.CalculatedInterest,
+                            IsPosted = true,
+                            PostingTarget = "Payable",
+                            CreatedBy = userId
+                        });
+
+                        _context.RdTransactions.Add(new RdTransaction
+                        {
+                            BranchID = branchId,
+                            RdAccountID = acc.RdAccountID,
+                            VoucherID = voucher.VoucherID,
+                            TransactionDate = accrualDate,
+                            TransactionType = "Accrual",
+                            DebitCredit = "Cr",
+                            PrincipalAmount = 0,
+                            PenaltyAmount = 0,
+                            InterestAmount = item.CalculatedInterest,
+                            BalanceAfterTxn = acc.TotalDepositedAmount,
+                            Narration = $"आरडी देणे व्याज तरतूद ({item.FromDate:dd/MM/yyyy} ते {accrualDate:dd/MM/yyyy}) - {voucher.VoucherNo}",
+                            CreatedBy = userId
+                        });
+                    }
                 }
+
+                await _context.SaveChangesAsync();
+                if (transaction != null) await transaction.CommitAsync();
+
+                return Ok(new
+                {
+                    message = $"एकूण {previewRows.Count} RD खात्यांवर ₹{totalAmount:N2} व्याज पोस्ट करून व्हाउचर क्र. {voucher.VoucherNo} तयार केले.",
+                    voucherId = voucher.VoucherID,
+                    voucherNo = voucher.VoucherNo,
+                    count = previewRows.Count,
+                    totalAmount = totalAmount
+                });
+            }
+            catch (Exception ex)
+            {
+                if (transaction != null) await transaction.RollbackAsync();
+                return BadRequest(new { message = "व्याज तरतूद / पोस्टिंग करताना त्रुटी आली: " + ex.Message });
+            }
+            finally
+            {
+                if (transaction != null) await transaction.DisposeAsync();
             }
         }
 

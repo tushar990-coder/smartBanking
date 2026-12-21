@@ -26,6 +26,9 @@ namespace Bhisi.Api.Models
         [Column(TypeName = "decimal(18,2)")]
         public decimal MigratedBalanceAmount { get; set; }
 
+        [Column(TypeName = "decimal(18,2)")]
+        public decimal OpeningPayableInterest { get; set; } = 0m;
+
         [StringLength(255)]
         public string? MigrationRemarks { get; set; }
 

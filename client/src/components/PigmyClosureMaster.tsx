@@ -51,6 +51,10 @@ interface ClosurePreview {
   totalWithdrawnAmount: number;
   alreadyCapitalizedInterest?: number;
   verifiedProvisionedInterest?: number;
+  provisionDebitAmount?: number;
+  expenseDebitAmount?: number;
+  excessProvisionReversalAmount?: number;
+  schemeInterestPostingMethod?: string;
   isPremature: boolean;
   prematurePenaltyRate: number;
   prematurePenaltyAmount: number;
@@ -100,6 +104,9 @@ interface WithdrawalPreview {
   appliedInterestRate: number;
   appliedInterestAmount: number;
   verifiedProvisionedInterest?: number;
+  provisionDebitAmount?: number;
+  expenseDebitAmount?: number;
+  schemeInterestPostingMethod?: string;
   netPaidAmount: number;
   remainingBalance: number;
   policyNote: string;
@@ -190,7 +197,7 @@ interface ReceiptSnapshot {
 
 type PaymentModeOption = 'Cash' | 'Bank' | 'Saving Transfer' | 'Adjust in Loan';
 type SurplusModeOption = 'Cash' | 'Bank' | 'Saving Transfer';
-type InterestDebitModeOption = 'Expense' | 'Provision';
+type InterestDebitModeOption = 'Auto' | 'Expense' | 'Provision';
 
 interface PigmyClosureMasterProps {
   voucherId?: number;
@@ -337,15 +344,15 @@ const PigmyClosureMaster: React.FC<PigmyClosureMasterProps> = ({
       const penRate = Number(cp.prematurePenaltyRate ?? 0);
       const intAmt = Number(cp.prematureInterestAmount ?? 0);
       const provAmt = Number(cp.verifiedProvisionedInterest ?? 0);
-      const useProv = intAmt > 0 && provAmt >= intAmt && schemeIntPayId > 0;
+      const hasProv = provAmt > 0 && schemeIntPayId > 0;
 
       setCustomPenaltyAmount(String(penAmt));
       setCustomPenaltyRateInput(String(penRate));
       setCustomInterestAmount(String(intAmt));
       if (!preserveUserLedgers) {
         setSelectedDeductionLedgerId(schemeDedId);
-        setInterestDebitMode(useProv ? 'Provision' : 'Expense');
-        setSelectedInterestDebitLedgerId(useProv ? schemeIntPayId : (schemeIntExpId || schemeIntPayId));
+        setInterestDebitMode(hasProv ? 'Auto' : 'Expense');
+        setSelectedInterestDebitLedgerId(hasProv ? schemeIntPayId : (schemeIntExpId || schemeIntPayId));
       }
 
       if (cp.hasDirectLien) {
@@ -370,15 +377,15 @@ const PigmyClosureMaster: React.FC<PigmyClosureMasterProps> = ({
         const penRate = Number(wp.appliedPenaltyRate ?? 0);
         const intAmt = Number(wp.appliedInterestAmount ?? 0);
         const provAmt = Number(wp.verifiedProvisionedInterest ?? 0);
-        const useProv = intAmt > 0 && provAmt >= intAmt && schemeIntPayId > 0;
+        const hasProv = provAmt > 0 && schemeIntPayId > 0;
 
         setCustomPenaltyAmount(String(penAmt));
         setCustomPenaltyRateInput(String(penRate));
         setCustomInterestAmount(String(intAmt));
         if (!preserveUserLedgers) {
           setSelectedDeductionLedgerId(schemeDedId);
-          setInterestDebitMode(useProv ? 'Provision' : 'Expense');
-          setSelectedInterestDebitLedgerId(useProv ? schemeIntPayId : (schemeIntExpId || schemeIntPayId));
+          setInterestDebitMode(hasProv ? 'Auto' : 'Expense');
+          setSelectedInterestDebitLedgerId(hasProv ? schemeIntPayId : (schemeIntExpId || schemeIntPayId));
         }
 
         const directId = wp.directLienLoanAccountId || wp.activeLoans?.[0]?.loanAccountId || 0;
@@ -796,19 +803,38 @@ const PigmyClosureMaster: React.FC<PigmyClosureMasterProps> = ({
     : (withdrawalPreview?.verifiedProvisionedInterest ?? closurePreview?.verifiedProvisionedInterest ?? 0);
 
   const effectiveDeductionLedgerId = selectedDeductionLedgerId > 0 ? selectedDeductionLedgerId : schemeDeductionLedgerId;
-  const schemeDefaultInterestLedgerId = interestDebitMode === 'Provision'
+  const isAutoSplitActive =
+    interestDebitMode === 'Auto' &&
+    verifiedProvisionedInterest > 0 &&
+    schemeInterestPayableLedgerId > 0;
+
+  const autoProvisionDebit = isAutoSplitActive
+    ? (activeTab === 'closure'
+        ? verifiedProvisionedInterest
+        : Math.min(Math.max(0, effectiveInterest), verifiedProvisionedInterest))
+    : 0;
+  const autoExpenseDebit = isAutoSplitActive
+    ? Math.max(0, Math.round((effectiveInterest - autoProvisionDebit) * 100) / 100)
+    : 0;
+  const autoExcessProvisionReversal = isAutoSplitActive && activeTab === 'closure' && verifiedProvisionedInterest > effectiveInterest
+    ? Math.round((verifiedProvisionedInterest - effectiveInterest) * 100) / 100
+    : 0;
+
+  const schemeDefaultInterestLedgerId = (interestDebitMode === 'Provision' || interestDebitMode === 'Auto')
     ? (schemeInterestPayableLedgerId || schemeInterestExpenseLedgerId)
     : (schemeInterestExpenseLedgerId || schemeInterestPayableLedgerId);
-  const schemeDefaultInterestLedgerName = interestDebitMode === 'Provision'
+  const schemeDefaultInterestLedgerName = (interestDebitMode === 'Provision' || interestDebitMode === 'Auto')
     ? (schemeInterestPayableLedgerName || schemeInterestExpenseLedgerName)
     : (schemeInterestExpenseLedgerName || schemeInterestPayableLedgerName);
-  const effectiveInterestLedgerId = selectedInterestDebitLedgerId > 0 ? selectedInterestDebitLedgerId : schemeDefaultInterestLedgerId;
+  const effectiveInterestLedgerId = isAutoSplitActive
+    ? schemeDefaultInterestLedgerId
+    : (selectedInterestDebitLedgerId > 0 ? selectedInterestDebitLedgerId : schemeDefaultInterestLedgerId);
 
   const isAmountOverridden =
     Math.abs(effectivePenalty - defaultPenalty) > 0.009 ||
     Math.abs(effectiveInterest - defaultInterest) > 0.009 ||
     (effectivePenalty > 0 && schemeDeductionLedgerId > 0 && effectiveDeductionLedgerId !== schemeDeductionLedgerId) ||
-    (effectiveInterest > 0 && schemeDefaultInterestLedgerId > 0 && effectiveInterestLedgerId !== schemeDefaultInterestLedgerId);
+    (!isAutoSplitActive && effectiveInterest > 0 && schemeDefaultInterestLedgerId > 0 && effectiveInterestLedgerId !== schemeDefaultInterestLedgerId);
 
   // Eligible GL Ledgers matching backend PigmySettlementHelper validations
   const deductionLedgerOptions = useMemo(() => {
@@ -862,7 +888,7 @@ const PigmyClosureMaster: React.FC<PigmyClosureMasterProps> = ({
 
   const handleInterestDebitModeChange = (mode: InterestDebitModeOption) => {
     setInterestDebitMode(mode);
-    const nextDefault = mode === 'Provision'
+    const nextDefault = (mode === 'Provision' || mode === 'Auto')
       ? (schemeInterestPayableLedgerId || schemeInterestExpenseLedgerId)
       : (schemeInterestExpenseLedgerId || schemeInterestPayableLedgerId);
     if (nextDefault > 0) {
@@ -883,7 +909,32 @@ const PigmyClosureMaster: React.FC<PigmyClosureMasterProps> = ({
       warning: !activePreview.schemeLiabilityLedgerId
     });
 
-    if (effectiveInterest > 0) {
+    if (isAutoSplitActive) {
+      if (autoProvisionDebit > 0) {
+        lines.push({
+          drCr: 'Dr',
+          ledgerLabel: `देणे पिग्मी व्याज तरतूद: ${resolveLedgerNameById(schemeInterestPayableLedgerId, schemeInterestPayableLedgerName)}`,
+          amount: autoProvisionDebit,
+          warning: !schemeInterestPayableLedgerId
+        });
+      }
+      if (autoExpenseDebit > 0) {
+        lines.push({
+          drCr: 'Dr',
+          ledgerLabel: `चालू पिग्मी व्याज खर्च: ${resolveLedgerNameById(schemeInterestExpenseLedgerId, schemeInterestExpenseLedgerName)}`,
+          amount: autoExpenseDebit,
+          warning: !schemeInterestExpenseLedgerId
+        });
+      }
+      if (autoExcessProvisionReversal > 0) {
+        lines.push({
+          drCr: 'Cr',
+          ledgerLabel: `जादा तरतूद रिव्हर्सल (व्याज खर्च जमा): ${resolveLedgerNameById(schemeInterestExpenseLedgerId, schemeInterestExpenseLedgerName)}`,
+          amount: autoExcessProvisionReversal,
+          warning: !schemeInterestExpenseLedgerId
+        });
+      }
+    } else if (effectiveInterest > 0) {
       lines.push({
         drCr: 'Dr',
         ledgerLabel: `पिग्मी व्याज नावे (${interestDebitMode === 'Provision' ? 'देणे व्याज तरतूद' : 'व्याज खर्च'}): ${resolveLedgerNameById(effectiveInterestLedgerId, schemeDefaultInterestLedgerName)}`,
@@ -954,7 +1005,15 @@ const PigmyClosureMaster: React.FC<PigmyClosureMasterProps> = ({
     effectiveSurplusAmount,
     surplusPaymentMode,
     surplusBankLedgerId,
-    allLedgers
+    allLedgers,
+    isAutoSplitActive,
+    autoProvisionDebit,
+    autoExpenseDebit,
+    autoExcessProvisionReversal,
+    schemeInterestPayableLedgerId,
+    schemeInterestPayableLedgerName,
+    schemeInterestExpenseLedgerId,
+    schemeInterestExpenseLedgerName
   ]);
 
   const totalPreviewDr = voucherPreviewLines.filter((l) => l.drCr === 'Dr').reduce((s, l) => s + l.amount, 0);
@@ -1053,7 +1112,7 @@ const PigmyClosureMaster: React.FC<PigmyClosureMasterProps> = ({
         deductionLedgerId: effectivePenalty > 0 && effectiveDeductionLedgerId > 0 ? effectiveDeductionLedgerId : null,
         customInterestAmount: effectiveInterest,
         interestDebitMode,
-        interestDebitLedgerId: effectiveInterest > 0 && effectiveInterestLedgerId > 0 ? effectiveInterestLedgerId : null,
+        interestDebitLedgerId: !isAutoSplitActive && effectiveInterest > 0 && effectiveInterestLedgerId > 0 ? effectiveInterestLedgerId : null,
         overrideReason: isAmountOverridden ? (overrideReason.trim() || 'मॅन्युअल कमिशन/व्याज दुरुस्ती') : null,
         adjustInLoan: paymentMode === 'Adjust in Loan',
         targetLoanAccountId: paymentMode === 'Adjust in Loan' ? selectedLoan?.loanAccountId : null,
@@ -1139,7 +1198,7 @@ const PigmyClosureMaster: React.FC<PigmyClosureMasterProps> = ({
         deductionLedgerId: effectivePenalty > 0 && effectiveDeductionLedgerId > 0 ? effectiveDeductionLedgerId : null,
         customInterestAmount: effectiveInterest,
         interestDebitMode,
-        interestDebitLedgerId: effectiveInterest > 0 && effectiveInterestLedgerId > 0 ? effectiveInterestLedgerId : null,
+        interestDebitLedgerId: !isAutoSplitActive && effectiveInterest > 0 && effectiveInterestLedgerId > 0 ? effectiveInterestLedgerId : null,
         overrideReason: isAmountOverridden ? (overrideReason.trim() || 'मॅन्युअल कमिशन/व्याज दुरुस्ती') : null,
         adjustInLoan: paymentMode === 'Adjust in Loan',
         targetLoanAccountId: paymentMode === 'Adjust in Loan' ? selectedLoan?.loanAccountId : null,
@@ -1344,6 +1403,18 @@ const PigmyClosureMaster: React.FC<PigmyClosureMasterProps> = ({
             <div className="flex items-center justify-between gap-1">
               <span className="text-[9.5px] font-bold text-[#5A1A14]">व्याज नावे खाते (Dr GL):</span>
               <div className="flex items-center rounded border border-amber-300 overflow-hidden bg-white text-[9px] font-bold">
+                {verifiedProvisionedInterest > 0 && schemeInterestPayableLedgerId > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => handleInterestDebitModeChange('Auto')}
+                    className={`px-1.5 py-0.5 cursor-pointer transition ${
+                      interestDebitMode === 'Auto' ? 'bg-emerald-700 text-white' : 'text-emerald-800 hover:bg-emerald-50'
+                    }`}
+                    title="उपलब्ध तरतूद + चालू व्याज खर्च ऑटो स्प्लिट"
+                  >
+                    ऑटो (तरतूद+खर्च)
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => handleInterestDebitModeChange('Expense')}
@@ -1364,18 +1435,39 @@ const PigmyClosureMaster: React.FC<PigmyClosureMasterProps> = ({
                 </button>
               </div>
             </div>
-            <select
-              value={effectiveInterestLedgerId}
-              onChange={(e) => setSelectedInterestDebitLedgerId(parseInt(e.target.value, 10) || 0)}
-              className="w-full border border-amber-300 rounded px-1.5 py-1 text-[10.5px] font-semibold bg-white text-gray-900"
-            >
-              <option value={0}>-- पिग्मी व्याज नावे खाते (Dr) निवडा --</option>
-              {interestDebitLedgerOptions.map((l) => (
-                <option key={l.ledgerID} value={l.ledgerID}>
-                  {l.ledgerName}{l.ledgerID === schemeDefaultInterestLedgerId ? ' ★ (योजना डीफॉल्ट)' : ''}
-                </option>
-              ))}
-            </select>
+            {isAutoSplitActive ? (
+              <div className="border border-emerald-300 bg-emerald-50/80 rounded px-2 py-1 text-[10px] text-emerald-950 space-y-0.5 font-semibold">
+                <div className="flex justify-between">
+                  <span>तरतूद नावे (Dr):</span>
+                  <strong className="font-mono">₹{autoProvisionDebit.toFixed(2)}</strong>
+                </div>
+                {autoExpenseDebit > 0 && (
+                  <div className="flex justify-between text-[#7C2418]">
+                    <span>चालू व्याज खर्च (Dr):</span>
+                    <strong className="font-mono">+ ₹{autoExpenseDebit.toFixed(2)}</strong>
+                  </div>
+                )}
+                {autoExcessProvisionReversal > 0 && (
+                  <div className="flex justify-between text-purple-800">
+                    <span>जादा तरतूद रिव्हर्सल (Cr):</span>
+                    <strong className="font-mono">- ₹{autoExcessProvisionReversal.toFixed(2)}</strong>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <select
+                value={effectiveInterestLedgerId}
+                onChange={(e) => setSelectedInterestDebitLedgerId(parseInt(e.target.value, 10) || 0)}
+                className="w-full border border-amber-300 rounded px-1.5 py-1 text-[10.5px] font-semibold bg-white text-gray-900"
+              >
+                <option value={0}>-- पिग्मी व्याज नावे खाते (Dr) निवडा --</option>
+                {interestDebitLedgerOptions.map((l) => (
+                  <option key={l.ledgerID} value={l.ledgerID}>
+                    {l.ledgerName}{l.ledgerID === schemeDefaultInterestLedgerId ? ' ★ (योजना डीफॉल्ट)' : ''}
+                  </option>
+                ))}
+              </select>
+            )}
             {activeTab === 'closure' && (closurePreview?.alreadyCapitalizedInterest || 0) > 0 ? (
               <div className="text-[9px] text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded font-semibold">
                 आधी जमा व्याज: ₹{(closurePreview?.alreadyCapitalizedInterest || 0).toFixed(2)} वजा केले

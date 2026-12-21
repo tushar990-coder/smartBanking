@@ -255,6 +255,15 @@ export default function RdKhatavaniReport() {
           <span className="text-slate-500 block text-[9.5px] uppercase font-semibold">योजना / व्याजदर</span>
           <strong className="text-slate-900 text-[11px] truncate block">
             {reportData.schemeName || 'आवर्ती ठेव'}{reportData.interestRate > 0 ? ` (${reportData.interestRate}% ${reportData.interestMethod || 'Flat'})` : ''}
+            <span
+              className={`inline-block ml-1.5 px-1.5 py-0 rounded text-[9px] font-bold border ${
+                reportData.interestPostingMethod === 'CapitalizeToPrincipal'
+                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                  : 'bg-amber-50 text-amber-900 border-amber-300'
+              }`}
+            >
+              {reportData.interestPostingMethod === 'CapitalizeToPrincipal' ? 'मुद्दलात जमा' : 'देणे व्याज तरतूद'}
+            </span>
           </strong>
         </div>
         <div className="sm:text-right">
@@ -286,6 +295,23 @@ export default function RdKhatavaniReport() {
           </strong>
         </div>
       </div>
+
+      {((reportData.totalProvisionedInterest || 0) > 0 || (reportData.totalCapitalizedInterest || 0) > 0) && (
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 items-center text-xs pt-1 border-t border-slate-200">
+          <div>
+            <span className="text-slate-500 block text-[9.5px] uppercase font-semibold">एकूण देणे व्याज तरतूद</span>
+            <strong className="text-amber-800 font-mono text-[11px]">
+              ₹ {fmtCurrency(reportData.totalProvisionedInterest)}
+            </strong>
+          </div>
+          <div>
+            <span className="text-slate-500 block text-[9.5px] uppercase font-semibold">एकूण मुद्दलात जमा व्याज</span>
+            <strong className="text-emerald-800 font-mono text-[11px]">
+              ₹ {fmtCurrency(reportData.totalCapitalizedInterest)}
+            </strong>
+          </div>
+        </div>
+      )}
     </div>
   ) : null;
 
@@ -469,11 +495,19 @@ export default function RdKhatavaniReport() {
           <tbody>
             {transactions.map((row: any, idx: number) => {
               const isOpening = row.transactionType === 'Opening';
+              const isCapInt = row.transactionType === 'InterestCapitalized';
+              const isProvInt = row.transactionType === 'Accrual';
               return (
                 <tr 
                   key={idx} 
                   className={`hover:bg-slate-50 text-slate-900 text-[11px] ${
-                    isOpening ? 'bg-amber-50/60 font-semibold' : ''
+                    isOpening
+                      ? 'bg-amber-50/60 font-semibold'
+                      : isCapInt
+                      ? 'bg-emerald-50/60 font-medium'
+                      : isProvInt
+                      ? 'bg-amber-50/40 font-medium'
+                      : ''
                   }`}
                 >
                   <td className="border border-slate-900 py-1 px-1 text-center font-mono">
@@ -500,6 +534,16 @@ export default function RdKhatavaniReport() {
                     {row.installmentNo ? `हप्ता ${row.installmentNo}` : '-'}
                   </td>
                   <td className="border border-slate-900 py-1 px-3 text-left">
+                    {isCapInt && (
+                      <span className="inline-block px-1 py-0 rounded text-[8.5px] font-black bg-emerald-100 text-emerald-900 border border-emerald-300 mr-1">
+                        मुद्दलात जमा
+                      </span>
+                    )}
+                    {isProvInt && (
+                      <span className="inline-block px-1 py-0 rounded text-[8.5px] font-black bg-amber-100 text-amber-900 border border-amber-300 mr-1">
+                        व्याज तरतूद
+                      </span>
+                    )}
                     {row.particulars}
                   </td>
                   <td className="border border-slate-900 py-1 px-2 cbs-num-cell cbs-amt-dr">

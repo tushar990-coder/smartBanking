@@ -80,13 +80,14 @@ export default function PigmyOpeningBalance() {
       legacyAccountNumber: string;
       openingDate: string;
       openingBalance: number;
+      openingPayableInterest: number;
       dailyDepositAmount: number;
       financialYear: string;
       asOfDate: string;
       isValid: boolean;
       error?: string;
     }>;
-    schemeSummary: Array<{ schemeId: number; schemeName: string; count: number; totalBalance: number }>;
+    schemeSummary: Array<{ schemeId: number; schemeName: string; count: number; totalBalance: number; totalPayable: number }>;
   } | null>(null);
 
   const formContainerRef = useRef<HTMLDivElement>(null);
@@ -101,6 +102,7 @@ export default function PigmyOpeningBalance() {
     legacyAccountNumber: '',
     openingDate: new Date().toISOString().split('T')[0],
     openingBalance: '',
+    openingPayableInterest: '',
     financialYear: '2025-2026',
     asOfDate: new Date().toISOString().split('T')[0]
   });
@@ -242,6 +244,7 @@ export default function PigmyOpeningBalance() {
       legacyAccountNumber: '',
       openingDate: computedAsOfDate,
       openingBalance: '',
+      openingPayableInterest: '',
       financialYear: initialYear ? initialYear.yearCode : '2025-2026',
       asOfDate: computedAsOfDate
     });
@@ -257,6 +260,7 @@ export default function PigmyOpeningBalance() {
       legacyAccountNumber: acc.legacyAccountNumber || '',
       openingDate: acc.openingDate ? acc.openingDate.split('T')[0] : new Date().toISOString().split('T')[0],
       openingBalance: String(acc.openingBalance ?? 0),
+      openingPayableInterest: String(acc.openingPayableInterest ?? 0),
       financialYear: acc.financialYear || '2025-2026',
       asOfDate: acc.asOfDate ? acc.asOfDate.split('T')[0] : new Date().toISOString().split('T')[0]
     });
@@ -333,6 +337,7 @@ export default function PigmyOpeningBalance() {
         legacyAccountNumber: formData.legacyAccountNumber.trim() || null,
         openingDate: formData.openingDate || formData.asOfDate,
         openingBalance: parseFloat(formData.openingBalance || '0'),
+        openingPayableInterest: parseFloat(formData.openingPayableInterest || '0') || 0,
         financialYear: formData.financialYear || null,
         asOfDate: formData.asOfDate || null
       };
@@ -360,6 +365,7 @@ export default function PigmyOpeningBalance() {
           interestRate: schemeObj?.interestRate || 0,
           agentName: agentObj?.agentName || 'एजंट',
           openingBalance: parseFloat(formData.openingBalance || '0'),
+          openingPayableInterest: parseFloat(formData.openingPayableInterest || '0') || 0,
           financialYear: formData.financialYear,
           asOfDate: formData.asOfDate,
           openingDate: formData.openingDate
@@ -374,6 +380,7 @@ export default function PigmyOpeningBalance() {
           openingDate: formData.openingDate || formData.asOfDate || a.openingDate,
           totalDepositedAmount: updatedLiveTotal,
           openingBalance: parseFloat(formData.openingBalance || '0'),
+          openingPayableInterest: parseFloat(formData.openingPayableInterest || '0') || 0,
           financialYear: formData.financialYear || a.financialYear,
           asOfDate: formData.asOfDate || a.asOfDate,
           pigmyAgent: agentObj || a.pigmyAgent,
@@ -395,6 +402,7 @@ export default function PigmyOpeningBalance() {
           interestRate: schemeObj?.interestRate || 0,
           agentName: agentObj?.agentName || 'एजंट',
           openingBalance: parseFloat(formData.openingBalance || '0'),
+          openingPayableInterest: parseFloat(formData.openingPayableInterest || '0') || 0,
           financialYear: formData.financialYear,
           asOfDate: formData.asOfDate,
           openingDate: formData.openingDate
@@ -430,6 +438,7 @@ export default function PigmyOpeningBalance() {
       'पिग्मी योजना': acc.pigmyScheme?.schemeName || '-',
       'एजंटचे नाव': acc.pigmyAgent?.agentName || '-',
       'आरंभिक शिल्लक (₹)': Number(acc.openingBalance ?? 0),
+      'देणे व्याज तरतूद (₹)': Number(acc.openingPayableInterest ?? 0),
       'सध्याची शिल्लक (₹)': Number(acc.totalDepositedAmount ?? 0),
       'उघडल्याचा दिनांक': acc.openingDate ? acc.openingDate.split('T')[0] : '-',
       'स्थिती': acc.status || 'Active'
@@ -484,6 +493,7 @@ export default function PigmyOpeningBalance() {
         'जुना खाते क्र. (Legacy A/c No)': '101',
         'उघडल्याचा दिनांक (Opening Date)': formData.asOfDate || '2026-03-31',
         'आरंभिक शिल्लक (Opening Balance)': 5000,
+        'आरंभीचे देणे व्याज तरतूद (Opening Payable Interest)': 0,
         'दैनिक रक्कम (Daily Deposit)': 100,
         'आर्थिक वर्ष (Financial Year)': formData.financialYear || '2025-2026',
         'शिल्लक दिनांक (As Of Date)': formData.asOfDate || '2026-03-31'
@@ -495,6 +505,7 @@ export default function PigmyOpeningBalance() {
         'जुना खाते क्र. (Legacy A/c No)': '101',
         'उघडल्याचा दिनांक (Opening Date)': formData.asOfDate || '2026-03-31',
         'आरंभिक शिल्लक (Opening Balance)': 8000,
+        'आरंभीचे देणे व्याज तरतूद (Opening Payable Interest)': 0,
         'दैनिक रक्कम (Daily Deposit)': 200,
         'आर्थिक वर्ष (Financial Year)': formData.financialYear || '2025-2026',
         'शिल्लक दिनांक (As Of Date)': formData.asOfDate || '2026-03-31'
@@ -511,6 +522,7 @@ export default function PigmyOpeningBalance() {
         'ID': s.pigmySchemeID,
         'कोड (Code)': s.schemeCode || '-',
         'नाव (Name)': s.schemeName,
+        'व्याज पोस्टिंग पद्धत (Posting Method)': s.interestPostingMethod === 'ProvisionToPayable' ? 'देणे व्याज तरतूद (Provision)' : 'मुद्दलात जमा (Capitalize)',
         'एक्सेलमध्ये लिहिण्याचे नाव': s.schemeCode ? `${s.schemeCode} - ${s.schemeName}` : s.schemeName
       })),
       ...activeAgents.map((a: any) => ({
@@ -568,7 +580,8 @@ export default function PigmyOpeningBalance() {
           const rawAgent = String(pick(/एजंट|agent/i) || '').trim();
           const rawLegacy = String(pick(/जुना|legacy|old/i) || '').trim();
           const rawOpDate = pick(/उघड|opening\s*date/i);
-          const rawBal = parseFloat(String(pick(/शिल्लक|balance|opening\s*balance/i) || '0')) || 0;
+          const rawPayable = parseFloat(String(pick(/देणे\s*व्याज|opening\s*payable|payable\s*interest|तरतूद|provision/i) || '0')) || 0;
+          const rawBal = parseFloat(String(pick(/^(?!.*(देणे|payable|तरतूद|provision)).*(शिल्लक|balance|opening\s*balance)/i) || '0')) || 0;
           const rawDaily = parseFloat(String(pick(/दैनिक|daily/i) || '100')) || 100;
           const rawFy = String(pick(/वर्ष|financial|fy/i) || formData.financialYear || 'Legacy').trim();
           const rawAsOf = pick(/शिल्लक दिनांक|as\s*of/i);
@@ -618,6 +631,10 @@ export default function PigmyOpeningBalance() {
           else if (!rawAgent) err = 'पिग्मी एजंट रिकामा आहे';
           else if (!matchedAgent) err = `एजंट '${rawAgent}' सापडला नाही`;
           else if (rawBal < 0) err = 'शिल्लक 0 पेक्षा कमी असू शकत नाही';
+          else if (rawPayable < 0) err = 'देणे व्याज तरतूद 0 पेक्षा कमी असू शकत नाही';
+          else if ((rawPayable > 0 || matchedScheme.interestPostingMethod === 'ProvisionToPayable') && !matchedScheme.interestPayableLedgerID) {
+            err = `योजना '${matchedScheme.schemeName}' ला देणे व्याज तरतूद लेजर (Interest Payable GL) मॅप नाही`;
+          }
           else if (rawLegacy && matchedScheme) {
             const legKey = `${matchedScheme.pigmySchemeID}|${rawLegacy.toUpperCase()}`;
             if (existingLegacySet.has(legKey)) {
@@ -643,6 +660,7 @@ export default function PigmyOpeningBalance() {
             legacyAccountNumber: rawLegacy,
             openingDate: opDateStr,
             openingBalance: rawBal,
+            openingPayableInterest: rawPayable,
             dailyDepositAmount: rawDaily,
             financialYear: rawFy,
             asOfDate: asOfStr,
@@ -651,12 +669,13 @@ export default function PigmyOpeningBalance() {
           };
         });
 
-        const summaryMap = new Map<number, { schemeId: number; schemeName: string; count: number; totalBalance: number }>();
+        const summaryMap = new Map<number, { schemeId: number; schemeName: string; count: number; totalBalance: number; totalPayable: number }>();
         parsedRows.filter(r => r.isValid && r.pigmySchemeID).forEach(r => {
           const sId = Number(r.pigmySchemeID);
-          const cur = summaryMap.get(sId) || { schemeId: sId, schemeName: r.schemeName, count: 0, totalBalance: 0 };
+          const cur = summaryMap.get(sId) || { schemeId: sId, schemeName: r.schemeName, count: 0, totalBalance: 0, totalPayable: 0 };
           cur.count += 1;
           cur.totalBalance += Number(r.openingBalance || 0);
+          cur.totalPayable += Number(r.openingPayableInterest || 0);
           summaryMap.set(sId, cur);
         });
 
@@ -705,6 +724,7 @@ export default function PigmyOpeningBalance() {
           legacyAccountNumber: r.legacyAccountNumber,
           openingDate: r.openingDate,
           openingBalance: r.openingBalance,
+          openingPayableInterest: r.openingPayableInterest || 0,
           dailyDepositAmount: r.dailyDepositAmount,
           financialYear: r.financialYear,
           asOfDate: r.asOfDate
@@ -772,7 +792,10 @@ export default function PigmyOpeningBalance() {
   });
 
   const filteredOpeningTotal = filteredAccounts.reduce((s, a) => s + Number(a.openingBalance ?? 0), 0);
+  const filteredPayableTotal = filteredAccounts.reduce((s, a) => s + Number(a.openingPayableInterest ?? 0), 0);
   const filteredCurrentTotal = filteredAccounts.reduce((s, a) => s + Number(a.totalDepositedAmount ?? 0), 0);
+  const selectedSchemeObj = safeArray(schemes).find((s: any) => String(s.pigmySchemeID) === String(formData.pigmySchemeID));
+  const isSelectedSchemeProvision = selectedSchemeObj?.interestPostingMethod === 'ProvisionToPayable';
 
   const labelClass = 'block text-[11px] font-bold text-[#5A1A14] mb-0.5';
   const inputClass = 'w-full text-[11px] border border-amber-300/80 rounded-md px-2 py-1 focus:ring-2 focus:ring-[#B44814]/20 focus:border-[#B44814] focus:outline-none bg-white text-[#4A1410] font-medium transition duration-150 h-[28px]';
@@ -907,6 +930,18 @@ export default function PigmyOpeningBalance() {
               <span>•</span>
               <span className="italic text-gray-600">{glRecon?.summary?.statusMessage || 'सर्व योजनांचा ताळमेळ सक्रिय आहे.'}</span>
             </div>
+            {(Number(glRecon?.summary?.glPayableOpeningBalance || 0) > 0 || Number(glRecon?.summary?.slTotalOpeningPayableInterest || 0) > 0) && (
+              <div className="text-[10.5px] font-semibold mt-1 pt-1 border-t border-black/10 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[#5A1A14]">
+                <span>📌 देणे व्याज तरतूद (GL vs SL):</span>
+                <span>उप-खाती: <b>₹{Number(glRecon?.summary?.slTotalOpeningPayableInterest || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })} Cr</b></span>
+                <span>•</span>
+                <span>मुख्य खतावणी: <b>₹{Number(glRecon?.summary?.glPayableOpeningBalance || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })} Cr</b></span>
+                <span>•</span>
+                <span className={Math.abs(Number(glRecon?.summary?.payableDifference || 0)) < 0.01 ? 'text-emerald-800 font-bold' : 'text-amber-800 font-bold'}>
+                  तफावत: ₹{Number(glRecon?.summary?.payableDifference || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                </span>
+              </div>
+            )}
           </div>
         </div>
 
@@ -964,7 +999,9 @@ export default function PigmyOpeningBalance() {
                 >
                   <option value="">-- योजना निवडा --</option>
                   {schemes.map(s => (
-                    <option key={s.pigmySchemeID} value={s.pigmySchemeID}>{s.schemeName} ({s.interestRate}%)</option>
+                    <option key={s.pigmySchemeID} value={s.pigmySchemeID}>
+                      {s.schemeName} ({s.interestRate}% • {s.interestPostingMethod === 'ProvisionToPayable' ? 'देणे व्याज तरतूद' : 'मुद्दलात जमा'})
+                    </option>
                   ))}
                 </select>
               </div>
@@ -995,7 +1032,7 @@ export default function PigmyOpeningBalance() {
               <h2 className="text-xs font-bold text-primary">२. शिल्लक व तारीख तपशील (Balance & Date Details)</h2>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-3">
               <div>
                 <label className={labelClass}>
                   जुना पिग्मी खाते क्र. <span className="text-gray-500 text-[10px] font-mono">(Old/Legacy A/c No)</span>
@@ -1043,6 +1080,29 @@ export default function PigmyOpeningBalance() {
                   onFocus={(e) => e.target.select()}
                   placeholder="0.00"
                 />
+              </div>
+
+              <div>
+                <label className={labelClass}>
+                  ३१ मार्च देणे व्याज तरतूद <span className="text-gray-500 text-[10px] font-mono">(Payable ₹)</span>
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  className={`${inputClass} font-mono font-bold ${
+                    isSelectedSchemeProvision
+                      ? 'border-amber-500 bg-amber-50/60 text-amber-900'
+                      : 'text-amber-800'
+                  }`}
+                  value={formData.openingPayableInterest}
+                  onChange={(e) => setFormData({ ...formData, openingPayableInterest: e.target.value })}
+                  onFocus={(e) => e.target.select()}
+                  placeholder="0.00"
+                />
+                <span className="text-[9.5px] text-amber-800 font-medium block mt-0.5">
+                  मुद्दल शिलकीत न मिसळता स्वतंत्र देणे व्याज तरतूद नोंद
+                </span>
               </div>
 
               <div>
@@ -1176,6 +1236,11 @@ export default function PigmyOpeningBalance() {
                   <div className="bg-white border border-amber-200 text-[#5A1A14] px-2 py-1 rounded-md font-bold font-mono">
                     आरंभिक: ₹{filteredOpeningTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                   </div>
+                  {filteredPayableTotal > 0 && (
+                    <div className="bg-amber-50 border border-amber-300 text-amber-900 px-2 py-1 rounded-md font-bold font-mono">
+                      तरतूद: ₹{filteredPayableTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                    </div>
+                  )}
                   <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 px-2 py-1 rounded-md font-bold font-mono">
                     सध्याची: ₹{filteredCurrentTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                   </div>
@@ -1212,6 +1277,7 @@ export default function PigmyOpeningBalance() {
                       <th className="text-left border-r border-amber-200/20">एजंट नाव</th>
                       <th className="text-right border-r border-amber-200/20">दैनिक हप्ता (₹)</th>
                       <th className="text-right border-r border-amber-200/20">आरंभिक शिल्लक (₹)</th>
+                      <th className="text-right border-r border-amber-200/20">देणे व्याज तरतूद (₹)</th>
                       <th className="text-right border-r border-amber-200/20">सध्याची शिल्लक (₹)</th>
                       <th className="text-center border-r border-amber-200/20">व्याजदर (%)</th>
                       <th className="text-center border-r border-amber-200/20">उघडल्याचा दिनांक</th>
@@ -1284,6 +1350,11 @@ export default function PigmyOpeningBalance() {
                           <td className="text-right font-mono font-bold text-[#4A1410] border-r border-amber-100">
                             ₹{openBal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                           </td>
+                          <td className="text-right font-mono font-bold text-amber-800 border-r border-amber-100">
+                            {Number(acc.openingPayableInterest ?? 0) > 0
+                              ? `₹${Number(acc.openingPayableInterest ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`
+                              : '-'}
+                          </td>
                           <td className="text-right font-mono font-bold text-emerald-700 border-r border-amber-100">
                             ₹{curBal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                           </td>
@@ -1308,7 +1379,7 @@ export default function PigmyOpeningBalance() {
                     })}
                     {filteredAccounts.length === 0 && (
                       <tr>
-                        <td colSpan={18} className="px-6 py-10 text-center text-[#8C5E4F] font-bold bg-[#FFFBF7]">
+                        <td colSpan={19} className="px-6 py-10 text-center text-[#8C5E4F] font-bold bg-[#FFFBF7]">
                           कोणतेही स्थलांतरित पिग्मी खाते सापडले नाही.
                         </td>
                       </tr>
@@ -1322,6 +1393,9 @@ export default function PigmyOpeningBalance() {
                         </td>
                         <td className="px-2 py-1.5 text-right font-mono text-[11px] border-r border-amber-200">
                           ₹{filteredOpeningTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                        </td>
+                        <td className="px-2 py-1.5 text-right font-mono text-[11px] text-amber-900 border-r border-amber-200">
+                          ₹{filteredPayableTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                         </td>
                         <td className="px-2 py-1.5 text-right font-mono text-[11px] text-emerald-800 border-r border-amber-200">
                           ₹{filteredCurrentTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
@@ -1407,6 +1481,14 @@ export default function PigmyOpeningBalance() {
                     ₹ {successModalData.openingBalance.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                   </span>
                 </div>
+                {Number(successModalData.openingPayableInterest || 0) > 0 && (
+                  <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-amber-50 rounded-full border border-amber-300 shadow-2xs mt-1 ml-1">
+                    <span className="text-[11px] text-amber-800 font-semibold">देणे व्याज तरतूद:</span>
+                    <span className="text-sm font-black text-amber-900 font-mono">
+                      ₹ {Number(successModalData.openingPayableInterest).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                    </span>
+                  </div>
+                )}
               </div>
 
               {/* 2-Column Information Grid */}
@@ -1558,7 +1640,8 @@ export default function PigmyOpeningBalance() {
                 <div className="flex flex-wrap items-center gap-1.5">
                   {excelImportPreview.schemeSummary.map(ss => (
                     <span key={`imp-ss-${ss.schemeId}`} className="px-2 py-0.5 rounded bg-orange-50 text-[#5A1A14] border border-amber-200 font-bold">
-                      {ss.schemeName}: {ss.count} खाती (₹{ss.totalBalance.toLocaleString('en-IN')})
+                      {ss.schemeName}: {ss.count} खाती (₹{ss.totalBalance.toLocaleString('en-IN')}
+                      {ss.totalPayable > 0 ? ` | तरतूद: ₹${ss.totalPayable.toLocaleString('en-IN')}` : ''})
                     </span>
                   ))}
                 </div>
@@ -1575,6 +1658,7 @@ export default function PigmyOpeningBalance() {
                     <th className="p-1.5 border-r border-amber-400/25 whitespace-nowrap">एजंट</th>
                     <th className="p-1.5 border-r border-amber-400/25 whitespace-nowrap">जुना क्र.</th>
                     <th className="p-1.5 border-r border-amber-400/25 text-right whitespace-nowrap">शिल्लक (₹)</th>
+                    <th className="p-1.5 border-r border-amber-400/25 text-right whitespace-nowrap">देणे व्याज तरतूद (₹)</th>
                     <th className="p-1.5 whitespace-nowrap">स्थिती / त्रुटी</th>
                   </tr>
                 </thead>
@@ -1595,6 +1679,11 @@ export default function PigmyOpeningBalance() {
                       <td className="p-1.5 border-r border-gray-200 font-mono align-middle">{r.legacyAccountNumber || '-'}</td>
                       <td className="p-1.5 border-r border-gray-200 text-right font-mono font-bold text-emerald-700 align-middle">
                         ₹{r.openingBalance.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                      </td>
+                      <td className="p-1.5 border-r border-gray-200 text-right font-mono font-bold text-amber-800 align-middle">
+                        {r.openingPayableInterest > 0
+                          ? `₹${r.openingPayableInterest.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`
+                          : '-'}
                       </td>
                       <td className="p-1.5 align-middle">
                         {r.isValid ? (

@@ -107,6 +107,9 @@ namespace Bhisi.Api.Models
         public decimal OpeningBalance { get; set; }
 
         [NotMapped]
+        public decimal OpeningPayableInterest { get; set; }
+
+        [NotMapped]
         public string? FinancialYear { get; set; }
 
         [NotMapped]

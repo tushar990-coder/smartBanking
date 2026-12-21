@@ -887,7 +887,7 @@ export default function PigmyAccountOpening() {
                   const sId = getSchemeId(s) || idx.toString();
                   return (
                     <option key={`sch-${sId}-${idx}`} value={sId}>
-                      {s.schemeName || 'योजना'} ({s.interestRate || 0}%) - {s.durationMonths || 12}M
+                      {s.schemeName || 'योजना'} ({s.interestRate || 0}%) - {s.durationMonths || 12}M [{s.interestPostingMethod === 'ProvisionToPayable' ? 'देणे व्याज तरतूद' : 'मुद्दलात जमा'}]
                     </option>
                   );
                 })}
@@ -932,13 +932,15 @@ export default function PigmyAccountOpening() {
 
             {/* INTEREST RATE */}
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">व्याजदर (Interest Rate %)</label>
-              <input 
-                type="text" 
-                readOnly 
-                className="w-full border border-slate-200 rounded-xl px-3 py-1.5 bg-slate-50 text-emerald-800 font-extrabold" 
-                value={selectedScheme ? `${selectedScheme.interestRate}%` : '-'} 
-              />
+              <label className="block font-semibold text-slate-700 mb-1">व्याजदर व पोस्टिंग पद्धत</label>
+              <div className="flex items-center gap-2">
+                <input 
+                  type="text" 
+                  readOnly 
+                  className="w-full border border-slate-200 rounded-xl px-3 py-1.5 bg-slate-50 text-emerald-800 font-extrabold" 
+                  value={selectedScheme ? `${selectedScheme.interestRate}% (${selectedScheme.interestPostingMethod === 'ProvisionToPayable' ? 'देणे व्याज तरतूद' : 'मुद्दलात जमा'})` : '-'} 
+                />
+              </div>
             </div>
 
             {/* MATURITY DATE */}

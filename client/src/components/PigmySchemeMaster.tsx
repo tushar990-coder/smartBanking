@@ -60,6 +60,7 @@ interface PigmyScheme {
   penaltyInterestRate?: number;
   interestCalculationMethod?: string;
   interestPostingFrequency?: string;
+  interestPostingMethod?: string;
   status: string;
   pigmyLiabilityLedgerID?: number | null;
   interestExpenseLedgerID?: number | null;
@@ -147,6 +148,7 @@ export default function PigmySchemeMaster() {
     interestDays: '365',
     interestCalculationMethod: 'Daily Balance Product (दैनिक शिल्लक प्रॉडक्ट)',
     interestPostingFrequency: 'At Maturity',
+    interestPostingMethod: 'CapitalizeToPrincipal',
     status: 'Active',
     pigmyLiabilityLedgerID: 0,
     interestExpenseLedgerID: 0,
@@ -217,6 +219,7 @@ export default function PigmySchemeMaster() {
       interestDays: '365',
       interestCalculationMethod: 'Daily Balance Product (दैनिक शिल्लक प्रॉडक्ट)',
       interestPostingFrequency: 'At Maturity',
+      interestPostingMethod: 'CapitalizeToPrincipal',
       status: 'Active',
       pigmyLiabilityLedgerID: 0,
       interestExpenseLedgerID: 0,
@@ -240,6 +243,7 @@ export default function PigmySchemeMaster() {
       interestDays: String(scheme.interestDaysInYear || scheme.interestDays || 365),
       interestCalculationMethod: scheme.interestCalculationMethod || 'Daily Balance Product (दैनिक शिल्लक प्रॉडक्ट)',
       interestPostingFrequency: scheme.interestPostingFrequency || 'At Maturity',
+      interestPostingMethod: scheme.interestPostingMethod === 'ProvisionToPayable' ? 'ProvisionToPayable' : 'CapitalizeToPrincipal',
       status: scheme.status || 'Active',
       pigmyLiabilityLedgerID: scheme.pigmyLiabilityLedgerID || 0,
       interestExpenseLedgerID: scheme.interestExpenseLedgerID || 0,
@@ -574,6 +578,14 @@ export default function PigmySchemeMaster() {
       return;
     }
 
+    if (
+      formData.interestPostingMethod === 'ProvisionToPayable' &&
+      (!formData.interestPayableLedgerID || formData.interestPayableLedgerID <= 0)
+    ) {
+      setError('⚠️ व्याज पोस्टिंग पद्धत "देणे व्याज तरतूद (Provision / Interest Payable)" निवडल्यामुळे कृपया "३. पिग्मी देणे व्याज तरतूद खाते (Interest Payable GL)" मॅप करा.');
+      return;
+    }
+
     const hasAnyPenaltySlab = slabs.some((s) => s.isActive !== false && (Number(s.penaltyRate) || 0) > 0);
     if (hasAnyPenaltySlab && (!formData.prematureDeductionLedgerID || formData.prematureDeductionLedgerID <= 0)) {
       setError('⚠️ या योजनेत कमिशन / दंड कपात दर (> ०%) लागू असल्यामुळे कृपया "५. मुदतपूर्व पिग्मी कमिशन कपात / दंड वसुली खाते" मॅप करा.');
@@ -617,6 +629,7 @@ export default function PigmySchemeMaster() {
         penaltyInterestRate: penaltyRate,
         interestCalculationMethod: formData.interestCalculationMethod,
         interestPostingFrequency: formData.interestPostingFrequency,
+        interestPostingMethod: formData.interestPostingMethod || 'CapitalizeToPrincipal',
         createdBy: 1,
         createdDate: new Date().toISOString(),
         slabs: slabs.map((s) => ({
@@ -660,6 +673,7 @@ export default function PigmySchemeMaster() {
       'कालावधी (दिवस)': s.durationMonths,
       'व्याज आकारणी पद्धत': s.interestCalculationMethod || 'Flat (फ्लॅट)',
       'पोस्टिंग वारंवारता': s.interestPostingFrequency || 'वार्षिक',
+      'व्याज पोस्टिंग पद्धत': s.interestPostingMethod === 'ProvisionToPayable' ? 'देणे व्याज तरतूद (Provision)' : 'मुद्दलात जमा (Capitalize)',
       'व्याजदर (%)': s.interestRate,
       'स्लॅब्स संख्या': s.slabs?.length || 0,
       'स्लॅब तपशील': s.slabs?.map(sl => `${sl.fromDays}-${sl.toDays}D: व्याज=${sl.interestRate}%, दंड=${sl.penaltyRate}%`).join(' | ') || '-',
@@ -1011,6 +1025,36 @@ export default function PigmySchemeMaster() {
               </div>
             </div>
 
+            {/* Interest Posting Method Setting (Capitalize vs Provision) */}
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center bg-[#FFFBF7] border border-amber-200/80 rounded-sm p-2.5">
+              <div className="md:col-span-5">
+                <label className={labelClass}>
+                  व्याज पोस्टिंग पद्धत (Interest Posting Method) <span className="text-red-500">*</span>
+                </label>
+                <select
+                  value={formData.interestPostingMethod}
+                  onChange={(e) => setFormData({ ...formData, interestPostingMethod: e.target.value })}
+                  className={`${inputClass} font-bold text-[#5A1A14] border-amber-300`}
+                >
+                  <option value="CapitalizeToPrincipal">मुद्दलात जमा करणे (Capitalize to Principal)</option>
+                  <option value="ProvisionToPayable">देणे व्याज तरतूद करणे (Provision / Interest Payable)</option>
+                </select>
+              </div>
+              <div className="md:col-span-7 text-[10.5px] leading-snug">
+                {formData.interestPostingMethod === 'ProvisionToPayable' ? (
+                  <div className="bg-amber-50 border border-amber-300 text-amber-950 rounded px-2.5 py-1.5 font-medium">
+                    <span className="font-bold text-amber-900">📌 देणे व्याज तरतूद (Provision):</span>{' '}
+                    व्याज पोस्टिंगच्या वेळी <strong>Dr व्याज खर्च / Cr देणे व्याज तरतूद खाते</strong> अशी नोंद होईल. ग्राहकाची पिग्मी मुद्दल शिल्लक वाढणार नाही; खाते बंद करताना तरतूद केलेले व्याज आपोआप अदा केले जाईल. (खाली क्र. ३ देणे व्याज तरतूद लेजर मॅप करणे आवश्यक आहे.)
+                  </div>
+                ) : (
+                  <div className="bg-emerald-50 border border-emerald-200 text-emerald-950 rounded px-2.5 py-1.5 font-medium">
+                    <span className="font-bold text-emerald-900">📌 मुद्दलात जमा (Capitalize):</span>{' '}
+                    व्याज पोस्टिंगच्या वेळी <strong>Dr व्याज खर्च / Cr पिग्मी ठेव देयता खाते</strong> अशी नोंद होईल व व्याज थेट ग्राहकाच्या पिग्मी खात्याच्या शिलकीत जमा होईल.
+                  </div>
+                )}
+              </div>
+            </div>
+
             {/* Tenor & Return Slabs Matrix - Dynamic Slabs with Month Selection */}
             {useMemo(() => (
             <div className="mt-3 pt-3 border-t-2 border-primary/20 space-y-2.5">
@@ -1223,17 +1267,25 @@ export default function PigmySchemeMaster() {
 
               <div>
                 <label className="block text-[11px] font-bold text-gray-800 mb-0.5">
-                  ३. पिग्मी देणे व्याज तरतूद खाते (Pigmy Interest Payable Ledger — ऐच्छिक)
+                  ३. पिग्मी देणे व्याज तरतूद खाते (Pigmy Interest Payable Ledger —{' '}
+                  {formData.interestPostingMethod === 'ProvisionToPayable' ? (
+                    <span className="text-red-600">अनिवार्य *</span>
+                  ) : (
+                    'ऐच्छिक'
+                  )}
+                  )
                 </label>
                 <SearchableSelect
                   name="interestPayableLedgerID"
                   value={formData.interestPayableLedgerID}
                   onChange={(e) => setFormData({ ...formData, interestPayableLedgerID: Number(e.target.value) || 0 })}
                   options={optionalLedgerOptions}
-                  placeholder="-- देणे पिग्मी व्याज तरतूद खाते (ऐच्छिक) --"
+                  placeholder="-- देणे पिग्मी व्याज तरतूद खाते निवडा --"
                 />
                 <span className="text-[10px] text-gray-500 block mt-0.5">
-                  साचलेले देय व्याज (Provision) असल्यास आपोआप यातून नावे टाकले जाते.
+                  {formData.interestPostingMethod === 'ProvisionToPayable'
+                    ? 'देणे व्याज तरतूद पद्धतीसाठी व्याज पोस्टिंग या खात्यावर जमा (Cr) व खाते बंद करताना यातून नावे (Dr) केले जाते.'
+                    : 'साचलेले देय व्याज (Provision) असल्यास आपोआप यातून नावे टाकले जाते.'}
                 </span>
               </div>
 
@@ -1394,7 +1446,18 @@ export default function PigmySchemeMaster() {
                           </td>
                           <td className="text-right font-bold text-emerald-700 font-mono whitespace-nowrap">{s.interestRate}%</td>
                           <td className="text-center text-[#5A1A14] whitespace-nowrap">
-                            {s.interestCalculationMethod || 'Flat'}{s.interestPostingFrequency ? ` • ${s.interestPostingFrequency}` : ''}
+                            <div>
+                              {s.interestCalculationMethod || 'Flat'}{s.interestPostingFrequency ? ` • ${s.interestPostingFrequency}` : ''}
+                            </div>
+                            <span
+                              className={`inline-block mt-0.5 px-1.5 py-0.5 rounded text-[9.5px] font-bold border ${
+                                s.interestPostingMethod === 'ProvisionToPayable'
+                                  ? 'bg-amber-50 text-amber-900 border-amber-300'
+                                  : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              }`}
+                            >
+                              {s.interestPostingMethod === 'ProvisionToPayable' ? 'देणे व्याज तरतूद' : 'मुद्दलात जमा'}
+                            </span>
                           </td>
                           <td className="text-center whitespace-nowrap">
                             {s.slabs && s.slabs.length > 0 ? (

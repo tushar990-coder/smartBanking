@@ -9618,7 +9618,8 @@ namespace Bhisi.Api.Controllers
                 string typeLabel = t.TransactionType switch
                 {
                     "Installment" => t.InstallmentNo.HasValue ? $"हप्ता जमा (हप्ता क्र. {t.InstallmentNo})" : "हप्ता जमा (Installment)",
-                    "Accrual" => "चक्रवाढ व्याज जमा (Interest Accrual)",
+                    "Accrual" => "देणे व्याज तरतूद (Interest Provision)",
+                    "InterestCapitalized" => "मुद्दलात व्याज जमा (Interest Capitalized)",
                     "Penalty" => "दंड आकारणी/वसुली (Penalty)",
                     "Payout" => "मुदतपूर्ती परतावा (Maturity Payout)",
                     "Premature_Close" => "मुदतपूर्व बंद परतावा (Premature Payout)",
@@ -9704,6 +9705,21 @@ namespace Bhisi.Api.Controllers
                 }
             }
 
+            var rdAccrualsForReportQuery = _context.RdInterestAccruals
+                .AsNoTracking()
+                .Where(a => a.RdAccountID == accountId);
+            if (sessionCutoffEnd.HasValue)
+            {
+                rdAccrualsForReportQuery = rdAccrualsForReportQuery.Where(a => a.AccrualDate <= sessionCutoffEnd.Value);
+            }
+            var rdAccrualsForReport = await rdAccrualsForReportQuery.ToListAsync();
+            decimal totalCapitalizedInterest = rdAccrualsForReport
+                .Where(a => string.Equals(a.PostingTarget?.Trim(), "Principal", StringComparison.OrdinalIgnoreCase))
+                .Sum(a => a.InterestAmount);
+            decimal totalProvisionedInterest = account.LegacyAccruedInt + rdAccrualsForReport
+                .Where(a => !string.Equals(a.PostingTarget?.Trim(), "Principal", StringComparison.OrdinalIgnoreCase))
+                .Sum(a => a.InterestAmount);
+
             var report = new RdKhatavaniReportDto
             {
                 SansthaDetail = sanstha,
@@ -9735,6 +9751,11 @@ namespace Bhisi.Api.Controllers
                 TotalDepositedAmount = effRdDeposited,
                 CumulativeInterestAccrued = account.CumulativeInterestAccrued,
                 LegacyAccruedInt = account.LegacyAccruedInt,
+                InterestPostingMethod = string.Equals(account.RdScheme?.InterestPostingMethod?.Trim(), "CapitalizeToPrincipal", StringComparison.OrdinalIgnoreCase)
+                    ? "CapitalizeToPrincipal"
+                    : "ProvisionToPayable",
+                TotalCapitalizedInterest = totalCapitalizedInterest,
+                TotalProvisionedInterest = totalProvisionedInterest,
                 CurrentTotalBalance = effRdStatus == "Closed" && !toDate.HasValue ? 0m : runningBalance,
                 PeriodOpeningBalance = periodOpeningBal,
                 PeriodTotalDebit = periodTotalDr,
@@ -9797,6 +9818,28 @@ namespace Bhisi.Api.Controllers
             decimal totalPostedInterest = allTransactions
                 .Where(t => t.TransactionType == "INTEREST" || (!string.IsNullOrEmpty(t.Narration) && t.Narration.Contains("व्याज जमा")))
                 .Sum(t => t.CrAmount);
+
+            var accountProvisionLogsQuery = _context.PigmyInterestLogs
+                .AsNoTracking()
+                .Where(l => l.PigmyAccountId == accountId &&
+                            l.Status != "CANCELLED" &&
+                            l.PostingTarget == "Payable");
+            if (sessionCutoffEnd.HasValue)
+            {
+                accountProvisionLogsQuery = accountProvisionLogsQuery.Where(l => l.CalculationDate <= sessionCutoffEnd.Value);
+            }
+            var accountProvisionLogs = await accountProvisionLogsQuery.ToListAsync();
+            decimal openingPayable = await _context.PigmyOpeningBalances
+                .AsNoTracking()
+                .Where(o => o.PigmyAccountID == accountId)
+                .OrderByDescending(o => o.PigmyOpeningBalanceID)
+                .Select(o => (decimal?)o.OpeningPayableInterest)
+                .FirstOrDefaultAsync() ?? 0m;
+            decimal totalProvisionedInterest = openingPayable + accountProvisionLogs.Sum(l => l.InterestAmount);
+            decimal periodProvisionedInterest = accountProvisionLogs
+                .Where(l => (!fromDate.HasValue || l.CalculationDate.Date >= fromDate.Value.Date) &&
+                            (!toDate.HasValue || l.CalculationDate.Date <= toDate.Value.Date))
+                .Sum(l => l.InterestAmount);
 
             decimal runningBalance = 0;
             var responseTxns = new List<PigmyKhatavaniTransactionDto>();
@@ -9945,6 +9988,7 @@ namespace Bhisi.Api.Controllers
                     "DEPOSIT" => "पिग्मी ठेव जमा (Pigmy Deposit)",
                     "WITHDRAWAL" => "रक्कम उचल/नावे (Withdrawal)",
                     "INTEREST" => "पिग्मी व्याज जमा (Interest Credit)",
+                    "INTEREST_PROVISION" => "देणे व्याज तरतूद (Interest Provision)",
                     "CLOSURE" => "खाते बंद/परतावा (Closure Payout)",
                     _ => t.TransactionType
                 };
@@ -10042,6 +10086,11 @@ namespace Bhisi.Api.Controllers
                 Status = account.Status,
                 TotalPostedInterest = totalPostedInterest,
                 PeriodPostedInterest = periodPostedInterest,
+                InterestPostingMethod = string.Equals(account.PigmyScheme?.InterestPostingMethod?.Trim(), "ProvisionToPayable", StringComparison.OrdinalIgnoreCase)
+                    ? "ProvisionToPayable"
+                    : "CapitalizeToPrincipal",
+                TotalProvisionedInterest = totalProvisionedInterest,
+                PeriodProvisionedInterest = periodProvisionedInterest,
                 DelayedTransactionsCount = delayedTxCount,
                 MaxDelayDays = maxDelay,
                 PeriodOpeningBalance = periodOpeningBal,

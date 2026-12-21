@@ -45,6 +45,9 @@ namespace Bhisi.Api.Models
 
         public bool IsPosted { get; set; } = true;
 
+        [MaxLength(20)]
+        public string PostingTarget { get; set; } = "Payable";
+
         public int CreatedBy { get; set; } = 1;
         public DateTime CreatedDate { get; set; } = DateTime.UtcNow;
     }

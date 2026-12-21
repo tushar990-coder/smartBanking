@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Bhisi.Api.Data;
 using Bhisi.Api.Helpers;
 using Bhisi.Api.Models;
@@ -279,31 +280,236 @@ namespace Bhisi.Api.Controllers
         {
             decimal capitalized = await _context.PigmyInterestLogs
                 .AsNoTracking()
-                .Where(l => l.PigmyAccountId == account.PigmyAccountID && l.Status != "CANCELLED")
+                .Where(l => l.PigmyAccountId == account.PigmyAccountID &&
+                            l.Status != "CANCELLED" &&
+                            l.PostingTarget != "Payable")
                 .SumAsync(l => (decimal?)l.InterestAmount) ?? 0m;
+
+            decimal openingPayable = await _context.PigmyOpeningBalances
+                .AsNoTracking()
+                .Where(o => o.PigmyAccountID == account.PigmyAccountID)
+                .OrderByDescending(o => o.PigmyOpeningBalanceID)
+                .Select(o => (decimal?)o.OpeningPayableInterest)
+                .FirstOrDefaultAsync() ?? 0m;
 
             decimal provisioned = 0m;
             if (account.PigmyScheme?.InterestPayableLedgerID.HasValue == true &&
-                account.PigmyScheme.InterestPayableLedgerID.Value > 0 &&
-                account.CustomerID > 0)
+                account.PigmyScheme.InterestPayableLedgerID.Value > 0)
             {
-                int payableLedgerId = account.PigmyScheme.InterestPayableLedgerID.Value;
-                var lines = await _context.VoucherDetails
-                    .AsNoTracking()
-                    .Include(vd => vd.Voucher)
-                    .Where(vd => vd.LedgerID == payableLedgerId &&
-                                 vd.CustomerID == account.CustomerID &&
-                                 vd.Voucher != null &&
-                                 vd.Voucher.Status == "Approved")
-                    .Select(vd => new { vd.DrCr, vd.Amount })
-                    .ToListAsync();
+                decimal cr = 0m;
+                decimal dr = 0m;
+                if (account.CustomerID > 0)
+                {
+                    int payableLedgerId = account.PigmyScheme.InterestPayableLedgerID.Value;
+                    var lines = await _context.VoucherDetails
+                        .AsNoTracking()
+                        .Include(vd => vd.Voucher)
+                        .Where(vd => vd.LedgerID == payableLedgerId &&
+                                     vd.CustomerID == account.CustomerID &&
+                                     vd.Voucher != null &&
+                                     vd.Voucher.Status == "Approved")
+                        .Select(vd => new { vd.DrCr, vd.Amount })
+                        .ToListAsync();
 
-                decimal cr = lines.Where(x => string.Equals(x.DrCr, "Cr", StringComparison.OrdinalIgnoreCase)).Sum(x => x.Amount);
-                decimal dr = lines.Where(x => string.Equals(x.DrCr, "Dr", StringComparison.OrdinalIgnoreCase)).Sum(x => x.Amount);
-                provisioned = Math.Max(0m, Math.Round(cr - dr, 2, MidpointRounding.AwayFromZero));
+                    cr = lines.Where(x => string.Equals(x.DrCr, "Cr", StringComparison.OrdinalIgnoreCase)).Sum(x => x.Amount);
+                    dr = lines.Where(x => string.Equals(x.DrCr, "Dr", StringComparison.OrdinalIgnoreCase)).Sum(x => x.Amount);
+                }
+                provisioned = Math.Max(0m, Math.Round(openingPayable + cr - dr, 2, MidpointRounding.AwayFromZero));
             }
 
             return (Math.Round(capitalized, 2, MidpointRounding.AwayFromZero), provisioned);
+        }
+
+        private sealed class ResolvedInterestAccountingPlan
+        {
+            public string ResolvedMode { get; set; } = "Expense";
+            public decimal ProvisionDebitAmount { get; set; }
+            public decimal ExpenseDebitAmount { get; set; }
+            public decimal ExcessProvisionReversalAmount { get; set; }
+            public Ledger? PayableLedger { get; set; }
+            public Ledger? ExpenseOrPrimaryLedger { get; set; }
+            public bool IsLedgerOverridden { get; set; }
+            public decimal TotalVoucherDebitContribution => ProvisionDebitAmount + ExpenseDebitAmount;
+            public int? PrimaryRecordedLedgerId => PayableLedger?.LedgerID ?? ExpenseOrPrimaryLedger?.LedgerID;
+        }
+
+        private static (decimal ProvisionDebit, decimal ExpenseDebit, decimal ExcessReversal) ComputeAutoInterestSplit(
+            decimal interestAmount,
+            decimal verifiedProvisioned,
+            int? schemePayableLedgerId,
+            bool isFullClosure)
+        {
+            if (verifiedProvisioned <= 0m || !schemePayableLedgerId.HasValue || schemePayableLedgerId.Value <= 0)
+            {
+                return (0m, Math.Max(0m, interestAmount), 0m);
+            }
+
+            if (isFullClosure)
+            {
+                decimal provDr = verifiedProvisioned;
+                decimal expDr = interestAmount > verifiedProvisioned
+                    ? Math.Round(interestAmount - verifiedProvisioned, 2, MidpointRounding.AwayFromZero)
+                    : 0m;
+                decimal revCr = verifiedProvisioned > interestAmount
+                    ? Math.Round(verifiedProvisioned - interestAmount, 2, MidpointRounding.AwayFromZero)
+                    : 0m;
+                return (provDr, expDr, revCr);
+            }
+            else
+            {
+                decimal provDr = Math.Min(Math.Max(0m, interestAmount), verifiedProvisioned);
+                decimal expDr = Math.Max(0m, Math.Round(interestAmount - provDr, 2, MidpointRounding.AwayFromZero));
+                return (provDr, expDr, 0m);
+            }
+        }
+
+        private async Task<(bool IsValid, string? ErrorMessage, ResolvedInterestAccountingPlan Plan)> ResolveInterestAccountingPlanAsync(
+            PigmyScheme? scheme,
+            decimal interestAmount,
+            decimal verifiedProvisioned,
+            string? requestedMode,
+            int? requestedLedgerId,
+            bool isFullClosure)
+        {
+            var plan = new ResolvedInterestAccountingPlan();
+            string mode = string.IsNullOrWhiteSpace(requestedMode) ? "Auto" : requestedMode.Trim();
+            int schemePayId = scheme?.InterestPayableLedgerID ?? 0;
+            int schemeExpId = scheme?.InterestExpenseLedgerID ?? 0;
+
+            bool hasCustomLedgerOverride =
+                requestedLedgerId.HasValue &&
+                requestedLedgerId.Value > 0 &&
+                requestedLedgerId.Value != schemePayId &&
+                requestedLedgerId.Value != schemeExpId;
+
+            bool isAutoOrSplit =
+                !hasCustomLedgerOverride &&
+                (string.Equals(mode, "Auto", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(mode, "Split", StringComparison.OrdinalIgnoreCase));
+
+            if (isAutoOrSplit && verifiedProvisioned > 0m && schemePayId > 0)
+            {
+                var (provDr, expDr, revCr) = ComputeAutoInterestSplit(interestAmount, verifiedProvisioned, schemePayId, isFullClosure);
+                if (provDr > 0m)
+                {
+                    var payCheck = await PigmySettlementHelper.ValidateDynamicInterestDebitLedgerAsync(
+                        _context,
+                        schemePayId,
+                        "Provision",
+                        scheme);
+                    if (!payCheck.IsValid || payCheck.Ledger == null)
+                    {
+                        return (false, payCheck.ErrorMessage, plan);
+                    }
+                    plan.PayableLedger = payCheck.Ledger;
+                }
+
+                if (expDr > 0m || revCr > 0m)
+                {
+                    var expCheck = await PigmySettlementHelper.ValidateDynamicInterestDebitLedgerAsync(
+                        _context,
+                        schemeExpId,
+                        "Expense",
+                        scheme);
+                    if (!expCheck.IsValid || expCheck.Ledger == null)
+                    {
+                        return (false, expCheck.ErrorMessage, plan);
+                    }
+                    plan.ExpenseOrPrimaryLedger = expCheck.Ledger;
+                }
+
+                plan.ProvisionDebitAmount = provDr;
+                plan.ExpenseDebitAmount = expDr;
+                plan.ExcessProvisionReversalAmount = revCr;
+                plan.ResolvedMode = (expDr > 0m || revCr > 0m) && provDr > 0m
+                    ? "Split"
+                    : (provDr > 0m ? "Provision" : "Expense");
+                plan.IsLedgerOverridden = false;
+                return (true, null, plan);
+            }
+
+            if (interestAmount <= 0m)
+            {
+                plan.ResolvedMode = "Expense";
+                return (true, null, plan);
+            }
+
+            string singleMode = string.Equals(mode, "Provision", StringComparison.OrdinalIgnoreCase) ? "Provision" : "Expense";
+            var intCheck = await PigmySettlementHelper.ValidateDynamicInterestDebitLedgerAsync(
+                _context,
+                requestedLedgerId,
+                singleMode,
+                scheme);
+            if (!intCheck.IsValid || intCheck.Ledger == null)
+            {
+                return (false, intCheck.ErrorMessage, plan);
+            }
+
+            if (singleMode == "Provision" && !hasCustomLedgerOverride)
+            {
+                plan.ProvisionDebitAmount = interestAmount;
+                plan.PayableLedger = intCheck.Ledger;
+                plan.ResolvedMode = "Provision";
+            }
+            else
+            {
+                plan.ExpenseDebitAmount = interestAmount;
+                plan.ExpenseOrPrimaryLedger = intCheck.Ledger;
+                plan.ResolvedMode = singleMode;
+            }
+
+            plan.IsLedgerOverridden = hasCustomLedgerOverride;
+            return (true, null, plan);
+        }
+
+        private static void AppendInterestVoucherDetails(
+            ICollection<VoucherDetail> target,
+            ResolvedInterestAccountingPlan plan,
+            int customerId,
+            int? memberId = null,
+            int? voucherId = null)
+        {
+            if (plan.ProvisionDebitAmount > 0m && plan.PayableLedger != null)
+            {
+                var vd = new VoucherDetail
+                {
+                    LedgerID = plan.PayableLedger.LedgerID,
+                    CustomerID = customerId > 0 ? customerId : null,
+                    MemberID = memberId,
+                    DrCr = "Dr",
+                    Amount = plan.ProvisionDebitAmount
+                };
+                if (voucherId.HasValue) vd.VoucherID = voucherId.Value;
+                target.Add(vd);
+            }
+
+            if (plan.ExpenseDebitAmount > 0m && plan.ExpenseOrPrimaryLedger != null)
+            {
+                var vd = new VoucherDetail
+                {
+                    LedgerID = plan.ExpenseOrPrimaryLedger.LedgerID,
+                    CustomerID = customerId > 0 ? customerId : null,
+                    MemberID = memberId,
+                    DrCr = "Dr",
+                    Amount = plan.ExpenseDebitAmount
+                };
+                if (voucherId.HasValue) vd.VoucherID = voucherId.Value;
+                target.Add(vd);
+            }
+
+            if (plan.ExcessProvisionReversalAmount > 0m && plan.ExpenseOrPrimaryLedger != null)
+            {
+                var vd = new VoucherDetail
+                {
+                    LedgerID = plan.ExpenseOrPrimaryLedger.LedgerID,
+                    CustomerID = customerId > 0 ? customerId : null,
+                    MemberID = memberId,
+                    DrCr = "Cr",
+                    Amount = plan.ExcessProvisionReversalAmount
+                };
+                if (voucherId.HasValue) vd.VoucherID = voucherId.Value;
+                target.Add(vd);
+            }
         }
 
         private async Task<(decimal accruedInterest, int accruedDays, DateTime fromDate)> CalculatePendingLoanInterestAsync(
@@ -615,6 +821,10 @@ namespace Bhisi.Api.Controllers
             public decimal TotalWithdrawnAmount { get; set; }
             public decimal AlreadyCapitalizedInterest { get; set; }
             public decimal VerifiedProvisionedInterest { get; set; }
+            public decimal ProvisionDebitAmount { get; set; }
+            public decimal ExpenseDebitAmount { get; set; }
+            public decimal ExcessProvisionReversalAmount { get; set; }
+            public string SchemeInterestPostingMethod { get; set; } = "CapitalizeToPrincipal";
             public bool IsPremature { get; set; }
             public decimal PrematurePenaltyRate { get; set; }
             public decimal PrematurePenaltyAmount { get; set; }
@@ -661,7 +871,7 @@ namespace Bhisi.Api.Controllers
             public decimal? CustomPenaltyAmount { get; set; }
             public int? DeductionLedgerId { get; set; }
             public decimal? CustomInterestAmount { get; set; }
-            public string InterestDebitMode { get; set; } = "Expense"; // Expense | Provision
+            public string InterestDebitMode { get; set; } = "Auto"; // Auto | Split | Expense | Provision
             public int? InterestDebitLedgerId { get; set; }
             public string? OverrideReason { get; set; }
 
@@ -696,6 +906,9 @@ namespace Bhisi.Api.Controllers
             public decimal AppliedInterestRate { get; set; }
             public decimal AppliedInterestAmount { get; set; }
             public decimal VerifiedProvisionedInterest { get; set; }
+            public decimal ProvisionDebitAmount { get; set; }
+            public decimal ExpenseDebitAmount { get; set; }
+            public string SchemeInterestPostingMethod { get; set; } = "CapitalizeToPrincipal";
             public decimal NetPaidAmount { get; set; }
             public decimal RemainingBalance { get; set; }
             public string PolicyNote { get; set; } = string.Empty;
@@ -740,7 +953,7 @@ namespace Bhisi.Api.Controllers
             public decimal? CustomPenaltyAmount { get; set; }
             public int? DeductionLedgerId { get; set; }
             public decimal? CustomInterestAmount { get; set; }
-            public string InterestDebitMode { get; set; } = "Expense";
+            public string InterestDebitMode { get; set; } = "Auto"; // Auto | Split | Expense | Provision
             public int? InterestDebitLedgerId { get; set; }
             public string? OverrideReason { get; set; }
 
@@ -791,6 +1004,11 @@ namespace Bhisi.Api.Controllers
                 effectiveDate);
             decimal recommendedAdditionalInterest = Math.Max(0m, Math.Round(grossSlabInterest - alreadyCapitalized, 2, MidpointRounding.AwayFromZero));
             decimal netPayable = Math.Max(0m, Math.Round(account.TotalDepositedAmount - penaltyAmount + recommendedAdditionalInterest, 2, MidpointRounding.AwayFromZero));
+            var (previewProvDr, previewExpDr, previewRevCr) = ComputeAutoInterestSplit(
+                recommendedAdditionalInterest,
+                verifiedProvisioned,
+                account.PigmyScheme?.InterestPayableLedgerID,
+                isFullClosure: true);
 
             var (hasDirectLien, directLoanId, directLoanNo, directLienAmt, _, activeLoans, totalLoanLiability, _) =
                 await GetPigmyLoanAndLienContextAsync(account, effectiveDate);
@@ -821,6 +1039,10 @@ namespace Bhisi.Api.Controllers
                 TotalWithdrawnAmount = account.TotalWithdrawnAmount,
                 AlreadyCapitalizedInterest = alreadyCapitalized,
                 VerifiedProvisionedInterest = verifiedProvisioned,
+                ProvisionDebitAmount = previewProvDr,
+                ExpenseDebitAmount = previewExpDr,
+                ExcessProvisionReversalAmount = previewRevCr,
+                SchemeInterestPostingMethod = account.PigmyScheme?.InterestPostingMethod ?? "CapitalizeToPrincipal",
                 IsPremature = isPremature,
                 PrematurePenaltyRate = penaltyRate,
                 PrematurePenaltyAmount = penaltyAmount,
@@ -888,6 +1110,11 @@ namespace Bhisi.Api.Controllers
             decimal penaltyAmount = Math.Round(amount * (penaltyRate / 100m), 2, MidpointRounding.AwayFromZero);
             decimal interestAmount = PigmyInterestCalculationService.CalculateWithdrawalInterest(amount, slabRes, elapsedDays);
             var (_, verifiedProvisioned) = await GetPigmyPostedInterestContextAsync(account);
+            var (wdrPreviewProvDr, wdrPreviewExpDr, _) = ComputeAutoInterestSplit(
+                interestAmount,
+                verifiedProvisioned,
+                account.PigmyScheme?.InterestPayableLedgerID,
+                isFullClosure: false);
             decimal netPaid = Math.Max(0m, Math.Round(amount - penaltyAmount + interestAmount, 2, MidpointRounding.AwayFromZero));
             decimal remainingBalance = Math.Max(0m, Math.Round(account.TotalDepositedAmount - amount, 2, MidpointRounding.AwayFromZero));
 
@@ -923,6 +1150,9 @@ namespace Bhisi.Api.Controllers
                 AppliedInterestRate = interestRate,
                 AppliedInterestAmount = interestAmount,
                 VerifiedProvisionedInterest = verifiedProvisioned,
+                ProvisionDebitAmount = wdrPreviewProvDr,
+                ExpenseDebitAmount = wdrPreviewExpDr,
+                SchemeInterestPostingMethod = account.PigmyScheme?.InterestPostingMethod ?? "CapitalizeToPrincipal",
                 NetPaidAmount = netPaid,
                 RemainingBalance = remainingBalance,
                 PolicyNote = policyNote,
@@ -1108,29 +1338,19 @@ namespace Bhisi.Api.Controllers
                 deductionLedger = dedCheck.Ledger;
             }
 
-            Ledger? interestDebitLedger = null;
-            if (interestAmount > 0m)
+            var (_, wdrVerifiedProvisioned) = await GetPigmyPostedInterestContextAsync(account);
+            var wdrPlanRes = await ResolveInterestAccountingPlanAsync(
+                account.PigmyScheme,
+                interestAmount,
+                wdrVerifiedProvisioned,
+                request.InterestDebitMode,
+                request.InterestDebitLedgerId,
+                isFullClosure: false);
+            if (!wdrPlanRes.IsValid)
             {
-                string resolvedWdrIntMode = request.InterestDebitMode ?? "Auto";
-                if (string.Equals(resolvedWdrIntMode, "Auto", StringComparison.OrdinalIgnoreCase))
-                {
-                    var (_, wdrProvisioned) = await GetPigmyPostedInterestContextAsync(account);
-                    resolvedWdrIntMode = (wdrProvisioned >= interestAmount && (account.PigmyScheme?.InterestPayableLedgerID ?? 0) > 0)
-                        ? "Provision"
-                        : "Expense";
-                }
-
-                var intCheck = await PigmySettlementHelper.ValidateDynamicInterestDebitLedgerAsync(
-                    _context,
-                    request.InterestDebitLedgerId,
-                    resolvedWdrIntMode,
-                    account.PigmyScheme);
-                if (!intCheck.IsValid || intCheck.Ledger == null)
-                {
-                    return BadRequest(new { message = intCheck.ErrorMessage });
-                }
-                interestDebitLedger = intCheck.Ledger;
+                return BadRequest(new { message = wdrPlanRes.ErrorMessage });
             }
+            var wdrIntPlan = wdrPlanRes.Plan;
 
             bool isDeductionLedgerOverridden =
                 deductionLedger != null &&
@@ -1139,12 +1359,7 @@ namespace Bhisi.Api.Controllers
                 account.PigmyScheme?.PrematureDeductionLedgerID.HasValue == true &&
                 deductionLedger.LedgerID != account.PigmyScheme.PrematureDeductionLedgerID.Value;
 
-            bool isInterestLedgerOverridden =
-                interestDebitLedger != null &&
-                request.InterestDebitLedgerId.HasValue &&
-                request.InterestDebitLedgerId.Value > 0 &&
-                interestDebitLedger.LedgerID != (account.PigmyScheme?.InterestExpenseLedgerID ?? 0) &&
-                interestDebitLedger.LedgerID != (account.PigmyScheme?.InterestPayableLedgerID ?? 0);
+            bool isInterestLedgerOverridden = wdrIntPlan.IsLedgerOverridden;
 
             if (isDeductionLedgerOverridden || isInterestLedgerOverridden)
             {
@@ -1277,7 +1492,9 @@ namespace Bhisi.Api.Controllers
                 ? $" [बदल कारण: {request.OverrideReason.Trim()}]"
                 : "";
 
-            using var transaction = await _context.Database.BeginTransactionAsync();
+            IDbContextTransaction? transaction = _context.Database.IsRelational()
+                ? await _context.Database.BeginTransactionAsync()
+                : null;
             try
             {
                 var todayStr = effDate.ToString("yyyyMMdd");
@@ -1308,17 +1525,17 @@ namespace Bhisi.Api.Controllers
 
                     if (prinPaid > 0 && loanLedgerId <= 0)
                     {
-                        await transaction.RollbackAsync();
+                        if (transaction != null) await transaction.RollbackAsync();
                         return BadRequest(new { message = "कर्ज योजनेचे मुद्दल जी.एल. लेजर (Loan Principal Ledger) मॅप केलेले नाही." });
                     }
                     if (intPaid > 0 && loanInterestLedgerId <= 0)
                     {
-                        await transaction.RollbackAsync();
+                        if (transaction != null) await transaction.RollbackAsync();
                         return BadRequest(new { message = "कर्ज योजनेचे व्याज जी.एल. लेजर (Loan Interest Ledger) मॅप केलेले नाही." });
                     }
                     if (penPaid > 0 && loanOverdueLedgerId <= 0)
                     {
-                        await transaction.RollbackAsync();
+                        if (transaction != null) await transaction.RollbackAsync();
                         return BadRequest(new { message = "कर्ज योजनेचे दंड व्याज जी.एल. लेजर (Loan Overdue Ledger) मॅप केलेले नाही." });
                     }
 
@@ -1350,17 +1567,7 @@ namespace Bhisi.Api.Controllers
                         }
                     };
 
-                    if (interestAmount > 0 && interestDebitLedger != null)
-                    {
-                        jvDetails.Add(new VoucherDetail
-                        {
-                            LedgerID = interestDebitLedger.LedgerID,
-                            CustomerID = account.CustomerID,
-                            MemberID = linkedMemberId,
-                            DrCr = "Dr",
-                            Amount = interestAmount
-                        });
-                    }
+                    AppendInterestVoucherDetails(jvDetails, wdrIntPlan, account.CustomerID, linkedMemberId);
 
                     if (penaltyAmount > 0 && deductionLedger != null)
                     {
@@ -1426,7 +1633,7 @@ namespace Bhisi.Api.Controllers
                         VoucherDate = effDate,
                         VoucherType = "Journal",
                         Status = "Pending",
-                        TotalAmount = request.Amount + interestAmount,
+                        TotalAmount = request.Amount + wdrIntPlan.TotalVoucherDebitContribution,
                         Narration = $"पिग्मी अंशतः विड्रॉल व कर्ज समायोजन खाते {account.AccountNo} -> कर्ज {settledLoan.LoanAccountNo} (कर्ज जमा: ₹{loanAdjustAmount:N2}, शिल्लक: ₹{surplusPayoutAmount:N2}){penaltyNotice}{interestNotice}{manualNotice}{refNote} {request.Narration}".Trim(),
                         CreatedBy = userId,
                         CreatedOn = DateTime.Now,
@@ -1458,7 +1665,7 @@ namespace Bhisi.Api.Controllers
                         var cashCheck = await ValidateBranchCashLedgerAsync(counterBranchId);
                         if (!cashCheck.IsValid || cashCheck.Ledger == null)
                         {
-                            await transaction.RollbackAsync();
+                            if (transaction != null) await transaction.RollbackAsync();
                             return BadRequest(new { message = cashCheck.ErrorMessage });
                         }
                         payoutCreditLedger = cashCheck.Ledger;
@@ -1503,17 +1710,7 @@ namespace Bhisi.Api.Controllers
                             });
                         }
 
-                        if (interestAmount > 0m && interestDebitLedger != null)
-                        {
-                            voucherDetails.Add(new VoucherDetail
-                            {
-                                LedgerID = interestDebitLedger.LedgerID,
-                                CustomerID = account.CustomerID,
-                                MemberID = linkedMemberId,
-                                DrCr = "Dr",
-                                Amount = interestAmount
-                            });
-                        }
+                        AppendInterestVoucherDetails(voucherDetails, wdrIntPlan, account.CustomerID, linkedMemberId);
 
                         var voucher = new Voucher
                         {
@@ -1522,7 +1719,7 @@ namespace Bhisi.Api.Controllers
                             VoucherDate = effDate,
                             VoucherType = (isWdrSavingTransfer || netPaid <= 0m) ? "Journal" : "Payment",
                             Status = "Pending",
-                            TotalAmount = request.Amount + interestAmount,
+                            TotalAmount = request.Amount + wdrIntPlan.TotalVoucherDebitContribution,
                             Narration = $"पिग्मी अंशतः विड्रॉल (सायकल #{account.CurrentCycleNumber}) खाते {account.AccountNo} - {account.Customer?.FirstName}.{penaltyNotice}{interestNotice}{manualNotice}{refNote} {request.Narration}".Trim(),
                             CreatedBy = userId,
                             CreatedOn = DateTime.Now,
@@ -1580,7 +1777,7 @@ namespace Bhisi.Api.Controllers
                             VoucherDate = effDate,
                             VoucherType = "Journal",
                             Status = "Pending",
-                            TotalAmount = request.Amount + interestAmount,
+                            TotalAmount = request.Amount + wdrIntPlan.TotalVoucherDebitContribution,
                             Narration = $"[आंतर-शाखा पिग्मी विड्रॉल] काऊंटर शाखा #{counterBranchId} वरून विड्रॉल (सायकल #{account.CurrentCycleNumber}, खाते: {account.AccountNo}).{penaltyNotice}{interestNotice}{manualNotice} {request.Narration}".Trim(),
                             CreatedBy = userId,
                             CreatedOn = DateTime.Now,
@@ -1602,17 +1799,9 @@ namespace Bhisi.Api.Controllers
                             Amount = request.Amount
                         });
 
-                        if (interestAmount > 0m && interestDebitLedger != null)
-                        {
-                            _context.VoucherDetails.Add(new VoucherDetail
-                            {
-                                VoucherID = homeVoucher.VoucherID,
-                                LedgerID = interestDebitLedger.LedgerID,
-                                CustomerID = account.CustomerID,
-                                DrCr = "Dr",
-                                Amount = interestAmount
-                            });
-                        }
+                        var ibtWdrIntLines = new List<VoucherDetail>();
+                        AppendInterestVoucherDetails(ibtWdrIntLines, wdrIntPlan, account.CustomerID, null, homeVoucher.VoucherID);
+                        _context.VoucherDetails.AddRange(ibtWdrIntLines);
 
                         if (penaltyAmount > 0m && deductionLedger != null)
                         {
@@ -1676,7 +1865,7 @@ namespace Bhisi.Api.Controllers
                     SurplusBankLedgerID = isLoanAdjust && surplusPayoutAmount > 0m && BankLedgerHelper.IsBankPaymentMode(surplusMode) ? request.SurplusBankLedgerId : null,
                     SurplusSavingAccountID = isLoanAdjust && surplusPayoutAmount > 0m && PigmySettlementHelper.IsSavingTransferMode(surplusMode) ? request.SurplusSavingAccountId : null,
                     DeductionLedgerID = deductionLedger?.LedgerID,
-                    InterestDebitLedgerID = interestDebitLedger?.LedgerID,
+                    InterestDebitLedgerID = wdrIntPlan.PrimaryRecordedLedgerId,
                     IsManualOverride = isManualOverride,
                     OverrideReason = !string.IsNullOrWhiteSpace(request.OverrideReason) ? request.OverrideReason.Trim() : null,
                     Narration = request.Narration,
@@ -1712,7 +1901,7 @@ namespace Bhisi.Api.Controllers
                 account.CurrentCycleNumber = newCycle;
 
                 await _context.SaveChangesAsync();
-                await transaction.CommitAsync();
+                if (transaction != null) await transaction.CommitAsync();
 
                 return Ok(new
                 {
@@ -1722,6 +1911,8 @@ namespace Bhisi.Api.Controllers
                     withdrawnAmount = request.Amount,
                     penaltyAmount = penaltyAmount,
                     interestAmount = interestAmount,
+                    provisionDebitAmount = wdrIntPlan.ProvisionDebitAmount,
+                    expenseDebitAmount = wdrIntPlan.ExpenseDebitAmount,
                     loanAdjustedAmount = loanAdjustAmount,
                     surplusPayoutAmount = surplusPayoutAmount,
                     netPaid = netPaid,
@@ -1733,8 +1924,12 @@ namespace Bhisi.Api.Controllers
             }
             catch (Exception ex)
             {
-                await transaction.RollbackAsync();
+                if (transaction != null) await transaction.RollbackAsync();
                 return BadRequest(new { message = "विड्रॉल प्रक्रिया पूर्ण करताना त्रुटी आली: " + ex.Message });
+            }
+            finally
+            {
+                if (transaction != null) await transaction.DisposeAsync();
             }
         }
 
@@ -1927,7 +2122,7 @@ namespace Bhisi.Api.Controllers
                                     Math.Abs(interestAmount - defaultAdditionalInterest) > 0.009m;
             decimal netPayable = Math.Round(grossBalance - penaltyAmount + interestAmount, 2, MidpointRounding.AwayFromZero);
 
-            if (grossBalance <= 0m && interestAmount <= 0m)
+            if (grossBalance <= 0m && interestAmount <= 0m && verifiedProvisioned <= 0m)
             {
                 string prevZeroStatus = account.Status;
                 account.Status = "Closed";
@@ -1974,28 +2169,19 @@ namespace Bhisi.Api.Controllers
                 deductionLedger = dedCheck.Ledger;
             }
 
-            string resolvedCloIntMode = request.InterestDebitMode ?? "Auto";
-            if (string.Equals(resolvedCloIntMode, "Auto", StringComparison.OrdinalIgnoreCase))
+            var cloPlanRes = await ResolveInterestAccountingPlanAsync(
+                account.PigmyScheme,
+                interestAmount,
+                verifiedProvisioned,
+                request.InterestDebitMode,
+                request.InterestDebitLedgerId,
+                isFullClosure: true);
+            if (!cloPlanRes.IsValid)
             {
-                resolvedCloIntMode = (verifiedProvisioned >= interestAmount && (account.PigmyScheme?.InterestPayableLedgerID ?? 0) > 0)
-                    ? "Provision"
-                    : "Expense";
+                return BadRequest(new { message = cloPlanRes.ErrorMessage });
             }
-
-            Ledger? interestDebitLedger = null;
-            if (interestAmount > 0m)
-            {
-                var intCheck = await PigmySettlementHelper.ValidateDynamicInterestDebitLedgerAsync(
-                    _context,
-                    request.InterestDebitLedgerId,
-                    resolvedCloIntMode,
-                    account.PigmyScheme);
-                if (!intCheck.IsValid || intCheck.Ledger == null)
-                {
-                    return BadRequest(new { message = intCheck.ErrorMessage });
-                }
-                interestDebitLedger = intCheck.Ledger;
-            }
+            var cloIntPlan = cloPlanRes.Plan;
+            string resolvedCloIntMode = cloIntPlan.ResolvedMode;
 
             bool isDeductionLedgerOverridden =
                 deductionLedger != null &&
@@ -2004,12 +2190,7 @@ namespace Bhisi.Api.Controllers
                 account.PigmyScheme?.PrematureDeductionLedgerID.HasValue == true &&
                 deductionLedger.LedgerID != account.PigmyScheme.PrematureDeductionLedgerID.Value;
 
-            bool isInterestLedgerOverridden =
-                interestDebitLedger != null &&
-                request.InterestDebitLedgerId.HasValue &&
-                request.InterestDebitLedgerId.Value > 0 &&
-                interestDebitLedger.LedgerID != (account.PigmyScheme?.InterestExpenseLedgerID ?? 0) &&
-                interestDebitLedger.LedgerID != (account.PigmyScheme?.InterestPayableLedgerID ?? 0);
+            bool isInterestLedgerOverridden = cloIntPlan.IsLedgerOverridden;
 
             if (isDeductionLedgerOverridden || isInterestLedgerOverridden)
             {
@@ -2160,7 +2341,9 @@ namespace Bhisi.Api.Controllers
                 ? $" [बदल कारण: {request.OverrideReason.Trim()}]"
                 : "";
 
-            using var transaction = await _context.Database.BeginTransactionAsync();
+            IDbContextTransaction? transaction = _context.Database.IsRelational()
+                ? await _context.Database.BeginTransactionAsync()
+                : null;
             try
             {
                 var todayStr = effClosureDate.ToString("yyyyMMdd");
@@ -2191,17 +2374,17 @@ namespace Bhisi.Api.Controllers
 
                     if (prinPaid > 0 && loanLedgerId <= 0)
                     {
-                        await transaction.RollbackAsync();
+                        if (transaction != null) await transaction.RollbackAsync();
                         return BadRequest(new { message = "कर्ज योजनेचे मुद्दल जी.एल. लेजर (Loan Principal Ledger) मॅप केलेले नाही." });
                     }
                     if (intPaid > 0 && loanInterestLedgerId <= 0)
                     {
-                        await transaction.RollbackAsync();
+                        if (transaction != null) await transaction.RollbackAsync();
                         return BadRequest(new { message = "कर्ज योजनेचे व्याज जी.एल. लेजर (Loan Interest Ledger) मॅप केलेले नाही." });
                     }
                     if (penPaid > 0 && loanOverdueLedgerId <= 0)
                     {
-                        await transaction.RollbackAsync();
+                        if (transaction != null) await transaction.RollbackAsync();
                         return BadRequest(new { message = "कर्ज योजनेचे दंड व्याज जी.एल. लेजर (Loan Overdue Ledger) मॅप केलेले नाही." });
                     }
 
@@ -2235,17 +2418,7 @@ namespace Bhisi.Api.Controllers
                         });
                     }
 
-                    if (interestAmount > 0m && interestDebitLedger != null)
-                    {
-                        jvDetails.Add(new VoucherDetail
-                        {
-                            LedgerID = interestDebitLedger.LedgerID,
-                            CustomerID = account.CustomerID,
-                            MemberID = linkedMemberId,
-                            DrCr = "Dr",
-                            Amount = interestAmount
-                        });
-                    }
+                    AppendInterestVoucherDetails(jvDetails, cloIntPlan, account.CustomerID, linkedMemberId);
 
                     if (penaltyAmount > 0m && deductionLedger != null)
                     {
@@ -2311,7 +2484,7 @@ namespace Bhisi.Api.Controllers
                         VoucherDate = effClosureDate,
                         VoucherType = "Journal",
                         Status = "Pending",
-                        TotalAmount = grossBalance + interestAmount,
+                        TotalAmount = grossBalance + cloIntPlan.TotalVoucherDebitContribution,
                         Narration = $"{typeLabel}Pigmy Closure & Loan Set-Off A/c {account.AccountNo} -> कर्ज {settledLoan.LoanAccountNo} (कर्ज जमा: ₹{loanAdjustAmount:N2}, शिल्लक: ₹{surplusPayoutAmount:N2}){penaltyNotice}{interestNotice}{manualNotice}{refNote} {request.Narration}".Trim(),
                         CreatedBy = userId,
                         CreatedOn = DateTime.Now,
@@ -2343,7 +2516,7 @@ namespace Bhisi.Api.Controllers
                         var cashCheck = await ValidateBranchCashLedgerAsync(counterBranchId);
                         if (!cashCheck.IsValid || cashCheck.Ledger == null)
                         {
-                            await transaction.RollbackAsync();
+                            if (transaction != null) await transaction.RollbackAsync();
                             return BadRequest(new { message = cashCheck.ErrorMessage });
                         }
                         payoutCreditLedger = cashCheck.Ledger;
@@ -2389,17 +2562,7 @@ namespace Bhisi.Api.Controllers
                             });
                         }
 
-                        if (interestAmount > 0m && interestDebitLedger != null)
-                        {
-                            voucherDetails.Add(new VoucherDetail
-                            {
-                                LedgerID = interestDebitLedger.LedgerID,
-                                CustomerID = account.CustomerID,
-                                MemberID = linkedMemberId,
-                                DrCr = "Dr",
-                                Amount = interestAmount
-                            });
-                        }
+                        AppendInterestVoucherDetails(voucherDetails, cloIntPlan, account.CustomerID, linkedMemberId);
 
                         var voucher = new Voucher
                         {
@@ -2408,7 +2571,7 @@ namespace Bhisi.Api.Controllers
                             VoucherDate = effClosureDate,
                             VoucherType = (isCloSavingTransfer || netPayable <= 0m) ? "Journal" : "Payment",
                             Status = "Pending",
-                            TotalAmount = grossBalance + interestAmount,
+                            TotalAmount = grossBalance + cloIntPlan.TotalVoucherDebitContribution,
                             Narration = $"{typeLabel}Pigmy Closure for A/c {account.AccountNo} - {account.Customer?.FirstName}. (सायकल #{account.CurrentCycleNumber}, {tenureMonthsInCycle:N1}M){penaltyNotice}{interestNotice}{overrideNotice}{manualNotice}{refNote} {request.Narration}".Trim(),
                             CreatedBy = userId,
                             CreatedOn = DateTime.Now,
@@ -2467,7 +2630,7 @@ namespace Bhisi.Api.Controllers
                             VoucherDate = effClosureDate,
                             VoucherType = "Journal",
                             Status = "Pending",
-                            TotalAmount = grossBalance + interestAmount,
+                            TotalAmount = grossBalance + cloIntPlan.TotalVoucherDebitContribution,
                             Narration = $"[आंतर-शाखा पिग्मी क्लोजर] काऊंटर शाखा #{counterBranchId} वरून परतावा ({typeLabel}खाते: {account.AccountNo}).{penaltyNotice}{interestNotice}{overrideNotice} {request.Narration}".Trim(),
                             CreatedBy = userId,
                             CreatedOn = DateTime.Now,
@@ -2492,17 +2655,9 @@ namespace Bhisi.Api.Controllers
                             });
                         }
 
-                        if (interestAmount > 0m && interestDebitLedger != null)
-                        {
-                            _context.VoucherDetails.Add(new VoucherDetail
-                            {
-                                VoucherID = homeVoucher.VoucherID,
-                                LedgerID = interestDebitLedger.LedgerID,
-                                CustomerID = account.CustomerID,
-                                DrCr = "Dr",
-                                Amount = interestAmount
-                            });
-                        }
+                        var ibtCloIntLines = new List<VoucherDetail>();
+                        AppendInterestVoucherDetails(ibtCloIntLines, cloIntPlan, account.CustomerID, null, homeVoucher.VoucherID);
+                        _context.VoucherDetails.AddRange(ibtCloIntLines);
 
                         if (penaltyAmount > 0m && deductionLedger != null)
                         {
@@ -2572,7 +2727,7 @@ namespace Bhisi.Api.Controllers
                     CalculatedInterestRate = interestRate,
                     FinalInterestAmount = interestAmount,
                     InterestDebitMode = resolvedCloIntMode,
-                    InterestDebitLedgerID = interestDebitLedger?.LedgerID,
+                    InterestDebitLedgerID = cloIntPlan.PrimaryRecordedLedgerId,
                     NetPayableAmount = netPayable,
                     PaymentMode = isLoanAdjust ? "Adjust in Loan" : (isCloSavingTransfer ? "Saving Transfer" : (isBankMode ? "Bank" : "Cash")),
                     BankLedgerID = isBankMode ? resolvedBankLedgerId : null,
@@ -2604,7 +2759,7 @@ namespace Bhisi.Api.Controllers
                 account.TotalDepositedAmount = 0m;
 
                 await _context.SaveChangesAsync();
-                await transaction.CommitAsync();
+                if (transaction != null) await transaction.CommitAsync();
 
                 return Ok(new
                 {
@@ -2613,6 +2768,10 @@ namespace Bhisi.Api.Controllers
                     voucherNo = finalVoucherNo,
                     totalDeposited = grossBalance,
                     alreadyCapitalizedInterest = alreadyCapitalized,
+                    verifiedProvisionedInterest = verifiedProvisioned,
+                    provisionDebitAmount = cloIntPlan.ProvisionDebitAmount,
+                    expenseDebitAmount = cloIntPlan.ExpenseDebitAmount,
+                    excessProvisionReversalAmount = cloIntPlan.ExcessProvisionReversalAmount,
                     penaltyAmount = penaltyAmount,
                     interestAmount = interestAmount,
                     loanAdjustedAmount = loanAdjustAmount,
@@ -2623,8 +2782,12 @@ namespace Bhisi.Api.Controllers
             }
             catch (Exception ex)
             {
-                await transaction.RollbackAsync();
+                if (transaction != null) await transaction.RollbackAsync();
                 return BadRequest(new { message = "खाते बंद करताना त्रुटी आली: " + ex.Message });
+            }
+            finally
+            {
+                if (transaction != null) await transaction.DisposeAsync();
             }
         }
 

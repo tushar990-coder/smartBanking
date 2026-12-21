@@ -63,6 +63,9 @@ namespace Bhisi.Api.Models
         [StringLength(20)]
         public string CompoundingFrequency { get; set; } = "Quarterly";
 
+        [StringLength(30)]
+        public string InterestPostingMethod { get; set; } = "ProvisionToPayable";
+
         public int GracePeriodDays { get; set; } = 5;
 
         // Post-Maturity Overdue Policy Properties

@@ -8,14 +8,25 @@ import CbsDateInput from './common/CbsDateInput';
 
 interface InterestPreviewResult {
   pigmyAccountId: number;
+  pigmySchemeId?: number;
   accountNo: string;
   customerName?: string;
   memberName?: string;
   schemeName?: string;
   appliedInterestRate?: number;
   calculationMethod?: string;
+  postingMethod?: string;
   currentBalance: number;
   calculatedInterest: number;
+}
+
+interface PigmySchemeItem {
+  pigmySchemeID: number;
+  schemeCode?: string;
+  schemeName: string;
+  interestPostingMethod?: string;
+  interestPostingFrequency?: string;
+  status?: string;
 }
 
 const PigmyInterestPosting: React.FC = () => {
@@ -25,6 +36,14 @@ const PigmyInterestPosting: React.FC = () => {
   const [startDate, setStartDate] = useState(formatLocalYmd(new Date(activeBizDate.getFullYear(), 3, 1))); // April 1
   const [endDate, setEndDate] = useState(formatLocalYmd(new Date(activeBizDate.getFullYear(), 8, 30))); // Sept 30
   const [postingDate, setPostingDate] = useState(activeBizStr);
+  const [schemes, setSchemes] = useState<PigmySchemeItem[]>([]);
+  const [selectedSchemeId, setSelectedSchemeId] = useState<number>(0);
+
+  useEffect(() => {
+    api.get('/api/PigmySchemes')
+      .then((res) => setSchemes(Array.isArray(res.data) ? res.data : []))
+      .catch(() => setSchemes([]));
+  }, []);
 
   useEffect(() => {
     if (user?.businessDate) {
@@ -49,7 +68,8 @@ const PigmyInterestPosting: React.FC = () => {
         params: {
           startDate,
           endDate,
-          ...(typeof effBranch === 'number' && effBranch > 0 ? { branchId: effBranch } : {})
+          ...(typeof effBranch === 'number' && effBranch > 0 ? { branchId: effBranch } : {}),
+          ...(selectedSchemeId > 0 ? { pigmySchemeId: selectedSchemeId } : {})
         }
       });
       setPreviews(res.data || []);
@@ -77,7 +97,8 @@ const PigmyInterestPosting: React.FC = () => {
         startDate,
         endDate,
         postingDate,
-        branchId: resolveWriteBranchId(user)
+        branchId: resolveWriteBranchId(user),
+        ...(selectedSchemeId > 0 ? { pigmySchemeId: selectedSchemeId } : {})
       });
       const successMsg = res.data?.message || 'व्याज खात्यात यशस्वीरीत्या जमा झाले.';
       setMessage(successMsg + (res.data?.voucherNo ? ` (व्हाउचर क्र.: ${res.data.voucherNo})` : ''));
@@ -148,7 +169,25 @@ const PigmyInterestPosting: React.FC = () => {
                 १. व्याज आकारणी कालावधी व तारीख निवडा (Interest Posting Period &amp; Date)
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
+              <div className="grid grid-cols-1 md:grid-cols-5 gap-3 items-end">
+                <div>
+                  <label className="block text-[11px] font-bold text-[#1E3A5F] mb-1">पिग्मी योजना (Scheme Filter)</label>
+                  <select
+                    value={selectedSchemeId}
+                    onChange={(e) => {
+                      setSelectedSchemeId(Number(e.target.value) || 0);
+                      setPreviews([]);
+                    }}
+                    className="w-full border border-amber-200 rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-[#B44814]/25 focus:border-[#B44814] bg-white font-semibold text-slate-800"
+                  >
+                    <option value={0}>-- सर्व सक्रिय पिग्मी योजना --</option>
+                    {schemes.map((s) => (
+                      <option key={s.pigmySchemeID} value={s.pigmySchemeID}>
+                        {s.schemeName} ({s.interestPostingMethod === 'ProvisionToPayable' ? 'देणे व्याज तरतूद' : 'मुद्दलात जमा'})
+                      </option>
+                    ))}
+                  </select>
+                </div>
                 <div>
                   <label className="block text-[11px] font-bold text-[#1E3A5F] mb-1">सुरुवातीची तारीख (Start Date) *</label>
                   <CbsDateInput
@@ -213,6 +252,7 @@ const PigmyInterestPosting: React.FC = () => {
                         <th className="py-1.5 px-2.5 border-r border-white/15">खाते क्र.</th>
                         <th className="py-1.5 px-2.5 border-r border-white/15">खातेदाराचे नाव</th>
                         <th className="py-1.5 px-2.5 border-r border-white/15">योजना</th>
+                        <th className="py-1.5 px-2.5 border-r border-white/15 text-center">पोस्टिंग पद्धत</th>
                         <th className="py-1.5 px-2.5 border-r border-white/15 text-center">व्याजदर (%)</th>
                         <th className="py-1.5 px-2.5 border-r border-white/15 text-right">चालू शिल्लक (₹)</th>
                         <th className="py-1.5 px-2.5 text-right">कॅल्क्युलेटेड व्याज (₹)</th>
@@ -232,6 +272,17 @@ const PigmyInterestPosting: React.FC = () => {
                           </td>
                           <td className="py-1.5 px-2.5 border-r border-amber-100/70 text-slate-600 whitespace-nowrap">
                             {p.schemeName || '-'}
+                          </td>
+                          <td className="py-1.5 px-2.5 border-r border-amber-100/70 text-center whitespace-nowrap">
+                            <span
+                              className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                p.postingMethod === 'ProvisionToPayable'
+                                  ? 'bg-amber-50 text-amber-900 border-amber-300'
+                                  : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              }`}
+                            >
+                              {p.postingMethod === 'ProvisionToPayable' ? 'देणे व्याज तरतूद' : 'मुद्दलात जमा'}
+                            </span>
                           </td>
                           <td className="py-1.5 px-2.5 border-r border-amber-100/70 text-center font-mono font-bold text-[#9A3412] whitespace-nowrap">
                             {p.appliedInterestRate != null ? `${p.appliedInterestRate}%` : '-'}

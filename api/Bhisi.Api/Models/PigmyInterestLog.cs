@@ -32,6 +32,12 @@ namespace Bhisi.Api.Models
         [MaxLength(20)]
         public string Status { get; set; } = "POSTED";
 
+        /// <summary>
+        /// "Principal" (Capitalized into PigmyAccount.TotalDepositedAmount) or "Payable" (Provisioned in InterestPayableLedgerID).
+        /// </summary>
+        [MaxLength(20)]
+        public string PostingTarget { get; set; } = "Principal";
+
         public int CreatedBy { get; set; } = 1;
         public DateTime CreatedOn { get; set; } = DateTime.UtcNow;
     }

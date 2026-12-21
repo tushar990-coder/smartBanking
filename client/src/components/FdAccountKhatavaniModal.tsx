@@ -95,6 +95,15 @@ export const FdAccountKhatavaniModal: React.FC<Props> = ({ isOpen, onClose, fdAc
     };
   }, [isOpen, fdAccountId]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   const acc = data?.account;
@@ -134,35 +143,42 @@ export const FdAccountKhatavaniModal: React.FC<Props> = ({ isOpen, onClose, fdAc
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[1px] flex items-center justify-center p-3">
-      <div className="bg-white w-full max-w-6xl max-h-[88vh] rounded-md shadow-2xl border border-amber-200 flex flex-col overflow-hidden">
+    <div
+      className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[1px] flex items-center justify-center p-3"
+      onClick={onClose}
+    >
+      <div
+        className="bg-white w-full max-w-6xl max-h-[88vh] rounded-md shadow-2xl border border-slate-300 flex flex-col overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Modal Header */}
-        <div className="px-4 py-2.5 bg-gradient-to-r from-[#5A1A14] to-[#7C2418] text-white flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-2">
-            <BookOpen className="w-4 h-4 text-amber-300" />
-            <h2 className="text-sm font-extrabold">
+        <div className="px-4 py-2.5 bg-[#1E3A8A] text-white flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <BookOpen className="w-4 h-4 text-amber-300 shrink-0" />
+            <h2 className="text-sm font-extrabold truncate">
               मुदत ठेव खातावणी (FD Account Khatavani)
               {acc?.accountNo ? ` — ${acc.accountNo}` : ''}
             </h2>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             {data && (
               <button
                 type="button"
                 onClick={handlePrint}
-                className="px-2.5 py-1 bg-white/15 hover:bg-white/25 text-white rounded text-xs font-bold flex items-center gap-1 cursor-pointer"
+                className="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-900 border border-slate-300 rounded text-xs font-bold flex items-center gap-1 cursor-pointer shadow-2xs"
               >
-                <Printer className="w-3.5 h-3.5" />
+                <Printer className="w-3.5 h-3.5 text-slate-700" />
                 <span>प्रिंट (A4 लँडस्केप)</span>
               </button>
             )}
             <button
               type="button"
               onClick={onClose}
-              className="p-1 rounded hover:bg-white/15 cursor-pointer"
-              title="बंद करा"
+              className="px-2.5 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded text-xs font-bold flex items-center gap-1 cursor-pointer shadow-2xs"
+              title="बंद करा (Esc)"
             >
-              <X className="w-4 h-4" />
+              <X className="w-3.5 h-3.5" />
+              <span>बंद करा</span>
             </button>
           </div>
         </div>
@@ -403,6 +419,28 @@ export const FdAccountKhatavaniModal: React.FC<Props> = ({ isOpen, onClose, fdAc
               </div>
             </div>
           ) : null}
+        </div>
+
+        {/* Modal Footer */}
+        <div className="px-4 py-2 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2 shrink-0">
+          {data && (
+            <button
+              type="button"
+              onClick={handlePrint}
+              className="px-3 py-1.5 bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 rounded text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span>प्रिंट (A4 लँडस्केप)</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+            <span>बंद करा (Close)</span>
+          </button>
         </div>
       </div>
     </div>

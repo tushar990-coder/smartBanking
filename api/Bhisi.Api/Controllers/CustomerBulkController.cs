@@ -18,7 +18,7 @@ namespace Bhisi.Api.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
-    [Authorize(Roles = "Admin,SuperAdmin,HeadOffice,HO_Manager,BranchManager")]
+    [Authorize]
     public class CustomerBulkController : ControllerBase
     {
         private readonly AppDbContext _context;

@@ -1647,10 +1647,13 @@ namespace Bhisi.Api.Controllers
 
                 resolvedAccountNo = await ResolveValidLoanAccountNo(dto.BranchID, dto.LoanRateID, dto.LoanAccountNo);
 
-                decimal resolvedObPrincipal = (dto.PurePrincipalBalance > 0 || dto.CapitalizedInterestAmount > 0)
-                    ? (dto.PurePrincipalBalance + dto.CapitalizedInterestAmount)
-                    : dto.PrincipalBalance;
-                decimal resolvedObPure = dto.PurePrincipalBalance > 0 ? dto.PurePrincipalBalance : dto.PrincipalBalance;
+                decimal normPure = Math.Round(dto.PurePrincipalBalance, 2, MidpointRounding.AwayFromZero);
+                decimal normCap = Math.Round(dto.CapitalizedInterestAmount, 2, MidpointRounding.AwayFromZero);
+                decimal normPrin = Math.Round(dto.PrincipalBalance, 2, MidpointRounding.AwayFromZero);
+                decimal resolvedObPrincipal = (normPure > 0 || normCap > 0)
+                    ? Math.Round(normPure + normCap, 2, MidpointRounding.AwayFromZero)
+                    : normPrin;
+                decimal resolvedObPure = (normPure > 0 || normCap > 0) ? normPure : normPrin;
 
                 var loanAccount = new LoanAccount
                 {
@@ -2064,13 +2067,21 @@ namespace Bhisi.Api.Controllers
                 item.BranchID = resolvedBranchId.Value;
                 item.LoanOpeningBalanceID = 0;
 
+                item.PurePrincipalBalance = Math.Round(item.PurePrincipalBalance, 2, MidpointRounding.AwayFromZero);
+                item.CapitalizedInterestAmount = Math.Round(item.CapitalizedInterestAmount, 2, MidpointRounding.AwayFromZero);
+                item.PrincipalBalance = Math.Round(item.PrincipalBalance, 2, MidpointRounding.AwayFromZero);
+                if (item.InstallmentAmount > 0)
+                {
+                    item.InstallmentAmount = Math.Round(item.InstallmentAmount, 0, MidpointRounding.AwayFromZero);
+                }
+
                 if (item.PurePrincipalBalance <= 0 && item.PrincipalBalance > 0 && item.CapitalizedInterestAmount <= 0)
                 {
                     item.PurePrincipalBalance = item.PrincipalBalance;
                 }
                 if (item.PrincipalBalance <= 0 && (item.PurePrincipalBalance > 0 || item.CapitalizedInterestAmount > 0))
                 {
-                    item.PrincipalBalance = item.PurePrincipalBalance + item.CapitalizedInterestAmount;
+                    item.PrincipalBalance = Math.Round(item.PurePrincipalBalance + item.CapitalizedInterestAmount, 2, MidpointRounding.AwayFromZero);
                 }
                 if (!item.DisbursedAmount.HasValue || item.DisbursedAmount.Value <= 0)
                 {
@@ -2169,9 +2180,11 @@ namespace Bhisi.Api.Controllers
 
                     string resolvedAccountNo = await ResolveValidLoanAccountNo(dto.BranchID, dto.LoanRateID, dto.LoanAccountNo);
                     decimal resolvedObPrincipal = (dto.PurePrincipalBalance > 0 || dto.CapitalizedInterestAmount > 0)
-                        ? (dto.PurePrincipalBalance + dto.CapitalizedInterestAmount)
-                        : dto.PrincipalBalance;
-                    decimal resolvedObPure = dto.PurePrincipalBalance > 0 ? dto.PurePrincipalBalance : dto.PrincipalBalance;
+                        ? Math.Round(dto.PurePrincipalBalance + dto.CapitalizedInterestAmount, 2, MidpointRounding.AwayFromZero)
+                        : Math.Round(dto.PrincipalBalance, 2, MidpointRounding.AwayFromZero);
+                    decimal resolvedObPure = (dto.PurePrincipalBalance > 0 || dto.CapitalizedInterestAmount > 0)
+                        ? Math.Round(dto.PurePrincipalBalance, 2, MidpointRounding.AwayFromZero)
+                        : Math.Round(dto.PrincipalBalance, 2, MidpointRounding.AwayFromZero);
                     DateTime effectiveDisbDate = (dto.LoanDisbursementDate ?? dto.OpeningDate).Date;
                     DateTime? effectiveMaturityDate = dto.MaturityDate ?? (dto.DurationMonths > 0 ? effectiveDisbDate.AddMonths(dto.DurationMonths) : null);
 

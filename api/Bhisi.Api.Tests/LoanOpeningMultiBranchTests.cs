@@ -251,5 +251,84 @@ namespace Bhisi.Api.Tests
             Assert.Equal(40000m, b2PrinGl.OpeningBalance);
             Assert.Equal(800m, b2IntGl.OpeningBalance);
         }
+
+        [Fact]
+        public async Task BulkImportOpeningBalances_RoundsEmiAndPreservesCapitalizedInterestBreakdown()
+        {
+            using var db = CreateContext();
+            await SeedBaseDataAsync(db);
+
+            var controller = new LoanAccountsController(db)
+            {
+                ControllerContext = CreateUserContext("Admin", branchId: 1)
+            };
+
+            var req = new LoanOpeningBalanceBulkImportRequestDto
+            {
+                BranchID = 1,
+                Items = new List<LoanOpeningBalanceDto>
+                {
+                    new LoanOpeningBalanceDto
+                    {
+                        BranchID = 1,
+                        CustomerID = 101,
+                        LoanRateID = 10,
+                        LegacyAccountNumber = "L-CAP-1",
+                        OpeningDate = new DateTime(2026, 3, 31),
+                        LoanDisbursementDate = new DateTime(2024, 6, 15),
+                        SanctionedAmount = 40000m,
+                        DisbursedAmount = 40000m,
+                        PurePrincipalBalance = 40000m,
+                        CapitalizedInterestAmount = 1144m,
+                        PrincipalBalance = 41144m,
+                        InterestBalance = 0m,
+                        InterestRate = 15m,
+                        DurationMonths = 84,
+                        NoOfInstallments = 84,
+                        InstallmentAmount = 2857.142857m
+                    },
+                    new LoanOpeningBalanceDto
+                    {
+                        BranchID = 1,
+                        CustomerID = 101,
+                        LoanRateID = 10,
+                        LegacyAccountNumber = "L-CAP-2",
+                        OpeningDate = new DateTime(2026, 3, 31),
+                        LoanDisbursementDate = new DateTime(2024, 6, 15),
+                        SanctionedAmount = 40000m,
+                        DisbursedAmount = 40000m,
+                        PurePrincipalBalance = 0m,
+                        CapitalizedInterestAmount = 5000m,
+                        PrincipalBalance = 5000m,
+                        InterestBalance = 0m,
+                        InterestRate = 12m,
+                        DurationMonths = 36,
+                        NoOfInstallments = 36,
+                        InstallmentAmount = 1234.6m
+                    }
+                }
+            };
+
+            var res = await controller.BulkImportOpeningBalances(req);
+            Assert.IsType<OkObjectResult>(res);
+
+            var acc1 = await db.LoanAccounts.SingleAsync(a => a.LegacyAccountNumber == "L-CAP-1");
+            Assert.Equal(40000m, acc1.PurePrincipalBalance);
+            Assert.Equal(1144m, acc1.CapitalizedInterestAmount);
+            Assert.Equal(41144m, acc1.PrincipalBalance);
+            Assert.Equal(41144m, acc1.OpeningPrincipalBalance);
+            Assert.Equal(2857m, acc1.InstallmentAmount);
+
+            var acc2 = await db.LoanAccounts.SingleAsync(a => a.LegacyAccountNumber == "L-CAP-2");
+            Assert.Equal(0m, acc2.PurePrincipalBalance);
+            Assert.Equal(5000m, acc2.CapitalizedInterestAmount);
+            Assert.Equal(5000m, acc2.PrincipalBalance);
+            Assert.Equal(5000m, acc2.OpeningPrincipalBalance);
+            Assert.Equal(1235m, acc2.InstallmentAmount);
+
+            var b1PrinGl = await db.BranchLedgerOpeningBalances.FirstAsync(x => x.BranchID == 1 && x.LedgerID == 501);
+            Assert.Equal(46144m, b1PrinGl.OpeningBalance);
+            Assert.Equal("Dr", b1PrinGl.OpeningBalanceType);
+        }
     }
 }

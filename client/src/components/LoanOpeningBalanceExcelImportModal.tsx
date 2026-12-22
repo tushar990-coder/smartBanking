@@ -119,6 +119,10 @@ const parseCleanNumber = (val: any): number => {
   return isNaN(num) ? 0 : num;
 };
 
+const round2 = (n: number): number => Math.round((Number(n || 0) + Number.EPSILON) * 100) / 100;
+
+const roundRupee = (n: number): number => Math.round(Math.max(0, Number(n || 0)));
+
 const pad2 = (n: number) => (n < 10 ? `0${n}` : `${n}`);
 
 export const parseExcelDateToYmd = (raw: any): string => {
@@ -343,8 +347,8 @@ export const downloadLoanObSampleExcel = (
     { 'क्र.': 3, 'सूचना (Instructions)': 'खातेदार ओळखण्यासाठी Customer ID, CIF No, जुना खातेदार क्र., मोबाईल किंवा पूर्ण नाव यापैकी किमान एक अचूक भरा (Customers_Ref शीट पहा).' },
     { 'क्र.': 4, 'सूचना (Instructions)': 'तारखा DD/MM/YYYY (उदा. 31/03/2026), YYYY-MM-DD किंवा Excel Date कोणत्याही फॉरमॅटमध्ये चालतील; मराठी अंकही चालतात.' },
     { 'क्र.': 5, 'सूचना (Instructions)': `कर्ज वाटप दिनांक, बाकी दिनांक व शेवटचा हप्ता दिनांक कट-ऑफ दिनांकाच्या (${sampleCutoffDmy}) आधीचे किंवा त्या दिवशीचेच असावेत.` },
-    { 'क्र.': 6, 'सूचना (Instructions)': 'वाटप रक्कम <= मंजूर रक्कम आणि शुद्ध मुद्दल बाकी <= वाटप रक्कम असणे बंधनकारक आहे.' },
-    { 'क्र.': 7, 'सूचना (Instructions)': 'अंतिम मुदत दिनांक किंवा हप्ता रक्कम रिकामा ठेवल्यास सिस्टम कालावधी व व्याजदरानुसार आपोआप गणना करेल.' },
+    { 'क्र.': 6, 'सूचना (Instructions)': 'वाटप रक्कम <= मंजूर रक्कम आणि शुद्ध मुद्दल बाकी <= वाटप रक्कम असणे बंधनकारक आहे. एकूण मुद्दल बाकी = शुद्ध मुद्दल बाकी + मुद्दलात समाविष्ट व्याज ही बेरीज स्क्रीनवर आपोआप होते.' },
+    { 'क्र.': 7, 'सूचना (Instructions)': 'अंतिम मुदत दिनांक रिकामा ठेवल्यास सिस्टम कालावधीनुसार गणना करेल आणि हप्ता रक्कम आपोआप पूर्णांकात (Round Figure) घेतली जाते.' },
     { 'क्र.': 8, 'सूचना (Instructions)': 'सेव्ह केल्यावर प्रत्येक खात्याचा १४-अंकी CBS खाते क्र. (शाखा कोडानुसार), हप्ता वेळापत्रक व त्या-त्या शाखेची GL ताळेबंद शिल्लक आपोआप सिंक होईल.' }
   ];
 
@@ -609,27 +613,27 @@ export default function LoanOpeningBalanceExcelImportModal({
           const firstEmiYmd = parseExcelDateToYmd(firstEmiRaw);
           const lastPaidYmd = parseExcelDateToYmd(lastPaidRaw);
 
-          const sanctioned = parseCleanNumber(pickCell(r, ['मंजूर रक्कम', 'sanctioned amount', 'sanctioned']));
-          const disbursedRaw = parseCleanNumber(pickCell(r, ['वाटप रक्कम', 'disbursed amount', 'disbursed']));
+          const sanctioned = round2(parseCleanNumber(pickCell(r, ['मंजूर रक्कम', 'sanctioned amount', 'sanctioned'])));
+          const disbursedRaw = round2(parseCleanNumber(pickCell(r, ['वाटप रक्कम', 'disbursed amount', 'disbursed'])));
           const disbursed = disbursedRaw > 0 ? disbursedRaw : sanctioned;
-          const purePrincipalRaw = parseCleanNumber(
+          const purePrincipalRaw = round2(parseCleanNumber(
             pickCell(r, ['शुद्ध मुद्दल बाकी', 'pure principal', 'मुद्दल बाकी', 'principal balance', 'principal'])
-          );
-          const capInt = parseCleanNumber(pickCell(r, ['मुद्दलात समाविष्ट व्याज', 'capitalized interest']));
-          const intBal = parseCleanNumber(pickCell(r, ['चालू येणे व्याज', 'interest balance', 'व्याज बाकी', 'येणे व्याज']));
-          const overdueInt = parseCleanNumber(pickCell(r, ['थकीत व्याज', 'overdue interest']));
-          const provInt = parseCleanNumber(pickCell(r, ['व्याज तरतूद', 'interest provision']));
+          ));
+          const capInt = round2(parseCleanNumber(pickCell(r, ['मुद्दलात समाविष्ट व्याज', 'capitalized interest', 'capitalized int', 'मुद्दलात व्याज', 'समाविष्ट व्याज'])));
+          const intBal = round2(parseCleanNumber(pickCell(r, ['चालू येणे व्याज', 'interest balance', 'व्याज बाकी', 'येणे व्याज'])));
+          const overdueInt = round2(parseCleanNumber(pickCell(r, ['थकीत व्याज', 'overdue interest'])));
+          const provInt = round2(parseCleanNumber(pickCell(r, ['व्याज तरतूद', 'interest provision'])));
 
           const rateRaw = parseCleanNumber(pickCell(r, ['व्याज दर', 'interest rate', 'rate']));
           const durRaw = Math.floor(parseCleanNumber(pickCell(r, ['कालावधी', 'duration months', 'duration', 'months'])));
-          const emiRaw = parseCleanNumber(pickCell(r, ['हप्ता रक्कम', 'emi amount', 'installment amount', 'emi']));
+          const emiRaw = roundRupee(parseCleanNumber(pickCell(r, ['हप्ता रक्कम', 'emi amount', 'installment amount', 'emi'])));
           const freqRaw = String(pickCell(r, ['हप्ता प्रकार', 'installment frequency', 'frequency']) || '');
           const npaRaw = String(pickCell(r, ['npa', 'वर्गीकरण']) || '');
 
           const g1Raw = pickCell(r, ['जामीनदार १', 'guarantor 1', 'guarantor1']);
           const g2Raw = pickCell(r, ['जामीनदार २', 'guarantor 2', 'guarantor2']);
           const secDetails = String(pickCell(r, ['तारण तपशील', 'security details']) || '').trim();
-          const secValue = parseCleanNumber(pickCell(r, ['तारण मूल्य', 'security value']));
+          const secValue = round2(parseCleanNumber(pickCell(r, ['तारण मूल्य', 'security value'])));
 
           const effDuration = durRaw > 0 ? durRaw : (matchedRate?.durationMonths || 12);
           const effRate = rateRaw > 0 ? rateRaw : (matchedRate?.interestRate || 12);
@@ -754,6 +758,8 @@ export default function LoanOpeningBalanceExcelImportModal({
     const validCount = validatedRows.filter((r) => r.isValid).length;
     const errorCount = validatedRows.length - validCount;
     const totalSanctioned = selectedValidatedRows.reduce((s, r) => s + Number(r.sanctionedAmount || 0), 0);
+    const totalPurePrincipal = selectedValidatedRows.reduce((s, r) => s + Number(r.purePrincipalBalance || 0), 0);
+    const totalCapitalizedInterest = selectedValidatedRows.reduce((s, r) => s + Number(r.capitalizedInterestAmount || 0), 0);
     const totalPrincipal = selectedValidatedRows.reduce((s, r) => s + Number(r.principalBalance || 0), 0);
     const totalInterest = selectedValidatedRows.reduce((s, r) => s + Number(r.interestBalance || 0), 0);
     const totalOverdue = selectedValidatedRows.reduce((s, r) => s + Number(r.overdueInterestBalance || 0), 0);
@@ -773,7 +779,7 @@ export default function LoanOpeningBalanceExcelImportModal({
       }
     });
     const branchBreakdown = Array.from(branchMap.values()).sort((a, b) => a.branchId - b.branchId);
-    return { validCount, errorCount, totalSanctioned, totalPrincipal, totalInterest, totalOverdue, selectedInvalid, branchBreakdown };
+    return { validCount, errorCount, totalSanctioned, totalPurePrincipal, totalCapitalizedInterest, totalPrincipal, totalInterest, totalOverdue, selectedInvalid, branchBreakdown };
   }, [validatedRows, selectedValidatedRows, activeBranches]);
 
   const updateRow = (rowKey: string, patch: Partial<StagingLoanObRow>) => {
@@ -888,7 +894,7 @@ export default function LoanOpeningBalanceExcelImportModal({
           interestRate: Number(r.interestRate),
           durationMonths: Number(r.durationMonths),
           noOfInstallments: Number(r.durationMonths),
-          installmentAmount: Number(r.installmentAmount) || 0,
+          installmentAmount: roundRupee(r.installmentAmount),
           installmentFrequency: r.installmentFrequency || 'मासिक',
           initialNpaClassification: r.initialNpaClassification || 'Standard',
           guarantor1CustomerID: r.guarantor1CustomerID > 0 ? r.guarantor1CustomerID : null,
@@ -1099,6 +1105,12 @@ export default function LoanOpeningBalanceExcelImportModal({
             <span className="font-bold text-slate-700">
               निवडलेले मंजूर: <b className="font-mono text-slate-900">₹ {fmtMoney(summary.totalSanctioned)}</b>
             </span>
+            <span className="font-bold text-slate-700">
+              शुद्ध मुद्दल: <b className="font-mono text-slate-900">₹ {fmtMoney(summary.totalPurePrincipal)}</b>
+            </span>
+            <span className="font-bold text-amber-800">
+              मुद्दलात व्याज: <b className="font-mono">₹ {fmtMoney(summary.totalCapitalizedInterest)}</b>
+            </span>
             <span className="font-bold text-[#7C2418]">
               एकूण मुद्दल बाकी (SL): <b className="font-mono">₹ {fmtMoney(summary.totalPrincipal)}</b>
             </span>
@@ -1220,6 +1232,8 @@ export default function LoanOpeningBalanceExcelImportModal({
                     <th className="py-1.5 px-2 text-right">मंजूर ₹ *</th>
                     <th className="py-1.5 px-2 text-right">वाटप ₹ *</th>
                     <th className="py-1.5 px-2 text-right">शुद्ध मुद्दल ₹ *</th>
+                    <th className="py-1.5 px-2 text-right">मुद्दलात समाविष्ट व्याज ₹</th>
+                    <th className="py-1.5 px-2 text-right">एकूण मुद्दल बाकी ₹</th>
                     <th className="py-1.5 px-2 text-right">चालू व्याज ₹</th>
                     <th className="py-1.5 px-2 text-right">थकीत व्याज ₹</th>
                     <th className="py-1.5 px-2 text-center">दर %</th>
@@ -1384,10 +1398,39 @@ export default function LoanOpeningBalanceExcelImportModal({
                       <td className="py-1 px-1.5">
                         <input
                           type="number"
+                          step="0.01"
+                          min="0"
                           value={row.purePrincipalBalance}
                           onChange={(e) => updateRow(row.rowKey, { purePrincipalBalance: parseFloat(e.target.value) || 0 })}
-                          className="w-24 h-6 px-1.5 border border-slate-300 rounded text-right font-mono font-bold text-[#7C2418]"
+                          title={
+                            Number(row.purePrincipalBalance) > Number(row.disbursedAmount)
+                              ? "शुद्ध मुद्दल बाकी वाटप रकमेपेक्षा जास्त आहे — अतिरिक्त व्याज रक्कम 'मुद्दलात समाविष्ट व्याज' कॉलममध्ये टाका"
+                              : undefined
+                          }
+                          className={`w-24 h-6 px-1.5 border rounded text-right font-mono font-bold ${
+                            Number(row.purePrincipalBalance) > Number(row.disbursedAmount)
+                              ? 'border-rose-400 bg-rose-50 text-rose-800'
+                              : 'border-slate-300 text-[#7C2418]'
+                          }`}
                         />
+                      </td>
+                      <td className="py-1 px-1.5">
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={row.capitalizedInterestAmount}
+                          onChange={(e) => updateRow(row.rowKey, { capitalizedInterestAmount: parseFloat(e.target.value) || 0 })}
+                          className="w-24 h-6 px-1.5 border border-slate-300 rounded text-right font-mono text-amber-900"
+                        />
+                      </td>
+                      <td className="py-1 px-2 text-right">
+                        <span
+                          className="inline-block min-w-[88px] px-1.5 py-0.5 rounded bg-amber-50 border border-amber-300 font-mono font-bold text-[#7C2418]"
+                          title="शुद्ध मुद्दल + मुद्दलात समाविष्ट व्याज = एकूण मुद्दल बाकी"
+                        >
+                          {fmtMoney(row.principalBalance)}
+                        </span>
                       </td>
                       <td className="py-1 px-1.5">
                         <input
@@ -1425,8 +1468,11 @@ export default function LoanOpeningBalanceExcelImportModal({
                       <td className="py-1 px-1.5">
                         <input
                           type="number"
+                          step="1"
+                          min="0"
                           value={row.installmentAmount}
                           onChange={(e) => updateRow(row.rowKey, { installmentAmount: parseFloat(e.target.value) || 0 })}
+                          onBlur={(e) => updateRow(row.rowKey, { installmentAmount: roundRupee(parseFloat(e.target.value) || 0) })}
                           className="w-20 h-6 px-1.5 border border-slate-300 rounded text-right font-mono"
                         />
                       </td>

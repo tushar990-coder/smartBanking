@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Bhisi.Api.Data;
 using Bhisi.Api.Models;
 using Bhisi.Api.Filters;
@@ -1130,11 +1131,19 @@ namespace Bhisi.Api.Controllers
         [MigrationLockFilter]
         public async Task<ActionResult> MigrateInvestmentAccount([FromBody] InvestmentAccount account)
         {
-            await InvestmentOpeningQueryHelper.EnsureFundPurposeColumnsAsync(_context);
+            if (_context.Database.IsRelational())
+            {
+                await InvestmentOpeningQueryHelper.EnsureFundPurposeColumnsAsync(_context);
+            }
             string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
             if (lockError != null)
             {
                 return Conflict(new { message = lockError });
+            }
+
+            if (User?.Identity?.IsAuthenticated == true)
+            {
+                account.BranchID = User.ResolveRequiredBranchId(account.BranchID > 0 ? account.BranchID : null);
             }
 
             if (account.PrincipalAmount <= 0)
@@ -1230,6 +1239,463 @@ namespace Bhisi.Api.Controllers
             {
                 await transaction.RollbackAsync();
                 return BadRequest($"गुंतवणूक स्थलांतर त्रुटी: {ex.Message}");
+            }
+        }
+
+        // POST: api/InvestmentAccounts/Import - Multi-Branch & Multi-Scheme Excel Opening Balance Import
+        [HttpPost("Import")]
+        [MigrationLockFilter]
+        public async Task<IActionResult> ImportInvestmentOpeningBalances([FromBody] InvestmentOpeningImportRequestDto request)
+        {
+            if (_context.Database.IsRelational())
+            {
+                await InvestmentOpeningQueryHelper.EnsureFundPurposeColumnsAsync(_context);
+            }
+
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null)
+            {
+                return Conflict(new { message = lockError });
+            }
+
+            if (request == null || request.Rows == null || request.Rows.Count == 0)
+            {
+                return BadRequest(new { message = "आयात करण्यासाठी एक्सेलमध्ये किमान एक गुंतवणूक नोंद असणे आवश्यक आहे." });
+            }
+
+            if (request.Rows.Count > 1000)
+            {
+                return BadRequest(new { message = "एका वेळी कमाल १,००० गुंतवणूक खाती इम्पोर्ट करता येतात." });
+            }
+
+            bool isAuthenticated = User?.Identity?.IsAuthenticated == true;
+            bool isHo = !isAuthenticated || User.IsHeadOfficeAdmin();
+            int callerBranchId = isAuthenticated
+                ? User.ResolveRequiredBranchId(request.BranchID > 0 ? request.BranchID : null)
+                : (request.BranchID > 0 ? request.BranchID : 1);
+
+            var allBranches = await _context.Branches.AsNoTracking().Where(b => b.IsActive).ToListAsync();
+            var branchNameMap = allBranches.ToDictionary(b => b.BranchID, b => b.BranchName);
+
+            var allInstitutions = await _context.InvestmentInstitutions.AsNoTracking().Where(i => i.IsActive).ToListAsync();
+            var allSchemes = await _context.InvestmentSchemes.AsNoTracking().Where(s => s.IsActive).ToListAsync();
+            if (!allSchemes.Any())
+            {
+                return BadRequest(new { message = "सिस्टीममध्ये कोणतीही सक्रिय गुंतवणूक योजना उपलब्ध नाही." });
+            }
+
+            var existingLegacyRows = await _context.InvestmentAccounts
+                .AsNoTracking()
+                .Where(a => a.OldInvestmentNo != null && a.OldInvestmentNo != "")
+                .Select(a => new { a.BranchID, a.SchemeID, a.OldInvestmentNo })
+                .ToListAsync();
+
+            var usedLegacyByBranchScheme = new HashSet<(int BranchId, int SchemeId, string OldNo)>();
+            foreach (var ex in existingLegacyRows)
+            {
+                if (!string.IsNullOrWhiteSpace(ex.OldInvestmentNo))
+                {
+                    usedLegacyByBranchScheme.Add((ex.BranchID, ex.SchemeID, ex.OldInvestmentNo.Trim().ToUpperInvariant()));
+                }
+            }
+
+            int? ResolveBranch(InvestmentOpeningImportRowDto row)
+            {
+                if (!string.IsNullOrWhiteSpace(row.BranchCodeOrName))
+                {
+                    string key = row.BranchCodeOrName.Trim();
+                    string prefix = key.Split(new[] { '-', '–', '|', ':' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Trim() ?? "";
+                    var matched = allBranches.FirstOrDefault(b =>
+                        (!string.IsNullOrWhiteSpace(b.BranchCode) && b.BranchCode.Trim().Equals(key, StringComparison.OrdinalIgnoreCase)) ||
+                        (!string.IsNullOrWhiteSpace(b.BranchName) && b.BranchName.Trim().Equals(key, StringComparison.OrdinalIgnoreCase)) ||
+                        b.BranchID.ToString() == key ||
+                        $"{b.BranchCode} - {b.BranchName}".Trim().Equals(key, StringComparison.OrdinalIgnoreCase) ||
+                        (!string.IsNullOrWhiteSpace(b.BranchCode) && b.BranchCode.Trim().Equals(prefix, StringComparison.OrdinalIgnoreCase)) ||
+                        (!string.IsNullOrWhiteSpace(b.BranchName) && key.Contains(b.BranchName.Trim(), StringComparison.OrdinalIgnoreCase)));
+                    return matched?.BranchID;
+                }
+                if (row.BranchID.HasValue && row.BranchID.Value > 0)
+                {
+                    if (allBranches.Count == 0) return row.BranchID.Value;
+                    return allBranches.Any(b => b.BranchID == row.BranchID.Value) ? row.BranchID.Value : null;
+                }
+                return callerBranchId;
+            }
+
+            InvestmentInstitution? ResolveInstitution(InvestmentOpeningImportRowDto row)
+            {
+                if (row.InvestmentInstitutionID.HasValue && row.InvestmentInstitutionID.Value > 0)
+                {
+                    return allInstitutions.FirstOrDefault(i => i.InstitutionID == row.InvestmentInstitutionID.Value);
+                }
+                if (string.IsNullOrWhiteSpace(row.InstitutionCodeOrName)) return null;
+                string key = row.InstitutionCodeOrName.Trim();
+                return allInstitutions.FirstOrDefault(i =>
+                    i.InstitutionName.Trim().Equals(key, StringComparison.OrdinalIgnoreCase) ||
+                    i.InstitutionID.ToString() == key ||
+                    key.Contains(i.InstitutionName.Trim(), StringComparison.OrdinalIgnoreCase));
+            }
+
+            InvestmentScheme? ResolveScheme(InvestmentOpeningImportRowDto row, int? instId)
+            {
+                if (row.SchemeID.HasValue && row.SchemeID.Value > 0)
+                {
+                    return allSchemes.FirstOrDefault(s => s.SchemeID == row.SchemeID.Value);
+                }
+                if (string.IsNullOrWhiteSpace(row.SchemeCodeOrName))
+                {
+                    return null; // Never default to Scheme #1
+                }
+                string clean = row.SchemeCodeOrName.Trim();
+                string prefix = clean.Split(new[] { '-', '–', '|', ':' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Trim() ?? "";
+
+                IEnumerable<InvestmentScheme> pool = instId.HasValue && instId.Value > 0
+                    ? allSchemes.Where(s => s.InvestmentInstitutionID == instId.Value).Concat(allSchemes.Where(s => s.InvestmentInstitutionID != instId.Value))
+                    : allSchemes;
+
+                var exact = pool.FirstOrDefault(s =>
+                    (!string.IsNullOrWhiteSpace(s.SchemeCode) && s.SchemeCode.Trim().Equals(clean, StringComparison.OrdinalIgnoreCase)) ||
+                    s.SchemeName.Trim().Equals(clean, StringComparison.OrdinalIgnoreCase) ||
+                    s.SchemeID.ToString() == clean ||
+                    $"{s.SchemeCode} - {s.SchemeName}".Trim().Equals(clean, StringComparison.OrdinalIgnoreCase));
+                if (exact != null) return exact;
+
+                return pool.FirstOrDefault(s =>
+                    (!string.IsNullOrWhiteSpace(s.SchemeCode) && s.SchemeCode.Trim().Equals(prefix, StringComparison.OrdinalIgnoreCase)) ||
+                    s.SchemeID.ToString() == prefix ||
+                    clean.Contains(s.SchemeName.Trim(), StringComparison.OrdinalIgnoreCase));
+            }
+
+            var validationErrors = new List<string>();
+            var validatedEntries = new List<(
+                InvestmentOpeningImportRowDto Row,
+                int BranchId,
+                InvestmentScheme Scheme,
+                bool IsShare,
+                string OldNo,
+                string ReceiptNo,
+                DateTime InvestmentDate,
+                DateTime MaturityDate,
+                decimal Principal,
+                decimal AccruedInterest,
+                decimal InterestRate,
+                decimal ExpectedMaturityAmount,
+                string FundPurpose)>();
+
+            for (int idx = 0; idx < request.Rows.Count; idx++)
+            {
+                var row = request.Rows[idx];
+                int rowNum = row.RowNumber > 0 ? row.RowNumber : (idx + 2);
+
+                int? rowBranchId = ResolveBranch(row);
+                if (!rowBranchId.HasValue || rowBranchId.Value <= 0)
+                {
+                    validationErrors.Add($"ओळ {rowNum}: शाखा सापडली नाही ('{row.BranchCodeOrName ?? row.BranchID?.ToString() ?? "-"}').");
+                    continue;
+                }
+
+                if (isAuthenticated && !isHo && rowBranchId.Value != callerBranchId)
+                {
+                    validationErrors.Add($"ओळ {rowNum}: शाखा युजर दुसऱ्या शाखेची गुंतवणूक नोंद आयात करू शकत नाही.");
+                    continue;
+                }
+
+                var inst = ResolveInstitution(row);
+                bool hasExplicitInst = (row.InvestmentInstitutionID.HasValue && row.InvestmentInstitutionID.Value > 0) ||
+                                       !string.IsNullOrWhiteSpace(row.InstitutionCodeOrName);
+                if (hasExplicitInst && inst == null)
+                {
+                    validationErrors.Add($"ओळ {rowNum}: गुंतवणूक संस्था/बँक सापडली नाही ('{row.InstitutionCodeOrName ?? row.InvestmentInstitutionID?.ToString() ?? "-"}').");
+                    continue;
+                }
+
+                var scheme = ResolveScheme(row, inst?.InstitutionID);
+                if (scheme == null)
+                {
+                    validationErrors.Add($"ओळ {rowNum}: गुंतवणूक योजना अनिवार्य आहे किंवा सापडली नाही ('{row.SchemeCodeOrName ?? row.SchemeID?.ToString() ?? "रिकामी"}').");
+                    continue;
+                }
+
+                if (inst != null && scheme.InvestmentInstitutionID != inst.InstitutionID)
+                {
+                    validationErrors.Add($"ओळ {rowNum}: योजना '{scheme.SchemeName}' ही संस्था '{inst.InstitutionName}' शी संबंधित नाही.");
+                    continue;
+                }
+
+                if (!scheme.InvestmentAssetLedgerID.HasValue || scheme.InvestmentAssetLedgerID.Value <= 0)
+                {
+                    validationErrors.Add($"ओळ {rowNum}: गुंतवणूक योजना '{scheme.SchemeName}' ला Asset GL Ledger मॅप केलेले नाही.");
+                    continue;
+                }
+
+                bool isShare = string.Equals(scheme.InvestmentType?.Trim(), "Share", StringComparison.OrdinalIgnoreCase);
+
+                if (row.PrincipalAmount <= 0m)
+                {
+                    validationErrors.Add($"ओळ {rowNum}: मुद्दल / शेअर्स रक्कम ₹0 पेक्षा जास्त असणे आवश्यक आहे.");
+                    continue;
+                }
+
+                if (row.AccruedInterestTillMigration < 0m)
+                {
+                    validationErrors.Add($"ओळ {rowNum}: ३१/३ संचित व्याज रक्कम उणे असू शकत नाही.");
+                    continue;
+                }
+
+                decimal effAccrued = isShare ? 0m : Math.Round(row.AccruedInterestTillMigration, 2, MidpointRounding.AwayFromZero);
+                if (!isShare && effAccrued > 0m && (!scheme.InterestReceivableLedgerID.HasValue || scheme.InterestReceivableLedgerID.Value <= 0))
+                {
+                    validationErrors.Add($"ओळ {rowNum}: योजना '{scheme.SchemeName}' ला संचित व्याज नोंदवण्यासाठी 'Interest Receivable GL Ledger' मॅप केलेले नाही.");
+                    continue;
+                }
+
+                string oldNo = (row.OldInvestmentNo ?? string.Empty).Trim();
+                if (string.IsNullOrWhiteSpace(oldNo))
+                {
+                    validationErrors.Add($"ओळ {rowNum}: जुना गुंतवणूक खाते क्रमांक (Old Investment No) अनिवार्य आहे.");
+                    continue;
+                }
+
+                var legKey = (rowBranchId.Value, scheme.SchemeID, oldNo.ToUpperInvariant());
+                if (usedLegacyByBranchScheme.Contains(legKey))
+                {
+                    validationErrors.Add($"ओळ {rowNum}: जुना गुंतवणूक क्र. '{oldNo}' या शाखेतील योजना '{scheme.SchemeName}' मध्ये आधीच नोंदवला आहे किंवा दुबार आहे.");
+                    continue;
+                }
+                usedLegacyByBranchScheme.Add(legKey);
+
+                if (!row.InvestmentDate.HasValue || row.InvestmentDate.Value.Year < 1980 || row.InvestmentDate.Value.Year > 2099)
+                {
+                    validationErrors.Add($"ओळ {rowNum}: वैध गुंतवणूक तारीख आवश्यक आहे (वर्ष 1980 ते 2099 दरम्यान).");
+                    continue;
+                }
+                DateTime invDate = row.InvestmentDate.Value.Date;
+
+                decimal effRate = (row.InterestRate.HasValue && row.InterestRate.Value > 0m)
+                    ? row.InterestRate.Value
+                    : scheme.InterestRate;
+
+                DateTime effMaturityDate;
+                decimal effExpectedMaturity;
+                string effReceipt;
+
+                if (isShare)
+                {
+                    effMaturityDate = invDate;
+                    effExpectedMaturity = Math.Round(row.PrincipalAmount, 2, MidpointRounding.AwayFromZero);
+                    effReceipt = string.IsNullOrWhiteSpace(row.DepositReceiptNo) ? "SHARE-OB" : row.DepositReceiptNo.Trim();
+                }
+                else
+                {
+                    bool isDays = string.Equals(scheme.DurationType?.Trim(), "Days", StringComparison.OrdinalIgnoreCase);
+                    int days = (scheme.DurationDays.HasValue && scheme.DurationDays.Value > 0)
+                        ? scheme.DurationDays.Value
+                        : Math.Max(1, scheme.DurationMonths) * 30;
+                    int months = scheme.DurationMonths > 0 ? scheme.DurationMonths : 12;
+
+                    if (row.MaturityDate.HasValue)
+                    {
+                        if (row.MaturityDate.Value.Year < 1980 || row.MaturityDate.Value.Year > 2150)
+                        {
+                            validationErrors.Add($"ओळ {rowNum}: मुदतपूर्ती तारीख अवैध आहे.");
+                            continue;
+                        }
+                        effMaturityDate = row.MaturityDate.Value.Date;
+                    }
+                    else
+                    {
+                        effMaturityDate = isDays ? invDate.AddDays(days) : invDate.AddMonths(months);
+                    }
+
+                    if (row.ExpectedMaturityAmount.HasValue && row.ExpectedMaturityAmount.Value > 0m)
+                    {
+                        effExpectedMaturity = Math.Round(row.ExpectedMaturityAmount.Value, 2, MidpointRounding.AwayFromZero);
+                    }
+                    else
+                    {
+                        decimal pAmt = row.PrincipalAmount;
+                        string method = (scheme.InterestCalculationMethod ?? "Simple").Trim();
+                        if (pAmt > 0 && effRate > 0)
+                        {
+                            if (method.Equals("Simple", StringComparison.OrdinalIgnoreCase))
+                            {
+                                decimal interest = isDays
+                                    ? (pAmt * effRate * days) / (365m * 100m)
+                                    : (pAmt * effRate * months) / (12m * 100m);
+                                effExpectedMaturity = Math.Round(pAmt + interest, 0, MidpointRounding.AwayFromZero);
+                            }
+                            else if (method.StartsWith("Monthly", StringComparison.OrdinalIgnoreCase))
+                            {
+                                effExpectedMaturity = Math.Round(pAmt, 2, MidpointRounding.AwayFromZero);
+                            }
+                            else
+                            {
+                                double r = (double)effRate / 100.0;
+                                double t = isDays ? days / 365.0 : months / 12.0;
+                                effExpectedMaturity = Math.Round((decimal)((double)pAmt * Math.Pow(1.0 + r / 4.0, 4.0 * t)), 0, MidpointRounding.AwayFromZero);
+                            }
+                        }
+                        else
+                        {
+                            effExpectedMaturity = Math.Round(pAmt, 2, MidpointRounding.AwayFromZero);
+                        }
+                    }
+
+                    effReceipt = string.IsNullOrWhiteSpace(row.DepositReceiptNo) ? "FDR-OB" : row.DepositReceiptNo.Trim();
+                }
+
+                string normPurpose = InvestmentOpeningQueryHelper.NormalizeFundPurposeCode(row.FundPurpose);
+                if (normPurpose == "GENERAL" && !string.IsNullOrWhiteSpace(scheme.FundPurpose))
+                {
+                    normPurpose = InvestmentOpeningQueryHelper.NormalizeFundPurposeCode(scheme.FundPurpose);
+                }
+
+                validatedEntries.Add((
+                    row,
+                    rowBranchId.Value,
+                    scheme,
+                    isShare,
+                    oldNo,
+                    effReceipt,
+                    invDate,
+                    effMaturityDate,
+                    Math.Round(row.PrincipalAmount, 2, MidpointRounding.AwayFromZero),
+                    effAccrued,
+                    effRate,
+                    effExpectedMaturity,
+                    normPurpose));
+            }
+
+            if (validationErrors.Any())
+            {
+                return BadRequest(new
+                {
+                    message = $"एक्सेल डेटा पडताळणीत {validationErrors.Count} त्रुटी आढळल्या; कोणतीही नोंद सेव्ह केली नाही.",
+                    errors = validationErrors
+                });
+            }
+
+            IDbContextTransaction? transaction = _context.Database.IsRelational()
+                ? await _context.Database.BeginTransactionAsync()
+                : null;
+            try
+            {
+                var affectedBranchIds = new HashSet<int>();
+                var importedByBranch = new Dictionary<int, (string BranchName, int Count, decimal Principal, decimal Accrued)>();
+                var importedByScheme = new Dictionary<int, (string SchemeName, int Count, decimal Principal, decimal Accrued)>();
+
+                int fallbackFyId = await _context.FinancialYears
+                    .AsNoTracking()
+                    .OrderBy(f => f.StartDate)
+                    .ThenBy(f => f.FinancialYearID)
+                    .Select(f => f.FinancialYearID)
+                    .FirstOrDefaultAsync();
+                if (fallbackFyId <= 0) fallbackFyId = 1;
+
+                foreach (var item in validatedEntries)
+                {
+                    string invNo = await GenerateNextInvestmentAccountNo(item.BranchId, item.Scheme.SchemeID, incrementSequence: true);
+                    int fyId = fallbackFyId;
+                    if (_context.Database.IsRelational())
+                    {
+                        var fy = await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(_context, item.InvestmentDate, null, User);
+                        if (fy != null) fyId = fy.FinancialYearID;
+                    }
+
+                    var account = new InvestmentAccount
+                    {
+                        BranchID = item.BranchId,
+                        FinancialYearID = fyId,
+                        InvestmentInstitutionID = item.Scheme.InvestmentInstitutionID,
+                        SchemeID = item.Scheme.SchemeID,
+                        InvestmentNo = invNo,
+                        OldInvestmentNo = item.OldNo,
+                        DepositReceiptNo = item.ReceiptNo,
+                        InvestmentDate = item.InvestmentDate,
+                        PrincipalAmount = item.Principal,
+                        InterestRate = item.InterestRate,
+                        MaturityDate = item.MaturityDate,
+                        ExpectedMaturityAmount = item.ExpectedMaturityAmount,
+                        AccruedInterestTillMigration = item.AccruedInterest,
+                        BookValue = item.Principal + item.AccruedInterest,
+                        IsLegacyAccount = true,
+                        NomineeName = string.IsNullOrWhiteSpace(item.Row.NomineeName) ? null : item.Row.NomineeName.Trim(),
+                        NomineeRelation = string.IsNullOrWhiteSpace(item.Row.NomineeRelation) ? null : item.Row.NomineeRelation.Trim(),
+                        Remarks = string.IsNullOrWhiteSpace(item.Row.Remarks) ? "३१/३ मल्टी-ब्रांच एक्सेल स्थलांतर गुंतवणूक" : item.Row.Remarks.Trim(),
+                        FundPurpose = item.FundPurpose,
+                        Status = "Active",
+                        CreatedBy = 1,
+                        CreatedDate = DateTime.UtcNow
+                    };
+
+                    _context.InvestmentAccounts.Add(account);
+                    await _context.SaveChangesAsync();
+
+                    affectedBranchIds.Add(item.BranchId);
+
+                    string bName = branchNameMap.TryGetValue(item.BranchId, out var bn) ? bn : $"शाखा #{item.BranchId}";
+                    if (!importedByBranch.TryGetValue(item.BranchId, out var bAgg))
+                    {
+                        importedByBranch[item.BranchId] = (bName, 1, item.Principal, item.AccruedInterest);
+                    }
+                    else
+                    {
+                        importedByBranch[item.BranchId] = (bAgg.BranchName, bAgg.Count + 1, bAgg.Principal + item.Principal, bAgg.Accrued + item.AccruedInterest);
+                    }
+
+                    if (!importedByScheme.TryGetValue(item.Scheme.SchemeID, out var sAgg))
+                    {
+                        importedByScheme[item.Scheme.SchemeID] = (item.Scheme.SchemeName, 1, item.Principal, item.AccruedInterest);
+                    }
+                    else
+                    {
+                        importedByScheme[item.Scheme.SchemeID] = (sAgg.SchemeName, sAgg.Count + 1, sAgg.Principal + item.Principal, sAgg.Accrued + item.AccruedInterest);
+                    }
+                }
+
+                if (transaction != null) await transaction.CommitAsync();
+
+                foreach (int bId in affectedBranchIds)
+                {
+                    await SyncInvestmentOpeningBalancesAsync(bId);
+                }
+
+                decimal totalPrincipal = validatedEntries.Sum(v => v.Principal);
+                decimal totalAccrued = validatedEntries.Sum(v => v.AccruedInterest);
+
+                return Ok(new
+                {
+                    message = $"✅ एकूण {validatedEntries.Count} गुंतवणूक खाती ({importedByBranch.Count} शाखा, {importedByScheme.Count} योजना) यशस्वीरीत्या आयात करून खतावणी सिंक झाली!",
+                    importedCount = validatedEntries.Count,
+                    totalPrincipal,
+                    totalAccruedInterest = totalAccrued,
+                    totalBookValue = totalPrincipal + totalAccrued,
+                    branches = importedByBranch.Select(kv => new
+                    {
+                        branchID = kv.Key,
+                        branchName = kv.Value.BranchName,
+                        count = kv.Value.Count,
+                        totalPrincipal = kv.Value.Principal,
+                        totalAccruedInterest = kv.Value.Accrued
+                    }).ToList(),
+                    schemes = importedByScheme.Select(kv => new
+                    {
+                        schemeID = kv.Key,
+                        schemeName = kv.Value.SchemeName,
+                        count = kv.Value.Count,
+                        totalPrincipal = kv.Value.Principal,
+                        totalAccruedInterest = kv.Value.Accrued
+                    }).ToList()
+                });
+            }
+            catch (Exception ex)
+            {
+                if (transaction != null) await transaction.RollbackAsync();
+                return StatusCode(500, new { message = $"गुंतवणूक एक्सेल आयात करताना त्रुटी आली: {ex.Message}" });
+            }
+            finally
+            {
+                if (transaction != null) await transaction.DisposeAsync();
             }
         }
 
@@ -3039,5 +3505,34 @@ namespace Bhisi.Api.Controllers
         public DateTime AccrualDate { get; set; }
         public bool AllBranches { get; set; } = false;
         public List<SelectedAccrualItemDto> SelectedItems { get; set; } = new();
+    }
+
+    public class InvestmentOpeningImportRowDto
+    {
+        public int RowNumber { get; set; }
+        public int? BranchID { get; set; }
+        public string? BranchCodeOrName { get; set; }
+        public int? InvestmentInstitutionID { get; set; }
+        public string? InstitutionCodeOrName { get; set; }
+        public int? SchemeID { get; set; }
+        public string? SchemeCodeOrName { get; set; }
+        public string? OldInvestmentNo { get; set; }
+        public string? DepositReceiptNo { get; set; }
+        public DateTime? InvestmentDate { get; set; }
+        public decimal PrincipalAmount { get; set; }
+        public decimal AccruedInterestTillMigration { get; set; } = 0m;
+        public decimal? InterestRate { get; set; }
+        public DateTime? MaturityDate { get; set; }
+        public decimal? ExpectedMaturityAmount { get; set; }
+        public string? FundPurpose { get; set; }
+        public string? NomineeName { get; set; }
+        public string? NomineeRelation { get; set; }
+        public string? Remarks { get; set; }
+    }
+
+    public class InvestmentOpeningImportRequestDto
+    {
+        public int BranchID { get; set; } = 0;
+        public List<InvestmentOpeningImportRowDto> Rows { get; set; } = new List<InvestmentOpeningImportRowDto>();
     }
 }

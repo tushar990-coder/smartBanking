@@ -21,7 +21,10 @@ import {
   BookOpen,
   Landmark,
   TrendingUp,
-  Clock
+  Clock,
+  Upload,
+  Download,
+  Building2
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { getCachedMasterArray, safeArray } from '../utils/apiCache';
@@ -85,12 +88,49 @@ const InvestmentOpeningBalance: React.FC = () => {
   const [showMigratedModal, setShowMigratedModal] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [filterType, setFilterType] = useState<'All' | 'Deposit' | 'Share'>('All');
+  const [modalBranchFilter, setModalBranchFilter] = useState<string>(() => (isHOUser ? 'ALL' : String(initialBranchId)));
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [syncingGL, setSyncingGL] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [editingAccountId, setEditingAccountId] = useState<number | null>(null);
+
+  const importFileInputRef = useRef<HTMLInputElement>(null);
+  const [showImportModal, setShowImportModal] = useState(false);
+  const [importingExcel, setImportingExcel] = useState(false);
+  const [rawExcelImportData, setRawExcelImportData] = useState<{ fileName: string; rawRows: any[] } | null>(null);
+  const [excelImportPreview, setExcelImportPreview] = useState<{
+    fileName: string;
+    defaultBranchID: number;
+    rows: Array<{
+      rowNumber: number;
+      branchCodeOrName: string;
+      branchID?: number;
+      branchName: string;
+      institutionCodeOrName: string;
+      institutionName: string;
+      schemeCodeOrName: string;
+      schemeID?: number;
+      schemeName: string;
+      investmentType: string;
+      oldInvestmentNo: string;
+      depositReceiptNo: string;
+      investmentDate: string;
+      maturityDate: string;
+      principalAmount: number;
+      accruedInterestTillMigration: number;
+      bookValue: number;
+      interestRate?: number | null;
+      expectedMaturityAmount?: number | null;
+      fundPurpose: string;
+      remarks: string;
+      isValid: boolean;
+      error?: string;
+    }>;
+    branchSummary: Array<{ branchId: number; branchName: string; count: number; totalPrincipal: number; totalAccrued: number }>;
+    schemeSummary: Array<{ schemeId: number; schemeName: string; count: number; totalPrincipal: number; totalAccrued: number }>;
+  } | null>(null);
 
   const formContainerRef = useRef<HTMLDivElement>(null);
   const institutionSelectRef = useRef<SearchableSelectHandle>(null);
@@ -132,8 +172,20 @@ const InvestmentOpeningBalance: React.FC = () => {
     fetchInstitutions();
     fetchSchemes();
     fetchBranches();
+    fetchMigratedAccounts();
     fetchNextAccountNo(formData.branchID, formData.schemeID);
   }, []);
+
+  useEffect(() => {
+    if (!editingAccountId) {
+      const nextBranch = resolveWriteBranchId(user, globalBranchId);
+      setFormData(prev => (Number(prev.branchID) === Number(nextBranch) ? prev : { ...prev, branchID: nextBranch }));
+      fetchNextAccountNo(nextBranch, formData.schemeID);
+      if (!isHOUser) {
+        setModalBranchFilter(String(nextBranch));
+      }
+    }
+  }, [user?.branchID, globalBranchId]);
 
   const fetchNextAccountNo = async (bId?: number, sId?: number) => {
     try {
@@ -530,12 +582,440 @@ const InvestmentOpeningBalance: React.FC = () => {
     }
   };
 
+  const getBranchLabel = (branchId?: number | string | null): string => {
+    const numId = Number(branchId || 0);
+    const matched = safeArray(branches).find((b: any) => Number(b.branchID) === numId);
+    if (matched) {
+      return matched.branchCode ? `${matched.branchCode} - ${matched.branchName}` : matched.branchName;
+    }
+    if (user?.branchID && Number(user.branchID) === numId && user.branchName) return user.branchName;
+    return numId > 0 ? `शाखा #${numId}` : '-';
+  };
+
+  const getBranchDisplayName = (acc: any): string => {
+    if (acc?.branchName) return acc.branchName;
+    if (acc?.branch?.branchName) return acc.branch.branchName;
+    const matched = safeArray(branches).find((b: any) => Number(b.branchID) === Number(acc?.branchID || 0));
+    if (matched?.branchName) return matched.branchName;
+    return acc?.branchID ? `शाखा #${acc.branchID}` : '-';
+  };
+
+  const parseExcelDateToIso = (val: any): string => {
+    if (val === undefined || val === null || val === '') return '';
+    if (val instanceof Date && !isNaN(val.getTime())) {
+      const y = val.getFullYear();
+      const m = String(val.getMonth() + 1).padStart(2, '0');
+      const d = String(val.getDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    }
+    if (typeof val === 'number' && val > 1000 && val < 100000) {
+      const utcDays = Math.floor(val - 25569);
+      const dt = new Date(utcDays * 86400 * 1000);
+      if (!isNaN(dt.getTime())) return dt.toISOString().split('T')[0];
+    }
+    const str = String(val).trim();
+    if (/^\d{4}-\d{2}-\d{2}/.test(str)) return str.substring(0, 10);
+    const dmy = str.match(/^(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{2,4})/);
+    if (dmy) {
+      const d = String(parseInt(dmy[1], 10)).padStart(2, '0');
+      const m = String(parseInt(dmy[2], 10)).padStart(2, '0');
+      let y = parseInt(dmy[3], 10);
+      if (y < 100) y += 2000;
+      return `${y}-${m}-${d}`;
+    }
+    return '';
+  };
+
+  const handleDownloadImportTemplate = () => {
+    const activeBranches = safeArray(branches).filter((b: any) => b.isActive !== false);
+    const instList = safeArray(institutions);
+    const schemeList = safeArray(schemes);
+    const depScheme = schemeList.find((s: any) => (s.investmentType || 'Deposit') !== 'Share') || schemeList[0];
+    const shareScheme = schemeList.find((s: any) => s.investmentType === 'Share');
+    const depInst = depScheme ? instList.find((i: any) => Number(i.institutionID) === Number(depScheme.investmentInstitutionID)) : instList[0];
+    const shareInst = shareScheme ? instList.find((i: any) => Number(i.institutionID) === Number(shareScheme.investmentInstitutionID)) : instList[0];
+    const currentBranchLabel = getBranchLabel(formData.branchID || initialBranchId);
+
+    const sampleRows: any[] = [
+      {
+        'शाखा (Branch Name / Code)': currentBranchLabel,
+        'गुंतवणूक संस्था / बँक (Institution)': depInst ? depInst.institutionName : 'जिल्हा मध्यवर्ती सहकारी बँक',
+        'गुंतवणूक योजना (Scheme - अनिवार्य)': depScheme ? (depScheme.schemeCode ? `${depScheme.schemeCode} - ${depScheme.schemeName}` : depScheme.schemeName) : 'मुदत ठेव गुंतवणूक',
+        'जुना गुंतवणूक क्र. (Old Inv No - अनिवार्य)': 'INV-101',
+        'पावती / दाखला क्र. (Receipt / Cert No)': 'FDR/101',
+        'गुंतवणूक तारीख (DD/MM/YYYY)': '01/04/2025',
+        'मुद्दल / शेअर्स रक्कम (Principal ₹)': 500000,
+        '३१/३ संचित व्याज (Accrued Interest ₹)': 25000,
+        'व्याजदर % (ऐच्छिक)': depScheme?.interestRate || 7.5,
+        'मुदतपूर्ती तारीख (ऐच्छिक DD/MM/YYYY)': '01/04/2026',
+        'अपेक्षित मुदतपूर्ती रक्कम (ऐच्छिक ₹)': '',
+        'निधी उद्देश (GENERAL/RESERVE_FUND/BUILDING_FUND/OTHER_FUND)': 'GENERAL',
+        'शेरा (Remarks)': '३१/३ स्थलांतर गुंतवणूक'
+      }
+    ];
+
+    if (shareScheme) {
+      sampleRows.push({
+        'शाखा (Branch Name / Code)': currentBranchLabel,
+        'गुंतवणूक संस्था / बँक (Institution)': shareInst ? shareInst.institutionName : 'जिल्हा मध्यवर्ती सहकारी बँक',
+        'गुंतवणूक योजना (Scheme - अनिवार्य)': shareScheme.schemeCode ? `${shareScheme.schemeCode} - ${shareScheme.schemeName}` : shareScheme.schemeName,
+        'जुना गुंतवणूक क्र. (Old Inv No - अनिवार्य)': 'SHR-101',
+        'पावती / दाखला क्र. (Receipt / Cert No)': 'CERT/101',
+        'गुंतवणूक तारीख (DD/MM/YYYY)': '01/04/2020',
+        'मुद्दल / शेअर्स रक्कम (Principal ₹)': 100000,
+        '३१/३ संचित व्याज (Accrued Interest ₹)': 0,
+        'व्याजदर % (ऐच्छिक)': '',
+        'मुदतपूर्ती तारीख (ऐच्छिक DD/MM/YYYY)': '',
+        'अपेक्षित मुदतपूर्ती रक्कम (ऐच्छिक ₹)': '',
+        'निधी उद्देश (GENERAL/RESERVE_FUND/BUILDING_FUND/OTHER_FUND)': 'GENERAL',
+        'शेरा (Remarks)': '३१/३ शेअर्स स्थलांतर'
+      });
+    }
+
+    const branchRefRows = activeBranches.map((b: any) => ({
+      'शाखा क्र. (BranchID)': b.branchID,
+      'शाखा कोड (Branch Code)': b.branchCode || '-',
+      'शाखा नाव (Branch Name)': b.branchName,
+      'एक्सेलमध्ये लिहिण्याचे नाव': b.branchCode ? `${b.branchCode} - ${b.branchName}` : b.branchName
+    }));
+
+    const schemeRefRows = schemeList.map((s: any) => {
+      const inst = instList.find((i: any) => Number(i.institutionID) === Number(s.investmentInstitutionID));
+      return {
+        'संस्था / बँक': inst?.institutionName || '-',
+        'SchemeID': s.schemeID,
+        'कोड (Code)': s.schemeCode || '-',
+        'योजना नाव (Name)': s.schemeName,
+        'प्रकार': s.investmentType === 'Share' ? 'Share (शेअर्स)' : 'Deposit (मुदत ठेव)',
+        'व्याजदर %': s.interestRate || 0,
+        'कालावधी': s.investmentType === 'Share' ? 'कायमस्वरूपी' : (s.durationType === 'Days' ? `${s.durationDays || 0} दिवस` : `${s.durationMonths || 0} महिने`),
+        'Asset GL': s.investmentAssetLedger?.ledgerName || 'मॅप नाही!',
+        'Accrued Interest GL': s.interestReceivableLedger?.ledgerName || '-',
+        'एक्सेलमध्ये लिहिण्याचे नाव': s.schemeCode ? `${s.schemeCode} - ${s.schemeName}` : s.schemeName
+      };
+    });
+
+    const instructionsRows = [
+      { 'क्र.': 1, 'सूचना (Instructions)': 'शीट १ (Investment_Opening_Import) मधील नमुना ओळी काढून प्रत्यक्ष गुंतवणूक डेटा भरा.' },
+      { 'क्र.': 2, 'सूचना (Instructions)': "पहिले कॉलम 'शाखा (Branch Name / Code)' साठी Branches_Ref शीटमधील नाव/कोड वापरा. HO युजर एकाच एक्सेलमधून अनेक शाखांचा डेटा अपलोड करू शकतो; शाखा युजर फक्त आपल्याच शाखेचा डेटा अपलोड करू शकतो." },
+      { 'क्र.': 3, 'सूचना (Instructions)': 'जुना गुंतवणूक क्र. (Old Inv No) आणि गुंतवणूक योजना अनिवार्य आहेत. प्रति शाखा + योजना डुप्लिकेट क्रमांक स्वीकारला जाणार नाही.' },
+      { 'क्र.': 4, 'सूचना (Instructions)': 'Share प्रकारच्या योजनांसाठी संचित व्याज 0 राहते व मुदतपूर्ती तारीख गुंतवणूक तारीख म्हणून जतन होते.' },
+      { 'क्र.': 5, 'सूचना (Instructions)': 'Deposit प्रकारच्या योजनांमध्ये ३१/३ संचित व्याज > 0 असल्यास योजनेला Interest Receivable GL मॅप असणे आवश्यक आहे.' },
+      { 'क्र.': 6, 'सूचना (Instructions)': 'निधी उद्देश: GENERAL (सर्वसाधारण), RESERVE_FUND (राखीव निधी), BUILDING_FUND (इमारत निधी), OTHER_FUND (इतर निधी).' },
+      { 'क्र.': 7, 'सूचना (Instructions)': 'आयात केल्यावर प्रत्येक खात्याचा १४-अंकी CBS खाते क्र. तयार होऊन त्या-त्या शाखेची GL व ताळेबंद शिल्लक आपोआप सिंक होईल.' }
+    ];
+
+    const wb = XLSX.utils.book_new();
+    const ws1 = XLSX.utils.json_to_sheet(sampleRows);
+    ws1['!cols'] = [
+      { wch: 24 }, { wch: 26 }, { wch: 26 }, { wch: 18 }, { wch: 18 }, { wch: 16 },
+      { wch: 16 }, { wch: 16 }, { wch: 12 }, { wch: 16 }, { wch: 18 }, { wch: 22 }, { wch: 22 }
+    ];
+    XLSX.utils.book_append_sheet(wb, ws1, 'Investment_Opening_Import');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(branchRefRows.length > 0 ? branchRefRows : [{ 'माहिती': 'शाखा उपलब्ध नाहीत' }]), 'Branches_Ref');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(schemeRefRows.length > 0 ? schemeRefRows : [{ 'माहिती': 'योजना उपलब्ध नाहीत' }]), 'Institutions_Schemes_Ref');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(instructionsRows), 'Instructions');
+
+    XLSX.writeFile(wb, 'Investment_MultiBranch_Opening_Template.xlsx');
+    setSuccess('मल्टी-ब्रांच गुंतवणूक आरंभिक शिल्लक एक्सेल टेम्पलेट डाउनलोड झाले!');
+  };
+
+  const buildImportPreview = (fileName: string, rawRows: any[], fallbackBranchId: number, existingList: any[]) => {
+    const activeBranches = safeArray(branches).filter((b: any) => b.isActive !== false);
+    const instList = safeArray(institutions);
+    const schemeList = safeArray(schemes);
+
+    const existingLegacySet = new Set<string>();
+    safeArray(existingList).forEach((m: any) => {
+      const bId = Number(m.branchID || 0);
+      const sId = Number(m.schemeID || 0);
+      const leg = String(m.oldInvestmentNo || '').trim().toUpperCase();
+      if (bId > 0 && sId > 0 && leg) existingLegacySet.add(`${bId}|${sId}|${leg}`);
+    });
+    const fileLegacySet = new Set<string>();
+
+    const parsedRows = rawRows.map((row, idx) => {
+      const keys = Object.keys(row);
+      const pick = (re: RegExp) => {
+        const k = keys.find(key => re.test(key));
+        return k ? row[k] : '';
+      };
+
+      const rawBranch = String(pick(/शाखा|branch/i) || '').trim();
+      const rawInst = String(pick(/संस्था|बँक|institution|bank/i) || '').trim();
+      const rawScheme = String(pick(/योजना|scheme/i) || '').trim();
+      const rawOldNo = String(pick(/जुना|old\s*inv|legacy/i) || '').trim();
+      const rawReceipt = String(pick(/पावती|दाखला|receipt|cert|folio|fdr/i) || '').trim();
+      const rawInvDate = pick(/गुंतवणूक\s*तारीख|investment\s*date|inv\s*date/i);
+      const rawMatDate = pick(/मुदतपूर्ती\s*तारीख|maturity\s*date/i);
+      const rawPrincipal = parseFloat(String(pick(/मुद्दल|principal|शेअर्स\s*रक्कम|amount/i) || '0').replace(/[₹,\s]/g, '')) || 0;
+      const rawAccrued = parseFloat(String(pick(/संचित|accrued/i) || '0').replace(/[₹,\s]/g, '')) || 0;
+      const rawRateStr = String(pick(/व्याजदर|interest\s*rate|rate/i) || '').replace(/[%,\s]/g, '').trim();
+      const rawExpMatStr = String(pick(/अपेक्षित|expected\s*maturity/i) || '').replace(/[₹,\s]/g, '').trim();
+      const rawPurpose = String(pick(/निधी\s*उद्देश|fund\s*purpose|purpose/i) || 'GENERAL').trim().toUpperCase();
+      const rawRemarks = String(pick(/शेरा|remark/i) || '').trim();
+
+      // Branch resolution
+      let matchedBranch: any = undefined;
+      if (rawBranch) {
+        const lowB = rawBranch.toLowerCase();
+        const prefB = rawBranch.split(/[-–|:]/)[0].trim().toLowerCase();
+        matchedBranch = activeBranches.find((b: any) =>
+          (b.branchCode && String(b.branchCode).trim().toLowerCase() === lowB) ||
+          (b.branchName && String(b.branchName).trim().toLowerCase() === lowB) ||
+          String(b.branchID) === rawBranch ||
+          `${b.branchCode || ''} - ${b.branchName || ''}`.trim().toLowerCase() === lowB ||
+          (b.branchCode && String(b.branchCode).trim().toLowerCase() === prefB) ||
+          (b.branchName && lowB.includes(String(b.branchName).trim().toLowerCase()))
+        );
+      } else {
+        matchedBranch = activeBranches.find((b: any) => Number(b.branchID) === Number(fallbackBranchId))
+          || { branchID: Number(fallbackBranchId), branchName: getBranchLabel(fallbackBranchId) };
+      }
+      const effBranchId = matchedBranch?.branchID ? Number(matchedBranch.branchID) : undefined;
+
+      // Institution resolution (optional if scheme resolves uniquely)
+      let matchedInst: any = undefined;
+      if (rawInst) {
+        const lowI = rawInst.toLowerCase();
+        matchedInst = instList.find((i: any) =>
+          (i.institutionName && String(i.institutionName).trim().toLowerCase() === lowI) ||
+          String(i.institutionID) === rawInst ||
+          (i.institutionName && lowI.includes(String(i.institutionName).trim().toLowerCase()))
+        );
+      }
+
+      // Scheme resolution (strict — never default to scheme #1)
+      let matchedScheme: any = undefined;
+      if (rawScheme) {
+        const lowS = rawScheme.toLowerCase();
+        const prefS = rawScheme.split(/[-–|:]/)[0].trim().toLowerCase();
+        const pool = matchedInst
+          ? [
+              ...schemeList.filter((s: any) => Number(s.investmentInstitutionID) === Number(matchedInst.institutionID)),
+              ...schemeList.filter((s: any) => Number(s.investmentInstitutionID) !== Number(matchedInst.institutionID))
+            ]
+          : schemeList;
+        matchedScheme = pool.find((s: any) =>
+          (s.schemeCode && String(s.schemeCode).trim().toLowerCase() === lowS) ||
+          (s.schemeName && String(s.schemeName).trim().toLowerCase() === lowS) ||
+          String(s.schemeID) === rawScheme ||
+          `${s.schemeCode || ''} - ${s.schemeName || ''}`.trim().toLowerCase() === lowS ||
+          (s.schemeCode && String(s.schemeCode).trim().toLowerCase() === prefS) ||
+          String(s.schemeID) === prefS ||
+          (s.schemeName && lowS.includes(String(s.schemeName).trim().toLowerCase()))
+        );
+      }
+
+      const instForDisplay = matchedInst || (matchedScheme ? instList.find((i: any) => Number(i.institutionID) === Number(matchedScheme.investmentInstitutionID)) : undefined);
+      const isShare = matchedScheme ? matchedScheme.investmentType === 'Share' : false;
+      const invDateIso = parseExcelDateToIso(rawInvDate);
+      let matDateIso = parseExcelDateToIso(rawMatDate);
+      if (isShare) {
+        matDateIso = invDateIso;
+      } else if (!matDateIso && invDateIso && matchedScheme) {
+        const dt = new Date(invDateIso);
+        if (!isNaN(dt.getTime())) {
+          if ((matchedScheme.durationType || 'Months').toLowerCase() === 'days') {
+            dt.setDate(dt.getDate() + (Number(matchedScheme.durationDays) || (matchedScheme.durationMonths * 30) || 91));
+          } else {
+            dt.setMonth(dt.getMonth() + (Number(matchedScheme.durationMonths) || 12));
+          }
+          matDateIso = dt.toISOString().split('T')[0];
+        }
+      }
+
+      const effAccrued = isShare ? 0 : (rawAccrued || 0);
+      const normPurpose = ['GENERAL', 'RESERVE_FUND', 'BUILDING_FUND', 'OTHER_FUND'].includes(rawPurpose) ? rawPurpose : 'GENERAL';
+
+      let err: string | undefined;
+      if (rawBranch && !matchedBranch) err = `शाखा '${rawBranch}' सापडली नाही`;
+      else if (!effBranchId) err = 'शाखा निवडलेली नाही';
+      else if (!isHOUser && lockedBranchId && effBranchId !== Number(lockedBranchId)) err = 'शाखा युजर फक्त आपल्याच शाखेचा डेटा आयात करू शकतो';
+      else if (rawInst && !matchedInst) err = `संस्था '${rawInst}' सापडली नाही`;
+      else if (!rawScheme) err = 'गुंतवणूक योजना अनिवार्य आहे';
+      else if (!matchedScheme) err = `योजना '${rawScheme}' सापडली नाही`;
+      else if (matchedInst && Number(matchedScheme.investmentInstitutionID) !== Number(matchedInst.institutionID)) err = `योजना '${matchedScheme.schemeName}' या संस्थेशी संबंधित नाही`;
+      else if (!matchedScheme.investmentAssetLedgerID) err = `योजना '${matchedScheme.schemeName}' ला Asset GL मॅप नाही`;
+      else if (!isShare && effAccrued > 0 && !matchedScheme.interestReceivableLedgerID) err = `योजना '${matchedScheme.schemeName}' ला Interest Receivable GL मॅप नाही`;
+      else if (!rawOldNo) err = 'जुना गुंतवणूक क्र. अनिवार्य आहे';
+      else if (rawPrincipal <= 0) err = 'मुद्दल रक्कम ₹0 पेक्षा जास्त आवश्यक';
+      else if (rawAccrued < 0) err = 'संचित व्याज उणे असू शकत नाही';
+      else if (!invDateIso || !isValidIsoDate(invDateIso)) err = 'वैध गुंतवणूक तारीख आवश्यक (DD/MM/YYYY)';
+      else if (matchedScheme && effBranchId) {
+        const legKey = `${effBranchId}|${matchedScheme.schemeID}|${rawOldNo.toUpperCase()}`;
+        if (existingLegacySet.has(legKey)) {
+          err = `जुना क्र. '${rawOldNo}' या शाखेतील योजनेत आधीच आहे`;
+        } else if (fileLegacySet.has(legKey)) {
+          err = `जुना क्र. '${rawOldNo}' या फाईलमध्ये दोनदा आला आहे`;
+        } else {
+          fileLegacySet.add(legKey);
+        }
+      }
+
+      return {
+        rowNumber: idx + 2,
+        branchCodeOrName: rawBranch,
+        branchID: effBranchId,
+        branchName: matchedBranch?.branchName || rawBranch || '(शाखा नाही)',
+        institutionCodeOrName: rawInst,
+        institutionName: instForDisplay?.institutionName || rawInst || '-',
+        schemeCodeOrName: rawScheme,
+        schemeID: matchedScheme?.schemeID,
+        schemeName: matchedScheme?.schemeName || rawScheme || '(योजना नाही)',
+        investmentType: isShare ? 'Share' : 'Deposit',
+        oldInvestmentNo: rawOldNo,
+        depositReceiptNo: rawReceipt || (isShare ? 'SHARE-OB' : 'FDR-OB'),
+        investmentDate: invDateIso,
+        maturityDate: matDateIso,
+        principalAmount: rawPrincipal,
+        accruedInterestTillMigration: effAccrued,
+        bookValue: rawPrincipal + effAccrued,
+        interestRate: rawRateStr ? (parseFloat(rawRateStr) || null) : null,
+        expectedMaturityAmount: rawExpMatStr ? (parseFloat(rawExpMatStr) || null) : null,
+        fundPurpose: normPurpose,
+        remarks: rawRemarks || '३१/३ मल्टी-ब्रांच एक्सेल स्थलांतर गुंतवणूक',
+        isValid: !err,
+        error: err
+      };
+    });
+
+    const branchMap = new Map<number, { branchId: number; branchName: string; count: number; totalPrincipal: number; totalAccrued: number }>();
+    const schemeMap = new Map<number, { schemeId: number; schemeName: string; count: number; totalPrincipal: number; totalAccrued: number }>();
+    parsedRows.filter(r => r.isValid).forEach(r => {
+      if (r.branchID) {
+        const bCur = branchMap.get(r.branchID) || { branchId: r.branchID, branchName: r.branchName, count: 0, totalPrincipal: 0, totalAccrued: 0 };
+        bCur.count += 1;
+        bCur.totalPrincipal += r.principalAmount;
+        bCur.totalAccrued += r.accruedInterestTillMigration;
+        branchMap.set(r.branchID, bCur);
+      }
+      if (r.schemeID) {
+        const sCur = schemeMap.get(r.schemeID) || { schemeId: r.schemeID, schemeName: r.schemeName, count: 0, totalPrincipal: 0, totalAccrued: 0 };
+        sCur.count += 1;
+        sCur.totalPrincipal += r.principalAmount;
+        sCur.totalAccrued += r.accruedInterestTillMigration;
+        schemeMap.set(r.schemeID, sCur);
+      }
+    });
+
+    return {
+      fileName,
+      defaultBranchID: Number(fallbackBranchId),
+      rows: parsedRows,
+      branchSummary: Array.from(branchMap.values()).sort((a, b) => a.branchId - b.branchId),
+      schemeSummary: Array.from(schemeMap.values()).sort((a, b) => a.schemeId - b.schemeId)
+    };
+  };
+
+  const handleImportExcelFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    let latestAccounts = migratedAccounts;
+    try {
+      const res = await axios.get(`${API_URL}/InvestmentAccounts`);
+      latestAccounts = safeArray(res.data).filter((a: any) => a.isLegacyAccount);
+      setMigratedAccounts(latestAccounts);
+    } catch {}
+
+    const reader = new FileReader();
+    reader.onload = (evt) => {
+      try {
+        const bstr = evt.target?.result;
+        const wb = XLSX.read(bstr, { type: 'binary', cellDates: true });
+        const targetSheetName =
+          wb.SheetNames.find(n => n.toLowerCase().includes('investment_opening') || n.toLowerCase().includes('import')) ||
+          wb.SheetNames[0];
+        const ws = wb.Sheets[targetSheetName];
+        const rawRows: any[] = XLSX.utils.sheet_to_json(ws, { defval: '' });
+
+        if (!rawRows || rawRows.length === 0) {
+          setError('एक्सेल शीटमध्ये डेटा आढळला नाही.');
+          return;
+        }
+
+        const defaultBId = Number(formData.branchID || initialBranchId || 1);
+        setRawExcelImportData({ fileName: file.name, rawRows });
+        setExcelImportPreview(buildImportPreview(file.name, rawRows, defaultBId, latestAccounts));
+        setShowImportModal(true);
+      } catch (err) {
+        console.error('Investment opening Excel parse failed', err);
+        setError('एक्सेल फाईल वाचताना त्रुटी आली.');
+      } finally {
+        if (importFileInputRef.current) importFileInputRef.current.value = '';
+      }
+    };
+    reader.readAsBinaryString(file);
+  };
+
+  const handleImportDefaultBranchChange = (nextBranchId: number) => {
+    if (!rawExcelImportData) return;
+    setExcelImportPreview(buildImportPreview(rawExcelImportData.fileName, rawExcelImportData.rawRows, nextBranchId, migratedAccounts));
+  };
+
+  const handleConfirmExcelImport = async () => {
+    if (!excelImportPreview) return;
+    const validRows = excelImportPreview.rows.filter(r => r.isValid);
+    if (validRows.length === 0) {
+      setError('आयात करण्यासाठी वैध गुंतवणूक नोंदी नाहीत.');
+      return;
+    }
+    if (excelImportPreview.rows.some(r => !r.isValid)) {
+      setError('कृपया प्रथम एक्सेलमधील सर्व त्रुटी दुरुस्त करून पुन्हा अपलोड करा.');
+      return;
+    }
+
+    setImportingExcel(true);
+    setError('');
+    setSuccess('');
+    try {
+      const defBId = Number(excelImportPreview.defaultBranchID || formData.branchID || initialBranchId || 1);
+      const payload = {
+        branchID: defBId,
+        rows: validRows.map(r => ({
+          rowNumber: r.rowNumber,
+          branchID: r.branchID || defBId,
+          branchCodeOrName: r.branchCodeOrName || null,
+          schemeID: r.schemeID || null,
+          schemeCodeOrName: r.schemeCodeOrName || null,
+          institutionCodeOrName: r.institutionCodeOrName || null,
+          oldInvestmentNo: r.oldInvestmentNo,
+          depositReceiptNo: r.depositReceiptNo,
+          investmentDate: r.investmentDate,
+          principalAmount: r.principalAmount,
+          accruedInterestTillMigration: r.accruedInterestTillMigration,
+          interestRate: r.interestRate,
+          maturityDate: r.maturityDate || null,
+          expectedMaturityAmount: r.expectedMaturityAmount,
+          fundPurpose: r.fundPurpose,
+          remarks: r.remarks
+        }))
+      };
+
+      const res = await axios.post(`${API_URL}/InvestmentAccounts/Import`, payload);
+      setSuccess(res.data?.message || 'गुंतवणूक खाती यशस्वीरीत्या आयात करून खतावणी सिंक झाली!');
+      setShowImportModal(false);
+      setExcelImportPreview(null);
+      setRawExcelImportData(null);
+      await fetchMigratedAccounts();
+    } catch (err: any) {
+      const data = err?.response?.data;
+      const msg = data?.message || (typeof data === 'string' ? data : 'एक्सेल आयात करताना त्रुटी आली.');
+      const errs = Array.isArray(data?.errors) ? `\n${data.errors.slice(0, 5).join(' | ')}` : '';
+      setError(`${msg}${errs}`);
+    } finally {
+      setImportingExcel(false);
+    }
+  };
+
   const handleExportExcel = () => {
-    if (migratedAccounts.length === 0) return alert('एक्सपोर्ट करण्यासाठी डेटा उपलब्ध नाही.');
-    const rows = migratedAccounts.map((a, idx) => {
+    if (filteredMigratedList.length === 0) return alert('एक्सपोर्ट करण्यासाठी डेटा उपलब्ध नाही.');
+    const rows = filteredMigratedList.map((a, idx) => {
       const isShare = a.investmentType === 'Share' || a.durationMonths === 0;
       return {
         'अ.क्र.': idx + 1,
+        'शाखा': getBranchDisplayName(a),
         '१४-अंकी CBS खाते क्र.': a.investmentNo,
         'जुना गुंतवणूक खाते क्र.': a.oldInvestmentNo || '-',
         'पावती / दाखला क्र.': a.depositReceiptNo || '-',
@@ -566,6 +1046,7 @@ const InvestmentOpeningBalance: React.FC = () => {
   const formatCurrency = (n: number) => n?.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) || '0.00';
 
   const filteredMigratedList = migratedAccounts.filter(a => {
+    if (modalBranchFilter !== 'ALL' && String(a.branchID || '') !== modalBranchFilter) return false;
     const isShare = a.investmentType === 'Share' || a.durationMonths === 0;
     if (filterType === 'Deposit' && isShare) return false;
     if (filterType === 'Share' && !isShare) return false;
@@ -573,6 +1054,7 @@ const InvestmentOpeningBalance: React.FC = () => {
     const q = searchTerm.toLowerCase();
     return (
       (a.investmentNo || '').toLowerCase().includes(q) ||
+      (a.oldInvestmentNo || '').toLowerCase().includes(q) ||
       (a.depositReceiptNo || '').toLowerCase().includes(q) ||
       (a.institutionName || '').toLowerCase().includes(q) ||
       (a.schemeName || '').toLowerCase().includes(q)
@@ -628,6 +1110,34 @@ const InvestmentOpeningBalance: React.FC = () => {
               <span>संपादन रद्द करा</span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={handleDownloadImportTemplate}
+            className="px-2.5 py-1.5 bg-white hover:bg-amber-50 text-[#9A3412] border border-amber-300 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
+            title="मल्टी-ब्रांच गुंतवणूक ओपनिंग एक्सेल टेम्पलेट डाउनलोड करा"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>📥 एक्सेल सॅम्पल</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={obLock.isLocked}
+            onClick={() => importFileInputRef.current?.click()}
+            className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
+            title="शाखा-निहाय गुंतवणूक खाती एक्सेलमधून आयात करा"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span>📤 मल्टी-ब्रांच एक्सेल आयात</span>
+          </button>
+          <input
+            type="file"
+            ref={importFileInputRef}
+            onChange={handleImportExcelFile}
+            accept=".xlsx, .xls, .csv"
+            className="hidden"
+          />
 
           <button
             type="button"
@@ -1185,6 +1695,20 @@ const InvestmentOpeningBalance: React.FC = () => {
                   )}
                 </div>
 
+                <select
+                  value={modalBranchFilter}
+                  disabled={!isHOUser}
+                  onChange={(e) => setModalBranchFilter(e.target.value)}
+                  className={`h-[30px] border border-amber-300 rounded-sm px-2 text-xs font-semibold bg-white text-[#4A1410] ${!isHOUser ? 'opacity-80 cursor-not-allowed bg-slate-100' : ''}`}
+                >
+                  {isHOUser && <option value="ALL">सर्व शाखा</option>}
+                  {safeArray(branches).map((b: any) => (
+                    <option key={`inv-modal-b-${b.branchID}`} value={String(b.branchID)}>
+                      {b.branchCode ? `${b.branchCode} - ${b.branchName}` : b.branchName}
+                    </option>
+                  ))}
+                </select>
+
                 {/* Filter Tabs */}
                 <div className="flex items-center bg-white border border-gray-300 rounded-sm p-0.5 text-[11px] font-bold">
                   <button
@@ -1358,6 +1882,156 @@ const InvestmentOpeningBalance: React.FC = () => {
               </button>
             </div>
 
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* MODAL: MULTI-BRANCH INVESTMENT EXCEL IMPORT PREVIEW                       */}
+      {/* ========================================================================= */}
+      {showImportModal && excelImportPreview && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center z-50 p-2 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-md shadow-2xl border border-gray-300 max-w-[97vw] xl:max-w-[1460px] w-full max-h-[92vh] flex flex-col overflow-hidden">
+            <div className="bg-emerald-700 text-white px-4 py-2.5 flex justify-between items-center shrink-0">
+              <div className="flex items-center gap-2">
+                <FileSpreadsheet className="w-5 h-5" />
+                <h2 className="text-sm font-bold">
+                  मल्टी-ब्रांच गुंतवणूक आरंभिक शिल्लक एक्सेल आयात ({excelImportPreview.fileName})
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => { setShowImportModal(false); setExcelImportPreview(null); setRawExcelImportData(null); }}
+                className="text-white/80 hover:text-white p-1 rounded cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-3 bg-slate-50 border-b border-gray-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1.5 bg-white border border-amber-300 rounded px-2 py-0.5">
+                  <Building2 className="w-3.5 h-3.5 text-[#7C2418]" />
+                  <span className="font-bold text-[#5A1A14]">लक्ष्य शाखा (Default):</span>
+                  <select
+                    value={String(excelImportPreview.defaultBranchID)}
+                    disabled={!isHOUser}
+                    onChange={(e) => handleImportDefaultBranchChange(Number(e.target.value))}
+                    className={`font-bold text-[#4A1410] bg-transparent focus:outline-none ${!isHOUser ? 'cursor-not-allowed' : 'cursor-pointer'}`}
+                  >
+                    {safeArray(branches).map((b: any) => (
+                      <option key={`inv-imp-def-b-${b.branchID}`} value={String(b.branchID)}>
+                        {b.branchCode ? `${b.branchCode} - ${b.branchName}` : b.branchName}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <span className="px-2 py-0.5 rounded bg-white border border-gray-300 font-bold">
+                  एकूण ओळी: {excelImportPreview.rows.length}
+                </span>
+                <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 border border-emerald-300 font-bold">
+                  ✓ वैध: {excelImportPreview.rows.filter(r => r.isValid).length}
+                </span>
+                {excelImportPreview.rows.some(r => !r.isValid) && (
+                  <span className="px-2 py-0.5 rounded bg-red-100 text-red-900 border border-red-300 font-bold">
+                    ✕ अवैध: {excelImportPreview.rows.filter(r => !r.isValid).length}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {excelImportPreview.branchSummary.map(bs => (
+                  <span key={`inv-imp-bs-${bs.branchId}`} className="px-2 py-0.5 rounded bg-sky-50 text-sky-900 border border-sky-300 font-bold">
+                    🏢 {bs.branchName}: {bs.count} खाती (मुद्दल ₹{bs.totalPrincipal.toLocaleString('en-IN')}{bs.totalAccrued > 0 ? ` | व्याज ₹${bs.totalAccrued.toLocaleString('en-IN')}` : ''})
+                  </span>
+                ))}
+                {excelImportPreview.schemeSummary.map(ss => (
+                  <span key={`inv-imp-ss-${ss.schemeId}`} className="px-2 py-0.5 rounded bg-orange-50 text-[#5A1A14] border border-amber-200 font-bold">
+                    {ss.schemeName}: {ss.count} खाती
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-auto p-2 bg-slate-100">
+              <table className="w-full text-left border-collapse text-[11px] bg-white border border-gray-200 leading-tight">
+                <thead className="bg-[#5A1A14] sticky top-0 text-amber-50 font-bold border-b border-amber-400/30">
+                  <tr>
+                    <th className="p-1.5 border-r border-amber-400/25 text-center whitespace-nowrap">ओळ</th>
+                    <th className="p-1.5 border-r border-amber-400/25 whitespace-nowrap">शाखा</th>
+                    <th className="p-1.5 border-r border-amber-400/25 whitespace-nowrap">संस्था / बँक</th>
+                    <th className="p-1.5 border-r border-amber-400/25 whitespace-nowrap">योजना व प्रकार</th>
+                    <th className="p-1.5 border-r border-amber-400/25 whitespace-nowrap">जुना क्र. / पावती</th>
+                    <th className="p-1.5 border-r border-amber-400/25 text-center whitespace-nowrap">दिनांक → मुदतपूर्ती</th>
+                    <th className="p-1.5 border-r border-amber-400/25 text-right whitespace-nowrap">मुद्दल (₹)</th>
+                    <th className="p-1.5 border-r border-amber-400/25 text-right whitespace-nowrap">३१/३ संचित व्याज (₹)</th>
+                    <th className="p-1.5 border-r border-amber-400/25 text-right whitespace-nowrap">पुस्तकी मूल्य (₹)</th>
+                    <th className="p-1.5 whitespace-nowrap">स्थिती / त्रुटी</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-amber-100">
+                  {excelImportPreview.rows.map((r) => (
+                    <tr key={`inv-imp-row-${r.rowNumber}`} className={r.isValid ? 'hover:bg-emerald-50/40' : 'bg-red-50'}>
+                      <td className="p-1.5 border-r border-gray-200 text-center font-mono align-middle">{r.rowNumber}</td>
+                      <td className="p-1.5 border-r border-gray-200 align-middle">
+                        <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-900 border border-sky-200 font-bold whitespace-nowrap">
+                          {r.branchName}
+                        </span>
+                      </td>
+                      <td className="p-1.5 border-r border-gray-200 align-middle font-semibold text-gray-900">{r.institutionName}</td>
+                      <td className="p-1.5 border-r border-gray-200 align-middle">
+                        <div className="font-bold text-[#7C2418]">{r.schemeName}</div>
+                        <div className="text-[9.5px] font-semibold text-slate-600">
+                          {r.investmentType === 'Share' ? '📊 शेअर्स' : '🏛️ मुदत ठेव'}
+                        </div>
+                      </td>
+                      <td className="p-1.5 border-r border-gray-200 font-mono align-middle">
+                        <div className="font-bold">{r.oldInvestmentNo || '-'}</div>
+                        <div className="text-[9.5px] text-slate-500">{r.depositReceiptNo}</div>
+                      </td>
+                      <td className="p-1.5 border-r border-gray-200 font-mono text-center align-middle whitespace-nowrap">
+                        {r.investmentDate ? formatDate(r.investmentDate) : '-'}
+                        {r.investmentType !== 'Share' && r.maturityDate ? ` → ${formatDate(r.maturityDate)}` : ''}
+                      </td>
+                      <td className="p-1.5 border-r border-gray-200 text-right font-mono font-bold text-emerald-700 align-middle">
+                        ₹{formatCurrency(r.principalAmount)}
+                      </td>
+                      <td className="p-1.5 border-r border-gray-200 text-right font-mono font-bold text-amber-800 align-middle">
+                        {r.investmentType === 'Share' ? '-' : `₹${formatCurrency(r.accruedInterestTillMigration)}`}
+                      </td>
+                      <td className="p-1.5 border-r border-gray-200 text-right font-mono font-bold text-[#7C2418] align-middle">
+                        ₹{formatCurrency(r.bookValue)}
+                      </td>
+                      <td className="p-1.5 align-middle">
+                        {r.isValid ? (
+                          <span className="px-1.5 py-0.5 bg-emerald-100 text-emerald-800 rounded font-bold">✓ वैध</span>
+                        ) : (
+                          <span className="text-red-700 font-bold">❌ {r.error}</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="p-3 bg-white border-t border-gray-200 flex justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => { setShowImportModal(false); setExcelImportPreview(null); setRawExcelImportData(null); }}
+                className="px-4 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded text-xs font-bold cursor-pointer"
+              >
+                रद्द करा
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmExcelImport}
+                disabled={importingExcel || excelImportPreview.rows.some(r => !r.isValid) || excelImportPreview.rows.length === 0}
+                className="px-5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-xs font-bold disabled:opacity-50 cursor-pointer"
+              >
+                {importingExcel ? 'आयात सुरू आहे...' : `सर्व ${excelImportPreview.rows.filter(r => r.isValid).length} गुंतवणूक खाती आयात व GL सिंक करा`}
+              </button>
+            </div>
           </div>
         </div>
       )}

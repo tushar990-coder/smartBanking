@@ -29,6 +29,7 @@ import * as XLSX from 'xlsx';
 import { safeArray } from '../utils/apiCache';
 import { useAuth } from '../context/AuthContext';
 import { getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 interface Branch {
   branchID: number;
@@ -103,6 +104,7 @@ export default function BranchLedgerOpeningMaster({ initialBranchId }: BranchLed
   
   // Data rows
   const [rows, setRows] = useState<LedgerRow[]>([]);
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
   const [initialRowsMap, setInitialRowsMap] = useState<Record<number, { openingBalance: number; openingBalanceType: string; remarks?: string }>>({});
   
   // Filter & Search states
@@ -419,6 +421,7 @@ export default function BranchLedgerOpeningMaster({ initialBranchId }: BranchLed
         forceLock: false
       });
       setSuccessMsg(res.data?.message || (targetLock ? 'आरंभिक शिल्लक लॉक केली गेली.' : 'आरंभिक शिल्लक अनलॉक केली गेली.'));
+      window.dispatchEvent(new Event('cbsOpeningBalanceLockChanged'));
       await fetchLedgerRows();
       setTimeout(() => setSuccessMsg(''), 6000);
     } catch (err: any) {
@@ -432,6 +435,7 @@ export default function BranchLedgerOpeningMaster({ initialBranchId }: BranchLed
               forceLock: true
             });
             setSuccessMsg(forceRes.data?.message || 'आरंभिक शिल्लक लॉक केली गेली.');
+            window.dispatchEvent(new Event('cbsOpeningBalanceLockChanged'));
             await fetchLedgerRows();
             setTimeout(() => setSuccessMsg(''), 6000);
           } catch (forceErr: any) {
@@ -484,9 +488,19 @@ export default function BranchLedgerOpeningMaster({ initialBranchId }: BranchLed
 
     try {
       const res = await axios.post('/api/BranchLedgerOpeningBalances/bulk', payload);
-      setSuccessMsg(res.data?.message || `यशस्वी! ${modifiedRows.length} खात्यांची शाखानिहाय सुरुवातीची शिल्लक जतन केली गेली.`);
+      const savedCount = modifiedRows.length;
+      const savedBranchName =
+        safeArray(branches).find((b) => Number(b.branchID) === Number(payload.branchID))?.branchName || '';
+      setSuccessMsg('');
+      setSaveSuccessModal({
+        title: 'शाखानिहाय लेजर शिल्लक जतन झाली!',
+        subtitle: res.data?.message || `${savedCount} खात्यांची सुरुवातीची शिल्लक जतन केली गेली.`,
+        details: [
+          { label: 'शाखा', value: savedBranchName },
+          { label: 'अद्ययावत खाती', value: `${savedCount} लेजर`, mono: true },
+        ],
+      });
       fetchLedgerRows();
-      setTimeout(() => setSuccessMsg(''), 6000);
     } catch (err: any) {
       console.error("Error saving branch opening balances", err);
       const msg = err.response?.data?.message || err.response?.data || "सुरुवातीची शिल्लक जतन करताना त्रुटी आली.";
@@ -1373,6 +1387,11 @@ export default function BranchLedgerOpeningMaster({ initialBranchId }: BranchLed
           </div>
         </div>
       )}
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
 
     </div>
   );

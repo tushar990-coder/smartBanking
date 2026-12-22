@@ -25,6 +25,7 @@ import { isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
 import { useOpeningBalanceLock } from '../hooks/useOpeningBalanceLock';
 import OpeningBalanceLockBanner from './OpeningBalanceLockBanner';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 interface AssetCategory {
   categoryID: number;
@@ -78,6 +79,7 @@ export default function DeadstockOpeningBalance() {
   // Form State
   const [showForm, setShowForm] = useState(true);
   const [editingAssetId, setEditingAssetId] = useState<number | null>(null);
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
   const assetCodeInputRef = useRef<HTMLInputElement>(null);
 
   const [formData, setFormData] = useState({
@@ -215,6 +217,10 @@ export default function DeadstockOpeningBalance() {
     setSuccess('');
 
     try {
+      const wasEdit = Boolean(editingAssetId);
+      const savedAssetCode = formData.assetCode.trim();
+      const savedAssetName = formData.assetName.trim();
+
       if (editingAssetId) {
         // Update existing consolidated asset (including Quantity!)
         await axios.put(`${API_URL}/Assets/${editingAssetId}`, {
@@ -223,8 +229,8 @@ export default function DeadstockOpeningBalance() {
           branchID: formData.branchID,
           financialYearID: 1,
           categoryID: formData.categoryID,
-          assetCode: formData.assetCode.trim(),
-          assetName: formData.assetName.trim(),
+          assetCode: savedAssetCode,
+          assetName: savedAssetName,
           quantity: safeQty,
           purchaseDate: formData.purchaseDate,
           originalCost: totalCostCalc,
@@ -235,14 +241,13 @@ export default function DeadstockOpeningBalance() {
           custodian: formData.custodian,
           isOpeningBalance: true
         });
-        setSuccess(`मालमत्ता '${formData.assetCode}' ची सुरुवातीची शिल्लक यशस्वीरीत्या अद्ययावत केली!`);
       } else {
         // Create new opening asset (single or batch by quantity)
         const payload = {
           branchID: formData.branchID,
           categoryID: formData.categoryID,
-          assetCode: formData.assetCode.trim(),
-          assetName: formData.assetName.trim(),
+          assetCode: savedAssetCode,
+          assetName: savedAssetName,
           purchaseDate: formData.purchaseDate,
           quantity: safeQty,
           costMode: formData.costMode,
@@ -255,7 +260,6 @@ export default function DeadstockOpeningBalance() {
         };
 
         await axios.post(`${API_URL}/Assets/opening-batch`, payload);
-        setSuccess(`यशस्वी! '${formData.assetName.trim()}' (${safeQty} नग) एकाच ओळीत सुरक्षितपणे जतन झाली.`);
 
         // Auto sync with GL
         try {
@@ -263,9 +267,22 @@ export default function DeadstockOpeningBalance() {
         } catch { }
       }
 
+      setSuccess('');
+      setSaveSuccessModal({
+        title: wasEdit
+          ? 'मालमत्ता शिल्लक अद्ययावत झाली!'
+          : 'डेडस्टॉक नोंद यशस्वीरित्या जतन झाली!',
+        details: [
+          { label: 'मालमत्ता', value: savedAssetName },
+          { label: 'नग संख्या', value: `${safeQty} नग`, mono: true },
+        ],
+        badges: [{ label: 'कोड', value: savedAssetCode, tone: 'emerald' }],
+        amountLabel: 'चालू मूल्य (WDV)',
+        amountValue: `₹${Number(totalWdvCalc || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`,
+      });
+
       resetForm();
       fetchData();
-      setTimeout(() => assetCodeInputRef.current?.focus(), 80);
     } catch (err: any) {
       console.error('Error saving opening asset', err);
       setError(err.response?.data?.message || err.response?.data || 'डेडस्टॉक नोंद जतन करताना त्रुटी आली.');
@@ -894,6 +911,13 @@ export default function DeadstockOpeningBalance() {
           </table>
         </div>
       </div>
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => {
+          setSaveSuccessModal(null);
+          setTimeout(() => assetCodeInputRef.current?.focus(), 60);
+        }}
+      />
     </div>
   );
 }

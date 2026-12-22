@@ -18,6 +18,7 @@ import CbsDateInput from './common/CbsDateInput';
 import BalanceSheet from './BalanceSheet';
 import { useAuth } from '../context/AuthContext';
 import { getEffectiveBranchId, isHeadOfficeUser } from '../utils/branchAccess';
+import { getCachedMasterData } from '../utils/apiCache';
 
 type ModuleKey =
   | 'summary'
@@ -196,8 +197,15 @@ const OpeningBalanceReportsMaster: React.FC = () => {
   const [paperSize] = useState<CbsPaperSize>('a4-landscape');
   const [signatureTier, setSignatureTier] = useState<CbsSignatureTier>('3-tier');
 
-  const [branches, setBranches] = useState<any[]>([]);
-  const [sansthaDetail, setSansthaDetail] = useState<any>(null);
+  const [branches, setBranches] = useState<any[]>(() => {
+    const cached = getCachedMasterData<any[]>('/api/Branches');
+    return Array.isArray(cached) ? cached : [];
+  });
+  const [sansthaDetail, setSansthaDetail] = useState<any>(() => {
+    const cached = getCachedMasterData<any>('/api/SansthaDetails');
+    if (Array.isArray(cached) && cached.length > 0) return cached[0];
+    return cached || null;
+  });
   const [summaryData, setSummaryData] = useState<SummaryResponse | null>(null);
   const [moduleData, setModuleData] = useState<ModuleReportResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
@@ -212,12 +220,14 @@ const OpeningBalanceReportsMaster: React.FC = () => {
   // Lightweight initial load ONLY (meta + branches + sanstha — zero heavy report queries)
   useEffect(() => {
     let cancelled = false;
+    const bgCfg = { headers: { 'X-Cbs-Background': '1' } };
     Promise.all([
       axios.get<MetaResponse>('/api/OpeningBalanceReports/meta', {
-        params: { branchId: initialBranchId > 0 ? initialBranchId : undefined }
+        params: { branchId: initialBranchId > 0 ? initialBranchId : undefined },
+        ...bgCfg
       }).catch(() => ({ data: null as MetaResponse | null })),
-      axios.get('/api/Branches').catch(() => ({ data: [] })),
-      axios.get('/api/SansthaDetails').catch(() => ({ data: null }))
+      axios.get('/api/Branches', bgCfg).catch(() => ({ data: [] })),
+      axios.get('/api/SansthaDetails', bgCfg).catch(() => ({ data: null }))
     ]).then(([metaRes, brRes, sanRes]) => {
       if (cancelled) return;
       if (metaRes.data) {

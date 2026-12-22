@@ -237,7 +237,17 @@ namespace Bhisi.Api.Controllers
                             aadhaarNo = c.AadhaarNo ?? string.Empty,
                             panNo = c.PANNo ?? string.Empty,
                             status = string.IsNullOrWhiteSpace(c.Status) ? "Active" : c.Status,
-                            memberCode = c.MemberProfile != null ? (c.MemberProfile.MemberCode ?? string.Empty) : string.Empty
+                            birthDate = c.BirthDate,
+                            dateOfBirth = c.BirthDate,
+                            memberID = c.MemberProfile != null ? (int?)c.MemberProfile.MemberID : null,
+                            legacyMemberNo = c.MemberProfile != null ? (c.MemberProfile.LegacyMemberNo ?? string.Empty) : string.Empty,
+                            memberCode = c.MemberProfile != null ? (c.MemberProfile.MemberCode ?? string.Empty) : string.Empty,
+                            memberProfile = c.MemberProfile != null ? new
+                            {
+                                memberID = c.MemberProfile.MemberID,
+                                memberCode = c.MemberProfile.MemberCode ?? string.Empty,
+                                legacyMemberNo = c.MemberProfile.LegacyMemberNo ?? string.Empty
+                            } : null
                         })
                         .ToListAsync();
 

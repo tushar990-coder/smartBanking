@@ -46,6 +46,8 @@ const CACHEABLE_PATTERNS: Array<{ pattern: RegExp; ttl: number; group: string }>
   { pattern: /^\/api\/loanapplications\/pending-(sanctions|disbursements)(\?.*)?$/i, ttl: 30 * 1000, group: 'loanapplications' },
   { pattern: /^\/api\/dashboard(\?.*)?$/i, ttl: 45 * 1000, group: 'dashboard' },
   { pattern: /^\/api\/reports\/(customer360|member360)\/.*$/i, ttl: 45 * 1000, group: 'customer360' },
+  { pattern: /^\/api\/branchledgeropeningbalances\/lock-status(\?.*)?$/i, ttl: 60 * 1000, group: 'oblockstatus' },
+  { pattern: /^\/api\/openingbalancereports\/meta(\?.*)?$/i, ttl: 60 * 1000, group: 'obreportsmeta' },
 ];
 
 function getActiveBranchContextKey(): string {

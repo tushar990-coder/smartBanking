@@ -18,6 +18,7 @@ import {
   Building
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 interface AccountGroup {
   groupID: number;
@@ -48,6 +49,7 @@ export default function LedgerOpeningBalance({ defaultFilter = 'All' }: LedgerOp
   const [editingId, setEditingId] = useState<number | null>(null);
   const [successMsg, setSuccessMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
   const amountInputRef = useRef<HTMLInputElement>(null);
   
   const [editFormData, setEditFormData] = useState({
@@ -103,7 +105,13 @@ export default function LedgerOpeningBalance({ defaultFilter = 'All' }: LedgerOp
       const { accountGroup, ...payload } = updatedLedger;
 
       await axios.put(`/api/Ledgers/${ledger.ledgerID}`, payload);
-      setSuccessMsg(`खाते '${ledger.ledgerName}' ची सुरुवातीची शिल्लक यशस्वीरीत्या अद्ययावत केली!`);
+      setSuccessMsg('');
+      setSaveSuccessModal({
+        title: 'लेजर आरंभिक शिल्लक अद्ययावत झाली!',
+        details: [{ label: 'लेजर खाते', value: ledger.ledgerName }],
+        amountLabel: `शिल्लक (${updatedLedger.openingBalanceType})`,
+        amountValue: `₹${Number(updatedLedger.openingBalance || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`,
+      });
       setEditingId(null);
       fetchLedgers();
     } catch (error) {
@@ -337,6 +345,11 @@ export default function LedgerOpeningBalance({ defaultFilter = 'All' }: LedgerOp
         </div>
 
       </div>
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
 
     </div>
   );

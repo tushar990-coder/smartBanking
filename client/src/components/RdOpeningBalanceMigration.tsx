@@ -30,6 +30,7 @@ import * as XLSX from 'xlsx';
 import CbsDateInput from './common/CbsDateInput';
 import { useOpeningBalanceLock } from '../hooks/useOpeningBalanceLock';
 import OpeningBalanceLockBanner from './OpeningBalanceLockBanner';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 interface Customer extends CustomerOption {}
 
@@ -68,7 +69,7 @@ export default function RdOpeningBalanceMigration() {
   const { user } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const [customers, setCustomers] = useState<Customer[]>(() => {
-    const c = getCachedMasterData<Customer[]>('/api/Customers');
+    const c = getCachedMasterData<Customer[]>('/api/Customers?lightweight=true');
     return Array.isArray(c) ? c : [];
   });
   const [schemes, setSchemes] = useState<RdScheme[]>(() => {
@@ -83,6 +84,7 @@ export default function RdOpeningBalanceMigration() {
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState('');
   const [isSuccess, setIsSuccess] = useState(false);
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
 
   const [nextAccountNo, setNextAccountNo] = useState('');
   const [loadingAccountNo, setLoadingAccountNo] = useState(false);
@@ -265,7 +267,7 @@ export default function RdOpeningBalanceMigration() {
 
         bgTimer = setTimeout(async () => {
           try {
-            const mRes = await api.get('/Customers');
+            const mRes = await api.get('/Customers?lightweight=true');
             if (!isMounted) return;
             const mRaw = mRes.data;
             const mList = Array.isArray(mRaw) ? mRaw : (Array.isArray(mRaw?.value) ? mRaw.value : (Array.isArray(mRaw?.data) ? mRaw.data : []));
@@ -559,6 +561,13 @@ export default function RdOpeningBalanceMigration() {
     }, 150);
   };
 
+  const closeSaveSuccessModal = () => {
+    setSaveSuccessModal(null);
+    if (!showMigratedModal) {
+      setTimeout(() => customerSelectRef.current?.focus(), 60);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (obLock.isLocked) {
@@ -603,26 +612,55 @@ export default function RdOpeningBalanceMigration() {
         isLegacyAccount: true,
       };
 
-      let successMsg = '';
+      const wasUpdate = Boolean(editingAccountId);
+      const savedCustomerName = selectedCustomer
+        ? [selectedCustomer.firstName, selectedCustomer.middleName, selectedCustomer.lastName]
+            .filter(Boolean)
+            .join(' ') || (selectedCustomer as any).fullName || ''
+        : '';
+      const savedSchemeName =
+        (Array.isArray(schemes) ? schemes : []).find(
+          (s) => String(s.rdSchemeID) === String(formData.rdSchemeID)
+        )?.schemeName || '';
+
+      let savedAccountNo = payload.accountNo;
       if (editingAccountId) {
         await api.put(`/RdAccounts/${editingAccountId}`, {
           rdAccountID: editingAccountId,
           ...payload,
         });
-        successMsg = `✅ आरडी खाते '${payload.accountNo}' ची माहिती यशस्वीरित्या अद्ययावत (Update) केली!`;
       } else {
         const response = await api.post('/RdAccounts/Migrate', payload);
-        const createdNo = response.data?.accountNo || nextAccountNo;
-        successMsg = `✅ जुन्या आरडी खात्याचे मायग्रेशन यशस्वी झाले! नवीन खाते क्र.: ${createdNo}`;
+        savedAccountNo = response.data?.accountNo || nextAccountNo || '-';
       }
 
       resetForm(true);
-      setMessage(successMsg);
+      setMessage('');
       setIsSuccess(true);
+      setSaveSuccessModal({
+        title: wasUpdate
+          ? 'आरडी खाते माहिती अद्ययावत झाली!'
+          : 'आरडी नोंद यशस्वीरित्या जतन झाली!',
+        details: [
+          { label: 'खातेदार', value: savedCustomerName },
+          { label: 'योजना', value: savedSchemeName },
+        ],
+        badges: [
+          { label: 'खाते क्र.', value: String(savedAccountNo || '-'), tone: 'emerald' },
+          ...(payload.legacyAccountNumber
+            ? [{ label: 'जुना क्र.', value: String(payload.legacyAccountNumber), tone: 'amber' as const }]
+            : []),
+        ],
+        amountLabel: 'आरंभिक जमा',
+        amountValue: `₹${Number(payload.totalDepositedAmount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`,
+        secondaryAmountLabel: payload.legacyAccruedInt > 0 ? 'साचलेले व्याज' : 'हप्ता',
+        secondaryAmountValue:
+          payload.legacyAccruedInt > 0
+            ? `₹${Number(payload.legacyAccruedInt || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`
+            : `₹${Number(payload.installmentAmount || 0).toLocaleString('en-IN')}`,
+      });
       if (showMigratedModal) {
         fetchMigratedAccounts();
-      } else {
-        setTimeout(() => customerSelectRef.current?.focus(), 80);
       }
       fetchNextAccountNo(formData.branchID || 1, formData.rdSchemeID);
 
@@ -2005,6 +2043,11 @@ export default function RdOpeningBalanceMigration() {
           </div>
         </div>
       )}
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={closeSaveSuccessModal}
+      />
 
     </div>
   );

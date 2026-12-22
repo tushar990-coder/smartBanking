@@ -27,6 +27,7 @@ import { useOpeningBalanceLock } from '../hooks/useOpeningBalanceLock';
 import OpeningBalanceLockBanner from './OpeningBalanceLockBanner';
 import { useAuth } from '../context/AuthContext';
 import { isHeadOfficeUser, getLockedBranchId } from '../utils/branchAccess';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 interface Member extends CustomerOption {
   memberProfile?: { memberID?: number; [key: string]: any };
@@ -118,6 +119,7 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState('');
   const [messageType, setMessageType] = useState<'success' | 'error'>('success');
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
 
   const getAuthHeaders = (): Record<string, string> => {
     const token = getStoredAuthToken();
@@ -230,9 +232,8 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
 
   const fetchMembers = async () => {
     try {
-      const res = await fetch('/api/Customers', {
-        headers: getAuthHeaders(),
-        cache: 'no-store'
+      const res = await fetch('/api/Customers?lightweight=true', {
+        headers: getAuthHeaders()
       });
       if (res.ok) {
         const data = await res.json();
@@ -543,8 +544,44 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
       }
 
       if (res.ok) {
-        setMessage(isEditMode ? 'शेअर ओपनिंग बॅलन्स यशस्वीरित्या अपडेट केला!' : 'शेअर ओपनिंग बॅलन्स यशस्वीरित्या सेव्ह झाला!');
+        const wasEdit = Boolean(isEditMode);
+        const memObj = members.find(
+          (m: any) =>
+            String(m.memberProfile?.memberID ?? '') === String(formData.memberId) ||
+            String(m.memberID ?? '') === String(formData.memberId) ||
+            String(m.customerID ?? '') === String(formData.memberId)
+        );
+        const savedMemberName = memObj
+          ? (memObj as any).fullName ||
+            [memObj.firstName, memObj.middleName, memObj.lastName].filter(Boolean).join(' ')
+          : '';
+        const totalShareAmount = qty * (parseFloat(formData.faceValue) || 0);
+
+        setMessage('');
         setMessageType('success');
+        setSaveSuccessModal({
+          title: wasEdit
+            ? 'शेअर आरंभिक शिल्लक अद्ययावत झाली!'
+            : 'शेअर आरंभिक शिल्लक यशस्वीरित्या जतन झाली!',
+          details: [
+            { label: 'सभासद', value: savedMemberName },
+            { label: 'शेअर क्रमांक', value: `${fromNo} ते ${toNo}`, mono: true },
+          ],
+          badges: [
+            ...(certNo ? [{ label: 'दाखला क्र.', value: String(certNo), tone: 'emerald' as const }] : []),
+            ...(formData.legacyMemberNo
+              ? [{ label: 'जुना क्र.', value: String(formData.legacyMemberNo), tone: 'amber' as const }]
+              : []),
+          ],
+          amountLabel: `भाग भांडवल (${qty} शेअर्स)`,
+          amountValue: `₹${totalShareAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`,
+          secondaryAmountLabel: (parseFloat(formData.dividendPayable) || 0) > 0 ? 'देणे लाभांश' : undefined,
+          secondaryAmountValue:
+            (parseFloat(formData.dividendPayable) || 0) > 0
+              ? `₹${(parseFloat(formData.dividendPayable) || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`
+              : undefined,
+        });
+
         invalidateApiCache('/api/customers');
         invalidateApiCache('/api/members');
         invalidateApiCache('/api/shareaccounts');
@@ -554,9 +591,6 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
         if (showListModal) fetchBalances();
         fetchNextMemberCode();
         fetchNextShareConfig();
-        if (!showListModal) {
-          setTimeout(() => customerSelectRef.current?.focus(), 80);
-        }
       } else {
         const errMsg = data.message || data.error || (typeof data === 'string' ? data : '') || 'त्रुटी (Error saving balance).';
         setMessage(errMsg);
@@ -1531,6 +1565,16 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
           </div>
         </div>
       )}
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => {
+          setSaveSuccessModal(null);
+          if (!showListModal) {
+            setTimeout(() => customerSelectRef.current?.focus(), 60);
+          }
+        }}
+      />
 
     </div>
   );

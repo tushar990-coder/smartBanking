@@ -36,8 +36,9 @@ import {
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import DepositCollateralSelectorModal, { EligibleDeposit } from './DepositCollateralSelectorModal';
-import LoanOpeningBalanceExcelImportModal, { downloadLoanObSampleExcel } from './LoanOpeningBalanceExcelImportModal';
+const LoanOpeningBalanceExcelImportModal = React.lazy(() => import('./LoanOpeningBalanceExcelImportModal'));
 import { safeArray, filterSchemesForBranch } from '../utils/apiCache';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 import { useAuth } from '../context/AuthContext';
 import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
@@ -543,6 +544,7 @@ export default function LoanOpeningBalanceMaster() {
   const [loanRates, setLoanRates] = useState<LoanRate[]>([]);
   const [branches, setBranches] = useState<any[]>([]);
   const [isEditing, setIsEditing] = useState(false);
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
   const [installmentChart, setInstallmentChart] = useState<any[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [loanFilterType, setLoanFilterType] = useState<'all' | 'opening' | 'regular'>('all');
@@ -570,10 +572,10 @@ export default function LoanOpeningBalanceMaster() {
   };
   const [isInterestManuallyEdited, setIsInterestManuallyEdited] = useState(false);
 
-  // GL vs SL Reconciliation States
+  // GL vs SL Reconciliation States (On-Demand Modal Only — Zero Auto-Load)
   const [glRecon, setGlRecon] = useState<GlReconciliationResponse | null>(null);
   const [isLoadingRecon, setIsLoadingRecon] = useState<boolean>(false);
-  const [showReconBreakdown, setShowReconBreakdown] = useState<boolean>(false);
+  const [showGlReconModal, setShowGlReconModal] = useState<boolean>(false);
   const [isSyncingGl, setIsSyncingGl] = useState<boolean>(false);
 
   const handleSyncAllGlBalances = async () => {
@@ -677,34 +679,7 @@ export default function LoanOpeningBalanceMaster() {
     }
   };
 
-  useEffect(() => {
-    let isMounted = true;
-    const rawBranch = formData.branchID;
-    const bId = rawBranch && String(rawBranch).trim() !== '' && !isNaN(Number(rawBranch)) ? String(rawBranch).trim() : '1';
-    
-    const rawRate = formData.loanRateID;
-    const rId = rawRate && String(rawRate).trim() !== '' && !isNaN(Number(rawRate)) ? String(rawRate).trim() : '0';
-
-    const runRecon = async () => {
-      try {
-        setIsLoadingRecon(true);
-        const res = await axios.get<GlReconciliationResponse>(`/api/LoanAccounts/GlReconciliationSummary?branchId=${bId}&loanRateId=${rId}`);
-        if (isMounted) {
-          setGlRecon(res.data);
-        }
-      } catch (err) {
-        if (isMounted) {
-          console.error("Error fetching GL reconciliation summary:", err);
-        }
-      } finally {
-        if (isMounted) {
-          setIsLoadingRecon(false);
-        }
-      }
-    };
-    runRecon();
-    return () => { isMounted = false; };
-  }, [formData.branchID, formData.loanRateID]);
+  // Note: GL vs SL reconciliation is now strictly On-Demand via header button modal (zero auto-load on mount/branch/scheme change)
 
   const fetchFinancialYears = async () => {
     try {
@@ -1590,14 +1565,48 @@ export default function LoanOpeningBalanceMaster() {
       });
 
       if (response.ok) {
-        alert(isEditMode ? 'कर्ज खाते यशस्वीरित्या अद्यतनित (Updated) झाले असून मुख्य खतावणी (GL) शिल्लक तेरीज व ताळेबंदशी सिंक झाली आहे!' : 'नवीन कर्ज आरंभिक शिल्लक यशस्वीरित्या नोंदवली गेली असून मुख्य खतावणीत (GL) तेरीज व ताळेबंदसाठी शिल्लक थेट जोडली गेली आहे!');
+        const savedRes = await response.json().catch(() => ({}));
+        const custObj = safeArray(customers).find((c: any) => String(c.customerID) === String(formData.customerID));
+        const savedCustomerName = custObj
+          ? (custObj as any).fullName ||
+            [custObj.firstName, custObj.middleName, custObj.lastName].filter(Boolean).join(' ')
+          : '';
+        const rateObj = safeArray(loanRates).find((r: any) => String(r.loanRateID) === String(formData.loanRateID));
+        const savedSchemeName = rateObj ? (rateObj.shortName || rateObj.loanType || '') : '';
+        const savedAccountNo = savedRes?.loanAccountNo || formData.loanAccountNo || '';
+        const savedLegacyNo = (formData.legacyAccountNumber || '').trim();
+        const savedPrincBal = parseFloat(formData.principalBalance) || 0;
+        const savedIntBal = parseFloat(formData.interestBalance) || 0;
+
+        setSaveSuccessModal({
+          title: isEditMode
+            ? 'कर्ज खाते माहिती अद्ययावत झाली!'
+            : 'कर्ज आरंभिक शिल्लक यशस्वीरित्या जतन झाली!',
+          subtitle: 'मुख्य खतावणी (GL) शिल्लक तेरीज व ताळेबंदशी सिंक झाली आहे.',
+          details: [
+            { label: 'कर्जदार', value: savedCustomerName },
+            { label: 'कर्ज योजना', value: savedSchemeName },
+          ],
+          badges: [
+            ...(savedAccountNo
+              ? [{ label: 'खाते क्र.', value: String(format14DigitDisplay(savedAccountNo)), tone: 'emerald' as const }]
+              : []),
+            ...(savedLegacyNo
+              ? [{ label: 'जुना क्र.', value: savedLegacyNo, tone: 'amber' as const }]
+              : []),
+          ],
+          amountLabel: 'मुद्दल बाकी',
+          amountValue: `₹${savedPrincBal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`,
+          secondaryAmountLabel: savedIntBal > 0 ? 'व्याज बाकी' : undefined,
+          secondaryAmountValue:
+            savedIntBal > 0
+              ? `₹${savedIntBal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`
+              : undefined,
+        });
+
         accountsLoadedRef.current = false;
         if (showListModal) fetchBalances();
-        fetchGlReconciliation(formData.branchID, formData.loanRateID);
         handleNew();
-        if (!showListModal) {
-          setTimeout(() => customerSelectRef.current?.focus(true), 80);
-        }
       } else {
         const errText = await response.text();
         let displayError = errText;
@@ -1722,7 +1731,6 @@ export default function LoanOpeningBalanceMaster() {
           alert('खाते यशस्वीरित्या डिलीट झाले असून मुख्य खतावणीतून (GL) शिल्लक वजा करण्यात आली आहे!');
           accountsLoadedRef.current = false;
           if (showListModal) fetchBalances();
-          fetchGlReconciliation(formData.branchID, formData.loanRateID);
           handleNew();
         if (!showListModal) {
           setTimeout(() => customerSelectRef.current?.focus(true), 80);
@@ -1827,15 +1835,16 @@ export default function LoanOpeningBalanceMaster() {
 
           <button
             type="button"
-            onClick={() =>
+            onClick={async () => {
+              const { downloadLoanObSampleExcel } = await import('./LoanOpeningBalanceExcelImportModal');
               downloadLoanObSampleExcel(
                 safeArray(loanRates),
                 safeArray(branches),
                 safeArray(customers),
                 cutoffDate || '2026-03-31',
                 Number(formData.branchID) || Number(lockedBranchId) || 1
-              )
-            }
+              );
+            }}
             className="px-2.5 py-1 bg-[#FFFBF7] hover:bg-amber-50 text-[#7C2418] border border-amber-300 rounded-md text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
             title="कर्ज आरंभिक शिल्लक बल्क इम्पोर्टसाठी ४-शीट नमुना एक्सेल डाउनलोड करा"
           >
@@ -1861,6 +1870,18 @@ export default function LoanOpeningBalanceMaster() {
           >
             <Upload className="w-3.5 h-3.5" />
             <span>एक्सेल इम्पोर्ट</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setShowGlReconModal(true);
+              fetchGlReconciliation(formData.branchID, formData.loanRateID);
+            }}
+            className="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-[#7C2418] border border-amber-300 rounded-md text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
+            title="मुख्य खतावणी व ताळेबंद ताळमेळ पहा व सिंक करा"
+          >
+            <span>🏛️ ताळमेळ / GL सिंक</span>
           </button>
 
           <button
@@ -3528,23 +3549,151 @@ export default function LoanOpeningBalanceMaster() {
       })()}
 
       {/* 📥 LOAN OPENING BALANCE EXCEL BULK IMPORT MODAL */}
-      <LoanOpeningBalanceExcelImportModal
-        isOpen={showExcelImportModal}
-        onClose={() => setShowExcelImportModal(false)}
-        defaultBranchId={Number(formData.branchID) || Number(lockedBranchId) || 1}
-        defaultLoanRateId={Number(formData.loanRateID) || (safeArray(loanRates)[0]?.loanRateID || 0)}
-        cutoffDate={cutoffDate || '2026-03-31'}
-        branches={safeArray(branches)}
-        loanRates={safeArray(loanRates)}
-        customers={safeArray(customers)}
-        existingAccounts={safeArray(allAccounts)}
-        isLocked={obLock.isLocked}
-        isHOUser={isHOUser}
-        onImportSuccess={(msg) => {
-          alert(msg);
-          accountsLoadedRef.current = false;
-          fetchBalances();
-          fetchGlReconciliation(formData.branchID, formData.loanRateID);
+      {showExcelImportModal && (
+        <React.Suspense fallback={null}>
+          <LoanOpeningBalanceExcelImportModal
+            isOpen={showExcelImportModal}
+            onClose={() => setShowExcelImportModal(false)}
+            defaultBranchId={Number(formData.branchID) || Number(lockedBranchId) || 1}
+            defaultLoanRateId={Number(formData.loanRateID) || (safeArray(loanRates)[0]?.loanRateID || 0)}
+            cutoffDate={cutoffDate || '2026-03-31'}
+            branches={safeArray(branches)}
+            loanRates={safeArray(loanRates)}
+            customers={safeArray(customers)}
+            existingAccounts={safeArray(allAccounts)}
+            isLocked={obLock.isLocked}
+            isHOUser={isHOUser}
+            onImportSuccess={(msg) => {
+              alert(msg);
+              accountsLoadedRef.current = false;
+              fetchBalances();
+            }}
+          />
+        </React.Suspense>
+      )}
+
+      {/* On-Demand Loan GL Reconciliation Modal */}
+      {showGlReconModal && (
+        <div className="fixed inset-0 bg-[#3B100C]/60 backdrop-blur-xs flex items-center justify-center z-50 p-3">
+          <div className="bg-white rounded-lg border border-amber-300 shadow-2xl max-w-3xl w-full max-h-[85vh] flex flex-col overflow-hidden">
+            <div
+              className="text-white px-4 py-2.5 flex justify-between items-center shrink-0"
+              style={{ background: 'linear-gradient(135deg, #5A1A14 0%, #9A3412 58%, #B44814 100%)' }}
+            >
+              <div className="flex items-center gap-2">
+                <span className="text-base">🏛️</span>
+                <h2 className="text-sm font-bold">मुख्य खतावणी व ताळेबंद ताळमेळ (Loan GL Reconciliation)</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowGlReconModal(false)}
+                className="text-amber-100 hover:text-white hover:bg-white/15 p-1 rounded cursor-pointer"
+                title="बंद करा"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 overflow-y-auto space-y-3 text-xs">
+              {isLoadingRecon && !glRecon ? (
+                <div className="py-6 text-center text-[#7C2418] font-bold">ताळमेळ गणना सुरू आहे...</div>
+              ) : (
+                <>
+                  {glRecon?.summary && (
+                    <div className={`p-3 rounded border ${
+                      glRecon.summary.principalStatus === 'Reconciled'
+                        ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
+                        : 'bg-amber-50 border-amber-300 text-amber-950'
+                    }`}>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <div className="bg-white/80 p-2 rounded border border-black/10">
+                          <div className="text-[10px] text-gray-500 font-bold">उप-खाती मुद्दल (SL)</div>
+                          <div className="text-sm font-black font-mono">₹{Number(glRecon.summary.slTotalPrincipalBalance || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })} Dr</div>
+                        </div>
+                        <div className="bg-white/80 p-2 rounded border border-black/10">
+                          <div className="text-[10px] text-gray-500 font-bold">मुख्य खतावणी मुद्दल (GL)</div>
+                          <div className="text-sm font-black font-mono">₹{Number(glRecon.summary.glPrincipalOpeningBalance || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })} Dr</div>
+                        </div>
+                        <div className="bg-white/80 p-2 rounded border border-black/10">
+                          <div className="text-[10px] text-gray-500 font-bold">तफावत (Difference)</div>
+                          <div className="text-sm font-black font-mono">₹{Number(glRecon.summary.principalDifference || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {Array.isArray(glRecon?.schemes) && glRecon!.schemes.length > 0 && (
+                    <div className="overflow-x-auto border border-gray-200 rounded">
+                      <table className="w-full text-[11px] border-collapse">
+                        <thead>
+                          <tr className="bg-amber-50 text-[#4A1410] border-b border-amber-200">
+                            <th className="p-1.5 text-left">योजना</th>
+                            <th className="p-1.5 text-right">उप-खाती (SL)</th>
+                            <th className="p-1.5 text-right">खतावणी (GL)</th>
+                            <th className="p-1.5 text-right">तफावत</th>
+                            <th className="p-1.5 text-center">स्थिती</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {glRecon!.schemes.map((s) => (
+                            <tr key={`${s.branchID}-${s.loanRateID}`} className="border-b border-gray-100 hover:bg-amber-50/40">
+                              <td className="p-1.5 font-semibold">{s.loanCode} - {s.schemeName}</td>
+                              <td className="p-1.5 text-right font-mono">₹{Number(s.slTotalPrincipalBalance || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                              <td className="p-1.5 text-right font-mono">₹{Number(s.glPrincipalOpeningBalance || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                              <td className="p-1.5 text-right font-mono">₹{Number(s.principalDifference || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                              <td className="p-1.5 text-center font-bold">
+                                <span className={s.principalStatus === 'Reconciled' ? 'text-emerald-700' : 'text-amber-700'}>
+                                  {s.principalStatus === 'Reconciled' ? '✓ जुळले' : s.principalStatus}
+                                </span>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+
+            <div className="px-4 py-2.5 bg-slate-50 border-t border-gray-200 flex items-center justify-between gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => fetchGlReconciliation(formData.branchID, formData.loanRateID)}
+                disabled={isLoadingRecon}
+                className="px-3 py-1.5 bg-white hover:bg-amber-50 text-[#7C2418] border border-amber-300 rounded text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                🔄 रिफ्रेश करा
+              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleSyncAllGlBalances}
+                  disabled={isSyncingGl || obLock.isLocked}
+                  className="px-3.5 py-1.5 bg-primary hover:opacity-90 text-white rounded text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {isSyncingGl ? 'सिंक होत आहे...' : '🔄 खतावणी रि-सिंक करा'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowGlReconModal(false)}
+                  className="px-3 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-800 rounded text-xs font-bold cursor-pointer"
+                >
+                  बंद करा
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => {
+          setSaveSuccessModal(null);
+          if (!showListModal) {
+            setTimeout(() => customerSelectRef.current?.focus(true), 60);
+          }
         }}
       />
 

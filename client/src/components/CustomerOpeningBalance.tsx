@@ -7,6 +7,7 @@ import { useOpeningBalanceLock } from '../hooks/useOpeningBalanceLock';
 import OpeningBalanceLockBanner from './OpeningBalanceLockBanner';
 import { useAuth } from '../context/AuthContext';
 import { isHeadOfficeUser, getLockedBranchId } from '../utils/branchAccess';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 interface Ledger {
   ledgerID: number;
@@ -62,6 +63,7 @@ export default function CustomerOpeningBalanceForm() {
   const [searchQuery, setSearchQuery] = useState('');
   const [showAllLedgers, setShowAllLedgers] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
 
   useEffect(() => {
     let isMounted = true;
@@ -69,7 +71,7 @@ export default function CustomerOpeningBalanceForm() {
       try {
         const [lRes, cRes, bRes] = await Promise.all([
           axios.get('/api/Ledgers'),
-          axios.get('/api/Customers'),
+          axios.get('/api/Customers?lightweight=true'),
           axios.get('/api/CustomerOpeningBalances?sourceModule=CustomerOpeningBalance')
         ]);
         if (!isMounted) return;
@@ -131,7 +133,7 @@ export default function CustomerOpeningBalanceForm() {
 
   const fetchCustomers = async () => {
     try {
-      const response = await axios.get('/api/Customers');
+      const response = await axios.get('/api/Customers?lightweight=true');
       const data = safeArray<Customer>(response.data);
       setCustomers(!isHOUser && lockedBranchId ? data.filter((c) => Number(c.branchID) === Number(lockedBranchId)) : data);
     } catch (error) {
@@ -206,13 +208,33 @@ export default function CustomerOpeningBalanceForm() {
         await axios.post(url, payload);
       }
 
-      alert(editingId ? "खातेदार आरंभी शिल्लक यशस्वीरित्या बदलली (Updated)!" : "खातेदार आरंभी शिल्लक यशस्वीरित्या सेव्ह केली!");
+      const wasEdit = Boolean(editingId);
+      const savedCustomerName = selectedCust
+        ? [selectedCust.firstName, selectedCust.middleName, selectedCust.lastName].filter(Boolean).join(' ')
+        : '';
+      const savedLedgerName =
+        safeArray(ledgers).find((l: any) => Number(l.ledgerID) === Number(formData.ledgerID))?.ledgerName || '';
+
+      setSaveSuccessModal({
+        title: wasEdit
+          ? 'खातेदार शिल्लक अद्ययावत झाली!'
+          : 'खातेदार आरंभिक शिल्लक यशस्वीरित्या जतन झाली!',
+        details: [
+          { label: 'खातेदार', value: savedCustomerName },
+          { label: 'लेजर खाते', value: savedLedgerName },
+        ],
+        badges: selectedCust?.cifNo
+          ? [{ label: 'CIF', value: selectedCust.cifNo, tone: 'emerald' }]
+          : undefined,
+        amountLabel: `आरंभिक शिल्लक (${payload.balanceType})`,
+        amountValue: `₹${Number(payload.amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`,
+      });
+
       setEditingId(null);
       // Keep selected ledgerID and balanceType for quick continuous entry!
       setFormData(prev => ({ ...prev, amount: '' }));
       setSelectedCustomerId('');
       fetchBalances();
-      setTimeout(() => customerSelectRef.current?.focus(), 80);
     } catch (error: any) {
       console.error("Error submitting", error);
       const errMsg = error?.response?.data?.message || (typeof error?.response?.data === 'string' ? error.response.data : null) || "सर्व्हर त्रुटी.";
@@ -626,6 +648,13 @@ export default function CustomerOpeningBalanceForm() {
           </div>
         </div>
       </div>
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => {
+          setSaveSuccessModal(null);
+          setTimeout(() => customerSelectRef.current?.focus(), 60);
+        }}
+      />
     </div>
   );
 }

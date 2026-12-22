@@ -26,8 +26,8 @@ import InvestmentInstitutionMaster from './InvestmentInstitutionMaster';
 import AssetCategoryMaster from './AssetCategoryMaster';
 import DemandSettingsMaster from './DemandSettingsMaster';
 import OpeningBalanceSidebarControl from './OpeningBalanceSidebarControl';
-import OpeningBalanceDashboard from './OpeningBalanceDashboard';
 import CbsLoader from './common/CbsLoader';
+const OpeningBalanceDashboard = React.lazy(() => import('./OpeningBalanceDashboard'));
 import { useAuth } from '../context/AuthContext';
 import { hasPermission } from '../utils/permissionUtils';
 

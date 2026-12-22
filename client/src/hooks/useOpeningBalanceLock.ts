@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import axios from 'axios';
+import { getCachedMasterData, invalidateApiCache } from '../utils/apiCache';
 
 export interface OpeningBalanceLockState {
   isLocked: boolean;
@@ -11,24 +12,36 @@ export interface OpeningBalanceLockState {
   refresh: () => Promise<void>;
 }
 
+const buildLockStatusUrl = (financialYearId?: number | null): string => {
+  return financialYearId && financialYearId > 0
+    ? `/api/BranchLedgerOpeningBalances/lock-status?financialYearId=${financialYearId}&light=true`
+    : `/api/BranchLedgerOpeningBalances/lock-status?light=true`;
+};
+
 /**
- * Queries GET /api/BranchLedgerOpeningBalances/lock-status to determine whether
- * the initial Financial Year's 31/03 Opening Balance is Frozen (Locked).
- * Used across all Opening Balance / Migration screens to show a clear Read-Only
- * banner and prevent accidental edits when Frozen.
+ * Queries lightweight GET /api/BranchLedgerOpeningBalances/lock-status?light=true
+ * with apiCache deduplication & synchronous initial cache read so switching
+ * Opening Balance tabs never triggers redundant API calls or full-screen loaders.
  */
 export function useOpeningBalanceLock(financialYearId?: number | null): OpeningBalanceLockState {
-  const [isLocked, setIsLocked] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [resolvedFyId, setResolvedFyId] = useState<number | null>(null);
-  const [yearCode, setYearCode] = useState('');
-  const [lockedByName, setLockedByName] = useState<string | null>(null);
-  const [lockedOn, setLockedOn] = useState<string | null>(null);
+  const url = buildLockStatusUrl(financialYearId);
+  const initialCached = getCachedMasterData<any>(url);
 
-  const refresh = useCallback(async () => {
+  const [isLocked, setIsLocked] = useState<boolean>(() => Boolean(initialCached?.isOpeningBalanceLocked));
+  const [loading, setLoading] = useState<boolean>(() => !initialCached);
+  const [resolvedFyId, setResolvedFyId] = useState<number | null>(() => initialCached?.financialYearID ?? null);
+  const [yearCode, setYearCode] = useState<string>(() => initialCached?.yearCode || '');
+  const [lockedByName, setLockedByName] = useState<string | null>(() => initialCached?.lockedByName || null);
+  const [lockedOn, setLockedOn] = useState<string | null>(() => initialCached?.openingBalanceLockedOn || null);
+
+  const refresh = useCallback(async (forceFresh = false) => {
     try {
-      const params = financialYearId && financialYearId > 0 ? { financialYearId } : undefined;
-      const res = await axios.get('/api/BranchLedgerOpeningBalances/lock-status', { params });
+      if (forceFresh) {
+        invalidateApiCache('/api/branchledgeropeningbalances/lock-status');
+      }
+      const res = await axios.get(url, {
+        headers: { 'X-Cbs-Background': '1' }
+      });
       const data = res.data || {};
       setIsLocked(Boolean(data.isOpeningBalanceLocked));
       setResolvedFyId(data.financialYearID ?? null);
@@ -41,10 +54,17 @@ export function useOpeningBalanceLock(financialYearId?: number | null): OpeningB
     } finally {
       setLoading(false);
     }
-  }, [financialYearId]);
+  }, [url]);
 
   useEffect(() => {
-    refresh();
+    refresh(false);
+    const onLockChanged = () => {
+      refresh(true);
+    };
+    window.addEventListener('cbsOpeningBalanceLockChanged', onLockChanged);
+    return () => {
+      window.removeEventListener('cbsOpeningBalanceLockChanged', onLockChanged);
+    };
   }, [refresh]);
 
   return {
@@ -54,6 +74,6 @@ export function useOpeningBalanceLock(financialYearId?: number | null): OpeningB
     yearCode,
     lockedByName,
     lockedOn,
-    refresh
+    refresh: () => refresh(true)
   };
 }

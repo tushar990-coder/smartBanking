@@ -325,6 +325,22 @@ namespace Bhisi.Api.Tests
                 OpeningDate = new DateTime(2026, 3, 31)
             });
             Assert.Equal(403, Assert.IsType<ObjectResult>(shareCreateRes).StatusCode);
+            // 8. BranchLedgerOpeningBalancesController.GetLockStatus(light: true / false)
+            db.BranchLedgerOpeningBalances.AddRange(
+                new BranchLedgerOpeningBalance { BranchID = 1, FinancialYearID = 1, LedgerID = 10, OpeningBalance = 1000m, OpeningBalanceType = "Dr" },
+                new BranchLedgerOpeningBalance { BranchID = 1, FinancialYearID = 1, LedgerID = 11, OpeningBalance = 700m, OpeningBalanceType = "Cr" }
+            );
+            await db.SaveChangesAsync();
+
+            var lightLock = Assert.IsType<OkObjectResult>(await branchLedgerCtrl.GetLockStatus(1, light: true));
+            Assert.Equal("2026-27", lightLock.Value!.GetType().GetProperty("yearCode")!.GetValue(lightLock.Value));
+            Assert.Equal(0m, Convert.ToDecimal(lightLock.Value!.GetType().GetProperty("totalDr")!.GetValue(lightLock.Value)));
+
+            var fullLock = Assert.IsType<OkObjectResult>(await branchLedgerCtrl.GetLockStatus(1, light: false));
+            Assert.Equal(1000m, Convert.ToDecimal(fullLock.Value!.GetType().GetProperty("totalDr")!.GetValue(fullLock.Value)));
+            Assert.Equal(700m, Convert.ToDecimal(fullLock.Value!.GetType().GetProperty("totalCr")!.GetValue(fullLock.Value)));
+            Assert.Equal(300m, Convert.ToDecimal(fullLock.Value!.GetType().GetProperty("difference")!.GetValue(fullLock.Value)));
+            Assert.False((bool)fullLock.Value!.GetType().GetProperty("isBalanced")!.GetValue(fullLock.Value)!);
         }
     }
 }

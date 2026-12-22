@@ -33,7 +33,8 @@ import * as XLSX from 'xlsx';
 import CbsDateInput from './common/CbsDateInput';
 import { useOpeningBalanceLock } from '../hooks/useOpeningBalanceLock';
 import OpeningBalanceLockBanner from './OpeningBalanceLockBanner';
-import SavingOpeningBalanceExcelImportModal from './SavingOpeningBalanceExcelImportModal';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
+const SavingOpeningBalanceExcelImportModal = React.lazy(() => import('./SavingOpeningBalanceExcelImportModal'));
 
 interface CustomerItem extends CustomerOption {
   id?: number;
@@ -45,7 +46,7 @@ const SavingOpeningBalance: React.FC = () => {
   const obLock = useOpeningBalanceLock();
   const { user } = useAuth();
   const [customers, setCustomers] = useState<CustomerItem[]>(
-    () => getCachedMasterArray<CustomerItem>('/api/Customers')
+    () => getCachedMasterArray<CustomerItem>('/api/Customers?lightweight=true')
   );
   const [branches, setBranches] = useState<any[]>(
     () => getCachedMasterArray<any>('/api/Branches')
@@ -80,6 +81,7 @@ const SavingOpeningBalance: React.FC = () => {
 
   const [isEditMode, setIsEditMode] = useState(false);
   const [editAccountId, setEditAccountId] = useState<number | null>(null);
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
   const [jointHolderCustomerIDs, setJointHolderCustomerIDs] = useState<number[]>([]);
   const [selectedJointCustomerID, setSelectedJointCustomerID] = useState<number | null>(null);
   const [nextAccountNoPreview, setNextAccountNoPreview] = useState<string>('');
@@ -293,7 +295,7 @@ const SavingOpeningBalance: React.FC = () => {
 
   const fetchCustomers = async () => {
     try {
-      const response = await axios.get(`${API_URL}/Customers`);
+      const response = await axios.get(`${API_URL}/Customers?lightweight=true`);
       if (isMountedRef.current) {
         setCustomers(safeArray(response.data));
       }
@@ -509,20 +511,45 @@ const SavingOpeningBalance: React.FC = () => {
         isLegacyAccount: true
       };
 
-      if (isEditMode && editAccountId) {
+      const wasEdit = Boolean(isEditMode && editAccountId);
+      const savedCustomerName = selected
+        ? (selected as any).fullName ||
+          [selected.firstName, selected.middleName, selected.lastName].filter(Boolean).join(' ')
+        : '';
+      const savedLedgerName =
+        safeArray(ledgers).find((l: any) => Number(l.ledgerID) === Number(formData.ledgerID))?.ledgerName || '';
+      let savedAccountNo = (formData as any).accountNo || (wasEdit ? String(editAccountId) : '-');
+
+      if (wasEdit && editAccountId) {
         await axios.put(`${API_URL}/SavingAccounts/${editAccountId}`, payload);
-        setSuccess('बचत खाते सुरुवातीची शिल्लक माहिती यशस्वीरीत्या अद्ययावत केली!');
       } else {
         const res = await axios.post(`${API_URL}/SavingAccounts/Migrate`, payload);
-        setSuccess(`बचत खाते स्थलांतर यशस्वी झाले! खाते क्र.: ${res.data?.accountNo || 'नोंद झाली'}`);
+        savedAccountNo = res.data?.accountNo || savedAccountNo;
       }
+
+      setSuccess('');
+      setSaveSuccessModal({
+        title: wasEdit
+          ? 'बचत खाते माहिती अद्ययावत झाली!'
+          : 'बचत खाते नोंद यशस्वीरित्या जतन झाली!',
+        details: [
+          { label: 'खातेदार', value: savedCustomerName },
+          { label: 'लेजर खाते', value: savedLedgerName },
+        ],
+        badges: [
+          { label: 'खाते क्र.', value: String(savedAccountNo || '-'), tone: 'emerald' },
+          ...(payload.oldAccountNo
+            ? [{ label: 'जुना क्र.', value: String(payload.oldAccountNo), tone: 'amber' as const }]
+            : []),
+        ],
+        amountLabel: 'आरंभिक शिल्लक',
+        amountValue: `₹${Number(payload.openingBalance || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`,
+      });
 
       resetForm();
       migratedAccountsLoadedRef.current = false;
       if (showMigratedModal) {
         await fetchMigratedAccounts();
-      } else {
-        setTimeout(() => customerSelectRef.current?.focus(), 80);
       }
       fetchNextAccountNo(formData.branchID);
     } catch (err: any) {
@@ -1559,25 +1586,39 @@ const SavingOpeningBalance: React.FC = () => {
         </div>
       )}
 
-      <SavingOpeningBalanceExcelImportModal
-        isOpen={showExcelImportModal}
-        onClose={() => setShowExcelImportModal(false)}
-        defaultBranchId={Number(formData.branchID) || 1}
-        defaultLedgerId={Number(formData.ledgerID) || 0}
-        defaultSchemeId={Number(formData.settingID) > 0 ? Number(formData.settingID) : 0}
-        defaultOpeningDate={formData.openingDate || new Date().toISOString().split('T')[0]}
-        isHOUser={isHOUser}
-        lockedBranchId={lockedBranchId}
-        branches={safeArray(branches)}
-        customers={safeArray(customers)}
-        schemes={safeArray(schemes)}
-        existingAccounts={safeArray(migratedAccounts)}
-        onImportSuccess={(summaryMsg) => {
-          setSuccess(summaryMsg);
-          migratedAccountsLoadedRef.current = false;
-          fetchNextAccountNo(formData.branchID);
-          if (showMigratedModal) {
-            fetchMigratedAccounts();
+      {showExcelImportModal && (
+        <React.Suspense fallback={null}>
+          <SavingOpeningBalanceExcelImportModal
+            isOpen={showExcelImportModal}
+            onClose={() => setShowExcelImportModal(false)}
+            defaultBranchId={Number(formData.branchID) || 1}
+            defaultLedgerId={Number(formData.ledgerID) || 0}
+            defaultSchemeId={Number(formData.settingID) > 0 ? Number(formData.settingID) : 0}
+            defaultOpeningDate={formData.openingDate || new Date().toISOString().split('T')[0]}
+            isHOUser={isHOUser}
+            lockedBranchId={lockedBranchId}
+            branches={safeArray(branches)}
+            customers={safeArray(customers)}
+            schemes={safeArray(schemes)}
+            existingAccounts={safeArray(migratedAccounts)}
+            onImportSuccess={(summaryMsg) => {
+              setSuccess(summaryMsg);
+              migratedAccountsLoadedRef.current = false;
+              fetchNextAccountNo(formData.branchID);
+              if (showMigratedModal) {
+                fetchMigratedAccounts();
+              }
+            }}
+          />
+        </React.Suspense>
+      )}
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => {
+          setSaveSuccessModal(null);
+          if (!showMigratedModal) {
+            setTimeout(() => customerSelectRef.current?.focus(), 60);
           }
         }}
       />

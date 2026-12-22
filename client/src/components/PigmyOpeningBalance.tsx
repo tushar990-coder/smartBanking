@@ -35,6 +35,7 @@ import * as XLSX from 'xlsx';
 import CbsDateInput from './common/CbsDateInput';
 import { useOpeningBalanceLock } from '../hooks/useOpeningBalanceLock';
 import OpeningBalanceLockBanner from './OpeningBalanceLockBanner';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 import { useAuth } from '../context/AuthContext';
 import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
 
@@ -49,7 +50,7 @@ export default function PigmyOpeningBalance() {
     () => getCachedMasterArray<any>('/api/Branches')
   );
   const [customers, setCustomers] = useState<any[]>(
-    () => getCachedMasterArray<any>('/api/Customers')
+    () => getCachedMasterArray<any>('/api/Customers?lightweight=true')
   );
   const [schemes, setSchemes] = useState<any[]>(
     () => filterSchemesForBranch(getCachedMasterArray<any>('/api/PigmySchemes'), activeBranchId)
@@ -73,9 +74,10 @@ export default function PigmyOpeningBalance() {
   const [bulkRegenerateAccNo, setBulkRegenerateAccNo] = useState<boolean>(true);
   const [bulkReassigning, setBulkReassigning] = useState<boolean>(false);
   const [editingAccountId, setEditingAccountId] = useState<number | null>(null);
-  const [successModalData, setSuccessModalData] = useState<any | null>(null);
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
   const [glRecon, setGlRecon] = useState<any | null>(null);
   const [reconciling, setReconciling] = useState(false);
+  const [showGlReconModal, setShowGlReconModal] = useState(false);
 
   const importFileInputRef = useRef<HTMLInputElement>(null);
   const [showImportModal, setShowImportModal] = useState(false);
@@ -153,17 +155,12 @@ export default function PigmyOpeningBalance() {
 
   useEffect(() => {
     fetchMasters();
-    const timer = setTimeout(() => {
-      fetchGlReconciliation(activeBranchId);
-    }, 40);
-    return () => clearTimeout(timer);
   }, []);
 
   useEffect(() => {
     if (!editingAccountId) {
       const nextBranch = resolveWriteBranchId(user, globalBranchId);
       setFormData(prev => (String(prev.branchID) === String(nextBranch) ? prev : { ...prev, branchID: String(nextBranch) }));
-      fetchGlReconciliation(nextBranch);
       if (!isHOUser) {
         setModalBranchFilter(String(nextBranch));
       }
@@ -258,7 +255,7 @@ export default function PigmyOpeningBalance() {
 
       setTimeout(async () => {
         try {
-          const customersRes = await api.get('/api/Customers');
+          const customersRes = await api.get('/api/Customers?lightweight=true');
           setCustomers(safeArray(customersRes.data));
         } catch (bgErr) {
           console.error('Failed to fetch customers in background', bgErr);
@@ -357,7 +354,7 @@ export default function PigmyOpeningBalance() {
       if (editingAccountId === id) {
         resetForm();
       }
-      Promise.all([fetchMigratedAccounts(), fetchGlReconciliation()]).catch(() => {});
+      fetchMigratedAccounts().catch(() => {});
     } catch (error: any) {
       console.error('Error deleting account', error);
       toast.error(error.response?.data?.message || 'खाते डिलीट करताना त्रुटी आली.');
@@ -421,21 +418,31 @@ export default function PigmyOpeningBalance() {
         const updatedBranchId = Number(putRes.data?.branchID || payload.branchID);
         const updatedBranchObj = safeArray(branches).find((b: any) => Number(b.branchID) === updatedBranchId) || null;
         const updatedLiveTotal = putRes.data?.totalDepositedAmount ?? updatedAccount?.totalDepositedAmount ?? parseFloat(formData.openingBalance || '0');
-        setSuccessModalData({
-          isEdit: true,
-          accountNo: putRes.data?.formattedAccountNo || format14DigitDisplay(accNo),
-          legacyAccountNumber: formData.legacyAccountNumber.trim() || '-',
-          customerName: customerObj ? `${customerObj.firstName || ''} ${customerObj.middleName ? customerObj.middleName + ' ' : ''}${customerObj.lastName || ''}`.trim() : 'खातेदार',
-          cifNo: customerObj?.cifNo || '-',
-          mobileNo: customerObj?.mobileNo || '-',
-          schemeName: schemeObj?.schemeName || 'पिग्मी योजना',
-          interestRate: schemeObj?.interestRate || 0,
-          agentName: agentObj?.agentName || 'एजंट',
-          openingBalance: parseFloat(formData.openingBalance || '0'),
-          openingPayableInterest: parseFloat(formData.openingPayableInterest || '0') || 0,
-          financialYear: formData.financialYear,
-          asOfDate: formData.asOfDate,
-          openingDate: formData.openingDate
+        const savedCustName = customerObj
+          ? `${customerObj.firstName || ''} ${customerObj.middleName ? customerObj.middleName + ' ' : ''}${customerObj.lastName || ''}`.trim()
+          : 'खातेदार';
+        const savedLegacyNo = formData.legacyAccountNumber.trim();
+        const savedOpeningBal = parseFloat(formData.openingBalance || '0');
+        const savedPayableInt = parseFloat(formData.openingPayableInterest || '0') || 0;
+        const savedDisplayAccNo = putRes.data?.formattedAccountNo || format14DigitDisplay(accNo);
+        setSaveSuccessModal({
+          title: 'पिग्मी खाते माहिती अद्ययावत झाली!',
+          details: [
+            { label: 'खातेदार', value: savedCustName },
+            { label: 'योजना', value: schemeObj?.schemeName || 'पिग्मी योजना' },
+            { label: 'एजंट', value: agentObj?.agentName || '' },
+          ],
+          badges: [
+            { label: 'खाते क्र.', value: String(savedDisplayAccNo || '-'), tone: 'emerald' },
+            ...(savedLegacyNo ? [{ label: 'जुना क्र.', value: savedLegacyNo, tone: 'amber' as const }] : []),
+          ],
+          amountLabel: 'आरंभिक शिल्लक',
+          amountValue: `₹${savedOpeningBal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`,
+          secondaryAmountLabel: savedPayableInt > 0 ? 'देणे व्याज' : undefined,
+          secondaryAmountValue:
+            savedPayableInt > 0
+              ? `₹${savedPayableInt.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`
+              : undefined,
         });
         const updatedLeg = formData.legacyAccountNumber.trim() || null;
         setMigratedAccounts(prev => prev.map(a => a.pigmyAccountID === editingAccountId ? {
@@ -464,21 +471,30 @@ export default function PigmyOpeningBalance() {
         const response = await api.post('/api/PigmyAccounts/Migrate', payload);
         const rawAccountNo = response.data?.accountNo || '';
         const displayAccNo = response.data?.formattedAccountNo || format14DigitDisplay(rawAccountNo) || rawAccountNo || 'नोंदणीकृत';
-        setSuccessModalData({
-          isEdit: false,
-          accountNo: displayAccNo,
-          legacyAccountNumber: formData.legacyAccountNumber.trim() || '-',
-          customerName: customerObj ? `${customerObj.firstName || ''} ${customerObj.middleName ? customerObj.middleName + ' ' : ''}${customerObj.lastName || ''}`.trim() : 'खातेदार',
-          cifNo: customerObj?.cifNo || '-',
-          mobileNo: customerObj?.mobileNo || '-',
-          schemeName: schemeObj?.schemeName || 'पिग्मी योजना',
-          interestRate: schemeObj?.interestRate || 0,
-          agentName: agentObj?.agentName || 'एजंट',
-          openingBalance: parseFloat(formData.openingBalance || '0'),
-          openingPayableInterest: parseFloat(formData.openingPayableInterest || '0') || 0,
-          financialYear: formData.financialYear,
-          asOfDate: formData.asOfDate,
-          openingDate: formData.openingDate
+        const savedCustName = customerObj
+          ? `${customerObj.firstName || ''} ${customerObj.middleName ? customerObj.middleName + ' ' : ''}${customerObj.lastName || ''}`.trim()
+          : 'खातेदार';
+        const savedLegacyNo = formData.legacyAccountNumber.trim();
+        const savedOpeningBal = parseFloat(formData.openingBalance || '0');
+        const savedPayableInt = parseFloat(formData.openingPayableInterest || '0') || 0;
+        setSaveSuccessModal({
+          title: 'पिग्मी नोंद यशस्वीरित्या जतन झाली!',
+          details: [
+            { label: 'खातेदार', value: savedCustName },
+            { label: 'योजना', value: schemeObj?.schemeName || 'पिग्मी योजना' },
+            { label: 'एजंट', value: agentObj?.agentName || '' },
+          ],
+          badges: [
+            { label: 'खाते क्र.', value: String(displayAccNo || '-'), tone: 'emerald' },
+            ...(savedLegacyNo ? [{ label: 'जुना क्र.', value: savedLegacyNo, tone: 'amber' as const }] : []),
+          ],
+          amountLabel: 'आरंभिक शिल्लक',
+          amountValue: `₹${savedOpeningBal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`,
+          secondaryAmountLabel: savedPayableInt > 0 ? 'देणे व्याज' : undefined,
+          secondaryAmountValue:
+            savedPayableInt > 0
+              ? `₹${savedPayableInt.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`
+              : undefined,
         });
         toast.success(`पिग्मी खाते यशस्वीरीत्या स्थलांतरित झाले! खाते क्र.: ${displayAccNo}`);
         if (showMigratedModal) {
@@ -487,10 +503,6 @@ export default function PigmyOpeningBalance() {
       }
 
       resetForm();
-      fetchGlReconciliation();
-      if (!showMigratedModal) {
-        setTimeout(() => customerSelectRef.current?.focus(), 80);
-      }
     } catch (error: any) {
       console.error('Error migrating account', error);
       const errMsg = error.response?.data?.message || error.response?.data || 'खाते स्थलांतर करताना त्रुटी आली.';
@@ -883,9 +895,7 @@ export default function PigmyOpeningBalance() {
       setExcelImportPreview(null);
       setRawExcelImportData(null);
       if (showMigratedModal) {
-        await Promise.all([fetchMigratedAccounts(), fetchGlReconciliation(targetDefaultBranch)]);
-      } else {
-        await fetchGlReconciliation(targetDefaultBranch);
+        await fetchMigratedAccounts();
       }
     } catch (err: any) {
       const msg = err.response?.data?.message || err.response?.data || 'एक्सेल आयात करताना त्रुटी आली.';
@@ -927,7 +937,7 @@ export default function PigmyOpeningBalance() {
       });
       toast.success(res.data?.message || 'शाखा हस्तांतरण यशस्वी झाले!');
       setSelectedAccountIds([]);
-      await Promise.all([fetchMigratedAccounts(), fetchGlReconciliation(formData.branchID || activeBranchId)]);
+      await fetchMigratedAccounts();
     } catch (err: any) {
       toast.error(err.response?.data?.message || 'शाखा हस्तांतरण करताना त्रुटी आली.', { duration: 6000 });
     } finally {
@@ -1070,6 +1080,19 @@ export default function PigmyOpeningBalance() {
             <span>नवीन नोंद</span>
           </button>
 
+          {/* On-Demand GL Reconciliation Button */}
+          <button
+            type="button"
+            onClick={() => {
+              setShowGlReconModal(true);
+              fetchGlReconciliation(formData.branchID || activeBranchId);
+            }}
+            className="px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-[#7C2418] border border-amber-300 rounded-sm text-xs font-bold flex items-center gap-1 transition-all shadow-2xs cursor-pointer"
+            title="मुख्य खतावणी व ताळेबंद ताळमेळ पहा व सिंक करा"
+          >
+            <span>🏛️ ताळमेळ / GL सिंक</span>
+          </button>
+
           {/* VIEW LIST BUTTON -> Opens Pop-up List Modal */}
           <button
             type="button"
@@ -1084,67 +1107,6 @@ export default function PigmyOpeningBalance() {
             <span>📋 नोंदवलेली खाती पहा</span>
           </button>
         </div>
-      </div>
-
-      {/* Real-time GL Reconciliation Banner */}
-      <div className={`p-3 rounded-sm border shadow-xs mb-3 flex flex-wrap items-center justify-between gap-3 ${
-        glRecon?.summary?.status === 'Reconciled' 
-          ? 'bg-emerald-50/80 border-emerald-300 text-emerald-950' 
-          : 'bg-amber-50/80 border-amber-300 text-amber-950'
-      }`}>
-        <div className="flex items-center gap-3">
-          <div className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-white shadow-xs ${
-            glRecon?.summary?.status === 'Reconciled' ? 'bg-emerald-600' : 'bg-amber-600 animate-pulse'
-          }`}>
-            {glRecon?.summary?.status === 'Reconciled' ? '✓' : '!'}
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="font-extrabold text-xs tracking-tight">
-                🏛️ मुख्य खतावणी व ताळेबंद ताळमेळ (GL & Balance Sheet Reconciliation):
-              </span>
-              <span className={`text-[10px] font-black px-2 py-0.5 rounded-full border shadow-2xs ${
-                glRecon?.summary?.status === 'Reconciled'
-                  ? 'bg-emerald-100 text-emerald-900 border-emerald-400'
-                  : 'bg-amber-100 text-amber-900 border-amber-400'
-              }`}>
-                {glRecon?.summary?.status === 'Reconciled' ? 'पूर्णतः जुळले (Reconciled) ✅' : 'तफावत (Pending)'}
-              </span>
-            </div>
-            <div className="text-[11px] font-medium opacity-90 mt-0.5 flex flex-wrap items-center gap-x-4 gap-y-1">
-              <span>उप-खाती एकूण: <b>₹{Number(glRecon?.summary?.slTotalMigratedBalance || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })} Cr</b></span>
-              <span>•</span>
-              <span>मुख्य खतावणी (GL): <b>₹{Number(glRecon?.summary?.glLiabilityOpeningBalance || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })} Cr</b></span>
-              <span>•</span>
-              <span>तफावत: <b>₹{Number(glRecon?.summary?.difference || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</b></span>
-              <span>•</span>
-              <span className="italic text-gray-600">{glRecon?.summary?.statusMessage || 'सर्व योजनांचा ताळमेळ सक्रिय आहे.'}</span>
-            </div>
-            {(Number(glRecon?.summary?.glPayableOpeningBalance || 0) > 0 || Number(glRecon?.summary?.slTotalOpeningPayableInterest || 0) > 0) && (
-              <div className="text-[10.5px] font-semibold mt-1 pt-1 border-t border-black/10 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[#5A1A14]">
-                <span>📌 देणे व्याज तरतूद (GL vs SL):</span>
-                <span>उप-खाती: <b>₹{Number(glRecon?.summary?.slTotalOpeningPayableInterest || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })} Cr</b></span>
-                <span>•</span>
-                <span>मुख्य खतावणी: <b>₹{Number(glRecon?.summary?.glPayableOpeningBalance || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })} Cr</b></span>
-                <span>•</span>
-                <span className={Math.abs(Number(glRecon?.summary?.payableDifference || 0)) < 0.01 ? 'text-emerald-800 font-bold' : 'text-amber-800 font-bold'}>
-                  तफावत: ₹{Number(glRecon?.summary?.payableDifference || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-                </span>
-              </div>
-            )}
-          </div>
-        </div>
-
-        <button
-          type="button"
-          onClick={handleSyncAllGl}
-          disabled={reconciling}
-          className="px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 rounded-sm text-xs font-bold flex items-center gap-1.5 transition-all shadow-xs cursor-pointer disabled:opacity-50"
-          title="सर्व पिग्मी योजनांची मुख्य खतावणी (GL) तेरीज व ताळेबंदशी पुन्हा ताडून सिंक करा"
-        >
-          <RotateCcw className={`w-3.5 h-3.5 ${reconciling ? 'animate-spin text-primary' : ''}`} />
-          <span>{reconciling ? 'सिंक होत आहे...' : '🔄 खतावणी रि-सिंक करा'}</span>
-        </button>
       </div>
 
       {/* MAIN SINGLE UNIFIED FORM */}
@@ -1176,7 +1138,6 @@ export default function PigmyOpeningBalance() {
                   onChange={(e) => {
                     const nextBId = e.target.value;
                     setFormData(prev => ({ ...prev, branchID: nextBId }));
-                    fetchGlReconciliation(nextBId);
                   }}
                 >
                   {safeArray(branches).length > 0 ? (
@@ -1751,178 +1712,15 @@ export default function PigmyOpeningBalance() {
         </div>
       )}
 
-      {/* ATTRACTIVE SUCCESS CONFIRMATION MODAL (छान आणि आकर्षक संदेश पेटी) */}
-      {successModalData && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 animate-fade-in">
-          <div className="bg-white rounded-3xl max-w-lg w-full shadow-2xl border border-slate-200 overflow-hidden transform transition-all scale-100 animate-in zoom-in-95 duration-200">
-            
-            {/* Modal Header with Emerald Gradient */}
-            <div className="p-5 bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-700 text-white flex justify-between items-center relative overflow-hidden shadow-sm">
-              <div className="absolute -right-6 -bottom-6 w-24 h-24 bg-white/10 rounded-full blur-xl pointer-events-none"></div>
-              <div className="flex items-center gap-3 relative z-10">
-                <div className="w-12 h-12 rounded-2xl bg-white/20 backdrop-blur-md border border-white/30 flex items-center justify-center text-white shadow-inner">
-                  <CheckCircle2 className="w-7 h-7 stroke-[2.5]" />
-                </div>
-                <div>
-                  <div className="flex items-center gap-1.5">
-                    <h3 className="font-extrabold text-base tracking-tight">
-                      {successModalData.isEdit ? 'पिग्मी खाते अद्ययावत केले!' : '🎉 पिग्मी खाते स्थलांतर यशस्वी!'}
-                    </h3>
-                    <Sparkles className="w-4 h-4 text-amber-300 animate-pulse" />
-                  </div>
-                  <p className="text-[11px] text-emerald-100 font-medium">
-                    {successModalData.isEdit ? 'Pigmy Account Updated Successfully' : 'Pigmy Opening Balance Migrated Successfully'}
-                  </p>
-                </div>
-              </div>
-              <button 
-                onClick={() => setSuccessModalData(null)}
-                className="p-1.5 rounded-full hover:bg-white/20 text-white/90 hover:text-white transition-colors relative z-10 cursor-pointer"
-                title="बंद करा"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Modal Body with Rich Metadata */}
-            <div className="p-5 space-y-4 bg-slate-50/80 text-xs">
-              
-              {/* Highlight Card: Account Number & Balance */}
-              <div className="bg-gradient-to-br from-emerald-50 via-teal-50 to-emerald-100/60 p-4 rounded-2xl border border-emerald-200/80 text-center space-y-1 shadow-2xs">
-                <span className="text-[10px] font-extrabold text-emerald-800 uppercase tracking-widest block">
-                  स्थलांतरित पिग्मी खाते क्रमांक (Account No)
-                </span>
-                <div className="text-2xl font-black text-emerald-950 font-mono tracking-wider">
-                  {successModalData.accountNo}
-                </div>
-                {successModalData.legacyAccountNumber && successModalData.legacyAccountNumber !== '-' && (
-                  <div className="inline-block mt-1 px-2.5 py-0.5 bg-amber-100 text-amber-900 border border-amber-300 font-mono font-bold text-xs rounded-full shadow-2xs">
-                    जुना पिग्मी खाते क्र.: {successModalData.legacyAccountNumber}
-                  </div>
-                )}
-                <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-white/90 rounded-full border border-emerald-300/80 shadow-2xs mt-1.5">
-                  <span className="text-[11px] text-slate-500 font-semibold">आरंभिक शिल्लक (Opening Balance):</span>
-                  <span className="text-sm font-black text-emerald-700 font-mono">
-                    ₹ {successModalData.openingBalance.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-                  </span>
-                </div>
-                {Number(successModalData.openingPayableInterest || 0) > 0 && (
-                  <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-amber-50 rounded-full border border-amber-300 shadow-2xs mt-1 ml-1">
-                    <span className="text-[11px] text-amber-800 font-semibold">देणे व्याज तरतूद:</span>
-                    <span className="text-sm font-black text-amber-900 font-mono">
-                      ₹ {Number(successModalData.openingPayableInterest).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-                    </span>
-                  </div>
-                )}
-              </div>
-
-              {/* 2-Column Information Grid */}
-              <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-2xs space-y-2.5">
-                
-                {/* Row 1: Customer Name */}
-                <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-                  <span className="text-slate-500 font-semibold flex items-center gap-1.5">
-                    <User className="w-3.5 h-3.5 text-primary" />
-                    <span>खातेदाराचे नाव:</span>
-                  </span>
-                  <div className="text-right">
-                    <span className="font-extrabold text-slate-900 text-xs">{successModalData.customerName}</span>
-                    <span className="ml-1.5 px-1.5 py-0.5 bg-primary/10 text-primary font-mono text-[10px] font-bold rounded">
-                      [CIF: {successModalData.cifNo}]
-                    </span>
-                  </div>
-                </div>
-
-                {/* Row 2: Scheme */}
-                <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-                  <span className="text-slate-500 font-semibold flex items-center gap-1.5">
-                    <Coins className="w-3.5 h-3.5 text-amber-600" />
-                    <span>पिग्मी योजना:</span>
-                  </span>
-                  <div className="text-right">
-                    <span className="font-bold text-slate-800">{successModalData.schemeName}</span>
-                    <span className="ml-1.5 px-1.5 py-0.5 bg-amber-100 text-amber-900 font-bold text-[10px] rounded">
-                      {successModalData.interestRate}% व्याज
-                    </span>
-                  </div>
-                </div>
-
-                {/* Row 3: Agent */}
-                <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-                  <span className="text-slate-500 font-semibold flex items-center gap-1.5">
-                    <UserCheck className="w-3.5 h-3.5 text-[#B44814]" />
-                    <span>पिग्मी एजंट:</span>
-                  </span>
-                  <span className="font-bold text-slate-800">{successModalData.agentName}</span>
-                </div>
-
-                {/* Row 4: As Of Date & Financial Year */}
-                <div className="flex items-center justify-between pt-0.5">
-                  <span className="text-slate-500 font-semibold flex items-center gap-1.5">
-                    <Calendar className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>शिल्लक तारीख (As Of Date):</span>
-                  </span>
-                  <div className="text-right font-mono font-bold text-slate-900">
-                    {successModalData.asOfDate ? successModalData.asOfDate.split('-').reverse().join('/') : '-'}
-                    <span className="ml-1 text-[10px] text-gray-500 font-sans font-normal">
-                      ({successModalData.financialYear} अखेर)
-                    </span>
-                  </div>
-                </div>
-
-              </div>
-
-              {/* Success Info Footer Note */}
-              <div className="p-2.5 bg-emerald-50 rounded-xl border border-emerald-200/70 flex items-center gap-2 text-[11px] text-emerald-900 font-medium">
-                <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
-                <span>सदर खात्याची सुरुवातीची शिल्लक रोजकीर्द व तेरीज पत्रकात स्वयंचलित जोडली गेली आहे.</span>
-              </div>
-            </div>
-
-            {/* Modal Footer Actions Bar */}
-            <div className="p-4 bg-white border-t border-slate-200 flex flex-wrap justify-between items-center gap-2">
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  className="px-3.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold rounded-xl text-xs flex items-center gap-1.5 transition-colors cursor-pointer border border-slate-300 shadow-2xs"
-                >
-                  <Printer className="w-3.5 h-3.5 text-slate-600" />
-                  <span>प्रिंट पावती</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSuccessModalData(null);
-                    fetchMigratedAccounts();
-                    setShowMigratedModal(true);
-                  }}
-                  className="px-3.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold rounded-xl text-xs flex items-center gap-1.5 transition-colors cursor-pointer border border-slate-300 shadow-2xs"
-                >
-                  <Layers className="w-3.5 h-3.5 text-primary" />
-                  <span>सर्व यादी पहा</span>
-                </button>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setSuccessModalData(null);
-                  setTimeout(() => {
-                    balanceInputRef.current?.focus();
-                  }, 100);
-                }}
-                className="px-5 py-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-extrabold rounded-xl text-xs shadow-md flex items-center gap-1.5 transition-all cursor-pointer"
-              >
-                <span>➕ पुढील नवीन नोंद करा</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-          </div>
-        </div>
-      )}
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => {
+          setSaveSuccessModal(null);
+          if (!showMigratedModal) {
+            setTimeout(() => customerSelectRef.current?.focus(), 60);
+          }
+        }}
+      />
 
       {/* ========================================================================= */}
       {/* MODAL: MULTI-SCHEME PIGMY EXCEL IMPORT PREVIEW                            */}
@@ -2064,6 +1862,107 @@ export default function PigmyOpeningBalance() {
               >
                 {importingExcel ? 'आयात सुरू आहे...' : `सर्व ${excelImportPreview.rows.filter(r => r.isValid).length} खाती आयात करा`}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* On-Demand GL Reconciliation Modal */}
+      {showGlReconModal && (
+        <div className="fixed inset-0 bg-[#3B100C]/60 backdrop-blur-xs flex items-center justify-center z-50 p-3">
+          <div className="bg-white rounded-lg border border-amber-300 shadow-2xl max-w-2xl w-full overflow-hidden">
+            <div
+              className="text-white px-4 py-2.5 flex justify-between items-center"
+              style={{ background: 'linear-gradient(135deg, #5A1A14 0%, #9A3412 58%, #B44814 100%)' }}
+            >
+              <div className="flex items-center gap-2">
+                <span className="text-base">🏛️</span>
+                <h2 className="text-sm font-bold">मुख्य खतावणी व ताळेबंद ताळमेळ (Pigmy GL Reconciliation)</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowGlReconModal(false)}
+                className="text-amber-100 hover:text-white hover:bg-white/15 p-1 rounded cursor-pointer"
+                title="बंद करा"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3 text-xs">
+              {reconciling && !glRecon ? (
+                <div className="py-6 text-center text-[#7C2418] font-bold">ताळमेळ गणना सुरू आहे...</div>
+              ) : (
+                <>
+                  <div className={`p-3 rounded border ${
+                    glRecon?.summary?.status === 'Reconciled'
+                      ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
+                      : 'bg-amber-50 border-amber-300 text-amber-950'
+                  }`}>
+                    <div className="flex items-center justify-between gap-2 mb-2">
+                      <span className="font-extrabold">सद्य स्थिती:</span>
+                      <span className={`px-2 py-0.5 rounded-full text-[11px] font-black border ${
+                        glRecon?.summary?.status === 'Reconciled'
+                          ? 'bg-emerald-100 text-emerald-900 border-emerald-400'
+                          : 'bg-amber-100 text-amber-900 border-amber-400'
+                      }`}>
+                        {glRecon?.summary?.status === 'Reconciled' ? 'पूर्णतः जुळले (Reconciled) ✅' : 'तफावत (Pending)'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <div className="bg-white/80 p-2 rounded border border-black/10">
+                        <div className="text-[10px] text-gray-500 font-bold">उप-खाती एकूण (SL)</div>
+                        <div className="text-sm font-black font-mono">₹{Number(glRecon?.summary?.slTotalMigratedBalance || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })} Cr</div>
+                      </div>
+                      <div className="bg-white/80 p-2 rounded border border-black/10">
+                        <div className="text-[10px] text-gray-500 font-bold">मुख्य खतावणी (GL)</div>
+                        <div className="text-sm font-black font-mono">₹{Number(glRecon?.summary?.glLiabilityOpeningBalance || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })} Cr</div>
+                      </div>
+                      <div className="bg-white/80 p-2 rounded border border-black/10">
+                        <div className="text-[10px] text-gray-500 font-bold">तफावत (Difference)</div>
+                        <div className="text-sm font-black font-mono">₹{Number(glRecon?.summary?.difference || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
+                      </div>
+                    </div>
+                    {(Number(glRecon?.summary?.glPayableOpeningBalance || 0) > 0 || Number(glRecon?.summary?.slTotalOpeningPayableInterest || 0) > 0) && (
+                      <div className="mt-2 pt-2 border-t border-black/10 text-[11px] flex flex-wrap gap-x-4 gap-y-1">
+                        <span>📌 देणे व्याज तरतूद (SL): <b>₹{Number(glRecon?.summary?.slTotalOpeningPayableInterest || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })} Cr</b></span>
+                        <span>GL: <b>₹{Number(glRecon?.summary?.glPayableOpeningBalance || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })} Cr</b></span>
+                        <span>तफावत: <b>₹{Number(glRecon?.summary?.payableDifference || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</b></span>
+                      </div>
+                    )}
+                    <p className="mt-2 text-[11px] text-gray-600 italic">{glRecon?.summary?.statusMessage || 'सर्व योजनांचा ताळमेळ सक्रिय आहे.'}</p>
+                  </div>
+                </>
+              )}
+            </div>
+
+            <div className="px-4 py-2.5 bg-slate-50 border-t border-gray-200 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => fetchGlReconciliation(formData.branchID || activeBranchId)}
+                disabled={reconciling}
+                className="px-3 py-1.5 bg-white hover:bg-amber-50 text-[#7C2418] border border-amber-300 rounded text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                🔄 रिफ्रेश करा
+              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleSyncAllGl}
+                  disabled={reconciling || obLock.isLocked}
+                  className="px-3.5 py-1.5 bg-primary hover:opacity-90 text-white rounded text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <RotateCcw className={`w-3.5 h-3.5 ${reconciling ? 'animate-spin' : ''}`} />
+                  <span>{reconciling ? 'सिंक होत आहे...' : 'खतावणी रि-सिंक करा'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowGlReconModal(false)}
+                  className="px-3 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-800 rounded text-xs font-bold cursor-pointer"
+                >
+                  बंद करा
+                </button>
+              </div>
             </div>
           </div>
         </div>

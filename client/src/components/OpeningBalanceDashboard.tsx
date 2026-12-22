@@ -1,22 +1,23 @@
 import React, { useState, useEffect } from 'react';
 import { Lock, Unlock, Building2, ShieldCheck } from 'lucide-react';
-import SavingOpeningBalance from './SavingOpeningBalance';
-import FdOpeningBalanceMigration from './FdOpeningBalanceMigration';
-import RdOpeningBalanceMigration from './RdOpeningBalanceMigration';
-import PigmyOpeningBalance from './PigmyOpeningBalance';
-import InvestmentOpeningBalance from './InvestmentOpeningBalance';
-import LoanOpeningBalanceMaster from './LoanOpeningBalanceMaster';
-import ShareOpeningBalance from './ShareOpeningBalance';
-import ShareOpeningBalanceBulk from './ShareOpeningBalanceBulk';
-import LedgerOpeningBalance from './LedgerOpeningBalance';
-import CustomerOpeningBalance from './CustomerOpeningBalance';
-import BranchLedgerOpeningMaster from './BranchLedgerOpeningMaster';
-import OpeningBalanceReportsMaster from './OpeningBalanceReportsMaster';
-import DeadstockOpeningBalance from './DeadstockOpeningBalance';
 import CbsLoader from './common/CbsLoader';
 import { useAuth } from '../context/AuthContext';
 import { isHeadOfficeUser } from '../utils/branchAccess';
 import { useOpeningBalanceLock } from '../hooks/useOpeningBalanceLock';
+
+const SavingOpeningBalance = React.lazy(() => import('./SavingOpeningBalance'));
+const FdOpeningBalanceMigration = React.lazy(() => import('./FdOpeningBalanceMigration'));
+const RdOpeningBalanceMigration = React.lazy(() => import('./RdOpeningBalanceMigration'));
+const PigmyOpeningBalance = React.lazy(() => import('./PigmyOpeningBalance'));
+const InvestmentOpeningBalance = React.lazy(() => import('./InvestmentOpeningBalance'));
+const LoanOpeningBalanceMaster = React.lazy(() => import('./LoanOpeningBalanceMaster'));
+const ShareOpeningBalance = React.lazy(() => import('./ShareOpeningBalance'));
+const ShareOpeningBalanceBulk = React.lazy(() => import('./ShareOpeningBalanceBulk'));
+const LedgerOpeningBalance = React.lazy(() => import('./LedgerOpeningBalance'));
+const CustomerOpeningBalance = React.lazy(() => import('./CustomerOpeningBalance'));
+const BranchLedgerOpeningMaster = React.lazy(() => import('./BranchLedgerOpeningMaster'));
+const OpeningBalanceReportsMaster = React.lazy(() => import('./OpeningBalanceReportsMaster'));
+const DeadstockOpeningBalance = React.lazy(() => import('./DeadstockOpeningBalance'));
 
 interface OpeningBalanceDashboardProps {
   defaultSub?: string;

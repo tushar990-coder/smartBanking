@@ -27,6 +27,7 @@ import { useOpeningBalanceLock } from '../hooks/useOpeningBalanceLock';
 import OpeningBalanceLockBanner from './OpeningBalanceLockBanner';
 import { useAuth } from '../context/AuthContext';
 import { isHeadOfficeUser, getLockedBranchId } from '../utils/branchAccess';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 interface Member extends MemberOption {}
 
@@ -95,6 +96,7 @@ const ShareOpeningBalanceBulk: React.FC<ShareOpeningBalanceBulkProps> = ({ onSwi
   const [loading, setLoading] = useState<boolean>(false);
   const [message, setMessage] = useState<string>('');
   const [messageType, setMessageType] = useState<'success' | 'error'>('success');
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
   const [showPasteModal, setShowPasteModal] = useState<boolean>(false);
   const [pastedText, setPastedText] = useState<string>('');
 
@@ -189,9 +191,8 @@ const ShareOpeningBalanceBulk: React.FC<ShareOpeningBalanceBulkProps> = ({ onSwi
 
   const fetchMembers = async () => {
     try {
-      const res = await fetch('/api/Customers', {
-        headers: getAuthHeaders(),
-        cache: 'no-store'
+      const res = await fetch('/api/Customers?lightweight=true', {
+        headers: getAuthHeaders()
       });
       if (res.ok) {
         const data = await res.json();
@@ -733,13 +734,24 @@ const ShareOpeningBalanceBulk: React.FC<ShareOpeningBalanceBulkProps> = ({ onSwi
       }
 
       if (res.ok) {
+        const savedCount = validRows.length;
+        const savedShares = totalBatchShares;
+        const savedAmount = totalBatchAmount;
         invalidateApiCache('/api/customers');
         invalidateApiCache('/api/members');
         invalidateApiCache('/api/shareaccounts');
-        setMessage(data.message || `एकूण ${validRows.length} नोंदी यशस्वीरित्या सेव्ह झाल्या!`);
+        setMessage('');
         setMessageType('success');
-        alert(data.message || `एकूण ${validRows.length} नोंदी यशस्वीरित्या सेव्ह झाल्या!`);
-        
+        setSaveSuccessModal({
+          title: 'शेअर बल्क नोंदी यशस्वीरित्या जतन झाल्या!',
+          subtitle: data.message || `एकूण ${savedCount} नोंदी सेव्ह झाल्या.`,
+          details: [{ label: 'जतन नोंदी', value: `${savedCount} खातेदार`, mono: true }],
+          amountLabel: 'एकूण शेअर्स',
+          amountValue: `${savedShares}`,
+          secondaryAmountLabel: 'एकूण रक्कम',
+          secondaryAmountValue: `₹${Number(savedAmount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`,
+        });
+
         await Promise.all([fetchMembers(), fetchBalances(), fetchNextShareConfig()]);
         setRows(Array.from({ length: 10 }, () => createBlankRow()));
       } else {
@@ -1369,6 +1381,10 @@ const ShareOpeningBalanceBulk: React.FC<ShareOpeningBalanceBulkProps> = ({ onSwi
           </div>
         </div>
       )}
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
     </div>
   );
 };

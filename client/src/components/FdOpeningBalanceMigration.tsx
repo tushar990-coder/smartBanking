@@ -29,12 +29,15 @@ import {
   Download
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
-import { FdOpeningBalanceExcelImportModal, downloadFdObSampleExcel } from './FdOpeningBalanceExcelImportModal';
+const FdOpeningBalanceExcelImportModal = React.lazy(() =>
+  import('./FdOpeningBalanceExcelImportModal').then((m) => ({ default: m.FdOpeningBalanceExcelImportModal }))
+);
 import { FdInterestScheduleModal } from './FdInterestScheduleModal';
 import { generateFdInterestSchedule, FdScheduleSummary } from '../utils/fdInterestSchedule';
 import CbsDateInput from './common/CbsDateInput';
 import { useOpeningBalanceLock } from '../hooks/useOpeningBalanceLock';
 import OpeningBalanceLockBanner from './OpeningBalanceLockBanner';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 interface ScheduleModalData {
   summary: FdScheduleSummary;
@@ -154,7 +157,7 @@ const FdOpeningBalanceMigration: React.FC = () => {
   const { user } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const [customers, setCustomers] = useState<Customer[]>(() =>
-    safeArray(getCachedMasterData('/api/Customers'))
+    safeArray(getCachedMasterData('/api/Customers?lightweight=true'))
   );
   const [schemes, setSchemes] = useState<FdScheme[]>(() =>
     filterSchemesForBranch(safeArray(getCachedMasterData('/api/FdSchemes')), resolveWriteBranchId(user))
@@ -168,6 +171,7 @@ const FdOpeningBalanceMigration: React.FC = () => {
   const [success, setSuccess] = useState('');
   const [showMigratedModal, setShowMigratedModal] = useState(false);
   const [editingAccountId, setEditingAccountId] = useState<number | null>(null);
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [modalSchemeId, setModalSchemeId] = useState<number | 'ALL'>('ALL');
   const [modalStatusFilter, setModalStatusFilter] = useState<'ALL' | 'Active' | 'Closed'>('ALL');
@@ -314,7 +318,7 @@ const FdOpeningBalanceMigration: React.FC = () => {
 
   const fetchCustomers = async () => {
     try {
-      const response = await api.get('/Customers');
+      const response = await api.get('/Customers?lightweight=true');
       if (isMountedRef.current) {
         setCustomers(safeArray(response.data));
       }
@@ -1300,24 +1304,60 @@ const FdOpeningBalanceMigration: React.FC = () => {
         status: 'Active'
       };
 
+      const wasEdit = Boolean(editingAccountId);
+      const custObj = (Array.isArray(customers) ? customers : []).find(
+        (c: any) => Number(c.customerID ?? c.id) === Number(resolvedCustId)
+      );
+      const savedCustomerName = custObj
+        ? (custObj as any).fullName ||
+          [custObj.firstName, custObj.middleName, custObj.lastName].filter(Boolean).join(' ') ||
+          (custObj as any).customerName ||
+          ''
+        : '';
+      const savedSchemeName = selectedScheme?.schemeName || '';
+      let savedAccountNo = formData.accountNo || '';
+
       if (editingAccountId) {
         await api.put(`/FdAccounts/${editingAccountId}`, {
           fdAccountID: editingAccountId,
           ...payload
         });
-        setSuccess('मुदत ठेव खात्याची माहिती यशस्वीरित्या अपडेट झाली!');
       } else {
         const res = await api.post('/FdAccounts/Migrate', payload);
-        const assignedNo = res.data?.accountNo || '';
-        setSuccess(`जुन्या मुदत ठेव खात्याचे स्थलांतर यशस्वीरित्या झाले! ${assignedNo ? `(नवीन पावती क्र.: ${assignedNo})` : ''}`);
+        savedAccountNo = res.data?.accountNo || savedAccountNo;
       }
+
+      setSuccess('');
+      setSaveSuccessModal({
+        title: wasEdit
+          ? 'मुदत ठेव माहिती अद्ययावत झाली!'
+          : 'मुदत ठेव नोंद यशस्वीरित्या जतन झाली!',
+        details: [
+          { label: 'खातेदार', value: savedCustomerName },
+          { label: 'योजना', value: savedSchemeName },
+        ],
+        badges: [
+          ...(savedAccountNo
+            ? [{ label: 'पावती क्र.', value: String(savedAccountNo), tone: 'emerald' as const }]
+            : []),
+          ...(payload.legacyAccountNumber
+            ? [{ label: 'जुना क्र.', value: String(payload.legacyAccountNumber), tone: 'amber' as const }]
+            : []),
+        ],
+        amountLabel: 'ठेव मुद्दल',
+        amountValue: `₹${Number(depAmt || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`,
+        secondaryAmountLabel: matAmt > 0 ? 'मुदतपूर्ती' : undefined,
+        secondaryAmountValue:
+          matAmt > 0
+            ? `₹${Number(matAmt || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`
+            : undefined,
+      });
+
       invalidateApiCache('/api/Reports');
       resetForm();
       migratedLoadedRef.current = false;
       if (showMigratedModal) {
         fetchMigratedAccounts();
-      } else {
-        setTimeout(() => customerSelectRef.current?.focus(), 80);
       }
     } catch (err: any) {
       setError(err.response?.data?.message || err.response?.data || 'माहिती जतन करताना त्रुटी आली.');
@@ -1491,7 +1531,10 @@ const FdOpeningBalanceMigration: React.FC = () => {
           {/* DOWNLOAD EXCEL TEMPLATE FORMAT */}
           <button
             type="button"
-            onClick={() => downloadFdObSampleExcel(schemes, branches, customers)}
+            onClick={async () => {
+              const { downloadFdObSampleExcel } = await import('./FdOpeningBalanceExcelImportModal');
+              downloadFdObSampleExcel(schemes, branches, customers);
+            }}
             className="px-2.5 py-1.5 bg-white/90 hover:bg-amber-50 text-[#5A1A14] border border-amber-300/90 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
             title="मुदत ठेव सुरुवातीची शिल्लक एक्सेल इम्पोर्टसाठी तयार Customer-First नमुना फॉरमॅट डाउनलोड करा"
           >
@@ -2647,23 +2690,37 @@ const FdOpeningBalanceMigration: React.FC = () => {
       )}
 
       {/* Excel Bulk Import, Pre-Save Tally & Editable Staging Modal */}
-      <FdOpeningBalanceExcelImportModal
-        isOpen={showExcelImportModal}
-        onClose={() => setShowExcelImportModal(false)}
-        defaultBranchId={formData.branchID || 1}
-        defaultSchemeId={formData.fdSchemeID || 0}
-        branches={branches}
-        schemes={schemes}
-        customers={customers}
-        existingAccounts={migratedAccounts}
-        isLocked={obLock.isLocked}
-        isHOUser={isHOUser}
-        onImportSuccess={async (msg) => {
-          setSuccess(msg);
-          invalidateApiCache('/api/Reports');
-          migratedLoadedRef.current = false;
-          await fetchMigratedAccounts();
-          fetchNextAccountNo(formData.branchID, formData.fdSchemeID);
+      {showExcelImportModal && (
+        <React.Suspense fallback={null}>
+          <FdOpeningBalanceExcelImportModal
+            isOpen={showExcelImportModal}
+            onClose={() => setShowExcelImportModal(false)}
+            defaultBranchId={formData.branchID || 1}
+            defaultSchemeId={formData.fdSchemeID || 0}
+            branches={branches}
+            schemes={schemes}
+            customers={customers}
+            existingAccounts={migratedAccounts}
+            isLocked={obLock.isLocked}
+            isHOUser={isHOUser}
+            onImportSuccess={async (msg) => {
+              setSuccess(msg);
+              invalidateApiCache('/api/Reports');
+              migratedLoadedRef.current = false;
+              await fetchMigratedAccounts();
+              fetchNextAccountNo(formData.branchID, formData.fdSchemeID);
+            }}
+          />
+        </React.Suspense>
+      )}
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => {
+          setSaveSuccessModal(null);
+          if (!showMigratedModal) {
+            setTimeout(() => customerSelectRef.current?.focus(), 60);
+          }
         }}
       />
 

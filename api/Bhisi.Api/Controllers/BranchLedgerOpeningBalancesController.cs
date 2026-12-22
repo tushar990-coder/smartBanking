@@ -529,9 +529,9 @@ namespace Bhisi.Api.Controllers
             public string? Reason { get; set; }
         }
 
-        // GET: api/BranchLedgerOpeningBalances/lock-status?financialYearId=1
+        // GET: api/BranchLedgerOpeningBalances/lock-status?financialYearId=1&light=true
         [HttpGet("lock-status")]
-        public async Task<IActionResult> GetLockStatus([FromQuery] int? financialYearId = null)
+        public async Task<IActionResult> GetLockStatus([FromQuery] int? financialYearId = null, [FromQuery] bool light = false)
         {
             int targetFyId = financialYearId.HasValue && financialYearId.Value > 0
                 ? financialYearId.Value
@@ -545,15 +545,25 @@ namespace Bhisi.Api.Controllers
                 return NotFound("आर्थिक वर्ष सापडले नाही.");
             }
 
-            var allRows = await _context.BranchLedgerOpeningBalances
-                .AsNoTracking()
-                .Where(b => b.FinancialYearID == fy.FinancialYearID)
-                .ToListAsync();
+            decimal totalDr = 0m;
+            decimal totalCr = 0m;
+            decimal difference = 0m;
+            bool isBalanced = true;
 
-            decimal totalDr = Math.Round(allRows.Where(r => string.Equals(r.OpeningBalanceType, "Dr", StringComparison.OrdinalIgnoreCase)).Sum(r => r.OpeningBalance), 2);
-            decimal totalCr = Math.Round(allRows.Where(r => string.Equals(r.OpeningBalanceType, "Cr", StringComparison.OrdinalIgnoreCase)).Sum(r => r.OpeningBalance), 2);
-            decimal difference = Math.Round(Math.Abs(totalDr - totalCr), 2);
-            bool isBalanced = difference < 0.01m;
+            if (!light)
+            {
+                var grouped = await _context.BranchLedgerOpeningBalances
+                    .AsNoTracking()
+                    .Where(b => b.FinancialYearID == fy.FinancialYearID)
+                    .GroupBy(b => b.OpeningBalanceType)
+                    .Select(g => new { Type = g.Key, Total = g.Sum(x => x.OpeningBalance) })
+                    .ToListAsync();
+
+                totalDr = Math.Round(grouped.Where(r => string.Equals(r.Type, "Dr", StringComparison.OrdinalIgnoreCase)).Sum(r => r.Total), 2);
+                totalCr = Math.Round(grouped.Where(r => string.Equals(r.Type, "Cr", StringComparison.OrdinalIgnoreCase)).Sum(r => r.Total), 2);
+                difference = Math.Round(Math.Abs(totalDr - totalCr), 2);
+                isBalanced = difference < 0.01m;
+            }
 
             string? lockedByName = null;
             if (fy.OpeningBalanceLockedBy.HasValue && fy.OpeningBalanceLockedBy.Value > 0)

@@ -33,6 +33,7 @@ import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../ut
 import CbsDateInput from './common/CbsDateInput';
 import { useOpeningBalanceLock } from '../hooks/useOpeningBalanceLock';
 import OpeningBalanceLockBanner from './OpeningBalanceLockBanner';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 interface Institution {
   institutionID: number;
@@ -95,6 +96,7 @@ const InvestmentOpeningBalance: React.FC = () => {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [editingAccountId, setEditingAccountId] = useState<number | null>(null);
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
 
   const importFileInputRef = useRef<HTMLInputElement>(null);
   const [showImportModal, setShowImportModal] = useState(false);
@@ -545,21 +547,51 @@ const InvestmentOpeningBalance: React.FC = () => {
 
     setSaving(true);
     try {
+      const wasEdit = Boolean(editingAccountId);
+      const instObj = safeArray(institutions).find((i: any) => Number(i.institutionID) === Number(formData.investmentInstitutionID));
+      const schObj = safeArray(schemes).find((s: any) => Number(s.schemeID) === Number(formData.schemeID));
+      let savedInvestmentNo = wasEdit ? auto14DigitAccountNo : '';
+      const savedOldNo = formData.oldInvestmentNo.trim();
+
       if (editingAccountId) {
         await axios.put(`${API_URL}/InvestmentAccounts/${editingAccountId}`, {
           ...payload,
           investmentAccountID: editingAccountId
         });
-        setSuccess(`गुंतवणूक खाते माहिती यशस्वीरीत्या अद्ययावत केली!`);
       } else {
         const response = await axios.post(`${API_URL}/InvestmentAccounts`, payload);
-        setSuccess(`${response.data.message || 'गुंतवणूक खाते यशस्वीरीत्या जतन केले!'} (खाते क्र: ${response.data.investmentNo || ''})`);
+        savedInvestmentNo = response.data?.investmentNo || savedInvestmentNo;
       }
+
+      setSuccess('');
+      setSaveSuccessModal({
+        title: wasEdit
+          ? 'गुंतवणूक खाते माहिती अद्ययावत झाली!'
+          : 'गुंतवणूक नोंद यशस्वीरित्या जतन झाली!',
+        details: [
+          { label: 'संस्था', value: instObj?.institutionName || '' },
+          { label: 'योजना', value: schObj?.schemeName || '' },
+        ],
+        badges: [
+          ...(savedInvestmentNo
+            ? [{ label: 'खाते क्र.', value: String(savedInvestmentNo), tone: 'emerald' as const }]
+            : []),
+          ...(savedOldNo
+            ? [{ label: 'जुना क्र.', value: savedOldNo, tone: 'amber' as const }]
+            : []),
+        ],
+        amountLabel: 'गुंतवणूक मुद्दल',
+        amountValue: `₹${Number(payload.principalAmount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`,
+        secondaryAmountLabel: payload.accruedInterestTillMigration > 0 ? 'साचलेले व्याज' : undefined,
+        secondaryAmountValue:
+          payload.accruedInterestTillMigration > 0
+            ? `₹${Number(payload.accruedInterestTillMigration || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`
+            : undefined,
+      });
+
       resetForm();
       if (showMigratedModal) {
         fetchMigratedAccounts();
-      } else {
-        setTimeout(() => institutionSelectRef.current?.focus(true), 80);
       }
     } catch (err: any) {
       let errorMsg = 'गुंतवणूक खाते जतन करताना त्रुटी आली.';
@@ -2035,6 +2067,16 @@ const InvestmentOpeningBalance: React.FC = () => {
           </div>
         </div>
       )}
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => {
+          setSaveSuccessModal(null);
+          if (!showMigratedModal) {
+            setTimeout(() => institutionSelectRef.current?.focus(true), 60);
+          }
+        }}
+      />
 
     </div>
   );

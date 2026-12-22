@@ -251,21 +251,49 @@ namespace Bhisi.Api.Controllers
             });
         }
 
+        private static (int Empty, long Num, string Raw) BuildNaturalCifSortKey(string? cifNo)
+        {
+            if (string.IsNullOrWhiteSpace(cifNo))
+                return (1, long.MaxValue, string.Empty);
+
+            string trimmed = cifNo.Trim();
+            string digits = new string(trimmed.Where(char.IsDigit).ToArray());
+            if (!string.IsNullOrEmpty(digits) && long.TryParse(digits, out long parsed))
+                return (0, parsed, trimmed);
+
+            return (0, long.MaxValue - 1, trimmed);
+        }
+
+        private static string NormalizeSavingStatus(string? status)
+        {
+            if (string.IsNullOrWhiteSpace(status)) return "Active";
+            string s = status.Trim();
+            if (string.Equals(s, "active", StringComparison.OrdinalIgnoreCase)) return "Active";
+            if (string.Equals(s, "closed", StringComparison.OrdinalIgnoreCase)) return "Closed";
+            if (string.Equals(s, "dormant", StringComparison.OrdinalIgnoreCase)) return "Dormant";
+            if (string.Equals(s, "frozen", StringComparison.OrdinalIgnoreCase)) return "Frozen";
+            return s;
+        }
+
         // GET: api/SavingAccounts
         [HttpGet]
         public async Task<ActionResult<IEnumerable<object>>> GetSavingAccountMasters(
             [FromQuery] int? branchId = null, 
             [FromQuery] int? customerId = null,
             [FromQuery] string? search = null,
-            [FromQuery] bool ignoreSessionCutoff = false)
+            [FromQuery] bool ignoreSessionCutoff = false,
+            [FromQuery] string? sortBy = null)
         {
             branchId = User.ResolveOptionalBranchId(branchId);
             var sessionDate = ignoreSessionCutoff ? null : User.GetSessionBusinessDate(Request);
-            var sessionCutoffEnd = ignoreSessionCutoff ? (DateTime?)Helpers.UserContextExtensions.ResolveRealTodayCutoffEnd() : User.ResolveSessionCutoffEnd(Request);
+            var sessionCutoffEnd = ignoreSessionCutoff ? (DateTime?)null : User.ResolveSessionCutoffEnd(Request);
             var query = _context.SavingAccountMasters.AsNoTracking().AsQueryable();
             if (branchId.HasValue && branchId.Value > 0)
             {
-                query = query.Where(s => s.BranchID == branchId.Value);
+                int targetBranch = branchId.Value;
+                query = targetBranch == 1
+                    ? query.Where(s => s.BranchID == 1 || s.BranchID == 0)
+                    : query.Where(s => s.BranchID == targetBranch);
             }
             if (sessionCutoffEnd.HasValue)
             {
@@ -307,15 +335,51 @@ namespace Bhisi.Api.Controllers
                 .ThenByDescending(s => s.SettingID)
                 .ToListAsync();
 
+            // Load SavingAccountMasters without required-FK INNER JOIN Includes so legacy rows
+            // (e.g. BranchID = 0 or missing Customer/Ledger navigation rows) are never silently dropped.
             var rawAccounts = await query
                 .AsSplitQuery()
-                .Include(s => s.Customer)
-                .Include(s => s.Branch)
-                .Include(s => s.Ledger)
-                .Include(s => s.SavingScheme)
                 .Include(s => s.JointHolders)
-                    .ThenInclude(jh => jh.Customer)
                 .ToListAsync();
+
+            var branchIds = rawAccounts.Select(a => a.BranchID).Where(id => id > 0).Distinct().ToList();
+            var branchMap = branchIds.Count > 0
+                ? await _context.Branches.AsNoTracking()
+                    .Where(b => branchIds.Contains(b.BranchID))
+                    .ToDictionaryAsync(b => b.BranchID)
+                : new Dictionary<int, Branch>();
+
+            var customerIds = rawAccounts.Select(a => a.CustomerID)
+                .Concat(rawAccounts.SelectMany(a => a.JointHolders.Where(jh => jh.CustomerID.HasValue).Select(jh => jh.CustomerID!.Value)))
+                .Where(id => id > 0)
+                .Distinct()
+                .ToList();
+            var customerMap = customerIds.Count > 0
+                ? await _context.Customers.AsNoTracking()
+                    .Where(c => customerIds.Contains(c.CustomerID))
+                    .ToDictionaryAsync(c => c.CustomerID)
+                : new Dictionary<int, Customer>();
+
+            var ledgerIds = rawAccounts.Select(a => a.LedgerID).Where(id => id > 0).Distinct().ToList();
+            var ledgerMap = ledgerIds.Count > 0
+                ? await _context.Ledgers.AsNoTracking()
+                    .Where(l => ledgerIds.Contains(l.LedgerID))
+                    .ToDictionaryAsync(l => l.LedgerID)
+                : new Dictionary<int, Ledger>();
+
+            var schemeMap = allSchemes.ToDictionary(sc => sc.SettingID);
+
+            foreach (var acc in rawAccounts)
+            {
+                if (branchMap.TryGetValue(acc.BranchID, out var br)) acc.Branch = br;
+                if (customerMap.TryGetValue(acc.CustomerID, out var cust)) acc.Customer = cust;
+                if (ledgerMap.TryGetValue(acc.LedgerID, out var ldg)) acc.Ledger = ldg;
+                if (acc.SavingSchemeID.HasValue && schemeMap.TryGetValue(acc.SavingSchemeID.Value, out var sc)) acc.SavingScheme = sc;
+                foreach (var jh in acc.JointHolders)
+                {
+                    if (jh.CustomerID.HasValue && customerMap.TryGetValue(jh.CustomerID.Value, out var jhCust)) jh.Customer = jhCust;
+                }
+            }
 
             var configuredSchemeLedgerIds = allSchemes
                 .SelectMany(x => new[] { x.SavingLiabilityLedgerID ?? 0, x.LedgerID ?? 0 })
@@ -452,7 +516,7 @@ namespace Bhisi.Api.Controllers
                     AvailableBalance = availableBal,
                     s.LienAmount,
                     s.LienReason,
-                    s.Status,
+                    Status = NormalizeSavingStatus(s.Status),
                     s.NomineeName,
                     s.NomineeRelation,
                     s.NomineeAddress,
@@ -469,6 +533,20 @@ namespace Bhisi.Api.Controllers
                     }).ToList()
                 };
             }).ToList();
+
+            string effectiveSortBy = string.IsNullOrWhiteSpace(sortBy)
+                ? (ignoreSessionCutoff ? "cif" : "accountNo")
+                : sortBy.Trim();
+
+            if (string.Equals(effectiveSortBy, "cif", StringComparison.OrdinalIgnoreCase))
+            {
+                accounts = accounts
+                    .OrderBy(a => BuildNaturalCifSortKey(a.CIFNo).Empty)
+                    .ThenBy(a => BuildNaturalCifSortKey(a.CIFNo).Num)
+                    .ThenBy(a => BuildNaturalCifSortKey(a.CIFNo).Raw, StringComparer.OrdinalIgnoreCase)
+                    .ThenBy(a => a.AccountNo, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+            }
 
             return Ok(accounts);
         }

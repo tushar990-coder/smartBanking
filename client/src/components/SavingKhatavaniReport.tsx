@@ -65,7 +65,7 @@ export default function SavingKhatavaniReport() {
   const fetchData = async () => {
     try {
       const [resAccounts, resInterest, resFy] = await Promise.all([
-        axios.get('/api/SavingAccounts?ignoreSessionCutoff=true').catch(() => ({ data: [] })),
+        axios.get('/api/SavingAccounts?ignoreSessionCutoff=true&sortBy=cif').catch(() => ({ data: [] })),
         axios.get('/api/SavingSettings/Interest').catch(() => ({ data: [] })),
         axios.get('/api/FinancialYears').catch(() => ({ data: [] }))
       ]);
@@ -74,10 +74,19 @@ export default function SavingKhatavaniReport() {
       const interestData = resInterest.data || [];
       const fyData = resFy.data || [];
 
-      if (Array.isArray(fyData)) {
-        const activeFy = fyData.find((f: any) => f.isActive);
-        if (activeFy && activeFy.startDate) {
-          setFromDate(activeFy.startDate.split('T')[0]);
+      if (Array.isArray(fyData) && fyData.length > 0) {
+        const matchingFy =
+          fyData.find((f: any) => {
+            if (!f?.startDate || !f?.endDate) return false;
+            const s = String(f.startDate).split('T')[0];
+            const e = String(f.endDate).split('T')[0];
+            return businessDateStr >= s && businessDateStr <= e;
+          }) || fyData.find((f: any) => f.isActive);
+        if (matchingFy && matchingFy.startDate) {
+          const fyStart = String(matchingFy.startDate).split('T')[0];
+          if (fyStart <= businessDateStr) {
+            setFromDate(fyStart);
+          }
         }
       }
 
@@ -99,12 +108,12 @@ export default function SavingKhatavaniReport() {
         });
       }
 
-      // 2. Fallback
-      if (uniqueLedgerMap.size === 0 && Array.isArray(accData)) {
+      // 2. Always include any extra account ledgerIDs present in loaded accounts
+      if (Array.isArray(accData)) {
         accData.forEach((acc: any) => {
           const lid = acc.ledgerID || 7;
           const lname = acc.ledgerName || 'बचत ठेव';
-          if (!uniqueLedgerMap.has(lid)) {
+          if (lid > 0 && !uniqueLedgerMap.has(lid)) {
             uniqueLedgerMap.set(lid, lname);
           }
         });
@@ -174,22 +183,40 @@ export default function SavingKhatavaniReport() {
     label: l.ledgerName
   }));
 
-  const filteredAccounts = selectedLedger
+  const extractCifSortKey = (raw?: string | null): { empty: number; num: number; text: string } => {
+    const str = String(raw ?? '').trim();
+    if (!str || str === '-') return { empty: 1, num: Number.MAX_SAFE_INTEGER, text: '' };
+    const digits = str.replace(/\D/g, '');
+    return {
+      empty: 0,
+      num: digits ? Number(digits) : Number.MAX_SAFE_INTEGER,
+      text: str.toLowerCase()
+    };
+  };
+
+  const filteredAccounts = (selectedLedger
     ? accounts.filter(a => {
         const lid = a.ledgerID || 7;
         return lid.toString() === selectedLedger.value;
       })
-    : accounts;
+    : accounts
+  ).slice().sort((a, b) => {
+    const ka = extractCifSortKey(a.cifNo);
+    const kb = extractCifSortKey(b.cifNo);
+    if (ka.empty !== kb.empty) return ka.empty - kb.empty;
+    if (ka.num !== kb.num) return ka.num - kb.num;
+    return ka.text.localeCompare(kb.text) || String(a.accountNo || '').localeCompare(String(b.accountNo || ''));
+  });
 
   const accountOptions = filteredAccounts.map(a => {
     const id = a.savingAccountID || a.savingAccountId;
     const oldAcc = (a.oldAccountNo || a.legacyAccountNumber) ? ` (जुने: ${a.oldAccountNo || a.legacyAccountNumber})` : '';
-    const cif = a.cifNo ? ` [CIF: ${a.cifNo}]` : '';
+    const cif = a.cifNo ? `[${a.cifNo}] ` : '';
     const name = a.customerName || '';
     const bal = ` - शिल्लक: ₹${(a.currentBalance || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`;
     return {
       value: id ? id.toString() : '',
-      label: `${a.accountNo}${oldAcc}${cif} - ${name}${bal}`
+      label: `${cif}${a.accountNo}${oldAcc} - ${name}${bal}`
     };
   }).filter(o => o.value !== '');
 

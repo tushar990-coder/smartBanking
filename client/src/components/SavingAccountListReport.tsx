@@ -79,6 +79,7 @@ export default function SavingAccountListReport() {
 
   // Filters
   const [statusFilter, setStatusFilter] = useState<string>('Active');
+  const [sortBy, setSortBy] = useState<'cif' | 'accountNo' | 'oldAccountNo' | 'name'>('cif');
   const [searchTerm, setSearchTerm] = useState<string>('');
   const reportRef = useRef<HTMLDivElement>(null);
 
@@ -119,7 +120,7 @@ export default function SavingAccountListReport() {
   const fetchData = async () => {
     setLoading(true);
     try {
-      let url = '/api/SavingAccounts?ignoreSessionCutoff=true';
+      let url = '/api/SavingAccounts?ignoreSessionCutoff=true&sortBy=cif';
       if (selectedBranchId !== 'all') {
         url += `&branchId=${selectedBranchId}`;
       }
@@ -152,23 +153,66 @@ export default function SavingAccountListReport() {
     return acc.cifNo || acc.customer?.cifNo || '-';
   };
 
-  // Filter items
-  const filteredData = data.filter((item) => {
-    if (statusFilter === 'BelowMin') {
-      if (item.status !== 'Active' || Number(item.currentBalance ?? 0) >= Number(item.minimumBalance ?? 0)) {
+  const extractNumericKey = (raw?: string | null): { empty: number; num: number; text: string } => {
+    const str = String(raw ?? '').trim();
+    if (!str || str === '-') {
+      return { empty: 1, num: Number.MAX_SAFE_INTEGER, text: '' };
+    }
+    const digits = str.replace(/\D/g, '');
+    return {
+      empty: 0,
+      num: digits ? Number(digits) : Number.MAX_SAFE_INTEGER,
+      text: str.toLowerCase()
+    };
+  };
+
+  // Filter & sort items
+  const filteredData = data
+    .filter((item) => {
+      const normStatus = (item.status || 'Active').trim().toLowerCase();
+      if (statusFilter === 'Active') {
+        if (normStatus !== '' && normStatus !== 'active') return false;
+      } else if (statusFilter === 'BelowMin') {
+        if ((normStatus !== '' && normStatus !== 'active') || Number(item.currentBalance ?? 0) >= Number(item.minimumBalance ?? 0)) {
+          return false;
+        }
+      } else if (statusFilter === 'Closed') {
+        if (normStatus !== 'closed') return false;
+      } else if (statusFilter === 'Dormant') {
+        if (normStatus !== 'dormant') return false;
+      } else if (statusFilter !== 'सर्व' && normStatus !== statusFilter.trim().toLowerCase()) {
         return false;
       }
-    } else if (statusFilter !== 'सर्व' && item.status !== statusFilter) {
-      return false;
-    }
-    if (!searchTerm.trim()) return true;
-    const term = searchTerm.toLowerCase().trim();
-    const name = getCustomerName(item).toLowerCase();
-    const accNo = (item.accountNo || '').toLowerCase();
-    const oldAccNo = (item.oldAccountNo || item.legacyAccountNumber || '').toLowerCase();
-    const cif = getCifNo(item).toLowerCase();
-    return name.includes(term) || accNo.includes(term) || oldAccNo.includes(term) || cif.includes(term);
-  });
+      if (!searchTerm.trim()) return true;
+      const term = searchTerm.toLowerCase().trim();
+      const name = getCustomerName(item).toLowerCase();
+      const accNo = (item.accountNo || '').toLowerCase();
+      const oldAccNo = (item.oldAccountNo || item.legacyAccountNumber || '').toLowerCase();
+      const cif = getCifNo(item).toLowerCase();
+      return name.includes(term) || accNo.includes(term) || oldAccNo.includes(term) || cif.includes(term);
+    })
+    .sort((a, b) => {
+      if (sortBy === 'cif') {
+        const ka = extractNumericKey(getCifNo(a));
+        const kb = extractNumericKey(getCifNo(b));
+        if (ka.empty !== kb.empty) return ka.empty - kb.empty;
+        if (ka.num !== kb.num) return ka.num - kb.num;
+        const t = ka.text.localeCompare(kb.text);
+        if (t !== 0) return t;
+        return (a.accountNo || '').localeCompare(b.accountNo || '');
+      }
+      if (sortBy === 'oldAccountNo') {
+        const ka = extractNumericKey(a.oldAccountNo || a.legacyAccountNumber);
+        const kb = extractNumericKey(b.oldAccountNo || b.legacyAccountNumber);
+        if (ka.empty !== kb.empty) return ka.empty - kb.empty;
+        if (ka.num !== kb.num) return ka.num - kb.num;
+        return ka.text.localeCompare(kb.text) || (a.accountNo || '').localeCompare(b.accountNo || '');
+      }
+      if (sortBy === 'name') {
+        return getCustomerName(a).localeCompare(getCustomerName(b), 'mr') || (a.accountNo || '').localeCompare(b.accountNo || '');
+      }
+      return (a.accountNo || '').localeCompare(b.accountNo || '');
+    });
 
   const totalBalance = filteredData.reduce((sum, a) => sum + (a.currentBalance || 0), 0);
 
@@ -271,8 +315,23 @@ export default function SavingAccountListReport() {
             >
               <option value="Active">सक्रिय (Active)</option>
               <option value="BelowMin">किमान शिल्लकेपेक्षा कमी (Below Min. Balance)</option>
+              <option value="Dormant">सुप्त (Dormant)</option>
               <option value="Closed">बंद (Closed)</option>
               <option value="सर्व">सर्व (All)</option>
+            </select>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <label className="text-xs font-bold text-gray-600">क्रम:</label>
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as 'cif' | 'accountNo' | 'oldAccountNo' | 'name')}
+              className="text-xs border border-gray-300 rounded px-2 py-1 bg-white focus:outline-none focus:border-primary"
+            >
+              <option value="cif">CIF क्र. प्रमाणे</option>
+              <option value="accountNo">बचत खाते क्र. प्रमाणे</option>
+              <option value="oldAccountNo">जुना खाते क्र. प्रमाणे</option>
+              <option value="name">खातेदाराच्या नावाप्रमाणे</option>
             </select>
           </div>
 

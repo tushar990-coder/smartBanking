@@ -27,6 +27,8 @@ namespace Bhisi.Api.Helpers
                 {
                     int current = resolvedCache.GetOrCreate("customers_cache_ver", _ => 1);
                     resolvedCache.Set("customers_cache_ver", current + 1);
+                    int memVer = resolvedCache.GetOrCreate("members_cache_ver", _ => 1);
+                    resolvedCache.Set("members_cache_ver", memVer + 1);
                 }
             }
             catch

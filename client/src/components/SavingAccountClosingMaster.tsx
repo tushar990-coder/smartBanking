@@ -186,12 +186,12 @@ const SavingAccountClosingMaster: React.FC<SavingAccountClosingMasterProps> = ({
       }
 
       if (!fastTrackDone) {
-        const response = await axios.get(`${API_URL}/SavingAccounts`);
+        const response = await axios.get(`${API_URL}/SavingAccounts?lightweight=true`);
         const active = response.data.filter((a: any) => a.status === 'Active');
         setActiveAccounts(active);
       } else {
         // Load full dropdown list in background lazily
-        axios.get(`${API_URL}/SavingAccounts`).then(res => {
+        axios.get(`${API_URL}/SavingAccounts?lightweight=true`).then(res => {
           if (Array.isArray(res.data)) {
             const active = res.data.filter((a: any) => a.status === 'Active');
             setActiveAccounts(prev => {

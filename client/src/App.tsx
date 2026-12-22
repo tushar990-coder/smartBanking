@@ -44,39 +44,39 @@ import {
 } from './utils/themeUtils';
 import toast from 'react-hot-toast';
 import { resolveReportDocumentTitle } from './utils/reportTabTitles';
-import CustomerMaster from './components/CustomerMaster';
-import CustomerBulkEntry from './components/CustomerBulkEntry';
-import MemberMaster from './components/MemberMaster';
-import EmployeeBankDetails from './components/EmployeeBankDetails';
-import EmployerMaster from './components/EmployerMaster';
-import EmployeeDemandForm from './components/EmployeeDemandForm';
-import DemandRecoveryMaster from './components/DemandRecoveryMaster';
-import DemandSettingsMaster from './components/DemandSettingsMaster';
-import CustomerOpeningBalance from './components/CustomerOpeningBalance';
-import MemberOpeningBalance from './components/MemberOpeningBalance';
-import MemberClosure from './components/MemberClosure';
+const CustomerMaster = React.lazy(() => import('./components/CustomerMaster'));
+const CustomerBulkEntry = React.lazy(() => import('./components/CustomerBulkEntry'));
+const MemberMaster = React.lazy(() => import('./components/MemberMaster'));
+const EmployeeBankDetails = React.lazy(() => import('./components/EmployeeBankDetails'));
+const EmployerMaster = React.lazy(() => import('./components/EmployerMaster'));
+const EmployeeDemandForm = React.lazy(() => import('./components/EmployeeDemandForm'));
+const DemandRecoveryMaster = React.lazy(() => import('./components/DemandRecoveryMaster'));
+const DemandSettingsMaster = React.lazy(() => import('./components/DemandSettingsMaster'));
+const CustomerOpeningBalance = React.lazy(() => import('./components/CustomerOpeningBalance'));
+const MemberOpeningBalance = React.lazy(() => import('./components/MemberOpeningBalance'));
+const MemberClosure = React.lazy(() => import('./components/MemberClosure'));
 
-import LoanProcessMaster from './components/LoanProcessMaster';
+const LoanProcessMaster = React.lazy(() => import('./components/LoanProcessMaster'));
 const LoanCollectionMaster = React.lazy(() => import('./components/LoanCollectionMaster'));
 const LoanInterestPostingMaster = React.lazy(() => import('./components/LoanInterestPostingMaster'));
 const LoanBulkChargesMaster = React.lazy(() => import('./components/LoanBulkChargesMaster'));
 const SavingBulkTransferMaster = React.lazy(() => import('./components/SavingBulkTransferMaster'));
 
 // Voucher & Accounting Modules
-import VoucherMaster from './components/VoucherMaster';
-import VoucherPosting from './components/VoucherPosting';
-import SansthaMaster from './components/SansthaMaster';
-import VoucherMappingMaster from './components/VoucherMappingMaster';
+const VoucherMaster = React.lazy(() => import('./components/VoucherMaster'));
+const VoucherPosting = React.lazy(() => import('./components/VoucherPosting'));
+const SansthaMaster = React.lazy(() => import('./components/SansthaMaster'));
+const VoucherMappingMaster = React.lazy(() => import('./components/VoucherMappingMaster'));
 import Dashboard from './components/Dashboard';
 import SupportTicketModal from './components/SupportTicketModal';
 import BiometricSetupModal from './components/BiometricSetupModal';
 import Sidebar from './components/Sidebar';
-import LoanDashboard from './components/LoanDashboard';
-import SavingDashboard from './components/SavingDashboard';
-import FdRdDashboard from './components/FdRdDashboard';
-import PigmyDashboard from './components/PigmyDashboard';
-import SharesDashboard from './components/SharesDashboard';
-import VoucherDashboard from './components/VoucherDashboard';
+const LoanDashboard = React.lazy(() => import('./components/LoanDashboard'));
+const SavingDashboard = React.lazy(() => import('./components/SavingDashboard'));
+const FdRdDashboard = React.lazy(() => import('./components/FdRdDashboard'));
+const PigmyDashboard = React.lazy(() => import('./components/PigmyDashboard'));
+const SharesDashboard = React.lazy(() => import('./components/SharesDashboard'));
+const VoucherDashboard = React.lazy(() => import('./components/VoucherDashboard'));
 const ReportDashboard = React.lazy(() => import('./components/ReportDashboard'));
 const TrialBalance = React.lazy(() => import('./components/TrialBalance'));
 const TrialBalanceNamunaN = React.lazy(() => import('./components/TrialBalanceNamunaN'));
@@ -128,12 +128,12 @@ const BorrowingGoldUnpledgeMaster = React.lazy(() => import('./components/Borrow
 const BorrowingReports = React.lazy(() => import('./components/BorrowingReports'));
 const NpaRegister = React.lazy(() => import('./components/NpaRegister'));
 const InterestWaiverRegister = React.lazy(() => import('./components/InterestWaiverRegister'));
-import SavingAccountMaster from './components/SavingAccountMaster';
-import SavingTransactionEntry from './components/SavingTransactionEntry';
-import SavingInterestSettingMaster from './components/SavingInterestSettingMaster';
-import SavingInterestPostingMaster from './components/SavingInterestPostingMaster';
-import SavingAccountClosingMaster from './components/SavingAccountClosingMaster';
-import SavingPassbookMaster from './components/SavingPassbookMaster';
+const SavingAccountMaster = React.lazy(() => import('./components/SavingAccountMaster'));
+const SavingTransactionEntry = React.lazy(() => import('./components/SavingTransactionEntry'));
+const SavingInterestSettingMaster = React.lazy(() => import('./components/SavingInterestSettingMaster'));
+const SavingInterestPostingMaster = React.lazy(() => import('./components/SavingInterestPostingMaster'));
+const SavingAccountClosingMaster = React.lazy(() => import('./components/SavingAccountClosingMaster'));
+const SavingPassbookMaster = React.lazy(() => import('./components/SavingPassbookMaster'));
 import GlobalContextMenu from './components/GlobalContextMenu';
 const SettingsDashboard = React.lazy(() => import('./components/SettingsDashboard'));
 const OpeningBalanceDashboard = React.lazy(() => import('./components/OpeningBalanceDashboard'));
@@ -142,50 +142,50 @@ const CommitteeMaster = React.lazy(() => import('./components/CommitteeMaster'))
 const CoOpAuditComplianceMaster = React.lazy(() => import('./components/CoOpAuditComplianceMaster'));
 const SavingAccountListReport = React.lazy(() => import('./components/SavingAccountListReport'));
 const Member360Dashboard = React.lazy(() => import('./components/Member360Dashboard'));
-import ShareMaster from './components/ShareMaster';
+const ShareMaster = React.lazy(() => import('./components/ShareMaster'));
 const UserMaster = React.lazy(() => import('./components/UserMaster'));
 import NetworkStatusBanner from './components/NetworkStatusBanner';
 import LicenseGuardModal from './components/common/LicenseGuardModal';
 import CbsLoader, { CbsGlobalLoadingOverlay } from './components/common/CbsLoader';
 
-import ShareWithdrawal from './components/ShareWithdrawal';
-import ShareTransferMaster from './components/ShareTransferMaster';
+const ShareWithdrawal = React.lazy(() => import('./components/ShareWithdrawal'));
+const ShareTransferMaster = React.lazy(() => import('./components/ShareTransferMaster'));
 const AuditLogReport = React.lazy(() => import('./components/AuditLogReport'));
 const NpaConfigMaster = React.lazy(() => import('./components/NpaConfigMaster'));
 const DayEndDashboard = React.lazy(() => import('./components/DayEndDashboard'));
 const ShareCertificateReport = React.lazy(() => import('./components/ShareCertificateReport'));
-import TodaysTasksDashboard from './components/TodaysTasksDashboard';
+const TodaysTasksDashboard = React.lazy(() => import('./components/TodaysTasksDashboard'));
 import NotificationCenter from './components/NotificationCenter';
 
 
 // Fixed Deposit Module Imports
-import FdSchemeMaster from './components/FdSchemeMaster';
-import FdOpeningBalanceMigration from './components/FdOpeningBalanceMigration';
-import FdAccountOpening from './components/FdAccountOpening';
+const FdSchemeMaster = React.lazy(() => import('./components/FdSchemeMaster'));
+const FdOpeningBalanceMigration = React.lazy(() => import('./components/FdOpeningBalanceMigration'));
+const FdAccountOpening = React.lazy(() => import('./components/FdAccountOpening'));
 const FdWithdrawalMaturity = React.lazy(() => import('./components/FdWithdrawalMaturity'));
-import FdAccrualPosting from './components/FdAccrualPosting';
-import FdMisInterestPayout from './components/FdMisInterestPayout';
+const FdAccrualPosting = React.lazy(() => import('./components/FdAccrualPosting'));
+const FdMisInterestPayout = React.lazy(() => import('./components/FdMisInterestPayout'));
 const FdReports = React.lazy(() => import('./components/FdReports'));
 
 // Recurring Deposit Module Imports
-import RdSchemeMaster from './components/RdSchemeMaster';
-import RdOpeningBalanceMigration from './components/RdOpeningBalanceMigration';
-import RdAccountOpening from './components/RdAccountOpening';
-import RdInstallmentCollection from './components/RdInstallmentCollection';
-import RdWithdrawalMaturity from './components/RdWithdrawalMaturity';
-import RdAccrualPosting from './components/RdAccrualPosting';
+const RdSchemeMaster = React.lazy(() => import('./components/RdSchemeMaster'));
+const RdOpeningBalanceMigration = React.lazy(() => import('./components/RdOpeningBalanceMigration'));
+const RdAccountOpening = React.lazy(() => import('./components/RdAccountOpening'));
+const RdInstallmentCollection = React.lazy(() => import('./components/RdInstallmentCollection'));
+const RdWithdrawalMaturity = React.lazy(() => import('./components/RdWithdrawalMaturity'));
+const RdAccrualPosting = React.lazy(() => import('./components/RdAccrualPosting'));
 const RdReports = React.lazy(() => import('./components/RdReports'));
-import RdDashboard from './components/RdDashboard';
+const RdDashboard = React.lazy(() => import('./components/RdDashboard'));
 
 // Pigmy Deposit Module Imports
-import PigmySchemeMaster from './components/PigmySchemeMaster';
-import PigmyAgentMaster from './components/PigmyAgentMaster';
-import PigmyAccountOpening from './components/PigmyAccountOpening';
-import PigmyCollectionMaster from './components/PigmyCollectionMaster';
-import AgentDayBookMaster from './components/AgentDayBookMaster';
-import AgentCommissionMaster from './components/AgentCommissionMaster';
-import PigmyInterestPosting from './components/PigmyInterestPosting';
-import PigmyClosureMaster from './components/PigmyClosureMaster';
+const PigmySchemeMaster = React.lazy(() => import('./components/PigmySchemeMaster'));
+const PigmyAgentMaster = React.lazy(() => import('./components/PigmyAgentMaster'));
+const PigmyAccountOpening = React.lazy(() => import('./components/PigmyAccountOpening'));
+const PigmyCollectionMaster = React.lazy(() => import('./components/PigmyCollectionMaster'));
+const AgentDayBookMaster = React.lazy(() => import('./components/AgentDayBookMaster'));
+const AgentCommissionMaster = React.lazy(() => import('./components/AgentCommissionMaster'));
+const PigmyInterestPosting = React.lazy(() => import('./components/PigmyInterestPosting'));
+const PigmyClosureMaster = React.lazy(() => import('./components/PigmyClosureMaster'));
 const PigmyReports = React.lazy(() => import('./components/PigmyReports'));
 
 // Investment Module Imports
@@ -231,9 +231,9 @@ const LegalRecoveryMappingMaster = React.lazy(() => import('./components/LegalRe
 const InterestCalculator = React.lazy(() => import('./components/InterestCalculator'));
 
 // Cash Management & Cashier Window Imports
-import CashierDashboard from './components/CashierDashboard';
-import CashAllocation from './components/CashAllocation';
-import CashDenominationEntry from './components/CashDenominationEntry';
+const CashierDashboard = React.lazy(() => import('./components/CashierDashboard'));
+const CashAllocation = React.lazy(() => import('./components/CashAllocation'));
+const CashDenominationEntry = React.lazy(() => import('./components/CashDenominationEntry'));
 
 import axios from 'axios';
 import { useAuth } from './context/AuthContext';

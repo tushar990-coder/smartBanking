@@ -550,7 +550,7 @@ export default function RdWithdrawalMaturity({
       }
 
       if (!fastTrackDone) {
-        const res = await axios.get('/api/RdAccounts');
+        const res = await axios.get('/api/RdAccounts?lightweight=true');
         const active = (res.data || []).filter((a: any) => a.status === 'Active' || a.status === 'Matured');
         setAccounts(active);
 

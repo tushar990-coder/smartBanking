@@ -411,6 +411,8 @@ namespace Bhisi.Api.Controllers
             int? resolvedBranch = User.ResolveOptionalBranchId(branchId);
 
             var loansQuery = _context.LoanAccounts
+                .AsNoTracking()
+                .AsSplitQuery()
                 .Include(l => l.Customer)
                 .Include(l => l.Member)
                     .ThenInclude(m => m!.Customer)
@@ -636,6 +638,7 @@ namespace Bhisi.Api.Controllers
 
             var query = _context.SansthaBorrowings
                 .AsNoTracking()
+                .AsSplitQuery()
                 .Include(b => b.Branch)
                 .Include(b => b.BorrowingLiabilityLedger)
                 .Include(b => b.InterestExpenseLedger)
@@ -1366,6 +1369,7 @@ namespace Bhisi.Api.Controllers
 
             var borrowingsQuery = _context.SansthaBorrowings
                 .AsNoTracking()
+                .AsSplitQuery()
                 .Include(b => b.BorrowingLiabilityLedger)
                 .Include(b => b.Disbursements)
                     .ThenInclude(d => d.Voucher)
@@ -1958,6 +1962,7 @@ namespace Bhisi.Api.Controllers
         {
             var borrowing = await _context.SansthaBorrowings
                 .AsNoTracking()
+                .AsSplitQuery()
                 .Include(b => b.Disbursements)
                     .ThenInclude(d => d.Voucher)
                 .Include(b => b.InstallmentSchedules)
@@ -2366,6 +2371,7 @@ namespace Bhisi.Api.Controllers
 
             var query = _context.SansthaBorrowings
                 .AsNoTracking()
+                .AsSplitQuery()
                 .Include(b => b.Disbursements)
                     .ThenInclude(d => d.Voucher)
                 .Include(b => b.InstallmentSchedules)
@@ -2466,6 +2472,7 @@ namespace Bhisi.Api.Controllers
         {
             var b = await _context.SansthaBorrowings
                 .AsNoTracking()
+                .AsSplitQuery()
                 .Include(x => x.Branch)
                 .Include(x => x.BorrowingLiabilityLedger)
                 .Include(x => x.InterestExpenseLedger)
@@ -2737,6 +2744,7 @@ namespace Bhisi.Api.Controllers
         {
             var voucher = await _context.Vouchers
                 .AsNoTracking()
+                .AsSplitQuery()
                 .Include(v => v.VoucherDetails)
                     .ThenInclude(vd => vd.Ledger)
                 .FirstOrDefaultAsync(v => v.VoucherID == voucherId);
@@ -2755,6 +2763,7 @@ namespace Bhisi.Api.Controllers
             {
                 var linkedPledges = await _context.SansthaBorrowingGoldPledges
                     .AsNoTracking()
+                    .AsSplitQuery()
                     .Include(p => p.GoldCustody)
                     .Include(p => p.LoanAccount)
                         .ThenInclude(l => l!.Customer)

@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Hosting;
 using Microsoft.IdentityModel.Tokens;
 using System.IdentityModel.Tokens.Jwt;
@@ -25,19 +26,22 @@ namespace Bhisi.Api.Controllers
         private readonly IJwtTokenService _tokenService;
         private readonly IWebHostEnvironment? _env;
         private readonly IWebAuthnService _webAuthnService;
+        private readonly IMemoryCache? _cache;
 
         public AuthController(
             AppDbContext context,
             IConfiguration configuration,
             IJwtTokenService? tokenService = null,
             IWebHostEnvironment? env = null,
-            IWebAuthnService? webAuthnService = null)
+            IWebAuthnService? webAuthnService = null,
+            IMemoryCache? cache = null)
         {
             _context = context;
             _configuration = configuration;
             _tokenService = tokenService ?? new JwtTokenService(configuration);
             _env = env;
             _webAuthnService = webAuthnService ?? new WebAuthnService();
+            _cache = cache;
         }
 
         [AllowAnonymous]
@@ -137,6 +141,7 @@ namespace Bhisi.Api.Controllers
                                 agent.IsLocked = true;
                             }
                             await _context.SaveChangesAsync();
+                            AuthSessionCacheHelper.InvalidateAgent(_cache, agent.PigmyAgentID);
                             return Unauthorized(agent.IsLocked
                                 ? "अनेक चुकीच्या प्रयत्नांमुळे एजंट खाते लॉक झाले आहे. कृपया शाखेशी संपर्क साधा."
                                 : "Invalid agent mobile number or password.");
@@ -187,6 +192,7 @@ namespace Bhisi.Api.Controllers
                         agent.IsLocked = false;
                         agent.ActiveSessionToken = jwtAgent;
                         await _context.SaveChangesAsync();
+                        AuthSessionCacheHelper.InvalidateAgent(_cache, agent.PigmyAgentID);
 
                         return Ok(new LoginResponseDto
                         {
@@ -249,6 +255,7 @@ namespace Bhisi.Api.Controllers
                     user.IsLocked = true;
                 }
                 await _context.SaveChangesAsync();
+                AuthSessionCacheHelper.InvalidateUser(_cache, user.UserID);
                 
                 await LogAudit(user.UserID, user.IsLocked ? "Failed - Account Locked" : "Failed - Incorrect Password");
 
@@ -264,6 +271,7 @@ namespace Bhisi.Api.Controllers
             user.FailedLoginAttempts = 0;
             user.LastLoginDate = DateTime.Now;
             await _context.SaveChangesAsync();
+            AuthSessionCacheHelper.InvalidateUser(_cache, user.UserID);
 
             return await CompleteStaffLoginAsync(user, request.BranchID, request.FinancialYearID, request.BusinessDate, "Success");
             }
@@ -565,6 +573,7 @@ namespace Bhisi.Api.Controllers
                 });
 
                 await _context.SaveChangesAsync();
+                AuthSessionCacheHelper.InvalidateUser(_cache, user.UserID);
 
                 return Ok(new SwitchBranchResponseDto
                 {
@@ -736,6 +745,7 @@ namespace Bhisi.Api.Controllers
             customer.IsPortalLocked = false;
             customer.PortalSessionToken = null;
             await _context.SaveChangesAsync();
+            AuthSessionCacheHelper.InvalidateCustomer(_cache, customer.CustomerID);
 
             return Ok(new { message = $"खातेदार '{customer.FullName}' साठी तात्पुरता mPIN यशस्वीरीत्या सेट केला आहे." });
         }
@@ -764,6 +774,7 @@ namespace Bhisi.Api.Controllers
             customer.IsPortalLocked = false;
             customer.PortalSessionToken = jwt;
             await _context.SaveChangesAsync();
+            AuthSessionCacheHelper.InvalidateCustomer(_cache, customer.CustomerID);
 
             return Ok(new LoginResponseDto
             {
@@ -946,6 +957,7 @@ namespace Bhisi.Api.Controllers
 
             user.ActiveSessionToken = jwt;
             await _context.SaveChangesAsync();
+            AuthSessionCacheHelper.InvalidateUser(_cache, user.UserID);
 
             await LogAudit(user.UserID, auditStatus);
 

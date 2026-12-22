@@ -25,6 +25,7 @@ namespace Bhisi.Api.Controllers
         public async Task<ActionResult<IEnumerable<PigmyCommissionSetting>>> GetSettings()
         {
             return await _context.PigmyCommissionSettings
+                .AsNoTracking()
                 .Include(s => s.Agent)
                 .OrderByDescending(s => s.SettingId)
                 .ToListAsync();
@@ -89,6 +90,7 @@ namespace Bhisi.Api.Controllers
             [FromQuery] string? productType)
         {
             var query = _context.PigmyAgentCommissions
+                .AsNoTracking()
                 .Include(c => c.Agent)
                 .Where(c => c.Status == "PENDING")
                 .AsQueryable();
@@ -121,6 +123,7 @@ namespace Bhisi.Api.Controllers
             [FromQuery] string? productType)
         {
             var query = _context.PigmyAgentCommissions
+                .AsNoTracking()
                 .Include(c => c.Agent)
                 .Include(c => c.Voucher)
                 .Where(c => c.Status == "PAID")

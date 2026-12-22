@@ -175,7 +175,7 @@ export default function CustomerLegalTracker({
   embedded = false,
   onNavigateTab,
 }: CustomerLegalTrackerProps) {
-  const [customers, setCustomers] = useState<CustomerItem[]>(() => getCachedMasterArray<CustomerItem>('/api/Customers'));
+  const [customers, setCustomers] = useState<CustomerItem[]>(() => getCachedMasterArray<CustomerItem>('/api/Customers?lightweight=true'));
   const [selectedCustomerId, setSelectedCustomerId] = useState<number>(() => {
     if (initialCustomerId && initialCustomerId > 0) return initialCustomerId;
     const sp = new URLSearchParams(window.location.search);
@@ -198,7 +198,7 @@ export default function CustomerLegalTracker({
     const loadMaster = async () => {
       try {
         const [custRes, sanRes] = await Promise.all([
-          axios.get('/api/Customers'),
+          axios.get('/api/Customers?lightweight=true'),
           axios.get('/api/SansthaDetails'),
         ]);
         const list = Array.isArray(custRes.data) ? custRes.data : [];

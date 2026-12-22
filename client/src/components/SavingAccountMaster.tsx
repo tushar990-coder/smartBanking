@@ -104,7 +104,7 @@ const buildSavingSchemeLedgers = (iSettings: any[], allLedgersList: Ledger[] = [
 const SavingAccountMaster: React.FC = () => {
   const { user } = useAuth();
   const [accounts, setAccounts] = useState<SavingAccount[]>(() => getCachedMasterData<SavingAccount[]>('/api/SavingAccounts') || []);
-  const [customers, setCustomers] = useState<Customer[]>(() => getCachedMasterData<Customer[]>('/api/Customers') || []);
+  const [customers, setCustomers] = useState<Customer[]>(() => getCachedMasterData<Customer[]>('/api/Customers?lightweight=true') || []);
   const [allGlLedgers, setAllGlLedgers] = useState<Ledger[]>(() => getCachedMasterData<Ledger[]>('/api/Ledgers') || []);
   const [interestSettings, setInterestSettings] = useState<any[]>(() => getCachedMasterData<any[]>('/api/SavingSettings/Interest') || []);
   const [ledgers, setLedgers] = useState<Ledger[]>(() =>
@@ -314,7 +314,7 @@ const SavingAccountMaster: React.FC = () => {
 
   const fetchCustomers = async (signal?: AbortSignal) => {
     try {
-      const response = await axios.get(`${API_URL}/Customers`, { signal });
+      const response = await axios.get(`${API_URL}/Customers?lightweight=true`, { signal });
       if (!isMountedRef.current || signal?.aborted) return;
       setCustomers(response.data);
     } catch (err) {

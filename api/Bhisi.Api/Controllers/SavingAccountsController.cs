@@ -19,6 +19,7 @@ namespace Bhisi.Api.Controllers
     public class SavingAccountsController : ControllerBase
     {
         private readonly AppDbContext _context;
+        private static DateTime _lastSavingLedgerAutoRepairUtc = DateTime.MinValue;
 
         public SavingAccountsController(AppDbContext context)
         {
@@ -282,7 +283,8 @@ namespace Bhisi.Api.Controllers
             [FromQuery] int? customerId = null,
             [FromQuery] string? search = null,
             [FromQuery] bool ignoreSessionCutoff = false,
-            [FromQuery] string? sortBy = null)
+            [FromQuery] string? sortBy = null,
+            [FromQuery] bool lightweight = false)
         {
             branchId = User.ResolveOptionalBranchId(branchId);
             var sessionDate = ignoreSessionCutoff ? null : User.GetSessionBusinessDate(Request);
@@ -337,10 +339,12 @@ namespace Bhisi.Api.Controllers
 
             // Load SavingAccountMasters without required-FK INNER JOIN Includes so legacy rows
             // (e.g. BranchID = 0 or missing Customer/Ledger navigation rows) are never silently dropped.
-            var rawAccounts = await query
-                .AsSplitQuery()
-                .Include(s => s.JointHolders)
-                .ToListAsync();
+            var rawAccounts = lightweight
+                ? await query.ToListAsync()
+                : await query
+                    .AsSplitQuery()
+                    .Include(s => s.JointHolders)
+                    .ToListAsync();
 
             var branchIds = rawAccounts.Select(a => a.BranchID).Where(id => id > 0).Distinct().ToList();
             var branchMap = branchIds.Count > 0
@@ -350,13 +354,28 @@ namespace Bhisi.Api.Controllers
                 : new Dictionary<int, Branch>();
 
             var customerIds = rawAccounts.Select(a => a.CustomerID)
-                .Concat(rawAccounts.SelectMany(a => a.JointHolders.Where(jh => jh.CustomerID.HasValue).Select(jh => jh.CustomerID!.Value)))
+                .Concat(lightweight ? Enumerable.Empty<int>() : rawAccounts.SelectMany(a => a.JointHolders.Where(jh => jh.CustomerID.HasValue).Select(jh => jh.CustomerID!.Value)))
                 .Where(id => id > 0)
                 .Distinct()
                 .ToList();
             var customerMap = customerIds.Count > 0
                 ? await _context.Customers.AsNoTracking()
                     .Where(c => customerIds.Contains(c.CustomerID))
+                    .Select(c => new Customer
+                    {
+                        CustomerID = c.CustomerID,
+                        BranchID = c.BranchID,
+                        CIFNo = c.CIFNo,
+                        FirstName = c.FirstName,
+                        MiddleName = c.MiddleName,
+                        LastName = c.LastName,
+                        FirstNameEng = c.FirstNameEng,
+                        MiddleNameEng = c.MiddleNameEng,
+                        LastNameEng = c.LastNameEng,
+                        MobileNo = c.MobileNo,
+                        AadhaarNo = c.AadhaarNo,
+                        PANNo = c.PANNo
+                    })
                     .ToDictionaryAsync(c => c.CustomerID)
                 : new Dictionary<int, Customer>();
 
@@ -386,8 +405,13 @@ namespace Bhisi.Api.Controllers
                 .Where(id => id > 0)
                 .ToHashSet();
 
-            if (!sessionCutoffEnd.HasValue && configuredSchemeLedgerIds.Count > 0 && rawAccounts.Any(a => !configuredSchemeLedgerIds.Contains(a.LedgerID)))
+            if (!lightweight &&
+                !sessionCutoffEnd.HasValue &&
+                configuredSchemeLedgerIds.Count > 0 &&
+                (DateTime.UtcNow - _lastSavingLedgerAutoRepairUtc).TotalMinutes >= 15 &&
+                rawAccounts.Any(a => !configuredSchemeLedgerIds.Contains(a.LedgerID)))
             {
+                _lastSavingLedgerAutoRepairUtc = DateTime.UtcNow;
                 var defaultScheme = allSchemes.FirstOrDefault(x => (x.SavingLiabilityLedgerID ?? x.LedgerID ?? 0) > 0);
                 int defaultSchemeLedgerId = defaultScheme?.SavingLiabilityLedgerID ?? defaultScheme?.LedgerID ?? 0;
                 int? defaultSchemeId = defaultScheme?.SettingID;

@@ -79,7 +79,7 @@ const MemberClosure: React.FC = () => {
         loadClosureInfo(targetMemId);
       }
 
-      const res = await fetch('/api/Members');
+      const res = await fetch('/api/Members?lightweight=true');
       if (res.ok) {
         const data = await res.json();
         // Show active members

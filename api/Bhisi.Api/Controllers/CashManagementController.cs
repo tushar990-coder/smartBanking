@@ -437,6 +437,8 @@ namespace Bhisi.Api.Controllers
             int targetBranchId = GetEffectiveBranchId(branchId);
 
             var query = _context.CashAllocations
+                .AsNoTracking()
+                .AsSplitQuery()
                 .Include(a => a.FromCashier)
                 .Include(a => a.ToCashier)
                 .Include(a => a.Branch)

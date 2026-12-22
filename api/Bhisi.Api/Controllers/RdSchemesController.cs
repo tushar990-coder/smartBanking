@@ -28,6 +28,7 @@ namespace Bhisi.Api.Controllers
         public async Task<ActionResult<IEnumerable<RdScheme>>> GetRdSchemes([FromQuery] int? branchId, [FromQuery] bool includeAll = false)
         {
             var query = _context.RdSchemes
+                .AsNoTracking()
                 .Include(s => s.Branch)
                 .Include(s => s.RdLiabilityLedger)
                 .Include(s => s.InterestExpenseLedger)
@@ -66,6 +67,7 @@ namespace Bhisi.Api.Controllers
         public async Task<ActionResult<RdScheme>> GetRdScheme(int id)
         {
             var rdScheme = await _context.RdSchemes
+                .AsNoTracking()
                 .Include(s => s.Branch)
                 .Include(s => s.RdLiabilityLedger)
                 .Include(s => s.InterestExpenseLedger)
@@ -84,7 +86,10 @@ namespace Bhisi.Api.Controllers
         [HttpGet("NextCode")]
         public async Task<ActionResult<object>> GetNextSchemeCode()
         {
-            var schemes = await _context.RdSchemes.ToListAsync();
+            var schemes = await _context.RdSchemes
+                .AsNoTracking()
+                .Select(s => new { s.SchemeCodeNumeric, s.SchemeCode })
+                .ToListAsync();
             int maxNum = 500;
             foreach (var s in schemes)
             {

@@ -602,6 +602,7 @@ namespace Bhisi.Api.Controllers
 
             var query = _context.InvestmentAccounts
                 .AsNoTracking()
+                .AsSplitQuery()
                 .Include(a => a.InvestmentInstitution)
                 .Include(a => a.InvestmentScheme)
                 .Include(a => a.Branch)
@@ -720,6 +721,7 @@ namespace Bhisi.Api.Controllers
             var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
             var a = await _context.InvestmentAccounts
                 .AsNoTracking()
+                .AsSplitQuery()
                 .Include(x => x.InvestmentInstitution)
                 .Include(x => x.InvestmentScheme)
                 .Include(x => x.Branch)
@@ -3229,6 +3231,7 @@ namespace Bhisi.Api.Controllers
 
             var query = _context.InvestmentInterestAccruals
                 .AsNoTracking()
+                .AsSplitQuery()
                 .Include(a => a.Branch)
                 .Include(a => a.Voucher)
                 .Include(a => a.InvestmentAccount)
@@ -3281,6 +3284,7 @@ namespace Bhisi.Api.Controllers
 
             var query = _context.InvestmentInterestReceipts
                 .AsNoTracking()
+                .AsSplitQuery()
                 .Include(r => r.Branch)
                 .Include(r => r.Voucher)
                 .Include(r => r.InvestmentAccount)

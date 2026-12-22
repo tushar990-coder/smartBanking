@@ -327,7 +327,7 @@ const LockerAllotmentMaster: React.FC<LockerAllotmentMasterProps> = ({ initialLo
 
   const fetchMembers = async () => {
     try {
-      const res = await fetch('/api/Members');
+      const res = await fetch('/api/Members?lightweight=true');
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data)) setMembers(data);
@@ -351,7 +351,7 @@ const LockerAllotmentMaster: React.FC<LockerAllotmentMasterProps> = ({ initialLo
 
   const fetchSavingAccounts = async (mId?: string) => {
     try {
-      const res = await fetch('/api/SavingAccounts');
+      const res = await fetch('/api/SavingAccounts?lightweight=true');
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data)) setSavingAccounts(data);

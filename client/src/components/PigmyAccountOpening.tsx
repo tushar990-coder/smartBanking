@@ -44,7 +44,7 @@ interface Branch {
 }
 
 export default function PigmyAccountOpening() {
-  const [customers, setCustomers] = useState<any[]>(() => getCachedMasterData<any[]>('/api/Customers') || []);
+  const [customers, setCustomers] = useState<any[]>(() => getCachedMasterData<any[]>('/api/Customers?lightweight=true') || []);
   const [branches, setBranches] = useState<Branch[]>(() => getCachedMasterData<Branch[]>('/api/Branches') || []);
   const [schemes, setSchemes] = useState<any[]>(() =>
     filterSchemesForBranch(getCachedMasterData<any[]>('/api/PigmySchemes') || [], Number(localStorage.getItem('globalBranchId')) || 0)
@@ -52,7 +52,7 @@ export default function PigmyAccountOpening() {
   const [agents, setAgents] = useState<any[]>(() => getCachedMasterData<any[]>('/api/PigmyAgents') || []);
   
   // Saved Pigmy Accounts State
-  const [savedAccounts, setSavedAccounts] = useState<any[]>(() => getCachedMasterData<any[]>('/api/PigmyAccounts') || []);
+  const [savedAccounts, setSavedAccounts] = useState<any[]>(() => getCachedMasterData<any[]>('/api/PigmyAccounts?lightweight=true') || []);
   const [loadingAccounts, setLoadingAccounts] = useState<boolean>(false);
   const [searchTerm, setSearchTerm] = useState<string>('');
 
@@ -246,7 +246,7 @@ export default function PigmyAccountOpening() {
 
       setTimeout(async () => {
         try {
-          const customersRes = await api.get('/api/Customers');
+          const customersRes = await api.get('/api/Customers?lightweight=true');
           if (customersRes.data) {
             setCustomers(customersRes.data);
             if (customerIdStr) {
@@ -271,7 +271,7 @@ export default function PigmyAccountOpening() {
   const fetchSavedAccounts = async () => {
     setLoadingAccounts(true);
     try {
-      const res = await api.get('/api/PigmyAccounts');
+      const res = await api.get('/api/PigmyAccounts?lightweight=true');
       if (res.data) {
         setSavedAccounts(res.data || []);
       }

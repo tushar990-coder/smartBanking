@@ -111,6 +111,7 @@ namespace Bhisi.Api.Controllers
             // Inspect existing accounts to find the maximum assigned sequence number in this branch
             int maxExistingSeq = 0;
             var existingAccNos = await _context.RdAccounts
+                .AsNoTracking()
                 .Where(s => s.BranchID == branchId)
                 .Select(s => s.AccountNo)
                 .ToListAsync();
@@ -237,7 +238,7 @@ namespace Bhisi.Api.Controllers
 
         // GET: api/RdAccounts
         [HttpGet]
-        public async Task<ActionResult<IEnumerable<object>>> GetRdAccounts([FromQuery] int? branchId, [FromQuery] int? customerId = null, [FromQuery] int? memberId = null, [FromQuery] int? schemeId = null, [FromQuery] bool ignoreSessionCutoff = false)
+        public async Task<ActionResult<IEnumerable<object>>> GetRdAccounts([FromQuery] int? branchId, [FromQuery] int? customerId = null, [FromQuery] int? memberId = null, [FromQuery] int? schemeId = null, [FromQuery] bool ignoreSessionCutoff = false, [FromQuery] bool lightweight = false)
         {
             var sessionDate = ignoreSessionCutoff ? null : User.GetSessionBusinessDate(Request);
             var sessionCutoffEnd = ignoreSessionCutoff ? (DateTime?)Helpers.UserContextExtensions.ResolveRealTodayCutoffEnd() : User.ResolveSessionCutoffEnd(Request);
@@ -331,7 +332,7 @@ namespace Bhisi.Api.Controllers
             // Reconstruct immutable baseline OpeningBalance (supports mid-year e.g. 30/06/2025, 31/03/2026, 31/03/2027)
             // for legacy RD accounts so post-opening installments never mutate displayed Opening Balances.
             var legacyIds = accounts.Where(a => a.IsLegacyAccount).Select(a => a.RdAccountID).ToList();
-            var legacyOpeningMap = legacyIds.Count > 0
+            var legacyOpeningMap = !lightweight && legacyIds.Count > 0
                 ? await Helpers.RdDepositQueryHelper.GetLegacyMigrationOpeningMapAsync(_context, branchId, legacyIds)
                 : new Dictionary<int, Helpers.RdLegacyOpeningItem>();
 

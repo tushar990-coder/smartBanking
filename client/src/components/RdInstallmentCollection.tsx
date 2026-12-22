@@ -107,7 +107,7 @@ export default function RdInstallmentCollection({
   const [rejectReason, setRejectReason] = useState<string>('');
 
   const [accounts, setAccounts] = useState<RdAccount[]>(() =>
-    (getCachedMasterData<RdAccount[]>('/api/RdAccounts') || []).filter(
+    (getCachedMasterData<RdAccount[]>('/api/RdAccounts?lightweight=true') || []).filter(
       (a: any) => a.status === 'Active' || a.status === 'Matured'
     )
   );
@@ -612,7 +612,7 @@ export default function RdInstallmentCollection({
       }
 
       // Background loading of full accounts list for dropdown searches
-      axios.get('/api/RdAccounts').then(res => {
+      axios.get('/api/RdAccounts?lightweight=true').then(res => {
         const active: RdAccount[] = (res.data || []).filter((a: any) => a.status === 'Active' || a.status === 'Matured');
         setAccounts(prev => {
           if (prev.length > 0 && fastTrackDone) {

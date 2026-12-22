@@ -355,6 +355,7 @@ namespace Bhisi.Api.Controllers
             var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
             var query = _context.ShareAccounts
                 .AsNoTracking()
+                .AsSplitQuery()
                 .Include(s => s.Member)
                     .ThenInclude(m => m!.Customer)
                 .Include(s => s.Customer)
@@ -1124,6 +1125,8 @@ namespace Bhisi.Api.Controllers
                 }
 
                 var accounts = await _context.ShareAccounts
+                    .AsNoTracking()
+                    .AsSplitQuery()
                     .Include(s => s.Member)
                         .ThenInclude(m => m!.Customer)
                     .Include(s => s.Customer)
@@ -3441,6 +3444,8 @@ namespace Bhisi.Api.Controllers
         {
             var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
             var baseQuery = _context.ShareTransactions
+                .AsNoTracking()
+                .AsSplitQuery()
                 .Include(t => t.ShareAccount)
                     .ThenInclude(s => s!.Member)
                         .ThenInclude(m => m!.Customer)
@@ -3689,6 +3694,8 @@ namespace Bhisi.Api.Controllers
         {
             var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
             var account = await _context.ShareAccounts
+                .AsNoTracking()
+                .AsSplitQuery()
                 .Include(s => s.Customer)
                 .Include(s => s.Member)
                 .FirstOrDefaultAsync(s => s.MemberId == memberId);
@@ -3743,6 +3750,8 @@ namespace Bhisi.Api.Controllers
         {
             toDate = Helpers.UserContextExtensions.ResolveReportUpperBoundToday(toDate);
             var query = _context.ShareTransactions
+                .AsNoTracking()
+                .AsSplitQuery()
                 .Include(t => t.ShareAccount)
                     .ThenInclude(s => s!.Member)
                         .ThenInclude(m => m!.Customer)
@@ -4083,6 +4092,8 @@ namespace Bhisi.Api.Controllers
         public async Task<IActionResult> GetByVoucher(int voucherId)
         {
             var voucher = await _context.Vouchers
+                .AsNoTracking()
+                .AsSplitQuery()
                 .Include(v => v.VoucherDetails)
                     .ThenInclude(vd => vd.Ledger)
                 .FirstOrDefaultAsync(v => v.VoucherID == voucherId);
@@ -4093,6 +4104,8 @@ namespace Bhisi.Api.Controllers
             }
 
             var txns = await _context.ShareTransactions
+                .AsNoTracking()
+                .AsSplitQuery()
                 .Include(t => t.ShareAccount)
                     .ThenInclude(s => s!.Member)
                         .ThenInclude(m => m!.Customer)

@@ -6,16 +6,22 @@ let nextRequestId = 1;
 
 const SILENT_URL_PATTERNS: RegExp[] = [
   /\/api\/license\//i,
-  /\/api\/notifications(\/|\?|$)/i,
+  /\/api\/notifications?(\/|\?|$)/i,
   /\/api\/systemupdate\/current-version/i,
   /\/version\.json/i,
   /\/lookup(\/|\?|$)/i,
   /\/next-account-no(\/|\?|$)/i,
+  /\/next-number(\/|\?|$)/i,
   /\/nextcode(\/|\?|$)/i,
   /\/nextshareconfig(\/|\?|$)/i,
   /\/next-voucher-no(\/|\?|$)/i,
   /\/next-receipt-no(\/|\?|$)/i,
   /\/check-duplicate/i,
+  /\/check-legacy/i,
+  /\/saving-control-ledgers(\/|\?|$)/i,
+  /\/loan-charge-ledgers(\/|\?|$)/i,
+  /\/lock-status(\/|\?|$)/i,
+  /\/module-counts(\/|\?|$)/i,
   /\/health(\/|\?|$)/i,
 ];
 

@@ -95,7 +95,7 @@ const FdAccountOpening: React.FC<FdAccountOpeningProps> = ({
 
   const [view, setView] = useState<'form' | 'list'>('form');
   const [customers, setCustomers] = useState<any[]>(() => {
-    const c = getCachedMasterData('/api/Customers');
+    const c = getCachedMasterData('/api/Customers?lightweight=true');
     return Array.isArray(c) ? c : [];
   });
   const [schemes, setSchemes] = useState<FdScheme[]>(() => {
@@ -962,7 +962,7 @@ const FdAccountOpening: React.FC<FdAccountOpeningProps> = ({
       }
 
       // Full customers list loads in background asynchronously
-      api.get('/Customers').then(response => {
+      api.get('/Customers?lightweight=true').then(response => {
         const raw = response.data;
         const allCusts = Array.isArray(raw) ? raw : (Array.isArray(raw?.value) ? raw.value : (Array.isArray(raw?.data) ? raw.data : []));
         setCustomers(allCusts);

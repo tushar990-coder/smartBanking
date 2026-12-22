@@ -67,7 +67,7 @@ export default function MemberOpeningBalanceForm() {
 
   const fetchMembers = async () => {
     try {
-      const response = await fetch('/api/Members');
+      const response = await fetch('/api/Members?lightweight=true');
       if (response.ok) {
         const data = await response.json();
         setMembers(data);

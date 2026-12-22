@@ -206,7 +206,7 @@ const ShareWithdrawal: React.FC<ShareWithdrawalProps> = ({ onNavigate, voucherId
         loadShareAccount(targetStr);
       }
 
-      const res = await fetch('/api/Members');
+      const res = await fetch('/api/Members?lightweight=true');
       if (res.ok) {
         const data = await res.json();
         setMembers(data);

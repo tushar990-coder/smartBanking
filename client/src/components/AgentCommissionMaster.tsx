@@ -205,7 +205,7 @@ export default function AgentCommissionMaster() {
 
   const fetchSavingAccounts = async () => {
     try {
-      const res = await axios.get('/api/SavingAccounts');
+      const res = await axios.get('/api/SavingAccounts?lightweight=true');
       setSavingAccounts(res.data || []);
     } catch (err) {
       console.error(err);

@@ -1,5 +1,8 @@
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
+using System.IO.Compression;
 using System.Threading.RateLimiting;
 using Bhisi.Api.Data;
 using Bhisi.Api.Helpers;
@@ -60,6 +63,27 @@ try
     builder.Services.AddEndpointsApiExplorer();
     builder.Services.AddSwaggerGen();
     builder.Services.AddMemoryCache();
+    builder.Services.AddResponseCompression(options =>
+    {
+        options.EnableForHttps = true;
+        options.Providers.Add<BrotliCompressionProvider>();
+        options.Providers.Add<GzipCompressionProvider>();
+        options.MimeTypes = ResponseCompressionDefaults.MimeTypes.Concat(new[]
+        {
+            "application/json",
+            "application/javascript",
+            "text/css",
+            "image/svg+xml"
+        });
+    });
+    builder.Services.Configure<BrotliCompressionProviderOptions>(options =>
+    {
+        options.Level = CompressionLevel.Fastest;
+    });
+    builder.Services.Configure<GzipCompressionProviderOptions>(options =>
+    {
+        options.Level = CompressionLevel.Fastest;
+    });
     builder.Services.AddRateLimiter(options =>
     {
         options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
@@ -117,6 +141,7 @@ try
                     : null;
 
                 var db = context.HttpContext.RequestServices.GetRequiredService<AppDbContext>();
+                var authCache = context.HttpContext.RequestServices.GetService<IMemoryCache>();
                 string role = principal.GetUserRole();
 
                 if (string.Equals(role, "AGENT", StringComparison.OrdinalIgnoreCase))
@@ -130,16 +155,22 @@ try
                         return;
                     }
 
-                    var dbAgent = await db.PigmyAgents.AsNoTracking()
-                        .Where(a => a.PigmyAgentID == aid)
-                        .Select(a => new
+                    string agentCacheKey = AuthSessionCacheHelper.AgentKey(aid);
+                    if (authCache == null || !authCache.TryGetValue(agentCacheKey, out CachedAgentAuthState? dbAgent) || dbAgent == null)
+                    {
+                        dbAgent = await db.PigmyAgents.AsNoTracking()
+                            .Where(a => a.PigmyAgentID == aid)
+                            .Select(a => new CachedAgentAuthState(
+                                a.Status,
+                                a.IsLocked,
+                                a.ActiveSessionToken,
+                                a.BranchID))
+                            .FirstOrDefaultAsync();
+                        if (dbAgent != null && authCache != null)
                         {
-                            a.Status,
-                            a.IsLocked,
-                            a.ActiveSessionToken,
-                            a.BranchID
-                        })
-                        .FirstOrDefaultAsync();
+                            authCache.Set(agentCacheKey, dbAgent, AuthSessionCacheHelper.DefaultTtl);
+                        }
+                    }
 
                     if (dbAgent == null || dbAgent.Status != "Active" || dbAgent.IsLocked)
                     {
@@ -172,17 +203,23 @@ try
                         return;
                     }
 
-                    var dbCustomer = await db.Customers.AsNoTracking()
-                        .Where(c => c.CustomerID == cid)
-                        .Select(c => new
+                    string custCacheKey = AuthSessionCacheHelper.CustomerKey(cid);
+                    if (authCache == null || !authCache.TryGetValue(custCacheKey, out CachedCustomerAuthState? dbCustomer) || dbCustomer == null)
+                    {
+                        dbCustomer = await db.Customers.AsNoTracking()
+                            .Where(c => c.CustomerID == cid)
+                            .Select(c => new CachedCustomerAuthState(
+                                c.IsDeleted,
+                                c.Status,
+                                c.IsPortalLocked,
+                                c.PortalSessionToken,
+                                c.BranchID))
+                            .FirstOrDefaultAsync();
+                        if (dbCustomer != null && authCache != null)
                         {
-                            c.IsDeleted,
-                            c.Status,
-                            c.IsPortalLocked,
-                            c.PortalSessionToken,
-                            c.BranchID
-                        })
-                        .FirstOrDefaultAsync();
+                            authCache.Set(custCacheKey, dbCustomer, AuthSessionCacheHelper.DefaultTtl);
+                        }
+                    }
 
                     if (dbCustomer == null || dbCustomer.IsDeleted || dbCustomer.Status != "Active" || dbCustomer.IsPortalLocked)
                     {
@@ -207,17 +244,23 @@ try
                 var idClaim = principal.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
                 if (!int.TryParse(idClaim, out int uid) || uid <= 0) return;
 
-                var dbUser = await db.Users.AsNoTracking()
-                    .Where(u => u.UserID == uid)
-                    .Select(u => new
+                string userCacheKey = AuthSessionCacheHelper.UserKey(uid);
+                if (authCache == null || !authCache.TryGetValue(userCacheKey, out CachedUserAuthState? dbUser) || dbUser == null)
+                {
+                    dbUser = await db.Users.AsNoTracking()
+                        .Where(u => u.UserID == uid)
+                        .Select(u => new CachedUserAuthState(
+                            u.IsActive,
+                            u.IsLocked,
+                            u.ActiveSessionToken,
+                            u.DefaultBranchID,
+                            u.Role != null ? u.Role.RoleName : null))
+                        .FirstOrDefaultAsync();
+                    if (dbUser != null && authCache != null)
                     {
-                        u.IsActive,
-                        u.IsLocked,
-                        u.ActiveSessionToken,
-                        u.DefaultBranchID,
-                        RoleName = u.Role != null ? u.Role.RoleName : null
-                    })
-                    .FirstOrDefaultAsync();
+                        authCache.Set(userCacheKey, dbUser, AuthSessionCacheHelper.DefaultTtl);
+                    }
+                }
 
                 if (dbUser == null || !dbUser.IsActive || dbUser.IsLocked)
                 {
@@ -252,14 +295,15 @@ try
 
     var resolvedConnStr = ResolveWorkingConnectionString(rawConnStr);
 
-    builder.Services.AddDbContext<AppDbContext>(options =>
+    builder.Services.AddDbContextPool<AppDbContext>(options =>
         options.UseSqlServer(
             resolvedConnStr,
             sqlServerOptionsAction: sqlOptions =>
             {
                 sqlOptions.CommandTimeout(60);
             })
-            .ConfigureWarnings(w => w.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.RelationalEventId.PendingModelChangesWarning)));
+            .ConfigureWarnings(w => w.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.RelationalEventId.PendingModelChangesWarning)),
+        poolSize: 128);
 
     // Register Services
     builder.Services.AddHttpContextAccessor();
@@ -5549,6 +5593,92 @@ try
                    AND COL_LENGTH('dbo.EmployeeBankDetails', 'CustomerID') IS NOT NULL
                    AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_EmployeeBankDetails_CustomerID' AND object_id = OBJECT_ID('dbo.EmployeeBankDetails'))
                     EXEC(N'CREATE NONCLUSTERED INDEX [IX_EmployeeBankDetails_CustomerID] ON [dbo].[EmployeeBankDetails] ([CustomerID]);');
+
+                -- Phase 3 High-Impact Composite Covering Indexes (Reports, Vouchers, Deposits, Customers, Notifications)
+                IF OBJECT_ID('dbo.Vouchers', 'U') IS NOT NULL
+                BEGIN
+                    IF COL_LENGTH('dbo.Vouchers', 'BranchID') IS NOT NULL
+                       AND COL_LENGTH('dbo.Vouchers', 'Status') IS NOT NULL
+                       AND COL_LENGTH('dbo.Vouchers', 'VoucherDate') IS NOT NULL
+                       AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_Vouchers_Branch_Status_Date' AND object_id = OBJECT_ID('dbo.Vouchers'))
+                        EXEC(N'CREATE NONCLUSTERED INDEX [IX_Vouchers_Branch_Status_Date] ON [dbo].[Vouchers] ([BranchID], [Status], [VoucherDate] DESC);');
+                    IF COL_LENGTH('dbo.Vouchers', 'VoucherDate') IS NOT NULL
+                       AND COL_LENGTH('dbo.Vouchers', 'Status') IS NOT NULL
+                       AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_Vouchers_Date_Status' AND object_id = OBJECT_ID('dbo.Vouchers'))
+                        EXEC(N'CREATE NONCLUSTERED INDEX [IX_Vouchers_Date_Status] ON [dbo].[Vouchers] ([VoucherDate] DESC, [Status]);');
+                END
+
+                IF OBJECT_ID('dbo.VoucherDetails', 'U') IS NOT NULL
+                BEGIN
+                    IF COL_LENGTH('dbo.VoucherDetails', 'LedgerID') IS NOT NULL
+                       AND COL_LENGTH('dbo.VoucherDetails', 'VoucherID') IS NOT NULL
+                       AND COL_LENGTH('dbo.VoucherDetails', 'DrCr') IS NOT NULL
+                       AND COL_LENGTH('dbo.VoucherDetails', 'Amount') IS NOT NULL
+                       AND COL_LENGTH('dbo.VoucherDetails', 'CustomerID') IS NOT NULL
+                       AND COL_LENGTH('dbo.VoucherDetails', 'SavingAccountID') IS NOT NULL
+                    BEGIN
+                        IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_VoucherDetails_LedgerID_VoucherID' AND object_id = OBJECT_ID('dbo.VoucherDetails'))
+                            EXEC(N'CREATE NONCLUSTERED INDEX [IX_VoucherDetails_LedgerID_VoucherID] ON [dbo].[VoucherDetails] ([LedgerID], [VoucherID]) INCLUDE ([DrCr], [Amount], [CustomerID], [SavingAccountID]);');
+                        IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_VoucherDetails_VoucherID_LedgerID' AND object_id = OBJECT_ID('dbo.VoucherDetails'))
+                            EXEC(N'CREATE NONCLUSTERED INDEX [IX_VoucherDetails_VoucherID_LedgerID] ON [dbo].[VoucherDetails] ([VoucherID], [LedgerID]) INCLUDE ([DrCr], [Amount], [CustomerID], [SavingAccountID]);');
+                    END
+                    IF COL_LENGTH('dbo.VoucherDetails', 'CustomerID') IS NOT NULL
+                       AND COL_LENGTH('dbo.VoucherDetails', 'LedgerID') IS NOT NULL
+                       AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_VoucherDetails_CustomerID_LedgerID' AND object_id = OBJECT_ID('dbo.VoucherDetails'))
+                        EXEC(N'CREATE NONCLUSTERED INDEX [IX_VoucherDetails_CustomerID_LedgerID] ON [dbo].[VoucherDetails] ([CustomerID], [LedgerID]);');
+                END
+
+                IF OBJECT_ID('dbo.FdAccounts', 'U') IS NOT NULL
+                BEGIN
+                    IF COL_LENGTH('dbo.FdAccounts', 'BranchID') IS NOT NULL
+                       AND COL_LENGTH('dbo.FdAccounts', 'Status') IS NOT NULL
+                       AND COL_LENGTH('dbo.FdAccounts', 'MaturityDate') IS NOT NULL
+                       AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_FdAccounts_Branch_Status_Maturity' AND object_id = OBJECT_ID('dbo.FdAccounts'))
+                        EXEC(N'CREATE NONCLUSTERED INDEX [IX_FdAccounts_Branch_Status_Maturity] ON [dbo].[FdAccounts] ([BranchID], [Status], [MaturityDate]);');
+                    IF COL_LENGTH('dbo.FdAccounts', 'CustomerID') IS NOT NULL
+                       AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_FdAccounts_CustomerID' AND object_id = OBJECT_ID('dbo.FdAccounts'))
+                        EXEC(N'CREATE NONCLUSTERED INDEX [IX_FdAccounts_CustomerID] ON [dbo].[FdAccounts] ([CustomerID]);');
+                END
+
+                IF OBJECT_ID('dbo.RdAccounts', 'U') IS NOT NULL
+                BEGIN
+                    IF COL_LENGTH('dbo.RdAccounts', 'BranchID') IS NOT NULL
+                       AND COL_LENGTH('dbo.RdAccounts', 'Status') IS NOT NULL
+                       AND COL_LENGTH('dbo.RdAccounts', 'OpeningDate') IS NOT NULL
+                       AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_RdAccounts_Branch_Status_OpeningDate' AND object_id = OBJECT_ID('dbo.RdAccounts'))
+                        EXEC(N'CREATE NONCLUSTERED INDEX [IX_RdAccounts_Branch_Status_OpeningDate] ON [dbo].[RdAccounts] ([BranchID], [Status], [OpeningDate] DESC);');
+                    IF COL_LENGTH('dbo.RdAccounts', 'CustomerID') IS NOT NULL
+                       AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_RdAccounts_CustomerID' AND object_id = OBJECT_ID('dbo.RdAccounts'))
+                        EXEC(N'CREATE NONCLUSTERED INDEX [IX_RdAccounts_CustomerID] ON [dbo].[RdAccounts] ([CustomerID]);');
+                END
+
+                IF OBJECT_ID('dbo.PigmyAccounts', 'U') IS NOT NULL
+                   AND COL_LENGTH('dbo.PigmyAccounts', 'BranchID') IS NOT NULL
+                   AND COL_LENGTH('dbo.PigmyAccounts', 'Status') IS NOT NULL
+                   AND COL_LENGTH('dbo.PigmyAccounts', 'PigmyAgentID') IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_PigmyAccounts_Branch_Status_Agent' AND object_id = OBJECT_ID('dbo.PigmyAccounts'))
+                    EXEC(N'CREATE NONCLUSTERED INDEX [IX_PigmyAccounts_Branch_Status_Agent] ON [dbo].[PigmyAccounts] ([BranchID], [Status], [PigmyAgentID]);');
+
+                IF OBJECT_ID('dbo.SavingAccountMasters', 'U') IS NOT NULL
+                   AND COL_LENGTH('dbo.SavingAccountMasters', 'BranchID') IS NOT NULL
+                   AND COL_LENGTH('dbo.SavingAccountMasters', 'Status') IS NOT NULL
+                   AND COL_LENGTH('dbo.SavingAccountMasters', 'OpeningDate') IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_SavingAccountMasters_Branch_Status_OpeningDate' AND object_id = OBJECT_ID('dbo.SavingAccountMasters'))
+                    EXEC(N'CREATE NONCLUSTERED INDEX [IX_SavingAccountMasters_Branch_Status_OpeningDate] ON [dbo].[SavingAccountMasters] ([BranchID], [Status], [OpeningDate] DESC);');
+
+                IF OBJECT_ID('dbo.Customers', 'U') IS NOT NULL
+                   AND COL_LENGTH('dbo.Customers', 'BranchID') IS NOT NULL
+                   AND COL_LENGTH('dbo.Customers', 'IsDeleted') IS NOT NULL
+                   AND COL_LENGTH('dbo.Customers', 'RegistrationDate') IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_Customers_Branch_Deleted_RegDate' AND object_id = OBJECT_ID('dbo.Customers'))
+                    EXEC(N'CREATE NONCLUSTERED INDEX [IX_Customers_Branch_Deleted_RegDate] ON [dbo].[Customers] ([BranchID], [IsDeleted], [RegistrationDate]);');
+
+                IF OBJECT_ID('dbo.SystemNotifications', 'U') IS NOT NULL
+                   AND COL_LENGTH('dbo.SystemNotifications', 'BranchID') IS NOT NULL
+                   AND COL_LENGTH('dbo.SystemNotifications', 'Status') IS NOT NULL
+                   AND COL_LENGTH('dbo.SystemNotifications', 'ModuleName') IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_SystemNotifications_Branch_Status_Module' AND object_id = OBJECT_ID('dbo.SystemNotifications'))
+                    EXEC(N'CREATE NONCLUSTERED INDEX [IX_SystemNotifications_Branch_Status_Module] ON [dbo].[SystemNotifications] ([BranchID], [Status], [ModuleName]);');
             ");
 
             await db.Database.ExecuteSqlRawAsync(@"
@@ -5603,6 +5733,7 @@ try
     }
 
     app.UseCors("AllowReactApp");
+    app.UseResponseCompression();
 
     // Global Exception Handler — catches ALL unhandled exceptions (including SqlNullValueException)
     // and returns a clean JSON error response with full logging

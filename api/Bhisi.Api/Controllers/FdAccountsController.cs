@@ -95,6 +95,7 @@ namespace Bhisi.Api.Controllers
     public class FdAccountsController : ControllerBase
     {
         private readonly AppDbContext _context;
+        private static DateTime _lastListRenewalHealUtc = DateTime.MinValue;
 
         public FdAccountsController(AppDbContext context)
         {
@@ -336,22 +337,35 @@ namespace Bhisi.Api.Controllers
                 }
             }
 
-            var seq = await _context.FdAccountSequences
-                .FirstOrDefaultAsync(s => s.BranchID == branchId && s.ProductType == "FD");
+            var seq = incrementSequence
+                ? await _context.FdAccountSequences
+                    .FirstOrDefaultAsync(s => s.BranchID == branchId && s.ProductType == "FD")
+                : await _context.FdAccountSequences
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(s => s.BranchID == branchId && s.ProductType == "FD");
 
-            if (seq == null)
+            int baseSeq;
+            if (incrementSequence)
             {
-                seq = new FdAccountSequence { BranchID = branchId, ProductType = "FD", CurrentValue = maxSeq };
-                _context.FdAccountSequences.Add(seq);
-                await _context.SaveChangesAsync();
+                if (seq == null)
+                {
+                    seq = new FdAccountSequence { BranchID = branchId, ProductType = "FD", CurrentValue = maxSeq };
+                    _context.FdAccountSequences.Add(seq);
+                    await _context.SaveChangesAsync();
+                }
+                else if (seq.CurrentValue != maxSeq)
+                {
+                    seq.CurrentValue = maxSeq;
+                    await _context.SaveChangesAsync();
+                }
+                baseSeq = seq.CurrentValue;
             }
-            else if (seq.CurrentValue != maxSeq)
+            else
             {
-                seq.CurrentValue = maxSeq;
-                await _context.SaveChangesAsync();
+                baseSeq = Math.Max(seq?.CurrentValue ?? 0, maxSeq);
             }
 
-            int nextSeq = seq.CurrentValue + 1;
+            int nextSeq = baseSeq + 1;
             string candidate = Helpers.AccountNumberHelper.Generate14DigitAccountNo(branchIdNum, schemeCodeNum, nextSeq);
 
             // Avoid collisions against both raw 14-digit and formatted 14-digit CBS account numbers
@@ -361,7 +375,7 @@ namespace Bhisi.Api.Controllers
                 candidate = Helpers.AccountNumberHelper.Generate14DigitAccountNo(branchIdNum, schemeCodeNum, nextSeq);
             }
 
-            if (incrementSequence)
+            if (incrementSequence && seq != null)
             {
                 seq.CurrentValue = nextSeq;
                 await _context.SaveChangesAsync();
@@ -600,8 +614,9 @@ namespace Bhisi.Api.Controllers
             var sessionDate = User.GetSessionBusinessDate(Request);
             var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
 
-            if (!light && !sessionCutoffEnd.HasValue)
+            if (!light && !sessionCutoffEnd.HasValue && (DateTime.UtcNow - _lastListRenewalHealUtc).TotalMinutes >= 15)
             {
+                _lastListRenewalHealUtc = DateTime.UtcNow;
                 await HealOrphanedRenewalsInternalAsync();
             }
 
@@ -3876,19 +3891,32 @@ namespace Bhisi.Api.Controllers
 
             var loanList = new List<object>();
             decimal totalOutstanding = 0m;
+            var activeLoanIds = activeLoans.Select(l => l.LoanAccountID).Distinct().ToList();
+            var overdueCountByLoan = activeLoanIds.Count > 0
+                ? await _context.LoanInstallmentSchedules
+                    .AsNoTracking()
+                    .Where(s => activeLoanIds.Contains(s.LoanAccountID) && s.DueDate.Date < effectiveDate.Date && s.Status != "Paid")
+                    .GroupBy(s => s.LoanAccountID)
+                    .Select(g => new { LoanAccountID = g.Key, Count = g.Count() })
+                    .ToDictionaryAsync(x => x.LoanAccountID, x => x.Count)
+                : new Dictionary<int, int>();
+            var overdueExpByLoan = activeLoanIds.Count > 0
+                ? await _context.OverdueRecoveryLedgers
+                    .AsNoTracking()
+                    .Where(o => activeLoanIds.Contains(o.LoanAccountID))
+                    .GroupBy(o => o.LoanAccountID)
+                    .Select(g => new { LoanAccountID = g.Key, Net = g.Sum(o => (decimal?)(o.DebitAmount - o.CreditAmount)) ?? 0m })
+                    .ToDictionaryAsync(x => x.LoanAccountID, x => x.Net)
+                : new Dictionary<int, decimal>();
+
             foreach (var l in activeLoans)
             {
                 var (accruedInt, accruedDays, fromDate) = await CalculatePendingLoanInterestAsync(l, effectiveDate);
                 decimal totalDue = l.PrincipalBalance + l.InterestBalance + l.OverdueInterestBalance + accruedInt;
                 totalOutstanding += totalDue;
 
-                int overdueInstallmentsCount = await _context.LoanInstallmentSchedules
-                    .Where(s => s.LoanAccountID == l.LoanAccountID && s.DueDate.Date < effectiveDate.Date && s.Status != "Paid")
-                    .CountAsync();
-
-                decimal overdueExpenses = await _context.OverdueRecoveryLedgers
-                    .Where(o => o.LoanAccountID == l.LoanAccountID)
-                    .SumAsync(o => (decimal?)(o.DebitAmount - o.CreditAmount)) ?? 0m;
+                int overdueInstallmentsCount = overdueCountByLoan.TryGetValue(l.LoanAccountID, out var ovCount) ? ovCount : 0;
+                decimal overdueExpenses = overdueExpByLoan.TryGetValue(l.LoanAccountID, out var ovExp) ? ovExp : 0m;
                 if (overdueExpenses < 0) overdueExpenses = 0m;
 
                 loanList.Add(new
@@ -7853,13 +7881,18 @@ namespace Bhisi.Api.Controllers
             var misDatesLookup = misDateRows.ToLookup(x => x.FdAccountID, x => x.PayoutDate);
 
             var accountLedgerList = new List<object>();
+            var allTxRows = accountIds.Count > 0
+                ? await _context.FdTransactions
+                    .AsNoTracking()
+                    .Include(t => t.Voucher)
+                    .Where(t => accountIds.Contains(t.FdAccountID))
+                    .ToListAsync()
+                : new List<FdTransaction>();
+            var txLookup = allTxRows.ToLookup(t => t.FdAccountID);
 
             foreach (var acc in accounts)
             {
-                var rawTransactions = await _context.FdTransactions
-                    .Include(t => t.Voucher)
-                    .Where(t => t.FdAccountID == acc.FdAccountID)
-                    .ToListAsync();
+                var rawTransactions = txLookup[acc.FdAccountID].ToList();
 
                 // Calculate pre-closure recorded accruals in FdTransactions (excluding Closure_Interest)
                 decimal preClosureAccrualSum = rawTransactions
@@ -8379,14 +8412,32 @@ namespace Bhisi.Api.Controllers
 
             var accounts = await query.OrderBy(a => a.MaturityDate).ToListAsync();
             var candidateDtos = new List<AutoRenewalCandidateDto>();
+            var candidateFdIds = accounts.Select(a => a.FdAccountID).Distinct().ToList();
+            var candidateCustIds = accounts.Select(a => a.CustomerID).Where(cid => cid > 0).Distinct().ToList();
+
+            var accruedByFdId = candidateFdIds.Count > 0
+                ? await _context.FdTransactions
+                    .AsNoTracking()
+                    .Where(t => candidateFdIds.Contains(t.FdAccountID) && t.TransactionType == "Accrual")
+                    .GroupBy(t => t.FdAccountID)
+                    .Select(g => new { FdAccountID = g.Key, Total = g.Sum(t => (decimal?)t.Amount) ?? 0m })
+                    .ToDictionaryAsync(x => x.FdAccountID, x => x.Total)
+                : new Dictionary<int, decimal>();
+
+            var loanSummaryByCustId = candidateCustIds.Count > 0
+                ? await _context.LoanAccounts
+                    .AsNoTracking()
+                    .Where(l => l.CustomerID.HasValue && candidateCustIds.Contains(l.CustomerID.Value) && l.Status == "Active" && (l.PrincipalBalance > 0 || l.InterestBalance > 0 || l.OverdueInterestBalance > 0))
+                    .GroupBy(l => l.CustomerID!.Value)
+                    .Select(g => new { CustomerID = g.Key, Balance = g.Sum(l => l.PrincipalBalance + l.InterestBalance + l.OverdueInterestBalance) })
+                    .ToDictionaryAsync(x => x.CustomerID, x => x.Balance)
+                : new Dictionary<int, decimal>();
 
             foreach (var acc in accounts)
             {
                 bool isSenior = acc.Customer?.BirthDate.HasValue == true && (acc.Customer.BirthDate.Value.Date <= acc.MaturityDate.Date.AddYears(-60));
 
-                var accruedFromTx = await _context.FdTransactions
-                    .Where(t => t.FdAccountID == acc.FdAccountID && t.TransactionType == "Accrual")
-                    .SumAsync(t => (decimal?)t.Amount) ?? 0m;
+                decimal accruedFromTx = accruedByFdId.TryGetValue(acc.FdAccountID, out var txAcc) ? txAcc : 0m;
 
                 bool isOldPeriodicScheme = acc.FdScheme != null && (acc.FdScheme.InterestType == "MIS" || acc.FdScheme.InterestType == "Monthly Interest");
                 decimal accruedInt = isOldPeriodicScheme
@@ -8427,11 +8478,7 @@ namespace Bhisi.Api.Controllers
                     }
                 }
 
-                var activeLoans = await _context.LoanAccounts
-                    .Where(l => l.CustomerID == acc.CustomerID && l.Status == "Active" && (l.PrincipalBalance > 0 || l.InterestBalance > 0 || l.OverdueInterestBalance > 0))
-                    .ToListAsync();
-                bool hasLoan = activeLoans.Any();
-                decimal loanBal = activeLoans.Sum(l => l.PrincipalBalance + l.InterestBalance + l.OverdueInterestBalance);
+                bool hasLoan = loanSummaryByCustId.TryGetValue(acc.CustomerID, out decimal loanBal);
 
                 candidateDtos.Add(new AutoRenewalCandidateDto
                 {

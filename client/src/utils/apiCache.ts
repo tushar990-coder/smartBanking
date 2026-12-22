@@ -633,7 +633,7 @@ export function prewarmMasterDataCache(): void {
 
   const bgCfg = { headers: { 'X-Cbs-Background': '1' } };
 
-  // Stage 1: Lightweight core dropdown masters (50ms)
+  // Stage 1: Lightweight core dropdown masters (250ms — yields priority to Login/Dashboard paint)
   setTimeout(() => {
     axios.get('/api/Branches', bgCfg).catch(() => {});
     axios.get('/api/SansthaDetails', bgCfg).catch(() => {});
@@ -647,13 +647,12 @@ export function prewarmMasterDataCache(): void {
     axios.get('/api/SavingSettings/Interest', bgCfg).catch(() => {});
     axios.get('/api/ShareSchemes', bgCfg).catch(() => {});
     axios.get('/api/Ledgers', bgCfg).catch(() => {});
-  }, 50);
+  }, 250);
 
-  // Stage 2: Lightweight Customer & Loan Fee-Ledger lookup caches (350ms)
+  // Stage 2: Lightweight Customer & Loan Fee-Ledger lookup caches (600ms — omits heavy unpaginated /api/Members)
   setTimeout(() => {
     axios.get('/api/Customers?lightweight=true', bgCfg).catch(() => {});
     axios.get('/api/LoanCollections/fee-ledgers', bgCfg).catch(() => {});
-    axios.get('/api/Members', bgCfg).catch(() => {});
-  }, 350);
+  }, 600);
 }
 

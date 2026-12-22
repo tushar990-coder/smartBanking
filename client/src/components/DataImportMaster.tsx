@@ -171,7 +171,7 @@ const DataImportMaster: React.FC<DataImportMasterProps> = ({ defaultMode = 'disb
   }, [defaultMode]);
 
   const [branches, setBranches] = useState<any[]>(() => getCachedMasterArray<any>('/api/Branches'));
-  const [customers, setCustomers] = useState<any[]>(() => getCachedMasterArray<any>('/api/Customers'));
+  const [customers, setCustomers] = useState<any[]>(() => getCachedMasterArray<any>('/api/Customers?lightweight=true'));
   const [loanRates, setLoanRates] = useState<any[]>(() => getCachedMasterArray<any>('/api/LoanRates'));
   const [ledgers, setLedgers] = useState<any[]>(() => getCachedMasterArray<any>('/api/Ledgers'));
   const [loanAccounts, setLoanAccounts] = useState<any[]>([]);
@@ -211,10 +211,10 @@ const DataImportMaster: React.FC<DataImportMasterProps> = ({ defaultMode = 'disb
     try {
       const [brRes, custRes, rateRes, ledRes, loanRes, sumRes] = await Promise.all([
         branches.length > 0 ? Promise.resolve({ data: branches }) : axios.get('/api/Branches'),
-        customers.length > 0 ? Promise.resolve({ data: customers }) : axios.get('/api/Customers'),
+        customers.length > 0 ? Promise.resolve({ data: customers }) : axios.get('/api/Customers?lightweight=true'),
         loanRates.length > 0 ? Promise.resolve({ data: loanRates }) : axios.get('/api/LoanRates'),
         ledgers.length > 0 ? Promise.resolve({ data: ledgers }) : axios.get('/api/Ledgers'),
-        axios.get('/api/LoanAccounts'),
+        axios.get('/api/LoanAccounts?lightweight=true'),
         axios.get('/api/LoanPostOpeningImport/month-summary', {
           params: isHOUser ? {} : { branchId: lockedBranchId || selectedBranchFilter }
         })
@@ -258,7 +258,7 @@ const DataImportMaster: React.FC<DataImportMasterProps> = ({ defaultMode = 'disb
   const refreshMonthSummaryAndLoans = async () => {
     try {
       const [loanRes, sumRes] = await Promise.all([
-        axios.get('/api/LoanAccounts'),
+        axios.get('/api/LoanAccounts?lightweight=true'),
         axios.get('/api/LoanPostOpeningImport/month-summary', {
           params: {
             financialYearId: financialYearId || undefined,

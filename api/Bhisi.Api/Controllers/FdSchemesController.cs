@@ -58,6 +58,7 @@ namespace Bhisi.Api.Controllers
         {
             await EnsureFdSchemeColumnsAsync();
             var query = _context.FdSchemes
+                .AsNoTracking()
                 .Include(s => s.Branch)
                 .Include(s => s.Slabs.OrderBy(sl => sl.FromDays))
                 .Include(s => s.FdLiabilityLedger)
@@ -98,6 +99,7 @@ namespace Bhisi.Api.Controllers
         {
             await EnsureFdSchemeColumnsAsync();
             var fdScheme = await _context.FdSchemes
+                .AsNoTracking()
                 .Include(s => s.Branch)
                 .Include(s => s.Slabs.OrderBy(sl => sl.FromDays))
                 .Include(s => s.FdLiabilityLedger)
@@ -117,7 +119,7 @@ namespace Bhisi.Api.Controllers
         [HttpGet("NextCode")]
         public async Task<ActionResult<object>> GetNextSchemeCode()
         {
-            var codes = await _context.FdSchemes.Select(s => s.SchemeCode).ToListAsync();
+            var codes = await _context.FdSchemes.AsNoTracking().Select(s => s.SchemeCode).ToListAsync();
             var existingNumbers = new HashSet<int>();
             foreach (var code in codes)
             {
@@ -146,7 +148,7 @@ namespace Bhisi.Api.Controllers
             await EnsureFdSchemeColumnsAsync();
             if (string.IsNullOrWhiteSpace(fdScheme.SchemeCode))
             {
-                var codes = await _context.FdSchemes.Select(s => s.SchemeCode).ToListAsync();
+                var codes = await _context.FdSchemes.AsNoTracking().Select(s => s.SchemeCode).ToListAsync();
                 var existingNumbers = new HashSet<int>();
                 foreach (var code in codes)
                 {

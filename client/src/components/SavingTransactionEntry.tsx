@@ -174,12 +174,12 @@ const SavingTransactionEntry: React.FC<SavingTransactionEntryProps> = ({ voucher
   const { user } = useAuth();
 
   const [accounts, setAccounts] = useState<SavingAccount[]>(
-    () => getCachedMasterData<SavingAccount[]>('/api/SavingAccounts') || []
+    () => getCachedMasterData<SavingAccount[]>('/api/SavingAccounts?lightweight=true') || []
   );
   const [ledgers, setLedgers] = useState<Ledger[]>(() => {
     const cachedInterest = getCachedMasterData<any[]>('/api/SavingSettings/Interest') || [];
     const cachedLedgers = getCachedMasterData<Ledger[]>('/api/Ledgers') || [];
-    const cachedAccs = getCachedMasterData<SavingAccount[]>('/api/SavingAccounts') || [];
+    const cachedAccs = getCachedMasterData<SavingAccount[]>('/api/SavingAccounts?lightweight=true') || [];
     return buildSavingSchemeLedgers(cachedInterest, cachedLedgers, cachedAccs).ledgerList;
   });
   const [bankLedgers, setBankLedgers] = useState<Ledger[]>(() =>
@@ -405,7 +405,7 @@ const SavingTransactionEntry: React.FC<SavingTransactionEntryProps> = ({ voucher
         }
       }
 
-      const accPromise = axios.get(`${API_URL}/SavingAccounts`, { signal });
+      const accPromise = axios.get(`${API_URL}/SavingAccounts?lightweight=true`, { signal });
       const [interestRes, ledgersRes] = await Promise.all([
         axios.get(`${API_URL}/SavingSettings/Interest`, { signal }).catch((err) => {
           if (isAbortError(err)) throw err;

@@ -495,7 +495,7 @@ export const FdMisInterestPayout: React.FC = () => {
 
     try {
       const res = await axios.get(`${API_URL}/SavingAccounts`, {
-        params: { branchId: currentBranchId }
+        params: { branchId: currentBranchId, lightweight: true }
       });
       const allBranchSbs: any[] = Array.isArray(res.data) ? res.data : [];
       if (allBranchSbs.length === 0) return;
@@ -1027,7 +1027,7 @@ export const FdMisInterestPayout: React.FC = () => {
     setSbSearchLoading(true);
     try {
       const res = await axios.get(`${API_URL}/SavingAccounts`, {
-        params: { search: term.trim() }
+        params: { search: term.trim(), lightweight: true }
       });
       const rows = Array.isArray(res.data) ? res.data : [];
       setSbSearchResults(rows.filter((r: any) => r.status !== 'Closed' && r.status !== 'बंद'));

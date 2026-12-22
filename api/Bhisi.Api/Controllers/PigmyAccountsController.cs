@@ -331,19 +331,25 @@ namespace Bhisi.Api.Controllers
             [FromQuery] string? sortOrder = null,
             [FromQuery] bool excludeClosed = false,
             [FromQuery] bool migratedOnly = false,
-            [FromQuery] bool ignoreSessionCutoff = false)
+            [FromQuery] bool ignoreSessionCutoff = false,
+            [FromQuery] bool lightweight = false)
         {
             var sessionDate = ignoreSessionCutoff ? null : User.GetSessionBusinessDate(Request);
             var sessionCutoffEnd = ignoreSessionCutoff ? (DateTime?)Helpers.UserContextExtensions.ResolveRealTodayCutoffEnd() : User.ResolveSessionCutoffEnd(Request);
 
             var query = _context.PigmyAccounts
                 .AsNoTracking()
-                .AsSplitQuery()
-                .Include(p => p.Branch)
-                .Include(p => p.Customer)
-                .Include(p => p.PigmyScheme)
-                .Include(p => p.PigmyAgent)
                 .AsQueryable();
+
+            if (!lightweight)
+            {
+                query = query
+                    .AsSplitQuery()
+                    .Include(p => p.Branch)
+                    .Include(p => p.Customer)
+                    .Include(p => p.PigmyScheme)
+                    .Include(p => p.PigmyAgent);
+            }
 
             if (sessionCutoffEnd.HasValue)
             {
@@ -406,20 +412,106 @@ namespace Bhisi.Api.Controllers
                 );
             }
 
+            var orderedQuery = string.Equals(sortOrder, "asc", StringComparison.OrdinalIgnoreCase)
+                ? query.OrderBy(p => p.AccountNo).ThenBy(p => p.PigmyAccountID)
+                : query.OrderByDescending(p => p.PigmyAccountID);
+
             List<PigmyAccount> accounts;
-            if (string.Equals(sortOrder, "asc", StringComparison.OrdinalIgnoreCase))
+            if (lightweight)
             {
-                accounts = await query.OrderBy(p => p.AccountNo).ThenBy(p => p.PigmyAccountID).ToListAsync();
+                accounts = await orderedQuery
+                    .Select(p => new PigmyAccount
+                    {
+                        PigmyAccountID = p.PigmyAccountID,
+                        AccountNo = p.AccountNo,
+                        CustomerID = p.CustomerID,
+                        BranchID = p.BranchID,
+                        PigmySchemeID = p.PigmySchemeID,
+                        PigmyAgentID = p.PigmyAgentID,
+                        OpeningDate = p.OpeningDate,
+                        InterestRate = p.InterestRate,
+                        MaturityDate = p.MaturityDate,
+                        TotalDepositedAmount = p.TotalDepositedAmount,
+                        Status = p.Status,
+                        IsLienMarked = p.IsLienMarked,
+                        LienLoanAccountNo = p.LienLoanAccountNo,
+                        LienAmount = p.LienAmount,
+                        EffectiveStartDate = p.EffectiveStartDate,
+                        CurrentCycleNumber = p.CurrentCycleNumber,
+                        LastWithdrawalDate = p.LastWithdrawalDate,
+                        TotalWithdrawnAmount = p.TotalWithdrawnAmount,
+                        LegacyAccountId = p.LegacyAccountId,
+                        LegacyAccountNumber = p.LegacyAccountNumber,
+                        PreviousAccountNo = p.PreviousAccountNo,
+                        OldAccountNo = p.OldAccountNo,
+                        DailyDepositAmount = p.DailyDepositAmount,
+                        Customer = p.Customer == null ? null! : new Customer
+                        {
+                            CustomerID = p.Customer.CustomerID,
+                            BranchID = p.Customer.BranchID,
+                            CIFNo = p.Customer.CIFNo,
+                            LegacyCustomerNo = p.Customer.LegacyCustomerNo,
+                            FirstName = p.Customer.FirstName,
+                            MiddleName = p.Customer.MiddleName,
+                            LastName = p.Customer.LastName,
+                            FirstNameEng = p.Customer.FirstNameEng,
+                            MiddleNameEng = p.Customer.MiddleNameEng,
+                            LastNameEng = p.Customer.LastNameEng,
+                            MobileNo = p.Customer.MobileNo,
+                            Status = p.Customer.Status
+                        },
+                        Branch = p.Branch == null ? null : new Branch
+                        {
+                            BranchID = p.Branch.BranchID,
+                            BranchCode = p.Branch.BranchCode,
+                            BranchName = p.Branch.BranchName
+                        },
+                        PigmyScheme = p.PigmyScheme == null ? null : new PigmyScheme
+                        {
+                            PigmySchemeID = p.PigmyScheme.PigmySchemeID,
+                            BranchID = p.PigmyScheme.BranchID,
+                            SchemeCode = p.PigmyScheme.SchemeCode,
+                            SchemeName = p.PigmyScheme.SchemeName,
+                            InterestRate = p.PigmyScheme.InterestRate,
+                            DurationMonths = p.PigmyScheme.DurationMonths,
+                            TenureDays = p.PigmyScheme.TenureDays,
+                            InterestDaysInYear = p.PigmyScheme.InterestDaysInYear,
+                            PrematureInterestRate = p.PigmyScheme.PrematureInterestRate,
+                            MinDurationMonths = p.PigmyScheme.MinDurationMonths,
+                            PenaltyInterestRate = p.PigmyScheme.PenaltyInterestRate,
+                            InterestCalculationMethod = p.PigmyScheme.InterestCalculationMethod,
+                            InterestPostingFrequency = p.PigmyScheme.InterestPostingFrequency,
+                            InterestPostingMethod = p.PigmyScheme.InterestPostingMethod
+                        },
+                        PigmyAgent = p.PigmyAgent == null ? null : new PigmyAgent
+                        {
+                            PigmyAgentID = p.PigmyAgent.PigmyAgentID,
+                            AgentName = p.PigmyAgent.AgentName,
+                            BranchID = p.PigmyAgent.BranchID,
+                            Status = p.PigmyAgent.Status
+                        }
+                    })
+                    .ToListAsync();
             }
             else
             {
-                accounts = await query.OrderByDescending(p => p.PigmyAccountID).ToListAsync();
+                accounts = await orderedQuery.ToListAsync();
             }
 
-            var migratedIds = await PopulatePigmyOpeningBalancesAsync(accounts);
-            if (migratedOnly)
+            if (lightweight && !migratedOnly)
             {
-                accounts = accounts.Where(a => migratedIds.Contains(a.PigmyAccountID)).ToList();
+                foreach (var acc in accounts)
+                {
+                    acc.FormattedAccountNo = LuhnHelper.Format14Digit(acc.AccountNo);
+                }
+            }
+            else
+            {
+                var migratedIds = await PopulatePigmyOpeningBalancesAsync(accounts);
+                if (migratedOnly)
+                {
+                    accounts = accounts.Where(a => migratedIds.Contains(a.PigmyAccountID)).ToList();
+                }
             }
 
             if (sessionDate.HasValue && sessionCutoffEnd.HasValue && accounts.Count > 0)

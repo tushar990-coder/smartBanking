@@ -125,7 +125,7 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
     () => getCachedMasterData<PigmyScheme[]>('/api/PigmySchemes') || []
   );
   const [accounts, setAccounts] = useState<PigmyAccount[]>(
-    () => getCachedMasterData<PigmyAccount[]>('/api/PigmyAccounts') || []
+    () => getCachedMasterData<PigmyAccount[]>('/api/PigmyAccounts?lightweight=true') || []
   );
   const [history, setHistory] = useState<CollectionHistory[]>([]);
   const [loading, setLoading] = useState(false);
@@ -549,7 +549,7 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
       }
 
       if (!fastTrackDone) {
-        const res = await api.get('/api/PigmyAccounts');
+        const res = await api.get('/api/PigmyAccounts?lightweight=true');
         const data: PigmyAccount[] = res.data || [];
         const activeData = data.filter((a: any) => a.status === 'Active');
         setAccounts(data);

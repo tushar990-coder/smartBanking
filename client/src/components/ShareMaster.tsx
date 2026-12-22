@@ -478,7 +478,7 @@ export default function ShareMaster({ initialMemberId, onNavigate, voucherId, is
   const fetchMembers = async () => {
     try {
       const token = getStoredAuthToken();
-      const membersRes = await fetch('/api/Members', {
+      const membersRes = await fetch('/api/Members?lightweight=true', {
         headers: token ? { 'Authorization': `Bearer ${token}` } : {}
       });
       if (membersRes.ok) {

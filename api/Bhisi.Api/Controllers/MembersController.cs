@@ -91,19 +91,44 @@ namespace Bhisi.Api.Controllers
             [FromQuery] bool? membersOnly = null,
             [FromQuery] int? page = null,
             [FromQuery] int? pageSize = null,
-            [FromQuery] bool ignoreSessionCutoff = false)
+            [FromQuery] bool ignoreSessionCutoff = false,
+            [FromQuery] bool lightweight = false)
         {
             try
             {
                 var (_, _, userBranchId, _, isHeadOfficeAdmin) = GetCurrentUserContext();
+                int effectiveBranchId = isHeadOfficeAdmin ? (branchId ?? 0) : userBranchId;
+                var sessionCutoffEnd = ignoreSessionCutoff ? (DateTime?)Helpers.UserContextExtensions.ResolveRealTodayCutoffEnd() : User.ResolveSessionCutoffEnd(Request);
+
+                int ver = _cache != null ? _cache.GetOrCreate("members_cache_ver", _ => 1) : 1;
+                string cacheKey = $"members_list_v{ver}_b{effectiveBranchId}_s{status ?? "all"}_hs{(hasSharesOnly == true ? 1 : 0)}_mo{(membersOnly == true ? 1 : 0)}_p{page ?? 0}_ps{pageSize ?? 0}_co{sessionCutoffEnd?.ToString("yyyyMMdd") ?? "live"}_lw{(lightweight ? 1 : 0)}";
+
+                if (_cache != null && _cache.TryGetValue(cacheKey, out List<MemberResponseDto>? cachedMembers) && cachedMembers != null)
+                {
+                    if (_cache.TryGetValue(cacheKey + "_total", out int cachedTotal))
+                    {
+                        Response.Headers["X-Total-Count"] = cachedTotal.ToString();
+                    }
+                    else
+                    {
+                        Response.Headers["X-Total-Count"] = cachedMembers.Count.ToString();
+                    }
+                    return Ok(cachedMembers);
+                }
+
                 var query = _context.Members
                     .AsNoTracking()
-                    .AsSplitQuery()
-                    .Include(m => m.Customer)
-                    .Include(m => m.Branch)
                     .Where(m => !m.IsDeleted && m.Customer != null && !m.Customer.IsDeleted)
                     .OrderBy(m => m.MemberID)
                     .AsQueryable();
+
+                if (!lightweight)
+                {
+                    query = query
+                        .AsSplitQuery()
+                        .Include(m => m.Customer)
+                        .Include(m => m.Branch);
+                }
 
                 // Multi-Branch Isolation Barrier: Non-admin users are strictly forced to their assigned branch
                 if (!isHeadOfficeAdmin)
@@ -115,7 +140,6 @@ namespace Bhisi.Api.Controllers
                     query = query.Where(m => m.BranchID == branchId.Value);
                 }
 
-                var sessionCutoffEnd = ignoreSessionCutoff ? (DateTime?)Helpers.UserContextExtensions.ResolveRealTodayCutoffEnd() : User.ResolveSessionCutoffEnd(Request);
                 if (sessionCutoffEnd.HasValue)
                 {
                     var cutoff = sessionCutoffEnd.Value;
@@ -145,11 +169,11 @@ namespace Bhisi.Api.Controllers
                     query = query.Where(m => !string.IsNullOrEmpty(m.MemberCode) && !m.MemberCode.StartsWith("TEMP"));
                 }
 
-                int totalCount = await query.CountAsync();
-                Response.Headers["X-Total-Count"] = totalCount.ToString();
-
+                int? totalCount = null;
                 if (page.HasValue || pageSize.HasValue)
                 {
+                    totalCount = await query.CountAsync();
+                    Response.Headers["X-Total-Count"] = totalCount.Value.ToString();
                     if (!pageSize.HasValue || (pageSize.Value > 0 && pageSize.Value < 10000))
                     {
                         int p = page ?? 1;
@@ -160,19 +184,78 @@ namespace Bhisi.Api.Controllers
                     }
                 }
 
-                var members = await query.ToListAsync();
-                var result = members
-                    .OrderBy(m => {
-                        if (!string.IsNullOrWhiteSpace(m.MemberCode))
+                List<MemberResponseDto> result;
+                if (lightweight)
+                {
+                    var lwMembers = await query
+                        .Select(m => new MemberResponseDto
                         {
-                            var digits = new string(m.MemberCode.Where(char.IsDigit).ToArray());
-                            if (int.TryParse(digits, out int num) && num > 0) return num;
-                        }
-                        return m.MemberID;
-                    })
-                    .ThenBy(m => m.MemberID)
-                    .Select(MemberResponseDto.FromMember)
-                    .ToList();
+                            MemberID = m.MemberID,
+                            CustomerID = m.CustomerID,
+                            BranchID = m.BranchID,
+                            BranchName = m.Branch != null ? m.Branch.BranchName : null,
+                            MemberCode = m.MemberCode ?? string.Empty,
+                            JoiningDate = m.JoiningDate,
+                            Status = m.Status ?? "Active",
+                            MembershipType = m.MembershipType ?? "Regular",
+                            LegacyMemberNo = m.LegacyMemberNo ?? string.Empty,
+                            IsDeleted = m.IsDeleted,
+                            CIFNo = m.Customer != null ? (m.Customer.CIFNo ?? string.Empty) : string.Empty,
+                            FirstName = m.Customer != null ? (m.Customer.FirstName ?? string.Empty) : string.Empty,
+                            MiddleName = m.Customer != null ? (m.Customer.MiddleName ?? string.Empty) : string.Empty,
+                            LastName = m.Customer != null ? (m.Customer.LastName ?? string.Empty) : string.Empty,
+                            FirstNameEng = m.Customer != null ? (m.Customer.FirstNameEng ?? string.Empty) : string.Empty,
+                            MiddleNameEng = m.Customer != null ? (m.Customer.MiddleNameEng ?? string.Empty) : string.Empty,
+                            LastNameEng = m.Customer != null ? (m.Customer.LastNameEng ?? string.Empty) : string.Empty,
+                            MobileNo = m.Customer != null ? (m.Customer.MobileNo ?? string.Empty) : string.Empty,
+                            AadhaarNo = m.Customer != null ? (m.Customer.AadhaarNo ?? string.Empty) : string.Empty,
+                            PANNo = m.Customer != null ? (m.Customer.PANNo ?? string.Empty) : string.Empty,
+                            Village = m.Customer != null ? (m.Customer.Village ?? string.Empty) : string.Empty,
+                            Address = m.Customer != null ? (m.Customer.Address ?? string.Empty) : string.Empty
+                        })
+                        .ToListAsync();
+
+                    foreach (var dto in lwMembers)
+                    {
+                        dto.FullName = string.Join(" ", new[] { dto.FirstName, dto.MiddleName, dto.LastName }.Where(x => !string.IsNullOrWhiteSpace(x))).Trim();
+                    }
+
+                    result = lwMembers
+                        .OrderBy(m => {
+                            if (!string.IsNullOrWhiteSpace(m.MemberCode))
+                            {
+                                var digits = new string(m.MemberCode.Where(char.IsDigit).ToArray());
+                                if (int.TryParse(digits, out int num) && num > 0) return num;
+                            }
+                            return m.MemberID;
+                        })
+                        .ThenBy(m => m.MemberID)
+                        .ToList();
+                }
+                else
+                {
+                    var members = await query.ToListAsync();
+                    result = members
+                        .OrderBy(m => {
+                            if (!string.IsNullOrWhiteSpace(m.MemberCode))
+                            {
+                                var digits = new string(m.MemberCode.Where(char.IsDigit).ToArray());
+                                if (int.TryParse(digits, out int num) && num > 0) return num;
+                            }
+                            return m.MemberID;
+                        })
+                        .ThenBy(m => m.MemberID)
+                        .Select(MemberResponseDto.FromMember)
+                        .ToList();
+                }
+
+                int resolvedTotal = totalCount ?? result.Count;
+                Response.Headers["X-Total-Count"] = resolvedTotal.ToString();
+                if (_cache != null)
+                {
+                    _cache.Set(cacheKey, result, TimeSpan.FromMinutes(2));
+                    _cache.Set(cacheKey + "_total", resolvedTotal, TimeSpan.FromMinutes(2));
+                }
                 return Ok(result);
             }
             catch (Exception ex)

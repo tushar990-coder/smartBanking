@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using Bhisi.Api.Data;
 using Bhisi.Api.Helpers;
 using Bhisi.Api.Models;
@@ -14,10 +15,12 @@ namespace Bhisi.Api.Controllers
     public class UsersController : ControllerBase
     {
         private readonly AppDbContext _context;
+        private readonly IMemoryCache? _cache;
 
-        public UsersController(AppDbContext context)
+        public UsersController(AppDbContext context, IMemoryCache? cache = null)
         {
             _context = context;
+            _cache = cache;
         }
 
         private static int GetRoleSortOrder(string? roleName)
@@ -352,6 +355,7 @@ namespace Bhisi.Api.Controllers
             try
             {
                 await _context.SaveChangesAsync();
+                AuthSessionCacheHelper.InvalidateUser(_cache, user.UserID);
                 LogUserAudit("USER_UPDATE", user.UserID, user.Username, $"Updated user '{user.Username}' (Role={targetRole.RoleName}, RoleID={user.RoleID}, BranchID={user.DefaultBranchID}, Active={user.IsActive})");
                 await _context.SaveChangesAsync();
             }
@@ -408,6 +412,7 @@ namespace Bhisi.Api.Controllers
             user.FailedLoginAttempts = 0;
 
             await _context.SaveChangesAsync();
+            AuthSessionCacheHelper.InvalidateUser(_cache, user.UserID);
             LogUserAudit("USER_RESET_PASSWORD", user.UserID, user.Username, $"Password reset to 'Welcome@123' for user '{user.Username}'");
             await _context.SaveChangesAsync();
 
@@ -466,6 +471,7 @@ namespace Bhisi.Api.Controllers
             }
 
             await _context.SaveChangesAsync();
+            AuthSessionCacheHelper.InvalidateUser(_cache, user.UserID);
             LogUserAudit("USER_TOGGLE_LOCK", user.UserID, user.Username, $"User '{user.Username}' account {(user.IsLocked ? "Locked" : "Unlocked")}");
             await _context.SaveChangesAsync();
 

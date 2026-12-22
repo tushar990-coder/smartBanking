@@ -211,7 +211,7 @@ export default function ShareTransferMaster({ onNavigate, voucherId, isPassingMo
     try {
       const authHeaders = getAuthHeaders();
       const [resMembers, resHistory, resShareCfg] = await Promise.all([
-        fetch('/api/Members', { headers: authHeaders }),
+        fetch('/api/Members?lightweight=true', { headers: authHeaders }),
         fetch('/api/ShareAccounts/TransferHistory', { headers: authHeaders }),
         fetch('/api/ShareAccounts/NextShareConfig', { headers: authHeaders })
       ]);

@@ -241,6 +241,8 @@ namespace Bhisi.Api.Data
                 entity.HasIndex(c => c.CKYCNo).IsUnique().HasFilter("[CKYCNo] IS NOT NULL AND [CKYCNo] <> ''");
                 entity.HasIndex(c => c.Village);
                 entity.HasIndex(c => c.MobileNo);
+                entity.HasIndex(c => new { c.BranchID, c.IsDeleted, c.RegistrationDate })
+                      .HasDatabaseName("IX_Customers_Branch_Deleted_RegDate");
 
                 entity.HasOne(c => c.Branch)
                       .WithMany()
@@ -292,6 +294,8 @@ namespace Bhisi.Api.Data
 
             modelBuilder.Entity<SavingAccountMaster>(entity =>
             {
+                entity.HasIndex(s => new { s.BranchID, s.Status, s.OpeningDate })
+                      .HasDatabaseName("IX_SavingAccountMasters_Branch_Status_OpeningDate");
                 entity.HasOne(s => s.Branch)
                       .WithMany()
                       .HasForeignKey(s => s.BranchID)
@@ -337,6 +341,10 @@ namespace Bhisi.Api.Data
 
             modelBuilder.Entity<FdAccount>(entity =>
             {
+                entity.HasIndex(f => new { f.BranchID, f.Status, f.MaturityDate })
+                      .HasDatabaseName("IX_FdAccounts_Branch_Status_Maturity");
+                entity.HasIndex(f => f.CustomerID)
+                      .HasDatabaseName("IX_FdAccounts_CustomerID");
                 entity.HasOne(f => f.Customer)
                       .WithMany(c => c.FdAccounts)
                       .HasForeignKey(f => f.CustomerID)
@@ -345,6 +353,10 @@ namespace Bhisi.Api.Data
 
             modelBuilder.Entity<RdAccount>(entity =>
             {
+                entity.HasIndex(r => new { r.BranchID, r.Status, r.OpeningDate })
+                      .HasDatabaseName("IX_RdAccounts_Branch_Status_OpeningDate");
+                entity.HasIndex(r => r.CustomerID)
+                      .HasDatabaseName("IX_RdAccounts_CustomerID");
                 entity.HasOne(r => r.Customer)
                       .WithMany(c => c.RdAccounts)
                       .HasForeignKey(r => r.CustomerID)
@@ -405,6 +417,10 @@ namespace Bhisi.Api.Data
 
             modelBuilder.Entity<Voucher>(entity =>
             {
+                entity.HasIndex(v => new { v.BranchID, v.Status, v.VoucherDate })
+                      .HasDatabaseName("IX_Vouchers_Branch_Status_Date");
+                entity.HasIndex(v => new { v.VoucherDate, v.Status })
+                      .HasDatabaseName("IX_Vouchers_Date_Status");
                 entity.HasOne(v => v.Branch)
                       .WithMany()
                       .HasForeignKey(v => v.BranchID)
@@ -413,6 +429,12 @@ namespace Bhisi.Api.Data
 
             modelBuilder.Entity<VoucherDetail>(entity =>
             {
+                entity.HasIndex(d => new { d.LedgerID, d.VoucherID })
+                      .HasDatabaseName("IX_VoucherDetails_LedgerID_VoucherID");
+                entity.HasIndex(d => new { d.VoucherID, d.LedgerID })
+                      .HasDatabaseName("IX_VoucherDetails_VoucherID_LedgerID");
+                entity.HasIndex(d => new { d.CustomerID, d.LedgerID })
+                      .HasDatabaseName("IX_VoucherDetails_CustomerID_LedgerID");
                 entity.HasOne(d => d.Voucher)
                       .WithMany(v => v.VoucherDetails)
                       .HasForeignKey(d => d.VoucherID)
@@ -611,6 +633,18 @@ namespace Bhisi.Api.Data
             {
                 entity.HasIndex(a => new { a.Action, a.Timestamp })
                       .HasDatabaseName("IX_AuditLogs_Action_Timestamp");
+            });
+
+            modelBuilder.Entity<PigmyAccount>(entity =>
+            {
+                entity.HasIndex(p => new { p.BranchID, p.Status, p.PigmyAgentID })
+                      .HasDatabaseName("IX_PigmyAccounts_Branch_Status_Agent");
+            });
+
+            modelBuilder.Entity<SystemNotification>(entity =>
+            {
+                entity.HasIndex(n => new { n.BranchID, n.Status, n.ModuleName })
+                      .HasDatabaseName("IX_SystemNotifications_Branch_Status_Module");
             });
 
             // Disable cascade deletes globally to prevent SQL Server multiple cascade paths error

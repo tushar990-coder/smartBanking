@@ -26,6 +26,8 @@ namespace Bhisi.Api.Controllers
         public async Task<ActionResult<IEnumerable<object>>> GetSurrenders([FromQuery] int? branchId)
         {
             var query = _context.LockerSurrenders
+                .AsNoTracking()
+                .AsSplitQuery()
                 .Include(s => s.Allotment).ThenInclude(a => a!.Locker)
                 .Include(s => s.Allotment).ThenInclude(a => a!.Member)
                 .Include(s => s.Voucher)
@@ -76,6 +78,8 @@ namespace Bhisi.Api.Controllers
         public async Task<ActionResult<object>> GetSurrenderByVoucher(int voucherId)
         {
             var s = await _context.LockerSurrenders
+                .AsNoTracking()
+                .AsSplitQuery()
                 .Include(x => x.Allotment).ThenInclude(a => a!.Locker).ThenInclude(l => l!.LockerType)
                 .Include(x => x.Allotment).ThenInclude(a => a!.Customer)
                 .Include(x => x.Allotment).ThenInclude(a => a!.Member).ThenInclude(m => m!.Customer)

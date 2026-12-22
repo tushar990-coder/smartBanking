@@ -510,7 +510,7 @@ const PigmyClosureMaster: React.FC<PigmyClosureMasterProps> = ({
       const branchQuery = typeof effBranch === 'number' && effBranch > 0 ? { branchId: effBranch } : {};
       const [accRes, agRes] = await Promise.all([
         api.get('/api/PigmyAccounts', {
-          params: { excludeClosed: true, sortOrder: 'asc', ...branchQuery }
+          params: { excludeClosed: true, sortOrder: 'asc', lightweight: true, ...branchQuery }
         }),
         api.get('/api/PigmyAgents').catch(() => ({ data: [] }))
       ]);

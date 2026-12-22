@@ -153,7 +153,7 @@ export default function PigmyAgentMaster() {
 
   const fetchCustomers = async () => {
     try {
-      const response = await axios.get('/api/Customers');
+      const response = await axios.get('/api/Customers?lightweight=true');
       if (response.data) {
         setCustomers(response.data);
       }

@@ -273,7 +273,7 @@ const SavingBulkTransferMaster: React.FC<SavingBulkTransferMasterProps> = ({ onN
           }),
           axios
             .get('/api/SavingAccounts', {
-              params: { branchId: selectedBranchId },
+              params: { branchId: selectedBranchId, lightweight: true },
             })
             .catch(() => ({ data: [] })),
         ]);

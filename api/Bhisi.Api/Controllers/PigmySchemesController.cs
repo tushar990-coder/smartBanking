@@ -52,6 +52,7 @@ namespace Bhisi.Api.Controllers
         {
             await EnsurePigmySchemeBranchColumnAsync();
             var query = _context.PigmySchemes
+                .AsNoTracking()
                 .Include(s => s.Branch)
                 .Include(s => s.PigmyLiabilityLedger)
                 .Include(s => s.InterestExpenseLedger)
@@ -90,6 +91,7 @@ namespace Bhisi.Api.Controllers
         {
             await EnsurePigmySchemeBranchColumnAsync();
             var pigmyScheme = await _context.PigmySchemes
+                .AsNoTracking()
                 .Include(s => s.Branch)
                 .Include(s => s.PigmyLiabilityLedger)
                 .Include(s => s.InterestExpenseLedger)
@@ -253,7 +255,7 @@ namespace Bhisi.Api.Controllers
         [HttpGet("NextCode")]
         public async Task<ActionResult<object>> GetNextSchemeCode()
         {
-            var codes = await _context.PigmySchemes.Select(s => s.SchemeCode).ToListAsync();
+            var codes = await _context.PigmySchemes.AsNoTracking().Select(s => s.SchemeCode).ToListAsync();
             int maxNum = 0;
             foreach (var code in codes)
             {
@@ -313,7 +315,7 @@ namespace Bhisi.Api.Controllers
             pigmyScheme.CreatedDate = DateTime.Now;
             if (string.IsNullOrWhiteSpace(pigmyScheme.SchemeCode))
             {
-                var codes = await _context.PigmySchemes.Select(s => s.SchemeCode).ToListAsync();
+                var codes = await _context.PigmySchemes.AsNoTracking().Select(s => s.SchemeCode).ToListAsync();
                 int maxNum = 0;
                 foreach (var code in codes)
                 {

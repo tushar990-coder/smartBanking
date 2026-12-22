@@ -42,6 +42,7 @@ namespace Bhisi.Api.Controllers
                 await EnsureSavingSchemeBranchColumnAsync();
 
                 var query = _context.SavingInterestSettings
+                    .AsNoTracking()
                     .Include(s => s.Branch)
                     .Include(s => s.Ledger)
                     .Include(s => s.SavingLiabilityLedger)
@@ -108,6 +109,7 @@ namespace Bhisi.Api.Controllers
                 await EnsureSavingSchemeBranchColumnAsync();
 
                 var query = _context.SavingInterestSettings
+                    .AsNoTracking()
                     .Include(s => s.Branch)
                     .Include(s => s.Ledger)
                     .Include(s => s.SavingLiabilityLedger)
@@ -168,7 +170,7 @@ namespace Bhisi.Api.Controllers
         [HttpGet("Interest/NextCode")]
         public async Task<ActionResult<object>> GetNextSchemeCode()
         {
-            var codes = await _context.SavingInterestSettings.Select(s => s.SchemeCode).ToListAsync();
+            var codes = await _context.SavingInterestSettings.AsNoTracking().Select(s => s.SchemeCode).ToListAsync();
             int maxNum = 0;
             foreach (var code in codes)
             {
@@ -245,7 +247,7 @@ namespace Bhisi.Api.Controllers
 
             if (string.IsNullOrWhiteSpace(setting.SchemeCode))
             {
-                var codes = await _context.SavingInterestSettings.Select(s => s.SchemeCode).ToListAsync();
+                var codes = await _context.SavingInterestSettings.AsNoTracking().Select(s => s.SchemeCode).ToListAsync();
                 int maxNum = 0;
                 foreach (var code in codes)
                 {

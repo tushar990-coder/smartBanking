@@ -134,7 +134,7 @@ export default function RdAccountOpening({
 
   const [view, setView] = useState<'form' | 'list'>('form');
   const [members, setMembers] = useState<Member[]>(() => {
-    const c = getCachedMasterData<Member[]>('/api/Customers');
+    const c = getCachedMasterData<Member[]>('/api/Customers?lightweight=true');
     return Array.isArray(c) ? c : [];
   });
   const [schemes, setSchemes] = useState<RdScheme[]>(() => {
@@ -162,7 +162,7 @@ export default function RdAccountOpening({
   const [loadingAccountNo, setLoadingAccountNo] = useState(false);
 
   // List view state
-  const [rdList, setRdList] = useState<RdAccountItem[]>(() => getCachedMasterData<RdAccountItem[]>('/api/RdAccounts') || []);
+  const [rdList, setRdList] = useState<RdAccountItem[]>(() => getCachedMasterData<RdAccountItem[]>('/api/RdAccounts?lightweight=true') || []);
   const [listLoading, setListLoading] = useState(false);
   const [listSearch, setListSearch] = useState('');
   const [listError, setListError] = useState('');
@@ -392,7 +392,7 @@ export default function RdAccountOpening({
     setListLoading(true);
     setListError('');
     try {
-      const res = await axios.get('/api/RdAccounts');
+      const res = await axios.get('/api/RdAccounts?lightweight=true');
       setRdList(Array.isArray(res.data) ? res.data : []);
     } catch (err: any) {
       console.error('Error fetching RD accounts list', err);
@@ -465,8 +465,8 @@ export default function RdAccountOpening({
         bgTimer = setTimeout(async () => {
           try {
             const [mRes, rdAllRes] = await Promise.all([
-              axios.get('/api/Customers'),
-              axios.get('/api/RdAccounts').catch(() => ({ data: [] }))
+              axios.get('/api/Customers?lightweight=true'),
+              axios.get('/api/RdAccounts?lightweight=true').catch(() => ({ data: [] }))
             ]);
             if (!isMounted) return;
             const mList = Array.isArray(mRes.data) ? mRes.data : [];
@@ -510,7 +510,7 @@ export default function RdAccountOpening({
         setListLoading(true);
         setListError('');
         try {
-          const res = await axios.get('/api/RdAccounts');
+          const res = await axios.get('/api/RdAccounts?lightweight=true');
           if (isMounted) {
             setRdList(Array.isArray(res.data) ? res.data : []);
           }

@@ -32,6 +32,8 @@ namespace Bhisi.Api.Controllers
             DateTime? sessionCutoffEnd = DateTime.SpecifyKind(targetDate.Date.AddDays(1).AddTicks(-1), DateTimeKind.Unspecified);
 
             var query = _context.LockerAllotments
+                .AsNoTracking()
+                .AsSplitQuery()
                 .Include(a => a.Locker).ThenInclude(l => l!.LockerType)
                 .Include(a => a.Customer)
                 .Include(a => a.Member).ThenInclude(m => m!.Customer)
@@ -507,6 +509,8 @@ namespace Bhisi.Api.Controllers
         public async Task<IActionResult> GetByVoucher(int voucherId)
         {
             var voucher = await _context.Vouchers
+                .AsNoTracking()
+                .AsSplitQuery()
                 .Include(v => v.VoucherDetails)
                     .ThenInclude(vd => vd.Ledger)
                 .FirstOrDefaultAsync(v => v.VoucherID == voucherId);
@@ -517,6 +521,8 @@ namespace Bhisi.Api.Controllers
             }
 
             var rentPosting = await _context.LockerRentPostings
+                .AsNoTracking()
+                .AsSplitQuery()
                 .Include(r => r.Allotment).ThenInclude(a => a!.Locker).ThenInclude(l => l!.LockerType)
                 .Include(r => r.Allotment).ThenInclude(a => a!.Customer)
                 .Include(r => r.Allotment).ThenInclude(a => a!.Member).ThenInclude(m => m!.Customer)
@@ -532,6 +538,8 @@ namespace Bhisi.Api.Controllers
                 {
                     var accNo = match.Groups[1].Value;
                     allotment = await _context.LockerAllotments
+                        .AsNoTracking()
+                        .AsSplitQuery()
                         .Include(a => a.Locker).ThenInclude(l => l!.LockerType)
                         .Include(a => a.Customer)
                         .Include(a => a.Member).ThenInclude(m => m!.Customer)

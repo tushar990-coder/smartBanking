@@ -759,6 +759,7 @@ namespace Bhisi.Api.Controllers
             }
 
             var vouchersQuery = _context.Vouchers.AsNoTracking()
+                .AsSplitQuery()
                 .Include(v => v.Branch)
                 .Include(v => v.VoucherDetails)
                     .ThenInclude(vd => vd.Ledger)
@@ -996,6 +997,7 @@ namespace Bhisi.Api.Controllers
                 }
 
                 var unvoucheredCols = await unvoucheredColQuery
+                    .AsSplitQuery()
                     .Include(lc => lc.LoanAccount!).ThenInclude(la => la!.Member).ThenInclude(m => m!.Customer)
                     .Include(lc => lc.LoanAccount!).ThenInclude(la => la!.LoanRate)
                     .Include(lc => lc.Fees!).ThenInclude(f => f.Ledger)
@@ -1309,6 +1311,7 @@ namespace Bhisi.Api.Controllers
 
             // Load ALL vouchers for the entire range in one query
             var vouchersQuery = _context.Vouchers.AsNoTracking()
+                .AsSplitQuery()
                 .Include(v => v.Branch)
                 .Include(v => v.VoucherDetails).ThenInclude(vd => vd.Ledger)
                 .Include(v => v.VoucherDetails).ThenInclude(vd => vd.Customer)
@@ -1358,6 +1361,7 @@ namespace Bhisi.Api.Controllers
                     unvoucheredDisbQuery = unvoucheredDisbQuery.Where(ld => (ld.BranchID != 0 ? ld.BranchID : (ld.LoanAccount != null ? ld.LoanAccount.BranchID : 1)) == branchId.Value);
                 }
                 allUnvoucheredDisb = await unvoucheredDisbQuery
+                    .AsSplitQuery()
                     .Include(ld => ld.LoanAccount!).ThenInclude(la => la!.Customer)
                     .Include(ld => ld.LoanAccount!).ThenInclude(la => la!.Member).ThenInclude(m => m!.Customer)
                     .Include(ld => ld.LoanAccount!).ThenInclude(la => la!.LoanRate)
@@ -1371,6 +1375,7 @@ namespace Bhisi.Api.Controllers
                     unvoucheredColQuery = unvoucheredColQuery.Where(lc => (lc.BranchID != 0 ? lc.BranchID : (lc.LoanAccount != null ? lc.LoanAccount.BranchID : 1)) == branchId.Value);
                 }
                 allUnvoucheredCols = await unvoucheredColQuery
+                    .AsSplitQuery()
                     .Include(lc => lc.LoanAccount!).ThenInclude(la => la!.Customer)
                     .Include(lc => lc.LoanAccount!).ThenInclude(la => la!.Member).ThenInclude(m => m!.Customer)
                     .Include(lc => lc.LoanAccount!).ThenInclude(la => la!.LoanRate)
@@ -1846,6 +1851,7 @@ namespace Bhisi.Api.Controllers
             }
 
             var vouchersQuery = _context.Vouchers.AsNoTracking()
+                .AsSplitQuery()
                 .Include(v => v.Branch)
                 .Include(v => v.VoucherDetails).ThenInclude(vd => vd.Ledger)
                 .Include(v => v.VoucherDetails).ThenInclude(vd => vd.Customer)
@@ -2003,6 +2009,7 @@ namespace Bhisi.Api.Controllers
 
                 // Include unvouchered Loan Collections into GetDaybookSummary (Receipt side)
                 var unvoucheredColQuerySummary = _context.LoanCollections.AsNoTracking()
+                    .AsSplitQuery()
                     .Include(lc => lc.LoanAccount!).ThenInclude(la => la!.Member).ThenInclude(m => m!.Customer)
                     .Include(lc => lc.LoanAccount!).ThenInclude(la => la!.LoanRate)
                     .Include(lc => lc.Fees!).ThenInclude(f => f.Ledger)
@@ -2210,6 +2217,7 @@ namespace Bhisi.Api.Controllers
 
             // Load ALL vouchers for the entire range in one query
             var vouchersQuery = _context.Vouchers.AsNoTracking()
+                .AsSplitQuery()
                 .Include(v => v.Branch)
                 .Include(v => v.VoucherDetails).ThenInclude(vd => vd.Ledger)
                 .Include(v => v.VoucherDetails).ThenInclude(vd => vd.Customer)
@@ -2262,6 +2270,7 @@ namespace Bhisi.Api.Controllers
                 allUnvoucheredDisb = await unvoucheredDisbQuery.ToListAsync();
 
                 var unvoucheredColQuery = _context.LoanCollections.AsNoTracking()
+                    .AsSplitQuery()
                     .Include(lc => lc.LoanAccount!).ThenInclude(la => la!.Member).ThenInclude(m => m!.Customer)
                     .Include(lc => lc.LoanAccount!).ThenInclude(la => la!.LoanRate)
                     .Include(lc => lc.Fees!).ThenInclude(f => f.Ledger)
@@ -4214,6 +4223,7 @@ namespace Bhisi.Api.Controllers
             }
 
             var vouchersQuery = _context.Vouchers.AsNoTracking()
+                .AsSplitQuery()
                 .Include(v => v.VoucherDetails)
                     .ThenInclude(vd => vd.Ledger)
                 .Include(v => v.VoucherDetails)
@@ -4381,6 +4391,7 @@ namespace Bhisi.Api.Controllers
             }
 
             var vouchersQuery = _context.Vouchers.AsNoTracking()
+                .AsSplitQuery()
                 .Include(v => v.VoucherDetails)
                     .ThenInclude(vd => vd.Ledger)
                 .Include(v => v.VoucherDetails)
@@ -4582,6 +4593,8 @@ namespace Bhisi.Api.Controllers
             toDate = UserContextExtensions.ResolveReportUpperBoundToday(toDate);
 
             var query = _context.LoanDisbursements
+                .AsNoTracking()
+                .AsSplitQuery()
                 .Include(d => d.Voucher)
                 .Include(d => d.LoanAccount!)
                     .ThenInclude(a => a!.Customer)
@@ -4657,6 +4670,8 @@ namespace Bhisi.Api.Controllers
             toDate = UserContextExtensions.ResolveReportUpperBoundToday(toDate);
 
             var query = _context.LoanCollections
+                .AsNoTracking()
+                .AsSplitQuery()
                 .Include(c => c.Voucher)
                 .Include(c => c.Branch)
                 .Include(c => c.Fees!)
@@ -4749,6 +4764,8 @@ namespace Bhisi.Api.Controllers
             {
                 var sanstha = await _context.SansthaDetails.FirstOrDefaultAsync();
                 var loanAccount = await _context.LoanAccounts
+                    .AsNoTracking()
+                    .AsSplitQuery()
                     .Include(la => la.Customer)
                     .Include(la => la.Member).ThenInclude(m => m!.Customer)
                     .Include(la => la.LoanRate)
@@ -7505,6 +7522,8 @@ namespace Bhisi.Api.Controllers
             DateTime toDateEnd = DateTime.SpecifyKind(toDate.Date.AddDays(1).AddTicks(-1), DateTimeKind.Unspecified);
 
             var query = _context.LoanAccounts
+                .AsNoTracking()
+                .AsSplitQuery()
                 .Include(la => la.Customer)
                 .Include(la => la.Member).ThenInclude(m => m!.Customer)
                 .Include(la => la.LoanRate)
@@ -8468,6 +8487,8 @@ namespace Bhisi.Api.Controllers
             if (member == null) return NotFound("Member not found.");
 
             var shareAccount = await _context.ShareAccounts
+                .AsNoTracking()
+                .AsSplitQuery()
                 .Include(s => s.Transactions)
                 .Include(s => s.Certificates)
                 .FirstOrDefaultAsync(s => s.MemberId == memberId);
@@ -8479,11 +8500,22 @@ namespace Bhisi.Api.Controllers
 
             if (shareAccount != null && shareAccount.Transactions != null)
             {
-                foreach(var t in shareAccount.Transactions)
+                var shareVoucherIds = shareAccount.Transactions
+                    .Where(t => t.VoucherId.HasValue)
+                    .Select(t => t.VoucherId!.Value)
+                    .Distinct()
+                    .ToList();
+                var shareVoucherMap = shareVoucherIds.Count > 0
+                    ? await _context.Vouchers
+                        .AsNoTracking()
+                        .Where(v => shareVoucherIds.Contains(v.VoucherID))
+                        .ToDictionaryAsync(v => v.VoucherID)
+                    : new Dictionary<int, Voucher>();
+                foreach (var t in shareAccount.Transactions)
                 {
-                    if (t.VoucherId.HasValue)
+                    if (t.VoucherId.HasValue && shareVoucherMap.TryGetValue(t.VoucherId.Value, out var matchedVoucher))
                     {
-                        t.Voucher = await _context.Vouchers.FindAsync(t.VoucherId.Value);
+                        t.Voucher = matchedVoucher;
                     }
                 }
                 if (sessionCutoffEnd.HasValue)
@@ -8871,6 +8903,7 @@ namespace Bhisi.Api.Controllers
 
             var accountsQuery = _context.LoanAccounts
                 .AsNoTracking()
+                .AsSplitQuery()
                 .Include(l => l.Customer)
                 .Include(l => l.Member).ThenInclude(m => m!.Customer)
                 .Include(l => l.Guarantor1Customer)
@@ -14718,16 +14751,30 @@ namespace Bhisi.Api.Controllers
                 DateTime endDate = User.ResolveReportDateOrDefault(toDate, Request, activeFy?.EndDate);
 
                 var allBranches = await _context.Branches
+                    .AsNoTracking()
                     .Where(b => b.IsActive)
                     .OrderBy(b => b.BranchID)
                     .ToListAsync();
+
+                var branchLedgerIds = allBranches
+                    .SelectMany(b => new[] { b.DefaultCashLedgerID, b.DefaultIbtLedgerID })
+                    .Where(id => id.HasValue && id.Value > 0)
+                    .Select(id => id!.Value)
+                    .Distinct()
+                    .ToList();
+                var branchLedgerNameMap = branchLedgerIds.Count > 0
+                    ? await _context.Ledgers
+                        .AsNoTracking()
+                        .Where(l => branchLedgerIds.Contains(l.LedgerID))
+                        .ToDictionaryAsync(l => l.LedgerID, l => l.LedgerName)
+                    : new Dictionary<int, string>();
 
                 // Build branch items
                 var branchItems = new List<IbtBranchItemDto>();
                 foreach (var b in allBranches)
                 {
-                    var cashLedger = b.DefaultCashLedgerID.HasValue ? await _context.Ledgers.FindAsync(b.DefaultCashLedgerID.Value) : null;
-                    var ibtLedger = b.DefaultIbtLedgerID.HasValue ? await _context.Ledgers.FindAsync(b.DefaultIbtLedgerID.Value) : null;
+                    string? cashLedgerName = b.DefaultCashLedgerID.HasValue && branchLedgerNameMap.TryGetValue(b.DefaultCashLedgerID.Value, out var cName) ? cName : null;
+                    string? ibtLedgerName = b.DefaultIbtLedgerID.HasValue && branchLedgerNameMap.TryGetValue(b.DefaultIbtLedgerID.Value, out var iName) ? iName : null;
 
                     branchItems.Add(new IbtBranchItemDto
                     {
@@ -14736,9 +14783,9 @@ namespace Bhisi.Api.Controllers
                         BranchName = b.BranchName,
                         BranchType = b.BranchType ?? "Branch",
                         DefaultCashLedgerID = b.DefaultCashLedgerID,
-                        DefaultCashLedgerName = cashLedger?.LedgerName,
+                        DefaultCashLedgerName = cashLedgerName,
                         DefaultIbtLedgerID = b.DefaultIbtLedgerID,
-                        DefaultIbtLedgerName = ibtLedger?.LedgerName
+                        DefaultIbtLedgerName = ibtLedgerName
                     });
                 }
 

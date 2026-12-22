@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Bhisi.Api.Data;
+using Bhisi.Api.Helpers;
 using Bhisi.Api.Models;
 
 namespace Bhisi.Api.Controllers
@@ -22,11 +23,33 @@ namespace Bhisi.Api.Controllers
             _context = context;
         }
 
+        public class ToggleOpeningBalanceMenuRequest
+        {
+            public bool? ShowInSidebar { get; set; }
+        }
+
+        private async Task EnsureSansthaOpeningBalanceVisibilityColumnAsync()
+        {
+            if (!_context.Database.IsRelational()) return;
+            try
+            {
+                await _context.Database.ExecuteSqlRawAsync(@"
+                    IF EXISTS (SELECT * FROM sys.tables WHERE name = 'SansthaDetails')
+                    AND NOT EXISTS (SELECT * FROM sys.columns WHERE object_id = OBJECT_ID(N'[SansthaDetails]') AND name = 'ShowOpeningBalanceInSidebar')
+                    BEGIN
+                        ALTER TABLE [SansthaDetails] ADD [ShowOpeningBalanceInSidebar] bit NOT NULL DEFAULT 1;
+                    END
+                ");
+            }
+            catch { /* Ignore on non-SQL Server providers */ }
+        }
+
         // GET: api/SansthaDetails
         [HttpGet]
         [AllowAnonymous]
         public async Task<ActionResult<IEnumerable<SansthaDetail>>> GetSansthaDetails()
         {
+            await EnsureSansthaOpeningBalanceVisibilityColumnAsync();
             return await _context.SansthaDetails.ToListAsync();
         }
 
@@ -81,6 +104,7 @@ namespace Bhisi.Api.Controllers
             target.AllowManualReceiptNoOnRenewal = normalizedPolicy == Helpers.FdRenewalPolicyHelper.PolicyRetainOriginal
                 ? false
                 : source.AllowManualReceiptNoOnRenewal;
+            target.ShowOpeningBalanceInSidebar = source.ShowOpeningBalanceInSidebar;
 
             if (source.AuthorizedShareCapital >= 0m)
             {
@@ -191,6 +215,37 @@ namespace Bhisi.Api.Controllers
             await _context.SaveChangesAsync();
 
             return NoContent();
+        }
+
+        [HttpPost("opening-balance-menu-visibility")]
+        [Authorize(Roles = "SuperAdmin,Admin,Super Admin,SystemAdmin,HeadOffice,HO_Manager,HO Manager")]
+        public async Task<IActionResult> SetOpeningBalanceMenuVisibility([FromBody] ToggleOpeningBalanceMenuRequest? request)
+        {
+            await EnsureSansthaOpeningBalanceVisibilityColumnAsync();
+
+            var callerRole = User?.GetUserRole();
+            if (User?.Identity?.IsAuthenticated == true &&
+                (!User.IsHeadOfficeAdmin() || string.Equals(callerRole, "Auditor", StringComparison.OrdinalIgnoreCase)))
+            {
+                return Forbid();
+            }
+
+            var sansthaDetail = await _context.SansthaDetails.FirstOrDefaultAsync();
+            if (sansthaDetail == null)
+            {
+                return NotFound(new { message = "संस्था माहिती सापडली नाही." });
+            }
+
+            sansthaDetail.ShowOpeningBalanceInSidebar = request?.ShowInSidebar ?? !sansthaDetail.ShowOpeningBalanceInSidebar;
+            await _context.SaveChangesAsync();
+
+            return Ok(new
+            {
+                showOpeningBalanceInSidebar = sansthaDetail.ShowOpeningBalanceInSidebar,
+                message = sansthaDetail.ShowOpeningBalanceInSidebar
+                    ? "साईडबारमध्ये 'सुरुवातीची शिल्लक' पर्याय सुरू केला आहे."
+                    : "साईडबारमधून 'सुरुवातीची शिल्लक' पर्याय लपवला आहे."
+            });
         }
 
         [HttpPost("ToggleMigrationLock")]

@@ -5,7 +5,7 @@ import SearchableSelect from './SearchableSelect';
 import MemberSearchSelect, { MemberOption } from './common/MemberSearchSelect';
 import CustomerSearchSelect from './common/CustomerSearchSelect';
 import { useAuth } from '../context/AuthContext';
-import { getCachedMasterData } from '../utils/apiCache';
+import { getCachedMasterData, filterSchemesForBranch } from '../utils/apiCache';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
 import {
   Landmark,
@@ -715,7 +715,7 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
       })
       .catch(err => console.error('Failed to load branches', err));
 
-    axios.get('/api/LoanRates')
+    axios.get('/api/LoanRates', { params: { branchId: formData.branchID || user?.branchID || 1 } })
       .then(ratesRes => {
         if (Array.isArray(ratesRes.data)) {
           setLoanRates(ratesRes.data);

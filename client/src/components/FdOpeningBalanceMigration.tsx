@@ -4,7 +4,7 @@ import api from '../utils/api';
 import { useAuth } from '../context/AuthContext';
 import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
 import SearchableSelect from './SearchableSelect';
-import { getCachedMasterData, invalidateApiCache, safeArray } from '../utils/apiCache';
+import { getCachedMasterData, invalidateApiCache, safeArray, filterSchemesForBranch } from '../utils/apiCache';
 import CustomerSearchSelect, { CustomerOption, CustomerSearchSelectHandle } from './common/CustomerSearchSelect';
 import {
   Landmark,
@@ -67,6 +67,7 @@ export interface FdSchemeInterestSlab {
 
 interface FdScheme {
   fdSchemeID: number;
+  branchID?: number | null;
   schemeCode?: string;
   schemeName: string;
   interestRate: number;
@@ -156,7 +157,7 @@ const FdOpeningBalanceMigration: React.FC = () => {
     safeArray(getCachedMasterData('/api/Customers'))
   );
   const [schemes, setSchemes] = useState<FdScheme[]>(() =>
-    safeArray(getCachedMasterData('/api/FdSchemes'))
+    filterSchemesForBranch(safeArray(getCachedMasterData('/api/FdSchemes')), resolveWriteBranchId(user))
   );
   const [branches, setBranches] = useState<any[]>(() =>
     safeArray(getCachedMasterData('/api/Branches'))
@@ -330,7 +331,14 @@ const FdOpeningBalanceMigration: React.FC = () => {
       const url = activeBranch ? `/FdSchemes?branchId=${activeBranch}` : `/FdSchemes`;
       const response = await api.get(url);
       if (isMountedRef.current) {
-        setSchemes(safeArray(response.data));
+        const filtered = filterSchemesForBranch(safeArray(response.data), activeBranch);
+        setSchemes(filtered);
+        setFormData((prev) => {
+          if (prev.fdSchemeID > 0 && !filtered.some((s: any) => getSchemeId(s) === Number(prev.fdSchemeID))) {
+            return { ...prev, fdSchemeID: 0 };
+          }
+          return prev;
+        });
       }
     } catch (err) {
       if (isMountedRef.current) {
@@ -1685,7 +1693,7 @@ const FdOpeningBalanceMigration: React.FC = () => {
                 </div>
                 <select name="fdSchemeID" value={formData.fdSchemeID} onChange={handleSchemeChange} className={inputClass} required>
                   <option value="0">-- योजना निवडा --</option>
-                  {(Array.isArray(schemes) ? schemes : []).map((s: any) => {
+                  {filterSchemesForBranch(Array.isArray(schemes) ? schemes : [], formData.branchID).map((s: any) => {
                     const isSlab = s.schemeDurationModel === 'Slab';
                     const slabCount = s.slabs?.length || 0;
                     const durationInfo = isSlab ? `[स्लॅब पद्धत: ${slabCount} स्लॅब्स]` : `${s.durationMonths} महिने (${s.interestRate}%)`;
@@ -2195,7 +2203,7 @@ const FdOpeningBalanceMigration: React.FC = () => {
                   title="योजना निवडून खाती फिल्टर करा"
                 >
                   <option value="ALL">सर्व योजना ({(Array.isArray(migratedAccounts) ? migratedAccounts : []).length})</option>
-                  {(Array.isArray(schemes) ? schemes : []).map((s: any) => {
+                  {filterSchemesForBranch(Array.isArray(schemes) ? schemes : [], formData.branchID).map((s: any) => {
                     const sid = getSchemeId(s);
                     const countInScheme = (Array.isArray(migratedAccounts) ? migratedAccounts : []).filter((a: any) => getSchemeId(a) === sid).length;
                     return (

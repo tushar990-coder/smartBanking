@@ -197,10 +197,15 @@ export default function RdInstallmentCollection({
       .catch((e) => {
         console.error('Failed to fetch ledgers', e);
       });
-    axios.get('/api/RdSchemes?includeAll=true')
+    const activeBranch = user?.branchID || Number(localStorage.getItem('globalBranchId')) || 0;
+    const isHo = isHeadOfficeUser(user);
+    axios.get('/api/RdSchemes', {
+      params: !isHo && activeBranch > 0 ? { branchId: activeBranch } : (activeBranch > 0 ? { branchId: activeBranch } : { includeAll: true })
+    })
       .then((res) => {
         if (!isMounted) return;
-        setRdSchemes(Array.isArray(res.data) ? res.data : []);
+        const list = Array.isArray(res.data) ? res.data : [];
+        setRdSchemes(list);
       })
       .catch((e) => {
         console.error('Failed to fetch RD schemes', e);

@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Bhisi.Api.Data;
+using Bhisi.Api.Helpers;
 using Bhisi.Api.Models;
 
 namespace Bhisi.Api.Controllers
@@ -21,19 +22,57 @@ namespace Bhisi.Api.Controllers
             _context = context;
         }
 
+        private async Task EnsureSavingSchemeBranchColumnAsync()
+        {
+            if (!_context.Database.IsRelational()) return;
+            try
+            {
+                await _context.Database.ExecuteSqlRawAsync(@"
+                    IF OBJECT_ID('SavingInterestSettings', 'U') IS NOT NULL AND COL_LENGTH('SavingInterestSettings', 'BranchID') IS NULL
+                        ALTER TABLE [dbo].[SavingInterestSettings] ADD [BranchID] int NULL;");
+            }
+            catch { }
+        }
+
         [HttpGet("Interest")]
-        public async Task<IActionResult> GetInterestSettings()
+        public async Task<IActionResult> GetInterestSettings([FromQuery] int? branchId = null, [FromQuery] bool includeAll = false)
         {
             try
             {
-                var settings = await _context.SavingInterestSettings
+                await EnsureSavingSchemeBranchColumnAsync();
+
+                var query = _context.SavingInterestSettings
+                    .Include(s => s.Branch)
                     .Include(s => s.Ledger)
                     .Include(s => s.SavingLiabilityLedger)
                     .Include(s => s.InterestExpenseLedger)
                     .Include(s => s.InterestPayableLedger)
+                    .AsQueryable();
+
+                bool isAuthenticated = User?.Identity?.IsAuthenticated == true;
+                bool isHo = !isAuthenticated || User.IsHeadOfficeAdmin();
+                if (!isHo)
+                {
+                    int lockedBranchId = User.ResolveRequiredBranchId(branchId);
+                    query = query.Where(s => s.BranchID == null || s.BranchID == lockedBranchId);
+                }
+                else if (!(includeAll && (!branchId.HasValue || branchId.Value <= 0)))
+                {
+                    int? effectiveBranchId = (branchId.HasValue && branchId.Value > 0)
+                        ? branchId.Value
+                        : (isAuthenticated ? User.GetOperatingBranchId() : (int?)null);
+                    if (effectiveBranchId.HasValue && effectiveBranchId.Value > 0)
+                    {
+                        query = query.Where(s => s.BranchID == null || s.BranchID == effectiveBranchId.Value);
+                    }
+                }
+
+                var settings = await query
                     .OrderByDescending(s => s.EffectiveDate)
                     .Select(s => new {
                         s.SettingID,
+                        s.BranchID,
+                        BranchName = s.Branch != null ? s.Branch.BranchName : null,
                         s.SchemeCode,
                         s.SchemeName,
                         s.InterestRate,
@@ -62,19 +101,37 @@ namespace Bhisi.Api.Controllers
         }
         
         [HttpGet("Interest/Current")]
-        public async Task<IActionResult> GetCurrentInterestSetting()
+        public async Task<IActionResult> GetCurrentInterestSetting([FromQuery] int? branchId = null)
         {
             try
             {
-                var setting = await _context.SavingInterestSettings
+                await EnsureSavingSchemeBranchColumnAsync();
+
+                var query = _context.SavingInterestSettings
+                    .Include(s => s.Branch)
                     .Include(s => s.Ledger)
                     .Include(s => s.SavingLiabilityLedger)
                     .Include(s => s.InterestExpenseLedger)
                     .Include(s => s.InterestPayableLedger)
                     .Where(s => s.EffectiveDate <= DateTime.Today)
+                    .AsQueryable();
+
+                bool isAuthenticated = User?.Identity?.IsAuthenticated == true;
+                bool isHo = !isAuthenticated || User.IsHeadOfficeAdmin();
+                int? effectiveBranchId = !isHo
+                    ? User.ResolveRequiredBranchId(branchId)
+                    : ((branchId.HasValue && branchId.Value > 0) ? branchId.Value : (isAuthenticated ? User.GetOperatingBranchId() : (int?)null));
+                if (effectiveBranchId.HasValue && effectiveBranchId.Value > 0)
+                {
+                    query = query.Where(s => s.BranchID == null || s.BranchID == effectiveBranchId.Value);
+                }
+
+                var setting = await query
                     .OrderByDescending(s => s.EffectiveDate)
                     .Select(s => new {
                         s.SettingID,
+                        s.BranchID,
+                        BranchName = s.Branch != null ? s.Branch.BranchName : null,
                         s.SchemeCode,
                         s.SchemeName,
                         s.InterestRate,
@@ -131,6 +188,23 @@ namespace Bhisi.Api.Controllers
         [HttpPost("Interest")]
         public async Task<ActionResult<SavingInterestSetting>> PostInterestSetting(SavingInterestSetting setting)
         {
+            await EnsureSavingSchemeBranchColumnAsync();
+            setting.BranchID = (setting.BranchID.HasValue && setting.BranchID.Value > 0) ? setting.BranchID.Value : null;
+            setting.Branch = null;
+
+            if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+            {
+                int callerBranchId = User.GetOperatingBranchId();
+                if (!setting.BranchID.HasValue || setting.BranchID.Value != callerBranchId)
+                {
+                    return Forbid();
+                }
+            }
+            if (setting.BranchID.HasValue && !await _context.Branches.AnyAsync(b => b.BranchID == setting.BranchID.Value))
+            {
+                return BadRequest("निवडलेली शाखा अस्तित्वात नाही.");
+            }
+
             int liabId = setting.SavingLiabilityLedgerID ?? setting.LedgerID ?? 0;
             int expId = setting.InterestExpenseLedgerID ?? 0;
 
@@ -278,6 +352,22 @@ namespace Bhisi.Api.Controllers
                 }
                 existing.SchemeName = trimmedName;
             }
+
+            await EnsureSavingSchemeBranchColumnAsync();
+            int? normalizedBranchId = (setting.BranchID.HasValue && setting.BranchID.Value > 0) ? setting.BranchID.Value : null;
+            if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+            {
+                int callerBranchId = User.GetOperatingBranchId();
+                if (existing.BranchID != callerBranchId || normalizedBranchId != callerBranchId)
+                {
+                    return Forbid();
+                }
+            }
+            if (normalizedBranchId.HasValue && !await _context.Branches.AnyAsync(b => b.BranchID == normalizedBranchId.Value))
+            {
+                return BadRequest("निवडलेली शाखा अस्तित्वात नाही.");
+            }
+            existing.BranchID = normalizedBranchId;
 
             existing.InterestRate = setting.InterestRate;
             existing.MinimumBalance = Math.Max(0m, setting.MinimumBalance);

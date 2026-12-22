@@ -2391,6 +2391,26 @@ namespace Bhisi.Api.Controllers
                 return BadRequest("आरंभिक शिल्लक (OB) मुदत ठेवीची ठेव तारीख भविष्यातील (Future Date) असू शकत नाही. कृपया ३१ मार्च किंवा त्यापूर्वीची मूळ ठेव तारीख भरा.");
             }
 
+            if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+            {
+                int callerBranchId = User.GetOperatingBranchId();
+                if (account.BranchID > 0 && account.BranchID != callerBranchId)
+                {
+                    return StatusCode(403, new { message = "तुम्ही फक्त स्वतःच्याच शाखेची मुदत ठेव आरंभिक शिल्लक भरू शकता." });
+                }
+                account.BranchID = callerBranchId;
+
+                var custBranch = await _context.Customers
+                    .AsNoTracking()
+                    .Where(c => c.CustomerID == account.CustomerID)
+                    .Select(c => (int?)c.BranchID)
+                    .FirstOrDefaultAsync();
+                if (custBranch.HasValue && custBranch.Value > 0 && custBranch.Value != callerBranchId)
+                {
+                    return StatusCode(403, new { message = "निवडलेला खातेदार दुसऱ्या शाखेचा आहे. फक्त स्वतःच्या शाखेतील खातेदाराची शिल्लक भरा." });
+                }
+            }
+
             // [RULE-FD-LEGACY-DUP] Prevent duplicate Old Receipt No under the same Scheme & Branch
             if (!string.IsNullOrWhiteSpace(account.LegacyAccountNumber))
             {
@@ -2675,7 +2695,7 @@ namespace Bhisi.Api.Controllers
 
         // POST: api/FdAccounts/BulkMigrate (Atomic Excel Bulk Import for FD Opening Balance Migration)
         [HttpPost("BulkMigrate")]
-        [Authorize(Roles = "Admin,SuperAdmin,Manager,HeadOffice")]
+        [Authorize(Roles = "Admin,SuperAdmin,Super Admin,SystemAdmin,Manager,BranchManager,Branch_Manager,HeadOffice,HO_Manager,HO Manager,Operator,Clerk,Cashier")]
         [MigrationLockFilter]
         public async Task<IActionResult> BulkMigrateFdAccounts([FromBody] BulkMigrateFdRequest request)
         {
@@ -2741,6 +2761,16 @@ namespace Bhisi.Api.Controllers
                     return BadRequest(new { message = $"ओळ क्र. {rowNum}: अवैध शाखा निवडली आहे.", rowNumber = rowNum });
                 }
 
+                if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+                {
+                    int callerBranchId = User.GetOperatingBranchId();
+                    if (row.BranchID != callerBranchId)
+                    {
+                        return StatusCode(403, new { message = $"ओळ क्र. {rowNum}: दुसऱ्या शाखेचा (शाखा क्र. {row.BranchID}) डेटा इम्पोर्ट करता येत नाही. फक्त स्वतःच्या शाखेचीच फाईल अपलोड करा.", rowNumber = rowNum });
+                    }
+                    row.BranchID = callerBranchId;
+                }
+
                 if (row.FdSchemeID <= 0 || !schemesMap.TryGetValue(row.FdSchemeID, out var rowScheme))
                 {
                     return BadRequest(new { message = $"ओळ क्र. {rowNum}: मुदत ठेव योजना सापडली नाही.", rowNumber = rowNum });
@@ -2751,9 +2781,18 @@ namespace Bhisi.Api.Controllers
                     return BadRequest(new { message = $"ओळ क्र. {rowNum}: योजना '{rowScheme.SchemeName}' निवडलेल्या शाखेसाठी लागू नाही.", rowNumber = rowNum });
                 }
 
-                if (row.CustomerID <= 0 || !customersMap.ContainsKey(row.CustomerID))
+                if (row.CustomerID <= 0 || !customersMap.TryGetValue(row.CustomerID, out var rowCustomer))
                 {
                     return BadRequest(new { message = $"ओळ क्र. {rowNum}: वैध खातेदार (Customer / CIF) निवडलेला नाही.", rowNumber = rowNum });
+                }
+
+                if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+                {
+                    int callerBranchId = User.GetOperatingBranchId();
+                    if (rowCustomer.BranchID > 0 && rowCustomer.BranchID != callerBranchId)
+                    {
+                        return StatusCode(403, new { message = $"ओळ क्र. {rowNum}: खातेदार '{rowCustomer.CIFNo}' दुसऱ्या शाखेचा आहे.", rowNumber = rowNum });
+                    }
                 }
 
                 if (row.DepositAmount <= 0m)
@@ -3124,7 +3163,7 @@ namespace Bhisi.Api.Controllers
 
         // POST: api/FdAccounts/BulkDeleteLegacy (Multi-Select Safe Bulk Delete for Migrated FD Opening Balances)
         [HttpPost("BulkDeleteLegacy")]
-        [Authorize(Roles = "Admin,SuperAdmin,Manager,HeadOffice")]
+        [Authorize(Roles = "Admin,SuperAdmin,Super Admin,SystemAdmin,Manager,BranchManager,Branch_Manager,HeadOffice,HO_Manager,HO Manager")]
         public async Task<IActionResult> BulkDeleteLegacyFdAccounts([FromBody] BulkDeleteLegacyFdRequest request)
         {
             string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
@@ -3147,6 +3186,15 @@ namespace Bhisi.Api.Controllers
             if (accounts.Count == 0)
             {
                 return NotFound(new { message = "निवडलेली मुदत ठेव खाती सापडली नाहीत." });
+            }
+
+            if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+            {
+                int callerBranchId = User.GetOperatingBranchId();
+                if (accounts.Any(a => a.BranchID != callerBranchId))
+                {
+                    return StatusCode(403, new { message = "दुसऱ्या शाखेची मुदत ठेव आरंभिक शिल्लक डिलीट करण्याची परवानगी नाही." });
+                }
             }
 
             var activeCollateralFdIds = new HashSet<int>(
@@ -6204,6 +6252,11 @@ namespace Bhisi.Api.Controllers
                 return BadRequest("Target Scheme not found.");
             }
 
+            if (scheme.BranchID.HasValue && scheme.BranchID.Value > 0 && scheme.BranchID.Value != oldAccount.BranchID)
+            {
+                return BadRequest(new { message = $"निवडलेली नूतनीकरण योजना फक्त विशिष्ट शाखेसाठी (शाखा क्र. {scheme.BranchID.Value}) मर्यादित आहे. या शाखेतील (शाखा क्र. {oldAccount.BranchID}) ठेवीचे नूतनीकरण या योजनेत करता येत नाही." });
+            }
+
             if (request.CustomInterestRate.HasValue)
             {
                 decimal preCheckRate = Math.Round(request.CustomInterestRate.Value, 2, MidpointRounding.AwayFromZero);
@@ -7138,6 +7191,16 @@ namespace Bhisi.Api.Controllers
                     {
                         return BadRequest("या मुदत ठेव खात्यावर मायग्रेशननंतरची व्याज तरतूद / MIS पेआउट / व्यवहार नोंदवले गेले आहेत. त्यामुळे ठेव रक्कम, जुने साचलेले व्याज, योजना किंवा ठेव तारीख बदलता येणार नाही.");
                     }
+                }
+            }
+
+            if (account.FdSchemeID > 0 && (account.FdSchemeID != existing.FdSchemeID || account.BranchID != existing.BranchID))
+            {
+                var targetSchemeForEdit = await _context.FdSchemes.AsNoTracking()
+                    .FirstOrDefaultAsync(s => s.FdSchemeID == account.FdSchemeID);
+                if (targetSchemeForEdit != null && targetSchemeForEdit.BranchID.HasValue && targetSchemeForEdit.BranchID.Value > 0 && targetSchemeForEdit.BranchID.Value != account.BranchID)
+                {
+                    return BadRequest($"निवडलेली मुदत ठेव योजना फक्त विशिष्ट शाखेसाठी (शाखा क्र. {targetSchemeForEdit.BranchID.Value}) मर्यादित आहे. या शाखेसाठी (शाखा क्र. {account.BranchID}) ती लागू नाही.");
                 }
             }
 

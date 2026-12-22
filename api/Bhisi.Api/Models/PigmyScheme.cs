@@ -9,6 +9,11 @@ namespace Bhisi.Api.Models
         [Key]
         public int PigmySchemeID { get; set; }
 
+        public int? BranchID { get; set; } = null;
+
+        [ForeignKey("BranchID")]
+        public virtual Branch? Branch { get; set; }
+
         [StringLength(50)]
         public string? SchemeCode { get; set; }
 

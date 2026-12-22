@@ -10,20 +10,11 @@ import BranchMaster from './BranchMaster';
 import DepartmentMaster from './DepartmentMaster';
 import CompanyBranchMaster from './CompanyBranchMaster';
 import SecurityTypeMaster from './SecurityTypeMaster';
-import SavingOpeningBalance from './SavingOpeningBalance';
-import FdOpeningBalanceMigration from './FdOpeningBalanceMigration';
 import FdSchemeMaster from './FdSchemeMaster';
-import RdOpeningBalanceMigration from './RdOpeningBalanceMigration';
 import RdSchemeMaster from './RdSchemeMaster';
-import PigmyOpeningBalance from './PigmyOpeningBalance';
 import PigmySchemeMaster from './PigmySchemeMaster';
-import InvestmentOpeningBalance from './InvestmentOpeningBalance';
 import InvestmentSchemeMaster from './InvestmentSchemeMaster';
 import ShareSchemeMaster from './ShareSchemeMaster';
-import LoanOpeningBalanceMaster from './LoanOpeningBalanceMaster';
-import ShareOpeningBalance from './ShareOpeningBalance';
-import ShareOpeningBalanceBulk from './ShareOpeningBalanceBulk';
-import LedgerOpeningBalance from './LedgerOpeningBalance';
 import DataImportMaster from './DataImportMaster';
 import CommitteeMaster from './CommitteeMaster';
 import DatabaseBackup from './DatabaseBackup';
@@ -32,12 +23,10 @@ import SystemUpdateMaster from './SystemUpdateMaster';
 import BulkCustomerDateMaster from './BulkCustomerDateMaster';
 import CashSchemeSettingMaster from './CashSchemeSettingMaster';
 import InvestmentInstitutionMaster from './InvestmentInstitutionMaster';
-import CustomerOpeningBalance from './CustomerOpeningBalance';
-import BranchLedgerOpeningMaster from './BranchLedgerOpeningMaster';
-import OpeningBalanceReportsMaster from './OpeningBalanceReportsMaster';
-import DeadstockOpeningBalance from './DeadstockOpeningBalance';
 import AssetCategoryMaster from './AssetCategoryMaster';
 import DemandSettingsMaster from './DemandSettingsMaster';
+import OpeningBalanceSidebarControl from './OpeningBalanceSidebarControl';
+import OpeningBalanceDashboard from './OpeningBalanceDashboard';
 import CbsLoader from './common/CbsLoader';
 import { useAuth } from '../context/AuthContext';
 import { hasPermission } from '../utils/permissionUtils';
@@ -56,8 +45,8 @@ const SettingsDashboard: React.FC<SettingsDashboardProps> = ({ defaultCategory, 
     const params = new URLSearchParams(window.location.search);
     const subParam = defaultSub || params.get('sub');
     if (subParam === 'year-end') return 'general';
-    if (subParam === 'branch-ledger-ob') return 'opening-balance';
-    return defaultCategory || params.get('category') || 'general';
+    const cat = defaultCategory || params.get('category') || 'general';
+    return cat === 'opening-balance' ? 'general' : cat;
   });
   const [activeSubTab, setActiveSubTab] = useState(() => {
     const params = new URLSearchParams(window.location.search);
@@ -72,20 +61,20 @@ const SettingsDashboard: React.FC<SettingsDashboardProps> = ({ defaultCategory, 
       setActiveSubTab('financial-year');
       return;
     }
-    if (defaultSub === 'branch-ledger-ob') {
-      setActiveTab('opening-balance');
-      setActiveSubTab('branch-ledger-ob');
+    if (defaultCategory === 'opening-balance' || defaultSub === 'branch-ledger-ob') {
+      if (onNavigate) {
+        onNavigate('opening-balance', { sub: defaultSub || 'branch-ledger-ob' });
+      }
       return;
     }
     if (defaultCategory) setActiveTab(defaultCategory);
     if (defaultSub) setActiveSubTab(defaultSub);
   }, [defaultCategory, defaultSub]);
 
-  // Streamlined 6 Core Categories (with dedicated Post-01/04 Data Import Hub)
+  // Streamlined 5 Core Categories (Opening Balances moved to standalone Sidebar module)
   const tabs = [
     { id: 'general', label: 'सर्वसाधारण (General)', icon: '⚙️' },
     { id: 'schemes', label: 'योजना मास्टर (Schemes)', icon: '🏛️' },
-    { id: 'opening-balance', label: 'सुरुवातीची शिल्लक (Opening Balances)', icon: '⚖️' },
     { id: 'accounts-import', label: 'खाते मास्टर (Chart of Accounts)', icon: '📖' },
     { id: 'data-import-hub', label: 'डेटा इम्पोर्ट हब — ०१/०४ नंतर (Data Import)', icon: '📥' },
     { id: 'admin', label: 'प्रशासन (Admin & Backup)', icon: '🛡️' }
@@ -114,23 +103,6 @@ const SettingsDashboard: React.FC<SettingsDashboardProps> = ({ defaultCategory, 
       { id: 'demand-settings', label: 'पगार डिमांड सेटिंग्ज (Demand Sequence)', icon: '📋' },
       { id: 'security-type', label: 'तारण प्रकार (Security Types)', icon: '🛡️' }
     ],
-    'opening-balance': [
-      { id: 'opening-balance-reports', label: 'आरंभिक शिल्लक अहवाल (Opening Balance Reports)', icon: '📊' },
-      { id: 'branch-ledger-ob', label: '🏢 शाखानिहाय लेजर शिल्लक (Branch-wise Ledger OB)', icon: '⚖️' },
-      { id: 'customer-ob', label: 'खातेदार शिल्लक (Customer OB)', icon: '👥' },
-      { id: 'saving-ob', label: 'बचत खाते शिल्लक (Saving OB)', icon: '💰' },
-      { id: 'fd-ob', label: 'मुदत ठेव सुरुवातीची शिल्लक स्थलांतर (FD Opening Balance)', icon: '🏛️' },
-      { id: 'rd-ob', label: 'आवर्ती ठेव शिल्लक (RD OB)', icon: '💳' },
-      { id: 'pigmy-ob', label: 'पिग्मी शिल्लक (Pigmy OB)', icon: '🐖' },
-      { id: 'inv-ob', label: 'गुंतवणूक शिल्लक (Investment OB)', icon: '📊' },
-      { id: 'loan-ob', label: 'कर्ज बाकी शिल्लक (Loan OB)', icon: '📉' },
-      { id: 'share-ob', label: 'शेअर शिल्लक (Share OB)', icon: '🤝' },
-      { id: 'share-bulk-ob', label: 'शेअर बल्क ग्रिड (Share Bulk Grid)', icon: '📊' },
-      { id: 'cash-ob', label: 'रोख शिल्लक (Cash OB)', icon: '💵' },
-      { id: 'bank-ob', label: 'बँक शिल्लक (Bank OB)', icon: '🏦' },
-      { id: 'ledger-ob', label: 'इतर खाते शिल्लक (Ledger OB)', icon: '📖' },
-      { id: 'deadstock-ob', label: 'डेडस्टॉक शिल्लक (Deadstock OB)', icon: '📦' }
-    ],
     'accounts-import': [
       { id: 'account-group', label: 'खाते गट (Account Groups)', icon: '📁' },
       { id: 'ledger', label: 'खाते माहिती (Ledger Master)', icon: '📖' },
@@ -141,6 +113,7 @@ const SettingsDashboard: React.FC<SettingsDashboardProps> = ({ defaultCategory, 
       { id: 'loan-coll-post-import', label: '२. कर्ज वसुली इम्पोर्ट (०१/०४ नंतर)', icon: '🧾' }
     ],
     'admin': [
+      { id: 'ob-sidebar-control', label: 'सुरुवातीची शिल्लक मेनू नियंत्रण (OB Show/Hide)', icon: '👁️' },
       { id: 'system-update', label: 'सिस्टीम अपडेट व आवृत्ती (System Update)', icon: '🚀' },
       { id: 'bulk-customer-date', label: 'खातेदार कॉमन दिनांक (Bulk Customer Date)', icon: '📅' },
       { id: 'backup', label: 'डेटाबेस बॅकअप (Database Backup)', icon: '💾' },
@@ -150,11 +123,13 @@ const SettingsDashboard: React.FC<SettingsDashboardProps> = ({ defaultCategory, 
 
   const renderComponent = () => {
     switch (activeSubTab) {
+      case 'ob-sidebar-control': return <OpeningBalanceSidebarControl />;
       case 'system-update': return <SystemUpdateMaster />;
       case 'sanstha': return <SansthaMaster />;
       case 'branch': return <BranchMaster onNavigateToOpeningBalance={() => {
-        setActiveTab('opening-balance');
-        setActiveSubTab('branch-ledger-ob');
+        if (onNavigate) {
+          onNavigate('opening-balance', { sub: 'branch-ledger-ob' });
+        }
       }} />;
       case 'department': return <DepartmentMaster />;
       case 'company-branch': return <CompanyBranchMaster />;
@@ -187,23 +162,24 @@ const SettingsDashboard: React.FC<SettingsDashboardProps> = ({ defaultCategory, 
         </div>
       );
       case 'security-type': return <SecurityTypeMaster />;
-      case 'opening-balance-reports': return <OpeningBalanceReportsMaster />;
-      case 'branch-ledger-ob': return <BranchLedgerOpeningMaster />;
+      case 'opening-balance-reports':
+      case 'branch-ledger-ob':
       case 'customer-ob':
-      case 'customer-opening': return <CustomerOpeningBalance />;
-      case 'saving-ob': return <SavingOpeningBalance />;
+      case 'customer-opening':
+      case 'saving-ob':
       case 'fd-migrate':
-      case 'fd-ob': return <FdOpeningBalanceMigration />;
-      case 'rd-ob': return <RdOpeningBalanceMigration />;
-      case 'pigmy-ob': return <PigmyOpeningBalance />;
-      case 'inv-ob': return <InvestmentOpeningBalance />;
-      case 'loan-ob': return <LoanOpeningBalanceMaster />;
-      case 'share-ob': return <ShareOpeningBalance onSwitchToBulk={() => setActiveSubTab('share-bulk-ob')} />;
-      case 'share-bulk-ob': return <ShareOpeningBalanceBulk onSwitchToSingle={() => setActiveSubTab('share-ob')} />;
-      case 'cash-ob': return <LedgerOpeningBalance defaultFilter="Cash" />;
-      case 'bank-ob': return <LedgerOpeningBalance defaultFilter="Bank" />;
-      case 'ledger-ob': return <LedgerOpeningBalance defaultFilter="All" />;
-      case 'deadstock-ob': return <DeadstockOpeningBalance />;
+      case 'fd-ob':
+      case 'rd-ob':
+      case 'pigmy-ob':
+      case 'inv-ob':
+      case 'loan-ob':
+      case 'share-ob':
+      case 'share-bulk-ob':
+      case 'cash-ob':
+      case 'bank-ob':
+      case 'ledger-ob':
+      case 'deadstock-ob':
+        return <OpeningBalanceDashboard defaultSub={activeSubTab} onNavigate={onNavigate} />;
       case 'account-group': return <AccountGroupMaster />;
       case 'ledger': return <LedgerMaster />;
       case 'mapping': return <VoucherMappingMaster />;

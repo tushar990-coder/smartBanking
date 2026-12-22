@@ -21,12 +21,33 @@ namespace Bhisi.Api.Controllers
             _context = context;
         }
 
+        private async Task EnsureInvestmentSchemeBranchNullableAsync()
+        {
+            if (!_context.Database.IsRelational()) return;
+            try
+            {
+                await _context.Database.ExecuteSqlRawAsync(@"
+                    IF OBJECT_ID('InvestmentSchemes', 'U') IS NOT NULL AND COLUMNPROPERTY(OBJECT_ID('InvestmentSchemes'), 'BranchID', 'AllowsNull') = 0
+                    BEGIN
+                        DECLARE @dfInv nvarchar(200);
+                        SELECT @dfInv = dc.name FROM sys.default_constraints dc
+                            INNER JOIN sys.columns c ON dc.parent_object_id = c.object_id AND dc.parent_column_id = c.column_id
+                            WHERE dc.parent_object_id = OBJECT_ID('InvestmentSchemes') AND c.name = 'BranchID';
+                        IF @dfInv IS NOT NULL EXEC('ALTER TABLE [dbo].[InvestmentSchemes] DROP CONSTRAINT [' + @dfInv + ']');
+                        ALTER TABLE [dbo].[InvestmentSchemes] ALTER COLUMN [BranchID] int NULL;
+                        UPDATE [dbo].[InvestmentSchemes] SET [BranchID] = NULL;
+                    END");
+            }
+            catch { }
+        }
+
         // GET: api/InvestmentSchemes
         [HttpGet]
-        public async Task<ActionResult<IEnumerable<object>>> GetInvestmentSchemes([FromQuery] int? branchId, [FromQuery] int? institutionId)
+        public async Task<ActionResult<IEnumerable<object>>> GetInvestmentSchemes([FromQuery] int? branchId = null, [FromQuery] int? institutionId = null, [FromQuery] bool includeAll = false)
         {
             await InvestmentOpeningQueryHelper.EnsureFundPurposeColumnsAsync(_context);
-            // In Core Banking, Investment Schemes are Sanstha-Wide institutional treasury products
+            await EnsureInvestmentSchemeBranchNullableAsync();
+
             var query = _context.InvestmentSchemes
                 .Include(s => s.InvestmentInstitution)
                 .Include(s => s.Branch)
@@ -35,6 +56,24 @@ namespace Bhisi.Api.Controllers
                 .Include(s => s.InterestReceivableLedger)
                 .Include(s => s.TdsLedger)
                 .AsQueryable();
+
+            bool isAuthenticated = User?.Identity?.IsAuthenticated == true;
+            bool isHo = !isAuthenticated || User.IsHeadOfficeAdmin();
+            if (!isHo)
+            {
+                int lockedBranchId = User.ResolveRequiredBranchId(branchId);
+                query = query.Where(s => s.BranchID == null || s.BranchID == lockedBranchId);
+            }
+            else if (!(includeAll && (!branchId.HasValue || branchId.Value <= 0)))
+            {
+                int? effectiveBranchId = (branchId.HasValue && branchId.Value > 0)
+                    ? branchId.Value
+                    : (isAuthenticated ? User.GetOperatingBranchId() : (int?)null);
+                if (effectiveBranchId.HasValue && effectiveBranchId.Value > 0)
+                {
+                    query = query.Where(s => s.BranchID == null || s.BranchID == effectiveBranchId.Value);
+                }
+            }
 
             if (institutionId.HasValue && institutionId.Value > 0)
             {
@@ -46,6 +85,7 @@ namespace Bhisi.Api.Controllers
                 .Select(s => new {
                     s.SchemeID,
                     s.BranchID,
+                    BranchName = s.Branch != null ? s.Branch.BranchName : null,
                     s.InvestmentInstitutionID,
                     InstitutionName = s.InvestmentInstitution != null ? s.InvestmentInstitution.InstitutionName : "",
                     s.SchemeCode,
@@ -126,6 +166,23 @@ namespace Bhisi.Api.Controllers
         [HttpPost]
         public async Task<ActionResult> PostInvestmentScheme([FromBody] InvestmentScheme scheme)
         {
+            await EnsureInvestmentSchemeBranchNullableAsync();
+            scheme.BranchID = (scheme.BranchID.HasValue && scheme.BranchID.Value > 0) ? scheme.BranchID.Value : null;
+            scheme.Branch = null;
+
+            if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+            {
+                int callerBranchId = User.GetOperatingBranchId();
+                if (!scheme.BranchID.HasValue || scheme.BranchID.Value != callerBranchId)
+                {
+                    return Forbid();
+                }
+            }
+            if (scheme.BranchID.HasValue && !await _context.Branches.AnyAsync(b => b.BranchID == scheme.BranchID.Value))
+            {
+                return BadRequest("निवडलेली शाखा अस्तित्वात नाही.");
+            }
+
             if (scheme.InvestmentInstitutionID <= 0)
             {
                 return BadRequest("कृपया बँक / वित्तीय संस्था निवडा.");
@@ -196,7 +253,22 @@ namespace Bhisi.Api.Controllers
                 return BadRequest("योजना कोड आणि नाव आवश्यक आहे.");
             }
 
-            existingScheme.BranchID = scheme.BranchID > 0 ? scheme.BranchID : existingScheme.BranchID;
+            await EnsureInvestmentSchemeBranchNullableAsync();
+            int? normalizedBranchId = (scheme.BranchID.HasValue && scheme.BranchID.Value > 0) ? scheme.BranchID.Value : null;
+            if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+            {
+                int callerBranchId = User.GetOperatingBranchId();
+                if (existingScheme.BranchID != callerBranchId || normalizedBranchId != callerBranchId)
+                {
+                    return Forbid();
+                }
+            }
+            if (normalizedBranchId.HasValue && !await _context.Branches.AnyAsync(b => b.BranchID == normalizedBranchId.Value))
+            {
+                return BadRequest("निवडलेली शाखा अस्तित्वात नाही.");
+            }
+
+            existingScheme.BranchID = normalizedBranchId;
             existingScheme.InvestmentInstitutionID = scheme.InvestmentInstitutionID;
             existingScheme.SchemeCode = scheme.SchemeCode;
             existingScheme.SchemeName = scheme.SchemeName;

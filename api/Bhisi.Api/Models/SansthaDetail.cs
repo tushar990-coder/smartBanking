@@ -76,6 +76,9 @@ namespace Bhisi.Api.Models
 
         // एकूण अधिकृत शेअर्स संख्या (AuthorizedShareCapital / ShareFaceValue)
         public int AuthorizedShareCount { get; set; } = 0;
+
+        // साईडबारमध्ये 'सुरुवातीची शिल्लक (Opening Balances)' मेनू दाखवावा का? (Admin Show/Hide नियंत्रण)
+        public bool ShowOpeningBalanceInSidebar { get; set; } = true;
     }
 }
 

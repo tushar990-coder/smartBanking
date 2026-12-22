@@ -9,6 +9,10 @@ namespace Bhisi.Api.Models
         [Key]
         public int SettingID { get; set; }
 
+        public int? BranchID { get; set; } = null; // NULL = सर्व शाखा (Global), Value = फक्त तीच शाखा
+        [ForeignKey("BranchID")]
+        public Branch? Branch { get; set; }
+
         [MaxLength(50)]
         public string? SchemeCode { get; set; }
 

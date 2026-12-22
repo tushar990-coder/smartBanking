@@ -690,6 +690,15 @@ namespace Bhisi.Api.Controllers
                     return BadRequest(new { message = "कृपया कर्जदाराची (Customer / CIF) निवड करा." });
                 }
 
+                if (loanApplication.LoanRateID > 0)
+                {
+                    var appRate = await _context.LoanRates.AsNoTracking().FirstOrDefaultAsync(r => r.LoanRateID == loanApplication.LoanRateID);
+                    if (appRate != null && appRate.BranchID.HasValue && appRate.BranchID.Value > 0 && appRate.BranchID.Value != loanApplication.BranchID)
+                    {
+                        return BadRequest(new { message = $"निवडलेली कर्ज योजना '{appRate.ShortName ?? appRate.LoanType}' फक्त विशिष्ट शाखेसाठी (शाखा क्र. {appRate.BranchID.Value}) मर्यादित आहे — शाखा क्र. {loanApplication.BranchID} साठी वापरता येत नाही." });
+                    }
+                }
+
                 var customer = await _context.Customers.FindAsync(loanApplication.CustomerID.Value);
                 if (customer == null) return BadRequest(new { message = "निवडलेला कर्जदार ग्राहक सिस्टीममध्ये अस्तित्वात नाही." });
                 if (customer.Status != "Active") return BadRequest(new { message = $"कर्जदार ग्राहकाचे स्टेटस '{customer.Status}' असल्यामुळे नवीन कर्ज अर्ज करता येत नाही. केवळ सक्रिय (Active) ग्राहकांनाच कर्ज अर्ज करता येतो." });

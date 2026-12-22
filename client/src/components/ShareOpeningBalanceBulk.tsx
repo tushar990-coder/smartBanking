@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import MemberSearchSelect, { MemberOption } from './common/MemberSearchSelect';
-import { safeArray, invalidateApiCache } from '../utils/apiCache';
+import { safeArray, invalidateApiCache, filterSchemesForBranch } from '../utils/apiCache';
 import { getStoredAuthToken } from '../utils/authStorage';
 import { 
   Coins, 
@@ -25,6 +25,8 @@ import * as XLSX from 'xlsx';
 import CbsDateInput from './common/CbsDateInput';
 import { useOpeningBalanceLock } from '../hooks/useOpeningBalanceLock';
 import OpeningBalanceLockBanner from './OpeningBalanceLockBanner';
+import { useAuth } from '../context/AuthContext';
+import { isHeadOfficeUser, getLockedBranchId } from '../utils/branchAccess';
 
 interface Member extends MemberOption {}
 
@@ -70,6 +72,9 @@ interface ShareOpeningBalanceBulkProps {
 }
 
 const ShareOpeningBalanceBulk: React.FC<ShareOpeningBalanceBulkProps> = ({ onSwitchToSingle }) => {
+  const { user } = useAuth();
+  const isHOUser = isHeadOfficeUser(user);
+  const lockedBranchId = getLockedBranchId(user);
   const obLock = useOpeningBalanceLock();
   const [members, setMembers] = useState<Member[]>([]);
   const [schemes, setSchemes] = useState<ShareScheme[]>([]);
@@ -190,7 +195,10 @@ const ShareOpeningBalanceBulk: React.FC<ShareOpeningBalanceBulkProps> = ({ onSwi
       });
       if (res.ok) {
         const data = await res.json();
-        setMembers(safeArray(data));
+        const list = safeArray(data);
+        setMembers(!isHOUser && lockedBranchId
+          ? list.filter((c: any) => Number(c.branchID) === Number(lockedBranchId))
+          : list);
       }
     } catch (error) {
       console.error('Failed to fetch members/customers', error);
@@ -214,10 +222,11 @@ const ShareOpeningBalanceBulk: React.FC<ShareOpeningBalanceBulkProps> = ({ onSwi
 
   const fetchSchemes = async () => {
     try {
-      const res = await fetch('/api/ShareSchemes', { headers: getAuthHeaders() });
+      const activeBranch = !isHOUser && lockedBranchId ? lockedBranchId : (user?.branchID || 1);
+      const res = await fetch(`/api/ShareSchemes?branchId=${activeBranch}`, { headers: getAuthHeaders() });
       if (res.ok) {
         const data = await res.json();
-        const activeSchemes = safeArray<ShareScheme>(data).filter((s: ShareScheme) => s.isActive);
+        const activeSchemes = filterSchemesForBranch(safeArray<ShareScheme>(data), activeBranch).filter((s: ShareScheme) => s.isActive);
         setSchemes(activeSchemes);
         if (activeSchemes.length > 0) {
           const first = activeSchemes[0];

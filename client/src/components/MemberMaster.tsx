@@ -11,7 +11,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { formatLocalYmd } from '../utils/businessDateUtils';
 import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
-import { getCachedMasterData, invalidateApiCache } from '../utils/apiCache';
+import { getCachedMasterData, invalidateApiCache, filterSchemesForBranch } from '../utils/apiCache';
 import CustomerSearchSelect, { CustomerOption } from './common/CustomerSearchSelect';
 import BankLedgerSelect from './common/BankLedgerSelect';
 import DeceasedClaimSettlementModal from './DeceasedClaimSettlementModal';
@@ -345,10 +345,11 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
 
   const fetchShareSchemes = async () => {
     try {
-      const response = await fetch('/api/ShareSchemes', { headers: getAuthHeaders() });
+      const activeBranch = !isHOUser && lockedBranchId ? lockedBranchId : (user?.branchID || 1);
+      const response = await fetch(`/api/ShareSchemes?branchId=${activeBranch}`, { headers: getAuthHeaders() });
       if (response.ok && isMountedRef.current) {
         const raw = await response.json();
-        const list = Array.isArray(raw) ? raw : (raw?.value || []);
+        const list = filterSchemesForBranch(Array.isArray(raw) ? raw : (raw?.value || []), activeBranch);
         setShareSchemes(list);
         const defaultScheme = resolveShareSchemeForType(list, formData.membershipType);
         if (defaultScheme) {

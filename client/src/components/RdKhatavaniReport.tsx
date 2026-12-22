@@ -10,7 +10,9 @@ import {
   Calendar
 } from 'lucide-react';
 import CbsDateInput from './common/CbsDateInput';
-import { useBusinessDate } from '../context/AuthContext';
+import { useAuth, useBusinessDate } from '../context/AuthContext';
+import { getEffectiveBranchId } from '../utils/branchAccess';
+import { filterSchemesForBranch } from '../utils/apiCache';
 import { formatLocalYmd, parseYmdAsLocalDate } from '../utils/businessDateUtils';
 
 const fmtCurrency = (n: number | null | undefined) => {
@@ -21,6 +23,7 @@ const fmtCurrency = (n: number | null | undefined) => {
 };
 
 export default function RdKhatavaniReport() {
+  const { user, globalBranchId } = useAuth();
   const businessDateStr = useBusinessDate();
   const [accounts, setAccounts] = useState<any[]>([]);
   const [schemes, setSchemes] = useState<any[]>([]);
@@ -60,9 +63,13 @@ export default function RdKhatavaniReport() {
 
   const fetchInitialData = async () => {
     try {
+      const effectiveBranch = getEffectiveBranchId(user, globalBranchId);
+      const numericBranch = typeof effectiveBranch === 'number' && effectiveBranch > 0 ? effectiveBranch : 0;
       const [resAccounts, resSchemes, resFy] = await Promise.all([
         axios.get('/api/RdAccounts?ignoreSessionCutoff=true').catch(() => ({ data: [] })),
-        axios.get('/api/RdSchemes').catch(() => ({ data: [] })),
+        axios.get('/api/RdSchemes', {
+          params: numericBranch > 0 ? { branchId: numericBranch } : { includeAll: true }
+        }).catch(() => ({ data: [] })),
         axios.get('/api/FinancialYears').catch(() => ({ data: [] }))
       ]);
 
@@ -82,7 +89,7 @@ export default function RdKhatavaniReport() {
       }
 
       if (Array.isArray(schemeData)) {
-        setSchemes(schemeData);
+        setSchemes(filterSchemesForBranch(schemeData, numericBranch));
       }
 
       // Check if URL has accountId parameter for auto-loading

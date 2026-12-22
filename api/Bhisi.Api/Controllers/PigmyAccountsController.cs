@@ -811,6 +811,10 @@ namespace Bhisi.Api.Controllers
                     .Include(s => s.Slabs)
                     .FirstOrDefaultAsync(s => s.PigmySchemeID == request.PigmySchemeID);
                 if (scheme == null || scheme.Status != "Active") return BadRequest("Invalid or inactive Scheme.");
+                if (scheme.BranchID.HasValue && scheme.BranchID.Value > 0 && scheme.BranchID.Value != request.BranchID)
+                {
+                    return BadRequest(new { message = $"निवडलेली पिग्मी योजना '{scheme.SchemeName}' फक्त विशिष्ट शाखेसाठी (शाखा क्र. {scheme.BranchID.Value}) मर्यादित आहे — शाखा क्र. {request.BranchID} साठी वापरता येत नाही." });
+                }
 
                 var agent = await _context.PigmyAgents.FindAsync(request.PigmyAgentID);
                 if (agent == null || agent.Status != "Active") return BadRequest("Invalid or inactive Agent.");
@@ -1010,6 +1014,15 @@ namespace Bhisi.Api.Controllers
                     .FirstOrDefaultAsync(s => s.PigmySchemeID == request.PigmySchemeID);
                 if (scheme == null || scheme.Status != "Active") return BadRequest("Invalid or inactive Scheme.");
 
+                int targetBranchId = User?.Identity?.IsAuthenticated == true
+                    ? User.ResolveRequiredBranchId(request.BranchID > 0 ? request.BranchID : null)
+                    : (request.BranchID > 0 ? request.BranchID : 1);
+
+                if (scheme.BranchID.HasValue && scheme.BranchID.Value > 0 && scheme.BranchID.Value != targetBranchId)
+                {
+                    return BadRequest(new { message = $"निवडलेली पिग्मी योजना '{scheme.SchemeName}' फक्त विशिष्ट शाखेसाठी (शाखा क्र. {scheme.BranchID.Value}) मर्यादित आहे — शाखा क्र. {targetBranchId} साठी वापरता येत नाही." });
+                }
+
                 if (request.OpeningPayableInterest > 0m &&
                     (!scheme.InterestPayableLedgerID.HasValue || scheme.InterestPayableLedgerID.Value <= 0))
                 {
@@ -1023,9 +1036,6 @@ namespace Bhisi.Api.Controllers
                 if (agent == null || agent.Status != "Active") return BadRequest("Invalid or inactive Agent.");
 
                 int schemeCodeNum = ResolveSchemeCodeNumeric(scheme);
-                int targetBranchId = User?.Identity?.IsAuthenticated == true
-                    ? User.ResolveRequiredBranchId(request.BranchID > 0 ? request.BranchID : null)
-                    : (request.BranchID > 0 ? request.BranchID : 1);
 
                 string accountNo;
                 if (!string.IsNullOrWhiteSpace(request.AccountNo))
@@ -1324,6 +1334,11 @@ namespace Bhisi.Api.Controllers
                     validationErrors.Add($"ओळ {rowNum}: पिग्मी योजना अनिवार्य आहे किंवा सापडली नाही ('{row.SchemeCodeOrName ?? row.PigmySchemeID?.ToString() ?? "रिकामी"}').");
                     continue;
                 }
+                if (scheme.BranchID.HasValue && scheme.BranchID.Value > 0 && scheme.BranchID.Value != rowBranchId.Value)
+                {
+                    validationErrors.Add($"ओळ {rowNum}: पिग्मी योजना '{scheme.SchemeName}' फक्त विशिष्ट शाखेसाठी (शाखा क्र. {scheme.BranchID.Value}) मर्यादित आहे — शाखा क्र. {rowBranchId.Value} साठी वापरता येत नाही.");
+                    continue;
+                }
 
                 if (!scheme.PigmyLiabilityLedgerID.HasValue || scheme.PigmyLiabilityLedgerID.Value <= 0)
                 {
@@ -1593,6 +1608,17 @@ namespace Bhisi.Api.Controllers
                 int targetBranchId = dto.BranchID.HasValue && dto.BranchID.Value > 0 ? dto.BranchID.Value : existing.BranchID;
                 bool branchChanged = targetBranchId != oldBranchId;
                 string oldAccountNo = existing.AccountNo;
+
+                if (targetSchemeId != oldSchemeId || branchChanged)
+                {
+                    var editTargetScheme = await _context.PigmySchemes.AsNoTracking()
+                        .FirstOrDefaultAsync(s => s.PigmySchemeID == targetSchemeId);
+                    if (editTargetScheme != null && editTargetScheme.BranchID.HasValue && editTargetScheme.BranchID.Value > 0 && editTargetScheme.BranchID.Value != targetBranchId)
+                    {
+                        if (transaction != null) await transaction.RollbackAsync();
+                        return BadRequest(new { message = $"निवडलेली पिग्मी योजना '{editTargetScheme.SchemeName}' फक्त विशिष्ट शाखेसाठी (शाखा क्र. {editTargetScheme.BranchID.Value}) मर्यादित आहे — शाखा क्र. {targetBranchId} साठी वापरता येत नाही." });
+                    }
+                }
 
                 if (branchChanged)
                 {
@@ -2024,6 +2050,19 @@ namespace Bhisi.Api.Controllers
             }
 
             var moveIds = accountsToMove.Select(a => a.PigmyAccountID).ToList();
+
+            var moveSchemeIds = accountsToMove.Select(a => a.PigmySchemeID).Distinct().ToList();
+            var restrictedSchemes = await _context.PigmySchemes.AsNoTracking()
+                .Where(s => moveSchemeIds.Contains(s.PigmySchemeID) && s.BranchID.HasValue && s.BranchID.Value > 0 && s.BranchID.Value != targetBranch.BranchID)
+                .ToListAsync();
+            if (restrictedSchemes.Count > 0)
+            {
+                var restrictedNames = string.Join(", ", restrictedSchemes.Select(s => $"{s.SchemeName} (शाखा #{s.BranchID})"));
+                return BadRequest(new
+                {
+                    message = $"खालील पिग्मी योजना फक्त त्यांच्या मूळ शाखेसाठीच मर्यादित असल्यामुळे ही खाती '{targetBranch.BranchName}' शाखेत वर्ग करता येत नाहीत: {restrictedNames}"
+                });
+            }
 
             var txBlocked = await _context.PigmyTransactions.AsNoTracking()
                 .Where(t => moveIds.Contains(t.PigmyAccountID) &&

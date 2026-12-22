@@ -4,7 +4,7 @@ import SearchableSelect from './SearchableSelect';
 import CustomerSearchSelect, { CustomerOption, CustomerSearchSelectHandle } from './common/CustomerSearchSelect';
 import { useAuth } from '../context/AuthContext';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
-import { getCachedMasterArray, safeArray } from '../utils/apiCache';
+import { getCachedMasterArray, safeArray, filterSchemesForBranch } from '../utils/apiCache';
 import {
   Wallet,
   CheckCircle2,
@@ -219,9 +219,10 @@ const SavingOpeningBalance: React.FC = () => {
 
   const fetchSchemes = async () => {
     try {
-      const response = await axios.get(`${API_URL}/SavingSettings/Interest`);
+      const activeBranch = formData.branchID || (!isHOUser ? lockedBranchId : null) || user?.branchID || 1;
+      const response = await axios.get(`${API_URL}/SavingSettings/Interest`, { params: { branchId: activeBranch } });
       if (!isMountedRef.current) return;
-      const list = safeArray(response.data);
+      const list = filterSchemesForBranch(safeArray(response.data), activeBranch);
       if (list.length > 0) {
         setSchemes(list);
         const defaultScheme = list[0];

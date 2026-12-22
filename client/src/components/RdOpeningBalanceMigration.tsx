@@ -25,7 +25,7 @@ import {
 } from 'lucide-react';
 import SearchableSelect from './SearchableSelect';
 import CustomerSearchSelect, { CustomerOption, CustomerSearchSelectHandle } from './common/CustomerSearchSelect';
-import { getCachedMasterData } from '../utils/apiCache';
+import { getCachedMasterData, filterSchemesForBranch } from '../utils/apiCache';
 import * as XLSX from 'xlsx';
 import CbsDateInput from './common/CbsDateInput';
 import { useOpeningBalanceLock } from '../hooks/useOpeningBalanceLock';
@@ -73,7 +73,8 @@ export default function RdOpeningBalanceMigration() {
   });
   const [schemes, setSchemes] = useState<RdScheme[]>(() => {
     const s = getCachedMasterData<RdScheme[]>('/api/RdSchemes');
-    return Array.isArray(s) ? s.filter((x: any) => x && x.isActive !== false) : [];
+    const activeB = resolveWriteBranchId(user);
+    return filterSchemesForBranch(Array.isArray(s) ? s.filter((x: any) => x && x.isActive !== false) : [], activeB);
   });
   const [branches, setBranches] = useState<Branch[]>(() => {
     const b = getCachedMasterData<Branch[]>('/api/Branches');
@@ -226,7 +227,14 @@ export default function RdOpeningBalanceMigration() {
       const res = await api.get(`/RdSchemes?branchId=${activeBranch}`);
       const raw = res.data;
       const list = Array.isArray(raw) ? raw : (Array.isArray(raw?.value) ? raw.value : (Array.isArray(raw?.data) ? raw.data : []));
-      setSchemes(list.filter((s: any) => s.isActive !== false));
+      const filtered = filterSchemesForBranch(list.filter((s: any) => s.isActive !== false), activeBranch);
+      setSchemes(filtered);
+      setFormData((prev) => {
+        if (prev.rdSchemeID && !filtered.some((s: any) => String(s.rdSchemeID) === String(prev.rdSchemeID))) {
+          return { ...prev, rdSchemeID: '' };
+        }
+        return prev;
+      });
     } catch (err) {
       console.error('Error fetching schemes', err);
     }
@@ -866,6 +874,9 @@ export default function RdOpeningBalanceMigration() {
           else if (custList.length > 0 && !matchedCust) err = `खातेदार '${rawCif}' सापडला नाही`;
           else if (!rawScheme) err = 'आरडी योजना अनिवार्य आहे (Default घेतली जाणार नाही)';
           else if (!matchedScheme) err = `आरडी योजना '${rawScheme}' सापडली नाही`;
+          else if (matchedScheme.branchID && Number(matchedScheme.branchID) > 0 && Number(matchedScheme.branchID) !== Number(resolvedBranchId)) {
+            err = `योजना '${matchedScheme.schemeName}' फक्त विशिष्ट शाखेसाठी (शाखा #${matchedScheme.branchID}) मर्यादित आहे`;
+          }
           else if (!matchedScheme.rdLiabilityLedgerID) err = `योजना '${matchedScheme.schemeName}' ला ठेव देयता लेजर मॅप नाही`;
           else if ((rawAccrued > 0 || isProvisionScheme) && !matchedScheme.interestPayableLedgerID) {
             err = `योजना '${matchedScheme.schemeName}' ला देणे व्याज तरतूद लेजर (Interest Payable GL) मॅप नाही`;
@@ -1223,7 +1234,7 @@ export default function RdOpeningBalanceMigration() {
                 </label>
                 <select name="rdSchemeID" value={formData.rdSchemeID} onChange={(e) => handleSchemeChange(e.target.value)} className={inputClass} required>
                   <option value="">-- योजना निवडा --</option>
-                  {schemes.map((s) => (
+                  {filterSchemesForBranch(schemes, formData.branchID).map((s) => (
                     <option key={s.rdSchemeID} value={s.rdSchemeID}>
                       {s.schemeName} ({s.interestRate}% • {s.interestPostingMethod === 'CapitalizeToPrincipal' ? 'मुद्दलात जमा' : 'देणे व्याज तरतूद'})
                     </option>

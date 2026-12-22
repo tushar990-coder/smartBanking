@@ -28,6 +28,8 @@ import {
 import * as XLSX from 'xlsx';
 import SearchableSelect from './SearchableSelect';
 import { invalidateApiCache, markCustomer360Dirty } from '../utils/apiCache';
+import { useAuth } from '../context/AuthContext';
+import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
 
 interface Ledger {
@@ -118,6 +120,11 @@ interface FdSchemeFormData {
 }
 
 const FdSchemeMaster: React.FC = () => {
+  const { user, globalBranchId } = useAuth();
+  const isHOUser = isHeadOfficeUser(user);
+  const lockedBranchId = getLockedBranchId(user);
+  const effectiveBranch = getEffectiveBranchId(user, globalBranchId);
+
   const [schemes, setSchemes] = useState<FdScheme[]>([]);
   const [branches, setBranches] = useState<any[]>([]);
   const [ledgers, setLedgers] = useState<Ledger[]>([]);
@@ -266,7 +273,7 @@ const FdSchemeMaster: React.FC = () => {
     fetchSchemes();
     fetchBranches();
     fetchLedgers();
-  }, []);
+  }, [globalBranchId, user?.branchID]);
 
   const fetchBranches = async () => {
     try {
@@ -307,12 +314,27 @@ const FdSchemeMaster: React.FC = () => {
     setLoading(true);
     setError('');
     try {
-      const response = await axios.get(`${API_URL}/FdSchemes?includeAll=true`);
+      const targetBranchId = !isHOUser
+        ? (lockedBranchId || user?.branchID || 1)
+        : (typeof effectiveBranch === 'number' && effectiveBranch > 0 ? effectiveBranch : null);
+      const url = targetBranchId
+        ? `${API_URL}/FdSchemes?branchId=${targetBranchId}`
+        : `${API_URL}/FdSchemes?includeAll=true`;
+      const response = await axios.get(url);
       const raw = response.data;
       const data = Array.isArray(raw) ? raw : (Array.isArray(raw?.value) ? raw.value : []);
       setSchemes(data);
 
       if (!isEditMode) {
+        try {
+          const nextRes = await axios.get(`${API_URL}/FdSchemes/NextCode`);
+          if (nextRes.data?.nextCode) {
+            setFormData((prev) => ({ ...prev, schemeCode: nextRes.data.nextCode }));
+            return;
+          }
+        } catch {
+          // fallback to local code generator
+        }
         const autoCode = generateSchemeCode(data);
         setFormData((prev) => ({
           ...prev,
@@ -388,6 +410,11 @@ const FdSchemeMaster: React.FC = () => {
 
     if (!formData.schemeName.trim()) {
       setError('कृपया मुदत ठेव योजनेचे नाव टाका.');
+      return;
+    }
+
+    if (!formData.isGlobal && (!formData.branchID || Number(formData.branchID) <= 0)) {
+      setError('विशिष्ट शाखेसाठी योजना तयार करताना शाखा निवडणे अनिवार्य आहे.');
       return;
     }
 

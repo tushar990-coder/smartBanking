@@ -837,6 +837,10 @@ namespace Bhisi.Api.Controllers
                 {
                     return BadRequest("निवडलेली गुंतवणूक योजना अस्तित्वात नाही.");
                 }
+                if (scheme.BranchID.HasValue && scheme.BranchID.Value > 0 && scheme.BranchID.Value != account.BranchID)
+                {
+                    return BadRequest(new { message = $"निवडलेली गुंतवणूक योजना '{scheme.SchemeName}' फक्त विशिष्ट शाखेसाठी (शाखा क्र. {scheme.BranchID.Value}) मर्यादित आहे — शाखा क्र. {account.BranchID} साठी वापरता येत नाही." });
+                }
                 if (!scheme.InvestmentAssetLedgerID.HasValue || scheme.InvestmentAssetLedgerID.Value <= 0)
                 {
                     return BadRequest($"निवडलेल्या गुंतवणूक योजनेला ('{scheme.SchemeName}') Asset Ledger (खाते) जोडलेले नाही. कृपया आधी गुंतवणूक योजना मास्टरमध्ये जाऊन GL Ledger लिंक करा.");
@@ -967,6 +971,10 @@ namespace Bhisi.Api.Controllers
                 if (schemeCheck == null)
                 {
                     return BadRequest("निवडलेली गुंतवणूक योजना अस्तित्वात नाही.");
+                }
+                if (schemeCheck.BranchID.HasValue && schemeCheck.BranchID.Value > 0 && schemeCheck.BranchID.Value != account.BranchID)
+                {
+                    return BadRequest(new { message = $"निवडलेली गुंतवणूक योजना '{schemeCheck.SchemeName}' फक्त विशिष्ट शाखेसाठी (शाखा क्र. {schemeCheck.BranchID.Value}) मर्यादित आहे — शाखा क्र. {account.BranchID} साठी वापरता येत नाही." });
                 }
                 if (!schemeCheck.InvestmentAssetLedgerID.HasValue || schemeCheck.InvestmentAssetLedgerID.Value <= 0)
                 {
@@ -1196,6 +1204,10 @@ namespace Bhisi.Api.Controllers
             {
                 return BadRequest("निवडलेली गुंतवणूक योजना अस्तित्वात नाही.");
             }
+            if (schemeCheck.BranchID.HasValue && schemeCheck.BranchID.Value > 0 && schemeCheck.BranchID.Value != account.BranchID)
+            {
+                return BadRequest(new { message = $"निवडलेली गुंतवणूक योजना '{schemeCheck.SchemeName}' फक्त विशिष्ट शाखेसाठी (शाखा क्र. {schemeCheck.BranchID.Value}) मर्यादित आहे — शाखा क्र. {account.BranchID} साठी वापरता येत नाही." });
+            }
             if (!schemeCheck.InvestmentAssetLedgerID.HasValue || schemeCheck.InvestmentAssetLedgerID.Value <= 0)
             {
                 return BadRequest($"निवडलेल्या गुंतवणूक योजनेला ('{schemeCheck.SchemeName}') Asset Ledger (खाते) जोडलेले नाही. कृपया आधी गुंतवणूक योजना मास्टरमध्ये जाऊन GL Ledger लिंक करा.");
@@ -1413,6 +1425,12 @@ namespace Bhisi.Api.Controllers
                 if (scheme == null)
                 {
                     validationErrors.Add($"ओळ {rowNum}: गुंतवणूक योजना अनिवार्य आहे किंवा सापडली नाही ('{row.SchemeCodeOrName ?? row.SchemeID?.ToString() ?? "रिकामी"}').");
+                    continue;
+                }
+
+                if (scheme.BranchID.HasValue && scheme.BranchID.Value > 0 && scheme.BranchID.Value != rowBranchId.Value)
+                {
+                    validationErrors.Add($"ओळ {rowNum}: गुंतवणूक योजना '{scheme.SchemeName}' फक्त विशिष्ट शाखेसाठी मर्यादित आहे — शाखा क्र. {rowBranchId.Value} साठी वापरता येत नाही.");
                     continue;
                 }
 

@@ -4,6 +4,7 @@ import { toast } from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
 import { getBusinessDateStr } from '../utils/businessDateUtils';
 import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
+import { filterSchemesForBranch } from '../utils/apiCache';
 import CbsDateInput from './common/CbsDateInput';
 
 interface Branch {
@@ -13,6 +14,7 @@ interface Branch {
 
 interface RdSchemeItem {
   rdSchemeID: number;
+  branchID?: number | null;
   schemeCode?: string;
   schemeName: string;
   interestPostingMethod?: string;
@@ -65,8 +67,17 @@ export default function RdAccrualPosting() {
 
   useEffect(() => {
     axios.get('/api/Branches').then((res) => setBranches(res.data || [])).catch(() => setBranches([]));
-    axios.get('/api/RdSchemes').then((res) => setSchemes(Array.isArray(res.data) ? res.data : [])).catch(() => setSchemes([]));
   }, []);
+
+  useEffect(() => {
+    axios.get('/api/RdSchemes', { params: branchID > 0 ? { branchId: branchID } : undefined })
+      .then((res) => {
+        const filtered = filterSchemesForBranch(Array.isArray(res.data) ? res.data : [], branchID);
+        setSchemes(filtered);
+        setSelectedSchemeId((prev) => (prev > 0 && !filtered.some((s: any) => Number(s.rdSchemeID) === prev) ? 0 : prev));
+      })
+      .catch(() => setSchemes([]));
+  }, [branchID]);
 
   const handlePreview = async () => {
     setLoading(true);

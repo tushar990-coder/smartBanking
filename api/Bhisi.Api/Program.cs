@@ -703,6 +703,37 @@ try
             IF COL_LENGTH('PigmySchemes', 'InterestPostingMethod') IS NULL
                 ALTER TABLE [dbo].[PigmySchemes] ADD [InterestPostingMethod] nvarchar(30) NOT NULL CONSTRAINT DF_PigmySchemes_InterestPostingMethod DEFAULT ('CapitalizeToPrincipal');
 
+            IF COL_LENGTH('PigmySchemes', 'BranchID') IS NULL
+                ALTER TABLE [dbo].[PigmySchemes] ADD [BranchID] int NULL;
+
+            IF OBJECT_ID('SavingInterestSettings', 'U') IS NOT NULL AND COL_LENGTH('SavingInterestSettings', 'BranchID') IS NULL
+                ALTER TABLE [dbo].[SavingInterestSettings] ADD [BranchID] int NULL;
+
+            IF OBJECT_ID('LoanRates', 'U') IS NOT NULL AND COL_LENGTH('LoanRates', 'BranchID') IS NULL
+                ALTER TABLE [dbo].[LoanRates] ADD [BranchID] int NULL;
+
+            IF OBJECT_ID('InvestmentSchemes', 'U') IS NOT NULL AND COLUMNPROPERTY(OBJECT_ID('InvestmentSchemes'), 'BranchID', 'AllowsNull') = 0
+            BEGIN
+                DECLARE @dfInv nvarchar(200);
+                SELECT @dfInv = dc.name FROM sys.default_constraints dc
+                    INNER JOIN sys.columns c ON dc.parent_object_id = c.object_id AND dc.parent_column_id = c.column_id
+                    WHERE dc.parent_object_id = OBJECT_ID('InvestmentSchemes') AND c.name = 'BranchID';
+                IF @dfInv IS NOT NULL EXEC('ALTER TABLE [dbo].[InvestmentSchemes] DROP CONSTRAINT [' + @dfInv + ']');
+                ALTER TABLE [dbo].[InvestmentSchemes] ALTER COLUMN [BranchID] int NULL;
+                UPDATE [dbo].[InvestmentSchemes] SET [BranchID] = NULL;
+            END
+
+            IF OBJECT_ID('ShareSchemes', 'U') IS NOT NULL AND COLUMNPROPERTY(OBJECT_ID('ShareSchemes'), 'BranchID', 'AllowsNull') = 0
+            BEGIN
+                DECLARE @dfShr nvarchar(200);
+                SELECT @dfShr = dc.name FROM sys.default_constraints dc
+                    INNER JOIN sys.columns c ON dc.parent_object_id = c.object_id AND dc.parent_column_id = c.column_id
+                    WHERE dc.parent_object_id = OBJECT_ID('ShareSchemes') AND c.name = 'BranchID';
+                IF @dfShr IS NOT NULL EXEC('ALTER TABLE [dbo].[ShareSchemes] DROP CONSTRAINT [' + @dfShr + ']');
+                ALTER TABLE [dbo].[ShareSchemes] ALTER COLUMN [BranchID] int NULL;
+                UPDATE [dbo].[ShareSchemes] SET [BranchID] = NULL;
+            END
+
             IF OBJECT_ID(N'[dbo].[PigmyInterestLogs]', N'U') IS NOT NULL AND COL_LENGTH('PigmyInterestLogs', 'PostingTarget') IS NULL
                 ALTER TABLE [dbo].[PigmyInterestLogs] ADD [PostingTarget] nvarchar(20) NOT NULL CONSTRAINT DF_PigmyInterestLogs_PostingTarget DEFAULT ('Principal');
 
@@ -1455,6 +1486,10 @@ try
                 IF NOT EXISTS (SELECT * FROM sys.columns WHERE object_id = OBJECT_ID(N'[SansthaDetails]') AND name = 'AuthorizedShareCount')
                 BEGIN
                     ALTER TABLE [SansthaDetails] ADD [AuthorizedShareCount] int NOT NULL DEFAULT 0;
+                END
+                IF NOT EXISTS (SELECT * FROM sys.columns WHERE object_id = OBJECT_ID(N'[SansthaDetails]') AND name = 'ShowOpeningBalanceInSidebar')
+                BEGIN
+                    ALTER TABLE [SansthaDetails] ADD [ShowOpeningBalanceInSidebar] bit NOT NULL DEFAULT 1;
                 END
             END
 

@@ -454,7 +454,8 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
 
   const fetchSchemes = async () => {
     try {
-      const res = await api.get('/api/PigmySchemes');
+      const bId = Number(localStorage.getItem('globalBranchId')) || 0;
+      const res = await api.get('/api/PigmySchemes', { params: bId > 0 ? { branchId: bId } : undefined });
       setSchemes(res.data || []);
     } catch (err) {
       console.error('Failed to fetch pigmy schemes', err);

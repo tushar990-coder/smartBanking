@@ -144,7 +144,7 @@ namespace Bhisi.Api.Controllers
 
         // POST: api/BranchLedgerOpeningBalances/bulk
         [HttpPost("bulk")]
-        [Authorize(Roles = "Admin,SuperAdmin,Manager,BranchManager,HO_Manager,HeadOffice,GeneralManager,CEO,Chairman,SystemAdmin")]
+        [Authorize(Roles = "Admin,SuperAdmin,Super Admin,Manager,BranchManager,Branch_Manager,HO_Manager,HO Manager,HeadOffice,GeneralManager,CEO,Chairman,SystemAdmin,Operator,Clerk,Cashier")]
         public async Task<IActionResult> BulkSaveOpeningBalances([FromBody] BulkSaveOpeningBalanceRequest request)
         {
             if (request == null || request.BranchID <= 0 || request.FinancialYearID <= 0)

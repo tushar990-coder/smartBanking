@@ -37,7 +37,7 @@ import {
 import * as XLSX from 'xlsx';
 import DepositCollateralSelectorModal, { EligibleDeposit } from './DepositCollateralSelectorModal';
 import LoanOpeningBalanceExcelImportModal, { downloadLoanObSampleExcel } from './LoanOpeningBalanceExcelImportModal';
-import { safeArray } from '../utils/apiCache';
+import { safeArray, filterSchemesForBranch } from '../utils/apiCache';
 import { useAuth } from '../context/AuthContext';
 import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
@@ -1780,7 +1780,7 @@ export default function LoanOpeningBalanceMaster() {
       label: `${c.cifNo ? '[' + c.cifNo + '] ' : ''}${c.firstName} ${c.middleName ? c.middleName + ' ' : ''}${c.lastName}`.trim()
   }));
 
-  const loanRateOptions = loanRates.map(r => ({
+  const loanRateOptions = filterSchemesForBranch(loanRates, formData.branchID || user?.branchID).map(r => ({
       value: r.loanRateID.toString(),
       label: `${r.loanCode} - ${r.shortName || r.loanType}`
   }));

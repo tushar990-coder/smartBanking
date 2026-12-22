@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import CustomerSearchSelect, { CustomerOption, CustomerSearchSelectHandle } from './common/CustomerSearchSelect';
-import { invalidateApiCache } from '../utils/apiCache';
+import { invalidateApiCache, filterSchemesForBranch } from '../utils/apiCache';
 import { getStoredAuthToken } from '../utils/authStorage';
 import { 
   List, 
@@ -25,6 +25,8 @@ import * as XLSX from 'xlsx';
 import CbsDateInput from './common/CbsDateInput';
 import { useOpeningBalanceLock } from '../hooks/useOpeningBalanceLock';
 import OpeningBalanceLockBanner from './OpeningBalanceLockBanner';
+import { useAuth } from '../context/AuthContext';
+import { isHeadOfficeUser, getLockedBranchId } from '../utils/branchAccess';
 
 interface Member extends CustomerOption {
   memberProfile?: { memberID?: number; [key: string]: any };
@@ -73,6 +75,9 @@ interface ShareOpeningBalanceProps {
 }
 
 const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBulk }) => {
+  const { user } = useAuth();
+  const isHOUser = isHeadOfficeUser(user);
+  const lockedBranchId = getLockedBranchId(user);
   const obLock = useOpeningBalanceLock();
   const [members, setMembers] = useState<Member[]>([]);
   const [schemes, setSchemes] = useState<ShareScheme[]>([]);
@@ -135,10 +140,11 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
 
   const fetchSchemes = async () => {
     try {
-      const res = await fetch('/api/ShareSchemes', { headers: getAuthHeaders() });
+      const activeBranch = !isHOUser && lockedBranchId ? lockedBranchId : (user?.branchID || 1);
+      const res = await fetch(`/api/ShareSchemes?branchId=${activeBranch}`, { headers: getAuthHeaders() });
       if (res.ok) {
         const data = await res.json();
-        const safeList: ShareScheme[] = Array.isArray(data) ? data : (data?.value || []);
+        const safeList: ShareScheme[] = filterSchemesForBranch(Array.isArray(data) ? data : (data?.value || []), activeBranch);
         setSchemes(safeList);
 
         if (safeList.length > 0 && !isEditMode) {
@@ -231,7 +237,10 @@ const ShareOpeningBalance: React.FC<ShareOpeningBalanceProps> = ({ onSwitchToBul
       if (res.ok) {
         const data = await res.json();
         const safeList = Array.isArray(data) ? data : (data?.value || []);
-        setMembers(safeList);
+        const filtered = !isHOUser && lockedBranchId
+          ? safeList.filter((c: any) => Number(c.branchID) === Number(lockedBranchId))
+          : safeList;
+        setMembers(filtered);
       }
     } catch (error) {
       console.error('Failed to fetch customers', error);

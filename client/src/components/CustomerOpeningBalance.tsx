@@ -1,9 +1,12 @@
 import React, { useState, useEffect, useRef } from 'react';
+import axios from 'axios';
 import { Wallet, Search, PlusCircle, Save, Trash2, RefreshCw, BookOpen, Layers, ArrowUpRight, ArrowDownLeft, AlertCircle, Filter, Edit2, X } from 'lucide-react';
 import CustomerSearchSelect, { CustomerSearchSelectHandle } from './common/CustomerSearchSelect';
 import { safeArray } from '../utils/apiCache';
 import { useOpeningBalanceLock } from '../hooks/useOpeningBalanceLock';
 import OpeningBalanceLockBanner from './OpeningBalanceLockBanner';
+import { useAuth } from '../context/AuthContext';
+import { isHeadOfficeUser, getLockedBranchId } from '../utils/branchAccess';
 
 interface Ledger {
   ledgerID: number;
@@ -18,6 +21,7 @@ interface Ledger {
 
 interface Customer {
   customerID: number;
+  branchID?: number;
   cifNo: string;
   firstName: string;
   middleName?: string;
@@ -38,6 +42,9 @@ interface CustomerOpeningBalance {
 }
 
 export default function CustomerOpeningBalanceForm() {
+  const { user } = useAuth();
+  const isHOUser = isHeadOfficeUser(user);
+  const lockedBranchId = getLockedBranchId(user);
   const obLock = useOpeningBalanceLock();
   const [ledgers, setLedgers] = useState<Ledger[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
@@ -61,38 +68,36 @@ export default function CustomerOpeningBalanceForm() {
     const loadAll = async () => {
       try {
         const [lRes, cRes, bRes] = await Promise.all([
-          fetch('/api/Ledgers'),
-          fetch('/api/Customers'),
-          fetch('/api/CustomerOpeningBalances?sourceModule=CustomerOpeningBalance')
+          axios.get('/api/Ledgers'),
+          axios.get('/api/Customers'),
+          axios.get('/api/CustomerOpeningBalances?sourceModule=CustomerOpeningBalance')
         ]);
         if (!isMounted) return;
 
-        if (lRes.ok) {
-          const data = safeArray<Ledger>(await lRes.json());
-          if (isMounted) {
-            const personalLedgers = data.filter((l: Ledger) => {
-              const typeMatch = l.accountType === 'Personal Account' || l.accountType === 'Sundry Debtors' || l.accountType === 'Sundry Creditors';
-              if (!typeMatch) return false;
-              const name = (l.ledgerName || '').toLowerCase();
-              if (name.includes('मुदत') || name.includes('ठेव योजना') || name.includes('सेव्हिंग') || 
-                  name.includes('बचत ठेव') || name.includes('पिग्मी') || name.includes('आवर्ती') || 
-                  name.includes('भाग भांडवल') || name.includes('शेअर्स')) {
-                return false;
-              }
-              return true;
-            });
-            setLedgers(personalLedgers.length > 0 ? personalLedgers : data);
-          }
+        const data = safeArray<Ledger>(lRes.data);
+        if (isMounted) {
+          const personalLedgers = data.filter((l: Ledger) => {
+            const typeMatch = l.accountType === 'Personal Account' || l.accountType === 'Sundry Debtors' || l.accountType === 'Sundry Creditors';
+            if (!typeMatch) return false;
+            const name = (l.ledgerName || '').toLowerCase();
+            if (name.includes('मुदत') || name.includes('ठेव योजना') || name.includes('सेव्हिंग') || 
+                name.includes('बचत ठेव') || name.includes('पिग्मी') || name.includes('आवर्ती') || 
+                name.includes('भाग भांडवल') || name.includes('शेअर्स')) {
+              return false;
+            }
+            return true;
+          });
+          setLedgers(personalLedgers.length > 0 ? personalLedgers : data);
         }
 
-        if (cRes.ok && isMounted) {
-          const cData = safeArray<Customer>(await cRes.json());
-          if (isMounted) setCustomers(cData);
+        if (isMounted) {
+          const cData = safeArray<Customer>(cRes.data);
+          setCustomers(!isHOUser && lockedBranchId ? cData.filter((c) => Number(c.branchID) === Number(lockedBranchId)) : cData);
         }
 
-        if (bRes.ok && isMounted) {
-          const bData = safeArray<CustomerOpeningBalance>(await bRes.json());
-          if (isMounted) setBalances(bData);
+        if (isMounted) {
+          const bData = safeArray<CustomerOpeningBalance>(bRes.data);
+          setBalances(bData);
         }
       } catch (err) {
         if (isMounted) console.error("Error loading customer opening balance data", err);
@@ -101,26 +106,24 @@ export default function CustomerOpeningBalanceForm() {
 
     loadAll();
     return () => { isMounted = false; };
-  }, []);
+  }, [isHOUser, lockedBranchId]);
 
   const fetchLedgers = async () => {
     try {
-      const response = await fetch('/api/Ledgers');
-      if (response.ok) {
-        const data = await response.json();
-        const personalLedgers = data.filter((l: Ledger) => {
-          const typeMatch = l.accountType === 'Personal Account' || l.accountType === 'Sundry Debtors' || l.accountType === 'Sundry Creditors';
-          if (!typeMatch) return false;
-          const name = (l.ledgerName || '').toLowerCase();
-          if (name.includes('मुदत') || name.includes('ठेव योजना') || name.includes('सेव्हिंग') || 
-              name.includes('बचत ठेव') || name.includes('पिग्मी') || name.includes('आवर्ती') || 
-              name.includes('भाग भांडवल') || name.includes('शेअर्स')) {
-            return false;
-          }
-          return true;
-        });
-        setLedgers(personalLedgers.length > 0 ? personalLedgers : data);
-      }
+      const response = await axios.get('/api/Ledgers');
+      const data = safeArray<Ledger>(response.data);
+      const personalLedgers = data.filter((l: Ledger) => {
+        const typeMatch = l.accountType === 'Personal Account' || l.accountType === 'Sundry Debtors' || l.accountType === 'Sundry Creditors';
+        if (!typeMatch) return false;
+        const name = (l.ledgerName || '').toLowerCase();
+        if (name.includes('मुदत') || name.includes('ठेव योजना') || name.includes('सेव्हिंग') || 
+            name.includes('बचत ठेव') || name.includes('पिग्मी') || name.includes('आवर्ती') || 
+            name.includes('भाग भांडवल') || name.includes('शेअर्स')) {
+          return false;
+        }
+        return true;
+      });
+      setLedgers(personalLedgers.length > 0 ? personalLedgers : data);
     } catch (error) {
       console.error("Error fetching ledgers", error);
     }
@@ -128,11 +131,9 @@ export default function CustomerOpeningBalanceForm() {
 
   const fetchCustomers = async () => {
     try {
-      const response = await fetch('/api/Customers');
-      if (response.ok) {
-        const data = await response.json();
-        setCustomers(data);
-      }
+      const response = await axios.get('/api/Customers');
+      const data = safeArray<Customer>(response.data);
+      setCustomers(!isHOUser && lockedBranchId ? data.filter((c) => Number(c.branchID) === Number(lockedBranchId)) : data);
     } catch (error) {
       console.error("Error fetching customers", error);
     }
@@ -140,11 +141,8 @@ export default function CustomerOpeningBalanceForm() {
 
   const fetchBalances = async () => {
     try {
-      const response = await fetch('/api/CustomerOpeningBalances?sourceModule=CustomerOpeningBalance');
-      if (response.ok) {
-        const data = await response.json();
-        setBalances(data);
-      }
+      const response = await axios.get('/api/CustomerOpeningBalances?sourceModule=CustomerOpeningBalance');
+      setBalances(safeArray<CustomerOpeningBalance>(response.data));
     } catch (error) {
       console.error("Error fetching balances", error);
     }
@@ -188,9 +186,11 @@ export default function CustomerOpeningBalanceForm() {
 
     setIsSubmitting(true);
     try {
+      const selectedCust = customers.find((c) => Number(c.customerID) === Number(selectedCustomerId));
       const payload = {
         customerOpeningBalanceID: editingId || 0,
         customerID: Number(selectedCustomerId),
+        branchID: !isHOUser && lockedBranchId ? lockedBranchId : (selectedCust?.branchID || undefined),
         ledgerID: Number(formData.ledgerID),
         amount: parseFloat(formData.amount),
         balanceType: formData.balanceType,
@@ -200,29 +200,23 @@ export default function CustomerOpeningBalanceForm() {
       const url = editingId 
         ? `/api/CustomerOpeningBalances/${editingId}`
         : '/api/CustomerOpeningBalances';
-      const method = editingId ? 'PUT' : 'POST';
-
-      const response = await fetch(url, {
-        method,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-
-      if (response.ok) {
-        alert(editingId ? "खातेदार आरंभी शिल्लक यशस्वीरित्या बदलली (Updated)!" : "खातेदार आरंभी शिल्लक यशस्वीरित्या सेव्ह केली!");
-        setEditingId(null);
-        // Keep selected ledgerID and balanceType for quick continuous entry!
-        setFormData(prev => ({ ...prev, amount: '' }));
-        setSelectedCustomerId('');
-        fetchBalances();
-        setTimeout(() => customerSelectRef.current?.focus(), 80);
+      if (editingId) {
+        await axios.put(url, payload);
       } else {
-        const err = await response.json();
-        alert("त्रुटी: " + (err.message || "सेव्ह करता आले नाही."));
+        await axios.post(url, payload);
       }
-    } catch (error) {
+
+      alert(editingId ? "खातेदार आरंभी शिल्लक यशस्वीरित्या बदलली (Updated)!" : "खातेदार आरंभी शिल्लक यशस्वीरित्या सेव्ह केली!");
+      setEditingId(null);
+      // Keep selected ledgerID and balanceType for quick continuous entry!
+      setFormData(prev => ({ ...prev, amount: '' }));
+      setSelectedCustomerId('');
+      fetchBalances();
+      setTimeout(() => customerSelectRef.current?.focus(), 80);
+    } catch (error: any) {
       console.error("Error submitting", error);
-      alert("सर्व्हर त्रुटी.");
+      const errMsg = error?.response?.data?.message || (typeof error?.response?.data === 'string' ? error.response.data : null) || "सर्व्हर त्रुटी.";
+      alert("त्रुटी: " + errMsg);
     } finally {
       setIsSubmitting(false);
     }
@@ -235,15 +229,15 @@ export default function CustomerOpeningBalanceForm() {
     }
     if (!window.confirm("तुम्हाला खात्री आहे का की ही नोंद डिलीट करायची आहे?")) return;
     try {
-      const response = await fetch(`/api/CustomerOpeningBalances/${id}`, { method: 'DELETE' });
-      if (response.ok) {
-        if (editingId === id) {
-          handleCancelEdit();
-        }
-        fetchBalances();
+      await axios.delete(`/api/CustomerOpeningBalances/${id}`);
+      if (editingId === id) {
+        handleCancelEdit();
       }
-    } catch (error) {
+      fetchBalances();
+    } catch (error: any) {
       console.error("Error deleting", error);
+      const errMsg = error?.response?.data?.message || "डिलीट करता आले नाही.";
+      alert("त्रुटी: " + errMsg);
     }
   };
 

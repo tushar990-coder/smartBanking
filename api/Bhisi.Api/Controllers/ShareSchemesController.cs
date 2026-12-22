@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using Bhisi.Api.Data;
+using Bhisi.Api.Helpers;
 using Bhisi.Api.Models;
 
 namespace Bhisi.Api.Controllers
@@ -25,17 +26,60 @@ namespace Bhisi.Api.Controllers
             _cache = cache;
         }
 
+        private async Task EnsureShareSchemeBranchNullableAsync()
+        {
+            if (!_context.Database.IsRelational()) return;
+            try
+            {
+                await _context.Database.ExecuteSqlRawAsync(@"
+                    IF OBJECT_ID('ShareSchemes', 'U') IS NOT NULL AND COLUMNPROPERTY(OBJECT_ID('ShareSchemes'), 'BranchID', 'AllowsNull') = 0
+                    BEGIN
+                        DECLARE @dfShr nvarchar(200);
+                        SELECT @dfShr = dc.name FROM sys.default_constraints dc
+                            INNER JOIN sys.columns c ON dc.parent_object_id = c.object_id AND dc.parent_column_id = c.column_id
+                            WHERE dc.parent_object_id = OBJECT_ID('ShareSchemes') AND c.name = 'BranchID';
+                        IF @dfShr IS NOT NULL EXEC('ALTER TABLE [dbo].[ShareSchemes] DROP CONSTRAINT [' + @dfShr + ']');
+                        ALTER TABLE [dbo].[ShareSchemes] ALTER COLUMN [BranchID] int NULL;
+                        UPDATE [dbo].[ShareSchemes] SET [BranchID] = NULL;
+                    END");
+            }
+            catch { }
+        }
+
         // GET: api/ShareSchemes
         [HttpGet]
-        public async Task<ActionResult<IEnumerable<ShareScheme>>> GetShareSchemes([FromQuery] int? branchId)
+        public async Task<ActionResult<IEnumerable<ShareScheme>>> GetShareSchemes([FromQuery] int? branchId = null, [FromQuery] bool includeAll = false)
         {
-            // In Core Banking, Share Capital and Membership Schemes are Sanstha-Wide policies applicable to all branches
-            var schemes = await _context.ShareSchemes
+            await EnsureShareSchemeBranchNullableAsync();
+
+            var query = _context.ShareSchemes
+                .Include(s => s.Branch)
                 .Include(s => s.ShareCapitalLedger)
                 .Include(s => s.EntranceFeeLedger)
                 .Include(s => s.ShareTransferFeeLedger)
                 .Include(s => s.BuildingFundLedger)
                 .Include(s => s.DividendPayableLedger)
+                .AsQueryable();
+
+            bool isAuthenticated = User?.Identity?.IsAuthenticated == true;
+            bool isHo = !isAuthenticated || User.IsHeadOfficeAdmin();
+            if (!isHo)
+            {
+                int lockedBranchId = User.ResolveRequiredBranchId(branchId);
+                query = query.Where(s => s.BranchID == null || s.BranchID == lockedBranchId);
+            }
+            else if (!(includeAll && (!branchId.HasValue || branchId.Value <= 0)))
+            {
+                int? effectiveBranchId = (branchId.HasValue && branchId.Value > 0)
+                    ? branchId.Value
+                    : (isAuthenticated ? User.GetOperatingBranchId() : (int?)null);
+                if (effectiveBranchId.HasValue && effectiveBranchId.Value > 0)
+                {
+                    query = query.Where(s => s.BranchID == null || s.BranchID == effectiveBranchId.Value);
+                }
+            }
+
+            var schemes = await query
                 .OrderByDescending(s => s.EffectiveDate)
                 .ThenBy(s => s.ShareSchemeId)
                 .ToListAsync();
@@ -161,6 +205,23 @@ namespace Bhisi.Api.Controllers
                     scheme.SchemeCode = $"{prefix}-{nextNum:D2}";
                 }
 
+                await EnsureShareSchemeBranchNullableAsync();
+                scheme.BranchID = (scheme.BranchID.HasValue && scheme.BranchID.Value > 0) ? scheme.BranchID.Value : null;
+                scheme.Branch = null;
+
+                if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+                {
+                    int callerBranchId = User.GetOperatingBranchId();
+                    if (!scheme.BranchID.HasValue || scheme.BranchID.Value != callerBranchId)
+                    {
+                        return Forbid();
+                    }
+                }
+                if (scheme.BranchID.HasValue && !await _context.Branches.AnyAsync(b => b.BranchID == scheme.BranchID.Value))
+                {
+                    return BadRequest(new { message = "निवडलेली शाखा अस्तित्वात नाही." });
+                }
+
                 _context.ShareSchemes.Add(scheme);
                 await _context.SaveChangesAsync();
                 LoanCollectionsController.InvalidateFeeLedgerCache(_cache);
@@ -192,7 +253,22 @@ namespace Bhisi.Api.Controllers
                 return NotFound(new { message = "दिलेली भागभांडवल योजना सापडली नाही (Scheme not found)." });
             }
 
-            existing.BranchID = scheme.BranchID;
+            await EnsureShareSchemeBranchNullableAsync();
+            int? normalizedBranchId = (scheme.BranchID.HasValue && scheme.BranchID.Value > 0) ? scheme.BranchID.Value : null;
+            if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+            {
+                int callerBranchId = User.GetOperatingBranchId();
+                if (existing.BranchID != callerBranchId || normalizedBranchId != callerBranchId)
+                {
+                    return Forbid();
+                }
+            }
+            if (normalizedBranchId.HasValue && !await _context.Branches.AnyAsync(b => b.BranchID == normalizedBranchId.Value))
+            {
+                return BadRequest(new { message = "निवडलेली शाखा अस्तित्वात नाही." });
+            }
+
+            existing.BranchID = normalizedBranchId;
             existing.SchemeCode = scheme.SchemeCode?.Trim() ?? existing.SchemeCode;
             existing.SchemeName = scheme.SchemeName?.Trim() ?? existing.SchemeName;
             existing.MemberType = scheme.MemberType ?? existing.MemberType;

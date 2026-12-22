@@ -6,7 +6,7 @@ import VoucherPrint from './VoucherPrint';
 import SearchableSelect from './SearchableSelect';
 import BankLedgerSelect from './common/BankLedgerSelect';
 import { filterBankAccountLedgers } from '../utils/bankLedgerUtils';
-import { getCachedMasterData } from '../utils/apiCache';
+import { getCachedMasterData, filterSchemesForBranch } from '../utils/apiCache';
 import { useAuth } from '../context/AuthContext';
 import { 
   PlusCircle, 
@@ -384,7 +384,7 @@ export default function ShareMaster({ initialMemberId, onNavigate, voucherId, is
       });
       if (res.ok && isMountedRef.current) {
         const raw = await res.json();
-        const list = Array.isArray(raw) ? raw : (raw?.value || []);
+        const list = filterSchemesForBranch(Array.isArray(raw) ? raw : (raw?.value || []), user?.branchID);
         setShareSchemes(list);
         const activeOnly = list.filter((s: any) => s?.isActive);
         const pool = activeOnly.length > 0 ? activeOnly : list;

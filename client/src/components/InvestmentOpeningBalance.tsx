@@ -27,7 +27,7 @@ import {
   Building2
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
-import { getCachedMasterArray, safeArray } from '../utils/apiCache';
+import { getCachedMasterArray, safeArray, filterSchemesForBranch } from '../utils/apiCache';
 import { useAuth, useBusinessDate } from '../context/AuthContext';
 import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
@@ -218,8 +218,8 @@ const InvestmentOpeningBalance: React.FC = () => {
 
   const fetchSchemes = async () => {
     try {
-      const res = await axios.get(`${API_URL}/InvestmentSchemes`);
-      const list = safeArray(res.data).map((s: any) => ({
+      const res = await axios.get(`${API_URL}/InvestmentSchemes`, { params: isHOUser ? { includeAll: true } : { branchId: lockedBranchId || resolveWriteBranchId(user) } });
+      const list = filterSchemesForBranch(safeArray(res.data), formData.branchID || lockedBranchId || user?.branchID).map((s: any) => ({
         ...s,
         schemeID: Number(s.schemeID || s.schemeId || s.SchemeID || 0),
         investmentInstitutionID: Number(s.investmentInstitutionID || s.investmentInstitutionId || s.InvestmentInstitutionID || 0),

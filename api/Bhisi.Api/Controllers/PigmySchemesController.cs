@@ -3,9 +3,11 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Bhisi.Api.Data;
+using Bhisi.Api.Helpers;
 using Bhisi.Api.Models;
 
 namespace Bhisi.Api.Controllers
@@ -16,31 +18,79 @@ namespace Bhisi.Api.Controllers
     public class PigmySchemesController : ControllerBase
     {
         private readonly AppDbContext _context;
+        private static bool _branchColVerified = false;
 
         public PigmySchemesController(AppDbContext context)
         {
             _context = context;
         }
 
+        private async Task EnsurePigmySchemeBranchColumnAsync()
+        {
+            if (_branchColVerified) return;
+            if (!_context.Database.IsRelational())
+            {
+                _branchColVerified = true;
+                return;
+            }
+            try
+            {
+                await _context.Database.ExecuteSqlRawAsync(@"
+                    IF OBJECT_ID('PigmySchemes', 'U') IS NOT NULL AND COL_LENGTH('PigmySchemes', 'BranchID') IS NULL
+                        ALTER TABLE [dbo].[PigmySchemes] ADD [BranchID] int NULL;");
+                _branchColVerified = true;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[WARN] EnsurePigmySchemeBranchColumnAsync: {ex.Message}");
+            }
+        }
+
         // GET: api/PigmySchemes
         [HttpGet]
-        public async Task<ActionResult<IEnumerable<PigmyScheme>>> GetPigmySchemes()
+        public async Task<ActionResult<IEnumerable<PigmyScheme>>> GetPigmySchemes([FromQuery] int? branchId = null, [FromQuery] bool includeAll = false)
         {
-            return await _context.PigmySchemes
+            await EnsurePigmySchemeBranchColumnAsync();
+            var query = _context.PigmySchemes
+                .Include(s => s.Branch)
                 .Include(s => s.PigmyLiabilityLedger)
                 .Include(s => s.InterestExpenseLedger)
                 .Include(s => s.InterestPayableLedger)
                 .Include(s => s.CommissionExpenseLedger)
                 .Include(s => s.PrematureDeductionLedger)
                 .Include(s => s.Slabs.OrderBy(sl => sl.FromDays))
-                .ToListAsync();
+                .AsQueryable();
+
+            bool isAuthenticated = User?.Identity?.IsAuthenticated == true;
+            bool isHo = !isAuthenticated || User.IsHeadOfficeAdmin();
+
+            if (!isHo)
+            {
+                // Branch users are strictly locked to their own branch (even if includeAll=true or another branchId is sent)
+                int lockedBranchId = User.ResolveRequiredBranchId(branchId);
+                query = query.Where(s => s.BranchID == null || s.BranchID == lockedBranchId);
+            }
+            else if (!(includeAll && (!branchId.HasValue || branchId.Value <= 0)))
+            {
+                int? effectiveBranchId = (branchId.HasValue && branchId.Value > 0)
+                    ? branchId.Value
+                    : User.ResolveOptionalBranchId(null);
+                if (effectiveBranchId.HasValue && effectiveBranchId.Value > 0)
+                {
+                    query = query.Where(s => s.BranchID == null || s.BranchID == effectiveBranchId.Value);
+                }
+            }
+
+            return await query.ToListAsync();
         }
 
         // GET: api/PigmySchemes/5
         [HttpGet("{id}")]
         public async Task<ActionResult<PigmyScheme>> GetPigmyScheme(int id)
         {
+            await EnsurePigmySchemeBranchColumnAsync();
             var pigmyScheme = await _context.PigmySchemes
+                .Include(s => s.Branch)
                 .Include(s => s.PigmyLiabilityLedger)
                 .Include(s => s.InterestExpenseLedger)
                 .Include(s => s.InterestPayableLedger)
@@ -74,11 +124,52 @@ namespace Bhisi.Api.Controllers
                 return BadRequest(new { message = "अवैध योजना आयडी (Invalid Scheme ID)." });
             }
 
+            await EnsurePigmySchemeBranchColumnAsync();
             var existing = await _context.PigmySchemes.FindAsync(id);
             if (existing == null)
             {
                 return NotFound(new { message = "पिग्मी योजना सापडली नाही." });
             }
+
+            int? normalizedBranchId = (pigmyScheme.BranchID.HasValue && pigmyScheme.BranchID.Value > 0) ? pigmyScheme.BranchID : null;
+            if (normalizedBranchId.HasValue)
+            {
+                bool branchExists = await _context.Branches.AnyAsync(b => b.BranchID == normalizedBranchId.Value);
+                if (!branchExists)
+                {
+                    return BadRequest(new { message = "निवडलेली शाखा अस्तित्वात नाही." });
+                }
+            }
+            if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+            {
+                int lockedBranchId = User.ResolveRequiredBranchId(null);
+                if ((existing.BranchID.HasValue && existing.BranchID.Value != lockedBranchId) ||
+                    (normalizedBranchId.HasValue && normalizedBranchId.Value != lockedBranchId))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, new { message = "तुम्हाला फक्त तुमच्या स्वतःच्या शाखेची पिग्मी योजना बदलण्याची परवानगी आहे." });
+                }
+            }
+
+            await EnsurePigmySchemeBranchColumnAsync();
+            int? normalizedPostBranchId = (pigmyScheme.BranchID.HasValue && pigmyScheme.BranchID.Value > 0) ? pigmyScheme.BranchID : null;
+            if (normalizedPostBranchId.HasValue)
+            {
+                bool branchExists = await _context.Branches.AnyAsync(b => b.BranchID == normalizedPostBranchId.Value);
+                if (!branchExists)
+                {
+                    return BadRequest(new { message = "निवडलेली शाखा अस्तित्वात नाही." });
+                }
+            }
+            if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+            {
+                int lockedBranchId = User.ResolveRequiredBranchId(null);
+                if (normalizedPostBranchId.HasValue && normalizedPostBranchId.Value != lockedBranchId)
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, new { message = "तुम्हाला फक्त तुमच्या स्वतःच्या शाखेसाठीच पिग्मी योजना तयार करण्याची परवानगी आहे." });
+                }
+            }
+            pigmyScheme.BranchID = normalizedPostBranchId;
+            pigmyScheme.Branch = null;
 
             pigmyScheme.InterestPostingMethod = NormalizeInterestPostingMethod(pigmyScheme.InterestPostingMethod);
 
@@ -102,6 +193,7 @@ namespace Bhisi.Api.Controllers
                 ? pigmyScheme.DurationMonths
                 : Math.Max(1, (int)Math.Round(resolvedTenureDays / 30.0, MidpointRounding.AwayFromZero));
 
+            existing.BranchID = normalizedBranchId;
             existing.SchemeCode = !string.IsNullOrWhiteSpace(pigmyScheme.SchemeCode) ? pigmyScheme.SchemeCode.Trim() : existing.SchemeCode;
             existing.SchemeName = pigmyScheme.SchemeName;
             existing.InterestRate = pigmyScheme.InterestRate;
@@ -183,6 +275,27 @@ namespace Bhisi.Api.Controllers
         [Authorize(Roles = "Admin,Manager,SuperAdmin,HeadOffice")]
         public async Task<ActionResult<PigmyScheme>> PostPigmyScheme(PigmyScheme pigmyScheme)
         {
+            await EnsurePigmySchemeBranchColumnAsync();
+            int? normalizedPostBranchId = (pigmyScheme.BranchID.HasValue && pigmyScheme.BranchID.Value > 0) ? pigmyScheme.BranchID : null;
+            if (normalizedPostBranchId.HasValue)
+            {
+                bool branchExists = await _context.Branches.AnyAsync(b => b.BranchID == normalizedPostBranchId.Value);
+                if (!branchExists)
+                {
+                    return BadRequest(new { message = "निवडलेली शाखा अस्तित्वात नाही." });
+                }
+            }
+            if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+            {
+                int lockedBranchId = User.ResolveRequiredBranchId(null);
+                if (normalizedPostBranchId.HasValue && normalizedPostBranchId.Value != lockedBranchId)
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, new { message = "तुम्हाला फक्त तुमच्या स्वतःच्या शाखेसाठीच पिग्मी योजना तयार करण्याची परवानगी आहे." });
+                }
+            }
+            pigmyScheme.BranchID = normalizedPostBranchId;
+            pigmyScheme.Branch = null;
+
             pigmyScheme.InterestPostingMethod = NormalizeInterestPostingMethod(pigmyScheme.InterestPostingMethod);
 
             if (pigmyScheme.InterestPostingMethod == "ProvisionToPayable" &&

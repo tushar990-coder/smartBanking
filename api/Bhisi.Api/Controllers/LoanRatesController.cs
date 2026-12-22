@@ -69,12 +69,48 @@ namespace Bhisi.Api.Controllers
             }
         }
 
+        private async Task EnsureLoanRateBranchColumnAsync()
+        {
+            if (!_context.Database.IsRelational()) return;
+            try
+            {
+                await _context.Database.ExecuteSqlRawAsync(@"
+                    IF OBJECT_ID('LoanRates', 'U') IS NOT NULL AND COL_LENGTH('LoanRates', 'BranchID') IS NULL
+                        ALTER TABLE [dbo].[LoanRates] ADD [BranchID] int NULL;");
+            }
+            catch { }
+        }
+
         // GET: api/LoanRates
         [HttpGet]
-        public async Task<ActionResult<IEnumerable<LoanRate>>> GetLoanRates()
+        public async Task<ActionResult<IEnumerable<LoanRate>>> GetLoanRates([FromQuery] int? branchId = null, [FromQuery] bool includeAll = false)
         {
-            return await _context.LoanRates
+            await EnsureLoanRateBranchColumnAsync();
+
+            var query = _context.LoanRates
+                .Include(r => r.Branch)
                 .AsNoTracking()
+                .AsQueryable();
+
+            bool isAuthenticated = User?.Identity?.IsAuthenticated == true;
+            bool isHo = !isAuthenticated || User.IsHeadOfficeAdmin();
+            if (!isHo)
+            {
+                int lockedBranchId = User.ResolveRequiredBranchId(branchId);
+                query = query.Where(r => r.BranchID == null || r.BranchID == lockedBranchId);
+            }
+            else if (!(includeAll && (!branchId.HasValue || branchId.Value <= 0)))
+            {
+                int? effectiveBranchId = (branchId.HasValue && branchId.Value > 0)
+                    ? branchId.Value
+                    : (isAuthenticated ? User.GetOperatingBranchId() : (int?)null);
+                if (effectiveBranchId.HasValue && effectiveBranchId.Value > 0)
+                {
+                    query = query.Where(r => r.BranchID == null || r.BranchID == effectiveBranchId.Value);
+                }
+            }
+
+            return await query
                 .OrderBy(r => r.LoanCode)
                 .ToListAsync();
         }
@@ -273,6 +309,22 @@ namespace Bhisi.Api.Controllers
 
             try
             {
+                await EnsureLoanRateBranchColumnAsync();
+                loanRate.BranchID = (loanRate.BranchID.HasValue && loanRate.BranchID.Value > 0) ? loanRate.BranchID.Value : null;
+                loanRate.Branch = null;
+                if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+                {
+                    int callerBranchId = User.GetOperatingBranchId();
+                    if (!loanRate.BranchID.HasValue || loanRate.BranchID.Value != callerBranchId)
+                    {
+                        return Forbid();
+                    }
+                }
+                if (loanRate.BranchID.HasValue && !await _context.Branches.AnyAsync(b => b.BranchID == loanRate.BranchID.Value))
+                {
+                    return BadRequest(new { message = "निवडलेली शाखा अस्तित्वात नाही." });
+                }
+
                 _context.LoanRates.Add(loanRate);
                 await _context.SaveChangesAsync();
                 LoanCollectionsController.InvalidateFeeLedgerCache(_cache);
@@ -426,6 +478,22 @@ namespace Bhisi.Api.Controllers
             if (existing == null)
             {
                 return NotFound(new { message = "कर्ज योजना सापडली नाही." });
+            }
+
+            await EnsureLoanRateBranchColumnAsync();
+            loanRate.BranchID = (loanRate.BranchID.HasValue && loanRate.BranchID.Value > 0) ? loanRate.BranchID.Value : null;
+            loanRate.Branch = null;
+            if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+            {
+                int callerBranchId = User.GetOperatingBranchId();
+                if (existing.BranchID != callerBranchId || loanRate.BranchID != callerBranchId)
+                {
+                    return Forbid();
+                }
+            }
+            if (loanRate.BranchID.HasValue && !await _context.Branches.AnyAsync(b => b.BranchID == loanRate.BranchID.Value))
+            {
+                return BadRequest(new { message = "निवडलेली शाखा अस्तित्वात नाही." });
             }
 
             var changes = new List<string>();

@@ -6,7 +6,7 @@ import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../ut
 import SearchableSelect from './SearchableSelect';
 import CustomerSearchSelect from './common/CustomerSearchSelect';
 import BankLedgerSelect from './common/BankLedgerSelect';
-import { getCachedMasterData } from '../utils/apiCache';
+import { getCachedMasterData, filterSchemesForBranch } from '../utils/apiCache';
 import { 
   CreditCard, 
   User, 
@@ -46,7 +46,9 @@ interface Branch {
 export default function PigmyAccountOpening() {
   const [customers, setCustomers] = useState<any[]>(() => getCachedMasterData<any[]>('/api/Customers') || []);
   const [branches, setBranches] = useState<Branch[]>(() => getCachedMasterData<Branch[]>('/api/Branches') || []);
-  const [schemes, setSchemes] = useState<any[]>(() => getCachedMasterData<any[]>('/api/PigmySchemes') || []);
+  const [schemes, setSchemes] = useState<any[]>(() =>
+    filterSchemesForBranch(getCachedMasterData<any[]>('/api/PigmySchemes') || [], Number(localStorage.getItem('globalBranchId')) || 0)
+  );
   const [agents, setAgents] = useState<any[]>(() => getCachedMasterData<any[]>('/api/PigmyAgents') || []);
   
   // Saved Pigmy Accounts State
@@ -231,14 +233,15 @@ export default function PigmyAccountOpening() {
         }).catch(err => console.warn('Fast-track customer lookup failed', err));
       }
 
+      const activeBranch = Number(formData.branchID || localStorage.getItem('globalBranchId') || 0);
       const [branchesRes, schemesRes, agentsRes] = await Promise.all([
         api.get('/api/Branches'),
-        api.get('/api/PigmySchemes'),
+        api.get('/api/PigmySchemes', { params: activeBranch > 0 ? { branchId: activeBranch } : undefined }),
         api.get('/api/PigmyAgents')
       ]);
 
       if (branchesRes.data) setBranches(branchesRes.data);
-      if (schemesRes.data) setSchemes(schemesRes.data);
+      if (schemesRes.data) setSchemes(filterSchemesForBranch(Array.isArray(schemesRes.data) ? schemesRes.data : [], activeBranch));
       if (agentsRes.data) setAgents(agentsRes.data);
 
       setTimeout(async () => {
@@ -883,7 +886,7 @@ export default function PigmyAccountOpening() {
                 onChange={handleSchemeChange}
               >
                 <option key="sch-default" value="">-- योजना निवडा --</option>
-                {schemes.map((s, idx) => {
+                {filterSchemesForBranch(schemes, formData.branchID).map((s, idx) => {
                   const sId = getSchemeId(s) || idx.toString();
                   return (
                     <option key={`sch-${sId}-${idx}`} value={sId}>
@@ -1325,7 +1328,7 @@ export default function PigmyAccountOpening() {
                         onChange={(e) => setModalEditForm({ ...modalEditForm, pigmySchemeID: e.target.value })}
                       >
                         <option value="">-- योजना निवडा --</option>
-                        {schemes.map(s => {
+                        {filterSchemesForBranch(schemes, formData.branchID).map(s => {
                           const sId = getSchemeId(s);
                           return <option key={sId} value={sId}>{s.schemeName} ({s.interestRate}%)</option>;
                         })}

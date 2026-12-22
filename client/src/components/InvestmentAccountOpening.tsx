@@ -29,7 +29,7 @@ import {
 import * as XLSX from 'xlsx';
 import SearchableSelect from './SearchableSelect';
 import BankLedgerSelect from './common/BankLedgerSelect';
-import { getCachedMasterData } from '../utils/apiCache';
+import { getCachedMasterData, filterSchemesForBranch } from '../utils/apiCache';
 import { useAuth } from '../context/AuthContext';
 import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
@@ -199,8 +199,8 @@ const InvestmentAccountOpening: React.FC = () => {
 
   const fetchSchemes = async () => {
     try {
-      const res = await axios.get(`${API_URL}/InvestmentSchemes`);
-      const list = (res.data || []).map((s: any) => ({
+      const res = await axios.get(`${API_URL}/InvestmentSchemes`, { params: { branchId: formData.branchID || lockedBranchId || user?.branchID || 1 } });
+      const list = filterSchemesForBranch(res.data || [], formData.branchID || lockedBranchId || user?.branchID).map((s: any) => ({
         ...s,
         schemeID: Number(s.schemeID || s.schemeId || s.SchemeID || 0),
         investmentInstitutionID: Number(s.investmentInstitutionID || s.investmentInstitutionId || s.InvestmentInstitutionID || 0),

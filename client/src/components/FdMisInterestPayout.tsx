@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
 import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
-import { getCachedMasterData } from '../utils/apiCache';
+import { getCachedMasterData, filterSchemesForBranch } from '../utils/apiCache';
 import {
   CheckCircle2,
   AlertCircle,
@@ -252,12 +252,13 @@ export const FdMisInterestPayout: React.FC = () => {
 
   // Branch & Filter states
   const [branches, setBranches] = useState<any[]>(() => getCachedMasterData('/api/Branches') || []);
-  const [schemes, setSchemes] = useState<any[]>(() => getCachedMasterData('/api/FdSchemes') || []);
-  const [selectedSchemeId, setSelectedSchemeId] = useState<number | ''>('');
-
   const isHeadOfficeOrAdmin = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
   const [branchID, setBranchID] = useState<number>(() => resolveWriteBranchId(user, localStorage.getItem('globalBranchId')));
+  const [schemes, setSchemes] = useState<any[]>(() =>
+    filterSchemesForBranch(getCachedMasterData('/api/FdSchemes') || [], resolveWriteBranchId(user, localStorage.getItem('globalBranchId')))
+  );
+  const [selectedSchemeId, setSelectedSchemeId] = useState<number | ''>('');
 
   useEffect(() => {
     if (lockedBranchId) {
@@ -337,11 +338,11 @@ export const FdMisInterestPayout: React.FC = () => {
 
   useEffect(() => {
     fetchBranches();
-    fetchSchemes();
   }, []);
 
   useEffect(() => {
     fetchPayoutLedgers(branchID);
+    fetchSchemes(branchID);
   }, [branchID]);
 
   const fetchBranches = async () => {
@@ -353,14 +354,22 @@ export const FdMisInterestPayout: React.FC = () => {
     }
   };
 
-  const fetchSchemes = async () => {
+  const fetchSchemes = async (targetBranchId?: number) => {
+    const activeBranch = targetBranchId !== undefined ? targetBranchId : branchID;
     try {
-      const res = await axios.get(`${API_URL}/FdSchemes`, { params: { branchId: branchID } });
-      const list = Array.isArray(res.data) ? res.data : [];
+      const res = await axios.get(`${API_URL}/FdSchemes`, { params: { branchId: activeBranch } });
+      const list = filterSchemesForBranch(Array.isArray(res.data) ? res.data : [], activeBranch);
       setSchemes(list);
+      const validSelected =
+        selectedSchemeId !== '' && list.some((s: any) => Number(s.fdSchemeID) === Number(selectedSchemeId))
+          ? selectedSchemeId
+          : '';
+      if (validSelected !== selectedSchemeId) {
+        setSelectedSchemeId(validSelected);
+      }
 
       // Requirement #1: Auto-select व्याज गणना पद्धत from scheme as soon as form opens!
-      const autoMethod = resolveDefaultCalcMethodForSchemeSelection(list, selectedSchemeId, branchID);
+      const autoMethod = resolveDefaultCalcMethodForSchemeSelection(list, validSelected, activeBranch);
       setCalcMethod(autoMethod);
       setIsSchemeSyncedMethod(true);
     } catch (err) {

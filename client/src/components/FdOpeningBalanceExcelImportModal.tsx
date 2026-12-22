@@ -506,6 +506,11 @@ export const FdOpeningBalanceExcelImportModal: React.FC<Props> = ({
       }
       if (!r.fdSchemeID || !schemeMap.has(r.fdSchemeID)) {
         errs.push('ठेव योजना निवडा');
+      } else {
+        const matchedSch = schemeMap.get(r.fdSchemeID);
+        if (matchedSch?.branchID && Number(matchedSch.branchID) > 0 && Number(matchedSch.branchID) !== Number(r.branchID)) {
+          errs.push(`ही योजना फक्त शाखा #${matchedSch.branchID} साठीच मर्यादित आहे`);
+        }
       }
       if (!r.openingDate) {
         errs.push('ठेव तारीख रिकामी आहे');
@@ -1554,7 +1559,9 @@ export const FdOpeningBalanceExcelImportModal: React.FC<Props> = ({
                             className="w-full h-[22px] border border-amber-300/90 rounded px-1 text-[10.5px] bg-white font-semibold text-[#4A1410]"
                           >
                             <option value={0}>-- योजना --</option>
-                            {schemes.map((s) => (
+                            {schemes
+                              .filter((s) => !s.branchID || Number(s.branchID) === Number(row.branchID))
+                              .map((s) => (
                               <option key={getSchemeId(s)} value={getSchemeId(s)}>
                                 {s.schemeName}
                               </option>

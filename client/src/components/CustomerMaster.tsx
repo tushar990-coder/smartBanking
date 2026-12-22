@@ -505,8 +505,9 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
 
   const fetchPigmyDependencies = async () => {
     try {
+      const activeB = Number(localStorage.getItem('globalBranchId')) || 0;
       const [schemesRes, agentsRes] = await Promise.all([
-        fetch('/api/PigmySchemes', { headers: getAuthHeaders() }),
+        fetch(activeB > 0 ? `/api/PigmySchemes?branchId=${activeB}` : '/api/PigmySchemes', { headers: getAuthHeaders() }),
         fetch('/api/PigmyAgents', { headers: getAuthHeaders() })
       ]);
       if (schemesRes.ok && isMountedRef.current) {

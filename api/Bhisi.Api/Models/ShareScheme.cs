@@ -9,7 +9,10 @@ namespace Bhisi.Api.Models
         [Key]
         public int ShareSchemeId { get; set; }
 
-        public int BranchID { get; set; } = 1;
+        public int? BranchID { get; set; } = null; // NULL = सर्व शाखा (Global), Value = फक्त तीच शाखा
+
+        [ForeignKey("BranchID")]
+        public virtual Branch? Branch { get; set; }
 
         [Required]
         [StringLength(50)]

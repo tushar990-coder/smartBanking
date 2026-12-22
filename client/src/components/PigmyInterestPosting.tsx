@@ -3,6 +3,7 @@ import api from '../utils/api';
 import { toast } from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
 import { getEffectiveBranchId, resolveWriteBranchId } from '../utils/branchAccess';
+import { filterSchemesForBranch } from '../utils/apiCache';
 import { formatLocalYmd, getBusinessDateStr, parseYmdAsLocalDate } from '../utils/businessDateUtils';
 import CbsDateInput from './common/CbsDateInput';
 
@@ -22,6 +23,7 @@ interface InterestPreviewResult {
 
 interface PigmySchemeItem {
   pigmySchemeID: number;
+  branchID?: number | null;
   schemeCode?: string;
   schemeName: string;
   interestPostingMethod?: string;
@@ -40,10 +42,16 @@ const PigmyInterestPosting: React.FC = () => {
   const [selectedSchemeId, setSelectedSchemeId] = useState<number>(0);
 
   useEffect(() => {
-    api.get('/api/PigmySchemes')
-      .then((res) => setSchemes(Array.isArray(res.data) ? res.data : []))
+    const effBranch = getEffectiveBranchId(user, globalBranchId);
+    const numBranch = typeof effBranch === 'number' && effBranch > 0 ? effBranch : 0;
+    api.get('/api/PigmySchemes', { params: numBranch > 0 ? { branchId: numBranch } : { includeAll: true } })
+      .then((res) => {
+        const filtered = filterSchemesForBranch(Array.isArray(res.data) ? res.data : [], numBranch);
+        setSchemes(filtered);
+        setSelectedSchemeId((prev) => (prev > 0 && !filtered.some((s: any) => Number(s.pigmySchemeID) === prev) ? 0 : prev));
+      })
       .catch(() => setSchemes([]));
-  }, []);
+  }, [globalBranchId, user?.branchID]);
 
   useEffect(() => {
     if (user?.businessDate) {

@@ -136,6 +136,7 @@ import SavingAccountClosingMaster from './components/SavingAccountClosingMaster'
 import SavingPassbookMaster from './components/SavingPassbookMaster';
 import GlobalContextMenu from './components/GlobalContextMenu';
 const SettingsDashboard = React.lazy(() => import('./components/SettingsDashboard'));
+const OpeningBalanceDashboard = React.lazy(() => import('./components/OpeningBalanceDashboard'));
 const BranchLedgerOpeningMaster = React.lazy(() => import('./components/BranchLedgerOpeningMaster'));
 const CommitteeMaster = React.lazy(() => import('./components/CommitteeMaster'));
 const CoOpAuditComplianceMaster = React.lazy(() => import('./components/CoOpAuditComplianceMaster'));
@@ -255,6 +256,18 @@ function App() {
       return '';
     }
   });
+  const [showOpeningBalanceInSidebar, setShowOpeningBalanceInSidebar] = useState<boolean>(() => {
+    const cached = getCachedMasterData<any[]>('/api/SansthaDetails');
+    if (Array.isArray(cached) && cached[0] && typeof cached[0].showOpeningBalanceInSidebar === 'boolean') {
+      return cached[0].showOpeningBalanceInSidebar;
+    }
+    try {
+      const saved = localStorage.getItem('cbs_show_ob_sidebar');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
   const [showSupportModal, setShowSupportModal] = useState(false);
   const [showBiometricModal, setShowBiometricModal] = useState(false);
   const [systemVersion, setSystemVersion] = useState<string>('2.5.32');
@@ -310,8 +323,9 @@ function App() {
     // Member & Share Module
     'shares': '/shares/dashboard',
     'members': '/members',
-    'customer-opening': '/settings?category=opening-balance&sub=customer-ob',
-    'customer-ob': '/settings?category=opening-balance&sub=customer-ob',
+    'opening-balance': '/opening-balance',
+    'customer-opening': '/opening-balance?sub=customer-ob',
+    'customer-ob': '/opening-balance?sub=customer-ob',
     'member-opening': '/members/opening-balance',
     'member-closure': '/members/closure',
     'share-master': '/shares/allocation',
@@ -412,8 +426,8 @@ function App() {
     'asset-master': '/deadstock/master',
     'asset-purchase': '/deadstock/purchase',
     'asset-reports': '/deadstock/reports',
-    'deadstock-ob': '/settings?category=opening-balance&sub=deadstock-ob',
-    'deadstock-opening': '/settings?category=opening-balance&sub=deadstock-ob',
+    'deadstock-ob': '/opening-balance?sub=deadstock-ob',
+    'deadstock-opening': '/opening-balance?sub=deadstock-ob',
 
     // NPA Module (एन.पी.ए. विभाग)
     'npa-dashboard': '/npa/dashboard',
@@ -560,6 +574,13 @@ function App() {
         .then(res => {
           const list = Array.isArray(res.data) ? res.data : (res.data ? [res.data] : []);
           const name = list[0]?.sansthaName?.trim();
+          const showOb = list[0]?.showOpeningBalanceInSidebar !== false;
+          if (isMounted) {
+            setShowOpeningBalanceInSidebar(showOb);
+            try {
+              localStorage.setItem('cbs_show_ob_sidebar', String(showOb));
+            } catch {}
+          }
           if (isMounted && name) {
             setHeaderSansthaName(name);
             try {
@@ -575,7 +596,7 @@ function App() {
 
   useEffect(() => {
     const handleSansthaUpdated = (e: Event) => {
-      const customEvt = e as CustomEvent<{ sansthaName?: string }>;
+      const customEvt = e as CustomEvent<{ sansthaName?: string; showOpeningBalanceInSidebar?: boolean }>;
       let updatedName = customEvt?.detail?.sansthaName?.trim() || '';
       if (!updatedName) {
         try {
@@ -585,9 +606,29 @@ function App() {
       if (updatedName) {
         setHeaderSansthaName(updatedName);
       }
+      if (typeof customEvt?.detail?.showOpeningBalanceInSidebar === 'boolean') {
+        setShowOpeningBalanceInSidebar(customEvt.detail.showOpeningBalanceInSidebar);
+      }
     };
     window.addEventListener('cbsSansthaUpdated', handleSansthaUpdated);
-    return () => window.removeEventListener('cbsSansthaUpdated', handleSansthaUpdated);
+    let channel: BroadcastChannel | null = null;
+    try {
+      channel = new BroadcastChannel('smart_banking_session_sync');
+      const prevHandler = channel.onmessage;
+      channel.onmessage = (event) => {
+        if (event?.data?.type === 'OB_SIDEBAR_VISIBILITY' && typeof event.data.showOpeningBalanceInSidebar === 'boolean') {
+          setShowOpeningBalanceInSidebar(event.data.showOpeningBalanceInSidebar);
+          try {
+            localStorage.setItem('cbs_show_ob_sidebar', String(event.data.showOpeningBalanceInSidebar));
+          } catch {}
+        }
+        if (prevHandler && channel) prevHandler.call(channel, event);
+      };
+    } catch {}
+    return () => {
+      window.removeEventListener('cbsSansthaUpdated', handleSansthaUpdated);
+      if (channel) channel.close();
+    };
   }, []);
 
   const [activeTheme, setActiveTheme] = useState<AppThemeId>(() => getSavedAppTheme());
@@ -751,6 +792,7 @@ function App() {
         }}
         user={user}
         logout={logout}
+        showOpeningBalanceInSidebar={showOpeningBalanceInSidebar}
       />
       
       {/* Main Content */}
@@ -997,7 +1039,17 @@ function App() {
         {/* Customer & Member Module */}
         {activeTab === 'customers' && <CustomerMaster onNavigate={handleNavigate} />}
         {activeTab === 'customer-bulk' && <CustomerBulkEntry onBack={() => handleNavigate('customers')} onNavigateToCustomers={() => handleNavigate('customers')} />}
-        {(activeTab === 'customer-opening' || activeTab === 'customer-ob') && <SettingsDashboard defaultCategory="opening-balance" defaultSub="customer-ob" />}
+        {(activeTab === 'customer-opening' || activeTab === 'customer-ob') && (
+          showOpeningBalanceInSidebar && (user?.role || '').trim().toLowerCase() !== 'auditor' ? (
+            <OpeningBalanceDashboard defaultSub="customer-ob" onNavigate={handleNavigate} />
+          ) : (
+            <div className="p-6 max-w-xl mx-auto mt-10 bg-amber-50 border border-amber-300 rounded-lg text-center text-[#5A1A14] space-y-3 shadow-sm">
+              <div className="font-black text-base">सुरुवातीची शिल्लक विभाग लपवलेला आहे</div>
+              <p className="text-xs text-[#6E493C]">सुरुवातीची शिल्लक (Opening Balances) विभाग सध्या अ‍ॅडमिनकडून लपवलेला आहे किंवा या रोलसाठी प्रवेश मर्यादित आहे.</p>
+              <button type="button" onClick={() => handleNavigate('dashboard')} className="px-4 py-1.5 rounded bg-[#7C2418] text-white text-xs font-bold cursor-pointer">डॅशबोर्डवर परत जा</button>
+            </div>
+          )
+        )}
         {activeTab === 'shares' && <SharesDashboard onNavigate={handleNavigate} />}
         {activeTab === 'members' && <MemberMaster onNavigate={handleNavigate} />}
         {activeTab === 'member-opening' && <MemberOpeningBalance />}
@@ -1040,7 +1092,17 @@ function App() {
         {activeTab === 'borrowing-repayment' && <BorrowingRepaymentMaster key={`brw-repay-${navKey}`} onNavigate={handleNavigate} />}
         {activeTab === 'borrowing-custody' && <BorrowingGoldUnpledgeMaster key={`brw-cust-${navKey}`} onNavigate={handleNavigate} />}
         {activeTab === 'borrowing-reports' && <BorrowingReports key={`brw-rep-${navKey}`} onNavigate={handleNavigate} />}
-        {(activeTab === 'loan-ob' || activeTab === 'loan-opening') && <SettingsDashboard defaultCategory="opening-balance" defaultSub="loan-ob" />}
+        {(activeTab === 'loan-ob' || activeTab === 'loan-opening') && (
+          showOpeningBalanceInSidebar && (user?.role || '').trim().toLowerCase() !== 'auditor' ? (
+            <OpeningBalanceDashboard defaultSub="loan-ob" onNavigate={handleNavigate} />
+          ) : (
+            <div className="p-6 max-w-xl mx-auto mt-10 bg-amber-50 border border-amber-300 rounded-lg text-center text-[#5A1A14] space-y-3 shadow-sm">
+              <div className="font-black text-base">सुरुवातीची शिल्लक विभाग लपवलेला आहे</div>
+              <p className="text-xs text-[#6E493C]">सुरुवातीची शिल्लक (Opening Balances) विभाग सध्या अ‍ॅडमिनकडून लपवलेला आहे.</p>
+              <button type="button" onClick={() => handleNavigate('dashboard')} className="px-4 py-1.5 rounded bg-[#7C2418] text-white text-xs font-bold cursor-pointer">डॅशबोर्डवर परत जा</button>
+            </div>
+          )
+        )}
 
         {/* Day End / EOD Module Screens */}
         {(activeTab === 'day-end' || activeTab === 'eod-dashboard') && <DayEndDashboard />}
@@ -1065,7 +1127,17 @@ function App() {
         {/* Fixed Deposit Module */}
         {activeTab === 'fd' && <FdRdDashboard onNavigate={handleNavigate} />}
         {activeTab === 'fd-scheme' && <SettingsDashboard defaultCategory="schemes" defaultSub="fd-scheme-sub" />}
-        {activeTab === 'fd-migrate' && <SettingsDashboard defaultCategory="opening-balance" defaultSub="fd-ob" />}
+        {activeTab === 'fd-migrate' && (
+          showOpeningBalanceInSidebar && (user?.role || '').trim().toLowerCase() !== 'auditor' ? (
+            <OpeningBalanceDashboard defaultSub="fd-ob" onNavigate={handleNavigate} />
+          ) : (
+            <div className="p-6 max-w-xl mx-auto mt-10 bg-amber-50 border border-amber-300 rounded-lg text-center text-[#5A1A14] space-y-3 shadow-sm">
+              <div className="font-black text-base">सुरुवातीची शिल्लक विभाग लपवलेला आहे</div>
+              <p className="text-xs text-[#6E493C]">सुरुवातीची शिल्लक (Opening Balances) विभाग सध्या अ‍ॅडमिनकडून लपवलेला आहे.</p>
+              <button type="button" onClick={() => handleNavigate('dashboard')} className="px-4 py-1.5 rounded bg-[#7C2418] text-white text-xs font-bold cursor-pointer">डॅशबोर्डवर परत जा</button>
+            </div>
+          )
+        )}
         {activeTab === 'fd-account' && <FdAccountOpening onNavigate={handleNavigate} />}
         {activeTab === 'fd-withdrawal' && <FdWithdrawalMaturity onNavigate={handleNavigate} />}
         {activeTab === 'fd-accrual' && <FdAccrualPosting />}
@@ -1089,7 +1161,17 @@ function App() {
         {/* Recurring Deposit Module */}
         {(activeTab === 'rd' || activeTab === 'rd-dashboard') && <RdDashboard onNavigate={handleNavigate} />}
         {activeTab === 'rd-scheme' && <SettingsDashboard defaultCategory="schemes" defaultSub="rd-scheme-sub" />}
-        {activeTab === 'rd-migrate' && <RdOpeningBalanceMigration />}
+        {activeTab === 'rd-migrate' && (
+          showOpeningBalanceInSidebar && (user?.role || '').trim().toLowerCase() !== 'auditor' ? (
+            <OpeningBalanceDashboard defaultSub="rd-ob" onNavigate={handleNavigate} />
+          ) : (
+            <div className="p-6 max-w-xl mx-auto mt-10 bg-amber-50 border border-amber-300 rounded-lg text-center text-[#5A1A14] space-y-3 shadow-sm">
+              <div className="font-black text-base">सुरुवातीची शिल्लक विभाग लपवलेला आहे</div>
+              <p className="text-xs text-[#6E493C]">सुरुवातीची शिल्लक (Opening Balances) विभाग सध्या अ‍ॅडमिनकडून लपवलेला आहे.</p>
+              <button type="button" onClick={() => handleNavigate('dashboard')} className="px-4 py-1.5 rounded bg-[#7C2418] text-white text-xs font-bold cursor-pointer">डॅशबोर्डवर परत जा</button>
+            </div>
+          )
+        )}
         {activeTab === 'rd-account' && <RdAccountOpening onNavigate={handleNavigate} />}
         {(activeTab === 'rd-collect' || activeTab === 'rd-collection') && <RdInstallmentCollection onNavigate={handleNavigate} />}
         {activeTab === 'rd-withdrawal' && <RdWithdrawalMaturity onNavigate={handleNavigate} />}
@@ -1110,7 +1192,17 @@ function App() {
         {activeTab === 'asset-master' && <AssetMaster />}
         {activeTab === 'asset-purchase' && <AssetPurchaseForm onNavigate={handleNavigate} />}
         {(activeTab === 'asset-reports' || activeTab.startsWith('asset-reports&')) && <AssetReports />}
-        {(activeTab === 'deadstock-ob' || activeTab === 'deadstock-opening') && <SettingsDashboard defaultCategory="opening-balance" defaultSub="deadstock-ob" />}
+        {(activeTab === 'deadstock-ob' || activeTab === 'deadstock-opening') && (
+          showOpeningBalanceInSidebar && (user?.role || '').trim().toLowerCase() !== 'auditor' ? (
+            <OpeningBalanceDashboard defaultSub="deadstock-ob" onNavigate={handleNavigate} />
+          ) : (
+            <div className="p-6 max-w-xl mx-auto mt-10 bg-amber-50 border border-amber-300 rounded-lg text-center text-[#5A1A14] space-y-3 shadow-sm">
+              <div className="font-black text-base">सुरुवातीची शिल्लक विभाग लपवलेला आहे</div>
+              <p className="text-xs text-[#6E493C]">सुरुवातीची शिल्लक (Opening Balances) विभाग सध्या अ‍ॅडमिनकडून लपवलेला आहे.</p>
+              <button type="button" onClick={() => handleNavigate('dashboard')} className="px-4 py-1.5 rounded bg-[#7C2418] text-white text-xs font-bold cursor-pointer">डॅशबोर्डवर परत जा</button>
+            </div>
+          )
+        )}
         
         {/* Locker Management Module Views */}
         {(activeTab === 'locker' || activeTab === 'locker-dashboard') && <LockerDashboard onNavigate={handleNavigate} />}
@@ -1188,10 +1280,50 @@ function App() {
         {/* Utilities */}
         {activeTab === 'interest-calculator' && <InterestCalculator />}
 
+        {/* Standalone Opening Balances Workspace (Admin Show/Hide Controlled) */}
+        {activeTab === 'opening-balance' && (
+          showOpeningBalanceInSidebar && (user?.role || '').trim().toLowerCase() !== 'auditor' ? (
+            <OpeningBalanceDashboard defaultSub={new URLSearchParams(window.location.search).get('sub') || undefined} onNavigate={handleNavigate} />
+          ) : (
+            <div className="p-6 max-w-xl mx-auto mt-10 bg-amber-50 border border-amber-300 rounded-lg text-center text-[#5A1A14] space-y-3 shadow-sm">
+              <div className="font-black text-base">सुरुवातीची शिल्लक (Opening Balances) विभाग लपवलेला आहे</div>
+              <p className="text-xs text-[#6E493C] leading-relaxed">
+                {(user?.role || '').trim().toLowerCase() === 'auditor'
+                  ? 'Auditor (Read-Only) रोलसाठी आरंभिक शिल्लक डेटा एन्ट्री विभाग बंद ठेवला आहे.'
+                  : "हा विभाग सध्या अ‍ॅडमिनकडून लपवलेला आहे. पुन्हा सुरू करण्यासाठी अ‍ॅडमिन लॉगिनमधून 'सिस्टीम सेटिंग्ज → प्रशासन → सुरुवातीची शिल्लक मेनू नियंत्रण' मधून Show करा."}
+              </p>
+              <div className="flex items-center justify-center gap-2 pt-1">
+                <button type="button" onClick={() => handleNavigate('dashboard')} className="px-4 py-1.5 rounded bg-[#7C2418] text-white text-xs font-bold cursor-pointer">
+                  डॅशबोर्डवर परत जा
+                </button>
+                {hasPermission(user?.role, 'Settings', 'View') && (user?.role || '').trim().toLowerCase() !== 'auditor' && (
+                  <button
+                    type="button"
+                    onClick={() => handleNavigate('settings', { category: 'admin', sub: 'ob-sidebar-control' })}
+                    className="px-4 py-1.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                  >
+                    सेटिंग्जमधून सुरू करा
+                  </button>
+                )}
+              </div>
+            </div>
+          )
+        )}
+
         {/* Settings */}
         {activeTab === 'settings' && <SettingsDashboard onNavigate={handleNavigate} />}
         {activeTab === 'system-update' && <SettingsDashboard defaultCategory="admin" defaultSub="system-update" />}
-        {(activeTab === 'branch-ledger-opening' || activeTab === 'branch-ledger-ob') && <BranchLedgerOpeningMaster />}
+        {(activeTab === 'branch-ledger-opening' || activeTab === 'branch-ledger-ob') && (
+          showOpeningBalanceInSidebar && (user?.role || '').trim().toLowerCase() !== 'auditor' ? (
+            <OpeningBalanceDashboard defaultSub="branch-ledger-ob" onNavigate={handleNavigate} />
+          ) : (
+            <div className="p-6 max-w-xl mx-auto mt-10 bg-amber-50 border border-amber-300 rounded-lg text-center text-[#5A1A14] space-y-3 shadow-sm">
+              <div className="font-black text-base">सुरुवातीची शिल्लक विभाग लपवलेला आहे</div>
+              <p className="text-xs text-[#6E493C]">सुरुवातीची शिल्लक (Opening Balances) विभाग सध्या अ‍ॅडमिनकडून लपवलेला आहे.</p>
+              <button type="button" onClick={() => handleNavigate('dashboard')} className="px-4 py-1.5 rounded bg-[#7C2418] text-white text-xs font-bold cursor-pointer">डॅशबोर्डवर परत जा</button>
+            </div>
+          )
+        )}
         {activeTab === 'branch-master' && <SettingsDashboard defaultCategory="general" defaultSub="branch" />}
         {activeTab === 'users' && <UserMaster />}
         </React.Suspense>

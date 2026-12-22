@@ -976,6 +976,11 @@ namespace Bhisi.Api.Controllers
                 targetSchemeId = matchedScheme.SettingID;
             }
 
+            if (matchedScheme != null && matchedScheme.BranchID.HasValue && matchedScheme.BranchID.Value > 0 && matchedScheme.BranchID.Value != dto.BranchID)
+            {
+                return BadRequest(new { message = $"निवडलेली बचत योजना '{matchedScheme.SchemeName}' फक्त विशिष्ट शाखेसाठी (शाखा क्र. {matchedScheme.BranchID.Value}) मर्यादित आहे — शाखा क्र. {dto.BranchID} साठी वापरता येत नाही." });
+            }
+
             // Auto-sync interest rate from active SavingInterestSetting if interest rate is not provided
             if (dto.InterestRate <= 0)
             {
@@ -1228,6 +1233,16 @@ namespace Bhisi.Api.Controllers
             string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
             if (lockError != null) return Conflict(new { message = lockError });
 
+            if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+            {
+                int callerBranchId = User.GetOperatingBranchId();
+                if (dto.BranchID > 0 && dto.BranchID != callerBranchId)
+                {
+                    return StatusCode(403, new { message = "तुम्ही फक्त स्वतःच्याच शाखेची बचत आरंभिक शिल्लक भरू शकता." });
+                }
+                dto.BranchID = callerBranchId;
+            }
+
             var branch = await _context.Branches.FindAsync(dto.BranchID);
             if (branch == null) return BadRequest(new { message = "निवडलेली शाखा सापडली नाही." });
 
@@ -1235,6 +1250,15 @@ namespace Bhisi.Api.Controllers
             if (!string.IsNullOrEmpty(errorMsg) || customer == null)
             {
                 return BadRequest(new { message = errorMsg ?? "कृपया वैध खातेदाराची निवड करा." });
+            }
+
+            if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+            {
+                int callerBranchId = User.GetOperatingBranchId();
+                if (customer.BranchID > 0 && customer.BranchID != callerBranchId)
+                {
+                    return StatusCode(403, new { message = "निवडलेला खातेदार दुसऱ्या शाखेचा आहे. फक्त स्वतःच्या शाखेतील खातेदाराची शिल्लक भरा." });
+                }
             }
 
             int? targetSchemeId = dto.SavingSchemeID ?? dto.SettingID;
@@ -1251,6 +1275,11 @@ namespace Bhisi.Api.Controllers
                 _context,
                 explicitSchemeId: targetSchemeId,
                 explicitLedgerId: targetLedgerId);
+
+            if (matchedMigrateScheme != null && matchedMigrateScheme.BranchID.HasValue && matchedMigrateScheme.BranchID.Value > 0 && matchedMigrateScheme.BranchID.Value != dto.BranchID)
+            {
+                return BadRequest(new { message = $"निवडलेली बचत योजना '{matchedMigrateScheme.SchemeName}' फक्त विशिष्ट शाखेसाठी (शाखा क्र. {matchedMigrateScheme.BranchID.Value}) मर्यादित आहे — शाखा क्र. {dto.BranchID} साठी वापरता येत नाही." });
+            }
 
             if ((!targetSchemeId.HasValue || targetSchemeId.Value <= 0) && matchedMigrateScheme != null)
             {
@@ -1504,6 +1533,14 @@ namespace Bhisi.Api.Controllers
                     _context,
                     explicitLedgerId: item.LedgerID > 0 ? item.LedgerID : null,
                     explicitSchemeId: targetSchemeId);
+                if (targetSchemeId.HasValue && targetSchemeId.Value > 0)
+                {
+                    var rowSchemeObj = await _context.SavingInterestSettings.AsNoTracking().FirstOrDefaultAsync(s => s.SettingID == targetSchemeId.Value);
+                    if (rowSchemeObj != null && rowSchemeObj.BranchID.HasValue && rowSchemeObj.BranchID.Value > 0 && rowSchemeObj.BranchID.Value != rowBranchId)
+                    {
+                        errs.Add($"निवडलेली बचत योजना '{rowSchemeObj.SchemeName}' फक्त विशिष्ट शाखेसाठी मर्यादित आहे — शाखा क्र. {rowBranchId} साठी वापरता येत नाही.");
+                    }
+                }
                 if (targetLedgerId <= 0)
                 {
                     errs.Add(Helpers.SavingLedgerHelper.GetMissingMappingErrorMessage());

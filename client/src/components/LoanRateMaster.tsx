@@ -27,6 +27,9 @@ import SearchableSelect from './SearchableSelect';
 // @ts-ignore
 import * as XLSX from 'xlsx';
 import CbsDateInput from './common/CbsDateInput';
+import { useAuth } from '../context/AuthContext';
+import { isHeadOfficeUser, getLockedBranchId, resolveWriteBranchId } from '../utils/branchAccess';
+import { invalidateApiCache } from '../utils/apiCache';
 
 interface Ledger {
   ledgerID: number;
@@ -42,6 +45,8 @@ interface Ledger {
 
 interface LoanRate {
   loanRateID: number;
+  branchID?: number | null;
+  branch?: { branchID: number; branchName: string } | null;
   loanType: string;
   loanCode: string;
   loanLedgerID: number | null;
@@ -124,6 +129,11 @@ interface LoanRateMasterProps {
 }
 
 export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterProps) {
+  const { user, globalBranchId } = useAuth();
+  const isHOUser = isHeadOfficeUser(user);
+  const lockedBranchId = getLockedBranchId(user);
+  const [branches, setBranches] = useState<any[]>([]);
+  const [isGlobalScope, setIsGlobalScope] = useState<boolean>(isHOUser);
   const [loanRates, setLoanRates] = useState<LoanRate[]>([]);
   const [ledgers, setLedgers] = useState<Ledger[]>([]);
   const [sansthaName, setSansthaName] = useState<string>('');
@@ -133,6 +143,7 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
   
   const [formData, setFormData] = useState({
     loanRateID: 0,
+    branchID: isHOUser ? '' : String(lockedBranchId || resolveWriteBranchId(user)),
     loanType: 'तारणी',
     loanCode: '',
     loanLedgerID: '',
@@ -208,6 +219,7 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
   useEffect(() => {
     fetchLoanRates();
     fetchLedgers();
+    fetch('/api/Branches').then(r => r.ok ? r.json() : []).then(d => setBranches(Array.isArray(d) ? d : [])).catch(() => {});
     fetchSansthaDetails();
     fetchNextLoanCode();
   }, []);
@@ -246,7 +258,8 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
 
   const fetchLoanRates = async () => {
     try {
-      const response = await fetch(API_URL);
+      const qs = isHOUser ? '?includeAll=true' : `?branchId=${lockedBranchId || resolveWriteBranchId(user)}`;
+      const response = await fetch(`${API_URL}${qs}`);
       if (response.ok) {
         const data = await response.json();
         setLoanRates(Array.isArray(data) ? data : []);
@@ -370,8 +383,10 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
   );
 
   const handleNew = () => {
+    setIsGlobalScope(isHOUser);
     setFormData({
       loanRateID: 0,
+      branchID: isHOUser ? '' : String(lockedBranchId || resolveWriteBranchId(user)),
       loanType: 'तारणी',
       loanCode: '',
       loanLedgerID: '',
@@ -526,8 +541,17 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
       }
     }
 
+    if (!isGlobalScope && (!formData.branchID || Number(formData.branchID) <= 0)) {
+      alert('विशिष्ट शाखेसाठी कर्ज योजना तयार करताना शाखा निवडणे अनिवार्य आहे.');
+      return;
+    }
+    const resolvedBranchID = isHOUser
+      ? (isGlobalScope ? null : Number(formData.branchID))
+      : (lockedBranchId || resolveWriteBranchId(user));
+
     const payload = {
       loanRateID: isEditing ? formData.loanRateID : 0,
+      branchID: resolvedBranchID,
       loanType: formData.loanType,
       loanCode: formData.loanCode,
       loanLedgerID: formData.loanLedgerID ? parseInt(formData.loanLedgerID) : null,
@@ -593,6 +617,7 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
       });
 
       if (response.ok) {
+        invalidateApiCache('/api/loanrates');
         alert(isEditing ? 'कर्ज दर यशस्वीरीत्या अद्ययावत केला.' : 'नवीन कर्ज दर यशस्वीरीत्या सेव्ह केला.');
         fetchLoanRates();
         handleNew();
@@ -617,8 +642,11 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
       rate.goldCharge1LedgerID || rate.goldCharge2LedgerID ||
       rate.goldCharge3LedgerID || rate.goldCharge4LedgerID
     );
+    const scBranch = rate.branchID && Number(rate.branchID) > 0 ? Number(rate.branchID) : null;
+    setIsGlobalScope(isHOUser ? !scBranch : false);
     setFormData({
       loanRateID: rate.loanRateID,
+      branchID: scBranch ? String(scBranch) : (isHOUser ? '' : String(lockedBranchId || resolveWriteBranchId(user))),
       loanType: rate.loanType || 'तारणी',
       loanCode: rate.loanCode || '',
       loanLedgerID: rate.loanLedgerID?.toString() || '',
@@ -1239,6 +1267,45 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2.5">
+              <div className="sm:col-span-2 md:col-span-4 pb-1 border-b border-slate-100">
+                <label className={labelClass}>लागू व्याप्ती (Applicability Scope) <span className="text-red-500">*</span></label>
+                <div className="flex flex-col sm:flex-row gap-2 max-w-xl">
+                  <select
+                    value={isGlobalScope ? 'global' : 'branch'}
+                    disabled={!isHOUser}
+                    onChange={(e) => {
+                      const nextGlobal = e.target.value === 'global';
+                      setIsGlobalScope(nextGlobal);
+                      if (nextGlobal) {
+                        setFormData(prev => ({ ...prev, branchID: '' }));
+                      } else if (!formData.branchID) {
+                        const fallback = Number(globalBranchId || branches[0]?.branchID || 0);
+                        if (fallback > 0) setFormData(prev => ({ ...prev, branchID: String(fallback) }));
+                      }
+                    }}
+                    className={`${inputClass} font-bold text-primary flex-1 ${!isHOUser ? 'bg-slate-100 cursor-not-allowed' : ''}`}
+                  >
+                    {isHOUser && <option value="global">🏛️ सर्व शाखांना लागू (Global)</option>}
+                    <option value="branch">🏢 विशिष्ट शाखेसाठी (Branch Only)</option>
+                  </select>
+                  {!isGlobalScope && (
+                    <select
+                      value={formData.branchID}
+                      disabled={!isHOUser}
+                      onChange={(e) => setFormData(prev => ({ ...prev, branchID: e.target.value }))}
+                      className={`${inputClass} font-semibold flex-1 ${!isHOUser ? 'bg-slate-100 cursor-not-allowed' : ''}`}
+                    >
+                      <option value="">-- शाखा निवडा --</option>
+                      {branches.map((b: any) => (
+                        <option key={b.branchID} value={String(b.branchID)}>
+                          {b.branchName}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              </div>
+
               <div>
                 <label className={labelClass}>कर्ज प्रकार <span className="text-red-500">*</span></label>
                 <select name="loanType" value={formData.loanType} onChange={handleChange} className={inputClass}>

@@ -2,9 +2,11 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Bhisi.Api.Data;
+using Bhisi.Api.Helpers;
 using Bhisi.Api.Models;
 
 namespace Bhisi.Api.Controllers
@@ -25,6 +27,11 @@ namespace Bhisi.Api.Controllers
         private async Task EnsureFdSchemeColumnsAsync()
         {
             if (_schemeColumnsVerified) return;
+            if (!_context.Database.IsRelational())
+            {
+                _schemeColumnsVerified = true;
+                return;
+            }
             try
             {
                 string sql = @"
@@ -59,10 +66,25 @@ namespace Bhisi.Api.Controllers
                 .Include(s => s.PrematurePenaltyLedger)
                 .AsQueryable();
 
-            if (!includeAll && branchId.HasValue && branchId.Value > 0)
+            bool isAuthenticated = User?.Identity?.IsAuthenticated == true;
+            bool isHo = !isAuthenticated || User.IsHeadOfficeAdmin();
+
+            if (!isHo)
             {
-                // Applicable schemes: Bank-wide Global (BranchID == null) OR Specific to this branch
-                query = query.Where(s => s.BranchID == null || s.BranchID == branchId.Value);
+                // Branch users are strictly locked to their own branch (even if includeAll=true or another branchId is sent)
+                int lockedBranchId = User.ResolveRequiredBranchId(branchId);
+                query = query.Where(s => s.BranchID == null || s.BranchID == lockedBranchId);
+            }
+            else if (!(includeAll && (!branchId.HasValue || branchId.Value <= 0)))
+            {
+                int? effectiveBranchId = (branchId.HasValue && branchId.Value > 0)
+                    ? branchId.Value
+                    : User.ResolveOptionalBranchId(null);
+                if (effectiveBranchId.HasValue && effectiveBranchId.Value > 0)
+                {
+                    // Applicable schemes: Bank-wide Global (BranchID == null) OR Specific to this branch
+                    query = query.Where(s => s.BranchID == null || s.BranchID == effectiveBranchId.Value);
+                }
             }
 
             return await query
@@ -169,6 +191,24 @@ namespace Bhisi.Api.Controllers
             if (fdScheme.BranchID.HasValue && fdScheme.BranchID.Value <= 0)
             {
                 fdScheme.BranchID = null;
+            }
+
+            if (fdScheme.BranchID.HasValue)
+            {
+                bool branchExists = await _context.Branches.AnyAsync(b => b.BranchID == fdScheme.BranchID.Value);
+                if (!branchExists)
+                {
+                    return BadRequest("निवडलेली शाखा अस्तित्वात नाही.");
+                }
+            }
+
+            if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+            {
+                int lockedBranchId = User.ResolveRequiredBranchId(null);
+                if (fdScheme.BranchID.HasValue && fdScheme.BranchID.Value != lockedBranchId)
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, "तुम्हाला फक्त तुमच्या स्वतःच्या शाखेसाठीच योजना तयार करण्याची परवानगी आहे.");
+                }
             }
 
             fdScheme.FdLiabilityLedger = null;
@@ -318,7 +358,27 @@ namespace Bhisi.Api.Controllers
             existingScheme.InterestExpenseLedgerID = fdScheme.InterestExpenseLedgerID;
             existingScheme.InterestPayableLedgerID = fdScheme.InterestPayableLedgerID;
             existingScheme.PrematurePenaltyLedgerID = (fdScheme.PrematurePenaltyLedgerID.HasValue && fdScheme.PrematurePenaltyLedgerID.Value > 0) ? fdScheme.PrematurePenaltyLedgerID : null;
-            existingScheme.BranchID = (fdScheme.BranchID.HasValue && fdScheme.BranchID.Value > 0) ? fdScheme.BranchID : null;
+            int? normalizedBranchId = (fdScheme.BranchID.HasValue && fdScheme.BranchID.Value > 0) ? fdScheme.BranchID : null;
+            if (normalizedBranchId.HasValue)
+            {
+                bool branchExists = await _context.Branches.AnyAsync(b => b.BranchID == normalizedBranchId.Value);
+                if (!branchExists)
+                {
+                    return BadRequest("निवडलेली शाखा अस्तित्वात नाही.");
+                }
+            }
+
+            if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+            {
+                int lockedBranchId = User.ResolveRequiredBranchId(null);
+                if ((existingScheme.BranchID.HasValue && existingScheme.BranchID.Value != lockedBranchId) ||
+                    (normalizedBranchId.HasValue && normalizedBranchId.Value != lockedBranchId))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, "तुम्हाला फक्त तुमच्या स्वतःच्या शाखेची योजना बदलण्याची परवानगी आहे.");
+                }
+            }
+
+            existingScheme.BranchID = normalizedBranchId;
 
             // Slabs Synchronization
             var incomingSlabs = fdScheme.Slabs?.ToList() ?? new List<FdSchemeInterestSlab>();

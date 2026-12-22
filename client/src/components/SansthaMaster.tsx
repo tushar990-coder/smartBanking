@@ -53,6 +53,7 @@ interface SansthaDetail {
   isPanCompulsory?: boolean;
   fdRenewalReceiptPolicy?: 'NEW_RECEIPT' | 'RETAIN_ORIGINAL' | 'NEXT_LEGACY' | 'HYBRID_CHOICE';
   allowManualReceiptNoOnRenewal?: boolean;
+  showOpeningBalanceInSidebar?: boolean;
   shareFaceValue?: number | string;
   authorizedShareCapital?: number | string;
   dividendRate?: number | string;
@@ -63,7 +64,8 @@ export default function SansthaMaster() {
   const [formData, setFormData] = useState<Partial<SansthaDetail>>({
     sansthaName: '', address: '', village: '', taluka: '', district: '', state: '', pinCode: '', contactNo: '', email: '', registrationNo: '', registrationDate: '', gstNo: '', logoPath: '', autoPostVouchers: false, autoPostVoucherLimit: 0,
     isMobileCompulsory: true, isAadhaarCompulsory: true, isPanCompulsory: false,
-    fdRenewalReceiptPolicy: 'NEW_RECEIPT', allowManualReceiptNoOnRenewal: false
+    fdRenewalReceiptPolicy: 'NEW_RECEIPT', allowManualReceiptNoOnRenewal: false,
+    showOpeningBalanceInSidebar: true
   });
   const [isSaving, setIsSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
@@ -326,6 +328,7 @@ export default function SansthaMaster() {
         isPanCompulsory: formData.isPanCompulsory ?? false,
         fdRenewalReceiptPolicy: formData.fdRenewalReceiptPolicy || 'NEW_RECEIPT',
         allowManualReceiptNoOnRenewal: formData.fdRenewalReceiptPolicy === 'RETAIN_ORIGINAL' ? false : Boolean(formData.allowManualReceiptNoOnRenewal),
+        showOpeningBalanceInSidebar: formData.showOpeningBalanceInSidebar ?? true,
       };
 
       let response;
@@ -341,7 +344,12 @@ export default function SansthaMaster() {
         try {
           localStorage.setItem('cbs_sanstha_name', payload.sansthaName);
           window.dispatchEvent(
-            new CustomEvent('cbsSansthaUpdated', { detail: { sansthaName: payload.sansthaName } })
+            new CustomEvent('cbsSansthaUpdated', {
+              detail: {
+                sansthaName: payload.sansthaName,
+                showOpeningBalanceInSidebar: payload.showOpeningBalanceInSidebar
+              }
+            })
           );
         } catch {}
         alert("संस्थेची माहिती यशस्वीरित्या सेव्ह झाली! (Sanstha Details Saved Successfully!)");

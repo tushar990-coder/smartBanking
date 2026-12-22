@@ -2,9 +2,11 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Bhisi.Api.Data;
+using Bhisi.Api.Helpers;
 using Bhisi.Api.Models;
 
 namespace Bhisi.Api.Controllers
@@ -33,10 +35,25 @@ namespace Bhisi.Api.Controllers
                 .Include(s => s.PenaltyIncomeLedger)
                 .AsQueryable();
 
-            if (!includeAll && branchId.HasValue && branchId.Value > 0)
+            bool isAuthenticated = User?.Identity?.IsAuthenticated == true;
+            bool isHo = !isAuthenticated || User.IsHeadOfficeAdmin();
+
+            if (!isHo)
             {
-                // Applicable schemes: Bank-wide Global (BranchID == null) OR Specific to this branch
-                query = query.Where(s => s.BranchID == null || s.BranchID == branchId.Value);
+                // Branch users are strictly locked to their own branch (even if includeAll=true or another branchId is sent)
+                int lockedBranchId = User.ResolveRequiredBranchId(branchId);
+                query = query.Where(s => s.BranchID == null || s.BranchID == lockedBranchId);
+            }
+            else if (!(includeAll && (!branchId.HasValue || branchId.Value <= 0)))
+            {
+                int? effectiveBranchId = (branchId.HasValue && branchId.Value > 0)
+                    ? branchId.Value
+                    : User.ResolveOptionalBranchId(null);
+                if (effectiveBranchId.HasValue && effectiveBranchId.Value > 0)
+                {
+                    // Applicable schemes: Bank-wide Global (BranchID == null) OR Specific to this branch
+                    query = query.Where(s => s.BranchID == null || s.BranchID == effectiveBranchId.Value);
+                }
             }
 
             return await query
@@ -102,6 +119,22 @@ namespace Bhisi.Api.Controllers
         {
             if (rdScheme.InstitutionID <= 0) rdScheme.InstitutionID = 1;
             if (rdScheme.BranchID.HasValue && rdScheme.BranchID.Value <= 0) rdScheme.BranchID = null;
+            if (rdScheme.BranchID.HasValue)
+            {
+                bool branchExists = await _context.Branches.AnyAsync(b => b.BranchID == rdScheme.BranchID.Value);
+                if (!branchExists)
+                {
+                    return BadRequest(new { message = "निवडलेली शाखा अस्तित्वात नाही." });
+                }
+            }
+            if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+            {
+                int lockedBranchId = User.ResolveRequiredBranchId(null);
+                if (rdScheme.BranchID.HasValue && rdScheme.BranchID.Value != lockedBranchId)
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, new { message = "तुम्हाला फक्त तुमच्या स्वतःच्या शाखेसाठीच आरडी योजना तयार करण्याची परवानगी आहे." });
+                }
+            }
             rdScheme.Branch = null;
             if (string.IsNullOrWhiteSpace(rdScheme.InterestMethod)) rdScheme.InterestMethod = "Quarterly";
             if (string.IsNullOrWhiteSpace(rdScheme.CompoundingFrequency)) rdScheme.CompoundingFrequency = "Quarterly";
@@ -173,7 +206,26 @@ namespace Bhisi.Api.Controllers
                 existing.SchemeCode = $"{parsedNum}";
             }
 
-            existing.BranchID = (rdScheme.BranchID.HasValue && rdScheme.BranchID.Value > 0) ? rdScheme.BranchID : null;
+            int? normalizedBranchId = (rdScheme.BranchID.HasValue && rdScheme.BranchID.Value > 0) ? rdScheme.BranchID : null;
+            if (normalizedBranchId.HasValue)
+            {
+                bool branchExists = await _context.Branches.AnyAsync(b => b.BranchID == normalizedBranchId.Value);
+                if (!branchExists)
+                {
+                    return BadRequest(new { message = "निवडलेली शाखा अस्तित्वात नाही." });
+                }
+            }
+            if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+            {
+                int lockedBranchId = User.ResolveRequiredBranchId(null);
+                if ((existing.BranchID.HasValue && existing.BranchID.Value != lockedBranchId) ||
+                    (normalizedBranchId.HasValue && normalizedBranchId.Value != lockedBranchId))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, new { message = "तुम्हाला फक्त तुमच्या स्वतःच्या शाखेची आरडी योजना बदलण्याची परवानगी आहे." });
+                }
+            }
+
+            existing.BranchID = normalizedBranchId;
             existing.SchemeName = rdScheme.SchemeName;
             existing.DurationMonths = rdScheme.DurationMonths;
             existing.MinimumInstallment = rdScheme.MinimumInstallment;

@@ -36,7 +36,7 @@ import CbsDateInput from './common/CbsDateInput';
 import DepositCollateralSelectorModal from './DepositCollateralSelectorModal';
 import LoanSanctionLetterPrintModal from './LoanSanctionLetterPrintModal';
 import { useAuth } from '../context/AuthContext';
-import { getCachedMasterData } from '../utils/apiCache';
+import { getCachedMasterData, filterSchemesForBranch } from '../utils/apiCache';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
 
 interface LoanSanctionMasterProps {
@@ -300,7 +300,7 @@ const LoanSanctionMaster: React.FC<LoanSanctionMasterProps> = ({
         }));
       }
     }).catch(() => {});
-    axios.get('/api/LoanRates').then(r => {
+    axios.get('/api/LoanRates', { params: { branchId: user?.branchID || 1 } }).then(r => {
       if (Array.isArray(r.data)) setLoanRates(r.data);
     }).catch(() => {});
   }, []);

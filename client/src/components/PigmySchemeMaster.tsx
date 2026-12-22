@@ -24,6 +24,9 @@ import {
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import SearchableSelect from './SearchableSelect';
+import { useAuth } from '../context/AuthContext';
+import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
+import { invalidateApiCache } from '../utils/apiCache';
 
 interface Ledger {
   ledgerID: number;
@@ -48,6 +51,8 @@ interface PigmyScheme {
   pigmySchemeID?: number;
   pigmySchemeId?: number;
   id?: number;
+  branchID?: number | null;
+  branch?: { branchID: number; branchName: string } | null;
   schemeCode?: string;
   schemeName: string;
   interestRate: number;
@@ -126,7 +131,13 @@ const getDefaultSlabs = (
 };
 
 export default function PigmySchemeMaster() {
+  const { user, globalBranchId } = useAuth();
+  const isHOUser = isHeadOfficeUser(user);
+  const lockedBranchId = getLockedBranchId(user);
+  const effectiveBranch = getEffectiveBranchId(user, globalBranchId);
+
   const [schemes, setSchemes] = useState<PigmyScheme[]>([]);
+  const [branches, setBranches] = useState<any[]>([]);
   const [ledgers, setLedgers] = useState<Ledger[]>([]);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -143,6 +154,8 @@ export default function PigmySchemeMaster() {
   const schemeNameInputRef = useRef<HTMLInputElement>(null);
 
   const [formData, setFormData] = useState({
+    isGlobal: true,
+    branchID: null as number | null,
     schemeCode: '',
     schemeName: '',
     interestDays: '365',
@@ -186,15 +199,32 @@ export default function PigmySchemeMaster() {
     setLoading(true);
     setError('');
     try {
-      const [sRes, lRes] = await Promise.all([
-        axios.get('/api/PigmySchemes'),
-        axios.get('/api/Ledgers')
+      const targetBranchId = !isHOUser
+        ? (lockedBranchId || user?.branchID || 1)
+        : (typeof effectiveBranch === 'number' && effectiveBranch > 0 ? effectiveBranch : null);
+      const schemeUrl = targetBranchId
+        ? `/api/PigmySchemes?branchId=${targetBranchId}`
+        : '/api/PigmySchemes?includeAll=true';
+      const [sRes, lRes, bRes] = await Promise.all([
+        axios.get(schemeUrl),
+        axios.get('/api/Ledgers'),
+        axios.get('/api/Branches')
       ]);
       const fetchedSchemes: PigmyScheme[] = sRes.data || [];
       setSchemes(fetchedSchemes);
       setLedgers(lRes.data || []);
+      setBranches(Array.isArray(bRes.data) ? bRes.data : []);
 
       if (!isEditMode) {
+        try {
+          const nextRes = await axios.get('/api/PigmySchemes/NextCode');
+          if (nextRes.data?.nextCode) {
+            setFormData((prev) => ({ ...prev, schemeCode: String(nextRes.data.nextCode) }));
+            return;
+          }
+        } catch {
+          // fallback to local code generator
+        }
         const nextCode = generateSchemeCode(fetchedSchemes);
         setFormData((prev) => ({ ...prev, schemeCode: nextCode }));
       }
@@ -208,12 +238,14 @@ export default function PigmySchemeMaster() {
 
   useEffect(() => {
     fetchSchemesAndLedgers();
-  }, []);
+  }, [globalBranchId, user?.branchID]);
 
   const resetForm = (customSchemesList?: PigmyScheme[]) => {
     const listToUse = customSchemesList || schemes;
     const nextCode = generateSchemeCode(listToUse);
     setFormData({
+      isGlobal: true,
+      branchID: null,
       schemeCode: nextCode,
       schemeName: '',
       interestDays: '365',
@@ -238,6 +270,8 @@ export default function PigmySchemeMaster() {
   const handleEdit = (scheme: PigmyScheme) => {
     const sId = getSchemeId(scheme);
     setFormData({
+      isGlobal: !scheme.branchID,
+      branchID: scheme.branchID || null,
       schemeCode: scheme.schemeCode || '',
       schemeName: scheme.schemeName || '',
       interestDays: String(scheme.interestDaysInYear || scheme.interestDays || 365),
@@ -498,6 +532,7 @@ export default function PigmySchemeMaster() {
     try {
       setSaving(true);
       await axios.delete(`/api/PigmySchemes/${schemeId}`);
+      invalidateApiCache('/api/PigmySchemes');
       setSuccess(`पिग्मी योजना '${schemeName}' यशस्वीरीत्या हटवली!`);
       const updatedList = schemes.filter((s) => getSchemeId(s) !== schemeId);
       setSchemes(updatedList);
@@ -523,6 +558,11 @@ export default function PigmySchemeMaster() {
 
     if (!formData.schemeName.trim()) {
       setError('कृपया योजनेचे नाव प्रविष्ट करा.');
+      return;
+    }
+
+    if (!formData.isGlobal && (!formData.branchID || Number(formData.branchID) <= 0)) {
+      setError('विशिष्ट शाखेसाठी योजना तयार करताना शाखा निवडणे अनिवार्य आहे.');
       return;
     }
 
@@ -612,6 +652,7 @@ export default function PigmySchemeMaster() {
     try {
       const payload = {
         pigmySchemeID: isEditMode && editSchemeId ? editSchemeId : 0,
+        branchID: formData.isGlobal ? null : (Number(formData.branchID) || null),
         schemeCode: formData.schemeCode.trim(),
         schemeName: formData.schemeName.trim(),
         interestRate: fullRate,
@@ -653,6 +694,7 @@ export default function PigmySchemeMaster() {
         msg = `नवीन पिग्मी योजना '${formData.schemeName}' (कोड: ${formData.schemeCode}) यशस्वीरीत्या सेव्ह (Saved) झाली!`;
       }
 
+      invalidateApiCache('/api/PigmySchemes');
       resetForm();
       setSuccess(msg);
       fetchSchemesAndLedgers();
@@ -916,6 +958,42 @@ export default function PigmySchemeMaster() {
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-2.5">
+              <div className="lg:col-span-2">
+                <label className={labelClass}>लागू व्याप्ती (Applicability Scope) <span className="text-red-500">*</span></label>
+                <div className="flex items-center gap-1.5">
+                  <select
+                    value={formData.isGlobal ? 'GLOBAL' : 'BRANCH'}
+                    onChange={(e) => {
+                      const isGlob = e.target.value === 'GLOBAL';
+                      setFormData((prev) => ({
+                        ...prev,
+                        isGlobal: isGlob,
+                        branchID: isGlob ? null : (prev.branchID || (branches[0]?.branchID || 1))
+                      }));
+                    }}
+                    className={`${inputClass} font-semibold ${formData.isGlobal ? 'bg-emerald-50 text-emerald-900 border-emerald-300' : 'bg-purple-50 text-purple-900 border-purple-300'}`}
+                  >
+                    <option value="GLOBAL">🌐 सर्व शाखांसाठी (Global - All)</option>
+                    <option value="BRANCH">🏢 विशिष्ट शाखेसाठी (Branch Specific)</option>
+                  </select>
+                  {!formData.isGlobal && (
+                    <select
+                      value={formData.branchID || ''}
+                      onChange={(e) => setFormData((prev) => ({ ...prev, branchID: parseInt(e.target.value, 10) || null }))}
+                      className={`${inputClass} font-semibold bg-white border-purple-300 text-purple-900 min-w-[110px]`}
+                      required={!formData.isGlobal}
+                    >
+                      <option value="">-- शाखा निवडा --</option>
+                      {branches.map((b: any) => (
+                        <option key={b.branchID} value={b.branchID}>
+                          {b.branchName}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              </div>
+
               <div className="lg:col-span-1">
                 <div className="flex items-center justify-between mb-0.5">
                   <label className={labelClass}>
@@ -1423,6 +1501,7 @@ export default function PigmySchemeMaster() {
                       <th className="text-center w-9 whitespace-nowrap">क्र.</th>
                       <th className="text-center whitespace-nowrap">कोड</th>
                       <th className="text-left whitespace-nowrap">योजनेचे नाव</th>
+                      <th className="text-center whitespace-nowrap">लागू व्याप्ती</th>
                       <th className="text-center whitespace-nowrap">मुदत</th>
                       <th className="text-right whitespace-nowrap">व्याजदर (%)</th>
                       <th className="text-center whitespace-nowrap">गणना / पोस्टिंग</th>
@@ -1441,6 +1520,17 @@ export default function PigmySchemeMaster() {
                           <td className="text-center font-mono text-[#7A5045] whitespace-nowrap">{idx + 1}</td>
                           <td className="text-center font-bold text-[#7C2418] font-mono whitespace-nowrap">{s.schemeCode || schemeId}</td>
                           <td className="text-left font-semibold text-[#4A1410] whitespace-nowrap">{s.schemeName}</td>
+                          <td className="text-center whitespace-nowrap">
+                            {!s.branchID ? (
+                              <span className="bg-emerald-50 text-emerald-800 text-[10px] font-bold px-1.5 py-0.5 rounded border border-emerald-300">
+                                🌐 सर्व शाखा
+                              </span>
+                            ) : (
+                              <span className="bg-amber-50 text-[#7C2418] text-[10px] font-bold px-1.5 py-0.5 rounded border border-amber-300" title={s.branch?.branchName || `शाखा #${s.branchID}`}>
+                                🏢 {s.branch?.branchName || `शाखा #${s.branchID}`}
+                              </span>
+                            )}
+                          </td>
                           <td className="text-center font-mono text-[#5A1A14] whitespace-nowrap">
                             {s.tenureDays || (s.durationMonths > 60 ? s.durationMonths : s.durationMonths * 30)} दिवस ({s.durationMonths > 60 ? Math.round(s.durationMonths / 30) : s.durationMonths} म.)
                           </td>

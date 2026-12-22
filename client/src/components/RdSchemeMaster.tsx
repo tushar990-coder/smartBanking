@@ -27,6 +27,9 @@ import {
 import * as XLSX from 'xlsx';
 import SearchableSelect from './SearchableSelect';
 import CbsDateInput from './common/CbsDateInput';
+import { useAuth } from '../context/AuthContext';
+import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
+import { invalidateApiCache } from '../utils/apiCache';
 
 interface Ledger {
   ledgerID: number;
@@ -65,6 +68,11 @@ interface RdScheme {
 }
 
 export default function RdSchemeMaster() {
+  const { user, globalBranchId } = useAuth();
+  const isHOUser = isHeadOfficeUser(user);
+  const lockedBranchId = getLockedBranchId(user);
+  const effectiveBranch = getEffectiveBranchId(user, globalBranchId);
+
   const [schemes, setSchemes] = useState<RdScheme[]>([]);
   const [branches, setBranches] = useState<any[]>([]);
   const [ledgers, setLedgers] = useState<Ledger[]>([]);
@@ -129,8 +137,14 @@ export default function RdSchemeMaster() {
     setLoading(true);
     setError('');
     try {
+      const targetBranchId = !isHOUser
+        ? (lockedBranchId || user?.branchID || 1)
+        : (typeof effectiveBranch === 'number' && effectiveBranch > 0 ? effectiveBranch : null);
+      const schemeUrl = targetBranchId
+        ? `/api/RdSchemes?branchId=${targetBranchId}`
+        : '/api/RdSchemes?includeAll=true';
       const [sRes, lRes, bRes] = await Promise.all([
-        axios.get('/api/RdSchemes?includeAll=true'),
+        axios.get(schemeUrl),
         axios.get('/api/Ledgers'),
         axios.get('/api/Branches'),
       ]);
@@ -140,6 +154,19 @@ export default function RdSchemeMaster() {
       setBranches(bRes.data || []);
 
       if (!isEditing) {
+        try {
+          const nextRes = await axios.get('/api/RdSchemes/NextCode');
+          if (nextRes.data?.nextCode) {
+            setFormData((prev) => ({
+              ...prev,
+              schemeCode: String(nextRes.data.nextCode),
+              schemeCodeNumeric: Number(nextRes.data.nextNumeric) || parseInt(String(nextRes.data.nextCode), 10) || 501
+            }));
+            return;
+          }
+        } catch {
+          // fallback to local code generator
+        }
         const autoCode = generateSchemeCode(fetched);
         const autoNumeric = parseInt(autoCode, 10) || 501;
         setFormData((prev) => ({ ...prev, schemeCode: autoCode, schemeCodeNumeric: autoNumeric }));
@@ -154,7 +181,7 @@ export default function RdSchemeMaster() {
 
   useEffect(() => {
     fetchSchemes();
-  }, []);
+  }, [globalBranchId, user?.branchID]);
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement> | { target: { name?: string, value: string | number, type?: string } }) => {
     const name = e.target.name || '';
@@ -235,6 +262,7 @@ export default function RdSchemeMaster() {
     try {
       setSaving(true);
       await axios.delete(`/api/RdSchemes/${id}`);
+      invalidateApiCache('/api/RdSchemes');
       const msg = `✅ आवर्ती ठेव योजना '${name}' यशस्वीरित्या डिलीट केली!`;
       setSuccess(msg);
       setModalMessage(msg);
@@ -297,6 +325,11 @@ export default function RdSchemeMaster() {
 
     if (!formData.schemeName.trim()) {
       setError('कृपया योजनेचे नाव प्रविष्ट करा.');
+      return;
+    }
+
+    if (!formData.isGlobal && (!formData.branchID || Number(formData.branchID) <= 0)) {
+      setError('विशिष्ट शाखेसाठी योजना तयार करताना शाखा निवडणे अनिवार्य आहे.');
       return;
     }
 
@@ -367,6 +400,7 @@ export default function RdSchemeMaster() {
         await axios.post('/api/RdSchemes', payload);
         msg = `✅ नवीन आवर्ती ठेव योजना '${payload.schemeName}' (कोड: ${payload.schemeCode}) यशस्वीरित्या जतन (Saved) केली!`;
       }
+      invalidateApiCache('/api/RdSchemes');
       resetForm(true);
       setSuccess(msg);
       fetchSchemes();

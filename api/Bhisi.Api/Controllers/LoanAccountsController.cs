@@ -1585,7 +1585,19 @@ namespace Bhisi.Api.Controllers
 
             if (User?.Identity?.IsAuthenticated == true)
             {
-                dto.BranchID = User.ResolveRequiredBranchId(dto.BranchID > 0 ? dto.BranchID : null);
+                if (!User.IsHeadOfficeAdmin())
+                {
+                    int callerBranchId = User.GetOperatingBranchId();
+                    if (dto.BranchID > 0 && dto.BranchID != callerBranchId)
+                    {
+                        return StatusCode(403, new { message = "तुम्ही फक्त स्वतःच्याच शाखेची कर्ज आरंभिक शिल्लक भरू शकता." });
+                    }
+                    dto.BranchID = callerBranchId;
+                }
+                else
+                {
+                    dto.BranchID = User.ResolveRequiredBranchId(dto.BranchID > 0 ? dto.BranchID : null);
+                }
             }
 
             // Server-Side Guard Clause: Validate negative values, date cut-offs, and financial sanity
@@ -1629,6 +1641,11 @@ namespace Bhisi.Api.Controllers
             try
             {
                 var loanRate = await _context.LoanRates.FindAsync(dto.LoanRateID);
+                if (loanRate != null && loanRate.BranchID.HasValue && loanRate.BranchID.Value > 0 && loanRate.BranchID.Value != dto.BranchID)
+                {
+                    await transaction.RollbackAsync();
+                    return BadRequest(new { message = $"निवडलेली कर्ज योजना '{loanRate.ShortName ?? loanRate.LoanType}' फक्त विशिष्ट शाखेसाठी (शाखा क्र. {loanRate.BranchID.Value}) मर्यादित आहे — शाखा क्र. {dto.BranchID} साठी वापरता येत नाही." });
+                }
 
                 // Resolve Customer & Member
                 Customer? customer = null;
@@ -1643,6 +1660,17 @@ namespace Bhisi.Api.Controllers
                 {
                     borrower = await _context.Members.Include(m => m.Customer).FirstOrDefaultAsync(m => m.MemberID == dto.MemberID.Value);
                     if (borrower != null && borrower.CustomerID > 0) customer = await _context.Customers.FindAsync(borrower.CustomerID);
+                }
+
+                if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+                {
+                    int callerBranchId = User.GetOperatingBranchId();
+                    if ((customer != null && customer.BranchID > 0 && customer.BranchID != callerBranchId) ||
+                        (borrower != null && borrower.BranchID > 0 && borrower.BranchID != callerBranchId))
+                    {
+                        await transaction.RollbackAsync();
+                        return StatusCode(403, new { message = "निवडलेला खातेदार / सभासद दुसऱ्या शाखेचा आहे. फक्त स्वतःच्या शाखेतील खात्याची कर्ज आरंभिक शिल्लक भरा." });
+                    }
                 }
 
                 resolvedAccountNo = await ResolveValidLoanAccountNo(dto.BranchID, dto.LoanRateID, dto.LoanAccountNo);
@@ -2136,6 +2164,18 @@ namespace Bhisi.Api.Controllers
                 .Where(r => rateIds.Contains(r.LoanRateID))
                 .ToDictionaryAsync(r => r.LoanRateID);
 
+            foreach (var chkItem in request.Items)
+            {
+                if (loanRateMap.TryGetValue(chkItem.LoanRateID, out var chkRate) &&
+                    chkRate.BranchID.HasValue && chkRate.BranchID.Value > 0 && chkRate.BranchID.Value != chkItem.BranchID)
+                {
+                    return BadRequest(new
+                    {
+                        message = $"कर्ज योजना '{chkRate.ShortName ?? chkRate.LoanType}' फक्त विशिष्ट शाखेसाठी (शाखा क्र. {chkRate.BranchID.Value}) मर्यादित आहे — शाखा क्र. {chkItem.BranchID} साठी इम्पोर्ट करता येत नाही."
+                    });
+                }
+            }
+
             var customerIds = request.Items.Where(x => x.CustomerID.HasValue && x.CustomerID.Value > 0).Select(x => x.CustomerID!.Value).Distinct().ToList();
             var customerMap = customerIds.Count > 0
                 ? await _context.Customers.Where(c => customerIds.Contains(c.CustomerID)).ToDictionaryAsync(c => c.CustomerID)
@@ -2464,6 +2504,16 @@ namespace Bhisi.Api.Controllers
                     return NotFound();
                 }
 
+                if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+                {
+                    int callerBranchId = User.GetOperatingBranchId();
+                    if (loanAccount.BranchID != callerBranchId || (dto.BranchID > 0 && dto.BranchID != callerBranchId))
+                    {
+                        await transaction.RollbackAsync();
+                        return StatusCode(403, new { message = "तुम्ही फक्त स्वतःच्याच शाखेची कर्ज आरंभिक शिल्लक संपादित करू शकता." });
+                    }
+                }
+
                 // Safety Guard: Do not allow changing Opening Balance financial figures after post-opening collections/disbursements/charges exist
                 decimal nextObPrincipal = (dto.PurePrincipalBalance > 0 || dto.CapitalizedInterestAmount > 0)
                     ? (dto.PurePrincipalBalance + dto.CapitalizedInterestAmount)
@@ -2537,6 +2587,17 @@ namespace Bhisi.Api.Controllers
                     if (borrower != null && borrower.CustomerID > 0) customer = await _context.Customers.FindAsync(borrower.CustomerID);
                 }
 
+                if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+                {
+                    int callerBranchId = User.GetOperatingBranchId();
+                    if ((customer != null && customer.BranchID > 0 && customer.BranchID != callerBranchId) ||
+                        (borrower != null && borrower.BranchID > 0 && borrower.BranchID != callerBranchId))
+                    {
+                        await transaction.RollbackAsync();
+                        return StatusCode(403, new { message = "निवडलेला खातेदार / सभासद दुसऱ्या शाखेचा आहे. फक्त स्वतःच्या शाखेतील खात्याची कर्ज आरंभिक शिल्लक भरा." });
+                    }
+                }
+
                 loanAccount.BranchID = dto.BranchID;
                 loanAccount.CustomerID = customer?.CustomerID ?? (borrower?.CustomerID > 0 ? borrower.CustomerID : loanAccount.CustomerID);
                 loanAccount.MemberID = borrower?.MemberID ?? dto.MemberID;
@@ -2578,6 +2639,11 @@ namespace Bhisi.Api.Controllers
                 loanAccount.NoOfInstallments = dto.NoOfInstallments;
 
                 var loanRate = await _context.LoanRates.FindAsync(dto.LoanRateID);
+                if (loanRate != null && loanRate.BranchID.HasValue && loanRate.BranchID.Value > 0 && loanRate.BranchID.Value != loanAccount.BranchID)
+                {
+                    await transaction.RollbackAsync();
+                    return BadRequest(new { message = $"निवडलेली कर्ज योजना '{loanRate.ShortName ?? loanRate.LoanType}' फक्त विशिष्ट शाखेसाठी (शाखा क्र. {loanRate.BranchID.Value}) मर्यादित आहे — शाखा क्र. {loanAccount.BranchID} साठी वापरता येत नाही." });
+                }
 
                 _context.Entry(loanAccount).State = EntityState.Modified;
                 await _context.SaveChangesAsync();

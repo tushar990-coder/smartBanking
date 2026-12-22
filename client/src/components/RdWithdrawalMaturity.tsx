@@ -574,7 +574,10 @@ export default function RdWithdrawalMaturity({
 
   const fetchFdSchemes = async () => {
     try {
-      const res = await axios.get('/api/FdSchemes');
+      const activeBranch = selectedAcc?.branchID || user?.branchID || 0;
+      const res = await axios.get('/api/FdSchemes', {
+        params: activeBranch > 0 ? { branchId: activeBranch } : undefined
+      });
       setFdSchemes((res.data || []).filter((s: any) => s.isActive));
     } catch (err) {
       console.error(err);

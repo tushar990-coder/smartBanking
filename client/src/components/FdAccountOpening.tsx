@@ -3,7 +3,7 @@ import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import api from '../utils/api';
 import { useAuth } from '../context/AuthContext';
-import { getCachedMasterData } from '../utils/apiCache';
+import { getCachedMasterData, filterSchemesForBranch } from '../utils/apiCache';
 import { isHeadOfficeUser } from '../utils/branchAccess';
 import SearchableSelect from './SearchableSelect';
 import CustomerSearchSelect from './common/CustomerSearchSelect';
@@ -20,6 +20,7 @@ interface Member extends MemberOption {}
 
 interface FdScheme {
   fdSchemeID: number;
+  branchID?: number | null;
   schemeName: string;
   schemeCode: string;
   interestRate: number;
@@ -98,8 +99,9 @@ const FdAccountOpening: React.FC<FdAccountOpeningProps> = ({
     return Array.isArray(c) ? c : [];
   });
   const [schemes, setSchemes] = useState<FdScheme[]>(() => {
-    const s = getCachedMasterData(`/api/FdSchemes?branchId=${user?.branchID || 1}`) || getCachedMasterData('/api/FdSchemes');
-    return Array.isArray(s) ? s : [];
+    const activeB = user?.branchID || 1;
+    const s = getCachedMasterData(`/api/FdSchemes?branchId=${activeB}`) || getCachedMasterData('/api/FdSchemes');
+    return filterSchemesForBranch(Array.isArray(s) ? s : [], activeB);
   });
   const [branches, setBranches] = useState<any[]>(() => {
     const c = getCachedMasterData<any[]>('/api/Branches');
@@ -1730,7 +1732,7 @@ const FdAccountOpening: React.FC<FdAccountOpeningProps> = ({
                     <select name="fdSchemeID" value={formData.fdSchemeID} onChange={handleChange} required
                       className="w-full h-[30px] border border-gray-300 rounded-sm px-2 text-xs focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary bg-white font-medium">
                       <option value="0">--- योजना निवडा ---</option>
-                      {schemes.map((s: any) => {
+                      {filterSchemesForBranch(schemes, formData.branchID).map((s: any) => {
                         const durationInfo = s.schemeDurationModel === 'Slab'
                           ? 'स्लॅब आधारित'
                           : `${s.durationMonths} महिने`;

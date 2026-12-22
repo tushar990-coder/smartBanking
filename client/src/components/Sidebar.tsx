@@ -24,6 +24,7 @@ import {
   ShieldCheck, 
   FileSpreadsheet, 
   FileCheck,
+  Database,
   Settings, 
   UserCog,
   LogOut
@@ -37,6 +38,7 @@ interface SidebarProps {
   handleNavigate: (tab: string, params?: any) => void;
   user: any;
   logout: () => void;
+  showOpeningBalanceInSidebar?: boolean;
 }
 
 export default function Sidebar({
@@ -45,7 +47,8 @@ export default function Sidebar({
   activeTab,
   handleNavigate,
   user,
-  logout
+  logout,
+  showOpeningBalanceInSidebar = true
 }: SidebarProps) {
   const [activeTheme, setActiveTheme] = useState<AppThemeId>(() => getSavedAppTheme());
 
@@ -59,6 +62,19 @@ export default function Sidebar({
   }, []);
 
   const isBrightTheme = activeTheme === 'bright-prism';
+  const isAuditorOnly = (user?.role || '').trim().toLowerCase() === 'auditor';
+  const isOpeningBalanceActive =
+    activeTab === 'opening-balance' ||
+    activeTab === 'branch-ledger-ob' ||
+    activeTab === 'branch-ledger-opening' ||
+    activeTab === 'fd-migrate' ||
+    activeTab === 'rd-migrate' ||
+    activeTab === 'loan-ob' ||
+    activeTab === 'loan-opening' ||
+    activeTab === 'customer-ob' ||
+    activeTab === 'customer-opening' ||
+    activeTab === 'deadstock-ob' ||
+    activeTab === 'deadstock-opening';
   
   // Helpers to detect active state
   const isCustomerActive = activeTab === 'customers' || activeTab === 'customer-bulk' || activeTab === 'employee-bank';
@@ -897,6 +913,22 @@ export default function Sidebar({
           <ShieldCheck size={16} className={`${isSidebarOpen ? 'mr-2' : ''} shrink-0 ${activeTab === 'audit-compliance' ? 'text-[#9A3412]' : 'text-[#8C5E4F] group-hover:text-[#B45309]'}`} />
           {isSidebarOpen && <span className="truncate">ऑडीट व कम्प्लायन्स</span>}
         </button>
+
+        {showOpeningBalanceInSidebar && !isAuditorOnly && (
+          <button
+            onClick={() => handleNavigate('opening-balance')}
+            title="सुरुवातीची शिल्लक (Opening Balances)"
+            className={getItemClass(isOpeningBalanceActive)}
+          >
+            <Database size={16} className={`${isSidebarOpen ? 'mr-2' : ''} shrink-0 ${isOpeningBalanceActive ? 'text-[#9A3412]' : 'text-[#8C5E4F] group-hover:text-[#B45309]'}`} />
+            {isSidebarOpen && (
+              <div className="flex items-center justify-between w-full min-w-0">
+                <span className="truncate">सुरुवातीची शिल्लक</span>
+                <span className="ml-1 px-1.5 py-0.2 text-[9px] bg-amber-100 text-[#7C2418] border border-amber-300 font-extrabold rounded-full uppercase tracking-tight shrink-0">OB</span>
+              </div>
+            )}
+          </button>
+        )}
 
         {/* ========================================================================= */}
         {/* GROUP 4: SPECIAL HIGHLIGHTED ACTIONS                                      */}

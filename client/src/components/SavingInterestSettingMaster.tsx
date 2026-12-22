@@ -22,6 +22,9 @@ import {
 import * as XLSX from 'xlsx';
 import SearchableSelect from './SearchableSelect';
 import CbsDateInput from './common/CbsDateInput';
+import { useAuth } from '../context/AuthContext';
+import { isHeadOfficeUser, getLockedBranchId, resolveWriteBranchId } from '../utils/branchAccess';
+import { invalidateApiCache } from '../utils/apiCache';
 
 interface Ledger {
   ledgerID: number;
@@ -31,6 +34,8 @@ interface Ledger {
 
 interface SavingInterestSetting {
   settingID: number;
+  branchID?: number | null;
+  branchName?: string | null;
   schemeCode?: string | null;
   schemeName?: string | null;
   interestRate: number;
@@ -76,6 +81,11 @@ const isAbortErr = (err: any) =>
   axios.isCancel(err) || err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED';
 
 const SavingInterestSettingMaster: React.FC = () => {
+  const { user, globalBranchId } = useAuth();
+  const isHOUser = isHeadOfficeUser(user);
+  const lockedBranchId = getLockedBranchId(user);
+  const [branches, setBranches] = useState<any[]>([]);
+  const [isGlobalScope, setIsGlobalScope] = useState<boolean>(isHOUser);
   const [settings, setSettings] = useState<SavingInterestSetting[]>([]);
   const [ledgers, setLedgers] = useState<Ledger[]>([]);
   const [loading, setLoading] = useState(false);
@@ -96,6 +106,7 @@ const SavingInterestSettingMaster: React.FC = () => {
   const API_URL = '/api/SavingSettings/Interest';
 
   const [formData, setFormData] = useState({
+    branchID: isHOUser ? '' : String(lockedBranchId || resolveWriteBranchId(user)),
     schemeCode: '',
     schemeName: '',
     interestRate: '4.0',
@@ -143,7 +154,10 @@ const SavingInterestSettingMaster: React.FC = () => {
     if (!isMountedRef.current || signal?.aborted) return;
     setLoading(true);
     try {
-      const response = await axios.get(API_URL, { signal });
+      const response = await axios.get(API_URL, {
+        params: isHOUser ? { includeAll: true } : { branchId: lockedBranchId || resolveWriteBranchId(user) },
+        signal
+      });
       if (!isMountedRef.current || signal?.aborted) return;
       const fetched: SavingInterestSetting[] = response.data || [];
       setSettings(fetched);
@@ -168,6 +182,9 @@ const SavingInterestSettingMaster: React.FC = () => {
     const controller = new AbortController();
     fetchSettings(controller.signal);
     fetchLedgers(controller.signal);
+    axios.get('/api/Branches', { signal: controller.signal })
+      .then(res => { if (isMountedRef.current) setBranches(Array.isArray(res.data) ? res.data : []); })
+      .catch(() => {});
     return () => {
       isMountedRef.current = false;
       controller.abort();
@@ -192,7 +209,9 @@ const SavingInterestSettingMaster: React.FC = () => {
   const resetForm = (customList?: SavingInterestSetting[]) => {
     const listToUse = customList || settings;
     const nextCode = generateSchemeCode(listToUse);
+    setIsGlobalScope(isHOUser);
     setFormData({
+      branchID: isHOUser ? '' : String(lockedBranchId || resolveWriteBranchId(user)),
       schemeCode: nextCode,
       schemeName: '',
       interestRate: '4.0',
@@ -216,7 +235,10 @@ const SavingInterestSettingMaster: React.FC = () => {
     setIsEditMode(true);
     setEditingId(setting.settingID);
     setAllowManualCode(false);
+    const scBranch = setting.branchID && Number(setting.branchID) > 0 ? Number(setting.branchID) : null;
+    setIsGlobalScope(isHOUser ? !scBranch : false);
     setFormData({
+      branchID: scBranch ? String(scBranch) : (isHOUser ? '' : String(lockedBranchId || resolveWriteBranchId(user))),
       schemeCode: setting.schemeCode || '',
       schemeName: setting.schemeName || '',
       interestRate: setting.interestRate !== undefined ? String(setting.interestRate) : '4.0',
@@ -303,9 +325,18 @@ const SavingInterestSettingMaster: React.FC = () => {
       return;
     }
 
+    if (!isGlobalScope && (!formData.branchID || Number(formData.branchID) <= 0)) {
+      showValidationError('विशिष्ट शाखेसाठी योजना तयार करताना शाखा निवडणे अनिवार्य आहे.');
+      return;
+    }
+    const resolvedBranchID = isHOUser
+      ? (isGlobalScope ? null : Number(formData.branchID))
+      : (lockedBranchId || resolveWriteBranchId(user));
+
     setSaving(true);
     try {
       const payload = {
+        branchID: resolvedBranchID,
         schemeCode: formData.schemeCode.trim(),
         schemeName: formData.schemeName.trim() || null,
         interestRate: rate,
@@ -340,6 +371,7 @@ const SavingInterestSettingMaster: React.FC = () => {
         successMsg = `नवीन बचत ठेव व्याजदर योजना '${schemeDisplayLabel}' (किमान शिल्लक: ₹${savedMin.toFixed(2)}) यशस्वीरीत्या जतन झाली!`;
       }
 
+      invalidateApiCache('/api/savingsettings/interest');
       if (!isMountedRef.current) return;
       resetForm();
       setSuccess(successMsg);
@@ -548,6 +580,45 @@ const SavingInterestSettingMaster: React.FC = () => {
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2.5">
+              <div className="sm:col-span-2 md:col-span-4 pb-1 border-b border-slate-100">
+                <label className={labelClass}>लागू व्याप्ती (Applicability Scope) <span className="text-red-500">*</span></label>
+                <div className="flex flex-col sm:flex-row gap-2 max-w-xl">
+                  <select
+                    value={isGlobalScope ? 'global' : 'branch'}
+                    disabled={!isHOUser}
+                    onChange={(e) => {
+                      const nextGlobal = e.target.value === 'global';
+                      setIsGlobalScope(nextGlobal);
+                      if (nextGlobal) {
+                        setFormData(prev => ({ ...prev, branchID: '' }));
+                      } else if (!formData.branchID) {
+                        const fallback = Number(globalBranchId || branches[0]?.branchID || 0);
+                        if (fallback > 0) setFormData(prev => ({ ...prev, branchID: String(fallback) }));
+                      }
+                    }}
+                    className={`${inputClass} font-bold text-primary flex-1 ${!isHOUser ? 'bg-slate-100 cursor-not-allowed' : ''}`}
+                  >
+                    {isHOUser && <option value="global">🏛️ सर्व शाखांना लागू (Global)</option>}
+                    <option value="branch">🏢 विशिष्ट शाखेसाठी (Branch Only)</option>
+                  </select>
+                  {!isGlobalScope && (
+                    <select
+                      value={formData.branchID}
+                      disabled={!isHOUser}
+                      onChange={(e) => setFormData(prev => ({ ...prev, branchID: e.target.value }))}
+                      className={`${inputClass} font-semibold flex-1 ${!isHOUser ? 'bg-slate-100 cursor-not-allowed' : ''}`}
+                    >
+                      <option value="">-- शाखा निवडा --</option>
+                      {branches.map((b: any) => (
+                        <option key={b.branchID} value={String(b.branchID)}>
+                          {b.branchName}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              </div>
+
               <div>
                 <div className="flex items-center justify-between mb-0.5">
                   <label className={labelClass}>

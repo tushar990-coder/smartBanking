@@ -9,6 +9,10 @@ namespace Bhisi.Api.Models
         [Key]
         public int LoanRateID { get; set; }
 
+        public int? BranchID { get; set; } = null; // NULL = सर्व शाखा (Global), Value = फक्त तीच शाखा
+        [ForeignKey("BranchID")]
+        public Branch? Branch { get; set; }
+
         [Required]
         [StringLength(100)]
         public string LoanType { get; set; } = string.Empty; // कर्ज प्रकार

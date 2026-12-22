@@ -330,7 +330,8 @@ const AgentDayBookMaster: React.FC<AgentDayBookMasterProps> = ({ voucherId: prop
   };
 
   useEffect(() => {
-    fetch('/api/PigmySchemes')
+    const activeB = Number(localStorage.getItem('globalBranchId')) || 0;
+    fetch(activeB > 0 ? `/api/PigmySchemes?branchId=${activeB}` : '/api/PigmySchemes')
       .then((res) => res.ok ? res.json() : [])
       .then((data) => setSchemes(Array.isArray(data) ? data : []))
       .catch(() => setSchemes([]));

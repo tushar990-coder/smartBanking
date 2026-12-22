@@ -137,6 +137,16 @@ namespace Bhisi.Api.Controllers
                 return BadRequest("अवैध विनंती डेटा. (Invalid request data.)");
             }
 
+            if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+            {
+                int callerBranchId = User.GetOperatingBranchId();
+                if (request.BranchID > 0 && request.BranchID != callerBranchId)
+                {
+                    return StatusCode(403, new { message = "तुम्ही फक्त स्वतःच्याच शाखेची डेडस्टॉक आरंभिक शिल्लक भरू शकता." });
+                }
+                request.BranchID = callerBranchId;
+            }
+
             var category = await _context.AssetCategories.FindAsync(request.CategoryID);
             if (category == null)
             {
@@ -228,6 +238,14 @@ namespace Bhisi.Api.Controllers
             }
 
             existing.CategoryID = asset.CategoryID;
+            if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+            {
+                int callerBranchId = User.GetOperatingBranchId();
+                if (existing.BranchID != callerBranchId || (asset.BranchID > 0 && asset.BranchID != callerBranchId))
+                {
+                    return StatusCode(403, new { message = "दुसऱ्या शाखेची डेडस्टॉक मालमत्ता बदलण्याची परवानगी नाही." });
+                }
+            }
             existing.AssetCode = asset.AssetCode;
             existing.AssetName = asset.AssetName;
             existing.Quantity = asset.Quantity > 0 ? asset.Quantity : (existing.Quantity > 0 ? existing.Quantity : 1);
@@ -290,6 +308,15 @@ namespace Bhisi.Api.Controllers
             if (asset == null)
             {
                 return NotFound();
+            }
+
+            if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+            {
+                int callerBranchId = User.GetOperatingBranchId();
+                if (asset.BranchID != callerBranchId)
+                {
+                    return StatusCode(403, new { message = "दुसऱ्या शाखेची डेडस्टॉक मालमत्ता डिलीट करण्याची परवानगी नाही." });
+                }
             }
 
             if (asset.IsOpeningBalance)
@@ -427,6 +454,16 @@ namespace Bhisi.Api.Controllers
         {
             string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
             if (lockError != null) return Conflict(new { success = false, message = lockError });
+
+            if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+            {
+                int callerBranchId = User.GetOperatingBranchId();
+                if (branchId.HasValue && branchId.Value > 0 && branchId.Value != callerBranchId)
+                {
+                    return StatusCode(403, new { success = false, message = "दुसऱ्या शाखेची डेडस्टॉक शिल्लक सिंक करण्याची परवानगी नाही." });
+                }
+                branchId = callerBranchId;
+            }
 
             try
             {

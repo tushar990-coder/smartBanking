@@ -2,10 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Bhisi.Api.Data;
+using Bhisi.Api.Helpers;
 using Bhisi.Api.Models;
 using Bhisi.Api.Filters;
 
@@ -13,6 +15,7 @@ namespace Bhisi.Api.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
+    [Authorize]
     public class CustomerOpeningBalancesController : ControllerBase
     {
         private readonly AppDbContext _context;
@@ -37,6 +40,12 @@ namespace Bhisi.Api.Controllers
                 query = query.Where(c => c.SourceModule == targetModule);
             }
 
+            if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+            {
+                int callerBranchId = User.GetOperatingBranchId();
+                query = query.Where(c => (c.BranchID.HasValue && c.BranchID.Value > 0 ? c.BranchID.Value : (c.Customer != null ? c.Customer.BranchID : 0)) == callerBranchId);
+            }
+
             return await query.ToListAsync();
         }
 
@@ -52,6 +61,18 @@ namespace Bhisi.Api.Controllers
             if (customerOpeningBalance == null)
             {
                 return NotFound();
+            }
+
+            if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+            {
+                int callerBranchId = User.GetOperatingBranchId();
+                int recBranchId = customerOpeningBalance.BranchID.HasValue && customerOpeningBalance.BranchID.Value > 0
+                    ? customerOpeningBalance.BranchID.Value
+                    : (customerOpeningBalance.Customer?.BranchID ?? 0);
+                if (recBranchId != callerBranchId)
+                {
+                    return Forbid();
+                }
             }
 
             return customerOpeningBalance;
@@ -77,11 +98,26 @@ namespace Bhisi.Api.Controllers
             }
 
             int oldLedgerId = existingRecord.LedgerID;
+            int resolvedCustomerBranchId = await ResolveCustomerBranchIdAsync(customerOpeningBalance.CustomerID);
+            int existingBranchId = existingRecord.BranchID.HasValue && existingRecord.BranchID.Value > 0
+                ? existingRecord.BranchID.Value
+                : await ResolveCustomerBranchIdAsync(existingRecord.CustomerID);
+
             int resolvedBranchId = customerOpeningBalance.BranchID.HasValue && customerOpeningBalance.BranchID.Value > 0
                 ? customerOpeningBalance.BranchID.Value
-                : (existingRecord.BranchID.HasValue && existingRecord.BranchID.Value > 0
-                    ? existingRecord.BranchID.Value
-                    : await ResolveCustomerBranchIdAsync(customerOpeningBalance.CustomerID));
+                : (existingBranchId > 0 ? existingBranchId : resolvedCustomerBranchId);
+
+            if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+            {
+                int callerBranchId = User.GetOperatingBranchId();
+                if (existingBranchId != callerBranchId ||
+                    (customerOpeningBalance.BranchID.HasValue && customerOpeningBalance.BranchID.Value > 0 && customerOpeningBalance.BranchID.Value != callerBranchId) ||
+                    (resolvedCustomerBranchId > 0 && resolvedCustomerBranchId != callerBranchId))
+                {
+                    return StatusCode(403, new { message = "दुसऱ्या शाखेची खातेदार आरंभिक शिल्लक बदलता येत नाही." });
+                }
+                resolvedBranchId = callerBranchId;
+            }
 
             existingRecord.CustomerID = customerOpeningBalance.CustomerID;
             existingRecord.BranchID = resolvedBranchId;
@@ -123,9 +159,20 @@ namespace Bhisi.Api.Controllers
             if (lockError != null) return Conflict(new { message = lockError });
 
             customerOpeningBalance.CreatedOn = DateTime.Now;
-            if (!customerOpeningBalance.BranchID.HasValue || customerOpeningBalance.BranchID.Value <= 0)
+            int resolvedCustomerBranchId = await ResolveCustomerBranchIdAsync(customerOpeningBalance.CustomerID);
+            if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
             {
-                customerOpeningBalance.BranchID = await ResolveCustomerBranchIdAsync(customerOpeningBalance.CustomerID);
+                int callerBranchId = User.GetOperatingBranchId();
+                if ((customerOpeningBalance.BranchID.HasValue && customerOpeningBalance.BranchID.Value > 0 && customerOpeningBalance.BranchID.Value != callerBranchId) ||
+                    (resolvedCustomerBranchId > 0 && resolvedCustomerBranchId != callerBranchId))
+                {
+                    return StatusCode(403, new { message = "तुम्ही फक्त स्वतःच्याच शाखेतील खातेदाराची आरंभिक शिल्लक नोंदवू शकता." });
+                }
+                customerOpeningBalance.BranchID = callerBranchId;
+            }
+            else if (!customerOpeningBalance.BranchID.HasValue || customerOpeningBalance.BranchID.Value <= 0)
+            {
+                customerOpeningBalance.BranchID = resolvedCustomerBranchId;
             }
             if (string.IsNullOrWhiteSpace(customerOpeningBalance.SourceModule))
             {
@@ -151,6 +198,18 @@ namespace Bhisi.Api.Controllers
             if (customerOpeningBalance == null)
             {
                 return NotFound();
+            }
+
+            if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+            {
+                int callerBranchId = User.GetOperatingBranchId();
+                int existingBranchId = customerOpeningBalance.BranchID.HasValue && customerOpeningBalance.BranchID.Value > 0
+                    ? customerOpeningBalance.BranchID.Value
+                    : await ResolveCustomerBranchIdAsync(customerOpeningBalance.CustomerID);
+                if (existingBranchId != callerBranchId)
+                {
+                    return StatusCode(403, new { message = "दुसऱ्या शाखेची खातेदार आरंभिक शिल्लक डिलीट करता येत नाही." });
+                }
             }
 
             int ledgerId = customerOpeningBalance.LedgerID;

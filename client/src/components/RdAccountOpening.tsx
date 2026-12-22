@@ -33,7 +33,7 @@ import {
 } from 'lucide-react';
 import SearchableSelect from './SearchableSelect';
 import CustomerSearchSelect from './common/CustomerSearchSelect';
-import { getCachedMasterData } from '../utils/apiCache';
+import { getCachedMasterData, filterSchemesForBranch } from '../utils/apiCache';
 import CbsDateInput from './common/CbsDateInput';
 
 interface Member {
@@ -139,7 +139,8 @@ export default function RdAccountOpening({
   });
   const [schemes, setSchemes] = useState<RdScheme[]>(() => {
     const s = getCachedMasterData<RdScheme[]>('/api/RdSchemes');
-    return Array.isArray(s) ? s.filter((x: any) => x && x.isActive) : [];
+    const activeB = Number(localStorage.getItem('globalBranchId')) || 0;
+    return filterSchemesForBranch(Array.isArray(s) ? s.filter((x: any) => x && x.isActive) : [], activeB);
   });
   const [branches, setBranches] = useState<Branch[]>(() => {
     const b = getCachedMasterData<Branch[]>('/api/Branches');
@@ -266,8 +267,14 @@ export default function RdAccountOpening({
     try {
       const res = await axios.get(`/api/RdSchemes?branchId=${bId}`);
       const sList = Array.isArray(res.data) ? res.data : [];
-      const active = sList.filter((s: any) => s && s.isActive);
+      const active = filterSchemesForBranch(sList.filter((s: any) => s && s.isActive), bId);
       setSchemes(active);
+      setFormData((prev) => {
+        if (prev.rdSchemeID && !active.some((s: any) => String(s.rdSchemeID) === String(prev.rdSchemeID))) {
+          return { ...prev, rdSchemeID: '' };
+        }
+        return prev;
+      });
       return active;
     } catch (err) {
       console.error('Error fetching RD schemes for branch', err);
@@ -1039,7 +1046,7 @@ export default function RdAccountOpening({
                         <label className={labelClass}>आवर्ती ठेव योजना (RD Scheme) <span className="text-red-500">*</span></label>
                         <select name="rdSchemeID" value={formData.rdSchemeID} onChange={handleSchemeChange} className={inputClass}>
                           <option value="">--- योजना निवडा ---</option>
-                          {(Array.isArray(schemes) ? schemes : []).map((s, idx) => (
+                          {filterSchemesForBranch(Array.isArray(schemes) ? schemes : [], formData.branchID).map((s, idx) => (
                             <option key={`scheme-${s.rdSchemeID ?? '0'}-${idx}`} value={s.rdSchemeID}>
                               {s.schemeName} (कोड: {s.schemeCode || s.schemeCodeNumeric || 501}) [{s.interestPostingMethod === 'CapitalizeToPrincipal' ? 'मुद्दलात जमा' : 'देणे व्याज तरतूद'}]
                             </option>

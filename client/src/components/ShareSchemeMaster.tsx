@@ -29,7 +29,8 @@ import {
 import * as XLSX from 'xlsx';
 import SearchableSelect from './SearchableSelect';
 import { useAuth } from '../context/AuthContext';
-import { resolveWriteBranchId } from '../utils/branchAccess';
+import { isHeadOfficeUser, getLockedBranchId, resolveWriteBranchId } from '../utils/branchAccess';
+import { invalidateApiCache } from '../utils/apiCache';
 import CbsDateInput from './common/CbsDateInput';
 
 interface Ledger {
@@ -40,7 +41,8 @@ interface Ledger {
 
 interface ShareScheme {
   shareSchemeId: number;
-  branchID: number;
+  branchID: number | null;
+  branch?: { branchID: number; branchName: string } | null;
   schemeCode: string;
   schemeName: string;
   memberType: string;
@@ -72,7 +74,7 @@ interface ShareScheme {
 }
 
 interface ShareSchemeFormData {
-  branchID: number;
+  branchID: string;
   schemeCode: string;
   schemeName: string;
   memberType: string;
@@ -107,7 +109,10 @@ const getTodayStr = () => {
 };
 
 const ShareSchemeMaster: React.FC = () => {
-  const { user } = useAuth();
+  const { user, globalBranchId } = useAuth();
+  const isHOUser = isHeadOfficeUser(user);
+  const lockedBranchId = getLockedBranchId(user);
+  const [isGlobalScope, setIsGlobalScope] = useState<boolean>(isHOUser);
   const [schemes, setSchemes] = useState<ShareScheme[]>([]);
   const [branches, setBranches] = useState<any[]>([]);
   const [ledgers, setLedgers] = useState<Ledger[]>([]);
@@ -126,7 +131,7 @@ const ShareSchemeMaster: React.FC = () => {
   const API_URL = '/api';
 
   const [formData, setFormData] = useState<ShareSchemeFormData>({
-    branchID: resolveWriteBranchId(user),
+    branchID: isHOUser ? '' : String(lockedBranchId || resolveWriteBranchId(user)),
     schemeCode: '',
     schemeName: 'नियमित सभासद शेअर योजना',
     memberType: 'Regular',
@@ -159,7 +164,9 @@ const ShareSchemeMaster: React.FC = () => {
       try {
         setLoading(true);
         const [schemesRes, branchesRes, ledgersRes] = await Promise.allSettled([
-          axios.get(`${API_URL}/ShareSchemes`),
+          axios.get(`${API_URL}/ShareSchemes`, {
+          params: isHOUser ? { includeAll: true } : { branchId: lockedBranchId || resolveWriteBranchId(user) }
+        }),
           axios.get(`${API_URL}/Branches`),
           axios.get(`${API_URL}/Ledgers`)
         ]);
@@ -203,7 +210,9 @@ const ShareSchemeMaster: React.FC = () => {
     setLoading(true);
     setError('');
     try {
-      const response = await axios.get(`${API_URL}/ShareSchemes`);
+      const response = await axios.get(`${API_URL}/ShareSchemes`, {
+        params: isHOUser ? { includeAll: true } : { branchId: lockedBranchId || resolveWriteBranchId(user) }
+      });
       const data = Array.isArray(response.data) ? response.data : [];
       setSchemes(data);
 
@@ -319,8 +328,10 @@ const ShareSchemeMaster: React.FC = () => {
   const handleEdit = (scheme: ShareScheme) => {
     setIsEditMode(true);
     setEditSchemeId(scheme.shareSchemeId);
+    const scBranch = scheme.branchID && Number(scheme.branchID) > 0 ? Number(scheme.branchID) : null;
+    setIsGlobalScope(isHOUser ? !scBranch : false);
     setFormData({
-      branchID: scheme.branchID || 1,
+      branchID: scBranch ? String(scBranch) : (isHOUser ? '' : String(lockedBranchId || resolveWriteBranchId(user))),
       schemeCode: scheme.schemeCode || '',
       schemeName: scheme.schemeName || '',
       memberType: scheme.memberType || 'Regular',
@@ -375,8 +386,9 @@ const ShareSchemeMaster: React.FC = () => {
   const resetForm = () => {
     setIsEditMode(false);
     setEditSchemeId(null);
+    setIsGlobalScope(isHOUser);
     setFormData({
-      branchID: resolveWriteBranchId(user),
+      branchID: isHOUser ? '' : String(lockedBranchId || resolveWriteBranchId(user)),
       schemeCode: '',
       schemeName: 'नियमित सभासद शेअर योजना',
       memberType: 'Regular',
@@ -421,8 +433,16 @@ const ShareSchemeMaster: React.FC = () => {
       return;
     }
 
+    if (!isGlobalScope && (!formData.branchID || Number(formData.branchID) <= 0)) {
+      setError('विशिष्ट शाखेसाठी योजना तयार करताना शाखा निवडणे अनिवार्य आहे.');
+      return;
+    }
+    const resolvedBranchID = isHOUser
+      ? (isGlobalScope ? null : Number(formData.branchID))
+      : (lockedBranchId || resolveWriteBranchId(user));
+
     const payload = {
-      branchID: resolveWriteBranchId(user, formData.branchID),
+      branchID: resolvedBranchID,
       schemeCode: formData.schemeCode.trim(),
       schemeName: formData.schemeName.trim(),
       memberType: formData.memberType,
@@ -620,14 +640,41 @@ const ShareSchemeMaster: React.FC = () => {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2.5">
             <div>
-              <label className={labelClass}>लागू व्याप्ती (Applicability Scope)</label>
-              <div className="flex items-center gap-2 px-2.5 py-1 bg-slate-100 border border-slate-200 rounded-sm h-[28px]">
-                <div className="p-0.5 bg-primary text-white rounded-xs">
-                  <Building className="w-3 h-3" />
-                </div>
-                <div>
-                  <span className="font-bold text-[11px] text-primary block leading-tight">🏛️ सर्व शाखांना लागू</span>
-                </div>
+              <label className={labelClass}>लागू व्याप्ती (Applicability Scope) <span className="text-red-500">*</span></label>
+              <div className="flex flex-col sm:flex-row gap-1">
+                <select
+                  value={isGlobalScope ? 'global' : 'branch'}
+                  disabled={!isHOUser}
+                  onChange={(e) => {
+                    const nextGlobal = e.target.value === 'global';
+                    setIsGlobalScope(nextGlobal);
+                    if (nextGlobal) {
+                      setFormData(prev => ({ ...prev, branchID: '' }));
+                    } else if (!formData.branchID) {
+                      const fallback = Number(globalBranchId || branches[0]?.branchID || 0);
+                      if (fallback > 0) setFormData(prev => ({ ...prev, branchID: String(fallback) }));
+                    }
+                  }}
+                  className={`${inputClass} font-bold text-primary ${!isHOUser ? 'bg-slate-100 cursor-not-allowed' : ''}`}
+                >
+                  {isHOUser && <option value="global">🏛️ सर्व शाखांना लागू</option>}
+                  <option value="branch">🏢 विशिष्ट शाखा</option>
+                </select>
+                {!isGlobalScope && (
+                  <select
+                    value={formData.branchID}
+                    disabled={!isHOUser}
+                    onChange={(e) => setFormData(prev => ({ ...prev, branchID: e.target.value }))}
+                    className={`${inputClass} font-semibold ${!isHOUser ? 'bg-slate-100 cursor-not-allowed' : ''}`}
+                  >
+                    <option value="">-- शाखा निवडा --</option>
+                    {branches.map((b: any) => (
+                      <option key={b.branchID} value={String(b.branchID)}>
+                        {b.branchName}
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
             </div>
 

@@ -27,7 +27,8 @@ import {
 import * as XLSX from 'xlsx';
 import SearchableSelect from './SearchableSelect';
 import { useAuth } from '../context/AuthContext';
-import { resolveWriteBranchId } from '../utils/branchAccess';
+import { isHeadOfficeUser, getLockedBranchId, resolveWriteBranchId } from '../utils/branchAccess';
+import { invalidateApiCache } from '../utils/apiCache';
 
 interface Ledger {
   ledgerID: number;
@@ -37,7 +38,8 @@ interface Ledger {
 
 interface InvestmentScheme {
   schemeID: number;
-  branchID: number;
+  branchID: number | null;
+  branchName?: string | null;
   investmentInstitutionID: number;
   institutionName?: string;
   investmentInstitution?: { institutionName: string; institutionType: string };
@@ -69,7 +71,10 @@ interface Institution {
 }
 
 const InvestmentSchemeMaster: React.FC = () => {
-  const { user } = useAuth();
+  const { user, globalBranchId } = useAuth();
+  const isHOUser = isHeadOfficeUser(user);
+  const lockedBranchId = getLockedBranchId(user);
+  const [isGlobalScope, setIsGlobalScope] = useState<boolean>(isHOUser);
   const [schemes, setSchemes] = useState<InvestmentScheme[]>([]);
   const [institutions, setInstitutions] = useState<Institution[]>([]);
   const [branches, setBranches] = useState<any[]>([]);
@@ -89,7 +94,7 @@ const InvestmentSchemeMaster: React.FC = () => {
   const API_URL = '/api';
 
   const [formData, setFormData] = useState({
-    branchID: resolveWriteBranchId(user),
+    branchID: isHOUser ? '' : String(lockedBranchId || resolveWriteBranchId(user)),
     investmentInstitutionID: 0,
     schemeCode: '',
     schemeName: '',
@@ -183,14 +188,17 @@ const InvestmentSchemeMaster: React.FC = () => {
     setLoading(true);
     setError('');
     try {
-      const response = await axios.get(`${API_URL}/InvestmentSchemes`);
+      const response = await axios.get(`${API_URL}/InvestmentSchemes`, {
+        params: isHOUser ? { includeAll: true } : { branchId: lockedBranchId || resolveWriteBranchId(user) }
+      });
       const rawData = response.data || [];
       const normalized = rawData.map((item: any) => {
         const sid = getSchemeId(item);
         return {
           ...item,
           schemeID: sid,
-          branchID: Number(item.branchID || item.BranchID || 1),
+          branchID: (item.branchID ?? item.BranchID) ? Number(item.branchID ?? item.BranchID) : null,
+          branchName: item.branchName ?? item.BranchName ?? null,
           investmentInstitutionID: Number(item.investmentInstitutionID || item.InvestmentInstitutionID || 0),
           schemeCode: item.schemeCode || item.SchemeCode || '',
           schemeName: item.schemeName || item.SchemeName || '',
@@ -239,8 +247,9 @@ const InvestmentSchemeMaster: React.FC = () => {
   const resetForm = () => {
     setIsEditMode(false);
     setEditId(null);
+    setIsGlobalScope(isHOUser);
     setFormData({
-      branchID: resolveWriteBranchId(user),
+      branchID: isHOUser ? '' : String(lockedBranchId || resolveWriteBranchId(user)),
       investmentInstitutionID: 0,
       schemeCode: '',
       schemeName: '',
@@ -273,8 +282,10 @@ const InvestmentSchemeMaster: React.FC = () => {
     const durDays = scheme.durationDays != null ? Number(scheme.durationDays) : (durMonths ? durMonths * 30 : 91);
     setIsEditMode(true);
     setEditId(sId);
+    const scBranch = scheme.branchID && Number(scheme.branchID) > 0 ? Number(scheme.branchID) : null;
+    setIsGlobalScope(isHOUser ? !scBranch : false);
     setFormData({
-      branchID: scheme.branchID || resolveWriteBranchId(user),
+      branchID: scBranch ? String(scBranch) : (isHOUser ? '' : String(lockedBranchId || resolveWriteBranchId(user))),
       investmentInstitutionID: Number(scheme.investmentInstitutionID || 0),
       schemeCode: scheme.schemeCode || '',
       schemeName: scheme.schemeName || '',
@@ -329,9 +340,17 @@ const InvestmentSchemeMaster: React.FC = () => {
     const durDays = parseInt(formData.durationDays?.toString() || '0', 10) || 0;
     const durMonths = parseInt(formData.durationMonths?.toString() || '0', 10) || 0;
 
+    if (!isGlobalScope && (!formData.branchID || Number(formData.branchID) <= 0)) {
+      setError('विशिष्ट शाखेसाठी योजना तयार करताना शाखा निवडणे अनिवार्य आहे.');
+      return;
+    }
+    const resolvedBranchID = isHOUser
+      ? (isGlobalScope ? null : Number(formData.branchID))
+      : (lockedBranchId || resolveWriteBranchId(user));
+
     // Core Banking Data Payload
     const payload = {
-      branchID: resolveWriteBranchId(user, formData.branchID),
+      branchID: resolvedBranchID,
       investmentInstitutionID: Number(formData.investmentInstitutionID),
       schemeCode: formData.schemeCode.trim(),
       schemeName: formData.schemeName.trim(),
@@ -373,6 +392,7 @@ const InvestmentSchemeMaster: React.FC = () => {
         setSuccess('नवीन गुंतवणूक योजना यशस्वीरीत्या सेव्ह (Saved) झाली!');
       }
 
+      invalidateApiCache('/api/investmentschemes');
       await fetchSchemes();
       resetForm();
     } catch (err: any) {
@@ -667,15 +687,42 @@ const InvestmentSchemeMaster: React.FC = () => {
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-2.5 pt-1.5 border-t border-gray-200">
-              <div>
-                <label className={labelClass}>लागू व्याप्ती (Scope)</label>
-                <div className="flex items-center gap-2 px-2 py-1 bg-slate-100 border border-slate-200 rounded-sm h-[28px]">
-                  <div className="p-0.5 bg-primary text-white rounded-xs">
-                    <Building className="w-3 h-3" />
-                  </div>
-                  <div>
-                    <span className="font-bold text-[11px] text-primary block leading-tight">🏛️ सर्व शाखांना लागू</span>
-                  </div>
+              <div className="sm:col-span-2 md:col-span-2">
+                <label className={labelClass}>लागू व्याप्ती (Applicability Scope) <span className="text-red-500">*</span></label>
+                <div className="flex gap-1.5">
+                  <select
+                    value={isGlobalScope ? 'global' : 'branch'}
+                    disabled={!isHOUser}
+                    onChange={(e) => {
+                      const nextGlobal = e.target.value === 'global';
+                      setIsGlobalScope(nextGlobal);
+                      if (nextGlobal) {
+                        setFormData(prev => ({ ...prev, branchID: '' }));
+                      } else if (!formData.branchID) {
+                        const fallback = Number(globalBranchId || branches[0]?.branchID || 0);
+                        if (fallback > 0) setFormData(prev => ({ ...prev, branchID: String(fallback) }));
+                      }
+                    }}
+                    className={`${inputClass} font-bold text-primary flex-1 ${!isHOUser ? 'bg-slate-100 cursor-not-allowed' : ''}`}
+                  >
+                    {isHOUser && <option value="global">🏛️ सर्व शाखांना लागू (Global)</option>}
+                    <option value="branch">🏢 विशिष्ट शाखेसाठी (Branch Only)</option>
+                  </select>
+                  {!isGlobalScope && (
+                    <select
+                      value={formData.branchID}
+                      disabled={!isHOUser}
+                      onChange={(e) => setFormData(prev => ({ ...prev, branchID: e.target.value }))}
+                      className={`${inputClass} font-semibold flex-1 ${!isHOUser ? 'bg-slate-100 cursor-not-allowed' : ''}`}
+                    >
+                      <option value="">-- शाखा निवडा --</option>
+                      {branches.map((b: any) => (
+                        <option key={b.branchID} value={String(b.branchID)}>
+                          {b.branchName}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                 </div>
               </div>
 

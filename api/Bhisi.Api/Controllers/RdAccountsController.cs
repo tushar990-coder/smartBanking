@@ -886,9 +886,30 @@ namespace Bhisi.Api.Controllers
             if (customer == null) return BadRequest("निवडलेला ग्राहक सिस्टीममध्ये अस्तित्वात नाही.");
             if (customer.Status != "Active") return BadRequest($"या ग्राहकाचे स्टेटस '{customer.Status}' असल्यामुळे जुने आवर्ती ठेव (RD) खाते मायग्रेट करता येत नाही.");
 
+            if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+            {
+                int callerBranchId = User.GetOperatingBranchId();
+                if (account.BranchID > 0 && account.BranchID != callerBranchId)
+                {
+                    return StatusCode(403, new { message = "तुम्ही फक्त स्वतःच्याच शाखेची आवर्ती ठेव (RD) आरंभिक शिल्लक भरू शकता." });
+                }
+                if (customer.BranchID > 0 && customer.BranchID != callerBranchId)
+                {
+                    return StatusCode(403, new { message = "निवडलेला खातेदार दुसऱ्या शाखेचा आहे. फक्त स्वतःच्या शाखेतील खातेदाराची शिल्लक भरा." });
+                }
+                account.BranchID = callerBranchId;
+            }
+
             if (account.InstallmentAmount <= 0)
             {
                 return BadRequest("Invalid installment amount.");
+            }
+
+            var migrateScheme = await _context.RdSchemes.AsNoTracking()
+                .FirstOrDefaultAsync(s => s.RdSchemeID == account.RdSchemeID);
+            if (migrateScheme != null && migrateScheme.BranchID.HasValue && migrateScheme.BranchID.Value > 0 && migrateScheme.BranchID.Value != account.BranchID)
+            {
+                return BadRequest(new { message = $"निवडलेली आवर्ती ठेव योजना फक्त विशिष्ट शाखेसाठी (शाखा क्र. {migrateScheme.BranchID.Value}) मर्यादित आहे. या शाखेसाठी (शाखा क्र. {account.BranchID}) खाते मायग्रेट करता येत नाही." });
             }
 
             // Standardize and generate auto-incremented CBS 14-digit Account Number
@@ -1229,6 +1250,11 @@ namespace Bhisi.Api.Controllers
                     validationErrors.Add($"ओळ {rowNum}: आरडी योजना अनिवार्य आहे किंवा सापडली नाही ('{row.SchemeCodeOrName ?? row.RdSchemeID?.ToString() ?? "रिकामी"}').");
                     continue;
                 }
+                if (scheme.BranchID.HasValue && scheme.BranchID.Value > 0 && scheme.BranchID.Value != branchId.Value)
+                {
+                    validationErrors.Add($"ओळ {rowNum}: आरडी योजना '{scheme.SchemeName}' फक्त विशिष्ट शाखेसाठी (शाखा #{scheme.BranchID.Value}) मर्यादित आहे — शाखा #{branchId.Value} साठी वापरता येत नाही.");
+                    continue;
+                }
                 if (!scheme.RdLiabilityLedgerID.HasValue || scheme.RdLiabilityLedgerID.Value <= 0)
                 {
                     validationErrors.Add($"ओळ {rowNum}: आरडी योजना '{scheme.SchemeName}' ला ठेव देयता लेजर (RD Liability GL) मॅप केलेले नाही.");
@@ -1486,6 +1512,18 @@ namespace Bhisi.Api.Controllers
             }
 
             int originalRdSchemeId = account.RdSchemeID;
+            int targetBranchForEdit = updated.BranchID > 0 ? updated.BranchID : account.BranchID;
+            int targetSchemeForEdit = updated.RdSchemeID > 0 ? updated.RdSchemeID : account.RdSchemeID;
+
+            if (targetSchemeForEdit > 0 && (targetSchemeForEdit != originalRdSchemeId || targetBranchForEdit != account.BranchID))
+            {
+                var editSchemeObj = await _context.RdSchemes.AsNoTracking()
+                    .FirstOrDefaultAsync(s => s.RdSchemeID == targetSchemeForEdit);
+                if (editSchemeObj != null && editSchemeObj.BranchID.HasValue && editSchemeObj.BranchID.Value > 0 && editSchemeObj.BranchID.Value != targetBranchForEdit)
+                {
+                    return BadRequest(new { message = $"निवडलेली आवर्ती ठेव योजना फक्त विशिष्ट शाखेसाठी (शाखा क्र. {editSchemeObj.BranchID.Value}) मर्यादित आहे. या शाखेसाठी (शाखा क्र. {targetBranchForEdit}) ती वापरता येत नाही." });
+                }
+            }
 
             // Keep the same AccountNo on edit - do not change account number!
             if (updated.CustomerID > 0) account.CustomerID = updated.CustomerID;

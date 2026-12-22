@@ -30,7 +30,7 @@ import {
 } from 'lucide-react';
 import SearchableSelect from './SearchableSelect';
 import CustomerSearchSelect, { CustomerSearchSelectHandle } from './common/CustomerSearchSelect';
-import { getCachedMasterArray, safeArray } from '../utils/apiCache';
+import { getCachedMasterArray, safeArray, filterSchemesForBranch } from '../utils/apiCache';
 import * as XLSX from 'xlsx';
 import CbsDateInput from './common/CbsDateInput';
 import { useOpeningBalanceLock } from '../hooks/useOpeningBalanceLock';
@@ -52,7 +52,7 @@ export default function PigmyOpeningBalance() {
     () => getCachedMasterArray<any>('/api/Customers')
   );
   const [schemes, setSchemes] = useState<any[]>(
-    () => getCachedMasterArray<any>('/api/PigmySchemes')
+    () => filterSchemesForBranch(getCachedMasterArray<any>('/api/PigmySchemes'), activeBranchId)
   );
   const [agents, setAgents] = useState<any[]>(
     () => getCachedMasterArray<any>('/api/PigmyAgents')
@@ -224,7 +224,7 @@ export default function PigmyOpeningBalance() {
     try {
       const [branchesRes, schemesRes, agentsRes, yearsRes] = await Promise.all([
         api.get('/api/Branches'),
-        api.get('/api/PigmySchemes'),
+        api.get('/api/PigmySchemes', { params: isHOUser ? { includeAll: true } : { branchId: activeBranchId } }),
         api.get('/api/PigmyAgents'),
         api.get('/api/FinancialYears')
       ]);
@@ -725,6 +725,9 @@ export default function PigmyOpeningBalance() {
       else if (custList.length > 0 && !matchedCust) err = `खातेदार '${rawCif}' सापडला नाही`;
       else if (!rawScheme) err = 'पिग्मी योजना अनिवार्य आहे (Default घेतली जाणार नाही)';
       else if (!matchedScheme) err = `योजना '${rawScheme}' सापडली नाही`;
+      else if (matchedScheme.branchID && Number(matchedScheme.branchID) > 0 && Number(matchedScheme.branchID) !== Number(effectiveRowBranchId)) {
+        err = `योजना '${matchedScheme.schemeName}' फक्त विशिष्ट शाखेसाठी (शाखा #${matchedScheme.branchID}) मर्यादित आहे`;
+      }
       else if (!matchedScheme.pigmyLiabilityLedgerID) err = `योजना '${matchedScheme.schemeName}' ला देयता लेजर मॅप नाही`;
       else if (!rawAgent) err = 'पिग्मी एजंट रिकामा आहे';
       else if (!matchedAgent) err = `एजंट '${rawAgent}' सापडला नाही`;
@@ -1214,7 +1217,7 @@ export default function PigmyOpeningBalance() {
                   onChange={(e) => setFormData({ ...formData, pigmySchemeID: e.target.value })}
                 >
                   <option value="">-- योजना निवडा --</option>
-                  {schemes.map(s => (
+                  {filterSchemesForBranch(schemes, formData.branchID).map(s => (
                     <option key={s.pigmySchemeID} value={s.pigmySchemeID}>
                       {s.schemeName} ({s.interestRate}% • {s.interestPostingMethod === 'ProvisionToPayable' ? 'देणे व्याज तरतूद' : 'मुद्दलात जमा'})
                     </option>

@@ -1135,6 +1135,20 @@ namespace Bhisi.Api.Controllers
                              || s.Certificates!.Any(c => c.Status == "OpeningBalance"))
                     .ToListAsync();
 
+                if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+                {
+                    int callerBranchId = User.GetOperatingBranchId();
+                    accounts = accounts
+                        .Where(s =>
+                        {
+                            int accBranch = (s.Member != null && s.Member.BranchID > 0)
+                                ? s.Member.BranchID
+                                : (s.Customer?.BranchID ?? s.Member?.Customer?.BranchID ?? 0);
+                            return accBranch == callerBranchId;
+                        })
+                        .ToList();
+                }
+
                 DateTime initialCutoffDay = await Helpers.ShareOpeningQueryHelper.GetInitialCutoffDateAsync(_context);
                 var defaultSchemeFaceVal = await Helpers.ShareLedgerHelper.GetEffectiveShareFaceValueAsync(_context);
                 var balances = new List<ShareOpeningBalanceDto>();
@@ -1475,8 +1489,31 @@ namespace Bhisi.Api.Controllers
                 }
 
                 if (member == null) return NotFound(new { message = "सभासद / ग्राहक माहिती सिस्टीममध्ये सापडली नाही (Member/Customer not found)." });
+
+                if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+                {
+                    int callerBranchId = User.GetOperatingBranchId();
+                    int ownerBranchId = member.BranchID > 0 ? member.BranchID : (cust?.BranchID ?? 0);
+                    if (ownerBranchId != callerBranchId)
+                    {
+                        await transaction.RollbackAsync();
+                        return StatusCode(403, new { message = "तुम्ही फक्त स्वतःच्याच शाखेतील सभासदांची शेअर आरंभिक शिल्लक नोंदवू शकता." });
+                    }
+                }
+
                 request.MemberId = member.MemberID;
                 int resolvedCustId = cust?.CustomerID ?? (member.CustomerID ?? 0);
+
+                if (request.ShareSchemeId.HasValue && request.ShareSchemeId.Value > 0)
+                {
+                    var reqScheme = await _context.ShareSchemes.AsNoTracking().FirstOrDefaultAsync(s => s.ShareSchemeId == request.ShareSchemeId.Value);
+                    int ownerBranch = member.BranchID > 0 ? member.BranchID : (cust?.BranchID ?? 0);
+                    if (reqScheme != null && reqScheme.BranchID.HasValue && reqScheme.BranchID.Value > 0 && ownerBranch > 0 && reqScheme.BranchID.Value != ownerBranch)
+                    {
+                        await transaction.RollbackAsync();
+                        return BadRequest(new { message = $"निवडलेली भागभांडवल योजना '{reqScheme.SchemeName}' फक्त विशिष्ट शाखेसाठी (शाखा क्र. {reqScheme.BranchID.Value}) मर्यादित आहे — शाखा क्र. {ownerBranch} साठी वापरता येत नाही." });
+                    }
+                }
 
                 // Update Old ID (LegacyMemberNo) if entered by user with self-healing duplicate resolution
                 if (!string.IsNullOrWhiteSpace(request.LegacyMemberNo))
@@ -1864,6 +1901,17 @@ namespace Bhisi.Api.Controllers
                         return BadRequest(new { message = resolveErr });
                     }
 
+                    if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+                    {
+                        int callerBranchId = User.GetOperatingBranchId();
+                        int ownerBranchId = (member != null && member.BranchID > 0) ? member.BranchID : (cust?.BranchID ?? 0);
+                        if (ownerBranchId > 0 && ownerBranchId != callerBranchId)
+                        {
+                            await transaction.RollbackAsync();
+                            return StatusCode(403, new { message = "दुसऱ्या शाखेतील सभासदांची शेअर आरंभिक शिल्लक बल्क इम्पोर्ट करता येत नाही." });
+                        }
+                    }
+
                     // Create member only if customer exists and has NO linked active member
                     if (member == null && cust != null)
                     {
@@ -2171,6 +2219,19 @@ namespace Bhisi.Api.Controllers
 
                 if (account == null) return NotFound(new { message = "Share account not found." });
 
+                if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+                {
+                    int callerBranchId = User.GetOperatingBranchId();
+                    var accMember = await _context.Members.AsNoTracking().FirstOrDefaultAsync(m => m.MemberID == account.MemberId);
+                    var accCust = accMember?.CustomerID > 0 ? await _context.Customers.AsNoTracking().FirstOrDefaultAsync(c => c.CustomerID == accMember.CustomerID.Value) : null;
+                    int accBranchId = (accMember != null && accMember.BranchID > 0) ? accMember.BranchID : (accCust?.BranchID ?? 0);
+                    if (accBranchId > 0 && accBranchId != callerBranchId)
+                    {
+                        await transaction.RollbackAsync();
+                        return StatusCode(403, new { message = "दुसऱ्या शाखेतील सभासदांची शेअर आरंभिक शिल्लक बदलता येत नाही." });
+                    }
+                }
+
                 // Resolve target member and customer accurately (MemberID first!)
                 var (member, cust, resolveErr) = await ResolveMemberAndCustomerAsync(request.MemberId, request.CustomerId);
                 if (!string.IsNullOrEmpty(resolveErr))
@@ -2189,6 +2250,17 @@ namespace Bhisi.Api.Controllers
 
                 if (member != null)
                 {
+                    if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+                    {
+                        int callerBranchId = User.GetOperatingBranchId();
+                        int targetBranchId = member.BranchID > 0 ? member.BranchID : (cust?.BranchID ?? 0);
+                        if (targetBranchId > 0 && targetBranchId != callerBranchId)
+                        {
+                            await transaction.RollbackAsync();
+                            return StatusCode(403, new { message = "दुसऱ्या शाखेतील सभासदाकडे शेअर आरंभिक शिल्लक बदलता येत नाही." });
+                        }
+                    }
+
                     account.MemberId = member.MemberID;
                     account.CustomerID = cust?.CustomerID ?? member.CustomerID ?? account.CustomerID;
 
@@ -2506,6 +2578,19 @@ namespace Bhisi.Api.Controllers
                 }
 
                 if (account == null) return NotFound("Share account / certificate not found.");
+
+                if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+                {
+                    int callerBranchId = User.GetOperatingBranchId();
+                    int accBranchId = (account.Member != null && account.Member.BranchID > 0)
+                        ? account.Member.BranchID
+                        : (account.Member?.Customer?.BranchID ?? 0);
+                    if (accBranchId > 0 && accBranchId != callerBranchId)
+                    {
+                        await transaction.RollbackAsync();
+                        return StatusCode(403, new { message = "दुसऱ्या शाखेतील सभासदांची शेअर आरंभिक शिल्लक डिलीट करता येत नाही." });
+                    }
+                }
 
                 // If deleting a specific certificate and OTHER active certificates remain on this account
                 if (targetCert != null && account.Certificates != null && account.Certificates.Count > 1)

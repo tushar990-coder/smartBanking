@@ -4,7 +4,7 @@ import SearchableSelect from './SearchableSelect';
 import CustomerSearchSelect, { CustomerOption } from './common/CustomerSearchSelect';
 import BankLedgerSelect from './common/BankLedgerSelect';
 import { useAuth } from '../context/AuthContext';
-import { getCachedMasterData, invalidateApiCache } from '../utils/apiCache';
+import { getCachedMasterData, invalidateApiCache, filterSchemesForBranch } from '../utils/apiCache';
 import { isHeadOfficeUser } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
 
@@ -332,7 +332,7 @@ const SavingAccountMaster: React.FC = () => {
   ) => {
     try {
       // Load SavingSettings/Interest immediately without waiting for all GL ledgers
-      const interestPromise = axios.get(`${API_URL}/SavingSettings/Interest`, { signal }).catch((err) => {
+      const interestPromise = axios.get(`${API_URL}/SavingSettings/Interest`, { params: { branchId: formData.branchID || user?.branchID || 1 }, signal }).catch((err) => {
         if (isAbortError(err)) throw err;
         return { data: [] };
       });

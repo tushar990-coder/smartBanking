@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
-import { getCachedMasterData, markCustomer360Dirty } from '../utils/apiCache';
+import { getCachedMasterData, markCustomer360Dirty, filterSchemesForBranch } from '../utils/apiCache';
 import { 
   BookOpen, 
   Layers, 
@@ -215,6 +215,7 @@ export interface PrematureRateResolution {
 
 interface FdScheme {
   fdSchemeID: number;
+  branchID?: number | null;
   schemeName: string;
   schemeCode?: string;
   interestRate: number;
@@ -798,7 +799,7 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
 
   const [accounts, setAccounts] = useState<FdAccount[]>([]);
   const [customersDirectory, setCustomersDirectory] = useState<any[]>(() => getCachedMasterData('/api/Customers') || []);
-  const [schemes, setSchemes] = useState<FdScheme[]>(() => getCachedMasterData('/api/FdSchemes') || []);
+  const [schemes, setSchemes] = useState<FdScheme[]>(() => filterSchemesForBranch(getCachedMasterData('/api/FdSchemes') || [], initialBranchId));
   const [allLedgers, setAllLedgers] = useState<RawLedgerItem[]>(() => getCachedMasterData('/api/Ledgers') || []);
   const [bankLedgers, setBankLedgers] = useState<Ledger[]>(() => filterBankAccountLedgers(getCachedMasterData('/api/Ledgers') || []) as Ledger[]);
   const [selectedAccId, setSelectedAccId] = useState<number>(0);
@@ -1506,7 +1507,7 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
     fetchCustomerDirectory();
     fetchTodaySummary(initialBranchId, activeBusinessDate);
     fetchAccounts(initialBranchId, false);
-    fetchSchemes();
+    fetchSchemes(initialBranchId);
     fetchBankLedgers();
     axios
       .get(`${API_URL}/SansthaDetails`)
@@ -2061,15 +2062,23 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
     }
   };
 
-  const fetchSchemes = async () => {
+  const fetchSchemes = async (overrideBranchId?: number) => {
     try {
-      const response = await axios.get(`${API_URL}/FdSchemes`);
-      const list: FdScheme[] = response.data || [];
+      const targetBranchId = overrideBranchId !== undefined ? overrideBranchId : selectedBranchId;
+      const response = await axios.get(`${API_URL}/FdSchemes`, {
+        params: targetBranchId > 0 ? { branchId: targetBranchId } : undefined
+      });
+      const list: FdScheme[] = filterSchemesForBranch(Array.isArray(response.data) ? response.data : [], targetBranchId);
       setSchemes(list);
       if (list.length > 0) {
-        setTargetSchemeId(list[0].fdSchemeID);
-        setRenewalDurationValue(list[0].durationMonths > 0 ? list[0].durationMonths : 12);
-        setRenewalDurationType((list[0].durationType as any) || 'Months');
+        setTargetSchemeId((prev) => {
+          if (prev > 0 && list.some((s) => s.fdSchemeID === prev)) return prev;
+          setRenewalDurationValue(list[0].durationMonths > 0 ? list[0].durationMonths : 12);
+          setRenewalDurationType((list[0].durationType as any) || 'Months');
+          return list[0].fdSchemeID;
+        });
+      } else {
+        setTargetSchemeId(0);
       }
     } catch (err) {
       console.error('Error fetching schemes', err);
@@ -4067,6 +4076,7 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                       setMaturedListLoadedKey('');
                       fetchTodaySummary(bId);
                       fetchAccounts(bId, true);
+                      fetchSchemes(bId);
                       if (showMaturedListDrawer) {
                         fetchMaturedReadyList(bId, true);
                       } else {
@@ -4997,7 +5007,7 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
                               className={`${ctrl} font-semibold cursor-pointer`}
                               required
                             >
-                              {schemes.map((s) => (
+                              {filterSchemesForBranch(schemes, selectedAccount?.branchID || selectedBranchId).map((s) => (
                                 <option key={s.fdSchemeID} value={s.fdSchemeID}>
                                   {s.schemeName} ({s.interestRate}%, {s.durationMonths}{' '}
                                   {s.durationType === 'Days' ? 'दिवस' : s.durationType === 'Years' ? 'वर्षे' : 'महिने'}

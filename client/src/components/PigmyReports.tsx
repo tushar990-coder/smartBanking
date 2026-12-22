@@ -213,7 +213,6 @@ export default function PigmyReports() {
     fetchSansthaDetail();
     fetchBranches();
     fetchAgents();
-    fetchSchemes();
 
     const handlePopState = () => {
       setReportType(parseReportType());
@@ -221,6 +220,10 @@ export default function PigmyReports() {
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
+
+  useEffect(() => {
+    fetchSchemes(selectedBranchId);
+  }, [selectedBranchId]);
 
   useEffect(() => {
     fetchReportData();
@@ -257,10 +260,21 @@ export default function PigmyReports() {
     }
   };
 
-  const fetchSchemes = async () => {
+  const fetchSchemes = async (branchParam?: number) => {
+    const activeB = branchParam !== undefined ? branchParam : selectedBranchId;
     try {
-      const res = await axios.get('/api/PigmySchemes');
-      setSchemes(Array.isArray(res.data) ? res.data : []);
+      const res = await axios.get('/api/PigmySchemes', {
+        params: activeB > 0 ? { branchId: activeB } : { includeAll: true }
+      });
+      const list = Array.isArray(res.data) ? res.data : [];
+      const filtered = activeB > 0 ? list.filter((s: any) => !s?.branchID || Number(s.branchID) === activeB) : list;
+      setSchemes(filtered);
+      setSelectedSchemeId((prev) => {
+        if (prev !== 'ALL' && !filtered.some((s: any) => Number(s.pigmySchemeID) === Number(prev))) {
+          return 'ALL';
+        }
+        return prev;
+      });
     } catch (err) {
       console.error('Error fetching pigmy schemes', err);
     }

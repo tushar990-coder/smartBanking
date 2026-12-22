@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { getEffectiveBranchId, isHeadOfficeUser } from '../utils/branchAccess';
+import { filterSchemesForBranch } from '../utils/apiCache';
 import CbsDateInput from './common/CbsDateInput';
 
 export const format14DigitDisplay = (num?: string) => {
@@ -593,8 +594,11 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
   useEffect(() => {
     fetchBranches();
     fetchSansthaDetail();
-    fetchSchemes();
   }, []);
+
+  useEffect(() => {
+    fetchSchemes(branchID);
+  }, [branchID]);
 
   const fetchSansthaDetail = async () => {
     try {
@@ -609,10 +613,19 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
     }
   };
 
-  const fetchSchemes = async () => {
+  const fetchSchemes = async (targetBranchId?: number) => {
+    const activeBranch = targetBranchId !== undefined ? targetBranchId : branchID;
     try {
-      const res = await axios.get('/api/FdSchemes');
-      setSchemes(Array.isArray(res.data) ? res.data : []);
+      const res = await axios.get('/api/FdSchemes', {
+        params: activeBranch > 0 ? { branchId: activeBranch } : { includeAll: true }
+      });
+      const list = filterSchemesForBranch(Array.isArray(res.data) ? res.data : [], activeBranch);
+      setSchemes(list);
+      if (selectedSchemeId > 0 && !list.some((s: any) => Number(s.fdSchemeID) === Number(selectedSchemeId))) {
+        setSelectedSchemeId(0);
+        setSelectedLedgerFdAccountId(0);
+        setSavedSingleFdAccountId(0);
+      }
     } catch (err) {
       console.error('Error fetching schemes', err);
     }

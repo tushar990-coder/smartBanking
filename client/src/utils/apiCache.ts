@@ -168,10 +168,32 @@ export function getCachedMasterData<T = any>(url: string, params?: any): T | nul
     hit.data = parsed;
     return parsed as T;
   }
-  // Fallback for branch-scoped FdSchemes / RdSchemes if global cache is already populated
-  if (norm.toLowerCase().startsWith('/api/fdschemes?') || norm.toLowerCase().startsWith('/api/rdschemes?')) {
-    const isRd = norm.toLowerCase().startsWith('/api/rdschemes?');
-    const baseKey = buildCacheKey(isRd ? '/api/rdschemes' : '/api/fdschemes');
+  // Fallback for branch-scoped schemes if global cache is already populated
+  if (
+    norm.toLowerCase().startsWith('/api/fdschemes?') ||
+    norm.toLowerCase().startsWith('/api/rdschemes?') ||
+    norm.toLowerCase().startsWith('/api/pigmyschemes?') ||
+    norm.toLowerCase().startsWith('/api/savingsettings/interest?') ||
+    norm.toLowerCase().startsWith('/api/loanrates?') ||
+    norm.toLowerCase().startsWith('/api/investmentschemes?') ||
+    norm.toLowerCase().startsWith('/api/shareschemes?')
+  ) {
+    const low = norm.toLowerCase();
+    const baseKey = buildCacheKey(
+      low.startsWith('/api/rdschemes?')
+        ? '/api/rdschemes'
+        : low.startsWith('/api/pigmyschemes?')
+          ? '/api/pigmyschemes'
+          : low.startsWith('/api/savingsettings/interest?')
+            ? '/api/savingsettings/interest'
+            : low.startsWith('/api/loanrates?')
+              ? '/api/loanrates'
+              : low.startsWith('/api/investmentschemes?')
+                ? '/api/investmentschemes'
+                : low.startsWith('/api/shareschemes?')
+                  ? '/api/shareschemes'
+                  : '/api/fdschemes'
+    );
     const baseHit = memoryCache.get(baseKey);
     if (baseHit && Date.now() - baseHit.timestamp < baseHit.ttl) {
       const baseList = unwrapCollectionPayload(ensureParsedCacheData(baseHit.data));
@@ -187,6 +209,26 @@ export function getCachedMasterData<T = any>(url: string, params?: any): T | nul
     }
   }
   return null;
+}
+
+/**
+ * Filters FD/RD schemes so a branch sees only Global schemes (branchID null/0)
+ * plus schemes specifically scoped to that branch.
+ */
+export function filterSchemesForBranch<T extends { branchID?: number | null; BranchID?: number | null }>(
+  schemes: T[] | null | undefined,
+  branchId?: number | string | null
+): T[] {
+  if (!Array.isArray(schemes)) return [];
+  const bId =
+    branchId !== undefined && branchId !== null && branchId !== '' && branchId !== 'all'
+      ? Number(branchId)
+      : 0;
+  if (!bId || isNaN(bId) || bId <= 0) return schemes;
+  return schemes.filter((s) => {
+    const raw = s?.branchID ?? s?.BranchID;
+    return !raw || Number(raw) <= 0 || Number(raw) === bId;
+  });
 }
 
 /**

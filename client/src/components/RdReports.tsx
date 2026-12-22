@@ -3,6 +3,7 @@ import axios from 'axios';
 import * as XLSX from 'xlsx';
 import { useAuth } from '../context/AuthContext';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
+import { filterSchemesForBranch } from '../utils/apiCache';
 import { 
   Printer, 
   FileSpreadsheet, 
@@ -108,7 +109,6 @@ export default function RdReports() {
   useEffect(() => {
     fetchSansthaDetail();
     fetchBranches();
-    fetchSchemes();
 
     const handlePopState = () => {
       setReportType(parseReportType());
@@ -116,6 +116,10 @@ export default function RdReports() {
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
+
+  useEffect(() => {
+    fetchSchemes(selectedBranchId);
+  }, [selectedBranchId]);
 
   useEffect(() => {
     if (user?.businessDate && !hasSyncedCbsDate) {
@@ -130,10 +134,21 @@ export default function RdReports() {
     fetchReportData(selectedBranchId, selectedSchemeId);
   }, [reportType, fromDate, toDate, selectedBranchId, selectedSchemeId]);
 
-  const fetchSchemes = async () => {
+  const fetchSchemes = async (branchParam?: string) => {
+    const activeB = branchParam !== undefined ? branchParam : selectedBranchId;
+    const numericB = activeB && activeB !== 'all' ? parseInt(activeB, 10) : 0;
     try {
-      const res = await axios.get('/api/RdSchemes');
-      setSchemes(Array.isArray(res.data) ? res.data : []);
+      const res = await axios.get('/api/RdSchemes', {
+        params: numericB > 0 ? { branchId: numericB } : { includeAll: true }
+      });
+      const list = filterSchemesForBranch(Array.isArray(res.data) ? res.data : [], numericB);
+      setSchemes(list);
+      setSelectedSchemeId((prev) => {
+        if (prev !== 'all' && !list.some((s: any) => String(s.rdSchemeID) === String(prev))) {
+          return 'all';
+        }
+        return prev;
+      });
     } catch (err) {
       console.error('Error fetching RD schemes', err);
     }

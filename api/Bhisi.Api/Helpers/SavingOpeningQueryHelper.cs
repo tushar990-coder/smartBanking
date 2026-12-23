@@ -138,7 +138,8 @@ namespace Bhisi.Api.Helpers
             int? branchId,
             DateTime effectiveCutoffDate,
             DateTime initialCutoffDate,
-            bool useAsOfSnapshot)
+            bool useAsOfSnapshot,
+            bool includeClosedZeroBalance = false)
         {
             DateTime cutoffDay = effectiveCutoffDate.Date;
             DateTime initCutoffDay = initialCutoffDate.Date;
@@ -148,7 +149,12 @@ namespace Bhisi.Api.Helpers
                 .Where(s => s.Status != "Cancelled" && s.Status != "Deleted");
 
             if (branchId.HasValue && branchId.Value > 0)
-                q = q.Where(s => s.BranchID == branchId.Value);
+            {
+                int targetBranch = branchId.Value;
+                q = targetBranch == 1
+                    ? q.Where(s => s.BranchID == 1 || s.BranchID == 0)
+                    : q.Where(s => s.BranchID == targetBranch);
+            }
 
             if (!useAsOfSnapshot)
             {
@@ -413,14 +419,18 @@ namespace Bhisi.Api.Helpers
                 }
 
                 // Exclude accounts already closed on or before cutoff with zero remaining balance
-                if (closedOnOrBeforeCutoff && Math.Abs(balAsOf) < 0.01m)
+                if (!includeClosedZeroBalance && closedOnOrBeforeCutoff && Math.Abs(balAsOf) < 0.01m)
                 {
                     continue;
                 }
 
                 string currStatus = string.IsNullOrWhiteSpace(s.Status) ? "Active" : s.Status.Trim();
                 string statusAsOf = currStatus;
-                if (string.Equals(currStatus, "Closed", StringComparison.OrdinalIgnoreCase) && !closedOnOrBeforeCutoff)
+                if (closedOnOrBeforeCutoff)
+                {
+                    statusAsOf = "Closed";
+                }
+                else if (string.Equals(currStatus, "Closed", StringComparison.OrdinalIgnoreCase))
                 {
                     statusAsOf = "Active";
                 }

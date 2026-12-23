@@ -1,8 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 import * as XLSX from 'xlsx';
-import { useAuth } from '../context/AuthContext';
+import { useAuth, useBusinessDate } from '../context/AuthContext';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
+import { invalidateApiCache } from '../utils/apiCache';
+import CbsDateInput from './common/CbsDateInput';
 import { 
   Printer, 
   FileSpreadsheet, 
@@ -66,6 +68,7 @@ const formatDisplayDate = (dStr?: string | null) => {
 
 export default function SavingAccountListReport() {
   const { user, globalBranchId } = useAuth();
+  const businessDate = useBusinessDate();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
   const [data, setData] = useState<SavingAccountDto[]>([]);
@@ -78,6 +81,7 @@ export default function SavingAccountListReport() {
   const [selectedBranchId, setSelectedBranchId] = useState<string>(initialBranchId);
 
   // Filters
+  const [asOfDate, setAsOfDate] = useState<string>(() => businessDate || new Date().toISOString().split('T')[0]);
   const [statusFilter, setStatusFilter] = useState<string>('Active');
   const [sortBy, setSortBy] = useState<'cif' | 'accountNo' | 'oldAccountNo' | 'name'>('cif');
   const [searchTerm, setSearchTerm] = useState<string>('');
@@ -86,12 +90,11 @@ export default function SavingAccountListReport() {
   useEffect(() => {
     fetchSanstha();
     fetchBranches();
-    fetchData();
   }, []);
 
   useEffect(() => {
     fetchData();
-  }, [selectedBranchId]);
+  }, [selectedBranchId, asOfDate]);
 
   const fetchSanstha = async () => {
     try {
@@ -117,14 +120,23 @@ export default function SavingAccountListReport() {
     }
   };
 
-  const fetchData = async () => {
+  const fetchData = async (forceFresh = false) => {
     setLoading(true);
     try {
-      let url = '/api/SavingAccounts?ignoreSessionCutoff=true&sortBy=cif';
-      if (selectedBranchId !== 'all') {
-        url += `&branchId=${selectedBranchId}`;
+      if (forceFresh) {
+        invalidateApiCache('/api/SavingAccounts');
       }
-      const res = await axios.get(url);
+      const params = new URLSearchParams();
+      params.set('ignoreSessionCutoff', 'true');
+      params.set('lightweight', 'true');
+      params.set('sortBy', 'cif');
+      if (asOfDate) {
+        params.set('asOfDate', asOfDate);
+      }
+      if (selectedBranchId !== 'all') {
+        params.set('branchId', selectedBranchId);
+      }
+      const res = await axios.get(`/api/SavingAccounts?${params.toString()}`);
       setData(res.data || []);
     } catch (err: any) {
       console.error(err);
@@ -225,6 +237,7 @@ export default function SavingAccountListReport() {
     const excelRows: any[] = [];
     let sr = 1;
 
+    const balanceColHeader = `शिल्लक दि. ${formatDisplayDate(asOfDate)} अखेर (₹)`;
     filteredData.forEach((a) => {
       excelRows.push({
         'अ.क्र.': sr++,
@@ -234,7 +247,7 @@ export default function SavingAccountListReport() {
         'खातेदाराचे नाव': getCustomerName(a),
         'खाते उघडल्याचा दिनांक': formatDisplayDate(a.openingDate),
         'किमान शिल्लक (₹)': Number(a.minimumBalance ?? 0),
-        'सध्याची शिल्लक (₹)': a.currentBalance || 0,
+        [balanceColHeader]: a.currentBalance || 0,
         'स्थिती': a.status
       });
     });
@@ -247,14 +260,14 @@ export default function SavingAccountListReport() {
       'खातेदाराचे नाव': 'एकूण बचत शिल्लक (Grand Total):',
       'खाते उघडल्याचा दिनांक': '',
       'किमान शिल्लक (₹)': '',
-      'सध्याची शिल्लक (₹)': totalBalance,
+      [balanceColHeader]: totalBalance,
       'स्थिती': ''
     });
 
     const worksheet = XLSX.utils.json_to_sheet(excelRows);
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, 'बचत खाते यादी');
-    XLSX.writeFile(workbook, `Saving_Accounts_List_${new Date().toISOString().split('T')[0]}.xlsx`);
+    XLSX.writeFile(workbook, `Saving_Accounts_List_AsOf_${asOfDate || new Date().toISOString().split('T')[0]}.xlsx`);
   };
 
   return (
@@ -307,6 +320,16 @@ export default function SavingAccountListReport() {
           </div>
 
           <div className="flex items-center gap-1.5">
+            <label className="text-xs font-bold text-gray-600">दिनांक अखेर:</label>
+            <CbsDateInput
+              value={asOfDate}
+              onChange={(e) => setAsOfDate(e.target.value)}
+              maxToday
+              className="text-xs border border-gray-300 rounded px-2 py-1 bg-white w-[132px] font-mono focus:outline-none focus:border-primary"
+            />
+          </div>
+
+          <div className="flex items-center gap-1.5">
             <label className="text-xs font-bold text-gray-600">स्थिती:</label>
             <select
               value={statusFilter}
@@ -337,7 +360,7 @@ export default function SavingAccountListReport() {
 
           <button
             type="button"
-            onClick={fetchData}
+            onClick={() => fetchData(true)}
             disabled={loading}
             className="flex items-center gap-1 px-3 py-1 bg-primary text-white text-xs font-semibold rounded hover:opacity-90 transition-all shadow-xs cursor-pointer disabled:opacity-50"
           >
@@ -417,7 +440,7 @@ export default function SavingAccountListReport() {
             </span>
           </div>
           <div className="w-1/3 text-right font-bold text-gray-900 text-[11px]">
-            दिनांक : <span className="font-mono">{formatDisplayDate(new Date().toISOString())}</span>
+            दिनांक अखेर : <span className="font-mono">{formatDisplayDate(asOfDate)}</span>
           </div>
         </div>
 

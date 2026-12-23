@@ -284,11 +284,15 @@ namespace Bhisi.Api.Controllers
             [FromQuery] string? search = null,
             [FromQuery] bool ignoreSessionCutoff = false,
             [FromQuery] string? sortBy = null,
-            [FromQuery] bool lightweight = false)
+            [FromQuery] bool lightweight = false,
+            [FromQuery] DateTime? asOfDate = null)
         {
             branchId = User.ResolveOptionalBranchId(branchId);
-            var sessionDate = ignoreSessionCutoff ? null : User.GetSessionBusinessDate(Request);
-            var sessionCutoffEnd = ignoreSessionCutoff ? (DateTime?)null : User.ResolveSessionCutoffEnd(Request);
+            DateTime? explicitAsOfDate = asOfDate.HasValue ? asOfDate.Value.Date : (DateTime?)null;
+            DateTime? sessionDate = explicitAsOfDate ?? (ignoreSessionCutoff ? null : User.GetSessionBusinessDate(Request));
+            DateTime? sessionCutoffEnd = explicitAsOfDate.HasValue
+                ? explicitAsOfDate.Value.AddDays(1).AddTicks(-1)
+                : (ignoreSessionCutoff ? (DateTime?)null : User.ResolveSessionCutoffEnd(Request));
             var query = _context.SavingAccountMasters.AsNoTracking().AsQueryable();
             if (branchId.HasValue && branchId.Value > 0)
             {
@@ -459,7 +463,14 @@ namespace Bhisi.Api.Controllers
             }
 
             Dictionary<int, SavingOpeningSnapshotRow>? savAsOfMap = null;
-            if (sessionDate.HasValue && sessionCutoffEnd.HasValue && rawAccounts.Count > 0)
+            if (explicitAsOfDate.HasValue && rawAccounts.Count > 0)
+            {
+                var snaps = await SavingOpeningQueryHelper.GetSnapshotsAsync(
+                    _context, branchId, explicitAsOfDate.Value, new DateTime(2026, 3, 31), useAsOfSnapshot: true, includeClosedZeroBalance: true);
+                savAsOfMap = snaps.ToDictionary(x => x.SavingAccountID);
+                rawAccounts = rawAccounts.Where(a => savAsOfMap.ContainsKey(a.SavingAccountID)).ToList();
+            }
+            else if (sessionDate.HasValue && sessionCutoffEnd.HasValue && rawAccounts.Count > 0)
             {
                 var cutoff = sessionCutoffEnd.Value;
                 bool hasPostCutoffSav =

@@ -501,7 +501,7 @@ const LockerVisitRegister: React.FC = () => {
               onClick={fetchVisits}
               className="px-3 py-1 text-xs font-bold text-white bg-slate-800 hover:bg-slate-900 rounded-md flex items-center gap-1"
             >
-              <Filter size={12} /> शोधा
+              <Filter size={12} /> पहा
             </button>
           </div>
 

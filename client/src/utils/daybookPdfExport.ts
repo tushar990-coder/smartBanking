@@ -20,6 +20,8 @@ export interface DaybookPdfExportOptions {
   container: HTMLElement;
   filename: string;
   pageSelector?: string;
+  format?: PdfPaperFormat;
+  orientation?: PdfOrientation;
   onProgress?: (current: number, total: number) => void;
 }
 
@@ -295,13 +297,15 @@ export async function exportDaybookPagesToPdf({
   container,
   filename,
   pageSelector = '.daybook-page',
+  format = 'a4',
+  orientation = 'landscape',
   onProgress
 }: DaybookPdfExportOptions): Promise<void> {
   return exportHtmlElementToPdf({
     element: container,
     filename,
-    format: 'a4',
-    orientation: 'landscape',
+    format,
+    orientation,
     marginMm: 5,
     pageSelector,
     shrinkToSinglePageTolerance: 1.08,

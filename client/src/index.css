@@ -1027,9 +1027,13 @@ input[type=number] {
     display: none !important;
   }
 
+  body, main, .app-main-content {
+    background: #ffffff !important;
+    background-image: none !important;
+    color: #000000 !important;
+  }
+
   body {
-    background: white !important;
-    color: black !important;
     margin: 0 !important;
     padding: 0 !important;
   }

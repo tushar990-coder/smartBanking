@@ -1129,7 +1129,7 @@ export default function CrrReport() {
                     className="px-3 py-1 bg-primary hover:opacity-90 text-white font-bold rounded-sm text-[11px] flex items-center gap-1 shadow-2xs h-[28px] cursor-pointer"
                   >
                     <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
-                    <span>शोधा</span>
+                    <span>पहा</span>
                   </button>
                 </div>
 
@@ -1206,7 +1206,7 @@ export default function CrrReport() {
                     ) : (
                       <tr>
                         <td colSpan={10} className="py-4 text-center text-gray-400 border border-slate-200">
-                          माहिती उपलब्ध नाही. कृपया कालावधी निवडून 'शोधा' बटणावर क्लिक करा.
+                          माहिती उपलब्ध नाही. कृपया कालावधी निवडून 'पहा' बटणावर क्लिक करा.
                         </td>
                       </tr>
                     )}

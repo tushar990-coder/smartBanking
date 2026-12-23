@@ -414,7 +414,7 @@ export default function CashBookReport() {
               disabled={loading}
               className="h-6 bg-primary hover:opacity-90 text-white px-2.5 rounded-sm text-[11px] font-bold shadow-2xs transition-all flex items-center gap-1 cursor-pointer disabled:opacity-50"
             >
-              <span>{loading ? '...' : 'शोधा'}</span>
+              <span>{loading ? '...' : 'पहा'}</span>
             </button>
           </div>
 

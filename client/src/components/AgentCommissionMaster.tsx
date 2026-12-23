@@ -844,7 +844,7 @@ export default function AgentCommissionMaster() {
                 className="w-full py-2 bg-primary hover:bg-[#7C2418] text-white font-extrabold rounded-xl shadow-2xs transition duration-200 text-xs flex items-center justify-center gap-1.5"
               >
                 <Search className="w-4 h-4" />
-                <span>शोधा (Apply Filter)</span>
+                <span>पहा (Apply Filter)</span>
               </button>
             </div>
           </div>

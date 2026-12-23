@@ -8,6 +8,25 @@ export interface DaybookProps {
   initialVoucherStatus?: 'approved' | 'pending' | 'all';
 }
 
+type DaybookPaperPreset = 'a4-landscape' | 'legal-landscape' | 'a4-portrait' | 'legal-portrait';
+
+type FlatSideRow =
+  | { kind: 'group'; group: DaybookGroup; gIdx: number }
+  | { kind: 'entry'; entry: DaybookEntry; gIdx: number; eIdx: number };
+
+const flattenSideRows = (groups: DaybookGroup[], viewType: 'detailed' | 'ledger-wise'): FlatSideRow[] => {
+  const rows: FlatSideRow[] = [];
+  groups.forEach((group, gIdx) => {
+    rows.push({ kind: 'group', group, gIdx });
+    if (viewType === 'detailed') {
+      group.entries.forEach((entry, eIdx) => {
+        rows.push({ kind: 'entry', entry, gIdx, eIdx });
+      });
+    }
+  });
+  return rows;
+};
+
 interface DaybookEntry {
   voucherNo: string;
   narration: string;
@@ -57,6 +76,30 @@ export default function Daybook({ initialVoucherStatus }: DaybookProps = {}) {
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [pdfProgressText, setPdfProgressText] = useState<string>('');
   const [reportViewType, setReportViewType] = useState<'detailed' | 'ledger-wise'>('detailed');
+  const [paperPreset, setPaperPreset] = useState<DaybookPaperPreset>('a4-landscape');
+
+  const paperFormat: 'a4' | 'legal' = paperPreset.startsWith('legal') ? 'legal' : 'a4';
+  const paperOrientation: 'landscape' | 'portrait' = paperPreset.endsWith('portrait') ? 'portrait' : 'landscape';
+  const isPortrait = paperOrientation === 'portrait';
+  const cssPageSize = `${paperFormat === 'legal' ? 'legal' : 'A4'} ${paperOrientation}`;
+  const pageScreenMaxWidth =
+    paperPreset === 'legal-landscape'
+      ? '355.6mm'
+      : paperPreset === 'a4-landscape'
+      ? '297mm'
+      : paperPreset === 'legal-portrait'
+      ? '215.9mm'
+      : '210mm';
+  const printFontSizePt = paperPreset === 'a4-landscape' ? '7.8pt' : '8.5pt';
+  const paperShortLabel = paperFormat === 'legal' ? 'Legal' : 'A4';
+  const paperTitleLabel =
+    paperPreset === 'legal-landscape'
+      ? 'Legal लँडस्केप'
+      : paperPreset === 'a4-portrait'
+      ? 'A4 पोर्ट्रेट'
+      : paperPreset === 'legal-portrait'
+      ? 'Legal पोर्ट्रेट'
+      : 'A4 लँडस्केप';
 
   const getInitialStatus = (): 'approved' | 'pending' | 'all' => {
     if (initialVoucherStatus) return initialVoucherStatus;
@@ -295,6 +338,8 @@ export default function Daybook({ initialVoucherStatus }: DaybookProps = {}) {
       await exportDaybookPagesToPdf({
         container: pagesAreaRef.current,
         filename,
+        format: paperFormat,
+        orientation: paperOrientation,
         onProgress: (current, total) => {
           setPdfProgressText(total > 1 ? `PDF (${current}/${total})...` : 'PDF...');
         }
@@ -315,13 +360,20 @@ export default function Daybook({ initialVoucherStatus }: DaybookProps = {}) {
   };
 
   return (
-    <div className="p-1 max-w-[1300px] mx-auto bg-gray-50 min-h-screen font-sans print:p-0 print:bg-white text-xs">
-      {/* Print styles */}
+    <div className="p-1 max-w-[1400px] mx-auto bg-gray-50 min-h-screen font-sans print:max-w-none print:w-full print:m-0 print:p-0 print:bg-white text-xs">
+      {/* Dynamic Print styles (A4 / Legal, Landscape / Portrait) */}
       <style>
         {`
           @media print {
-            @page { size: landscape; margin: 5mm; }
-            body { background-color: white !important; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif !important; font-size: 8.5pt !important; color: black !important; margin: 0 !important; padding: 0 !important; }
+            @page { size: ${cssPageSize}; margin: 6mm; }
+            body, main, .app-main-content {
+              background: #ffffff !important;
+              background-image: none !important;
+              color: #000000 !important;
+              font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif !important;
+              margin: 0 !important;
+              padding: 0 !important;
+            }
             .no-print { display: none !important; }
             .print-only { display: block !important; }
             .daybook-page {
@@ -330,23 +382,39 @@ export default function Daybook({ initialVoucherStatus }: DaybookProps = {}) {
               min-height: 0 !important;
               padding: 0 !important;
               margin: 0 !important;
+              border: none !important;
               box-shadow: none !important;
-              border-color: black !important;
-              page-break-before: always !important;
-              page-break-after: always !important;
-              page-break-inside: avoid !important;
-              break-before: page !important;
-              break-after: page !important;
-              break-inside: avoid !important;
+              background: #ffffff !important;
               box-sizing: border-box !important;
             }
-            .daybook-page:first-child {
-              page-break-before: auto !important;
-              break-before: auto !important;
+            .daybook-page + .daybook-page {
+              page-break-before: always !important;
+              break-before: page !important;
             }
-            .daybook-page:last-child {
-              page-break-after: auto !important;
-              break-after: auto !important;
+            .daybook-table {
+              width: 100% !important;
+              border-collapse: collapse !important;
+              table-layout: fixed !important;
+              font-size: ${printFontSizePt} !important;
+            }
+            .daybook-table thead {
+              display: table-header-group !important;
+            }
+            .daybook-table tr {
+              page-break-inside: avoid !important;
+              break-inside: avoid !important;
+            }
+            .daybook-table th,
+            .daybook-table td {
+              border-color: #000000 !important;
+            }
+            .daybook-totals-group {
+              page-break-inside: avoid !important;
+              break-inside: avoid !important;
+            }
+            .daybook-footer-block {
+              page-break-inside: avoid !important;
+              break-inside: avoid !important;
             }
             * {
               -webkit-print-color-adjust: exact !important;
@@ -458,12 +526,27 @@ export default function Daybook({ initialVoucherStatus }: DaybookProps = {}) {
               disabled={loading}
               className="h-6 bg-primary hover:opacity-90 text-white px-2.5 rounded-sm text-[11px] font-bold shadow-2xs transition-all flex items-center gap-1 cursor-pointer disabled:opacity-50"
             >
-              <span>{loading ? '...' : 'शोधा'}</span>
+              <span>{loading ? '...' : 'पहा'}</span>
             </button>
           </div>
 
-          {/* Right: Export & Print Action Buttons */}
-          <div className="flex items-center gap-1.5 shrink-0">
+          {/* Right: Paper Size + Export & Print Action Buttons */}
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-1">
+              <label className="text-[11px] font-semibold text-gray-600 whitespace-nowrap">पेपर:</label>
+              <select
+                value={paperPreset}
+                onChange={e => setPaperPreset(e.target.value as DaybookPaperPreset)}
+                className="h-6 border border-gray-300 rounded-sm px-1.5 text-[11px] font-bold bg-white text-gray-800 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary cursor-pointer"
+                title="प्रिंट व PDF साठी पेपर साईज आणि दिशा निवडा"
+              >
+                <option value="a4-landscape">A4 लँडस्केप</option>
+                <option value="legal-landscape">Legal लँडस्केप</option>
+                <option value="a4-portrait">A4 पोर्ट्रेट</option>
+                <option value="legal-portrait">Legal पोर्ट्रेट</option>
+              </select>
+            </div>
+
             <button
               onClick={handleExportExcel}
               disabled={pages.length === 0}
@@ -477,7 +560,7 @@ export default function Daybook({ initialVoucherStatus }: DaybookProps = {}) {
               onClick={handleDownloadPdf}
               disabled={pages.length === 0 || downloadingPdf}
               className={`h-6 bg-rose-600 hover:bg-rose-700 text-white px-2 py-0.5 rounded-sm text-[11px] font-semibold shadow-2xs transition-colors flex items-center gap-1 cursor-pointer ${(pages.length === 0 || downloadingPdf) ? 'opacity-50 cursor-not-allowed' : ''}`}
-              title="PDF डाउनलोड करा"
+              title={`${paperTitleLabel} PDF डाउनलोड करा`}
             >
               <span>{downloadingPdf ? (pdfProgressText || 'PDF...') : 'PDF'}</span>
             </button>
@@ -486,9 +569,9 @@ export default function Daybook({ initialVoucherStatus }: DaybookProps = {}) {
               onClick={handlePrint}
               disabled={pages.length === 0}
               className={`h-6 bg-slate-800 hover:bg-slate-900 text-white px-2 py-0.5 rounded-sm text-[11px] font-semibold shadow-2xs transition-colors flex items-center gap-1 cursor-pointer ${pages.length === 0 ? 'opacity-50 cursor-not-allowed' : ''}`}
-              title="A4 लँडस्केप प्रिंट काढा"
+              title={`${paperTitleLabel} प्रिंट काढा`}
             >
-              <span>प्रिंट (A4)</span>
+              <span>प्रिंट ({paperShortLabel})</span>
             </button>
           </div>
 
@@ -531,41 +614,269 @@ export default function Daybook({ initialVoucherStatus }: DaybookProps = {}) {
           {pages.map((page, idx) => {
             const pageData = page.data;
             const pageDate = page.date;
+            const receiptRows = flattenSideRows(pageData.receipts, reportViewType);
+            const paymentRows = flattenSideRows(pageData.payments, reportViewType);
+            const maxPairedRows = Math.max(receiptRows.length, paymentRows.length);
+            const particularsLabel =
+              reportViewType === 'ledger-wise' ? 'खातेवहीचे नाव (Ledger Name)' : 'तपशील (Particulars)';
+
+            const renderSideCells = (
+              row: FlatSideRow | null,
+              side: 'receipt' | 'payment',
+              isCenterDivider: boolean
+            ) => {
+              const lastBorderClass = isCenterDivider ? 'border-r-2 border-gray-900 print:border-black' : '';
+              if (!row) {
+                return (
+                  <>
+                    <td className="border-r border-b border-gray-200 px-1 py-0.5"></td>
+                    <td className="border-r border-b border-gray-200 px-1.5 py-0.5"></td>
+                    <td className="border-r border-b border-gray-200 px-1 py-0.5"></td>
+                    <td className="border-r border-b border-gray-200 px-1 py-0.5"></td>
+                    <td className="border-r border-b border-gray-200 px-1 py-0.5"></td>
+                    <td className={`border-b border-gray-200 px-0.5 py-0.5 ${lastBorderClass}`}></td>
+                  </>
+                );
+              }
+
+              if (row.kind === 'group') {
+                const { group, gIdx } = row;
+                const rowBg =
+                  reportViewType === 'ledger-wise'
+                    ? gIdx % 2 === 0
+                      ? 'bg-white'
+                      : 'bg-slate-50'
+                    : 'bg-gray-100';
+                return (
+                  <>
+                    <td className={`border-t border-b border-r border-gray-800 px-1 py-1 text-center font-mono font-bold text-gray-900 align-top whitespace-nowrap ${rowBg} print:bg-gray-100`}>
+                      {group.ledgerId}
+                    </td>
+                    <td className={`border-t border-b border-r border-gray-800 px-1.5 py-1 font-bold text-gray-900 align-top break-words leading-snug ${rowBg} print:bg-gray-100`}>
+                      {group.ledgerName}
+                    </td>
+                    <td className={`border-t border-b border-r border-gray-800 px-1 py-1 text-right font-mono tabular-nums font-bold align-top whitespace-nowrap ${rowBg} print:bg-gray-100`}>
+                      {group.totalCash > 0 ? formatAmount(group.totalCash) : '-'}
+                    </td>
+                    <td className={`border-t border-b border-r border-gray-800 px-1 py-1 text-right font-mono tabular-nums font-bold align-top whitespace-nowrap ${rowBg} print:bg-gray-100`}>
+                      {group.totalTransfer > 0 ? formatAmount(group.totalTransfer) : '-'}
+                    </td>
+                    <td className={`border-t border-b border-r border-gray-800 px-1 py-1 text-right font-mono tabular-nums font-bold align-top whitespace-nowrap bg-gray-200/60 print:bg-gray-100`}>
+                      {formatAmount(group.totalCash + group.totalTransfer)}
+                    </td>
+                    <td className={`border-t border-b border-gray-800 px-0.5 py-1 align-top ${rowBg} print:bg-gray-100 ${lastBorderClass}`}></td>
+                  </>
+                );
+              }
+
+              const { entry } = row;
+              const voucherColor = side === 'receipt' ? 'text-primary' : 'text-rose-700';
+              return (
+                <>
+                  <td className="border-r border-b border-gray-200 px-1 py-0.5 align-top"></td>
+                  <td className="border-r border-b border-gray-200 pl-4 pr-1 py-0.5 align-top break-words leading-snug text-gray-800">
+                    {entry.voucherNo && (
+                      <span className={`font-semibold ${voucherColor} print:text-black mr-1 font-mono`}>
+                        [{entry.voucherNo}]
+                        {entry.isCrossBranch && (
+                          <span
+                            className="ml-1 text-[8px] px-1 py-0.2 rounded font-sans font-bold bg-purple-100 text-purple-900 border border-purple-300"
+                            title={`मूळ खाते शाखा #${entry.homeBranchId}`}
+                          >
+                            आंतर-शाखा
+                          </span>
+                        )}
+                        {voucherStatus !== 'approved' && entry.status && (
+                          <span
+                            className={`ml-1 text-[8.5px] px-1 py-0.2 rounded font-sans font-medium ${
+                              entry.status === 'Approved'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'bg-amber-100 text-amber-900 border border-amber-300'
+                            }`}
+                          >
+                            {entry.status === 'Approved' ? 'मंजूर' : 'प्रलंबित'}
+                          </span>
+                        )}
+                      </span>
+                    )}
+                    <span className="text-gray-700">{entry.narration}</span>
+                  </td>
+                  <td className="border-r border-b border-gray-200 px-1 py-0.5 text-right font-mono tabular-nums align-top whitespace-nowrap text-gray-800">
+                    {entry.cashAmount > 0 ? formatAmount(entry.cashAmount) : '-'}
+                  </td>
+                  <td className="border-r border-b border-gray-200 px-1 py-0.5 text-right font-mono tabular-nums align-top whitespace-nowrap text-gray-800">
+                    {entry.transferAmount > 0 ? formatAmount(entry.transferAmount) : '-'}
+                  </td>
+                  <td className="border-r border-b border-gray-200 px-1 py-0.5 text-right font-mono tabular-nums align-top whitespace-nowrap text-gray-700">
+                    {formatAmount(entry.cashAmount + entry.transferAmount)}
+                  </td>
+                  <td className={`border-b border-gray-200 px-0.5 py-0.5 align-top ${lastBorderClass}`}></td>
+                </>
+              );
+            };
+
+            const renderReceiptTotalRows = (isCenterDivider: boolean) => {
+              const lastBorderClass = isCenterDivider ? 'border-r-2 border-gray-900 print:border-black' : '';
+              return {
+                row1: (
+                  <>
+                    <td className="border-t-2 border-b border-r border-gray-900 px-1 py-1 bg-gray-100 print:bg-white"></td>
+                    <td className="border-t-2 border-b border-r border-gray-900 px-1.5 py-1 text-center font-bold bg-gray-100 print:bg-white">
+                      एकूण जमा (Total Receipts)
+                    </td>
+                    <td className="border-t-2 border-b border-r border-gray-900 px-1 py-1 text-right font-mono tabular-nums font-bold whitespace-nowrap bg-gray-100 print:bg-white">
+                      {formatAmount(pageData.totalReceiptsCash)}
+                    </td>
+                    <td className="border-t-2 border-b border-r border-gray-900 px-1 py-1 text-right font-mono tabular-nums font-bold whitespace-nowrap bg-gray-100 print:bg-white">
+                      {formatAmount(pageData.totalReceiptsTransfer)}
+                    </td>
+                    <td className="border-t-2 border-b border-r border-gray-900 px-1 py-1 text-right font-mono tabular-nums font-bold whitespace-nowrap bg-gray-100 print:bg-white">
+                      {formatAmount(pageData.totalReceiptsCash + pageData.totalReceiptsTransfer)}
+                    </td>
+                    <td className={`border-t-2 border-b border-gray-900 px-0.5 py-1 bg-gray-100 print:bg-white ${lastBorderClass}`}></td>
+                  </>
+                ),
+                row2: (
+                  <>
+                    <td className="border-b border-r border-gray-900 px-1 py-1 bg-amber-50/70 print:bg-gray-100"></td>
+                    <td className="border-b border-r border-gray-900 px-1.5 py-1 text-center font-black text-[#5A1A14] bg-amber-50/70 print:bg-gray-100 print:text-black">
+                      📌 आरंभीची रोख शिल्लक (Opening Balance)
+                    </td>
+                    <td className="border-b border-r border-gray-900 px-1 py-1 text-right font-mono tabular-nums font-black whitespace-nowrap text-[#5A1A14] bg-amber-50/70 print:bg-gray-100 print:text-black">
+                      {formatAmount(pageData.openingBalance)}
+                    </td>
+                    <td className="border-b border-r border-gray-900 px-1 py-1 text-center text-gray-400 bg-amber-50/70 print:bg-gray-100">
+                      -
+                    </td>
+                    <td className="border-b border-r border-gray-900 px-1 py-1 text-right font-mono tabular-nums font-black whitespace-nowrap bg-amber-100 print:bg-gray-200">
+                      {formatAmount(pageData.openingBalance)}
+                    </td>
+                    <td className={`border-b border-gray-900 px-0.5 py-1 bg-amber-50/70 print:bg-gray-100 ${lastBorderClass}`}></td>
+                  </>
+                ),
+                row3: (
+                  <>
+                    <td className="border-r border-gray-900 px-1 py-1 bg-gray-200 print:bg-gray-100"></td>
+                    <td className="border-r border-gray-900 px-1.5 py-1 text-center font-black bg-gray-200 print:bg-gray-100">
+                      सर्व एकूण (Grand Total)
+                    </td>
+                    <td className="border-r border-gray-900 px-1 py-1 text-right font-mono tabular-nums font-black whitespace-nowrap bg-gray-200 print:bg-gray-100">
+                      {formatAmount(pageData.totalReceiptsCash + pageData.openingBalance)}
+                    </td>
+                    <td className="border-r border-gray-900 px-1 py-1 text-right font-mono tabular-nums font-black whitespace-nowrap bg-gray-200 print:bg-gray-100">
+                      {formatAmount(pageData.totalReceiptsTransfer)}
+                    </td>
+                    <td className="border-r border-gray-900 px-1 py-1 text-right font-mono tabular-nums font-black whitespace-nowrap bg-slate-300 print:bg-gray-300">
+                      {formatAmount(pageData.totalReceiptsCash + pageData.totalReceiptsTransfer + pageData.openingBalance)}
+                    </td>
+                    <td className={`px-0.5 py-1 bg-gray-200 print:bg-gray-100 ${lastBorderClass}`}></td>
+                  </>
+                ),
+              };
+            };
+
+            const renderPaymentTotalRows = () => {
+              const closingBg = voucherStatus === 'pending' ? 'bg-amber-100/80' : 'bg-emerald-100/70';
+              const closingText = voucherStatus === 'pending' ? 'text-amber-950' : 'text-emerald-900';
+              const closingAmtBg = voucherStatus === 'pending' ? 'bg-amber-200 text-amber-950' : 'bg-emerald-200 text-emerald-900';
+              return {
+                row1: (
+                  <>
+                    <td className="border-t-2 border-b border-r border-gray-900 px-1 py-1 bg-gray-100 print:bg-white"></td>
+                    <td className="border-t-2 border-b border-r border-gray-900 px-1.5 py-1 text-center font-bold bg-gray-100 print:bg-white">
+                      एकूण खर्च (Total Payments)
+                    </td>
+                    <td className="border-t-2 border-b border-r border-gray-900 px-1 py-1 text-right font-mono tabular-nums font-bold whitespace-nowrap bg-gray-100 print:bg-white">
+                      {formatAmount(pageData.totalPaymentsCash)}
+                    </td>
+                    <td className="border-t-2 border-b border-r border-gray-900 px-1 py-1 text-right font-mono tabular-nums font-bold whitespace-nowrap bg-gray-100 print:bg-white">
+                      {formatAmount(pageData.totalPaymentsTransfer)}
+                    </td>
+                    <td className="border-t-2 border-b border-r border-gray-900 px-1 py-1 text-right font-mono tabular-nums font-bold whitespace-nowrap bg-gray-100 print:bg-white">
+                      {formatAmount(pageData.totalPaymentsCash + pageData.totalPaymentsTransfer)}
+                    </td>
+                    <td className="border-t-2 border-b border-gray-900 px-0.5 py-1 bg-gray-100 print:bg-white"></td>
+                  </>
+                ),
+                row2: (
+                  <>
+                    <td className={`border-b border-r border-gray-900 px-1 py-1 ${closingBg} print:bg-gray-200`}></td>
+                    <td className={`border-b border-r border-gray-900 px-1.5 py-1 text-center font-black ${closingBg} ${closingText} print:bg-gray-200 print:text-black`}>
+                      {voucherStatus === 'pending'
+                        ? '📌 अपेक्षित अखेर रोख शिल्लक (Anticipated Cash)'
+                        : '📌 अखेरची रोख शिल्लक (Closing Balance)'}
+                    </td>
+                    <td className={`border-b border-r border-gray-900 px-1 py-1 text-right font-mono tabular-nums font-black whitespace-nowrap ${closingBg} ${closingText} print:bg-gray-200 print:text-black`}>
+                      {formatAmount(pageData.closingBalance)}
+                    </td>
+                    <td className={`border-b border-r border-gray-900 px-1 py-1 text-center text-gray-400 ${closingBg} print:bg-gray-200`}>
+                      -
+                    </td>
+                    <td className={`border-b border-r border-gray-900 px-1 py-1 text-right font-mono tabular-nums font-black whitespace-nowrap ${closingAmtBg} print:bg-gray-300 print:text-black`}>
+                      {formatAmount(pageData.closingBalance)}
+                    </td>
+                    <td className={`border-b border-gray-900 px-0.5 py-1 ${closingBg} print:bg-gray-200`}></td>
+                  </>
+                ),
+                row3: (
+                  <>
+                    <td className="border-r border-gray-900 px-1 py-1 bg-gray-200 print:bg-gray-100"></td>
+                    <td className="border-r border-gray-900 px-1.5 py-1 text-center font-black bg-gray-200 print:bg-gray-100">
+                      सर्व एकूण (Grand Total)
+                    </td>
+                    <td className="border-r border-gray-900 px-1 py-1 text-right font-mono tabular-nums font-black whitespace-nowrap bg-gray-200 print:bg-gray-100">
+                      {formatAmount(pageData.totalPaymentsCash + pageData.closingBalance)}
+                    </td>
+                    <td className="border-r border-gray-900 px-1 py-1 text-right font-mono tabular-nums font-black whitespace-nowrap bg-gray-200 print:bg-gray-100">
+                      {formatAmount(pageData.totalPaymentsTransfer)}
+                    </td>
+                    <td className="border-r border-gray-900 px-1 py-1 text-right font-mono tabular-nums font-black whitespace-nowrap bg-slate-300 print:bg-gray-300">
+                      {formatAmount(pageData.totalPaymentsCash + pageData.totalPaymentsTransfer + pageData.closingBalance)}
+                    </td>
+                    <td className="px-0.5 py-1 bg-gray-200 print:bg-gray-100"></td>
+                  </>
+                ),
+              };
+            };
+
+            const receiptTotalsLandscape = renderReceiptTotalRows(true);
+            const receiptTotalsPortrait = renderReceiptTotalRows(false);
+            const paymentTotals = renderPaymentTotalRows();
+
             return (
               <div
                 key={idx}
-                className="daybook-page bg-white border-2 border-gray-900 p-3 mx-auto shadow-sm print:border-2 print:border-black print:shadow-none print:p-0"
-                style={{
-                  maxWidth: '297mm',
-                  minHeight: '200mm',
-                }}
+                className="daybook-page bg-white border-2 border-gray-900 p-3 mx-auto shadow-sm print:border-0 print:shadow-none print:p-0"
+                style={{ maxWidth: pageScreenMaxWidth }}
               >
                 {/* Header Block */}
                 <div className={`border-2 mb-2 p-2 relative text-center ${
                   voucherStatus === 'pending'
                     ? 'border-amber-800 bg-amber-50/40 print:bg-white print:border-black'
-                    : 'border-gray-900 bg-gray-50/50 print:bg-white'
+                    : 'border-gray-900 bg-gray-50/50 print:bg-white print:border-black'
                 }`}>
                   {/* Draft Watermark / Stamp on Printed Report */}
                   {voucherStatus === 'pending' && (
-                    <div className="border border-amber-500 bg-amber-100 text-amber-900 font-extrabold text-[9.5px] py-0.5 px-2 mb-1 rounded-xs tracking-wider uppercase flex items-center justify-between">
+                    <div className="border border-amber-500 bg-amber-100 text-amber-900 font-extrabold text-[9.5px] py-0.5 px-2 mb-1 rounded-xs tracking-wider uppercase flex items-center justify-between print:bg-gray-100 print:text-black print:border-black">
                       <span>⚠️ कच्ची रोजकीर्द / व्हाउचर पासिंग पूर्व मसुदा (DRAFT PRE-POSTING DAYBOOK)</span>
                       <span className="font-mono text-[8.5px]">अंतिम पासिंग बाकी (UNPOSTED)</span>
                     </div>
                   )}
 
-                  <div className="flex justify-between items-center text-[11px] font-bold text-gray-900 border-b border-gray-300 pb-1 mb-1.5">
+                  <div className="flex justify-between items-center text-[11px] font-bold text-gray-900 border-b border-gray-300 print:border-black pb-1 mb-1.5">
                     <div><span>रजि. नं. - </span><span className="font-mono">{sansthaDetail?.registrationNo || '-'}</span></div>
-                    <div><span>शाखा: </span><span className="text-primary font-bold">{getBranchName()}</span></div>
+                    <div><span>शाखा: </span><span className="text-primary print:text-black font-bold">{getBranchName()}</span></div>
                     <div><span>रजि. दि. - </span><span className="font-mono">{sansthaDetail?.registrationDate ? formatDate(sansthaDetail.registrationDate) : '-'}</span></div>
                   </div>
 
                   <h1 className="text-base font-black text-gray-900 tracking-wide uppercase font-serif">{sansthaDetail?.sansthaName || sansthaName || 'सहकारी पतसंस्था मर्यादित'}</h1>
-                  <h2 className="text-[11px] font-semibold text-gray-700 mt-0.5">{sansthaDetail?.address || address || ''} {sansthaDetail?.village ? `मु. ${sansthaDetail.village}, ` : ''}{sansthaDetail?.taluka ? `ता. ${sansthaDetail.taluka}, ` : ''}{sansthaDetail?.district ? `जि. ${sansthaDetail.district}` : ''}</h2>
+                  <h2 className="text-[11px] font-semibold text-gray-700 print:text-black mt-0.5">{sansthaDetail?.address || address || ''} {sansthaDetail?.village ? `मु. ${sansthaDetail.village}, ` : ''}{sansthaDetail?.taluka ? `ता. ${sansthaDetail.taluka}, ` : ''}{sansthaDetail?.district ? `जि. ${sansthaDetail.district}` : ''}</h2>
 
-                  <div className="mt-1.5 flex items-center justify-between">
-                    <div className="w-24"></div>
-                    <span className={`border-2 font-extrabold px-6 py-0.5 text-xs tracking-wider shadow-2xs font-serif uppercase ${
+                  <div className="mt-1.5 flex items-center justify-between gap-2">
+                    <div className="w-24 text-left text-[9.5px] font-semibold text-gray-500 print:text-black hidden sm:block">
+                      {paperTitleLabel}
+                    </div>
+                    <span className={`border-2 font-extrabold px-4 sm:px-6 py-0.5 text-xs tracking-wider shadow-2xs font-serif uppercase print:border-black print:shadow-none ${
                       voucherStatus === 'pending'
                         ? 'border-amber-800 bg-amber-200 print:bg-gray-100 text-amber-950 print:text-black'
                         : voucherStatus === 'all'
@@ -578,307 +889,218 @@ export default function Daybook({ initialVoucherStatus }: DaybookProps = {}) {
                         ? (reportViewType === 'ledger-wise' ? 'एकत्रित खातेवहीनुसार रोजकीर्द (COMBINED LEDGER-WISE DAYBOOK)' : 'एकत्रित रोजकीर्द - मंजूर व प्रलंबित (COMBINED DAYBOOK)')
                         : (reportViewType === 'ledger-wise' ? 'खातेवहीनुसार रोजकीर्द (LEDGER-WISE DAYBOOK)' : 'रोजकीर्द (DAYBOOK)')}
                     </span>
-                    <div className="text-right text-[11px] font-bold text-gray-800">
+                    <div className="text-right text-[11px] font-bold text-gray-800 print:text-black whitespace-nowrap">
                       दिनांक : <span className="font-mono">{formatDate(pageDate)}</span>
                     </div>
                   </div>
                 </div>
 
-                {/* Main 2-Column Table */}
-                <div className="w-full border-2 border-gray-900 flex text-[10.5px] leading-tight">
-                  {/* Left Column: Receipts (जमा) */}
-                  <div className="w-1/2 border-r-2 border-gray-900 flex flex-col">
-                    <div className="border-b-2 border-gray-900 text-center font-black py-1 bg-emerald-100 print:bg-gray-200 text-emerald-900 print:text-black uppercase tracking-wider text-xs">
-                      जमा / RECEIPT
-                    </div>
+                {/* Main Report Tables */}
+                {!isPortrait ? (
+                  /* LANDSCAPE MODE (A4 Landscape / Legal Landscape): Unified 12-Column Table */
+                  <table className="daybook-table w-full table-fixed border-collapse border-2 border-gray-900 print:border-black text-[10px] leading-tight">
+                    <colgroup>
+                      <col style={{ width: '3.5%' }} />
+                      <col style={{ width: '20.5%' }} />
+                      <col style={{ width: '7.5%' }} />
+                      <col style={{ width: '7.5%' }} />
+                      <col style={{ width: '8.0%' }} />
+                      <col style={{ width: '3.0%' }} />
+                      <col style={{ width: '3.5%' }} />
+                      <col style={{ width: '20.5%' }} />
+                      <col style={{ width: '7.5%' }} />
+                      <col style={{ width: '7.5%' }} />
+                      <col style={{ width: '8.0%' }} />
+                      <col style={{ width: '3.0%' }} />
+                    </colgroup>
+                    <thead>
+                      <tr>
+                        <th
+                          colSpan={6}
+                          className="border-b-2 border-r-2 border-gray-900 print:border-black text-center font-black py-1 bg-emerald-100 print:bg-gray-200 text-emerald-900 print:text-black uppercase tracking-wider text-xs"
+                        >
+                          जमा / RECEIPT
+                        </th>
+                        <th
+                          colSpan={6}
+                          className="border-b-2 border-gray-900 print:border-black text-center font-black py-1 bg-rose-100 print:bg-gray-200 text-rose-900 print:text-black uppercase tracking-wider text-xs"
+                        >
+                          नावे / PAYMENT
+                        </th>
+                      </tr>
+                      <tr className="bg-gray-100 print:bg-gray-200 font-bold text-center text-[9.5px]">
+                        <th className="border-b-2 border-r border-gray-900 py-1 px-0.5 whitespace-nowrap">ले.नं.</th>
+                        <th className="border-b-2 border-r border-gray-900 py-1 px-1 text-left">{particularsLabel}</th>
+                        <th className="border-b-2 border-r border-gray-900 py-1 px-1 text-right whitespace-nowrap">रोख (₹)</th>
+                        <th className="border-b-2 border-r border-gray-900 py-1 px-1 text-right whitespace-nowrap">वर्ग (₹)</th>
+                        <th className="border-b-2 border-r border-gray-900 py-1 px-1 text-right whitespace-nowrap">एकूण (₹)</th>
+                        <th className="border-b-2 border-r-2 border-gray-900 py-1 px-0.5 whitespace-nowrap">सही</th>
+                        <th className="border-b-2 border-r border-gray-900 py-1 px-0.5 whitespace-nowrap">ले.नं.</th>
+                        <th className="border-b-2 border-r border-gray-900 py-1 px-1 text-left">{particularsLabel}</th>
+                        <th className="border-b-2 border-r border-gray-900 py-1 px-1 text-right whitespace-nowrap">रोख (₹)</th>
+                        <th className="border-b-2 border-r border-gray-900 py-1 px-1 text-right whitespace-nowrap">वर्ग (₹)</th>
+                        <th className="border-b-2 border-r border-gray-900 py-1 px-1 text-right whitespace-nowrap">एकूण (₹)</th>
+                        <th className="border-b-2 border-gray-900 py-1 px-0.5 whitespace-nowrap">सही</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {maxPairedRows === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="border-r-2 border-b border-gray-900 py-4 text-center text-gray-500">
+                            कोणतीही जमा नोंद नाही.
+                          </td>
+                          <td colSpan={6} className="border-b border-gray-900 py-4 text-center text-gray-500">
+                            कोणतीही नावे नोंद नाही.
+                          </td>
+                        </tr>
+                      ) : (
+                        Array.from({ length: maxPairedRows }).map((_, rowIdx) => (
+                          <tr key={rowIdx}>
+                            {renderSideCells(receiptRows[rowIdx] ?? null, 'receipt', true)}
+                            {renderSideCells(paymentRows[rowIdx] ?? null, 'payment', false)}
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                    <tbody className="daybook-totals-group font-bold">
+                      <tr>
+                        {receiptTotalsLandscape.row1}
+                        {paymentTotals.row1}
+                      </tr>
+                      <tr>
+                        {receiptTotalsLandscape.row2}
+                        {paymentTotals.row2}
+                      </tr>
+                      <tr>
+                        {receiptTotalsLandscape.row3}
+                        {paymentTotals.row3}
+                      </tr>
+                    </tbody>
+                  </table>
+                ) : (
+                  /* PORTRAIT MODE (A4 Portrait / Legal Portrait): 2 Stacked Full-Width 6-Column Tables */
+                  <div className="space-y-3">
+                    {/* Table 1: Receipts */}
+                    <table className="daybook-table w-full table-fixed border-collapse border-2 border-gray-900 print:border-black text-[10.5px] leading-tight">
+                      <colgroup>
+                        <col style={{ width: '6%' }} />
+                        <col style={{ width: '46%' }} />
+                        <col style={{ width: '13%' }} />
+                        <col style={{ width: '13%' }} />
+                        <col style={{ width: '15%' }} />
+                        <col style={{ width: '7%' }} />
+                      </colgroup>
+                      <thead>
+                        <tr>
+                          <th
+                            colSpan={6}
+                            className="border-b-2 border-gray-900 print:border-black text-center font-black py-1 bg-emerald-100 print:bg-gray-200 text-emerald-900 print:text-black uppercase tracking-wider text-xs"
+                          >
+                            १. जमा / RECEIPT
+                          </th>
+                        </tr>
+                        <tr className="bg-gray-100 print:bg-gray-200 font-bold text-center text-[10px]">
+                          <th className="border-b-2 border-r border-gray-900 py-1 px-1 whitespace-nowrap">ले.नं.</th>
+                          <th className="border-b-2 border-r border-gray-900 py-1 px-1.5 text-left">{particularsLabel}</th>
+                          <th className="border-b-2 border-r border-gray-900 py-1 px-1 text-right whitespace-nowrap">रोख (₹)</th>
+                          <th className="border-b-2 border-r border-gray-900 py-1 px-1 text-right whitespace-nowrap">वर्ग (₹)</th>
+                          <th className="border-b-2 border-r border-gray-900 py-1 px-1 text-right whitespace-nowrap">एकूण (₹)</th>
+                          <th className="border-b-2 border-gray-900 py-1 px-1 whitespace-nowrap">सही</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {receiptRows.length === 0 ? (
+                          <tr>
+                            <td colSpan={6} className="border-b border-gray-900 py-3 text-center text-gray-500">
+                              कोणतीही जमा नोंद नाही.
+                            </td>
+                          </tr>
+                        ) : (
+                          receiptRows.map((row, rIdx) => (
+                            <tr key={rIdx}>{renderSideCells(row, 'receipt', false)}</tr>
+                          ))
+                        )}
+                      </tbody>
+                      <tbody className="daybook-totals-group font-bold">
+                        <tr>{receiptTotalsPortrait.row1}</tr>
+                        <tr>{receiptTotalsPortrait.row2}</tr>
+                        <tr>{receiptTotalsPortrait.row3}</tr>
+                      </tbody>
+                    </table>
 
-                    {/* Column Headers */}
-                    <div className="grid grid-cols-[40px_1fr_70px_70px_82px_35px] border-b-2 border-gray-900 font-bold text-center bg-gray-100 print:bg-gray-200 text-[10px]">
-                      <div className="border-r border-gray-900 py-1 px-0.5">ले.नं.</div>
-                      <div className="border-r border-gray-900 py-1 px-1 text-left">
-                        {reportViewType === 'ledger-wise' ? 'खातेवहीचे नाव (Ledger Name)' : 'तपशील (Particulars)'}
-                      </div>
-                      <div className="border-r border-gray-900 py-1 px-1 text-right">रोख (₹)</div>
-                      <div className="border-r border-gray-900 py-1 px-1 text-right">वर्ग (₹)</div>
-                      <div className="border-r border-gray-900 py-1 px-1 text-right">एकूण (₹)</div>
-                      <div className="py-1 px-0.5">सही</div>
-                    </div>
+                    {/* Table 2: Payments */}
+                    <table className="daybook-table w-full table-fixed border-collapse border-2 border-gray-900 print:border-black text-[10.5px] leading-tight">
+                      <colgroup>
+                        <col style={{ width: '6%' }} />
+                        <col style={{ width: '46%' }} />
+                        <col style={{ width: '13%' }} />
+                        <col style={{ width: '13%' }} />
+                        <col style={{ width: '15%' }} />
+                        <col style={{ width: '7%' }} />
+                      </colgroup>
+                      <thead>
+                        <tr>
+                          <th
+                            colSpan={6}
+                            className="border-b-2 border-gray-900 print:border-black text-center font-black py-1 bg-rose-100 print:bg-gray-200 text-rose-900 print:text-black uppercase tracking-wider text-xs"
+                          >
+                            २. नावे / PAYMENT
+                          </th>
+                        </tr>
+                        <tr className="bg-gray-100 print:bg-gray-200 font-bold text-center text-[10px]">
+                          <th className="border-b-2 border-r border-gray-900 py-1 px-1 whitespace-nowrap">ले.नं.</th>
+                          <th className="border-b-2 border-r border-gray-900 py-1 px-1.5 text-left">{particularsLabel}</th>
+                          <th className="border-b-2 border-r border-gray-900 py-1 px-1 text-right whitespace-nowrap">रोख (₹)</th>
+                          <th className="border-b-2 border-r border-gray-900 py-1 px-1 text-right whitespace-nowrap">वर्ग (₹)</th>
+                          <th className="border-b-2 border-r border-gray-900 py-1 px-1 text-right whitespace-nowrap">एकूण (₹)</th>
+                          <th className="border-b-2 border-gray-900 py-1 px-1 whitespace-nowrap">सही</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {paymentRows.length === 0 ? (
+                          <tr>
+                            <td colSpan={6} className="border-b border-gray-900 py-3 text-center text-gray-500">
+                              कोणतीही नावे नोंद नाही.
+                            </td>
+                          </tr>
+                        ) : (
+                          paymentRows.map((row, pIdx) => (
+                            <tr key={pIdx}>{renderSideCells(row, 'payment', false)}</tr>
+                          ))
+                        )}
+                      </tbody>
+                      <tbody className="daybook-totals-group font-bold">
+                        <tr>{paymentTotals.row1}</tr>
+                        <tr>{paymentTotals.row2}</tr>
+                        <tr>{paymentTotals.row3}</tr>
+                      </tbody>
+                    </table>
+                  </div>
+                )}
 
-                    {/* Table Body */}
-                    <div className="flex-1 pb-0">
-                      {/* Receipts Groups */}
-                      {pageData.receipts.map((group, gIdx) => (
-                        <React.Fragment key={gIdx}>
-                          {/* Head Ledger Row - Solid Top & Bottom Borders */}
-                          <div className={`grid grid-cols-[40px_1fr_70px_70px_82px_35px] border-t border-b border-gray-800 font-bold ${reportViewType === 'ledger-wise' ? (gIdx % 2 === 0 ? 'bg-white' : 'bg-slate-50') : 'bg-gray-100'} print:bg-gray-100`}>
-                            <div className="border-r border-gray-800 px-1 py-1 text-center font-mono font-bold text-gray-900">
-                              {group.ledgerId}
-                            </div>
-                            <div className="border-r border-gray-800 px-2 py-1 font-bold text-gray-900">
-                              {group.ledgerName}
-                            </div>
-                            <div className="border-r border-gray-800 px-1.5 py-1 text-right font-mono font-bold">
-                              {group.totalCash > 0 ? formatAmount(group.totalCash) : '-'}
-                            </div>
-                            <div className="border-r border-gray-800 px-1.5 py-1 text-right font-mono font-bold">
-                              {group.totalTransfer > 0 ? formatAmount(group.totalTransfer) : '-'}
-                            </div>
-                            <div className="border-r border-gray-800 px-1.5 py-1 text-right font-mono font-bold bg-gray-200/60 print:bg-gray-100">
-                              {formatAmount(group.totalCash + group.totalTransfer)}
-                            </div>
-                            <div className="px-1 py-1"></div>
-                          </div>
-
-                          {/* Individual Entries Sub-rows: Only shown in Detailed mode */}
-                          {reportViewType === 'detailed' && group.entries.map((entry, eIdx) => (
-                            <div key={eIdx} className="grid grid-cols-[40px_1fr_70px_70px_82px_35px] border-b border-gray-200 print:border-gray-200 text-gray-800">
-                              <div className="border-r border-gray-300 px-1 py-0.5"></div>
-                              <div className="border-r border-gray-300 px-1.5 py-0.5 pl-6 text-[10px]">
-                                {entry.voucherNo && (
-                                  <span className="font-semibold text-primary print:text-black mr-1.5 font-mono">
-                                    [{entry.voucherNo}]
-                                    {entry.isCrossBranch && (
-                                      <span className="ml-1 text-[8px] px-1 py-0.2 rounded font-sans font-bold bg-purple-100 text-purple-900 border border-purple-300" title={`मूळ खाते शाखा #${entry.homeBranchId}`}>
-                                        आंतर-शाखा
-                                      </span>
-                                    )}
-                                    {voucherStatus !== 'approved' && entry.status && (
-                                      <span className={`ml-1 text-[8.5px] px-1 py-0.2 rounded font-sans font-medium ${
-                                        entry.status === 'Approved' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900 border border-amber-300'
-                                      }`}>
-                                        {entry.status === 'Approved' ? 'मंजूर' : 'प्रलंबित'}
-                                      </span>
-                                    )}
-                                  </span>
-                                )}
-                                <span className="text-gray-700">{entry.narration}</span>
-                              </div>
-                              <div className="border-r border-gray-300 px-1.5 py-0.5 text-right font-mono text-[10px]">
-                                {entry.cashAmount > 0 ? formatAmount(entry.cashAmount) : '-'}
-                              </div>
-                              <div className="border-r border-gray-300 px-1.5 py-0.5 text-right font-mono text-[10px]">
-                                {entry.transferAmount > 0 ? formatAmount(entry.transferAmount) : '-'}
-                              </div>
-                              <div className="border-r border-gray-300 px-1.5 py-0.5 text-right font-mono text-[10px] text-gray-600">
-                                {formatAmount(entry.cashAmount + entry.transferAmount)}
-                              </div>
-                              <div className="px-1 py-0.5"></div>
-                            </div>
-                          ))}
-                        </React.Fragment>
-                      ))}
-                    </div>
+                {/* Official Cash Balance Banner + Signatures Block (Kept Together in Print) */}
+                <div className="daybook-footer-block">
+                  <div className={`mt-2.5 p-1.5 border-2 rounded-xs text-center font-black text-xs shadow-2xs print:shadow-none ${
+                    voucherStatus === 'pending'
+                      ? 'bg-amber-100 border-amber-500 text-amber-950 print:bg-gray-100 print:border-black print:text-black'
+                      : 'bg-amber-50 border-amber-300 text-amber-900 print:bg-gray-100 print:border-black print:text-black'
+                  }`}>
+                    {voucherStatus === 'pending'
+                      ? `💼 अपेक्षित अखेर रोख शिल्लक (व्हाउचर पासिंगनंतर) ₹ ${formatAmount(pageData.closingBalance)} (कॅशियर / मुख्य रोकडपाल यांचेकडे अपेक्षित)`
+                      : `💼 अखेरची शिल्लक ₹ ${formatAmount(pageData.closingBalance)} (सचिव / सेल्समन / कॅशियर यांचेकडे आहे)`}
                   </div>
 
-                  {/* Right Column: Payments (नावे) */}
-                  <div className="w-1/2 border-r-2 border-transparent flex flex-col">
-                    <div className="border-b-2 border-gray-900 text-center font-black py-1 bg-rose-100 print:bg-gray-200 text-rose-900 print:text-black uppercase tracking-wider text-xs">
-                      नावे / PAYMENT
+                  {/* Official Signatures Block */}
+                  <div className="flex justify-between items-center px-6 mt-10 pt-2 text-[11px] font-bold text-gray-900 print:text-black">
+                    <div className="w-1/3 text-center">
+                      <div className="border-t-2 border-gray-900 print:border-black pt-1 w-36 mx-auto">कॅशियर / क्लार्क</div>
                     </div>
-
-                    {/* Column Headers */}
-                    <div className="grid grid-cols-[40px_1fr_70px_70px_82px_35px] border-b-2 border-gray-900 font-bold text-center bg-gray-100 print:bg-gray-200 text-[10px]">
-                      <div className="border-r border-gray-900 py-1 px-0.5">ले.नं.</div>
-                      <div className="border-r border-gray-900 py-1 px-1 text-left">
-                        {reportViewType === 'ledger-wise' ? 'खातेवहीचे नाव (Ledger Name)' : 'तपशील (Particulars)'}
-                      </div>
-                      <div className="border-r border-gray-900 py-1 px-1 text-right">रोख (₹)</div>
-                      <div className="border-r border-gray-900 py-1 px-1 text-right">वर्ग (₹)</div>
-                      <div className="border-r border-gray-900 py-1 px-1 text-right">एकूण (₹)</div>
-                      <div className="py-1 px-0.5">सही</div>
+                    <div className="w-1/3 text-center">
+                      <div className="border-t-2 border-gray-900 print:border-black pt-1 w-36 mx-auto">सचिव / व्यवस्थापक</div>
                     </div>
-
-                    {/* Table Body */}
-                    <div className="flex-1 pb-0">
-                      {/* Payments Groups */}
-                      {pageData.payments.map((group, gIdx) => (
-                        <React.Fragment key={gIdx}>
-                          {/* Head Ledger Row - Solid Top & Bottom Borders */}
-                          <div className={`grid grid-cols-[40px_1fr_70px_70px_82px_35px] border-t border-b border-gray-800 font-bold ${reportViewType === 'ledger-wise' ? (gIdx % 2 === 0 ? 'bg-white' : 'bg-slate-50') : 'bg-gray-100'} print:bg-gray-100`}>
-                            <div className="border-r border-gray-800 px-1 py-1 text-center font-mono font-bold text-gray-900">
-                              {group.ledgerId}
-                            </div>
-                            <div className="border-r border-gray-800 px-2 py-1 font-bold text-gray-900">
-                              {group.ledgerName}
-                            </div>
-                            <div className="border-r border-gray-800 px-1.5 py-1 text-right font-mono font-bold">
-                              {group.totalCash > 0 ? formatAmount(group.totalCash) : '-'}
-                            </div>
-                            <div className="border-r border-gray-800 px-1.5 py-1 text-right font-mono font-bold">
-                              {group.totalTransfer > 0 ? formatAmount(group.totalTransfer) : '-'}
-                            </div>
-                            <div className="border-r border-gray-800 px-1.5 py-1 text-right font-mono font-bold bg-gray-200/60 print:bg-gray-100">
-                              {formatAmount(group.totalCash + group.totalTransfer)}
-                            </div>
-                            <div className="px-1 py-1"></div>
-                          </div>
-
-                          {/* Individual Entries Sub-rows: Only shown in Detailed mode */}
-                          {reportViewType === 'detailed' && group.entries.map((entry, eIdx) => (
-                            <div key={eIdx} className="grid grid-cols-[40px_1fr_70px_70px_82px_35px] border-b border-gray-200 print:border-gray-200 text-gray-800">
-                              <div className="border-r border-gray-300 px-1 py-0.5"></div>
-                              <div className="border-r border-gray-300 px-1.5 py-0.5 pl-6 text-[10px]">
-                                {entry.voucherNo && (
-                                  <span className="font-semibold text-rose-700 print:text-black mr-1.5 font-mono">
-                                    [{entry.voucherNo}]
-                                    {entry.isCrossBranch && (
-                                      <span className="ml-1 text-[8px] px-1 py-0.2 rounded font-sans font-bold bg-purple-100 text-purple-900 border border-purple-300" title={`मूळ खाते शाखा #${entry.homeBranchId}`}>
-                                        आंतर-शाखा
-                                      </span>
-                                    )}
-                                    {voucherStatus !== 'approved' && entry.status && (
-                                      <span className={`ml-1 text-[8.5px] px-1 py-0.2 rounded font-sans font-medium ${
-                                        entry.status === 'Approved' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900 border border-amber-300'
-                                      }`}>
-                                        {entry.status === 'Approved' ? 'मंजूर' : 'प्रलंबित'}
-                                      </span>
-                                    )}
-                                  </span>
-                                )}
-                                <span className="text-gray-700">{entry.narration}</span>
-                              </div>
-                              <div className="border-r border-gray-300 px-1.5 py-0.5 text-right font-mono text-[10px]">
-                                {entry.cashAmount > 0 ? formatAmount(entry.cashAmount) : '-'}
-                              </div>
-                              <div className="border-r border-gray-300 px-1.5 py-0.5 text-right font-mono text-[10px]">
-                                {entry.transferAmount > 0 ? formatAmount(entry.transferAmount) : '-'}
-                              </div>
-                              <div className="border-r border-gray-300 px-1.5 py-0.5 text-right font-mono text-[10px] text-gray-600">
-                                {formatAmount(entry.cashAmount + entry.transferAmount)}
-                              </div>
-                              <div className="px-1 py-0.5"></div>
-                            </div>
-                          ))}
-                        </React.Fragment>
-                      ))}
+                    <div className="w-1/3 text-center">
+                      <div className="border-t-2 border-gray-900 print:border-black pt-1 w-36 mx-auto">अध्यक्ष / चेअरमन</div>
                     </div>
-                  </div>
-                </div>
-
-                {/* Grand Totals Section - Symmetrical 3-Row Layout */}
-                <div className="w-full border-b-2 border-l-2 border-r-2 border-gray-900 flex text-[10.5px] font-bold bg-gray-100 print:bg-white">
-                  {/* Left Side Total (Receipts) */}
-                  <div className="w-1/2 border-r-2 border-gray-900 flex flex-col">
-                    {/* Row 1: Total Receipts */}
-                    <div className="grid grid-cols-[40px_1fr_70px_70px_82px_35px] border-b border-gray-900 font-bold">
-                      <div className="border-r border-gray-900 px-1 py-1"></div>
-                      <div className="border-r border-gray-900 px-1.5 py-1 text-center font-bold">एकूण जमा (Total Receipts)</div>
-                      <div className="border-r border-gray-900 px-1.5 py-1 text-right font-mono">{formatAmount(pageData.totalReceiptsCash)}</div>
-                      <div className="border-r border-gray-900 px-1.5 py-1 text-right font-mono">{formatAmount(pageData.totalReceiptsTransfer)}</div>
-                      <div className="border-r border-gray-900 px-1.5 py-1 text-right font-mono">{formatAmount(pageData.totalReceiptsCash + pageData.totalReceiptsTransfer)}</div>
-                      <div className="px-1 py-1"></div>
-                    </div>
-
-                    {/* Row 2: Opening Cash Balance */}
-                    <div className="grid grid-cols-[40px_1fr_70px_70px_82px_35px] border-b border-gray-900 font-extrabold bg-amber-50/70 print:bg-gray-100 text-gray-900">
-                      <div className="border-r border-gray-900 px-1 py-1"></div>
-                      <div className="border-r border-gray-900 px-1.5 py-1 text-center font-black text-[#5A1A14] print:text-black">
-                        📌 आरंभीची रोख शिल्लक (Opening Balance)
-                      </div>
-                      <div className="border-r border-gray-900 px-1.5 py-1 text-right font-mono font-black text-[#5A1A14] print:text-black">
-                        {formatAmount(pageData.openingBalance)}
-                      </div>
-                      <div className="border-r border-gray-900 px-1.5 py-1 text-center text-gray-400">-</div>
-                      <div className="border-r border-gray-900 px-1.5 py-1 text-right font-mono font-black bg-amber-100 print:bg-gray-200">
-                        {formatAmount(pageData.openingBalance)}
-                      </div>
-                      <div className="px-1 py-1"></div>
-                    </div>
-
-                    {/* Row 3: Grand Total Left */}
-                    <div className="grid grid-cols-[40px_1fr_70px_70px_82px_35px] font-black bg-gray-200 print:bg-gray-100">
-                      <div className="border-r border-gray-900 px-1 py-1"></div>
-                      <div className="border-r border-gray-900 px-1.5 py-1 text-center text-xs">सर्व एकूण (Grand Total)</div>
-                      <div className="border-r border-gray-900 px-1.5 py-1 text-right font-mono font-black">
-                        {formatAmount(pageData.totalReceiptsCash + pageData.openingBalance)}
-                      </div>
-                      <div className="border-r border-gray-900 px-1.5 py-1 text-right font-mono font-black">
-                        {formatAmount(pageData.totalReceiptsTransfer)}
-                      </div>
-                      <div className="border-r border-gray-900 px-1.5 py-1 text-right font-mono font-black bg-slate-300 print:bg-gray-300">
-                        {formatAmount(pageData.totalReceiptsCash + pageData.totalReceiptsTransfer + pageData.openingBalance)}
-                      </div>
-                      <div className="px-1 py-1"></div>
-                    </div>
-                  </div>
-
-                  {/* Right Side Total (Payments + Closing Balance) */}
-                  <div className="w-1/2 border-r-2 border-transparent flex flex-col">
-                    {/* Row 1: Total Payments */}
-                    <div className="grid grid-cols-[40px_1fr_70px_70px_82px_35px] border-b border-gray-900 font-bold">
-                      <div className="border-r border-gray-900 px-1 py-1"></div>
-                      <div className="border-r border-gray-900 px-1.5 py-1 text-center font-bold">एकूण खर्च (Total Payments)</div>
-                      <div className="border-r border-gray-900 px-1.5 py-1 text-right font-mono">{formatAmount(pageData.totalPaymentsCash)}</div>
-                      <div className="border-r border-gray-900 px-1.5 py-1 text-right font-mono">{formatAmount(pageData.totalPaymentsTransfer)}</div>
-                      <div className="border-r border-gray-900 px-1.5 py-1 text-right font-mono">{formatAmount(pageData.totalPaymentsCash + pageData.totalPaymentsTransfer)}</div>
-                      <div className="px-1 py-1"></div>
-                    </div>
-
-                    {/* Row 2: Closing Cash Balance */}
-                    <div className={`grid grid-cols-[40px_1fr_70px_70px_82px_35px] border-b border-gray-900 font-extrabold print:bg-gray-200 text-gray-900 ${
-                      voucherStatus === 'pending' ? 'bg-amber-100/80' : 'bg-emerald-100/70'
-                    }`}>
-                      <div className="border-r border-gray-900 px-1 py-1"></div>
-                      <div className={`border-r border-gray-900 px-1.5 py-1 text-center font-black print:text-black ${
-                        voucherStatus === 'pending' ? 'text-amber-950' : 'text-emerald-900'
-                      }`}>
-                        {voucherStatus === 'pending'
-                          ? '📌 अपेक्षित अखेर रोख शिल्लक (Anticipated Cash)'
-                          : '📌 अखेरची रोख शिल्लक (Closing Balance)'}
-                      </div>
-                      <div className={`border-r border-gray-900 px-1.5 py-1 text-right font-mono font-black print:text-black ${
-                        voucherStatus === 'pending' ? 'text-amber-950' : 'text-emerald-900'
-                      }`}>
-                        {formatAmount(pageData.closingBalance)}
-                      </div>
-                      <div className="border-r border-gray-900 px-1.5 py-1 text-center text-gray-400">-</div>
-                      <div className={`border-r border-gray-900 px-1.5 py-1 text-right font-mono font-black print:bg-gray-300 ${
-                        voucherStatus === 'pending' ? 'bg-amber-200 text-amber-950' : 'bg-emerald-200 text-emerald-900'
-                      }`}>
-                        {formatAmount(pageData.closingBalance)}
-                      </div>
-                      <div className="px-1 py-1"></div>
-                    </div>
-
-                    {/* Row 3: Grand Total Right */}
-                    <div className="grid grid-cols-[40px_1fr_70px_70px_82px_35px] font-black bg-gray-200 print:bg-gray-100">
-                      <div className="border-r border-gray-900 px-1 py-1"></div>
-                      <div className="border-r border-gray-900 px-1.5 py-1 text-center text-xs">सर्व एकूण (Grand Total)</div>
-                      <div className="border-r border-gray-900 px-1.5 py-1 text-right font-mono font-black">
-                        {formatAmount(pageData.totalPaymentsCash + pageData.closingBalance)}
-                      </div>
-                      <div className="border-r border-gray-900 px-1.5 py-1 text-right font-mono font-black">
-                        {formatAmount(pageData.totalPaymentsTransfer)}
-                      </div>
-                      <div className="border-r border-gray-900 px-1.5 py-1 text-right font-mono font-black bg-slate-300 print:bg-gray-300">
-                        {formatAmount(pageData.totalPaymentsCash + pageData.totalPaymentsTransfer + pageData.closingBalance)}
-                      </div>
-                      <div className="px-1 py-1"></div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Official Cash Balance Banner */}
-                <div className={`mt-2.5 p-1.5 border-2 rounded-xs text-center font-black text-xs shadow-2xs ${
-                  voucherStatus === 'pending'
-                    ? 'bg-amber-100 border-amber-500 text-amber-950 print:border-black print:text-black'
-                    : 'bg-amber-50 border-amber-300 text-amber-900 print:border-black print:text-black'
-                }`}>
-                  {voucherStatus === 'pending'
-                    ? `💼 अपेक्षित अखेर रोख शिल्लक (व्हाउचर पासिंगनंतर) ₹ ${formatAmount(pageData.closingBalance)} (कॅशियर / मुख्य रोकडपाल यांचेकडे अपेक्षित)`
-                    : `💼 अखेरची शिल्लक ₹ ${formatAmount(pageData.closingBalance)} (सचिव / सेल्समन / कॅशियर यांचेकडे आहे)`}
-                </div>
-
-                {/* Official Signatures Block */}
-                <div className="flex justify-between items-center px-6 mt-10 pt-2 text-[11px] font-bold text-gray-900">
-                  <div className="w-1/3 text-center">
-                    <div className="border-t-2 border-gray-900 pt-1 w-36 mx-auto">कॅशियर / क्लार्क</div>
-                  </div>
-                  <div className="w-1/3 text-center">
-                    <div className="border-t-2 border-gray-900 pt-1 w-36 mx-auto">सचिव / व्यवस्थापक</div>
-                  </div>
-                  <div className="w-1/3 text-center">
-                    <div className="border-t-2 border-gray-900 pt-1 w-36 mx-auto">अध्यक्ष / चेअरमन</div>
                   </div>
                 </div>
               </div>

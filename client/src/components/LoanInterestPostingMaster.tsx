@@ -9,6 +9,8 @@ import {
   Calculator,
   CheckCircle2,
   RefreshCw,
+  RotateCcw,
+  Save,
   Search,
   Sparkles,
   X,
@@ -42,12 +44,14 @@ interface InterestPostingItem {
   lastDate: string;
   daysAccrued: number;
   calculatedInterest: number;
+  originalCalculatedInterest?: number;
   newPrincipal: number;
   newInterest: number;
   penalInterestRate?: number;
   penalDaysAccrued?: number;
   currentOverdueInterest?: number;
   calculatedPenalInterest?: number;
+  originalCalculatedPenalInterest?: number;
   newOverdueInterest?: number;
 }
 
@@ -77,6 +81,42 @@ const formatAmount = (val: number | undefined | null): string =>
     maximumFractionDigits: 2,
   });
 
+const round2 = (val: number | undefined | null): number => {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round((num + Number.EPSILON) * 100) / 100;
+};
+
+const isItemEdited = (item: InterestPostingItem): boolean => {
+  const origReg = round2(item.originalCalculatedInterest ?? item.calculatedInterest);
+  const currReg = round2(item.calculatedInterest);
+  const origPenal = round2(item.originalCalculatedPenalInterest ?? item.calculatedPenalInterest ?? 0);
+  const currPenal = round2(item.calculatedPenalInterest ?? 0);
+  return currReg !== origReg || currPenal !== origPenal;
+};
+
+const recalculateRow = (
+  item: InterestPostingItem,
+  nextInterest: number,
+  nextPenal: number
+): InterestPostingItem => {
+  const safeInterest = Math.max(0, round2(nextInterest));
+  const safePenal = Math.max(0, round2(nextPenal));
+  const isPrincipalCap = Boolean(item.postingType?.includes('मुद्दल'));
+  return {
+    ...item,
+    calculatedInterest: safeInterest,
+    calculatedPenalInterest: safePenal,
+    newPrincipal: isPrincipalCap
+      ? round2(Number(item.currentPrincipal || 0) + safeInterest)
+      : Number(item.currentPrincipal || 0),
+    newInterest: isPrincipalCap
+      ? Number(item.currentInterest || 0)
+      : round2(Number(item.currentInterest || 0) + safeInterest),
+    newOverdueInterest: round2(Number(item.currentOverdueInterest || 0) + safePenal),
+  };
+};
+
 const LoanInterestPostingMaster: React.FC<LoanInterestPostingMasterProps> = ({ onNavigate }) => {
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
@@ -90,11 +130,11 @@ const LoanInterestPostingMaster: React.FC<LoanInterestPostingMasterProps> = ({ o
   const [postingMode, setPostingMode] = useState<string>('SchemeDefault'); // SchemeDefault, ForceSeparate, ForceCapitalize
 
   const [previewItems, setPreviewItems] = useState<InterestPostingItem[]>([]);
-  const [totalCalculatedInterest, setTotalCalculatedInterest] = useState<number>(0);
-  const [totalPenalInterest, setTotalPenalInterest] = useState<number>(0);
+  const [draftInputs, setDraftInputs] = useState<Record<string, string>>({});
   const [includePenalInterest, setIncludePenalInterest] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(false);
   const [postingLoading, setPostingLoading] = useState<boolean>(false);
+  const [postingAccountId, setPostingAccountId] = useState<number | null>(null);
   const [error, setError] = useState<string>('');
   const [success, setSuccess] = useState<string>('');
   const [lastVoucherId, setLastVoucherId] = useState<number>(0);
@@ -114,8 +154,7 @@ const LoanInterestPostingMaster: React.FC<LoanInterestPostingMasterProps> = ({ o
   const clearStalePreview = () => {
     if (previewItems.length > 0) {
       setPreviewItems([]);
-      setTotalCalculatedInterest(0);
-      setTotalPenalInterest(0);
+      setDraftInputs({});
     }
   };
 
@@ -157,9 +196,20 @@ const LoanInterestPostingMaster: React.FC<LoanInterestPostingMasterProps> = ({ o
         includePenalInterest,
       };
       const res = await axios.post('/api/LoanAccounts/PreviewInterestPosting', payload);
-      setPreviewItems(res.data.items || []);
-      setTotalCalculatedInterest(res.data.totalCalculatedInterest || 0);
-      setTotalPenalInterest(res.data.totalPenalInterest || 0);
+      const rawItems: InterestPostingItem[] = res.data.items || [];
+      const normalized = rawItems.map((item) => ({
+        ...item,
+        originalCalculatedInterest: round2(
+          item.originalCalculatedInterest ?? item.calculatedInterest ?? 0
+        ),
+        originalCalculatedPenalInterest: round2(
+          item.originalCalculatedPenalInterest ?? item.calculatedPenalInterest ?? 0
+        ),
+        calculatedInterest: round2(item.calculatedInterest ?? 0),
+        calculatedPenalInterest: round2(item.calculatedPenalInterest ?? 0),
+      }));
+      setPreviewItems(normalized);
+      setDraftInputs({});
     } catch (err: any) {
       setError(
         err.response?.data?.message ||
@@ -171,9 +221,182 @@ const LoanInterestPostingMaster: React.FC<LoanInterestPostingMasterProps> = ({ o
     }
   };
 
+  const totalRegularInterest = useMemo(
+    () => round2(previewItems.reduce((sum, i) => sum + Number(i.calculatedInterest || 0), 0)),
+    [previewItems]
+  );
+
+  const totalPenalInterest = useMemo(
+    () => round2(previewItems.reduce((sum, i) => sum + Number(i.calculatedPenalInterest || 0), 0)),
+    [previewItems]
+  );
+
+  const totalCalculatedInterest = useMemo(
+    () => round2(totalRegularInterest + totalPenalInterest),
+    [totalRegularInterest, totalPenalInterest]
+  );
+
+  const editedRowCount = useMemo(
+    () => previewItems.filter(isItemEdited).length,
+    [previewItems]
+  );
+
+  const handleInterestChange = (
+    loanAccountID: number,
+    field: 'reg' | 'penal',
+    rawValue: string
+  ) => {
+    const key = `${loanAccountID}:${field}`;
+    // Allow empty string or valid non-negative decimal typing
+    if (rawValue !== '' && !/^\d*(\.\d{0,2})?$/.test(rawValue)) {
+      return;
+    }
+    setDraftInputs((prev) => ({ ...prev, [key]: rawValue }));
+    const parsed = rawValue === '' ? 0 : parseFloat(rawValue);
+    if (!Number.isFinite(parsed) || parsed < 0) return;
+
+    setPreviewItems((prev) =>
+      prev.map((item) => {
+        if (item.loanAccountID !== loanAccountID) return item;
+        const nextReg = field === 'reg' ? parsed : Number(item.calculatedInterest || 0);
+        const nextPenal = field === 'penal' ? parsed : Number(item.calculatedPenalInterest || 0);
+        return recalculateRow(item, nextReg, nextPenal);
+      })
+    );
+  };
+
+  const handleInterestBlur = (loanAccountID: number, field: 'reg' | 'penal') => {
+    const key = `${loanAccountID}:${field}`;
+    setDraftInputs((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  };
+
+  const handleResetRow = (loanAccountID: number) => {
+    setDraftInputs((prev) => {
+      const next = { ...prev };
+      delete next[`${loanAccountID}:reg`];
+      delete next[`${loanAccountID}:penal`];
+      return next;
+    });
+    setPreviewItems((prev) =>
+      prev.map((item) => {
+        if (item.loanAccountID !== loanAccountID) return item;
+        const origReg = round2(item.originalCalculatedInterest ?? item.calculatedInterest);
+        const origPenal = round2(
+          item.originalCalculatedPenalInterest ?? item.calculatedPenalInterest ?? 0
+        );
+        return recalculateRow(item, origReg, origPenal);
+      })
+    );
+  };
+
+  const handlePostSingle = async (item: InterestPostingItem) => {
+    if (postingLoading || postingAccountId !== null) return;
+
+    const reg = round2(item.calculatedInterest);
+    const penal = round2(item.calculatedPenalInterest || 0);
+    if (reg < 0 || penal < 0) {
+      setError('व्याज रक्कम ऋण (Negative) असू शकत नाही.');
+      return;
+    }
+    if (reg <= 0 && penal <= 0) {
+      setError('सेव्ह करण्यासाठी आकारणी व्याज किंवा दंड व्याज शून्यापेक्षा जास्त असणे आवश्यक आहे.');
+      return;
+    }
+
+    const edited = isItemEdited(item);
+    const origReg = round2(item.originalCalculatedInterest ?? item.calculatedInterest);
+    const origPenal = round2(item.originalCalculatedPenalInterest ?? item.calculatedPenalInterest ?? 0);
+
+    const modeText =
+      postingMode === 'SchemeDefault'
+        ? 'योजनेच्या धोरणानुसार स्वयंचलित'
+        : postingMode === 'ForceCapitalize'
+        ? 'मुद्दलामध्ये प्लस (Capitalize to Principal)'
+        : 'येणे व्याजामध्ये (Separate Interest Balance)';
+
+    const confirmLines = [
+      `खाते क्र.: ${item.loanAccountNo}`,
+      `सभासद: ${item.memberName}`,
+      `आकारणी व्याज: ₹${formatAmount(reg)}${reg !== origReg ? ` (मूळ: ₹${formatAmount(origReg)} — संपादित)` : ''}`,
+    ];
+    if (penal > 0 || penal !== origPenal) {
+      confirmLines.push(
+        `दंड व्याज: ₹${formatAmount(penal)}${penal !== origPenal ? ` (मूळ: ₹${formatAmount(origPenal)} — संपादित)` : ''}`
+      );
+    }
+    confirmLines.push(`पद्धत: ${modeText}`);
+    if (edited) {
+      confirmLines.push('टीप: आपण या खात्याची व्याज रक्कम संपादित केली आहे.');
+    }
+
+    if (
+      !window.confirm(
+        `तुम्हाला खालील एका कर्ज खात्याची व्याज आकारणी सेव्ह (पोस्ट) करायची आहे का?\n\n${confirmLines.join('\n')}`
+      )
+    ) {
+      return;
+    }
+
+    setError('');
+    setSuccess('');
+    setPostingAccountId(item.loanAccountID);
+    try {
+      const payload = {
+        branchID,
+        loanRateID: loanRateID || undefined,
+        loanAccountID: item.loanAccountID,
+        postingDate,
+        postingMode,
+        capitalizeToPrincipal: postingMode === 'ForceCapitalize',
+        includePenalInterest: includePenalInterest || penal > 0,
+        items: [
+          {
+            loanAccountID: item.loanAccountID,
+            calculatedInterest: reg,
+            calculatedPenalInterest: penal,
+          },
+        ],
+      };
+      const res = await axios.post('/api/LoanAccounts/PostInterestBatch', payload);
+      const vNoMsg = res.data.voucherNo ? ` (व्हाऊचर क्र: ${res.data.voucherNo})` : '';
+      setSuccess((res.data.message || 'एकल व्याज आकारणी यशस्वीरित्या पोस्ट झाली!') + vNoMsg);
+      setLastVoucherId(Number(res.data.voucherID || res.data.voucherId || 0));
+
+      setDraftInputs((prev) => {
+        const next = { ...prev };
+        delete next[`${item.loanAccountID}:reg`];
+        delete next[`${item.loanAccountID}:penal`];
+        return next;
+      });
+      setPreviewItems((prev) => prev.filter((row) => row.loanAccountID !== item.loanAccountID));
+    } catch (err: any) {
+      setError(
+        err.response?.data?.message ||
+          (typeof err.response?.data === 'string' ? err.response.data : '') ||
+          'एकल व्याज आकारणी पोस्ट करताना त्रुटी आली.'
+      );
+    } finally {
+      setPostingAccountId(null);
+    }
+  };
+
   const handlePostBatch = async () => {
     if (previewItems.length === 0) {
       setError('आकारणी पोस्ट करण्यापूर्वी व्याजाची गणती (Preview) करा.');
+      return;
+    }
+    if (postingLoading || postingAccountId !== null) return;
+
+    const hasNegative = previewItems.some(
+      (i) => Number(i.calculatedInterest || 0) < 0 || Number(i.calculatedPenalInterest || 0) < 0
+    );
+    if (hasNegative) {
+      setError('व्याज रक्कम ऋण (Negative) असू शकत नाही.');
       return;
     }
 
@@ -184,6 +407,8 @@ const LoanInterestPostingMaster: React.FC<LoanInterestPostingMasterProps> = ({ o
         ? 'मुद्दलामध्ये प्लस (Capitalize to Principal)'
         : 'येणे व्याजामध्ये (Separate Interest Balance)';
 
+    const editedNote = editedRowCount > 0 ? `\nसंपादित खाती: ${editedRowCount}` : '';
+
     if (
       !window.confirm(
         `तुम्हाला खरोखर ${previewItems.length} कर्ज खात्यांवर एकत्रीत ₹${totalCalculatedInterest.toLocaleString(
@@ -192,7 +417,7 @@ const LoanInterestPostingMaster: React.FC<LoanInterestPostingMasterProps> = ({ o
           totalPenalInterest > 0
             ? ` (दंड व्याज: ₹${totalPenalInterest.toLocaleString('en-IN')})`
             : ''
-        } व्याज आकारणी पोस्ट करायची आहे का?\n\nपद्धत: ${modeText}`
+        } व्याज आकारणी पोस्ट करायची आहे का?${editedNote}\n\nपद्धत: ${modeText}`
       )
     ) {
       return;
@@ -209,14 +434,18 @@ const LoanInterestPostingMaster: React.FC<LoanInterestPostingMasterProps> = ({ o
         postingMode,
         capitalizeToPrincipal: postingMode === 'ForceCapitalize',
         includePenalInterest,
+        items: previewItems.map((i) => ({
+          loanAccountID: i.loanAccountID,
+          calculatedInterest: round2(i.calculatedInterest),
+          calculatedPenalInterest: round2(i.calculatedPenalInterest || 0),
+        })),
       };
       const res = await axios.post('/api/LoanAccounts/PostInterestBatch', payload);
       const vNoMsg = res.data.voucherNo ? ` (व्हाऊचर क्र: ${res.data.voucherNo})` : '';
       setSuccess((res.data.message || 'व्याज आकारणी यशस्वीरित्या पोस्ट झाली!') + vNoMsg);
       setLastVoucherId(Number(res.data.voucherID || res.data.voucherId || 0));
       setPreviewItems([]);
-      setTotalCalculatedInterest(0);
-      setTotalPenalInterest(0);
+      setDraftInputs({});
     } catch (err: any) {
       setError(
         err.response?.data?.message ||
@@ -432,7 +661,7 @@ const LoanInterestPostingMaster: React.FC<LoanInterestPostingMasterProps> = ({ o
               <button
                 type="button"
                 onClick={handlePostBatch}
-                disabled={postingLoading}
+                disabled={postingLoading || postingAccountId !== null}
                 className="h-7 px-3.5 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold rounded-sm shadow-2xs transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
               >
                 {postingLoading ? (
@@ -633,11 +862,16 @@ const LoanInterestPostingMaster: React.FC<LoanInterestPostingMasterProps> = ({ o
                   पद्धत: {modeLabelShort}
                 </span>
                 <span className="px-2 py-0.5 rounded-sm bg-emerald-50 text-emerald-800 border border-emerald-200 font-extrabold text-[10px] font-mono">
-                  आकारणी व्याज: ₹{formatAmount(totalCalculatedInterest)}
+                  आकारणी व्याज: ₹{formatAmount(totalRegularInterest)}
                 </span>
                 {showPenalColumns && (
                   <span className="px-2 py-0.5 rounded-sm bg-rose-50 text-rose-800 border border-rose-200 font-extrabold text-[10px] font-mono">
                     दंड व्याज: ₹{formatAmount(totalPenalInterest)}
+                  </span>
+                )}
+                {editedRowCount > 0 && (
+                  <span className="px-2 py-0.5 rounded-sm bg-amber-50 text-amber-900 border border-amber-300 font-extrabold text-[10px]">
+                    संपादित खाती: {editedRowCount}
                   </span>
                 )}
               </>
@@ -713,8 +947,11 @@ const LoanInterestPostingMaster: React.FC<LoanInterestPostingMasterProps> = ({ o
                   <th className="py-1.5 px-2 border-r border-slate-200 text-right bg-amber-50 text-amber-900">
                     नवीन मुद्दल
                   </th>
-                  <th className="py-1.5 px-2 text-right bg-primary/10 text-primary">
+                  <th className="py-1.5 px-2 border-r border-slate-200 text-right bg-primary/10 text-primary">
                     नवीन येणे व्याज
+                  </th>
+                  <th className="py-1.5 px-2 text-center bg-slate-100 text-slate-800 w-24">
+                    कृती
                   </th>
                 </tr>
               </thead>
@@ -722,7 +959,7 @@ const LoanInterestPostingMaster: React.FC<LoanInterestPostingMasterProps> = ({ o
                 {filteredItems.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={showPenalColumns ? 15 : 13}
+                      colSpan={showPenalColumns ? 16 : 14}
                       className="py-6 text-center text-slate-500 font-semibold"
                     >
                       शोधलेल्या निकषांनुसार कोणतेही खाते सापडले नाही.
@@ -731,10 +968,40 @@ const LoanInterestPostingMaster: React.FC<LoanInterestPostingMasterProps> = ({ o
                 ) : (
                   filteredItems.map((item, idx) => {
                     const isPrincipalCap = Boolean(item.postingType?.includes('मुद्दल'));
+                    const origReg = round2(item.originalCalculatedInterest ?? item.calculatedInterest);
+                    const currReg = round2(item.calculatedInterest);
+                    const isRegEdited = currReg !== origReg;
+
+                    const origPenal = round2(
+                      item.originalCalculatedPenalInterest ?? item.calculatedPenalInterest ?? 0
+                    );
+                    const currPenal = round2(item.calculatedPenalInterest ?? 0);
+                    const isPenalEdited = currPenal !== origPenal;
+                    const rowEdited = isRegEdited || isPenalEdited;
+
+                    const regDraftKey = `${item.loanAccountID}:reg`;
+                    const penalDraftKey = `${item.loanAccountID}:penal`;
+                    const regValue =
+                      regDraftKey in draftInputs
+                        ? draftInputs[regDraftKey]
+                        : currReg.toFixed(2);
+                    const penalValue =
+                      penalDraftKey in draftInputs
+                        ? draftInputs[penalDraftKey]
+                        : currPenal.toFixed(2);
+
+                    const rowTotalInterest = round2(currReg + currPenal);
+                    const isSavingThisRow = postingAccountId === item.loanAccountID;
+                    const isAnyPosting = postingLoading || postingAccountId !== null;
+
                     return (
                       <tr
                         key={item.loanAccountID}
-                        className="border-b border-slate-200/80 hover:bg-primary/10 transition-colors"
+                        className={`border-b border-slate-200/80 transition-colors ${
+                          rowEdited
+                            ? 'bg-amber-50/35 hover:bg-amber-50/60'
+                            : 'hover:bg-primary/10'
+                        }`}
                       >
                         <td className="py-1 px-2 border-r border-slate-200 text-center text-slate-500 font-mono">
                           {idx + 1}
@@ -783,13 +1050,77 @@ const LoanInterestPostingMaster: React.FC<LoanInterestPostingMasterProps> = ({ o
                         <td className="py-1 px-2 border-r border-slate-200 text-center font-mono font-bold text-slate-700">
                           {item.daysAccrued}
                         </td>
-                        <td className="py-1 px-2 border-r border-slate-200 text-right font-mono font-bold text-emerald-700 bg-emerald-50/50">
-                          ₹{formatAmount(item.calculatedInterest)}
+                        <td className="py-1 px-1.5 border-r border-slate-200 bg-emerald-50/40">
+                          <div className="flex items-center justify-end gap-1">
+                            {isRegEdited && (
+                              <span
+                                className="px-1 py-0.2 rounded-sm bg-amber-100 text-amber-900 border border-amber-300 text-[9px] font-bold leading-tight"
+                                title={`मूळ गणना: ₹${formatAmount(origReg)}`}
+                              >
+                                संपादित
+                              </span>
+                            )}
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              value={regValue}
+                              disabled={isAnyPosting}
+                              onChange={(e) =>
+                                handleInterestChange(item.loanAccountID, 'reg', e.target.value)
+                              }
+                              onBlur={() => handleInterestBlur(item.loanAccountID, 'reg')}
+                              aria-label={`${item.loanAccountNo} आकारणी व्याज`}
+                              title={
+                                isRegEdited
+                                  ? `मूळ गणना: ₹${formatAmount(origReg)} (संपादित)`
+                                  : 'आकारणी व्याज संपादित करा'
+                              }
+                              className={`w-24 h-6 px-1.5 text-right font-mono font-bold rounded-sm border focus:outline-none focus:ring-1 disabled:opacity-60 ${
+                                isRegEdited
+                                  ? 'border-amber-400 bg-amber-50 text-amber-950 focus:border-amber-500 focus:ring-amber-300'
+                                  : 'border-emerald-300 bg-white text-emerald-800 focus:border-primary focus:ring-primary/30'
+                              }`}
+                            />
+                          </div>
                         </td>
                         {showPenalColumns && (
                           <>
-                            <td className="py-1 px-2 border-r border-slate-200 text-right font-mono font-bold text-rose-700 bg-rose-50/50">
-                              ₹{formatAmount(item.calculatedPenalInterest || 0)}
+                            <td className="py-1 px-1.5 border-r border-slate-200 bg-rose-50/40">
+                              <div className="flex items-center justify-end gap-1">
+                                {isPenalEdited && (
+                                  <span
+                                    className="px-1 py-0.2 rounded-sm bg-amber-100 text-amber-900 border border-amber-300 text-[9px] font-bold leading-tight"
+                                    title={`मूळ दंड व्याज: ₹${formatAmount(origPenal)}`}
+                                  >
+                                    संपादित
+                                  </span>
+                                )}
+                                <input
+                                  type="text"
+                                  inputMode="decimal"
+                                  value={penalValue}
+                                  disabled={isAnyPosting}
+                                  onChange={(e) =>
+                                    handleInterestChange(
+                                      item.loanAccountID,
+                                      'penal',
+                                      e.target.value
+                                    )
+                                  }
+                                  onBlur={() => handleInterestBlur(item.loanAccountID, 'penal')}
+                                  aria-label={`${item.loanAccountNo} दंड व्याज`}
+                                  title={
+                                    isPenalEdited
+                                      ? `मूळ दंड व्याज: ₹${formatAmount(origPenal)} (संपादित)`
+                                      : 'दंड व्याज संपादित करा'
+                                  }
+                                  className={`w-20 h-6 px-1.5 text-right font-mono font-bold rounded-sm border focus:outline-none focus:ring-1 disabled:opacity-60 ${
+                                    isPenalEdited
+                                      ? 'border-amber-400 bg-amber-50 text-amber-950 focus:border-amber-500 focus:ring-amber-300'
+                                      : 'border-rose-300 bg-white text-rose-800 focus:border-rose-400 focus:ring-rose-200'
+                                  }`}
+                                />
+                              </div>
                             </td>
                             <td className="py-1 px-2 border-r border-slate-200 text-right font-mono font-bold text-rose-950 bg-rose-50/30">
                               ₹{formatAmount(item.newOverdueInterest ?? item.currentOverdueInterest ?? 0)}
@@ -799,8 +1130,41 @@ const LoanInterestPostingMaster: React.FC<LoanInterestPostingMasterProps> = ({ o
                         <td className="py-1 px-2 border-r border-slate-200 text-right font-mono font-bold text-amber-900 bg-amber-50/40">
                           ₹{formatAmount(item.newPrincipal)}
                         </td>
-                        <td className="py-1 px-2 text-right font-mono font-bold text-primary bg-primary/5">
+                        <td className="py-1 px-2 border-r border-slate-200 text-right font-mono font-bold text-primary bg-primary/5">
                           ₹{formatAmount(item.newInterest)}
+                        </td>
+                        <td className="py-1 px-1.5 text-center">
+                          <div className="flex items-center justify-center gap-1">
+                            {rowEdited && (
+                              <button
+                                type="button"
+                                onClick={() => handleResetRow(item.loanAccountID)}
+                                disabled={isAnyPosting}
+                                title="मूळ व्याज पूर्ववत करा"
+                                className="h-6 w-6 rounded-sm border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 flex items-center justify-center cursor-pointer disabled:opacity-40"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handlePostSingle(item)}
+                              disabled={isAnyPosting || rowTotalInterest <= 0}
+                              title={
+                                rowTotalInterest <= 0
+                                  ? 'सेव्ह करण्यासाठी व्याज रक्कम ० पेक्षा जास्त असावी'
+                                  : `खाते ${item.loanAccountNo} चे व्याज स्वतंत्रपणे सेव्ह करा`
+                              }
+                              className="h-6 px-2 rounded-sm bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
+                            >
+                              {isSavingThisRow ? (
+                                <RefreshCw className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <Save className="w-3 h-3" />
+                              )}
+                              <span>{isSavingThisRow ? 'सेव्ह...' : 'सेव्ह करा'}</span>
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -838,8 +1202,11 @@ const LoanInterestPostingMaster: React.FC<LoanInterestPostingMasterProps> = ({ o
                     <td className="py-1.5 px-2 border-r border-slate-300 text-right font-mono text-amber-900 bg-amber-50">
                       ₹{formatAmount(gridTotals.newPrincipal)}
                     </td>
-                    <td className="py-1.5 px-2 text-right font-mono text-primary bg-primary/10">
+                    <td className="py-1.5 px-2 border-r border-slate-300 text-right font-mono text-primary bg-primary/10">
                       ₹{formatAmount(gridTotals.newInterest)}
+                    </td>
+                    <td className="py-1.5 px-2 text-center text-[10px] text-amber-800">
+                      {editedRowCount > 0 ? `${editedRowCount} संपादित` : '—'}
                     </td>
                   </tr>
                 </tfoot>

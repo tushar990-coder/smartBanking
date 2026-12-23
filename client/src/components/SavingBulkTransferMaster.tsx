@@ -1580,7 +1580,7 @@ const SavingBulkTransferMaster: React.FC<SavingBulkTransferMasterProps> = ({ onN
                   className="h-7 px-3 rounded bg-primary text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
                 >
                   <RefreshCw size={12} className={batchesLoading ? 'animate-spin' : ''} />
-                  <span>शोधा</span>
+                  <span>पहा</span>
                 </button>
               </div>
 

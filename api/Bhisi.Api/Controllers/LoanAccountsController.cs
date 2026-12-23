@@ -4416,6 +4416,11 @@ namespace Bhisi.Api.Controllers
                 query = query.Where(l => l.LoanRateID == request.LoanRateID.Value);
             }
 
+            if (request.LoanAccountID.HasValue && request.LoanAccountID.Value > 0)
+            {
+                query = query.Where(l => l.LoanAccountID == request.LoanAccountID.Value);
+            }
+
             var activeAccounts = await query.ToListAsync();
             var items = new List<LoanInterestPostingItemDto>();
 
@@ -4513,12 +4518,14 @@ namespace Bhisi.Api.Controllers
                     LastDate = lastDate,
                     DaysAccrued = daysAccrued,
                     CalculatedInterest = calculatedInterest,
+                    OriginalCalculatedInterest = calculatedInterest,
                     NewPrincipal = newPrincipal,
                     NewInterest = newInterest,
                     PenalInterestRate = penalRate,
                     PenalDaysAccrued = penalDaysAccrued,
                     CurrentOverdueInterest = acc.OverdueInterestBalance,
                     CalculatedPenalInterest = calculatedPenalInterest,
+                    OriginalCalculatedPenalInterest = calculatedPenalInterest,
                     NewOverdueInterest = acc.OverdueInterestBalance + calculatedPenalInterest
                 });
             }
@@ -4544,8 +4551,29 @@ namespace Bhisi.Api.Controllers
             using var transaction = await _context.Database.BeginTransactionAsync();
             try
             {
+                var overrideMap = new Dictionary<int, LoanInterestOverrideItemDto>();
+                if (request.Items != null && request.Items.Count > 0)
+                {
+                    foreach (var item in request.Items)
+                    {
+                        if (item.CalculatedInterest < 0m || item.CalculatedPenalInterest < 0m)
+                        {
+                            await transaction.RollbackAsync();
+                            return BadRequest("व्याज रक्कम ऋण (Negative) असू शकत नाही.");
+                        }
+                        if (item.LoanAccountID > 0)
+                        {
+                            overrideMap[item.LoanAccountID] = item;
+                        }
+                    }
+                }
+
+                bool isSingleAccountRequest = request.LoanAccountID.HasValue && request.LoanAccountID.Value > 0;
+
                 var query = _context.LoanAccounts
+                    .Include(l => l.Customer)
                     .Include(l => l.Member)
+                        .ThenInclude(m => m!.Customer)
                     .Include(l => l.LoanRate)
                     .Where(l => l.BranchID == request.BranchID && l.Status == "Active" && l.PrincipalBalance > 0)
                     .Where(l => (l.LoanDisbursementDate.HasValue ? l.LoanDisbursementDate.Value.Date <= request.PostingDate.Date : l.OpeningDate.Date <= request.PostingDate.Date));
@@ -4555,9 +4583,20 @@ namespace Bhisi.Api.Controllers
                     query = query.Where(l => l.LoanRateID == request.LoanRateID.Value);
                 }
 
+                if (isSingleAccountRequest)
+                {
+                    query = query.Where(l => l.LoanAccountID == request.LoanAccountID!.Value);
+                }
+                else if (overrideMap.Count > 0)
+                {
+                    var overrideIds = overrideMap.Keys.ToList();
+                    query = query.Where(l => overrideIds.Contains(l.LoanAccountID));
+                }
+
                 var activeAccounts = await query.ToListAsync();
                 if (!activeAccounts.Any())
                 {
+                    await transaction.RollbackAsync();
                     return BadRequest("व्याजासाठी कोणतीही सक्रिय कर्ज खाती सापडली नाहीत.");
                 }
 
@@ -4578,10 +4617,12 @@ namespace Bhisi.Api.Controllers
                     if (debitLedgerId <= 0)
                     {
                         string missingName = shouldCapitalize ? "कर्ज मुद्दल खाते (Loan Ledger)" : "येणे व्याज खाते (Receivable Interest Ledger)";
+                        await transaction.RollbackAsync();
                         return BadRequest($"कर्ज योजना '{rate.LoanType}' ला {missingName} जोडलेले नाही. कृपया कर्ज दर पत्रकात लेजर जोडा.");
                     }
                     if (creditLedgerId <= 0)
                     {
+                        await transaction.RollbackAsync();
                         return BadRequest($"कर्ज योजना '{rate.LoanType}' ला कर्ज व्याज उत्पन्न खाते (Interest Ledger) जोडलेले नाही. कृपया कर्ज दर पत्रकात लेजर जोडा.");
                     }
                 }
@@ -4591,7 +4632,9 @@ namespace Bhisi.Api.Controllers
                 var schemeInterestTotals = new Dictionary<int, decimal>();
                 var schemePenalTotals = new Dictionary<int, decimal>();
                 var batchSnapshots = new List<Services.LoanInterestBatchAccountSnapshot>();
+                var manualOverrides = new List<string>();
                 int processedCount = 0;
+                LoanAccount? lastProcessedAccount = null;
 
                 Dictionary<int, List<LoanInstallmentSchedule>> schedulesByAccount = new();
                 if (request.IncludePenalInterest)
@@ -4613,20 +4656,46 @@ namespace Bhisi.Api.Controllers
                     var currentRate = acc.LoanRate ?? (schemeRates.TryGetValue(acc.LoanRateID, out var sr) ? sr : null);
                     decimal rate = currentRate?.InterestRate ?? acc.InterestRate;
                     decimal effectivePrincipal = GetEffectiveInterestBearingPrincipal(acc);
-                    decimal calculatedInterest = daysAccrued > 0
+                    decimal autoCalculatedInterest = daysAccrued > 0
                         ? Math.Round((effectivePrincipal * rate * daysAccrued) / 36500m, 2, MidpointRounding.AwayFromZero)
                         : 0m;
 
-                    decimal calculatedPenal = 0m;
+                    decimal autoCalculatedPenal = 0m;
                     if (request.IncludePenalInterest)
                     {
                         var accScheds = schedulesByAccount.TryGetValue(acc.LoanAccountID, out var foundScheds) && foundScheds.Any()
                             ? foundScheds
                             : Services.LoanScheduleGenerator.GenerateSchedules(acc, currentRate);
-                        calculatedPenal = Helpers.LoanPenalInterestHelper.ComputePenalSnapshot(acc, currentRate, accScheds, request.PostingDate).EstimatedAccruedPenalInterest;
+                        autoCalculatedPenal = Helpers.LoanPenalInterestHelper.ComputePenalSnapshot(acc, currentRate, accScheds, request.PostingDate).EstimatedAccruedPenalInterest;
                     }
 
-                    if (calculatedInterest <= 0 && calculatedPenal <= 0) continue;
+                    overrideMap.TryGetValue(acc.LoanAccountID, out var ov);
+                    decimal calculatedInterest = ov != null
+                        ? Math.Round(ov.CalculatedInterest, 2, MidpointRounding.AwayFromZero)
+                        : autoCalculatedInterest;
+                    decimal calculatedPenal = ov != null
+                        ? Math.Round(ov.CalculatedPenalInterest, 2, MidpointRounding.AwayFromZero)
+                        : autoCalculatedPenal;
+
+                    if (ov != null && (calculatedInterest != autoCalculatedInterest || calculatedPenal != autoCalculatedPenal))
+                    {
+                        string ovDetail = $"{acc.LoanAccountNo}: Reg {autoCalculatedInterest:N2}->{calculatedInterest:N2}";
+                        if (calculatedPenal != autoCalculatedPenal)
+                        {
+                            ovDetail += $", Penal {autoCalculatedPenal:N2}->{calculatedPenal:N2}";
+                        }
+                        manualOverrides.Add(ovDetail);
+                    }
+
+                    if (calculatedInterest <= 0 && calculatedPenal <= 0)
+                    {
+                        if (isSingleAccountRequest)
+                        {
+                            await transaction.RollbackAsync();
+                            return BadRequest("आकारणी व्याज किंवा दंड व्याज शून्यापेक्षा जास्त असणे आवश्यक आहे.");
+                        }
+                        continue;
+                    }
 
                     bool isSchemeCapitalize = currentRate?.InterestPostingType == "कर्जावर" || currentRate?.InterestPostingType?.Contains("कर्ज") == true;
                     bool shouldCapitalize = request.PostingMode == "ForceCapitalize" ? true : (request.PostingMode == "ForceSeparate" ? false : (request.CapitalizeToPrincipal ? true : isSchemeCapitalize));
@@ -4679,16 +4748,28 @@ namespace Bhisi.Api.Controllers
                             schemePenalTotals[acc.LoanRateID] = schemePenalTotals.GetValueOrDefault(acc.LoanRateID, 0m) + calculatedPenal;
                     }
                     processedCount++;
+                    lastProcessedAccount = acc;
                 }
 
                 if (totalBatchInterest <= 0 && totalBatchPenal <= 0)
                 {
+                    await transaction.RollbackAsync();
                     return Ok(new { message = "नमुद केलेल्या तारखेपर्यंत नवीन व्याज आकारणी झाली नाही.", processedCount = 0, totalInterest = 0 });
                 }
 
                 await _context.SaveChangesAsync();
 
                 // Accounting Voucher Posting (100% Dynamic Scheme-Wise Multi-Line Voucher)
+                bool isSinglePosted = processedCount == 1 && lastProcessedAccount != null;
+                LoanAccount? singlePostedAccount = isSinglePosted ? lastProcessedAccount : null;
+                string singleBorrowerName = singlePostedAccount == null
+                    ? string.Empty
+                    : (singlePostedAccount.Customer != null
+                        ? $"{singlePostedAccount.Customer.FirstName} {singlePostedAccount.Customer.LastName}".Trim()
+                        : (singlePostedAccount.Member?.Customer != null
+                            ? $"{singlePostedAccount.Member.Customer.FirstName} {singlePostedAccount.Member.Customer.LastName}".Trim()
+                            : "N/A"));
+
                 var branch = await _context.Branches.FindAsync(request.BranchID);
                 string branchCode = branch?.BranchCode ?? "HQ";
 
@@ -4702,13 +4783,23 @@ namespace Bhisi.Api.Controllers
                 int count = await Helpers.VoucherNumberHelper.NextSequenceAsync(_context, $"{branchCode}-JV-{fy}-", 5);
                 string voucherNo = $"{branchCode}-JV-{fy}-{count:D5}";
 
+                string modeTag = request.PostingMode == "ForceCapitalize"
+                    ? (isSinglePosted ? "[मुद्दलात]" : "[सर्व मुद्दलात]")
+                    : (request.PostingMode == "ForceSeparate"
+                        ? (isSinglePosted ? "[स्वतंत्र येणे व्याजात]" : "[सर्व स्वतंत्र येणे व्याजात]")
+                        : (isSinglePosted ? "[योजनेनुसार]" : "[योजनेनुसार स्वयंचलित]"));
+
+                string narration = isSinglePosted
+                    ? $"एकल कर्ज व्याज आकारणी: {singlePostedAccount!.LoanAccountNo} - {singleBorrowerName} ({request.PostingDate:dd/MM/yyyy}) {modeTag}{(totalBatchPenal > 0 ? $" [दंड व्याज: ₹{totalBatchPenal:N2}]" : "")}{(manualOverrides.Count > 0 ? " [संपादित]" : "")}"
+                    : $"बॅच कर्ज व्याज आकारणी (Loan Interest Run): {request.PostingDate:dd/MM/yyyy} - एकूण खाती: {processedCount} {modeTag}{(totalBatchPenal > 0 ? $" [दंड व्याज: ₹{totalBatchPenal:N2}]" : "")}{(manualOverrides.Count > 0 ? $" [{manualOverrides.Count} खाती संपादित]" : "")}";
+
                 var voucher = new Voucher
                 {
                     BranchID = request.BranchID,
                     VoucherNo = voucherNo,
                     VoucherDate = request.PostingDate,
                     VoucherType = "Journal",
-                    Narration = $"बॅच कर्ज व्याज आकारणी (Loan Interest Run): {request.PostingDate:dd/MM/yyyy} - एकूण खाती: {processedCount} {(request.PostingMode == "ForceCapitalize" ? "[सर्व मुद्दलात]" : (request.PostingMode == "ForceSeparate" ? "[सर्व स्वतंत्र येणे व्याजात]" : "[योजनेनुसार स्वयंचलित]"))}{(totalBatchPenal > 0 ? $" [दंड व्याज: ₹{totalBatchPenal:N2}]" : "")}",
+                    Narration = narration,
                     TotalAmount = totalBatchInterest + totalBatchPenal,
                     Status = "Pending",
                     ApprovedBy = null,
@@ -4739,8 +4830,24 @@ namespace Bhisi.Api.Controllers
                         int creditLedgerId = rate.InterestLedgerID ?? 0;
 
                         if (debitLedgerId <= 0 || creditLedgerId <= 0) { await transaction.RollbackAsync(); return BadRequest($"कर्ज योजना '{rate.LoanType}' साठी मुद्दल/येणे व्याज किंवा व्याज उत्पन्न जी.एल. लेजर जोडलेले नाही."); }
-                        _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = debitLedgerId, DrCr = "Dr", Amount = schemeTotal });
-                        _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = creditLedgerId, DrCr = "Cr", Amount = schemeTotal });
+                        _context.VoucherDetails.Add(new VoucherDetail
+                        {
+                            VoucherID = voucher.VoucherID,
+                            LedgerID = debitLedgerId,
+                            DrCr = "Dr",
+                            Amount = schemeTotal,
+                            CustomerID = isSinglePosted ? singlePostedAccount!.CustomerID : null,
+                            MemberID = isSinglePosted ? singlePostedAccount!.MemberID : null
+                        });
+                        _context.VoucherDetails.Add(new VoucherDetail
+                        {
+                            VoucherID = voucher.VoucherID,
+                            LedgerID = creditLedgerId,
+                            DrCr = "Cr",
+                            Amount = schemeTotal,
+                            CustomerID = isSinglePosted ? singlePostedAccount!.CustomerID : null,
+                            MemberID = isSinglePosted ? singlePostedAccount!.MemberID : null
+                        });
                     }
 
                     decimal schemePenalTotal = schemePenalTotals.GetValueOrDefault(group.Key, 0m);
@@ -4762,14 +4869,34 @@ namespace Bhisi.Api.Controllers
                             return BadRequest($"कर्ज योजना '{rate.LoanType}' साठी दंड / व्याज उत्पन्न खाते जोडलेले नाही.");
                         }
 
-                        _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = penalDebitLedgerId, DrCr = "Dr", Amount = schemePenalTotal });
-                        _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = penalCreditLedgerId, DrCr = "Cr", Amount = schemePenalTotal });
+                        _context.VoucherDetails.Add(new VoucherDetail
+                        {
+                            VoucherID = voucher.VoucherID,
+                            LedgerID = penalDebitLedgerId,
+                            DrCr = "Dr",
+                            Amount = schemePenalTotal,
+                            CustomerID = isSinglePosted ? singlePostedAccount!.CustomerID : null,
+                            MemberID = isSinglePosted ? singlePostedAccount!.MemberID : null
+                        });
+                        _context.VoucherDetails.Add(new VoucherDetail
+                        {
+                            VoucherID = voucher.VoucherID,
+                            LedgerID = penalCreditLedgerId,
+                            DrCr = "Cr",
+                            Amount = schemePenalTotal,
+                            CustomerID = isSinglePosted ? singlePostedAccount!.CustomerID : null,
+                            MemberID = isSinglePosted ? singlePostedAccount!.MemberID : null
+                        });
                     }
                 }
 
                 await _context.SaveChangesAsync();
 
-                // Audit Log
+                string overrideSummary = manualOverrides.Count > 0
+                    ? $" Overrides({manualOverrides.Count}): {string.Join("; ", manualOverrides.Take(20))}{(manualOverrides.Count > 20 ? "; ..." : "")}."
+                    : string.Empty;
+
+                // Keep Action = "LOAN_INTEREST_POSTING_BATCH" so VoucherRollbackAndDeleteService automatically rolls back both single & batch postings
                 _context.AuditLogs.Add(new AuditLog
                 {
                     UserID = 1,
@@ -4778,7 +4905,7 @@ namespace Bhisi.Api.Controllers
                     EntityName = "LoanAccount",
                     Timestamp = DateTime.Now,
                     EntityID = voucher.VoucherNo,
-                    Details = $"Batch Loan Interest Posted: ₹{totalBatchInterest:N2} (Penal: ₹{totalBatchPenal:N2}) across {processedCount} accounts on {request.PostingDate:dd/MM/yyyy}. Mode: {request.PostingMode} {Services.VoucherRollbackAndDeleteService.BatchSnapshotPrefix}{System.Text.Json.JsonSerializer.Serialize(batchSnapshots)}]"
+                    Details = $"{(isSinglePosted ? $"Single Loan Interest Posted ({singlePostedAccount!.LoanAccountNo})" : "Batch Loan Interest Posted")}: ₹{totalBatchInterest:N2} (Penal: ₹{totalBatchPenal:N2}) across {processedCount} account(s) on {request.PostingDate:dd/MM/yyyy}. Mode: {request.PostingMode}.{overrideSummary} {Services.VoucherRollbackAndDeleteService.BatchSnapshotPrefix}{System.Text.Json.JsonSerializer.Serialize(batchSnapshots)}]"
                 });
                 await Helpers.VoucherBalanceHelper.EnsureBalancedInContextAsync(_context, voucher.VoucherID, voucher.VoucherNo);
                 _context.AuditLogs.Add(new AuditLog { UserID = 1, Username = "System", Action = "LOAN_INTEREST_BALANCE_VERIFIED", EntityName = "Voucher", EntityID = voucher.VoucherNo, Timestamp = DateTime.Now,
@@ -4787,12 +4914,17 @@ namespace Bhisi.Api.Controllers
                 await _context.SaveChangesAsync();
                 await transaction.CommitAsync();
 
+                string successMessage = isSinglePosted
+                    ? $"खाते {singlePostedAccount!.LoanAccountNo} ({singleBorrowerName}) साठी ₹{(totalBatchInterest + totalBatchPenal):N2} व्याज आकारणी यशस्वीरित्या पोस्ट झाली!{(totalBatchPenal > 0 ? $" (दंड व्याज: ₹{totalBatchPenal:N2})" : "")}"
+                    : $"एकूण {processedCount} कर्ज खात्यांवर ₹{(totalBatchInterest + totalBatchPenal):N2} व्याज आकारणी यशस्वीरित्या पोस्ट झाली!{(totalBatchPenal > 0 ? $" (दंड व्याज: ₹{totalBatchPenal:N2})" : "")}";
+
                 return Ok(new
                 {
-                    message = $"एकूण {processedCount} कर्ज खात्यांवर ₹{(totalBatchInterest + totalBatchPenal):N2} व्याज आकारणी यशस्वीरित्या पोस्ट झाली!{(totalBatchPenal > 0 ? $" (दंड व्याज: ₹{totalBatchPenal:N2})" : "")}",
+                    message = successMessage,
                     processedCount,
                     totalBatchInterest,
                     totalBatchPenal,
+                    voucherID = voucher.VoucherID,
                     voucherNo = voucherNo
                 });
             }
@@ -4804,15 +4936,24 @@ namespace Bhisi.Api.Controllers
         }
     }
 
+    public class LoanInterestOverrideItemDto
+    {
+        public int LoanAccountID { get; set; }
+        public decimal CalculatedInterest { get; set; }
+        public decimal CalculatedPenalInterest { get; set; }
+    }
+
     public class LoanInterestPostingRequestDto
     {
         public int BranchID { get; set; } = 1;
         public int? LoanRateID { get; set; }
+        public int? LoanAccountID { get; set; }
         public DateTime PostingDate { get; set; } = DateTime.Today;
         public bool CapitalizeToPrincipal { get; set; } = false;
         public string PostingMode { get; set; } = "SchemeDefault"; // SchemeDefault, ForceCapitalize, ForceSeparate
         public bool IncludePenalInterest { get; set; } = false;
         public string? Remarks { get; set; }
+        public List<LoanInterestOverrideItemDto>? Items { get; set; }
     }
 
     public class LoanInterestPostingItemDto
@@ -4832,12 +4973,14 @@ namespace Bhisi.Api.Controllers
         public DateTime LastDate { get; set; }
         public int DaysAccrued { get; set; }
         public decimal CalculatedInterest { get; set; }
+        public decimal OriginalCalculatedInterest { get; set; }
         public decimal NewPrincipal { get; set; }
         public decimal NewInterest { get; set; }
         public decimal PenalInterestRate { get; set; }
         public int PenalDaysAccrued { get; set; }
         public decimal CurrentOverdueInterest { get; set; }
         public decimal CalculatedPenalInterest { get; set; }
+        public decimal OriginalCalculatedPenalInterest { get; set; }
         public decimal NewOverdueInterest { get; set; }
     }
 

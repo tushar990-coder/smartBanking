@@ -7133,7 +7133,7 @@ namespace Bhisi.Api.Controllers
 
         // PUT: api/FdAccounts/5
         [HttpPut("{id}")]
-        [Authorize(Roles = "Admin,SuperAdmin,Manager")]
+        [Authorize]
         public async Task<IActionResult> PutFdAccount(int id, FdAccount account)
         {
             if (id != account.FdAccountID)
@@ -7145,6 +7145,36 @@ namespace Bhisi.Api.Controllers
             if (existing == null)
             {
                 return NotFound("मुदत ठेव खाते सापडले नाही.");
+            }
+
+            bool isOpeningBalanceAccount = existing.IsLegacyAccount || existing.IsOpeningBalance;
+            bool isManagerOrAdmin = User.IsManagerOrAdmin();
+
+            if (!isOpeningBalanceAccount && !isManagerOrAdmin)
+            {
+                return Forbid();
+            }
+
+            if (isOpeningBalanceAccount && !isManagerOrAdmin)
+            {
+                string? obLockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+                if (obLockError != null)
+                {
+                    return Conflict(new { message = obLockError });
+                }
+            }
+
+            if (!User.IsHeadOfficeAdmin())
+            {
+                int userBranchId = User.GetOperatingBranchId();
+                if (userBranchId > 0 && existing.BranchID != userBranchId)
+                {
+                    return Forbid();
+                }
+                if (userBranchId > 0)
+                {
+                    account.BranchID = userBranchId;
+                }
             }
 
             if (string.Equals(existing.Status, "Closed", StringComparison.OrdinalIgnoreCase) ||

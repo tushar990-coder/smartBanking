@@ -114,8 +114,10 @@ namespace Bhisi.Api.Services
             if (n <= 0)
             {
                 int duration = request.DurationMonths > 0 ? request.DurationMonths : (loanRate.DurationMonths ?? 12);
+                duration = Math.Clamp(duration, 1, 600);
                 n = isWeekly ? Math.Max(1, (int)Math.Round(duration * 4.33)) : Math.Max(1, duration / (stepMonths > 0 ? stepMonths : 1));
             }
+            n = Math.Clamp(n, 1, isWeekly ? 2600 : 1200);
 
             decimal r = isWeekly
                 ? (ratePerYear / 100m) / 52m
@@ -125,7 +127,7 @@ namespace Bhisi.Api.Services
             DateTime disbursementDate = request.LoanDisbursementDate != default ? request.LoanDisbursementDate.Date : DateTime.Today;
             DateTime currentDueDate = request.FirstInstallmentDate.HasValue && request.FirstInstallmentDate.Value != default
                 ? request.FirstInstallmentDate.Value.Date
-                : (isWeekly ? disbursementDate.AddDays(7) : disbursementDate.AddMonths(stepMonths));
+                : (isWeekly ? SafeAddDays(disbursementDate, 7) : SafeAddMonths(disbursementDate, stepMonths));
 
             if (mode == LoanScheduleCalculationMode.InterestOnlyBullet)
             {
@@ -157,13 +159,13 @@ namespace Bhisi.Api.Services
                     });
 
                     prevDueDate = currentDueDate;
-                    currentDueDate = isWeekly ? currentDueDate.AddDays(7) : currentDueDate.AddMonths(stepMonths);
+                    currentDueDate = isWeekly ? SafeAddDays(currentDueDate, 7) : SafeAddMonths(currentDueDate, stepMonths);
                 }
             }
             else if (mode == LoanScheduleCalculationMode.Flat)
             {
                 int totalMonths = request.DurationMonths > 0
-                    ? request.DurationMonths
+                    ? Math.Clamp(request.DurationMonths, 1, 600)
                     : (isWeekly ? (int)Math.Max(1, Math.Ceiling(n / 4.33)) : n * stepMonths);
                 decimal totalInterest = Math.Round((P * ratePerYear * ((decimal)totalMonths / 12m)) / 100m, 0, MidpointRounding.AwayFromZero);
                 decimal totalAmount = P + totalInterest;
@@ -220,7 +222,7 @@ namespace Bhisi.Api.Services
                     if (bal <= 0m) break;
 
                     prevDueDate = currentDueDate;
-                    currentDueDate = isWeekly ? currentDueDate.AddDays(7) : currentDueDate.AddMonths(stepMonths);
+                    currentDueDate = isWeekly ? SafeAddDays(currentDueDate, 7) : SafeAddMonths(currentDueDate, stepMonths);
                 }
             }
             else if (mode == LoanScheduleCalculationMode.ReducingEqualPrincipal)
@@ -262,7 +264,7 @@ namespace Bhisi.Api.Services
                     if (bal <= 0m) break;
 
                     prevDueDate = currentDueDate;
-                    currentDueDate = isWeekly ? currentDueDate.AddDays(7) : currentDueDate.AddMonths(stepMonths);
+                    currentDueDate = isWeekly ? SafeAddDays(currentDueDate, 7) : SafeAddMonths(currentDueDate, stepMonths);
                 }
             }
             else
@@ -325,11 +327,31 @@ namespace Bhisi.Api.Services
                     if (bal <= 0m) break;
 
                     prevDueDate = currentDueDate;
-                    currentDueDate = isWeekly ? currentDueDate.AddDays(7) : currentDueDate.AddMonths(stepMonths);
+                    currentDueDate = isWeekly ? SafeAddDays(currentDueDate, 7) : SafeAddMonths(currentDueDate, stepMonths);
                 }
             }
 
             return scheduleList;
+        }
+
+        private static DateTime SafeAddMonths(DateTime date, int months)
+        {
+            if (months == 0) return date;
+            int minYear = DateTime.MinValue.Year;
+            int maxYear = DateTime.MaxValue.Year;
+            int maxAdd = ((maxYear - date.Year) * 12) + (12 - date.Month);
+            int minAdd = -(((date.Year - minYear) * 12) + (date.Month - 1));
+            int clamped = Math.Clamp(months, minAdd, maxAdd);
+            return date.AddMonths(clamped);
+        }
+
+        private static DateTime SafeAddDays(DateTime date, int days)
+        {
+            if (days == 0) return date;
+            double maxDays = (DateTime.MaxValue - date).TotalDays;
+            double minDays = (DateTime.MinValue - date).TotalDays;
+            int clamped = (int)Math.Clamp((double)days, Math.Ceiling(minDays), Math.Floor(maxDays));
+            return date.AddDays(clamped);
         }
 
         /// <summary>

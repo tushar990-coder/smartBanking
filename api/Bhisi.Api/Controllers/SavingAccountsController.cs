@@ -2152,6 +2152,15 @@ namespace Bhisi.Api.Controllers
                 return NotFound(new { message = "खाते सापडले नाही." });
             }
 
+            if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+            {
+                int callerBranchId = User.GetOperatingBranchId();
+                if (callerBranchId > 0 && savingAccount.BranchID != callerBranchId)
+                {
+                    return Forbid();
+                }
+            }
+
             if (savingAccount.IsLegacyAccount)
             {
                 string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);

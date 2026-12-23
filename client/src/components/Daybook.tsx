@@ -326,26 +326,154 @@ export default function Daybook({ initialVoucherStatus }: DaybookProps = {}) {
     return `${d}/${m}/${y}`;
   };
 
+  const buildQuestPdfPayload = () => {
+    const addressLine = [
+      sansthaDetail?.address || address || '',
+      sansthaDetail?.village ? `मु. ${sansthaDetail.village},` : '',
+      sansthaDetail?.taluka ? `ता. ${sansthaDetail.taluka},` : '',
+      sansthaDetail?.district ? `जि. ${sansthaDetail.district}` : '',
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .trim();
+
+    return {
+      format: paperFormat === 'legal' ? 'Legal' : 'A4',
+      orientation: paperOrientation,
+      voucherStatus,
+      reportViewType,
+      sansthaName: sansthaDetail?.sansthaName || sansthaName || 'सहकारी पतसंस्था मर्यादित',
+      addressLine,
+      registrationNo: sansthaDetail?.registrationNo || registrationNo || '-',
+      registrationDate: sansthaDetail?.registrationDate ? formatDate(sansthaDetail.registrationDate) : '-',
+      branchName: getBranchName(),
+      pages: pages.map((p) => ({
+        date: p.date,
+        openingBalance: p.data.openingBalance,
+        closingBalance: p.data.closingBalance,
+        totalReceiptsCash: p.data.totalReceiptsCash,
+        totalReceiptsTransfer: p.data.totalReceiptsTransfer,
+        totalPaymentsCash: p.data.totalPaymentsCash,
+        totalPaymentsTransfer: p.data.totalPaymentsTransfer,
+        receipts: p.data.receipts.map((g) => ({
+          ledgerId: g.ledgerId,
+          ledgerName: g.ledgerName,
+          totalCash: g.totalCash,
+          totalTransfer: g.totalTransfer,
+          entries: g.entries.map((e) => ({
+            voucherNo: e.voucherNo,
+            narration: e.narration,
+            cashAmount: e.cashAmount,
+            transferAmount: e.transferAmount,
+            status: e.status,
+            isCrossBranch: Boolean(e.isCrossBranch),
+          })),
+        })),
+        payments: p.data.payments.map((g) => ({
+          ledgerId: g.ledgerId,
+          ledgerName: g.ledgerName,
+          totalCash: g.totalCash,
+          totalTransfer: g.totalTransfer,
+          entries: g.entries.map((e) => ({
+            voucherNo: e.voucherNo,
+            narration: e.narration,
+            cashAmount: e.cashAmount,
+            transferAmount: e.transferAmount,
+            status: e.status,
+            isCrossBranch: Boolean(e.isCrossBranch),
+          })),
+        })),
+      })),
+    };
+  };
+
+  const fetchQuestPdfBlob = async (): Promise<Blob> => {
+    const token =
+      localStorage.getItem('token') ||
+      localStorage.getItem('authToken') ||
+      sessionStorage.getItem('token') ||
+      '';
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+
+    const response = await fetch('/api/ReportPdf/Daybook', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(buildQuestPdfPayload()),
+    });
+
+    if (!response.ok) {
+      let msg = `QuestPDF error (${response.status})`;
+      try {
+        const errJson = await response.json();
+        if (errJson?.message) msg = errJson.message;
+      } catch {}
+      throw new Error(msg);
+    }
+
+    return await response.blob();
+  };
+
   const handleDownloadPdf = async () => {
-    if (!pagesAreaRef.current) return;
+    if (pages.length === 0) return;
     setDownloadingPdf(true);
     setPdfProgressText('PDF...');
 
     const pdfPrefix = voucherStatus === 'pending' ? 'Draft_Daybook' : voucherStatus === 'all' ? 'Combined_Daybook' : 'Daybook';
-    const filename = `${pdfPrefix}_Report_${fromDate}_to_${toDate}.pdf`;
+    const orientTag = paperOrientation === 'portrait' ? 'Portrait' : 'Landscape';
+    const filename = `${pdfPrefix}_${paperShortLabel}_${orientTag}_${fromDate}_to_${toDate}.pdf`;
 
     try {
-      await exportDaybookPagesToPdf({
-        container: pagesAreaRef.current,
-        filename,
-        format: paperFormat,
-        orientation: paperOrientation,
-        onProgress: (current, total) => {
-          setPdfProgressText(total > 1 ? `PDF (${current}/${total})...` : 'PDF...');
+      const blob = await fetchQuestPdfBlob();
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+    } catch (serverErr) {
+      console.warn('QuestPDF server PDF unavailable, falling back to browser PDF:', serverErr);
+      if (pagesAreaRef.current) {
+        try {
+          await exportDaybookPagesToPdf({
+            container: pagesAreaRef.current,
+            filename,
+            format: paperFormat,
+            orientation: paperOrientation,
+            onProgress: (current, total) => {
+              setPdfProgressText(total > 1 ? `PDF (${current}/${total})...` : 'PDF...');
+            }
+          });
+        } catch (err) {
+          console.error('PDF generation error:', err);
+          handlePrint();
         }
-      });
+      }
+    } finally {
+      setDownloadingPdf(false);
+      setPdfProgressText('');
+    }
+  };
+
+  const handlePrintQuestPdf = async () => {
+    if (pages.length === 0) return;
+    setDownloadingPdf(true);
+    setPdfProgressText('प्रिंट PDF...');
+    try {
+      const blob = await fetchQuestPdfBlob();
+      const blobUrl = URL.createObjectURL(blob);
+      const opened = window.open(blobUrl, '_blank', 'noopener,noreferrer');
+      if (!opened) {
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.target = '_blank';
+        a.click();
+      }
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 120000);
     } catch (err) {
-      console.error('PDF generation error:', err);
+      console.warn('QuestPDF print preview failed, falling back to browser print:', err);
       handlePrint();
     } finally {
       setDownloadingPdf(false);
@@ -560,16 +688,25 @@ export default function Daybook({ initialVoucherStatus }: DaybookProps = {}) {
               onClick={handleDownloadPdf}
               disabled={pages.length === 0 || downloadingPdf}
               className={`h-6 bg-rose-600 hover:bg-rose-700 text-white px-2 py-0.5 rounded-sm text-[11px] font-semibold shadow-2xs transition-colors flex items-center gap-1 cursor-pointer ${(pages.length === 0 || downloadingPdf) ? 'opacity-50 cursor-not-allowed' : ''}`}
-              title={`${paperTitleLabel} PDF डाउनलोड करा`}
+              title={`${paperTitleLabel} QuestPDF Vector PDF डाउनलोड करा`}
             >
               <span>{downloadingPdf ? (pdfProgressText || 'PDF...') : 'PDF'}</span>
+            </button>
+
+            <button
+              onClick={handlePrintQuestPdf}
+              disabled={pages.length === 0 || downloadingPdf}
+              className={`h-6 bg-indigo-700 hover:bg-indigo-800 text-white px-2 py-0.5 rounded-sm text-[11px] font-semibold shadow-2xs transition-colors flex items-center gap-1 cursor-pointer ${(pages.length === 0 || downloadingPdf) ? 'opacity-50 cursor-not-allowed' : ''}`}
+              title={`${paperTitleLabel} QuestPDF Vector प्रिंट प्रीव्ह्यू नवीन टॅबमध्ये उघडा`}
+            >
+              <span>प्रिंट PDF</span>
             </button>
 
             <button
               onClick={handlePrint}
               disabled={pages.length === 0}
               className={`h-6 bg-slate-800 hover:bg-slate-900 text-white px-2 py-0.5 rounded-sm text-[11px] font-semibold shadow-2xs transition-colors flex items-center gap-1 cursor-pointer ${pages.length === 0 ? 'opacity-50 cursor-not-allowed' : ''}`}
-              title={`${paperTitleLabel} प्रिंट काढा`}
+              title={`${paperTitleLabel} ब्राउझर प्रिंट काढा`}
             >
               <span>प्रिंट ({paperShortLabel})</span>
             </button>

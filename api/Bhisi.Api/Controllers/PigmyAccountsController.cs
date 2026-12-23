@@ -2321,6 +2321,15 @@ namespace Bhisi.Api.Controllers
                 return NotFound(new { message = "पिग्मी खाते सापडले नाही." });
             }
 
+            if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+            {
+                int callerBranchId = User.GetOperatingBranchId();
+                if (callerBranchId > 0 && pigmyAccount.BranchID != callerBranchId)
+                {
+                    return Forbid();
+                }
+            }
+
             bool hasOpeningRecord = await _context.PigmyOpeningBalances.AsNoTracking().AnyAsync(o => o.PigmyAccountID == id);
             if (hasOpeningRecord)
             {

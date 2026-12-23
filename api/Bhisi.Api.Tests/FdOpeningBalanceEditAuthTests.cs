@@ -214,5 +214,102 @@ namespace Bhisi.Api.Tests
             var res = await ctrl.PutFdAccount(2738, CloneForEdit(existing));
             Assert.IsType<ConflictObjectResult>(res);
         }
+
+        [Fact]
+        public async Task Clerk_CanDelete_OwnBranch_OpeningBalanceFd_WhenUnlocked()
+        {
+            using var db = GetInMemoryDbContext(nameof(Clerk_CanDelete_OwnBranch_OpeningBalanceFd_WhenUnlocked));
+            await SeedBaseAsync(db, isObLocked: false);
+            var ctrl = new FdAccountsController(db) { ControllerContext = BuildUserContext("Clerk", branchId: 2) };
+
+            var res = await ctrl.DeleteFdAccount(2738);
+            Assert.True(res is OkObjectResult || res is NoContentResult, $"Expected Ok or NoContent, got {res.GetType().Name}");
+            Assert.Null(await db.FdAccounts.FindAsync(2738));
+        }
+
+        [Fact]
+        public async Task Clerk_CannotDelete_NonOpeningBalanceRegularFd_ReturnsForbid()
+        {
+            using var db = GetInMemoryDbContext(nameof(Clerk_CannotDelete_NonOpeningBalanceRegularFd_ReturnsForbid));
+            await SeedBaseAsync(db, isObLocked: false);
+            var ctrl = new FdAccountsController(db) { ControllerContext = BuildUserContext("Clerk", branchId: 2) };
+
+            var res = await ctrl.DeleteFdAccount(2739);
+            Assert.IsType<ForbidResult>(res);
+            Assert.NotNull(await db.FdAccounts.FindAsync(2739));
+        }
+
+        [Fact]
+        public async Task Clerk_CannotDelete_OtherBranch_OpeningBalanceFd_ReturnsForbid()
+        {
+            using var db = GetInMemoryDbContext(nameof(Clerk_CannotDelete_OtherBranch_OpeningBalanceFd_ReturnsForbid));
+            await SeedBaseAsync(db, isObLocked: false);
+            var ctrl = new FdAccountsController(db) { ControllerContext = BuildUserContext("Clerk", branchId: 2) };
+
+            var res = await ctrl.DeleteFdAccount(2740);
+            Assert.IsType<ForbidResult>(res);
+            Assert.NotNull(await db.FdAccounts.FindAsync(2740));
+        }
+
+        [Fact]
+        public async Task Clerk_CannotDelete_OpeningBalanceFd_WhenLocked_ReturnsConflict()
+        {
+            using var db = GetInMemoryDbContext(nameof(Clerk_CannotDelete_OpeningBalanceFd_WhenLocked_ReturnsConflict));
+            await SeedBaseAsync(db, isObLocked: true);
+            var ctrl = new FdAccountsController(db) { ControllerContext = BuildUserContext("Clerk", branchId: 2) };
+
+            var res = await ctrl.DeleteFdAccount(2738);
+            Assert.IsType<ConflictObjectResult>(res);
+            Assert.NotNull(await db.FdAccounts.FindAsync(2738));
+        }
+
+        [Fact]
+        public async Task Clerk_CanBulkDeleteLegacy_OwnBranch_OpeningBalanceFd_WhenUnlocked()
+        {
+            using var db = GetInMemoryDbContext(nameof(Clerk_CanBulkDeleteLegacy_OwnBranch_OpeningBalanceFd_WhenUnlocked));
+            await SeedBaseAsync(db, isObLocked: false);
+            var ctrl = new FdAccountsController(db) { ControllerContext = BuildUserContext("Clerk", branchId: 2) };
+
+            var res = await ctrl.BulkDeleteLegacyFdAccounts(new BulkDeleteLegacyFdRequest { FdAccountIds = new List<int> { 2738 } });
+            Assert.IsType<OkObjectResult>(res);
+            Assert.Null(await db.FdAccounts.FindAsync(2738));
+        }
+
+        [Fact]
+        public async Task Clerk_CannotBulkDeleteLegacy_NonOpeningBalanceFd_ReturnsForbid()
+        {
+            using var db = GetInMemoryDbContext(nameof(Clerk_CannotBulkDeleteLegacy_NonOpeningBalanceFd_ReturnsForbid));
+            await SeedBaseAsync(db, isObLocked: false);
+            var ctrl = new FdAccountsController(db) { ControllerContext = BuildUserContext("Clerk", branchId: 2) };
+
+            var res = await ctrl.BulkDeleteLegacyFdAccounts(new BulkDeleteLegacyFdRequest { FdAccountIds = new List<int> { 2739 } });
+            Assert.IsType<ForbidResult>(res);
+            Assert.NotNull(await db.FdAccounts.FindAsync(2739));
+        }
+
+        [Fact]
+        public async Task Clerk_CannotBulkDeleteLegacy_OtherBranch_OpeningBalanceFd_Returns403()
+        {
+            using var db = GetInMemoryDbContext(nameof(Clerk_CannotBulkDeleteLegacy_OtherBranch_OpeningBalanceFd_Returns403));
+            await SeedBaseAsync(db, isObLocked: false);
+            var ctrl = new FdAccountsController(db) { ControllerContext = BuildUserContext("Clerk", branchId: 2) };
+
+            var res = await ctrl.BulkDeleteLegacyFdAccounts(new BulkDeleteLegacyFdRequest { FdAccountIds = new List<int> { 2740 } });
+            var status = Assert.IsType<ObjectResult>(res);
+            Assert.Equal(403, status.StatusCode);
+            Assert.NotNull(await db.FdAccounts.FindAsync(2740));
+        }
+
+        [Fact]
+        public async Task Clerk_CannotBulkDeleteLegacy_WhenLocked_ReturnsConflict()
+        {
+            using var db = GetInMemoryDbContext(nameof(Clerk_CannotBulkDeleteLegacy_WhenLocked_ReturnsConflict));
+            await SeedBaseAsync(db, isObLocked: true);
+            var ctrl = new FdAccountsController(db) { ControllerContext = BuildUserContext("Clerk", branchId: 2) };
+
+            var res = await ctrl.BulkDeleteLegacyFdAccounts(new BulkDeleteLegacyFdRequest { FdAccountIds = new List<int> { 2738 } });
+            Assert.IsType<ConflictObjectResult>(res);
+            Assert.NotNull(await db.FdAccounts.FindAsync(2738));
+        }
     }
 }

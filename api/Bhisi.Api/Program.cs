@@ -63,6 +63,7 @@ try
     builder.Services.AddEndpointsApiExplorer();
     builder.Services.AddSwaggerGen();
     builder.Services.AddMemoryCache();
+    Bhisi.Api.Services.QuestPdfFontHelper.EnsureInitialized();
     builder.Services.AddResponseCompression(options =>
     {
         options.EnableForHttps = true;

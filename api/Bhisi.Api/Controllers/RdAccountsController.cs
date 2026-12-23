@@ -1698,6 +1698,15 @@ namespace Bhisi.Api.Controllers
                 return NotFound(new { message = "आरडी खाते सापडले नाही." });
             }
 
+            if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+            {
+                int callerBranchId = User.GetOperatingBranchId();
+                if (callerBranchId > 0 && account.BranchID != callerBranchId)
+                {
+                    return Forbid();
+                }
+            }
+
             if (account.IsLegacyAccount)
             {
                 string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);

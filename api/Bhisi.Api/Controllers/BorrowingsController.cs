@@ -1280,7 +1280,7 @@ namespace Bhisi.Api.Controllers
         }
 
         [HttpDelete("accounts/{id}")]
-        [Authorize(Roles = "Admin,SuperAdmin,Super Admin,SystemAdmin,HeadOffice,HO_Manager,HO Manager,GeneralManager,CEO,Chairman,Manager,BranchManager,Branch_Manager")]
+        [Authorize]
         public async Task<ActionResult<object>> DeleteSanctionedBorrowingAccount(int id)
         {
             var borrowing = await _context.SansthaBorrowings
@@ -1291,6 +1291,9 @@ namespace Bhisi.Api.Controllers
                 .FirstOrDefaultAsync(b => b.BorrowingID == id);
 
             if (borrowing == null) return NotFound("बाह्य कर्ज खाते सापडले नाही.");
+
+            if (User?.Identity?.IsAuthenticated == true && !borrowing.IsOpeningBalance && !User.IsManagerOrAdmin())
+                return Forbid();
 
             int? userBranch = User.ResolveOptionalBranchId(null);
             if (userBranch.HasValue && userBranch.Value > 0 && borrowing.BranchID != userBranch.Value)

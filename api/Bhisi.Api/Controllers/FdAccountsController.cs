@@ -1459,7 +1459,7 @@ namespace Bhisi.Api.Controllers
 
         // DELETE: api/FdAccounts/5
         [HttpDelete("{id}")]
-        [Authorize(Roles = "Admin,SuperAdmin,Manager,HeadOffice")]
+        [Authorize]
         public async Task<IActionResult> DeleteFdAccount(int id, [FromQuery] bool force = false)
         {
             using var transaction = await _context.Database.BeginTransactionAsync();
@@ -1474,7 +1474,24 @@ namespace Bhisi.Api.Controllers
                     return NotFound(new { message = "मुदत ठेव खाते सापडले नाही." });
                 }
 
-                if (account.IsLegacyAccount)
+                bool isObFd = account.IsLegacyAccount || account.IsOpeningBalance;
+                if (User?.Identity?.IsAuthenticated == true)
+                {
+                    if (!isObFd && !User.IsManagerOrAdmin())
+                    {
+                        return Forbid();
+                    }
+                    if (!User.IsHeadOfficeAdmin())
+                    {
+                        int callerBranchId = User.GetOperatingBranchId();
+                        if (callerBranchId > 0 && account.BranchID != callerBranchId)
+                        {
+                            return Forbid();
+                        }
+                    }
+                }
+
+                if (isObFd)
                 {
                     string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
                     if (lockError != null)
@@ -3178,7 +3195,7 @@ namespace Bhisi.Api.Controllers
 
         // POST: api/FdAccounts/BulkDeleteLegacy (Multi-Select Safe Bulk Delete for Migrated FD Opening Balances)
         [HttpPost("BulkDeleteLegacy")]
-        [Authorize(Roles = "Admin,SuperAdmin,Super Admin,SystemAdmin,Manager,BranchManager,Branch_Manager,HeadOffice,HO_Manager,HO Manager")]
+        [Authorize]
         public async Task<IActionResult> BulkDeleteLegacyFdAccounts([FromBody] BulkDeleteLegacyFdRequest request)
         {
             string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
@@ -3201,6 +3218,12 @@ namespace Bhisi.Api.Controllers
             if (accounts.Count == 0)
             {
                 return NotFound(new { message = "निवडलेली मुदत ठेव खाती सापडली नाहीत." });
+            }
+
+            if (User?.Identity?.IsAuthenticated == true && !User.IsManagerOrAdmin() &&
+                accounts.Any(a => !a.IsLegacyAccount && !a.IsOpeningBalance))
+            {
+                return Forbid();
             }
 
             if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())

@@ -2186,6 +2186,8 @@ namespace Bhisi.Api.Controllers
                     .ToDictionary(g => g.Key, g => g.First())
                 : new Dictionary<int, Member>();
 
+            int currentRowIndex = 0;
+            string currentLegacyNo = "";
             IDbContextTransaction? transaction = _context.Database.IsRelational()
                 ? await _context.Database.BeginTransactionAsync()
                 : null;
@@ -2200,6 +2202,8 @@ namespace Bhisi.Api.Controllers
 
                 foreach (var dto in request.Items)
                 {
+                    currentRowIndex++;
+                    currentLegacyNo = (dto.LegacyAccountNumber ?? "").Trim();
                     loanRateMap.TryGetValue(dto.LoanRateID, out var loanRate);
 
                     Customer? customer = null;
@@ -2226,7 +2230,7 @@ namespace Bhisi.Api.Controllers
                         ? Math.Round(dto.PurePrincipalBalance, 2, MidpointRounding.AwayFromZero)
                         : Math.Round(dto.PrincipalBalance, 2, MidpointRounding.AwayFromZero);
                     DateTime effectiveDisbDate = (dto.LoanDisbursementDate ?? dto.OpeningDate).Date;
-                    DateTime? effectiveMaturityDate = dto.MaturityDate ?? (dto.DurationMonths > 0 ? effectiveDisbDate.AddMonths(dto.DurationMonths) : null);
+                    DateTime? effectiveMaturityDate = dto.MaturityDate ?? (dto.DurationMonths > 0 ? SafeAddMonths(effectiveDisbDate, dto.DurationMonths) : null);
 
                     var loanAccount = new LoanAccount
                     {
@@ -2458,7 +2462,10 @@ namespace Bhisi.Api.Controllers
             catch (Exception ex)
             {
                 if (transaction != null) await transaction.RollbackAsync();
-                return StatusCode(500, new { message = "एक्सेल बल्क इम्पोर्ट सेव्ह करताना त्रुटी आली: " + ex.Message });
+                string rowCtx = currentRowIndex > 0
+                    ? $" (ओळ क्र. {currentRowIndex}{(string.IsNullOrEmpty(currentLegacyNo) ? "" : $", जुना क्र.: {currentLegacyNo}")})"
+                    : "";
+                return StatusCode(500, new { message = $"एक्सेल बल्क इम्पोर्ट सेव्ह करताना त्रुटी आली{rowCtx}: {ex.Message}" });
             }
             finally
             {
@@ -3187,6 +3194,15 @@ namespace Bhisi.Api.Controllers
             return (userId, username, ipAddress);
         }
 
+        private static DateTime SafeAddMonths(DateTime date, int months)
+        {
+            if (months == 0) return date;
+            int maxAdd = ((DateTime.MaxValue.Year - date.Year) * 12) + (12 - date.Month);
+            int minAdd = -(((date.Year - DateTime.MinValue.Year) * 12) + (date.Month - 1));
+            int clamped = Math.Clamp(months, minAdd, maxAdd);
+            return date.AddMonths(clamped);
+        }
+
         private async Task<string?> ValidateOpeningBalanceDtoAsync(LoanOpeningBalanceDto dto)
         {
             // 1. Basic entity references
@@ -3252,6 +3268,27 @@ namespace Bhisi.Api.Controllers
 
             if (dto.DurationMonths <= 0)
                 return "कर्ज कालावधी (Duration Months) ० पेक्षा जास्त असणे आवश्यक आहे.";
+
+            if (dto.DurationMonths > 600)
+                return $"कर्ज कालावधी ({dto.DurationMonths} महिने) अवैध आहे. कृपया १ ते ६०० महिन्यांदरम्यान वैध कालावधी द्या.";
+
+            if (dto.NoOfInstallments < 0 || dto.NoOfInstallments > 1200)
+                return $"हप्त्यांची संख्या ({dto.NoOfInstallments}) अवैध आहे. कृपया ० ते १२०० दरम्यान वैध संख्या द्या.";
+
+            if (dto.OpeningDate.Year < 1900 || dto.OpeningDate.Year > 2100)
+                return $"आरंभिक शिल्लक दिनांक वर्ष ({dto.OpeningDate.Year}) अवैध आहे (1900–2100 दरम्यान असावे).";
+
+            if (dto.LoanDisbursementDate.HasValue && (dto.LoanDisbursementDate.Value.Year < 1900 || dto.LoanDisbursementDate.Value.Year > 2100))
+                return $"कर्ज वाटप दिनांक वर्ष ({dto.LoanDisbursementDate.Value.Year}) अवैध आहे (1900–2100 दरम्यान असावे).";
+
+            if (dto.FirstInstallmentDate.HasValue && (dto.FirstInstallmentDate.Value.Year < 1900 || dto.FirstInstallmentDate.Value.Year > 2100))
+                return $"पहिला हप्ता दिनांक वर्ष ({dto.FirstInstallmentDate.Value.Year}) अवैध आहे (1900–2100 दरम्यान असावे).";
+
+            if (dto.MaturityDate.HasValue && (dto.MaturityDate.Value.Year < 1900 || dto.MaturityDate.Value.Year > 2100))
+                return $"अंतिम मुदत दिनांक वर्ष ({dto.MaturityDate.Value.Year}) अवैध आहे (1900–2100 दरम्यान असावे).";
+
+            if (dto.LastInstallmentPaidDate.HasValue && (dto.LastInstallmentPaidDate.Value.Year < 1900 || dto.LastInstallmentPaidDate.Value.Year > 2100))
+                return $"शेवटचा हप्ता भरल्याचा दिनांक वर्ष ({dto.LastInstallmentPaidDate.Value.Year}) अवैध आहे (1900–2100 दरम्यान असावे).";
 
             if (dto.InstallmentAmount < 0)
                 return "हप्ता रक्कम (Installment Amount) उणे (Negative) असू शकत नाही.";
@@ -4193,6 +4230,15 @@ namespace Bhisi.Api.Controllers
                 return NotFound($"खाते क्रमांक {accountNo} सापडले नाही.");
             }
 
+            if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+            {
+                int callerBranchId = User.GetOperatingBranchId();
+                if (callerBranchId > 0 && loanAccount.BranchID != callerBranchId)
+                {
+                    return Forbid();
+                }
+            }
+
             if (loanAccount.IsOpeningBalance)
             {
                 string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
@@ -4222,6 +4268,15 @@ namespace Bhisi.Api.Controllers
             if (loanAccount == null)
             {
                 return NotFound();
+            }
+
+            if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+            {
+                int callerBranchId = User.GetOperatingBranchId();
+                if (callerBranchId > 0 && loanAccount.BranchID != callerBranchId)
+                {
+                    return Forbid();
+                }
             }
 
             if (loanAccount.IsOpeningBalance)

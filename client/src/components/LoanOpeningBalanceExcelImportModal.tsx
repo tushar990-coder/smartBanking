@@ -178,7 +178,7 @@ export const parseExcelDateToYmd = (raw: any): string => {
 };
 
 const addMonthsToYmd = (ymd: string, months: number): string => {
-  if (!ymd || !months || months <= 0) return '';
+  if (!ymd || !months || months <= 0 || months > 600) return '';
   const parts = ymd.split('-').map((p) => parseInt(p, 10));
   if (parts.length !== 3 || parts.some(isNaN)) return '';
   const [year, month, day] = parts;
@@ -731,7 +731,7 @@ export default function LoanOpeningBalanceExcelImportModal({
         errors.push('व्याज रक्कम उणे असू शकत नाही');
       }
       if (Number(r.interestRate) < 0 || Number(r.interestRate) > 100) errors.push('व्याजदर 0-100% दरम्यान असावा');
-      if (Number(r.durationMonths) <= 0) errors.push('कालावधी (महिने) > 0 आवश्यक');
+      if (Number(r.durationMonths) <= 0 || Number(r.durationMonths) > 600) errors.push('कालावधी (महिने) 1 ते 600 दरम्यान असावा');
 
       const leg = (r.legacyAccountNumber || '').trim().toLowerCase();
       if (leg) {

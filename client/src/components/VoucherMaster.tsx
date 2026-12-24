@@ -96,6 +96,10 @@ interface VoucherDetail {
   searchQuery?: string;
   ledgerBalance?: number;
   ledgerBalanceType?: string;
+  ledgerAsOfDate?: string;
+  latestLedgerBalance?: number;
+  latestLedgerBalanceType?: string;
+  hasFutureVouchers?: boolean;
   ledgerPath?: string;
   isLocked?: boolean;
   customerID?: number | '';
@@ -266,6 +270,12 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
   const [voucherPaymentMode, setVoucherPaymentMode] = useState<'Cash' | 'Bank'>('Cash');
   const [narration, setNarration] = useState('');
   const [details, setDetails] = useState<VoucherDetail[]>([]);
+  const detailsRef = useRef<VoucherDetail[]>(details);
+  detailsRef.current = details;
+  const selectedBranchIdRef = useRef<number>(selectedBranchId);
+  selectedBranchIdRef.current = selectedBranchId;
+  const voucherDateRef = useRef<string>(voucherDate);
+  voucherDateRef.current = voucherDate;
   const [savingControlLedgerIds, setSavingControlLedgerIds] = useState<number[]>([]);
   const [savingAccounts, setSavingAccounts] = useState<SavingAccountOption[]>([]);
   const [loanChargeControlLedgerIds, setLoanChargeControlLedgerIds] = useState<number[]>([]);
@@ -1106,11 +1116,34 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
     });
   };
 
-  const fetchLedgerBalanceAndPath = async (ledgerId: number, index: number, rowId?: string) => {
+  const formatDisplayDate = (dateStr?: string) => {
+    if (!dateStr) return '';
+    const part = dateStr.slice(0, 10);
+    const segments = part.split('-');
+    if (segments.length === 3) {
+      return `${segments[2]}/${segments[1]}/${segments[0]}`;
+    }
+    return dateStr;
+  };
+
+  const fetchLedgerBalanceAndPath = async (
+    ledgerId: number,
+    index: number,
+    rowId?: string,
+    overrideBranchId?: number,
+    overrideDate?: string
+  ) => {
     if (!ledgerId || ledgerId <= 0) return;
     try {
+      const effBranchId = overrideBranchId ?? selectedBranchIdRef.current;
+      const effDate = overrideDate ?? voucherDateRef.current;
+      const qs = new URLSearchParams();
+      if (effBranchId && effBranchId > 0) qs.set('branchId', String(effBranchId));
+      if (effDate) qs.set('asOfDate', effDate);
+      const infoUrl = `/api/Ledgers/${ledgerId}/info${qs.toString() ? `?${qs.toString()}` : ''}`;
+
       const [infoSettled, ledgerSettled] = await Promise.allSettled([
-        fetch(`/api/Ledgers/${ledgerId}/info`),
+        fetch(infoUrl),
         fetch(`/api/Ledgers/${ledgerId}`)
       ]);
 
@@ -1143,6 +1176,18 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
           ledgerBalanceType: infoData
             ? (infoData.balanceType ?? infoData.BalanceType ?? '')
             : current.ledgerBalanceType,
+          ledgerAsOfDate: infoData
+            ? (infoData.asOfDate ?? infoData.AsOfDate ?? effDate ?? '')
+            : current.ledgerAsOfDate,
+          latestLedgerBalance: infoData
+            ? Number(infoData.latestBalance ?? infoData.LatestBalance ?? infoData.balance ?? infoData.Balance ?? 0)
+            : current.latestLedgerBalance,
+          latestLedgerBalanceType: infoData
+            ? (infoData.latestBalanceType ?? infoData.LatestBalanceType ?? infoData.balanceType ?? infoData.BalanceType ?? '')
+            : current.latestLedgerBalanceType,
+          hasFutureVouchers: infoData
+            ? Boolean(infoData.hasFutureVouchers ?? infoData.HasFutureVouchers ?? false)
+            : current.hasFutureVouchers,
           ledgerPath:
             infoData?.path ??
             infoData?.Path ??
@@ -1161,6 +1206,17 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
       console.error('Error fetching ledger details', e);
     }
   };
+
+  // Refresh displayed ledger balances whenever branch or voucher date changes
+  useEffect(() => {
+    const currentRows = detailsRef.current;
+    if (!currentRows || currentRows.length === 0) return;
+    currentRows.forEach((row, idx) => {
+      if (row.ledgerID > 0) {
+        fetchLedgerBalanceAndPath(row.ledgerID, idx, row._rowId, selectedBranchId, voucherDate);
+      }
+    });
+  }, [selectedBranchId, voucherDate]);
 
   const handleLedgerSelect = (index: number, rawValue: string | number) => {
     const lId = parseInt(String(rawValue), 10) || 0;
@@ -2142,9 +2198,22 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
                             )}
                             <div className="flex items-center justify-between gap-2">
                               {detail.ledgerBalance !== undefined ? (
-                                <p className="text-[10.5px] font-bold text-[#9A3412]">
-                                  शिल्लक (Balance): ₹{Number(detail.ledgerBalance || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })} {detail.ledgerBalanceType || ''}
-                                </p>
+                                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                  <p className="text-[10.5px] font-bold text-[#9A3412]">
+                                    शिल्लक ({formatDisplayDate(detail.ledgerAsOfDate || voucherDate)}): ₹{Number(detail.ledgerBalance || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })} {detail.ledgerBalanceType || ''}
+                                  </p>
+                                  {detail.hasFutureVouchers &&
+                                    detail.latestLedgerBalance !== undefined &&
+                                    (Number(detail.latestLedgerBalance) !== Number(detail.ledgerBalance) ||
+                                      detail.latestLedgerBalanceType !== detail.ledgerBalanceType) && (
+                                      <span
+                                        className="text-[10px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.2 rounded"
+                                        title="या तारखेनंतरची मंजूर व्हाउचर्स गृहीत धरून आजपर्यंतची एकूण शिल्लक"
+                                      >
+                                        अद्ययावत एकूण: ₹{Number(detail.latestLedgerBalance || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })} {detail.latestLedgerBalanceType || ''}
+                                      </span>
+                                    )}
+                                </div>
                               ) : <span />}
                               {!isPassingMode && !detail.isLocked && !isSavingControlLedger(detail.ledgerID) && !detail.chargeLoanAccountID && !hasCustomerPanel && (detail.accountType || '').trim().toLowerCase() === 'personal account' && (
                                 <button

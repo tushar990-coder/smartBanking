@@ -66,43 +66,66 @@ namespace Bhisi.Api.Controllers
 
         // GET: api/Ledgers/5/info
         [HttpGet("{id}/info")]
-        public async Task<ActionResult<object>> GetLedgerInfo(int id, [FromQuery] int? branchId = null)
+        public async Task<ActionResult<object>> GetLedgerInfo(
+            int id,
+            [FromQuery] int? branchId = null,
+            [FromQuery] DateTime? asOfDate = null)
         {
             var ledger = await _context.Ledgers.FindAsync(id);
             if (ledger == null) return NotFound();
 
-            int? scopedBranch = User.ResolveOptionalBranchId(branchId.HasValue && branchId.Value > 0 ? branchId : null);
-            var asOfDate = DateTime.Today;
-            var baseline = await FinancialYearBaselineHelper.ResolveBaselineAsync(_context, asOfDate, scopedBranch);
+            int? requestedBranch = branchId.HasValue && branchId.Value > 0 ? branchId : null;
+            int? scopedBranch = User?.Identity?.IsAuthenticated == true
+                ? User.ResolveOptionalBranchId(requestedBranch)
+                : requestedBranch;
+
+            DateTime effectiveAsOfDate = (asOfDate ?? DateTime.Today).Date;
+            // IMPORTANT: pass branchId as named argument (3rd positional param is explicitFinancialYearId!)
+            var baseline = await FinancialYearBaselineHelper.ResolveBaselineAsync(
+                _context,
+                effectiveAsOfDate,
+                branchId: scopedBranch);
             var obMap = await BranchLedgerBalanceHelper.GetOpeningBalanceMapAsync(
                 _context,
                 scopedBranch,
                 baseline.BaselineFinancialYearId > 0 ? baseline.BaselineFinancialYearId : null,
-                asOfDate,
+                effectiveAsOfDate,
                 baseline);
 
             // 1. Calculate Balance using BranchLedgerOpeningBalances + FY baseline + Approved vouchers
+            //    Compute both as-of effectiveAsOfDate (matching Daybook/GL) and latest overall balance in one query.
             var vdQuery = _context.VoucherDetails
-                .Include(vd => vd.Voucher)
+                .AsNoTracking()
                 .Where(vd => vd.LedgerID == id
-                    && vd.Voucher.Status == "Approved"
-                    && vd.Voucher.VoucherDate.Date <= asOfDate.Date);
+                    && vd.Voucher != null
+                    && vd.Voucher.Status == "Approved");
 
             if (baseline.BaselineStartDate.HasValue)
             {
-                vdQuery = vdQuery.Where(vd => vd.Voucher.VoucherDate.Date >= baseline.BaselineStartDate.Value.Date);
+                DateTime startDate = baseline.BaselineStartDate.Value.Date;
+                vdQuery = vdQuery.Where(vd => vd.Voucher!.VoucherDate.Date >= startDate);
             }
 
             if (scopedBranch.HasValue)
             {
-                vdQuery = vdQuery.Where(vd => vd.Voucher.BranchID == scopedBranch.Value);
+                int bId = scopedBranch.Value;
+                vdQuery = vdQuery.Where(vd => vd.Voucher!.BranchID == bId);
             }
 
-            var vds = await vdQuery.ToListAsync();
-            decimal totalDr = vds.Where(vd => vd.DrCr == "Dr").Sum(vd => vd.Amount);
-            decimal totalCr = vds.Where(vd => vd.DrCr == "Cr").Sum(vd => vd.Amount);
+            var allVds = await vdQuery
+                .Select(vd => new
+                {
+                    vd.DrCr,
+                    vd.Amount,
+                    VoucherDate = vd.Voucher!.VoucherDate.Date
+                })
+                .ToListAsync();
 
             var obEntry = obMap.TryGetValue(id, out var ob) ? ob : (Dr: 0m, Cr: 0m);
+
+            var asOfVds = allVds.Where(vd => vd.VoucherDate <= effectiveAsOfDate).ToList();
+            decimal totalDr = asOfVds.Where(vd => vd.DrCr == "Dr").Sum(vd => vd.Amount);
+            decimal totalCr = asOfVds.Where(vd => vd.DrCr == "Cr").Sum(vd => vd.Amount);
             decimal drBal = obEntry.Dr + totalDr;
             decimal crBal = obEntry.Cr + totalCr;
 
@@ -110,6 +133,17 @@ namespace Bhisi.Api.Controllers
             string balType = "";
             if (drBal > crBal) { netBalance = drBal - crBal; balType = "Dr"; }
             else if (crBal > drBal) { netBalance = crBal - drBal; balType = "Cr"; }
+
+            bool hasFutureVouchers = allVds.Any(vd => vd.VoucherDate > effectiveAsOfDate);
+            decimal latestDr = allVds.Where(vd => vd.DrCr == "Dr").Sum(vd => vd.Amount);
+            decimal latestCr = allVds.Where(vd => vd.DrCr == "Cr").Sum(vd => vd.Amount);
+            decimal latestDrBal = obEntry.Dr + latestDr;
+            decimal latestCrBal = obEntry.Cr + latestCr;
+
+            decimal latestNetBalance = 0;
+            string latestBalType = "";
+            if (latestDrBal > latestCrBal) { latestNetBalance = latestDrBal - latestCrBal; latestBalType = "Dr"; }
+            else if (latestCrBal > latestDrBal) { latestNetBalance = latestCrBal - latestDrBal; latestBalType = "Cr"; }
 
             // 2. Compute Path (Flow)
             var groups = await _context.AccountGroups.ToListAsync();
@@ -143,6 +177,10 @@ namespace Bhisi.Api.Controllers
             return new {
                 Balance = netBalance,
                 BalanceType = balType,
+                AsOfDate = effectiveAsOfDate.ToString("yyyy-MM-dd"),
+                LatestBalance = latestNetBalance,
+                LatestBalanceType = latestBalType,
+                HasFutureVouchers = hasFutureVouchers,
                 Path = flowPath
             };
         }

@@ -4,6 +4,7 @@ import { RawLedgerItem } from '../utils/bankLedgerUtils';
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
+import { isHeadOfficeUser } from '../utils/branchAccess';
 import {
   CreditCard,
   User,

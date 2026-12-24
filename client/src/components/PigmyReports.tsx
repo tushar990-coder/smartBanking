@@ -1,20 +1,19 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import axios from 'axios';
 import * as XLSX from 'xlsx';
+import { BookOpen, FileSpreadsheet, FileText, Table2, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { formatLocalYmd } from '../utils/businessDateUtils';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
-import { 
-  Printer, 
-  FileSpreadsheet, 
-  Search, 
-  RefreshCw, 
-  PiggyBank, 
-  Building2,
-  Calendar,
-  Layers
-} from 'lucide-react';
+import { CbsPaperPreset, isStandaloneReportMode, postQuestPdfBlob } from '../utils/cbsPdfReportUtils';
+import {
+  buildPigmyAccountRegisterTabularRequest,
+  buildPigmyCollectionDetailsTabularRequest,
+  buildPigmyDayWiseSummaryPdfRequest,
+  fmtPigmyAmt,
+} from '../utils/pigmyReportsPdfBuilder';
 import CbsDateInput from './common/CbsDateInput';
+import CbsQuestPdfReportViewer from './common/CbsQuestPdfReportViewer';
 
 interface PigmyAccountRow {
   pigmyAccountID: number;
@@ -26,14 +25,14 @@ interface PigmyAccountRow {
   customerName?: string;
   fullName?: string;
   cifNo?: string;
-  customer?: { 
-    cifNo?: string; 
-    customerName?: string; 
+  customer?: {
+    cifNo?: string;
+    customerName?: string;
     fullName?: string;
     firstName?: string;
     middleName?: string;
     lastName?: string;
-    mobileNo?: string 
+    mobileNo?: string;
   };
   pigmySchemeID: number;
   schemeName?: string;
@@ -56,32 +55,6 @@ interface PigmySchemeOption {
   schemeCode?: string;
   status?: string;
 }
-
-const getCustomerFullName = (a: any): string => {
-  if (!a) return '-';
-  const cust = a.customer || a.Customer;
-  if (cust) {
-    const fn = cust.firstName || cust.FirstName;
-    const mn = cust.middleName || cust.MiddleName;
-    const ln = cust.lastName || cust.LastName;
-    const parts = [fn, mn, ln]
-      .filter(Boolean)
-      .map((s: any) => String(s).trim())
-      .filter((s: any) => s.length > 0);
-    if (parts.length > 0) return parts.join(' ');
-    if (cust.fullName && String(cust.fullName).trim()) return String(cust.fullName).trim();
-    if (cust.FullName && String(cust.FullName).trim()) return String(cust.FullName).trim();
-    if (cust.customerName && String(cust.customerName).trim()) return String(cust.customerName).trim();
-    if (cust.CustomerName && String(cust.CustomerName).trim()) return String(cust.CustomerName).trim();
-  }
-  if (a.fullName && String(a.fullName).trim()) return String(a.fullName).trim();
-  if (a.FullName && String(a.FullName).trim()) return String(a.FullName).trim();
-  if (a.customerName && String(a.customerName).trim()) return String(a.customerName).trim();
-  if (a.CustomerName && String(a.CustomerName).trim()) return String(a.CustomerName).trim();
-  if (a.memberName && String(a.memberName).trim()) return String(a.memberName).trim();
-  if (a.MemberName && String(a.MemberName).trim()) return String(a.MemberName).trim();
-  return '-';
-};
 
 interface Agent {
   pigmyAgentID: number;
@@ -125,6 +98,32 @@ interface CollectionRow {
   agentId?: number;
 }
 
+const getCustomerFullName = (a: any): string => {
+  if (!a) return '-';
+  const cust = a.customer || a.Customer;
+  if (cust) {
+    const fn = cust.firstName || cust.FirstName;
+    const mn = cust.middleName || cust.MiddleName;
+    const ln = cust.lastName || cust.LastName;
+    const parts = [fn, mn, ln]
+      .filter(Boolean)
+      .map((s: any) => String(s).trim())
+      .filter((s: any) => s.length > 0);
+    if (parts.length > 0) return parts.join(' ');
+    if (cust.fullName && String(cust.fullName).trim()) return String(cust.fullName).trim();
+    if (cust.FullName && String(cust.FullName).trim()) return String(cust.FullName).trim();
+    if (cust.customerName && String(cust.customerName).trim()) return String(cust.customerName).trim();
+    if (cust.CustomerName && String(cust.CustomerName).trim()) return String(cust.CustomerName).trim();
+  }
+  if (a.fullName && String(a.fullName).trim()) return String(a.fullName).trim();
+  if (a.FullName && String(a.FullName).trim()) return String(a.FullName).trim();
+  if (a.customerName && String(a.customerName).trim()) return String(a.customerName).trim();
+  if (a.CustomerName && String(a.CustomerName).trim()) return String(a.CustomerName).trim();
+  if (a.memberName && String(a.memberName).trim()) return String(a.memberName).trim();
+  if (a.MemberName && String(a.MemberName).trim()) return String(a.MemberName).trim();
+  return '-';
+};
+
 const formatRemittanceModeLabel = (mode?: string | null): string => {
   const m = String(mode || '').trim().toUpperCase();
   if (!m || m === 'CASH') return 'रोख';
@@ -132,13 +131,6 @@ const formatRemittanceModeLabel = (mode?: string | null): string => {
     return m === 'BANK' ? 'बँक' : `बँक (${m})`;
   }
   return m;
-};
-
-const fmtCurrency = (n: number | null | undefined) => {
-  return (n || 0).toLocaleString('en-IN', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2
-  });
 };
 
 const formatDisplayDate = (dStr?: string | null) => {
@@ -158,10 +150,16 @@ const formatDisplayDate = (dStr?: string | null) => {
   }
 };
 
-export default function PigmyReports() {
+export interface PigmyReportsProps {
+  onClose?: () => void;
+}
+
+export default function PigmyReports({ onClose }: PigmyReportsProps) {
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
+  const isStandalone = isStandaloneReportMode();
+
   const parseReportType = (): string => {
     const params = new URLSearchParams(window.location.search);
     const fullTab = params.get('tab') || '';
@@ -181,7 +179,13 @@ export default function PigmyReports() {
     return rType || 'collection-register';
   };
 
-  const [reportType, setReportType] = useState<string>(parseReportType);
+  const initialReportType = parseReportType();
+  const [reportType, setReportType] = useState<string>(initialReportType);
+  const [collectionViewMode, setCollectionViewMode] = useState<'details' | 'summary'>('details');
+  const [screenMode, setScreenMode] = useState<'pdf' | 'interactive'>('pdf');
+  const [paperPreset, setPaperPreset] = useState<CbsPaperPreset>(
+    initialReportType === 'collection-register' ? 'a4-landscape' : 'a4-portrait'
+  );
 
   const [branches, setBranches] = useState<Branch[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
@@ -189,13 +193,21 @@ export default function PigmyReports() {
   const [accounts, setAccounts] = useState<PigmyAccountRow[]>([]);
   const [collections, setCollections] = useState<CollectionRow[]>([]);
   const [sansthaDetail, setSansthaDetail] = useState<any>(null);
-  const [loading, setLoading] = useState(false);
-  const [searchTerm, setSearchTerm] = useState('');
-  const reportRef = useRef<HTMLDivElement>(null);
+  const [dataLoading, setDataLoading] = useState(false);
+  const [pdfLoading, setPdfLoading] = useState(false);
+  const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
-  // Filters
+  const [searchTerm, setSearchTerm] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+
   const effectiveBranch = getEffectiveBranchId(user, globalBranchId);
-  const initialBranchId = typeof effectiveBranch === 'number' && effectiveBranch > 0 ? effectiveBranch : (isHOUser ? 0 : (user?.branchID || 1));
+  const initialBranchId =
+    typeof effectiveBranch === 'number' && effectiveBranch > 0
+      ? effectiveBranch
+      : isHOUser
+        ? 0
+        : user?.branchID || 1;
 
   const todayStr = formatLocalYmd();
   const defaultBusinessDate = user?.businessDate ? user.businessDate.split('T')[0] : todayStr;
@@ -206,8 +218,20 @@ export default function PigmyReports() {
   const [asOfDate, setAsOfDate] = useState<string>(defaultBusinessDate);
   const [fromDate, setFromDate] = useState<string>(defaultBusinessDate);
   const [toDate, setToDate] = useState<string>(defaultBusinessDate);
-  const [selectedAccountId, setSelectedAccountId] = useState<number | ''>('');
-  const [collectionViewMode, setCollectionViewMode] = useState<'details' | 'summary'>('details');
+
+  const hasLoadedOnceRef = useRef(false);
+  const pdfUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(searchTerm), 250);
+    return () => clearTimeout(t);
+  }, [searchTerm]);
+
+  useEffect(() => {
+    return () => {
+      if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     fetchSansthaDetail();
@@ -215,7 +239,10 @@ export default function PigmyReports() {
     fetchAgents();
 
     const handlePopState = () => {
-      setReportType(parseReportType());
+      const next = parseReportType();
+      setReportType(next);
+      setScreenMode('pdf');
+      setPaperPreset(next === 'collection-register' ? 'a4-landscape' : 'a4-portrait');
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
@@ -227,7 +254,7 @@ export default function PigmyReports() {
 
   useEffect(() => {
     fetchReportData();
-  }, [reportType, selectedBranchId, selectedAgentId, selectedSchemeId, accountStatusFilter, asOfDate, fromDate, toDate, selectedAccountId]);
+  }, [reportType, selectedBranchId, selectedAgentId, selectedSchemeId, accountStatusFilter, asOfDate, fromDate, toDate]);
 
   const fetchSansthaDetail = async () => {
     try {
@@ -264,7 +291,7 @@ export default function PigmyReports() {
     const activeB = branchParam !== undefined ? branchParam : selectedBranchId;
     try {
       const res = await axios.get('/api/PigmySchemes', {
-        params: activeB > 0 ? { branchId: activeB } : { includeAll: true }
+        params: activeB > 0 ? { branchId: activeB } : { includeAll: true },
       });
       const list = Array.isArray(res.data) ? res.data : [];
       const filtered = activeB > 0 ? list.filter((s: any) => !s?.branchID || Number(s.branchID) === activeB) : list;
@@ -281,16 +308,18 @@ export default function PigmyReports() {
   };
 
   const fetchReportData = async () => {
-    setLoading(true);
+    setDataLoading(true);
+    setError(null);
     try {
       if (reportType === 'collection-register') {
         let url = `/api/PigmyCollections?fromDate=${fromDate}&toDate=${toDate}`;
         if (selectedBranchId > 0) url += `&branchId=${selectedBranchId}`;
         if (selectedAgentId !== 'ALL') url += `&agentId=${selectedAgentId}`;
-        
+
         const res = await axios.get(url);
+        hasLoadedOnceRef.current = true;
         setCollections(res.data || []);
-      } else if (reportType === 'account-register' || reportType === 'register' || reportType === 'accounts') {
+      } else {
         const params = new URLSearchParams();
         if (asOfDate) params.set('asOfDate', asOfDate);
         if (selectedBranchId > 0) params.set('branchId', String(selectedBranchId));
@@ -300,59 +329,65 @@ export default function PigmyReports() {
         params.set('sortOrder', 'asc');
 
         const res = await axios.get(`/api/PigmyAccounts/AccountRegister?${params.toString()}`);
-        let data: PigmyAccountRow[] = Array.isArray(res.data) ? res.data : [];
-
-        // नोंदवहीसाठी खाती नैसर्गिक चढत्या क्रमाने (Ascending Order: 1, 2, 3...) सॉर्ट करणे
+        const data: PigmyAccountRow[] = Array.isArray(res.data) ? res.data : [];
         data.sort((a, b) => (a.accountNo || '').localeCompare(b.accountNo || '', undefined, { numeric: true }));
-
+        hasLoadedOnceRef.current = true;
         setAccounts(data);
       }
     } catch (err) {
       console.error('Failed to fetch pigmy report data', err);
+      setError('पिग्मी अहवाल डेटा लोड करता आला नाही.');
     } finally {
-      setLoading(false);
+      setDataLoading(false);
     }
   };
 
-  const handlePrint = () => {
-    window.print();
-  };
+  // Filtered Collections
+  const filteredCollections = useMemo(() => {
+    return collections.filter((c) => {
+      if (!debouncedSearch.trim()) return true;
+      const term = debouncedSearch.toLowerCase().trim();
+      return (
+        (c.receiptNo && c.receiptNo.toLowerCase().includes(term)) ||
+        (c.pigmyAccountNo && c.pigmyAccountNo.toLowerCase().includes(term)) ||
+        (c.legacyAccountNumber && c.legacyAccountNumber.toLowerCase().includes(term)) ||
+        (c.cifNo && c.cifNo.toLowerCase().includes(term)) ||
+        (c.legacyCustomerNo && c.legacyCustomerNo.toLowerCase().includes(term)) ||
+        ((c.customerName || c.memberName) && (c.customerName || c.memberName)!.toLowerCase().includes(term)) ||
+        (c.agentName && c.agentName.toLowerCase().includes(term))
+      );
+    });
+  }, [collections, debouncedSearch]);
 
-  // Filter collections
-  const filteredCollections = collections.filter((c) => {
-    if (!searchTerm.trim()) return true;
-    const term = searchTerm.toLowerCase().trim();
-    return (
-      (c.receiptNo && c.receiptNo.toLowerCase().includes(term)) ||
-      (c.pigmyAccountNo && c.pigmyAccountNo.toLowerCase().includes(term)) ||
-      (c.legacyAccountNumber && c.legacyAccountNumber.toLowerCase().includes(term)) ||
-      (c.cifNo && c.cifNo.toLowerCase().includes(term)) ||
-      (c.legacyCustomerNo && c.legacyCustomerNo.toLowerCase().includes(term)) ||
-      ((c.customerName || c.memberName) && (c.customerName || c.memberName)!.toLowerCase().includes(term)) ||
-      (c.agentName && c.agentName.toLowerCase().includes(term))
-    );
-  });
+  const totalRegisterCollection = useMemo(
+    () => filteredCollections.reduce((sum, c) => sum + Number(c.collectionAmount || 0), 0),
+    [filteredCollections]
+  );
 
-  const totalRegisterCollection = filteredCollections.reduce((sum, c) => sum + (c.collectionAmount || 0), 0);
-
-  // Day-wise aggregated summary for Daily Collection Register (including Agent Bank/Sanstha Deposit Date & Amount)
-  const dayWiseCollections = (() => {
-    const map = new Map<string, {
-      dateKey: string;
-      totalCount: number;
-      remittedCount: number;
-      remittedAmount: number;
-      pendingCount: number;
-      pendingAmount: number;
-      totalAmount: number;
-      depositMap: Map<string, {
-        depositDateKey: string;
-        amount: number;
-        count: number;
-        modes: Set<string>;
-        voucherNos: Set<string>;
-      }>;
-    }>();
+  // Day-wise summary
+  const dayWiseCollections = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        dateKey: string;
+        totalCount: number;
+        remittedCount: number;
+        remittedAmount: number;
+        pendingCount: number;
+        pendingAmount: number;
+        totalAmount: number;
+        depositMap: Map<
+          string,
+          {
+            depositDateKey: string;
+            amount: number;
+            count: number;
+            modes: Set<string>;
+            voucherNos: Set<string>;
+          }
+        >;
+      }
+    >();
     filteredCollections.forEach((c) => {
       const dateKey = c.collectionDate ? String(c.collectionDate).split('T')[0] : 'UNKNOWN';
       const existing = map.get(dateKey) || {
@@ -412,18 +447,20 @@ export default function PigmyReports() {
           .sort((a, b) => a.depositDateKey.localeCompare(b.depositDateKey)),
       }))
       .sort((a, b) => a.dateKey.localeCompare(b.dateKey));
-  })();
+  }, [filteredCollections]);
 
-  // Deposit Date-wise consolidated summary (matches actual Bank Passbook / Sanstha Cash Book deposits)
-  const depositDateWiseSummary = (() => {
-    const depMap = new Map<string, {
-      depositDateKey: string;
-      totalAmount: number;
-      receiptCount: number;
-      modes: Set<string>;
-      voucherNos: Set<string>;
-      collectionDates: Set<string>;
-    }>();
+  const depositDateWiseSummary = useMemo(() => {
+    const depMap = new Map<
+      string,
+      {
+        depositDateKey: string;
+        totalAmount: number;
+        receiptCount: number;
+        modes: Set<string>;
+        voucherNos: Set<string>;
+        collectionDates: Set<string>;
+      }
+    >();
     filteredCollections.forEach((c) => {
       if (!c.isVoucherGenerated) return;
       const rawDep = c.depositDate || c.voucherDate;
@@ -453,56 +490,175 @@ export default function PigmyReports() {
         collectionDates: Array.from(d.collectionDates).sort(),
       }))
       .sort((a, b) => a.depositDateKey.localeCompare(b.depositDateKey));
-  })();
+  }, [filteredCollections]);
 
-  const depositDateWiseTotals = depositDateWiseSummary.reduce(
-    (acc, d) => ({
-      receiptCount: acc.receiptCount + d.receiptCount,
-      totalAmount: acc.totalAmount + d.totalAmount,
-    }),
-    { receiptCount: 0, totalAmount: 0 }
+  const depositDateWiseTotals = useMemo(
+    () =>
+      depositDateWiseSummary.reduce(
+        (acc, d) => ({
+          receiptCount: acc.receiptCount + d.receiptCount,
+          totalAmount: acc.totalAmount + d.totalAmount,
+        }),
+        { receiptCount: 0, totalAmount: 0 }
+      ),
+    [depositDateWiseSummary]
   );
 
-  const dayWiseTotals = dayWiseCollections.reduce(
-    (acc, d) => ({
-      totalCount: acc.totalCount + d.totalCount,
-      remittedCount: acc.remittedCount + d.remittedCount,
-      remittedAmount: acc.remittedAmount + d.remittedAmount,
-      pendingCount: acc.pendingCount + d.pendingCount,
-      pendingAmount: acc.pendingAmount + d.pendingAmount,
-      totalAmount: acc.totalAmount + d.totalAmount,
-    }),
-    { totalCount: 0, remittedCount: 0, remittedAmount: 0, pendingCount: 0, pendingAmount: 0, totalAmount: 0 }
+  const dayWiseTotals = useMemo(
+    () =>
+      dayWiseCollections.reduce(
+        (acc, d) => ({
+          totalCount: acc.totalCount + d.totalCount,
+          remittedCount: acc.remittedCount + d.remittedCount,
+          remittedAmount: acc.remittedAmount + d.remittedAmount,
+          pendingCount: acc.pendingCount + d.pendingCount,
+          pendingAmount: acc.pendingAmount + d.pendingAmount,
+          totalAmount: acc.totalAmount + d.totalAmount,
+        }),
+        { totalCount: 0, remittedCount: 0, remittedAmount: 0, pendingCount: 0, pendingAmount: 0, totalAmount: 0 }
+      ),
+    [dayWiseCollections]
   );
 
-  // Filter accounts
-  const filteredAccounts = accounts.filter((a) => {
-    if (!searchTerm.trim()) return true;
-    const term = searchTerm.toLowerCase().trim();
-    const name = getCustomerFullName(a).toLowerCase();
-    const acc = (a.accountNo || '').toLowerCase();
-    const oldAcc = (a.oldAccountNo || a.legacyAccountNumber || '').toLowerCase();
-    const cif = (a.customer?.cifNo || a.cifNo || '').toLowerCase();
-    const agent = (a.pigmyAgent?.agentName || '').toLowerCase();
-    const scheme = (a.schemeName || a.pigmyScheme?.schemeName || '').toLowerCase();
-    return name.includes(term) || acc.includes(term) || oldAcc.includes(term) || cif.includes(term) || agent.includes(term) || scheme.includes(term);
-  });
+  // Filtered Accounts
+  const filteredAccounts = useMemo(() => {
+    return accounts.filter((a) => {
+      if (!debouncedSearch.trim()) return true;
+      const term = debouncedSearch.toLowerCase().trim();
+      const name = getCustomerFullName(a).toLowerCase();
+      const acc = (a.accountNo || '').toLowerCase();
+      const oldAcc = (a.oldAccountNo || a.legacyAccountNumber || '').toLowerCase();
+      const cif = (a.customer?.cifNo || a.cifNo || '').toLowerCase();
+      const agent = (a.pigmyAgent?.agentName || '').toLowerCase();
+      const scheme = (a.schemeName || a.pigmyScheme?.schemeName || '').toLowerCase();
+      return name.includes(term) || acc.includes(term) || oldAcc.includes(term) || cif.includes(term) || agent.includes(term) || scheme.includes(term);
+    });
+  }, [accounts, debouncedSearch]);
 
-  const totalAccountsBalance = filteredAccounts.reduce((sum, a) => sum + (a.asOfBalance ?? a.totalDepositedAmount ?? 0), 0);
+  const totalAccountsBalance = useMemo(
+    () => filteredAccounts.reduce((sum, a) => sum + Number(a.asOfBalance ?? a.totalDepositedAmount ?? 0), 0),
+    [filteredAccounts]
+  );
 
-  const getReportTitle = () => {
-    switch (reportType) {
-      case 'collection-register':
-        return collectionViewMode === 'summary'
-          ? 'पिग्मी दैनंदिन जमा नोंदवही — दिवसवार बेरीज (Day-wise Summary)'
-          : 'पिग्मी दैनंदिन जमा नोंदवही (Daily Collection Register)';
-      case 'account-register':
-      case 'register':
-      case 'accounts': return 'पिग्मी खाती नोंदवही (Pigmy Account Register)';
-      case 'settlement': return 'एजंट दैनंदिन रोख ताळमेळ अहवाल (Daily Settlement)';
-      case 'commission': return 'एजंट कमिशन विवरणपत्रक (Commission Statement)';
-      default: return 'पिग्मी अहवाल (Pigmy Report)';
+  const branchNameLabel =
+    selectedBranchId === 0
+      ? 'सर्व शाखा'
+      : branches.find((b) => Number(b.branchID) === Number(selectedBranchId))?.branchName || 'मुख्य शाखा';
+
+  const agentLabel =
+    selectedAgentId === 'ALL'
+      ? 'सर्व एजंट'
+      : agents.find((a) => Number(a.pigmyAgentID) === Number(selectedAgentId))?.agentName || 'एजंट';
+
+  const statusLabel =
+    accountStatusFilter === 'Active' ? 'सक्रिय खाती' : accountStatusFilter === 'Closed' ? 'बंद खाती' : 'सर्व खाती';
+
+  const generatePdf = async () => {
+    setPdfLoading(true);
+    setError(null);
+    try {
+      let blob: Blob;
+      if (reportType === 'collection-register') {
+        if (collectionViewMode === 'summary') {
+          const payload = buildPigmyDayWiseSummaryPdfRequest({
+            sansthaDetail,
+            branchName: branchNameLabel,
+            agentLabel,
+            fromDate,
+            toDate,
+            dayWiseCollections,
+            dayWiseTotals,
+            depositDateWiseSummary,
+            depositDateWiseTotals,
+            paperPreset,
+          });
+          blob = await postQuestPdfBlob('/api/ReportPdf/PigmyDayWiseSummary', payload, user?.token);
+        } else {
+          const payload = buildPigmyCollectionDetailsTabularRequest({
+            sansthaDetail,
+            branchName: branchNameLabel,
+            agentLabel,
+            fromDate,
+            toDate,
+            rows: filteredCollections,
+            paperPreset,
+          });
+          blob = await postQuestPdfBlob('/api/ReportPdf/TabularReport', payload, user?.token);
+        }
+      } else {
+        const payload = buildPigmyAccountRegisterTabularRequest({
+          sansthaDetail,
+          branchName: branchNameLabel,
+          agentLabel,
+          statusLabel,
+          asOfDate,
+          rows: filteredAccounts.map((a) => ({
+            accountNo: a.accountNo,
+            oldAccountNo: a.oldAccountNo,
+            legacyAccountNumber: a.legacyAccountNumber,
+            customerName: getCustomerFullName(a),
+            agentName: a.pigmyAgent?.agentName || '-',
+            schemeName: a.schemeName || a.pigmyScheme?.schemeName || '',
+            openingDate: a.openingDate,
+            balance: Number(a.asOfBalance ?? a.totalDepositedAmount ?? 0),
+            status: a.status,
+          })),
+          paperPreset,
+        });
+        blob = await postQuestPdfBlob('/api/ReportPdf/TabularReport', payload, user?.token);
+      }
+
+      const nextUrl = URL.createObjectURL(blob);
+      if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current);
+      pdfUrlRef.current = nextUrl;
+      setPdfUrl(nextUrl);
+    } catch (err: any) {
+      setError(err?.message || 'QuestPDF पिग्मी अहवाल तयार करताना त्रुटी आली.');
+    } finally {
+      setPdfLoading(false);
     }
+  };
+
+  useEffect(() => {
+    if (!hasLoadedOnceRef.current || dataLoading) return;
+    generatePdf();
+  }, [
+    filteredCollections,
+    filteredAccounts,
+    dayWiseCollections,
+    depositDateWiseSummary,
+    reportType,
+    collectionViewMode,
+    paperPreset,
+    sansthaDetail,
+    branchNameLabel,
+    agentLabel,
+    statusLabel,
+    fromDate,
+    toDate,
+    asOfDate,
+    dataLoading,
+  ]);
+
+  const handleOpenKhatavani = () => {
+    window.history.pushState({}, '', '?tab=pigmy-khatavani-report');
+    window.dispatchEvent(new Event('popstate'));
+  };
+
+  const handleReportTypeChange = (next: string) => {
+    if (next === 'khatavani') {
+      handleOpenKhatavani();
+      return;
+    }
+    setReportType(next);
+    setScreenMode('pdf');
+    setPaperPreset(next === 'collection-register' && collectionViewMode === 'details' ? 'a4-landscape' : 'a4-portrait');
+  };
+
+  const handleCollectionViewChange = (next: 'details' | 'summary') => {
+    setCollectionViewMode(next);
+    setScreenMode('pdf');
+    setPaperPreset(next === 'details' ? 'a4-landscape' : 'a4-portrait');
   };
 
   const handleExportExcel = () => {
@@ -510,13 +666,16 @@ export default function PigmyReports() {
       if (collectionViewMode === 'summary') {
         if (dayWiseCollections.length === 0) return alert('एक्सपोर्ट करण्यासाठी डेटा नाही.');
         const summaryRows = dayWiseCollections.map((d, i) => {
-          const depositDatesText = d.depositBreakdown.length === 0
-            ? 'प्रलंबित (Pending)'
-            : d.depositBreakdown.length === 1
-              ? (d.depositBreakdown[0].depositDateKey === 'NO_DATE' ? '-' : formatDisplayDate(d.depositBreakdown[0].depositDateKey))
-              : d.depositBreakdown
-                  .map((b) => `${b.depositDateKey === 'NO_DATE' ? '-' : formatDisplayDate(b.depositDateKey)} (₹${b.amount})`)
-                  .join(', ');
+          const depositDatesText =
+            d.depositBreakdown.length === 0
+              ? 'प्रलंबित (Pending)'
+              : d.depositBreakdown.length === 1
+                ? d.depositBreakdown[0].depositDateKey === 'NO_DATE'
+                  ? '-'
+                  : formatDisplayDate(d.depositBreakdown[0].depositDateKey)
+                : d.depositBreakdown
+                    .map((b) => `${b.depositDateKey === 'NO_DATE' ? '-' : formatDisplayDate(b.depositDateKey)} (₹${b.amount})`)
+                    .join(', ');
           const modesText = Array.from(new Set(d.depositBreakdown.flatMap((b) => b.modes))).join(', ') || '-';
           const vouchersText = Array.from(new Set(d.depositBreakdown.flatMap((b) => b.voucherNos))).join(', ') || '-';
           return {
@@ -576,6 +735,7 @@ export default function PigmyReports() {
         XLSX.writeFile(wb, `Pigmy_Collection_DayWise_${fromDate}_to_${toDate}.xlsx`);
         return;
       }
+
       if (filteredCollections.length === 0) return alert('एक्सपोर्ट करण्यासाठी डेटा नाही.');
       const excelRows = filteredCollections.map((c, i) => ({
         'अ.क्र.': i + 1,
@@ -583,13 +743,13 @@ export default function PigmyReports() {
         'वसुली दिनांक': formatDisplayDate(c.collectionDate),
         'शाखेत भरणा दिनांक': c.depositDate ? formatDisplayDate(c.depositDate) : 'प्रलंबित (Pending)',
         'व्हाउचर क्र.': c.voucherNo || '-',
-        'खाते क्र.': c.legacyAccountNumber ? `${c.pigmyAccountNo || '-'} (जुना: ${c.legacyAccountNumber})` : (c.pigmyAccountNo || '-'),
-        'खातेदाराचे नाव': `${c.legacyCustomerNo ? `[जुना CIF: ${c.legacyCustomerNo}] ` : (c.cifNo ? `[${c.cifNo}] ` : '')}${c.customerName || c.memberName || '-'}`,
+        'खाते क्र.': c.legacyAccountNumber ? `${c.pigmyAccountNo || '-'} (जुना: ${c.legacyAccountNumber})` : c.pigmyAccountNo || '-',
+        'खातेदाराचे नाव': `${c.legacyCustomerNo ? `[जुना CIF: ${c.legacyCustomerNo}] ` : c.cifNo ? `[${c.cifNo}] ` : ''}${c.customerName || c.memberName || '-'}`,
         'पिग्मी एजंट': c.agentName || '-',
         'आरंभी शिल्लक (₹)': c.openingBalance || 0,
         'जमा रक्कम (₹)': c.collectionAmount || 0,
         'अखेर शिल्लक (₹)': c.closingBalance || 0,
-        'माध्यम': c.collectionSource || 'App'
+        'माध्यम': c.collectionSource || 'App',
       }));
       excelRows.push({
         'अ.क्र.': '' as any,
@@ -603,13 +763,13 @@ export default function PigmyReports() {
         'आरंभी शिल्लक (₹)': 0,
         'जमा रक्कम (₹)': totalRegisterCollection,
         'अखेर शिल्लक (₹)': 0,
-        'माध्यम': ''
+        'माध्यम': '',
       });
       const ws = XLSX.utils.json_to_sheet(excelRows);
       const wb = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb, ws, 'Daily Collection');
       XLSX.writeFile(wb, `Pigmy_Collection_${fromDate}_to_${toDate}.xlsx`);
-    } else if (reportType === 'account-register') {
+    } else {
       if (filteredAccounts.length === 0) return alert('एक्सपोर्ट करण्यासाठी डेटा नाही.');
       const balanceColHeader = `शिल्लक (दि. ${formatDisplayDate(asOfDate)} अखेर ₹)`;
       const excelRows = filteredAccounts.map((a, i) => ({
@@ -623,7 +783,7 @@ export default function PigmyReports() {
         'उघडल्याचा दिनांक': formatDisplayDate(a.openingDate),
         'अंतिम व्यवहार दिनांक': a.lastTransactionDate ? formatDisplayDate(a.lastTransactionDate) : '-',
         [balanceColHeader]: a.asOfBalance ?? a.totalDepositedAmount ?? 0,
-        'स्थिती': a.status
+        'स्थिती': a.status,
       }));
       excelRows.push({
         'अ.क्र.': '' as any,
@@ -636,7 +796,7 @@ export default function PigmyReports() {
         'उघडल्याचा दिनांक': '',
         'अंतिम व्यवहार दिनांक': '',
         [balanceColHeader]: totalAccountsBalance,
-        'स्थिती': ''
+        'स्थिती': '',
       });
       const ws = XLSX.utils.json_to_sheet(excelRows);
       const wb = XLSX.utils.book_new();
@@ -645,858 +805,295 @@ export default function PigmyReports() {
     }
   };
 
-  return (
-    <div className="p-2 sm:p-4 md:p-6 bg-slate-50 min-h-screen font-sans text-slate-800">
-      
-      {/* Print Specific CSS */}
-      <style>
-        {`
-          @media print {
-            @page {
-              size: A4 portrait;
-              margin: 8mm 8mm 8mm 8mm;
-            }
-            body * {
-              visibility: hidden;
-            }
-            .print-area, .print-area * {
-              visibility: visible;
-            }
-            .print-area {
-              position: absolute;
-              left: 0;
-              top: 0;
-              width: 100% !important;
-              max-width: 100% !important;
-              padding: 0 !important;
-              margin: 0 !important;
-              box-shadow: none !important;
-              border: none !important;
-              background: transparent !important;
-            }
-            .no-print {
-              display: none !important;
-            }
-            table {
-              page-break-inside: auto;
-            }
-            table th, table td {
-              padding: 2px 3.5px !important;
-              font-size: 8.5pt !important;
-              line-height: 1.15 !important;
-            }
-            tr {
-              page-break-inside: avoid;
-              page-break-after: auto;
-            }
-            thead {
-              display: table-header-group;
-            }
-            tfoot {
-              display: table-footer-group;
-            }
-          }
-        `}
-      </style>
+  const handleClose = () => {
+    if (isStandalone) {
+      window.close();
+      setTimeout(() => {
+        if (!window.closed) onClose?.();
+      }, 150);
+      return;
+    }
+    onClose?.();
+  };
 
-      {/* Sleek Compact CBS Header & Filter Control Panel (Hidden on Print) */}
-      <div className="bg-white px-3 py-2 rounded-sm shadow-xs border border-gray-200 border-b-2 border-primary mb-3 no-print space-y-1.5">
-        
-        {/* Row 1: Title + Inline Filters + Action Buttons */}
-        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
-          
-          {/* Left: Compact Title */}
-          <div className="flex items-center gap-1.5 shrink-0">
-            <div className="w-6 h-6 rounded bg-primary/10 border border-primary/20 flex items-center justify-center text-primary">
-              <PiggyBank size={14} className="stroke-[2.5]" />
-            </div>
-            <h1 className="text-xs font-bold text-gray-900 tracking-tight flex items-center gap-1">
-              <span>पिग्मी ठेवी अहवाल</span>
-              <span className="text-[10px] font-semibold text-primary font-mono hidden sm:inline">(Pigmy Deposit Reports)</span>
-            </h1>
-          </div>
+  const hasData =
+    reportType === 'collection-register' ? filteredCollections.length > 0 : filteredAccounts.length > 0;
 
-          {/* Center: Integrated Inline Filter Inputs */}
-          <div className="flex flex-wrap items-center gap-1.5 flex-1 justify-end sm:justify-center">
-            
-            {/* Report Type */}
-            <div className="w-44 sm:w-52">
-              <select
-                value={reportType}
-                onChange={(e) => {
-                  if (e.target.value === 'khatavani') {
-                    window.history.pushState({}, '', '?tab=pigmy-khatavani-report');
-                    window.dispatchEvent(new Event('popstate'));
-                    return;
-                  }
-                  setReportType(e.target.value);
-                }}
-                className="h-6 border border-gray-300 rounded-sm px-1.5 text-[11px] font-bold bg-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary w-full text-primary"
-              >
-                <option value="collection-register">१. दैनंदिन जमा नोंदवही (Collection)</option>
-                <option value="account-register">२. पिग्मी खाती नोंदवही (Accounts)</option>
-                <option value="khatavani">📖 ३. पिग्मी खतावणी (Pigmy Khatavani)</option>
-              </select>
-            </div>
+  const toolbarControls = (
+    <>
+      <select
+        value={reportType}
+        onChange={(e) => handleReportTypeChange(e.target.value)}
+        className="h-6 max-w-[155px] border border-white/40 rounded px-1 text-[11px] font-bold bg-white text-slate-900 focus:outline-none shrink-0"
+      >
+        <option value="collection-register">१. दैनंदिन जमा नोंदवही</option>
+        <option value="account-register">२. पिग्मी खाती नोंदवही</option>
+        <option value="khatavani">३. पिग्मी खतावणी</option>
+      </select>
 
-            <a
-              href="?tab=pigmy-khatavani-report"
-              onClick={(e) => {
-                e.preventDefault();
-                window.history.pushState({}, '', '?tab=pigmy-khatavani-report');
-                window.dispatchEvent(new Event('popstate'));
-              }}
-              className="h-6 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 px-2 rounded-sm text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors shrink-0"
-              title="पिग्मी खतावणी उघडा"
-            >
-              <span>📖</span>
-              <span className="hidden sm:inline">पिग्मी खतावणी</span>
-            </a>
+      <select
+        value={selectedBranchId}
+        disabled={!isHOUser}
+        onChange={(e) => setSelectedBranchId(Number(e.target.value))}
+        className="h-6 max-w-[120px] border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 disabled:bg-slate-200 focus:outline-none shrink-0"
+      >
+        {isHOUser && <option value={0}>सर्व शाखा</option>}
+        {(isHOUser || !lockedBranchId ? branches : branches.filter((b) => Number(b.branchID) === Number(lockedBranchId))).map((b) => (
+          <option key={b.branchID} value={b.branchID}>
+            {b.branchName}
+          </option>
+        ))}
+      </select>
 
-            {/* Branch */}
-            <div className="flex items-center gap-1">
-              <label className="text-[11px] font-semibold text-gray-600 whitespace-nowrap">शाखा:</label>
-              <select
-                value={selectedBranchId}
-                disabled={!isHOUser}
-                onChange={(e) => setSelectedBranchId(Number(e.target.value))}
-                className="h-6 border border-gray-300 rounded-sm px-1.5 text-[11px] font-medium bg-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary w-28 sm:w-32 disabled:bg-slate-100 disabled:text-slate-600"
-              >
-                {isHOUser && <option value={0}>सर्व शाखा (All)</option>}
-                {(isHOUser || !lockedBranchId ? branches : branches.filter((b) => Number(b.branchID) === Number(lockedBranchId))).map((b) => (
-                  <option key={b.branchID} value={b.branchID}>
-                    {b.branchName}
-                  </option>
-                ))}
-              </select>
-            </div>
+      <select
+        value={selectedAgentId}
+        onChange={(e) => setSelectedAgentId(e.target.value === 'ALL' ? 'ALL' : Number(e.target.value))}
+        className="h-6 max-w-[125px] border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 focus:outline-none shrink-0"
+      >
+        <option value="ALL">सर्व एजंट</option>
+        {agents
+          .filter((a) => selectedBranchId === 0 || a.branchID === selectedBranchId)
+          .map((a) => (
+            <option key={a.pigmyAgentID} value={a.pigmyAgentID}>
+              {a.agentName}
+            </option>
+          ))}
+      </select>
 
-            {/* Agent */}
-            <div className="flex items-center gap-1">
-              <label className="text-[11px] font-semibold text-gray-600 whitespace-nowrap">एजंट:</label>
-              <select
-                value={selectedAgentId}
-                onChange={(e) => setSelectedAgentId(e.target.value === 'ALL' ? 'ALL' : Number(e.target.value))}
-                className="h-6 border border-gray-300 rounded-sm px-1.5 text-[11px] font-medium bg-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary w-28 sm:w-32"
-              >
-                <option value="ALL">सर्व एजंट (All)</option>
-                {agents
-                  .filter((a) => selectedBranchId === 0 || a.branchID === selectedBranchId)
-                  .map((a) => (
-                    <option key={a.pigmyAgentID} value={a.pigmyAgentID}>
-                      {a.agentName}
-                    </option>
-                  ))}
-              </select>
-            </div>
-
-            {/* Dates (For Collection Register) */}
-            {reportType === 'collection-register' && (
-              <>
-                <div className="flex items-center gap-1">
-                  <label className="text-[11px] font-semibold text-gray-600 whitespace-nowrap">पासून:</label>
-                  <CbsDateInput
-                    maxToday
-                    value={fromDate}
-                    onChange={(e) => setFromDate(e.target.value)}
-                    className="h-6 border border-gray-300 rounded-sm px-1 text-[11px] font-medium bg-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary w-28"
-                  />
-                </div>
-
-                <div className="flex items-center gap-1">
-                  <label className="text-[11px] font-semibold text-gray-600 whitespace-nowrap">पर्यंत:</label>
-                  <CbsDateInput
-                    maxToday
-                    value={toDate}
-                    onChange={(e) => setToDate(e.target.value)}
-                    className="h-6 border border-gray-300 rounded-sm px-1 text-[11px] font-medium bg-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary w-28"
-                  />
-                </div>
-
-                {/* Details vs Day-wise Summary Toggle */}
-                <div className="inline-flex items-center rounded-sm border border-gray-300 overflow-hidden bg-gray-50">
-                  <button
-                    type="button"
-                    onClick={() => setCollectionViewMode('details')}
-                    className={`h-6 px-2 text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
-                      collectionViewMode === 'details'
-                        ? 'bg-primary text-white'
-                        : 'text-gray-700 hover:bg-gray-100'
-                    }`}
-                    title="पावतीनिहाय सविस्तर तपशील पहा"
-                  >
-                    तपशील (Details)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setCollectionViewMode('summary')}
-                    className={`h-6 px-2 text-[11px] font-bold border-l border-gray-300 transition-colors cursor-pointer whitespace-nowrap ${
-                      collectionViewMode === 'summary'
-                        ? 'bg-emerald-700 text-white'
-                        : 'text-gray-700 hover:bg-gray-100'
-                    }`}
-                    title="प्रत्येक दिवसाची एकत्रित बेरीज पहा"
-                  >
-                    दिवसवार बेरीज
-                  </button>
-                </div>
-              </>
-            )}
-
-            {/* As-Of Date, Scheme & Status (For Account Register) */}
-            {(reportType === 'account-register' || reportType === 'register' || reportType === 'accounts') && (
-              <>
-                <div className="flex items-center gap-1">
-                  <label className="text-[11px] font-bold text-primary whitespace-nowrap">दिनांक अखेर:</label>
-                  <CbsDateInput
-                    maxToday
-                    value={asOfDate}
-                    onChange={(e) => {
-                      if (e.target.value) setAsOfDate(e.target.value);
-                    }}
-                    title="ज्या तारखेअखेर पिग्मी खात्यांची शिल्लक पहायची आहे ती तारीख निवडा"
-                    className="h-6 border border-amber-400 rounded-sm px-1 text-[11px] font-bold text-gray-900 bg-amber-50/50 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary w-30"
-                  />
-                </div>
-
-                {schemes.length > 0 && (
-                  <div className="flex items-center gap-1">
-                    <label className="text-[11px] font-semibold text-gray-600 whitespace-nowrap">योजना:</label>
-                    <select
-                      value={selectedSchemeId}
-                      onChange={(e) => setSelectedSchemeId(e.target.value === 'ALL' ? 'ALL' : Number(e.target.value))}
-                      className="h-6 border border-gray-300 rounded-sm px-1.5 text-[11px] font-medium bg-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary w-28 sm:w-32"
-                    >
-                      <option value="ALL">सर्व योजना (All)</option>
-                      {schemes.map((s) => (
-                        <option key={s.pigmySchemeID} value={s.pigmySchemeID}>
-                          {s.schemeName}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
-
-                <div className="flex items-center gap-1">
-                  <label className="text-[11px] font-semibold text-gray-600 whitespace-nowrap">स्थिती:</label>
-                  <select
-                    value={accountStatusFilter}
-                    onChange={(e) => setAccountStatusFilter(e.target.value as 'Active' | 'All' | 'Closed')}
-                    className="h-6 border border-gray-300 rounded-sm px-1.5 text-[11px] font-medium bg-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary w-24"
-                  >
-                    <option value="Active">सक्रिय खाती</option>
-                    <option value="All">सर्व खाती</option>
-                    <option value="Closed">बंद खाती</option>
-                  </select>
-                </div>
-              </>
-            )}
-
-            {/* View Button */}
-            <button
-              onClick={fetchReportData}
-              disabled={loading}
-              className="h-6 bg-primary hover:opacity-90 text-white px-2.5 rounded-sm text-[11px] font-bold shadow-2xs transition-all flex items-center gap-1 cursor-pointer disabled:opacity-50"
-            >
-              {loading ? <RefreshCw size={11} className="animate-spin" /> : <Search size={11} />}
-              <span>पहा</span>
-            </button>
-          </div>
-
-          {/* Right: Export & Print Action Buttons */}
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              onClick={handleExportExcel}
-              className="h-6 bg-emerald-600 hover:bg-emerald-700 text-white px-2 py-0.5 rounded-sm text-[11px] font-semibold shadow-2xs transition-colors flex items-center gap-1 cursor-pointer"
-              title="एक्सेल फाइल डाउनलोड करा"
-            >
-              <FileSpreadsheet size={12} />
-              <span>एक्सेल</span>
-            </button>
-
-            <button
-              onClick={handlePrint}
-              className="h-6 bg-slate-800 hover:bg-slate-900 text-white px-2 py-0.5 rounded-sm text-[11px] font-semibold shadow-2xs transition-colors flex items-center gap-1 cursor-pointer"
-              title="A4 प्रिंट काढा"
-            >
-              <Printer size={12} />
-              <span>प्रिंट (A4)</span>
-            </button>
-          </div>
-
-        </div>
-
-        {/* Row 2: In-Table Search + Summary Metrics Strip */}
-        <div className="pt-1.5 border-t border-gray-100 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="relative w-64 max-w-full">
-            <Search size={12} className="absolute left-2 top-1/2 -translate-y-1/2 text-gray-400" />
-            <input
-              type="text"
-              placeholder="नाव, पावती किंवा खाते क्र. शोधा..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full pl-6 pr-2 py-0.5 h-6 border border-gray-300 rounded-sm text-[11px] focus:outline-none focus:border-primary bg-gray-50/50 focus:bg-white"
+      {reportType === 'collection-register' ? (
+        <>
+          <div className="flex items-center gap-1 h-6 bg-white rounded px-1.5 border border-white/40 shrink-0">
+            <span className="text-[10px] font-bold text-slate-500">पासून:</span>
+            <CbsDateInput
+              maxToday
+              value={fromDate}
+              onChange={(e) => setFromDate(e.target.value)}
+              className="h-5 border-0 px-0.5 text-[11px] font-mono bg-transparent text-slate-900 focus:outline-none w-[84px]"
             />
           </div>
-
-          <div className="flex items-center gap-2 text-[11px] text-gray-600">
-            {reportType === 'collection-register' ? (
-              <>
-                {collectionViewMode === 'summary' && (
-                  <span className="bg-blue-50 px-2 py-0.5 rounded text-blue-800 border border-blue-200">
-                    एकूण दिवस: <strong className="font-bold">{dayWiseCollections.length}</strong>
-                  </span>
-                )}
-                <span className="bg-gray-100 px-2 py-0.5 rounded text-gray-700 border border-gray-200">
-                  एकूण पावत्या: <strong className="text-primary font-bold">{filteredCollections.length}</strong>
-                </span>
-                <span className="bg-emerald-50 px-2 py-0.5 rounded text-emerald-800 border border-emerald-200">
-                  एकूण जमा: <strong className="text-emerald-700 font-bold">₹ {fmtCurrency(totalRegisterCollection)}</strong>
-                </span>
-              </>
-            ) : (
-              <>
-                <span className="bg-gray-100 px-2 py-0.5 rounded text-gray-700 border border-gray-200">
-                  एकूण खाती: <strong className="text-primary font-bold">{filteredAccounts.length}</strong>
-                </span>
-                <span className="bg-emerald-50 px-2 py-0.5 rounded text-emerald-800 border border-emerald-200">
-                  एकूण ठेव शिल्लक: <strong className="text-emerald-700 font-bold">₹ {fmtCurrency(totalAccountsBalance)}</strong>
-                </span>
-              </>
-            )}
+          <div className="flex items-center gap-1 h-6 bg-white rounded px-1.5 border border-white/40 shrink-0">
+            <span className="text-[10px] font-bold text-slate-500">पर्यंत:</span>
+            <CbsDateInput
+              maxToday
+              value={toDate}
+              onChange={(e) => setToDate(e.target.value)}
+              className="h-5 border-0 px-0.5 text-[11px] font-mono bg-transparent text-slate-900 focus:outline-none w-[84px]"
+            />
           </div>
-        </div>
-
-      </div>
-
-      {/* Main Printable A4 Document Frame */}
-      <div 
-        ref={reportRef} 
-        className="print-area bg-white mx-auto max-w-5xl p-5 md:p-8 rounded-sm shadow-md border border-slate-300 min-h-[900px] flex flex-col justify-between text-xs"
-      >
-        <div>
-          
-          {/* Official Bank Header Box (Exact Reference Format) */}
-          <div className="border border-gray-900 p-3 relative text-center">
-            
-            {/* Registration Top Bar */}
-            <div className="flex justify-between items-center text-[12px] font-bold text-gray-900 border-b border-gray-300 pb-1 mb-2">
-              <div>
-                <span>रजि. नं. - </span>
-                <span className="font-mono">{sansthaDetail?.registrationNo || '-'}</span>
-              </div>
-              <div>
-                <span>रजि. दि. - </span>
-                <span className="font-mono">{sansthaDetail?.registrationDate ? formatDisplayDate(sansthaDetail.registrationDate) : '-'}</span>
-              </div>
-            </div>
-
-            {/* Central Sanstha Name */}
-            <h1 className="text-lg sm:text-xl font-extrabold text-gray-950 tracking-tight leading-snug font-serif uppercase">
-              {sansthaDetail?.sansthaName || 'सहकारी पतसंस्था मर्यादित'}
-            </h1>
-
-            {/* Subtitle / Address */}
-            <p className="text-xs sm:text-[13px] font-bold text-gray-800 mt-1">
-              {sansthaDetail?.address || ''} {sansthaDetail?.village ? `मु. ${sansthaDetail.village}, ` : ''}{sansthaDetail?.taluka ? `ता. ${sansthaDetail.taluka}, ` : ''}{sansthaDetail?.district ? `जि. ${sansthaDetail.district}` : ''}
-            </p>
+          <select
+            value={collectionViewMode}
+            onChange={(e) => handleCollectionViewChange(e.target.value as 'details' | 'summary')}
+            className="h-6 border border-white/40 rounded px-1 text-[11px] font-bold bg-white text-slate-900 focus:outline-none shrink-0"
+          >
+            <option value="details">तपशील</option>
+            <option value="summary">दिवसवार बेरीज</option>
+          </select>
+        </>
+      ) : (
+        <>
+          <div className="flex items-center gap-1 h-6 bg-white rounded px-1.5 border border-white/40 shrink-0">
+            <span className="text-[10px] font-bold text-slate-500">दि.अखेर:</span>
+            <CbsDateInput
+              maxToday
+              value={asOfDate}
+              onChange={(e) => {
+                if (e.target.value) setAsOfDate(e.target.value);
+              }}
+              className="h-5 border-0 px-0.5 text-[11px] font-mono bg-transparent text-slate-900 focus:outline-none w-[84px]"
+            />
           </div>
-
-          {/* Report Title Banner Section */}
-          <div className="mt-3 mb-2 flex items-center justify-between">
-            <div className="w-28 hidden sm:block"></div>
-
-            {/* Title Banner Box */}
-            <div className="mx-auto inline-block border border-gray-400 bg-gray-50/80 px-8 py-1 rounded-xs shadow-2xs text-center">
-              <h2 className="text-sm sm:text-base font-extrabold text-gray-950 tracking-wider uppercase font-serif">
-                {getReportTitle()}
-              </h2>
-            </div>
-
-            {/* Date Tag on Right */}
-            <div className="text-right text-xs font-bold text-gray-800">
-              <span>{reportType === 'collection-register' ? 'कालावधी : ' : 'दिनांक अखेर : '}</span>
-              <span className="font-mono">
-                {reportType === 'collection-register'
-                  ? `${formatDisplayDate(fromDate)} ते ${formatDisplayDate(toDate)}`
-                  : formatDisplayDate(asOfDate)}
-              </span>
-            </div>
-          </div>
-
-          {/* Table 1: Daily Collection Register */}
-          {reportType === 'collection-register' && collectionViewMode === 'summary' && (
-            <div className="overflow-x-auto mt-2 space-y-4">
-              <table className="cbs-table w-full border-collapse border border-gray-900 text-[10.5px] leading-tight">
-                <thead>
-                  <tr className="bg-gray-100/90 text-gray-900 border-b border-gray-900 text-center font-bold whitespace-nowrap">
-                    <th className="border border-gray-900 py-1.5 px-1.5 text-center w-9">#</th>
-                    <th className="border border-gray-900 py-1.5 px-2 text-center">वसुली दिनांक</th>
-                    <th className="border border-gray-900 py-1.5 px-2 text-center">एकूण पावत्या</th>
-                    <th className="border border-gray-900 py-1.5 px-2 text-center">भरणा दिनांक (बँक / संस्था)</th>
-                    <th className="border border-gray-900 py-1.5 px-2 text-right">भरणा रक्कम (Remitted ₹)</th>
-                    <th className="border border-gray-900 py-1.5 px-2 text-right">एजंटकडे बाकी (Pending ₹)</th>
-                    <th className="border border-gray-900 py-1.5 px-2 text-right font-extrabold">एकूण दिवसवार जमा (₹)</th>
-                    <th className="border border-gray-900 py-1.5 px-2 text-center print:hidden">तपशील</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {loading ? (
-                    <tr>
-                      <td colSpan={8} className="py-6 text-center text-gray-500 font-semibold border border-gray-900">
-                        माहिती लोड होत आहे, कृपया प्रतीक्षा करा...
-                      </td>
-                    </tr>
-                  ) : dayWiseCollections.length === 0 ? (
-                    <tr>
-                      <td colSpan={8} className="py-6 text-center text-gray-500 font-semibold border border-gray-900">
-                        निवडलेल्या कालावधीत कोणतीही पिग्मी जमा नोंद आढळली नाही.
-                      </td>
-                    </tr>
-                  ) : (
-                    dayWiseCollections.map((d, idx) => (
-                      <tr
-                        key={d.dateKey}
-                        className={`hover:bg-amber-50/60 text-gray-900 ${
-                          idx % 2 === 1 ? 'bg-slate-50/40' : 'bg-white'
-                        }`}
-                      >
-                        <td className="border border-gray-900 py-1 px-1.5 text-center font-mono">{idx + 1}</td>
-                        <td className="border border-gray-900 py-1 px-2 text-center font-mono font-bold whitespace-nowrap">
-                          {d.dateKey === 'UNKNOWN' ? '-' : formatDisplayDate(d.dateKey)}
-                        </td>
-                        <td className="border border-gray-900 py-1 px-2 text-center font-mono font-semibold">
-                          {d.totalCount}
-                        </td>
-                        <td className="border border-gray-900 py-1 px-2 text-center font-mono whitespace-nowrap">
-                          {d.depositBreakdown.length === 0 ? (
-                            <span className="text-[10px] font-sans font-semibold text-amber-700 print:text-slate-700">प्रलंबित</span>
-                          ) : (
-                            <div className="space-y-0.5">
-                              {d.depositBreakdown.map((b) => (
-                                <div
-                                  key={b.depositDateKey}
-                                  className="text-blue-900 print:text-slate-950 font-semibold"
-                                  title={b.voucherNos.length > 0 ? `व्हाउचर क्र.: ${b.voucherNos.join(', ')}` : undefined}
-                                >
-                                  {b.depositDateKey === 'NO_DATE' ? '-' : formatDisplayDate(b.depositDateKey)}
-                                  {b.modes.length > 0 && (
-                                    <span className="ml-1 text-[9px] font-sans font-normal text-gray-600 print:text-slate-700">
-                                      ({b.modes.join('/')})
-                                    </span>
-                                  )}
-                                </div>
-                              ))}
-                            </div>
-                          )}
-                        </td>
-                        <td className="border border-gray-900 py-1 px-2 text-right font-mono text-emerald-800 print:text-slate-950 whitespace-nowrap">
-                          {d.depositBreakdown.length <= 1 ? (
-                            <>
-                              ₹ {fmtCurrency(d.remittedAmount)}{' '}
-                              <span className="text-[9.5px] text-gray-500">({d.remittedCount})</span>
-                            </>
-                          ) : (
-                            <div className="space-y-0.5">
-                              {d.depositBreakdown.map((b) => (
-                                <div key={b.depositDateKey}>
-                                  ₹ {fmtCurrency(b.amount)}{' '}
-                                  <span className="text-[9.5px] text-gray-500">({b.count})</span>
-                                </div>
-                              ))}
-                            </div>
-                          )}
-                        </td>
-                        <td className="border border-gray-900 py-1 px-2 text-right font-mono text-amber-800 print:text-slate-950 whitespace-nowrap">
-                          ₹ {fmtCurrency(d.pendingAmount)}{' '}
-                          <span className="text-[9.5px] text-gray-500">({d.pendingCount})</span>
-                        </td>
-                        <td className="border border-gray-900 py-1 px-2 text-right font-mono font-extrabold text-emerald-950 print:text-slate-950 whitespace-nowrap">
-                          ₹ {fmtCurrency(d.totalAmount)}
-                        </td>
-                        <td className="border border-gray-900 py-1 px-2 text-center print:hidden">
-                          {d.dateKey !== 'UNKNOWN' && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setFromDate(d.dateKey);
-                                setToDate(d.dateKey);
-                                setCollectionViewMode('details');
-                              }}
-                              className="px-2 py-0.5 text-[10px] font-bold bg-primary/10 hover:bg-primary/20 text-primary border border-primary/30 rounded-sm cursor-pointer whitespace-nowrap"
-                              title={`${formatDisplayDate(d.dateKey)} चे सविस्तर तपशील पहा`}
-                            >
-                              तपशील पहा
-                            </button>
-                          )}
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-                {dayWiseCollections.length > 0 && (
-                  <tfoot>
-                    <tr className="bg-gray-100 font-bold text-gray-950 border-t-2 border-gray-900 text-[11px]">
-                      <td colSpan={2} className="border border-gray-900 py-1.5 px-2 text-right uppercase">
-                        एकूण बेरीज ({dayWiseCollections.length} दिवस):
-                      </td>
-                      <td className="border border-gray-900 py-1.5 px-2 text-center font-mono font-black">
-                        {dayWiseTotals.totalCount}
-                      </td>
-                      <td className="border border-gray-900 py-1.5 px-2 text-center text-[10px] text-gray-600 font-semibold">
-                        {depositDateWiseSummary.length > 0 ? `${depositDateWiseSummary.length} भरणा दि.` : '-'}
-                      </td>
-                      <td className="border border-gray-900 py-1.5 px-2 text-right font-mono font-bold text-emerald-900 print:text-slate-950 whitespace-nowrap">
-                        ₹ {fmtCurrency(dayWiseTotals.remittedAmount)}
-                      </td>
-                      <td className="border border-gray-900 py-1.5 px-2 text-right font-mono font-bold text-amber-900 print:text-slate-950 whitespace-nowrap">
-                        ₹ {fmtCurrency(dayWiseTotals.pendingAmount)}
-                      </td>
-                      <td className="border border-gray-900 py-1.5 px-2 text-right font-mono font-black text-emerald-950 print:text-slate-950 bg-emerald-100/50 print:bg-transparent whitespace-nowrap">
-                        ₹ {fmtCurrency(dayWiseTotals.totalAmount)}
-                      </td>
-                      <td className="border border-gray-900 py-1.5 px-2 print:hidden"></td>
-                    </tr>
-                  </tfoot>
-                )}
-              </table>
-
-              {/* Deposit Date-wise Consolidated Summary (Matches Bank Passbook / Cash Book) */}
-              {!loading && depositDateWiseSummary.length > 0 && (
-                <div className="pt-1">
-                  <div className="text-[11px] font-extrabold text-gray-900 mb-1 flex items-center justify-between">
-                    <span>बँक / संस्थेत भरणा दिनांकनिहाय सारांश (Deposit Date-wise Summary)</span>
-                    <span className="text-[10px] font-mono text-gray-600">
-                      एकूण भरणा दिवस: {depositDateWiseSummary.length}
-                    </span>
-                  </div>
-                  <table className="cbs-table w-full border-collapse border border-gray-900 text-[10.5px] leading-tight">
-                    <thead>
-                      <tr className="bg-blue-50/80 print:bg-gray-100 text-gray-900 border-b border-gray-900 text-center font-bold whitespace-nowrap">
-                        <th className="border border-gray-900 py-1 px-1.5 text-center w-9">#</th>
-                        <th className="border border-gray-900 py-1 px-2 text-center">भरणा दिनांक</th>
-                        <th className="border border-gray-900 py-1 px-2 text-left">समाविष्ट वसुली दि.</th>
-                        <th className="border border-gray-900 py-1 px-2 text-center">पद्धत</th>
-                        <th className="border border-gray-900 py-1 px-2 text-left">व्हाउचर क्र.</th>
-                        <th className="border border-gray-900 py-1 px-2 text-center">पावत्या</th>
-                        <th className="border border-gray-900 py-1 px-2 text-right font-extrabold">भरणा रक्कम (₹)</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {depositDateWiseSummary.map((dep, idx) => (
-                        <tr
-                          key={dep.depositDateKey}
-                          className={idx % 2 === 1 ? 'bg-slate-50/40' : 'bg-white'}
-                        >
-                          <td className="border border-gray-900 py-1 px-1.5 text-center font-mono">{idx + 1}</td>
-                          <td className="border border-gray-900 py-1 px-2 text-center font-mono font-bold text-blue-900 print:text-slate-950 whitespace-nowrap">
-                            {dep.depositDateKey === 'NO_DATE' ? '-' : formatDisplayDate(dep.depositDateKey)}
-                          </td>
-                          <td className="border border-gray-900 py-1 px-2 text-left font-mono text-[10px] text-gray-800">
-                            {dep.collectionDates.map((cd) => formatDisplayDate(cd)).join(', ')}
-                          </td>
-                          <td className="border border-gray-900 py-1 px-2 text-center text-[10px] font-semibold">
-                            {dep.modes.join(', ') || '-'}
-                          </td>
-                          <td className="border border-gray-900 py-1 px-2 text-left font-mono text-[10px] text-gray-700">
-                            {dep.voucherNos.join(', ') || '-'}
-                          </td>
-                          <td className="border border-gray-900 py-1 px-2 text-center font-mono font-semibold">
-                            {dep.receiptCount}
-                          </td>
-                          <td className="border border-gray-900 py-1 px-2 text-right font-mono font-extrabold text-emerald-950 print:text-slate-950 whitespace-nowrap">
-                            ₹ {fmtCurrency(dep.totalAmount)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                    <tfoot>
-                      <tr className="bg-gray-100 font-bold text-gray-950 border-t-2 border-gray-900 text-[11px]">
-                        <td colSpan={5} className="border border-gray-900 py-1 px-2 text-right uppercase">
-                          एकूण बँक / संस्थेत भरणा बेरीज:
-                        </td>
-                        <td className="border border-gray-900 py-1 px-2 text-center font-mono font-black">
-                          {depositDateWiseTotals.receiptCount}
-                        </td>
-                        <td className="border border-gray-900 py-1 px-2 text-right font-mono font-black text-emerald-950 print:text-slate-950 bg-emerald-100/50 print:bg-transparent whitespace-nowrap">
-                          ₹ {fmtCurrency(depositDateWiseTotals.totalAmount)}
-                        </td>
-                      </tr>
-                    </tfoot>
-                  </table>
-                </div>
-              )}
-            </div>
+          {schemes.length > 0 && (
+            <select
+              value={selectedSchemeId}
+              onChange={(e) => setSelectedSchemeId(e.target.value === 'ALL' ? 'ALL' : Number(e.target.value))}
+              className="h-6 max-w-[125px] border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 focus:outline-none shrink-0"
+            >
+              <option value="ALL">सर्व योजना</option>
+              {schemes.map((s) => (
+                <option key={s.pigmySchemeID} value={s.pigmySchemeID}>
+                  {s.schemeName}
+                </option>
+              ))}
+            </select>
           )}
+          <select
+            value={accountStatusFilter}
+            onChange={(e) => setAccountStatusFilter(e.target.value as 'Active' | 'All' | 'Closed')}
+            className="h-6 border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 focus:outline-none shrink-0"
+          >
+            <option value="Active">सक्रिय</option>
+            <option value="All">सर्व</option>
+            <option value="Closed">बंद</option>
+          </select>
+        </>
+      )}
 
-          {reportType === 'collection-register' && collectionViewMode === 'details' && (() => {
-            const hasAnyLegacyAcct = filteredCollections.some((c) => Boolean(c.legacyAccountNumber));
-            const hasAnyCif = filteredCollections.some((c) => Boolean(c.legacyCustomerNo || c.cifNo));
-            const totalCols1 = 9 + (hasAnyLegacyAcct ? 1 : 0) + (hasAnyCif ? 1 : 0);
-            const leadingColSpan1 = totalCols1 - 2;
-            return (
-            <div className="overflow-x-auto mt-2">
-              <table className="cbs-table w-full border-collapse border border-gray-900 text-[10px] leading-tight">
-                <thead>
-                  <tr className="bg-gray-100/90 text-gray-900 border-b border-gray-900 text-center font-bold whitespace-nowrap">
-                    <th className="border border-gray-900 py-1 px-1 text-center">#</th>
-                    <th className="border border-gray-900 py-1 px-1.5 text-center">पावती क्र.</th>
-                    <th className="border border-gray-900 py-1 px-1 text-center">वसुली दि.</th>
-                    <th className="border border-gray-900 py-1 px-1 text-center">भरणा दि.</th>
-                    <th className="border border-gray-900 py-1 px-1.5 text-center">खाते क्र.</th>
-                    {hasAnyLegacyAcct && (
-                      <th className="border border-gray-900 py-1 px-1 text-center">जुना क्र.</th>
-                    )}
-                    {hasAnyCif && (
-                      <th className="border border-gray-900 py-1 px-1 text-center">CIF क्र.</th>
-                    )}
-                    <th className="border border-gray-900 py-1 px-1.5 text-left">सभासदाचे नाव</th>
-                    <th className="border border-gray-900 py-1 px-1.5 text-left">एजंट</th>
-                    <th className="border border-gray-900 py-1 px-1.5 text-right font-extrabold">जमा रक्कम (₹)</th>
-                    <th className="border border-gray-900 py-1 px-1 text-center">स्थिती</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {loading ? (
-                    <tr>
-                      <td colSpan={totalCols1} className="py-6 text-center text-gray-500 font-semibold border border-gray-900">
-                        माहिती लोड होत आहे, कृपया प्रतीक्षा करा...
-                      </td>
-                    </tr>
-                  ) : filteredCollections.length === 0 ? (
-                    <tr>
-                      <td colSpan={totalCols1} className="py-6 text-center text-gray-500 font-semibold border border-gray-900">
-                        निवडलेल्या कालावधीत कोणतीही पिग्मी जमा नोंद आढळली नाही.
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredCollections.map((c, idx) => (
-                      <tr
-                        key={c.collectionId || idx}
-                        className={`hover:bg-amber-50/50 text-gray-900 text-[10px] leading-tight ${
-                          idx % 2 === 1 ? 'bg-slate-50/40' : 'bg-white'
-                        }`}
-                      >
-                        <td className="border border-gray-900 py-0.5 px-1 text-center font-mono font-medium whitespace-nowrap">
-                          {idx + 1}
-                        </td>
-                        <td className="border border-gray-900 py-0.5 px-1.5 text-center font-mono font-bold text-gray-900 whitespace-nowrap">
-                          {c.receiptNo}
-                        </td>
-                        <td className="border border-gray-900 py-0.5 px-1 text-center font-mono whitespace-nowrap">
-                          {formatDisplayDate(c.collectionDate)}
-                        </td>
-                        <td className="border border-gray-900 py-0.5 px-1 text-center font-mono whitespace-nowrap">
-                          {c.depositDate ? (
-                            <span title={c.voucherNo ? `व्हाउचर क्र: ${c.voucherNo}` : undefined}>
-                              {formatDisplayDate(c.depositDate)}
-                            </span>
-                          ) : (
-                            <span className="text-amber-700 italic text-[9.5px]">प्रलंबित</span>
-                          )}
-                        </td>
-                        <td className="border border-gray-900 py-0.5 px-1.5 text-center font-mono text-primary print:text-slate-950 font-bold whitespace-nowrap">
-                          {c.pigmyAccountNo || '-'}
-                        </td>
-                        {hasAnyLegacyAcct && (
-                          <td className="border border-gray-900 py-0.5 px-1 text-center font-mono text-purple-800 print:text-slate-800 font-semibold whitespace-nowrap">
-                            {c.legacyAccountNumber || '-'}
-                          </td>
-                        )}
-                        {hasAnyCif && (
-                          <td className="border border-gray-900 py-0.5 px-1 text-center font-mono text-[#7C2418] print:text-slate-800 font-semibold whitespace-nowrap">
-                            {c.legacyCustomerNo || c.cifNo || '-'}
-                          </td>
-                        )}
-                        <td
-                          className="border border-gray-900 py-0.5 px-1.5 font-semibold text-gray-950 whitespace-nowrap max-w-[195px] truncate print:whitespace-normal print:max-w-none"
-                          title={c.customerName || c.memberName || ''}
-                        >
-                          {c.customerName || c.memberName || '-'}
-                        </td>
-                        <td
-                          className="border border-gray-900 py-0.5 px-1.5 text-gray-700 whitespace-nowrap max-w-[130px] truncate print:whitespace-normal print:max-w-none"
-                          title={c.agentName || ''}
-                        >
-                          {c.agentName || '-'}
-                        </td>
-                        <td className="border border-gray-900 py-0.5 px-1.5 text-right font-mono font-bold text-emerald-800 print:text-slate-950 whitespace-nowrap">
-                          {fmtCurrency(c.collectionAmount)}
-                        </td>
-                        <td className="border border-gray-900 py-0.5 px-1 text-center whitespace-nowrap">
-                          {c.isVoucherGenerated ? (
-                            <span className="px-1 py-0 rounded text-[9px] font-bold bg-emerald-100 text-emerald-800 print:bg-transparent print:text-slate-950">
-                              जमा
-                            </span>
-                          ) : (
-                            <span className="px-1 py-0 rounded text-[9px] font-bold bg-amber-100 text-amber-800 print:bg-transparent print:text-slate-950">
-                              एजंटकडे
-                            </span>
-                          )}
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-                {filteredCollections.length > 0 && (
-                  <tfoot>
-                    <tr className="bg-gray-100 font-bold text-gray-950 border-t-2 border-gray-900 text-[10.5px]">
-                      <td colSpan={leadingColSpan1} className="border border-gray-900 py-1 px-2 text-right uppercase tracking-wider">
-                        एकूण पिग्मी जमा बेरीज ({filteredCollections.length} पावत्या):
-                      </td>
-                      <td className="border border-gray-900 py-1 px-1.5 text-right font-mono font-black text-emerald-950 print:text-slate-950 bg-emerald-100/50 print:bg-transparent whitespace-nowrap">
-                        ₹ {fmtCurrency(totalRegisterCollection)}
-                      </td>
-                      <td className="border border-gray-900 py-1 px-1"></td>
-                    </tr>
-                  </tfoot>
-                )}
-              </table>
-            </div>
-            );
-          })()}
+      <input
+        type="text"
+        value={searchTerm}
+        onChange={(e) => setSearchTerm(e.target.value)}
+        placeholder="नाव / खाते क्र. / पावती..."
+        className="h-6 w-28 sm:w-32 border border-white/40 rounded px-1.5 text-[11px] bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none shrink-0"
+      />
 
-          {/* Table 2: Accounts Master Register */}
-          {(reportType === 'account-register' || reportType === 'register' || reportType === 'accounts') && (() => {
-            const hasAnyOldNo = filteredAccounts.some((a) => Boolean(a.oldAccountNo || a.legacyAccountNumber));
-            const hasAnyScheme = filteredAccounts.some((a) => Boolean(a.schemeName || a.pigmyScheme?.schemeName));
-            const totalCols2 = 6 + (hasAnyOldNo ? 1 : 0) + (hasAnyScheme ? 1 : 0);
-            const leadingColSpan2 = totalCols2 - 1;
-            return (
-            <div className="overflow-x-auto mt-2">
-              <table className="cbs-table w-full border-collapse border border-gray-900 text-[10px] leading-tight">
-                <thead>
-                  <tr className="bg-gray-100/90 text-gray-900 border-b border-gray-900 text-center font-bold whitespace-nowrap">
-                    <th className="border border-gray-900 py-1 px-1 text-center">#</th>
-                    <th className="border border-gray-900 py-1 px-1.5 text-center">खाते क्र.</th>
-                    {hasAnyOldNo && (
-                      <th className="border border-gray-900 py-1 px-1 text-center">जुना क्र.</th>
-                    )}
-                    <th className="border border-gray-900 py-1 px-2 text-left">खातेदाराचे नाव</th>
-                    <th className="border border-gray-900 py-1 px-1.5 text-left">पिग्मी एजंट</th>
-                    {hasAnyScheme && (
-                      <th className="border border-gray-900 py-1 px-1.5 text-left">योजना</th>
-                    )}
-                    <th className="border border-gray-900 py-1 px-1.5 text-center">चालू दिनांक</th>
-                    <th className="border border-gray-900 py-1 px-1.5 text-right font-extrabold">
-                      शिल्लक ({formatDisplayDate(asOfDate)} अखेर ₹)
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {loading ? (
-                    <tr>
-                      <td colSpan={totalCols2} className="py-6 text-center text-gray-500 font-semibold border border-gray-900">
-                        माहिती लोड होत आहे, कृपया प्रतीक्षा करा...
-                      </td>
-                    </tr>
-                  ) : filteredAccounts.length === 0 ? (
-                    <tr>
-                      <td colSpan={totalCols2} className="py-6 text-center text-gray-500 font-semibold border border-gray-900">
-                        दिनांक {formatDisplayDate(asOfDate)} अखेर कोणतीही पिग्मी खाते नोंद आढळली नाही.
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredAccounts.map((a, idx) => {
-                      const oldNo = a.oldAccountNo || a.legacyAccountNumber;
-                      const schName = a.schemeName || a.pigmyScheme?.schemeName;
-                      const bal = a.asOfBalance ?? a.totalDepositedAmount ?? 0;
-                      return (
-                        <tr
-                          key={a.pigmyAccountID || idx}
-                          className={`hover:bg-amber-50/50 text-gray-900 text-[10px] leading-tight ${
-                            idx % 2 === 1 ? 'bg-slate-50/40' : 'bg-white'
-                          }`}
-                        >
-                          <td className="border border-gray-900 py-0.5 px-1 text-center font-mono font-medium whitespace-nowrap">
-                            {idx + 1}
-                          </td>
-                          <td className="border border-gray-900 py-0.5 px-1.5 text-center font-mono font-bold text-gray-900 whitespace-nowrap">
-                            {a.accountNo}
-                          </td>
-                          {hasAnyOldNo && (
-                            <td className="border border-gray-900 py-0.5 px-1 text-center font-mono text-amber-800 print:text-slate-800 font-semibold whitespace-nowrap">
-                              {oldNo || '-'}
-                            </td>
-                          )}
-                          <td
-                            className="border border-gray-900 py-0.5 px-2 font-semibold text-gray-950 whitespace-nowrap max-w-[215px] truncate print:whitespace-normal print:max-w-none"
-                            title={getCustomerFullName(a)}
-                          >
-                            <span>{getCustomerFullName(a)}</span>
-                            {a.status === 'Closed' && (
-                              <span className="ml-1 px-1 py-0 rounded text-[8.5px] font-bold bg-rose-100 text-rose-800 print:bg-transparent print:text-slate-700">
-                                बंद
-                              </span>
-                            )}
-                          </td>
-                          <td
-                            className="border border-gray-900 py-0.5 px-1.5 text-gray-800 whitespace-nowrap max-w-[140px] truncate print:whitespace-normal print:max-w-none"
-                            title={a.pigmyAgent?.agentName || ''}
-                          >
-                            {a.pigmyAgent?.agentName || '-'}
-                          </td>
-                          {hasAnyScheme && (
-                            <td
-                              className="border border-gray-900 py-0.5 px-1.5 text-gray-700 whitespace-nowrap max-w-[130px] truncate print:whitespace-normal print:max-w-none"
-                              title={schName || ''}
-                            >
-                              {schName || '-'}
-                            </td>
-                          )}
-                          <td className="border border-gray-900 py-0.5 px-1.5 text-center font-mono whitespace-nowrap">
-                            {formatDisplayDate(a.openingDate)}
-                          </td>
-                          <td className="border border-gray-900 py-0.5 px-1.5 text-right font-mono font-bold text-gray-950 whitespace-nowrap">
-                            {fmtCurrency(bal)}
-                          </td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-                {filteredAccounts.length > 0 && (
-                  <tfoot>
-                    <tr className="bg-gray-100 font-bold text-gray-950 border-t-2 border-gray-900 text-[10.5px]">
-                      <td colSpan={leadingColSpan2} className="border border-gray-900 py-1 px-2 text-right uppercase tracking-wider">
-                        एकूण पिग्मी ठेव बाकी बेरीज (दि. {formatDisplayDate(asOfDate)} अखेर — {filteredAccounts.length} खाती):
-                      </td>
-                      <td className="border border-gray-900 py-1 px-1.5 text-right font-mono font-black text-emerald-950 print:text-slate-950 bg-emerald-100/50 print:bg-transparent whitespace-nowrap">
-                        ₹ {fmtCurrency(totalAccountsBalance)}
-                      </td>
-                    </tr>
-                  </tfoot>
-                )}
-              </table>
-            </div>
-            );
-          })()}
+      <select
+        value={paperPreset}
+        onChange={(e) => setPaperPreset(e.target.value as CbsPaperPreset)}
+        className="h-6 border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 focus:outline-none shrink-0"
+      >
+        <option value="a4-portrait">A4 पोर्ट्रेट</option>
+        <option value="a4-landscape">A4 लँडस्केप</option>
+        <option value="legal-portrait">Legal पोर्ट्रेट</option>
+        <option value="legal-landscape">Legal लँडस्केप</option>
+      </select>
+    </>
+  );
 
+  const extraRightControls = (
+    <>
+      {reportType === 'collection-register' && collectionViewMode === 'summary' && (
+        <button
+          type="button"
+          onClick={() => setScreenMode(screenMode === 'pdf' ? 'interactive' : 'pdf')}
+          className="h-6 px-2 rounded bg-white/20 hover:bg-white/30 text-white border border-white/35 text-[11px] font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+          title="दिवसवार ड्रिल-डाऊन यादी पहा"
+        >
+          {screenMode === 'pdf' ? <Table2 size={12} /> : <FileText size={12} />}
+          <span className="hidden xl:inline">{screenMode === 'pdf' ? 'इंटरअ‍ॅक्टिव्ह' : 'PDF पहा'}</span>
+        </button>
+      )}
+      <button
+        type="button"
+        onClick={handleOpenKhatavani}
+        className="h-6 px-2 rounded bg-white/20 hover:bg-white/30 text-white border border-white/35 text-[11px] font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+        title="पिग्मी खतावणी उघडा"
+      >
+        <BookOpen size={12} />
+        <span className="hidden xl:inline">खतावणी</span>
+      </button>
+    </>
+  );
+
+  if (screenMode === 'interactive' && reportType === 'collection-register' && collectionViewMode === 'summary') {
+    return (
+      <div className={`flex flex-col ${isStandalone ? 'h-screen' : 'h-[calc(100vh-56px)]'} w-full overflow-hidden bg-slate-100`}>
+        <div
+          style={{ background: 'var(--cbs-brand-gradient)' }}
+          className="flex flex-nowrap items-center gap-1.5 px-2.5 py-1 text-white shadow-md shrink-0 z-10 overflow-x-auto whitespace-nowrap"
+        >
+          <div className="font-bold text-xs tracking-tight shrink-0 mr-1">पिग्मी अहवाल</div>
+          {toolbarControls}
+          <button
+            type="button"
+            onClick={fetchReportData}
+            disabled={dataLoading}
+            className="h-6 px-3 rounded bg-white hover:bg-amber-50 text-[11px] font-bold shadow cursor-pointer shrink-0"
+            style={{ color: 'var(--color-primary)' }}
+          >
+            पहा
+          </button>
+          <div className="flex-1 min-w-[4px]" />
+          {extraRightControls}
+          <button
+            type="button"
+            onClick={handleExportExcel}
+            className="h-6 px-2 rounded bg-emerald-600/90 hover:bg-emerald-600 text-white border border-white/30 text-[11px] font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+          >
+            <FileSpreadsheet size={13} />
+            <span className="hidden xl:inline">एक्सेल</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleClose}
+            className="w-6 h-6 rounded bg-white/20 hover:bg-white/30 text-white flex items-center justify-center cursor-pointer shrink-0"
+          >
+            <X size={14} />
+          </button>
         </div>
 
-        {/* Verification Signatures Section */}
-        <div className="mt-14 pt-4 border-t border-dashed border-gray-400 grid grid-cols-3 text-center text-xs font-bold text-gray-900">
-          <div>
-            <div className="h-10"></div>
-            <p className="border-t border-gray-800 mx-4 pt-1">पिग्मी एजंट / रोखपाल</p>
-            <span className="text-[10px] text-gray-500 font-normal">(Agent / Cashier)</span>
-          </div>
-
-          <div>
-            <div className="h-10"></div>
-            <p className="border-t border-gray-800 mx-4 pt-1">लेखापाल / तपासनीस</p>
-            <span className="text-[10px] text-gray-500 font-normal">(Accountant / Inspector)</span>
-          </div>
-
-          <div>
-            <div className="h-10"></div>
-            <p className="border-t border-gray-800 mx-4 pt-1">शाखा व्यवस्थापक / मानद सचिव</p>
-            <span className="text-[10px] text-gray-500 font-normal">(Manager / Secretary)</span>
+        <div className="flex-1 overflow-auto p-3 sm:p-4">
+          <div className="max-w-5xl mx-auto bg-white border border-slate-300 rounded shadow-xs overflow-hidden">
+            <table className="w-full border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-100 text-slate-900 border-b border-slate-300 font-bold whitespace-nowrap">
+                  <th className="py-1.5 px-2 border-r border-slate-200 text-center w-9">#</th>
+                  <th className="py-1.5 px-2 border-r border-slate-200 text-center">वसुली दिनांक</th>
+                  <th className="py-1.5 px-2 border-r border-slate-200 text-center">पावत्या</th>
+                  <th className="py-1.5 px-2 border-r border-slate-200 text-center">भरणा दिनांक</th>
+                  <th className="py-1.5 px-2 border-r border-slate-200 text-right">भरणा रक्कम (₹)</th>
+                  <th className="py-1.5 px-2 border-r border-slate-200 text-right">एजंटकडे बाकी (₹)</th>
+                  <th className="py-1.5 px-2 border-r border-slate-200 text-right">एकूण जमा (₹)</th>
+                  <th className="py-1.5 px-2 text-center">तपशील</th>
+                </tr>
+              </thead>
+              <tbody>
+                {dayWiseCollections.map((d, idx) => (
+                  <tr key={d.dateKey} className="border-b border-slate-200 hover:bg-amber-50/50 text-[11.5px] whitespace-nowrap">
+                    <td className="py-1 px-2 border-r border-slate-200 text-center font-mono">{idx + 1}</td>
+                    <td className="py-1 px-2 border-r border-slate-200 text-center font-mono font-bold">
+                      {d.dateKey === 'UNKNOWN' ? '-' : formatDisplayDate(d.dateKey)}
+                    </td>
+                    <td className="py-1 px-2 border-r border-slate-200 text-center font-mono">{d.totalCount}</td>
+                    <td className="py-1 px-2 border-r border-slate-200 text-center font-mono text-[11px]">
+                      {d.depositBreakdown.length === 0
+                        ? 'प्रलंबित'
+                        : d.depositBreakdown.map((b) => `${b.depositDateKey === 'NO_DATE' ? '-' : formatDisplayDate(b.depositDateKey)}`).join(', ')}
+                    </td>
+                    <td className="py-1 px-2 border-r border-slate-200 text-right font-mono text-emerald-700 font-semibold">
+                      ₹ {fmtPigmyAmt(d.remittedAmount)} ({d.remittedCount})
+                    </td>
+                    <td className="py-1 px-2 border-r border-slate-200 text-right font-mono text-amber-800 font-semibold">
+                      ₹ {fmtPigmyAmt(d.pendingAmount)} ({d.pendingCount})
+                    </td>
+                    <td className="py-1 px-2 border-r border-slate-200 text-right font-mono font-bold text-slate-900">
+                      ₹ {fmtPigmyAmt(d.totalAmount)}
+                    </td>
+                    <td className="py-1 px-2 text-center">
+                      {d.dateKey !== 'UNKNOWN' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFromDate(d.dateKey);
+                            setToDate(d.dateKey);
+                            handleCollectionViewChange('details');
+                          }}
+                          className="px-2 py-0.5 text-[10.5px] font-bold bg-primary/10 hover:bg-primary/20 text-primary border border-primary/30 rounded cursor-pointer"
+                        >
+                          तपशील पहा
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+                {dayWiseCollections.length === 0 && (
+                  <tr>
+                    <td colSpan={8} className="py-8 text-center text-slate-500 font-semibold">
+                      निवडलेल्या कालावधीत कोणतीही पिग्मी जमा नोंद आढळली नाही.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
           </div>
         </div>
-
       </div>
+    );
+  }
 
-    </div>
+  return (
+    <CbsQuestPdfReportViewer
+      title="पिग्मी अहवाल"
+      pdfUrl={pdfUrl}
+      filename={`Pigmy_${reportType}_${collectionViewMode}_${reportType === 'collection-register' ? toDate : asOfDate}.pdf`}
+      loading={dataLoading || pdfLoading}
+      loadingText="पिग्मी सिंगल-लाइन QuestPDF तयार होत आहे..."
+      error={error}
+      onView={fetchReportData}
+      onExportExcel={handleExportExcel}
+      hasData={hasData}
+      onClose={onClose}
+      toolbarControls={toolbarControls}
+      extraRightControls={extraRightControls}
+    />
   );
 }

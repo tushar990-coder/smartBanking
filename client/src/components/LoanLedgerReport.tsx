@@ -1,13 +1,25 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import axios from 'axios';
 import Select from 'react-select';
 import * as XLSX from 'xlsx';
-import { exportHtmlElementToPdf } from '../utils/daybookPdfExport';
-import { Search, RefreshCw, Calendar, ShieldCheck, Landmark } from 'lucide-react';
-import CbsReportLayout, { formatDisplayDate, SansthaDetails } from './common/CbsReportLayout';
+import toast from 'react-hot-toast';
+import { formatDisplayDate, SansthaDetails } from './common/CbsReportLayout';
 import { useAuth } from '../context/AuthContext';
 import { getEffectiveBranchId } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
+import CbsQuestPdfReportViewer from './common/CbsQuestPdfReportViewer';
+import {
+  CbsPaperPreset,
+  UnauthorizedPdfError,
+  buildCleanAddressLine,
+  formatDateDmy,
+  parsePaperPreset,
+  postQuestPdfBlob,
+} from '../utils/cbsPdfReportUtils';
+
+export interface LoanLedgerReportProps {
+  onClose?: () => void;
+}
 
 interface LoanLedgerGuarantorDto {
   name: string;
@@ -202,7 +214,20 @@ const compactSelectStyles = {
     ...base,
     minHeight: '24px',
     height: '24px',
-    fontSize: '11px'
+    fontSize: '11px',
+    backgroundColor: '#ffffff',
+    borderColor: 'rgba(255,255,255,0.5)',
+    color: '#0f172a',
+    boxShadow: 'none'
+  }),
+  singleValue: (base: any) => ({
+    ...base,
+    color: '#0f172a',
+    fontWeight: 600
+  }),
+  placeholder: (base: any) => ({
+    ...base,
+    color: '#64748b'
   }),
   valueContainer: (base: any) => ({
     ...base,
@@ -211,20 +236,25 @@ const compactSelectStyles = {
   input: (base: any) => ({
     ...base,
     margin: 0,
-    padding: 0
+    padding: 0,
+    color: '#0f172a'
   }),
   dropdownIndicator: (base: any) => ({
     ...base,
-    padding: '1px'
+    padding: '1px',
+    color: '#475569'
   }),
   clearIndicator: (base: any) => ({
     ...base,
-    padding: '1px'
+    padding: '1px',
+    color: '#475569'
   }),
-  option: (base: any) => ({
+  option: (base: any, state: any) => ({
     ...base,
     fontSize: '11px',
-    padding: '3px 6px'
+    padding: '4px 8px',
+    color: state.isSelected ? '#ffffff' : '#0f172a',
+    backgroundColor: state.isSelected ? '#1e293b' : state.isFocused ? '#f1f5f9' : '#ffffff'
   }),
   menuPortal: (base: any) => ({
     ...base,
@@ -232,7 +262,7 @@ const compactSelectStyles = {
   })
 };
 
-const LoanLedgerReport: React.FC = () => {
+const LoanLedgerReport: React.FC<LoanLedgerReportProps> = ({ onClose }) => {
   const { user, globalBranchId } = useAuth();
   const effectiveBranchId = getEffectiveBranchId(user, globalBranchId);
 
@@ -245,11 +275,22 @@ const LoanLedgerReport: React.FC = () => {
   const [toDate, setToDate] = useState<string>('');
   const [showInstallmentChart, setShowInstallmentChart] = useState<boolean>(false);
   const [signatureTier, setSignatureTier] = useState<'3-tier' | '4-tier'>('3-tier');
+  const [paperPreset, setPaperPreset] = useState<CbsPaperPreset>('a4-landscape');
 
   const [reportData, setReportData] = useState<LoanLedgerReportDto | null>(null);
   const [reportList, setReportList] = useState<LoanLedgerReportDto[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
+  const [pdfLoading, setPdfLoading] = useState<boolean>(false);
   const [error, setError] = useState<string>('');
+  const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+  const [pdfFilename, setPdfFilename] = useState<string>('LoanLedger.pdf');
+  const pdfUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current);
+    };
+  }, []);
 
   const isConsolidatedMode = selectedLoanRate?.value === 'CONSOLIDATED';
 
@@ -768,38 +809,208 @@ const LoanLedgerReport: React.FC = () => {
   const primaryReport = activeReports[0] || reportData;
   const showMultipleLoanBlocks = isConsolidatedMode || activeReports.length > 1;
 
-  const handleDownloadPdf = async () => {
-    if (activeReports.length === 0) return;
-    const element = document.querySelector('.cbs-print-container') as HTMLElement | null;
-    if (!element) {
-      window.print();
+  // Live QuestPDF generation effect whenever report data or view options change
+  useEffect(() => {
+    if (activeReports.length === 0) {
+      if (pdfUrlRef.current) {
+        URL.revokeObjectURL(pdfUrlRef.current);
+        pdfUrlRef.current = null;
+      }
+      setPdfUrl(null);
       return;
     }
 
-    const isLandscape =
-      element.classList.contains('cbs-paper-preview-a4-landscape') ||
-      element.classList.contains('cbs-paper-preview-legal-landscape');
-    const isLegal = element.classList.contains('cbs-paper-preview-legal-landscape');
+    let active = true;
+    const renderPdf = async () => {
+      setPdfLoading(true);
+      setError('');
+      try {
+        const { format, orientation } = parsePaperPreset(paperPreset);
+        const firstReport = activeReports[0];
+        const loanTypeCounts = activeReports.reduce<Record<string, number>>((acc, r) => {
+          const key = (r.loanType || '').trim();
+          acc[key] = (acc[key] || 0) + 1;
+          return acc;
+        }, {});
 
-    const firstReport = activeReports[0];
-    const pdfFileName = showMultipleLoanBlocks
-      ? `Karj_Khatavani_Consolidated_${firstReport.cifNo || firstReport.loanAccountNo}.pdf`
-      : `Karj_Khatavani_${firstReport.loanAccountNo}.pdf`;
+        const loansPayload = activeReports.map((item) => {
+          const itemTotals = computeLoanTotals(item);
+          let runningSrNo = 0;
+          const txsPayload = (item.transactions || []).map((t) => {
+            const isOpeningRow = isOpeningBalanceRow(t);
+            if (!isOpeningRow) runningSrNo += 1;
+            return {
+              srNoText: isOpeningRow ? '-' : String(runningSrNo),
+              dateText: formatDateDmy(getEffectiveRowDate(t, item)),
+              receiptNo: t.receiptNo || '-',
+              isPending: t.passingStatus === 'Pending',
+              particulars: getEffectiveRowParticulars(t, item),
+              isOpeningRow,
+              disbursement: getEffectiveRowDisbursement(t, item),
+              principalDeposit: t.principalDeposit || 0,
+              interest: t.interest || 0,
+              penalInterest: t.penalInterest || 0,
+              receivableInterest: t.receivableInterest || 0,
+              recoveryCharges: t.recoveryCharges || 0,
+              otherFees: t.otherFees || 0,
+              total: t.total || 0,
+              days: t.days || 0,
+              balance: t.balance || 0
+            };
+          });
 
-    try {
-      await exportHtmlElementToPdf({
-        element,
-        filename: pdfFileName,
-        format: isLegal ? 'legal' : 'a4',
-        orientation: isLandscape ? 'landscape' : 'portrait',
-        marginMm: 6,
-        chunkSelector: showMultipleLoanBlocks ? '.loan-ledger-pdf-block' : undefined
-      });
-    } catch (err) {
-      console.error('Loan Ledger PDF generation error:', err);
-      window.print();
-    }
-  };
+          const collateralsPayload = (item.depositCollaterals || []).map((col) => ({
+            depositTypeLabel: col.depositTypeLabel || '-',
+            schemeName: col.schemeName || '',
+            depositAccountNo: col.depositAccountNo || '-',
+            legacyDepositAccountNo: col.legacyDepositAccountNo || '',
+            holderName: col.holderName || item.memberName || '-',
+            openingDate: col.openingDate || '',
+            maturityDate: col.maturityDate || '',
+            interestRate: col.interestRate || 0,
+            displayBalance: col.currentBalance > 0 ? col.currentBalance : col.depositAmount || 0,
+            lienAmount: col.lienAmount || 0,
+            lienStatusText: formatLienStatusMarathi(col.lienStatus)
+          }));
+
+          const schedulePayload = (item.installmentChart || []).map((h, i) => ({
+            no: h.no || i + 1,
+            dateText: formatDateDmy(h.date),
+            principal: h.principal || 0,
+            interest: h.interest || 0,
+            total: h.total || 0,
+            balance: h.closingBalance ?? h.balance ?? 0
+          }));
+
+          const guarantorsText = item.guarantors && item.guarantors.length > 0
+            ? item.guarantors.map((g, idx) => `${idx + 1}) ${g.name}`).join('  |  ')
+            : 'नोंद नाही';
+
+          return {
+            loanType: item.loanType || '-',
+            loanAccountNo: item.loanAccountNo || '-',
+            legacyAccountNumber: item.legacyAccountNumber || '',
+            statusText: formatLoanStatusMarathi(item.status),
+            memberName: item.memberName || '-',
+            cifNo: item.cifNo || '',
+            legacyCustomerNo: item.legacyCustomerNo || '',
+            mobileNo: item.mobileNo || '',
+            aadhaarNo: item.aadhaarNo || '',
+            panNo: item.panNo || '',
+            sanctionedAmount: item.sanctionedAmount || 0,
+            interestRate: item.interestRate || 0,
+            disbursementDate: item.disbursementDate || '',
+            maturityDate: item.maturityDate || '',
+            durationMonths: item.durationMonths || 0,
+            installmentAmount: item.installmentAmount || 0,
+            installmentFrequency: item.installmentFrequency || '',
+            interestCalculationMethod: item.interestCalculationMethod || '',
+            loanInstallmentType: item.loanInstallmentType || '',
+            closingBalance: itemTotals.closingBalance,
+            capitalizedRecoveryCharges: item.capitalizedRecoveryCharges || 0,
+            unpaidRecoveryExpenses: item.unpaidRecoveryExpenses || 0,
+            overdueInstallmentCount: item.overdueInstallmentCount || 0,
+            overduePrincipal: Math.max(0, item.overduePrincipal || 0),
+            overdueAmount: item.overdueAmount || 0,
+            guarantorsText,
+            securityDetails: item.securityDetails || '',
+            isDepositBackedLoan: Boolean(item.isDepositBackedLoan || collateralsPayload.length > 0),
+            depositCollaterals: collateralsPayload,
+            totalCollateralBalance: itemTotals.totalCollateralBalance,
+            totalCollateralLien: itemTotals.totalCollateralLien,
+            transactions: txsPayload,
+            totalDisbursed: itemTotals.totalDisbursed,
+            totalPrincipalCr: itemTotals.totalPrincipalCr,
+            totalInterest: itemTotals.totalInterest,
+            totalPenal: itemTotals.totalPenal,
+            totalReceivable: itemTotals.totalReceivable,
+            totalCharges: itemTotals.totalCharges,
+            totalOtherFees: itemTotals.totalOtherFees,
+            totalReceived: itemTotals.totalReceived,
+            installmentChart: schedulePayload,
+            scheduleTotalPrincipal: schedulePayload.reduce((acc, curr) => acc + curr.principal, 0),
+            scheduleTotalInterest: schedulePayload.reduce((acc, curr) => acc + curr.interest, 0),
+            scheduleTotalAmount: schedulePayload.reduce((acc, curr) => acc + curr.total, 0)
+          };
+        });
+
+        const endSummaryRows = activeReports.map((rep, idx) => {
+          const row = buildEndSummaryRow(rep, loanTypeCounts, idx);
+          return {
+            loanTypeLabel: row.loanTypeLabel,
+            loanAmt: row.loanAmt,
+            loanBaki: row.loanBaki,
+            vasulpatra: row.vasulpatra,
+            thakBaki: row.thakBaki,
+            yeneVyaj: row.yeneVyaj,
+            ekunYene: row.ekunYene,
+            thakBakiDate: row.thakBakiDate,
+            intFromStr: row.intFromStr,
+            intToStr: row.intToStr,
+            interestDays: row.interestDays,
+            interestRate: row.interestRate
+          };
+        });
+
+        const singleRow = endSummaryRows.length === 1 ? endSummaryRows[0] : null;
+        const singleLoanInterestNote = singleRow && singleRow.interestDays > 0
+          ? `व्याज गणना: ${formatDateDmy(singleRow.intFromStr)} ते ${formatDateDmy(singleRow.intToStr)} (${singleRow.interestDays} दिवस @ ${singleRow.interestRate}%)`
+          : null;
+
+        const sumBaki = endSummaryRows.reduce((s, r) => s + r.loanBaki, 0);
+        const sumVyaj = endSummaryRows.reduce((s, r) => s + r.yeneVyaj, 0);
+        const sumEkun = endSummaryRows.reduce((s, r) => s + r.ekunYene, 0);
+        const closingBannerText = showMultipleLoanBlocks
+          ? `एकूण कर्जे : ${activeReports.length}  |  एकूण मुद्दल बाकी : ₹ ${fmtCurrency(sumBaki)}  |  एकूण येणे : ₹ ${fmtCurrency(sumEkun)}`
+          : `कर्ज बाकी : ₹ ${fmtCurrency(sumBaki)}  |  येणे व्याज : ₹ ${fmtCurrency(sumVyaj)}  |  एकूण येणे : ₹ ${fmtCurrency(sumEkun)}`;
+
+        const payload = {
+          sansthaName: firstReport.sansthaInfo?.sansthaName || 'सहकारी पतसंस्था मर्यादित',
+          addressLine: buildCleanAddressLine(firstReport.sansthaInfo),
+          regNo: firstReport.sansthaInfo?.registrationNo || '-',
+          regDate: firstReport.sansthaInfo?.registrationDate ? formatDateDmy(firstReport.sansthaInfo.registrationDate) : '-',
+          branchName: firstReport.branchName || user?.branchName || 'मुख्य शाखा',
+          fromDate,
+          toDate,
+          isConsolidated: showMultipleLoanBlocks,
+          showInstallmentChart,
+          signatureMode: signatureTier,
+          format,
+          orientation,
+          loans: loansPayload,
+          endSummaryRows: endSummaryRows.map(({ intFromStr, intToStr, interestDays, interestRate, ...rest }) => rest),
+          singleLoanInterestNote,
+          closingBannerText
+        };
+
+        const blob = await postQuestPdfBlob('/api/ReportPdf/LoanLedger', payload, user?.token);
+        if (!active) return;
+        if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current);
+        const nextUrl = URL.createObjectURL(blob);
+        pdfUrlRef.current = nextUrl;
+        setPdfUrl(nextUrl);
+        const orientTag = orientation === 'portrait' ? 'Portrait' : 'Landscape';
+        setPdfFilename(
+          showMultipleLoanBlocks
+            ? `LoanLedger_Consolidated_${firstReport.cifNo || firstReport.loanAccountNo}_${format}_${orientTag}.pdf`
+            : `LoanLedger_${firstReport.loanAccountNo}_${format}_${orientTag}.pdf`
+        );
+      } catch (err: any) {
+        if (!active) return;
+        if (err instanceof UnauthorizedPdfError) {
+          setError(err.message);
+          toast.error(err.message);
+        } else {
+          setError(err?.message || 'कर्ज खतावणी QuestPDF तयार करताना त्रुटी आली.');
+        }
+      } finally {
+        if (active) setPdfLoading(false);
+      }
+    };
+
+    renderPdf();
+    return () => { active = false; };
+  }, [activeReports, showInstallmentChart, signatureTier, paperPreset, fromDate, toDate]);
 
   const handleExportExcel = () => {
     if (activeReports.length === 0) return;
@@ -1068,187 +1279,9 @@ const LoanLedgerReport: React.FC = () => {
     XLSX.writeFile(wb, excelFileName);
   };
 
-  // Renders the Structured CBS Passbook Account Info Box for a single loan
-  const renderLoanSummaryContent = (
-    item: LoanLedgerReportDto,
-    itemTotals: ReturnType<typeof computeLoanTotals>
-  ) => {
-    const hasCollateral = Boolean(
-      (item.depositCollaterals && item.depositCollaterals.length > 0) || item.isDepositBackedLoan
-    );
-    const statusText = formatLoanStatusMarathi(item.status);
-    const statusLower = (item.status || '').trim().toLowerCase();
-    const statusBadgeClass =
-      statusLower === 'closed'
-        ? 'bg-slate-100 text-slate-700 border-slate-300'
-        : statusLower === 'npa'
-        ? 'bg-rose-100 text-rose-800 border-rose-300'
-        : 'bg-emerald-50 text-emerald-800 border-emerald-300';
-    const overduePrincipalVal = Math.max(0, item.overduePrincipal || 0);
-    const hasOverdue = (item.overdueInstallmentCount || 0) > 0 || overduePrincipalVal > 0 || (item.overdueAmount || 0) > 0;
-
-    return (
-      <div className="border border-slate-800 rounded-xs overflow-hidden bg-white text-[10.5px] leading-snug">
-        <div className="grid grid-cols-2 md:grid-cols-4 divide-x divide-y divide-slate-300">
-          {/* Cell 1: Loan Account No + Legacy */}
-          <div className="px-2.5 py-1.5">
-            <span className="text-slate-500 block text-[9px] font-bold uppercase tracking-wide">कर्ज खाते क्र.</span>
-            <div className="flex flex-wrap items-center gap-1 mt-0.5">
-              <strong className="text-primary font-mono text-[11px] whitespace-nowrap">
-                {item.loanAccountNo}
-              </strong>
-              {item.legacyAccountNumber && (
-                <span className="inline-block px-1.5 py-0 rounded-xs bg-amber-50 border border-amber-300 text-amber-950 font-mono text-[9.5px] font-bold whitespace-nowrap">
-                  जुना: {item.legacyAccountNumber}
-                </span>
-              )}
-            </div>
-          </div>
-
-          {/* Cell 2: Borrower Name & CIF */}
-          <div className="px-2.5 py-1.5">
-            <span className="text-slate-500 block text-[9px] font-bold uppercase tracking-wide">कर्जदाराचे नाव व CIF</span>
-            <strong className="text-slate-950 text-[11px] block leading-tight mt-0.5">
-              {item.memberName}
-            </strong>
-            {(item.cifNo || item.legacyCustomerNo) && (
-              <span className="text-slate-600 font-mono text-[9.5px] block whitespace-nowrap">
-                {[
-                  item.cifNo ? `CIF: ${item.cifNo}` : '',
-                  item.legacyCustomerNo ? `जुना: ${item.legacyCustomerNo}` : ''
-                ]
-                  .filter(Boolean)
-                  .join(' | ')}
-              </span>
-            )}
-          </div>
-
-          {/* Cell 3: Loan Scheme & Status */}
-          <div className="px-2.5 py-1.5">
-            <span className="text-slate-500 block text-[9px] font-bold uppercase tracking-wide">कर्ज प्रकार व स्थिती</span>
-            <div className="flex flex-wrap items-center gap-1 mt-0.5">
-              <strong className="text-slate-950 text-[11px] leading-tight">
-                {item.loanType}
-              </strong>
-              <span className={`inline-block px-1.5 py-0 rounded-xs border text-[9px] font-bold whitespace-nowrap ${statusBadgeClass}`}>
-                {statusText}
-              </span>
-              {hasCollateral && (
-                <span className="inline-block px-1 py-0 rounded-xs bg-primary/10 border border-primary/30 text-[9px] font-bold text-primary whitespace-nowrap">
-                  ठेव तारण
-                </span>
-              )}
-            </div>
-          </div>
-
-          {/* Cell 4: Closing Principal Balance */}
-          <div className="px-2.5 py-1.5 text-right bg-emerald-50/40">
-            <span className="text-slate-600 block text-[9px] font-bold uppercase tracking-wide">अखेर मुद्दल बाकी</span>
-            <strong className="text-emerald-800 font-mono text-[12px] font-extrabold block whitespace-nowrap mt-0.5">
-              ₹ {fmtCurrency(itemTotals.closingBalance)}
-            </strong>
-            {(item.capitalizedRecoveryCharges || 0) > 0 && (
-              <span className="text-[9px] text-amber-800 font-semibold block whitespace-nowrap">
-                (पैकी वसूली खर्च: ₹ {fmtCurrency(item.capitalizedRecoveryCharges || 0)})
-              </span>
-            )}
-            {(item.unpaidRecoveryExpenses || 0) > 0 && (
-              <span className="text-[9px] text-rose-700 font-semibold block whitespace-nowrap">
-                (+ येणे खर्च: ₹ {fmtCurrency(item.unpaidRecoveryExpenses || 0)})
-              </span>
-            )}
-          </div>
-
-          {/* Cell 5: Sanctioned Amount & Interest Rate */}
-          <div className="px-2.5 py-1.5">
-            <span className="text-slate-500 block text-[9px] font-bold uppercase tracking-wide">मंजूर रक्कम व व्याजदर</span>
-            <strong className="text-slate-900 font-mono text-[11px] whitespace-nowrap block mt-0.5">
-              ₹ {fmtCurrency(item.sanctionedAmount)}{' '}
-              <span className="text-slate-600 font-semibold">@ {item.interestRate}%</span>
-            </strong>
-          </div>
-
-          {/* Cell 6: Disbursement to Maturity */}
-          <div className="px-2.5 py-1.5">
-            <span className="text-slate-500 block text-[9px] font-bold uppercase tracking-wide">वाटप दि. ते मुदतपूर्ती दि.</span>
-            <strong className="text-slate-900 font-mono text-[10.5px] whitespace-nowrap block mt-0.5">
-              {formatDisplayDate(item.disbursementDate)} ते {formatDisplayDate(item.maturityDate)}{' '}
-              <span className="font-sans font-normal text-slate-600">({item.durationMonths} म.)</span>
-            </strong>
-          </div>
-
-          {/* Cell 7: Installment Amount & Frequency */}
-          <div className="px-2.5 py-1.5">
-            <span className="text-slate-500 block text-[9px] font-bold uppercase tracking-wide">हप्ता रक्कम व प्रकार</span>
-            <strong className="text-slate-900 font-mono text-[11px] whitespace-nowrap block mt-0.5">
-              ₹ {fmtCurrency(item.installmentAmount)}{' '}
-              {item.installmentFrequency && (
-                <span className="font-sans text-[9.5px] font-normal text-slate-600">
-                  ({item.installmentFrequency})
-                </span>
-              )}
-            </strong>
-          </div>
-
-          {/* Cell 8: Overdue Installments & Overdue Principal */}
-          <div className="px-2.5 py-1.5 text-right">
-            <span className="text-slate-500 block text-[9px] font-bold uppercase tracking-wide">थकीत हप्ते / थक बाकी मुद्दल</span>
-            <strong
-              className={`font-mono text-[11px] whitespace-nowrap block mt-0.5 ${
-                hasOverdue ? 'text-rose-700' : 'text-slate-700'
-              }`}
-            >
-              {item.overdueInstallmentCount || 0} हप्ते / ₹ {fmtCurrency(overduePrincipalVal)}
-            </strong>
-          </div>
-        </div>
-
-        {/* Structured Footer Strip: Guarantors, Security & KYC */}
-        <div className="px-2.5 py-1 bg-slate-50/80 border-t border-slate-300 flex flex-wrap items-center justify-between gap-x-4 gap-y-0.5 text-[10px] text-slate-800">
-          <div>
-            <span className="font-bold text-slate-600">जामीनदार: </span>
-            {item.guarantors && item.guarantors.length > 0 ? (
-              <span className="font-semibold text-slate-900">
-                {item.guarantors.map((g, idx) => `${idx + 1}) ${g.name}`).join('  |  ')}
-              </span>
-            ) : (
-              <span className="italic text-slate-500">नोंद नाही</span>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-x-3">
-            {item.securityDetails && (
-              <span>
-                <strong className="text-slate-600">तारण:</strong>{' '}
-                <span className="font-semibold text-slate-900">{item.securityDetails}</span>
-              </span>
-            )}
-            {(item.mobileNo || item.aadhaarNo || item.panNo) && (
-              <span className="font-mono text-slate-700">
-                {[
-                  item.mobileNo ? `मो: ${item.mobileNo}` : '',
-                  item.aadhaarNo ? `आधार: ${item.aadhaarNo}` : '',
-                  item.panNo ? `PAN: ${item.panNo}` : ''
-                ]
-                  .filter(Boolean)
-                  .join(' | ')}
-              </span>
-            )}
-          </div>
-        </div>
-      </div>
-    );
-  };
-
-  // Standard CBS Summary Banner (used at top only in single-loan mode)
-  const summaryBanner =
-    !showMultipleLoanBlocks && reportData ? renderLoanSummaryContent(reportData, totals) : undefined;
-
-  // Toolbar Filter Controls inside CbsReportLayout
-  const filterControls = (
+  const toolbarControls = (
     <>
-      {/* Loan Type Filter */}
-      <div className="w-36 sm:w-44">
+      <div className="w-36 shrink-0">
         <Select
           options={loanRateOptions}
           value={selectedLoanRate}
@@ -1261,13 +1294,12 @@ const LoanLedgerReport: React.FC = () => {
         />
       </div>
 
-      {/* Loan Account Filter (with Legacy Account No search) */}
-      <div className="w-52 sm:w-64">
+      <div className="w-56 shrink-0">
         <Select
           options={loanAccountOptions}
           value={selectedLoanAccount}
           onChange={handleLoanAccountChange}
-          placeholder="खाते क्र. / जुना क्र. / नाव शोधा..."
+          placeholder="खाते क्र. / जुना / नाव..."
           isClearable
           className="text-[11px]"
           menuPortalTarget={typeof document !== 'undefined' ? document.body : null}
@@ -1275,625 +1307,72 @@ const LoanLedgerReport: React.FC = () => {
         />
       </div>
 
-      {/* From Date */}
-      <div className="flex items-center gap-1">
-        <label className="text-[10.5px] font-semibold text-gray-600 whitespace-nowrap">पासून:</label>
+      <div className="flex items-center gap-1 bg-white/95 text-slate-900 rounded px-1 h-6 shrink-0">
         <CbsDateInput
           maxToday
           value={fromDate}
           onChange={(e) => setFromDate(e.target.value)}
-          className="h-6 border border-gray-300 rounded-xs px-1 text-[10.5px] font-medium bg-white focus:outline-none focus:border-primary w-28"
+          className="h-5 border-0 px-0.5 text-[11px] font-medium bg-transparent focus:outline-none w-[90px]"
         />
-      </div>
-
-      {/* To Date */}
-      <div className="flex items-center gap-1">
-        <label className="text-[10.5px] font-semibold text-gray-600 whitespace-nowrap">पर्यंत:</label>
+        <span className="text-[10px] text-slate-500 font-bold">ते</span>
         <CbsDateInput
           maxToday
           value={toDate}
           onChange={(e) => setToDate(e.target.value)}
-          className="h-6 border border-gray-300 rounded-xs px-1 text-[10.5px] font-medium bg-white focus:outline-none focus:border-primary w-28"
+          className="h-5 border-0 px-0.5 text-[11px] font-medium bg-transparent focus:outline-none w-[90px]"
         />
       </div>
 
-      {/* View Button */}
-      <button
-        type="button"
-        onClick={handleFetchReport}
-        disabled={loading}
-        className="h-6 bg-primary hover:opacity-90 text-white px-2.5 rounded-xs text-[11px] font-bold shadow-2xs transition-all flex items-center gap-1 cursor-pointer disabled:opacity-50"
-      >
-        {loading ? <RefreshCw size={11} className="animate-spin" /> : <Search size={11} />}
-        <span>पहा</span>
-      </button>
-
-      {/* Installment Schedule Toggle */}
       <label
-        className="flex items-center gap-1 text-[10.5px] font-semibold text-slate-700 cursor-pointer bg-slate-50 border border-slate-200 px-1.5 h-6 rounded-xs"
+        className="flex items-center gap-1 text-[10.5px] font-semibold text-white cursor-pointer bg-white/15 border border-white/30 px-1.5 h-6 rounded shrink-0"
         title="हप्ता परतफेड वेळापत्रक अहवालात दाखवा"
       >
         <input
           type="checkbox"
           checked={showInstallmentChart}
           onChange={(e) => setShowInstallmentChart(e.target.checked)}
-          className="w-3 h-3 text-primary rounded border-gray-300 cursor-pointer"
+          className="w-3 h-3 accent-white rounded cursor-pointer"
         />
         <span>वेळापत्रक</span>
       </label>
 
-      {/* Signature Tier Selector (Matches CbsSampleReport.tsx) */}
       <select
         value={signatureTier}
         onChange={(e) => setSignatureTier(e.target.value as '3-tier' | '4-tier')}
-        className="h-6 border border-slate-300 rounded-xs px-1 text-[10.5px] bg-white text-slate-800 font-medium"
+        className="h-6 border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 focus:outline-none shrink-0"
         title="स्वाक्षरी स्तर निवडा"
       >
-        <option value="3-tier">३-स्तरीय स्वाक्षरी</option>
-        <option value="4-tier">४-स्तरीय स्वाक्षरी</option>
+        <option value="3-tier">३-स्तरीय</option>
+        <option value="4-tier">४-स्तरीय</option>
+      </select>
+
+      <select
+        value={paperPreset}
+        onChange={(e) => setPaperPreset(e.target.value as CbsPaperPreset)}
+        className="h-6 border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 focus:outline-none shrink-0"
+      >
+        <option value="a4-landscape">A4 लँडस्केप</option>
+        <option value="legal-landscape">Legal लँडस्केप</option>
+        <option value="a4-portrait">A4 पोर्ट्रेट</option>
+        <option value="legal-portrait">Legal पोर्ट्रेट</option>
       </select>
     </>
   );
 
   return (
-    <CbsReportLayout
-      defaultPaperSize="a4-landscape"
-      allowPaperSizeToggle={true}
-      reportTitle={showMultipleLoanBlocks ? 'एकत्रित कर्ज खतावणी पत्रक' : 'कर्ज खतावणी पत्रक'}
-      reportSubtitle={showMultipleLoanBlocks ? 'Consolidated Customer Loan Ledger Statement' : 'Loan Ledger Statement'}
-      periodText={`${formatDisplayDate(fromDate)} ते ${formatDisplayDate(toDate)}`}
-      branchName={reportData?.branchName || user?.branchName || 'मुख्य शाखा'}
-      sansthaInfo={reportData?.sansthaInfo || null}
-      summaryBanner={summaryBanner}
-      signatureTier={signatureTier}
-      signatureTitles={
-        signatureTier === '4-tier'
-          ? [
-              { title: 'लिपिक / खतावणी लेखक', subtitle: '(Clerk / Maker)' },
-              { title: 'लेखापाल / कर्ज तपासनीस', subtitle: '(Accountant / Checker)' },
-              { title: 'व्यवस्थापक / शाखाधिकारी', subtitle: '(Manager / Secretary)' },
-              { title: 'अध्यक्ष / संचालक मंडळ', subtitle: '(Chairman / Board of Directors)' }
-            ]
-          : [
-              { title: 'लिपिक / खतावणी लेखक', subtitle: '(Clerk / Maker)' },
-              { title: 'लेखापाल / कर्ज तपासनीस', subtitle: '(Accountant / Checker)' },
-              { title: 'व्यवस्थापक / शाखाधिकारी', subtitle: '(Manager / Secretary)' }
-            ]
-      }
+    <CbsQuestPdfReportViewer
+      title={showMultipleLoanBlocks ? 'एकत्रित कर्ज खतावणी' : 'कर्ज खतावणी पत्रक'}
+      pdfUrl={pdfUrl}
+      filename={pdfFilename}
+      loading={loading || pdfLoading}
+      loadingText={pdfLoading ? 'कर्ज खतावणी QuestPDF तयार होत आहे...' : 'कर्ज खतावणी माहिती लोड होत आहे...'}
+      error={error || null}
+      onView={handleFetchReport}
       onExportExcel={handleExportExcel}
-      onDownloadPdf={handleDownloadPdf}
-      toolbarSecondRow={filterControls}
-      isLoading={loading}
       hasData={activeReports.length > 0}
-      preparedBy={user ? `${user.username} (${user.role})` : 'Admin'}
-      emptyState={
-        <div className="bg-white p-10 text-center text-slate-600 rounded-xs border border-slate-200 shadow-xs max-w-4xl mx-auto">
-          {error ? (
-            <p className="font-bold text-xs text-red-700">{error}</p>
-          ) : (
-            <>
-              <Landmark size={30} className="mx-auto mb-2 text-primary/40" />
-              <p className="font-semibold text-xs text-slate-700">
-                कृपया वरील यादीतून कर्ज खाते (नवीन किंवा जुना खाते क्र.) व कालावधी निवडून &quot;पहा&quot; बटणावर क्लिक करा.
-              </p>
-            </>
-          )}
-        </div>
-      }
-    >
-      {activeReports.length > 0 && (
-        <div className="space-y-6">
-          {activeReports.map((item, loanIdx) => {
-            const itemTotals = computeLoanTotals(item);
-            const hasDepositCollateral = Boolean(
-              (item.depositCollaterals && item.depositCollaterals.length > 0) || item.isDepositBackedLoan
-            );
-            let runningSrNo = 0;
-
-            return (
-              <div
-                key={`${item.loanAccountNo}-${loanIdx}`}
-                className={`loan-ledger-pdf-block space-y-2.5 ${
-                  showMultipleLoanBlocks && loanIdx > 0 ? 'pt-4 border-t-2 border-dashed border-slate-400' : ''
-                }`}
-              >
-                {/* Individual Loan Block Header & Summary Info Box (Shown in Consolidated Mode) */}
-                {showMultipleLoanBlocks && (
-                  <div className="border border-slate-900 rounded-xs overflow-hidden">
-                    <div className="bg-slate-200/90 border-b border-slate-900 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-slate-950">
-                      <div className="flex items-center gap-2">
-                        <span className="px-2 py-0.5 rounded-xs bg-primary text-white text-[11px] font-extrabold">
-                          कर्ज क्र. {loanIdx + 1} (पैकी {activeReports.length})
-                        </span>
-                        <span>
-                          {item.loanType} — खाते क्र.: <span className="font-mono text-primary">{item.loanAccountNo}</span>
-                          {item.legacyAccountNumber && (
-                            <span className="ml-1.5 px-1.5 py-0.5 rounded-xs bg-amber-100 text-amber-900 border border-amber-300 font-mono text-[10.5px]">
-                              जुना क्र.: {item.legacyAccountNumber}
-                            </span>
-                          )}
-                        </span>
-                      </div>
-                      <span className="font-mono text-xs text-emerald-800">
-                        सद्य मुद्दल बाकी: ₹ {fmtCurrency(itemTotals.closingBalance)}
-                      </span>
-                    </div>
-                    <div className="p-2.5 bg-slate-50/70">
-                      {renderLoanSummaryContent(item, itemTotals)}
-                    </div>
-                  </div>
-                )}
-
-                {/* 1. PLEDGED DEPOSIT COLLATERAL TABLE (Shown for Deposit-Backed Loans / Pledged Deposits) */}
-                {hasDepositCollateral && (
-                  <div>
-                    <div className="bg-slate-100 border border-slate-900 border-b-0 px-2.5 py-1 flex items-center justify-between text-[11px] font-bold text-slate-950">
-                      <div className="flex items-center gap-1.5">
-                        <ShieldCheck size={13} className="text-primary shrink-0" />
-                        <span>तारण ठेवलेल्या ठेवींचा सविस्तर तपशील (Pledged Deposit Collateral Details)</span>
-                      </div>
-                      <span className="font-mono text-[10px] text-slate-700">
-                        एकूण तारण ठेवी: {item.depositCollaterals?.length || 0}
-                      </span>
-                    </div>
-
-                    <table className="cbs-table w-full border-collapse border border-slate-900 text-xs">
-                      <thead>
-                        <tr className="bg-slate-100 text-slate-900 border-b border-slate-900 text-center font-bold">
-                          <th className="border border-slate-900 py-1 px-1 w-[4%] text-center">अ.क्र.</th>
-                          <th className="border border-slate-900 py-1 px-1.5 w-[15%] text-left">ठेव प्रकार व योजना</th>
-                          <th className="border border-slate-900 py-1 px-1.5 w-[11%] text-center">ठेव खाते क्र.</th>
-                          <th className="border border-slate-900 py-1 px-1.5 w-[11%] text-center">जुना ठेव खाते क्र.</th>
-                          <th className="border border-slate-900 py-1 px-1.5 w-[16%] text-left">ठेव खातेदाराचे नाव</th>
-                          <th className="border border-slate-900 py-1 px-1 w-[8%] text-center">ठेव दि.</th>
-                          <th className="border border-slate-900 py-1 px-1 w-[8%] text-center">मुदतपूर्ती दि.</th>
-                          <th className="border border-slate-900 py-1 px-1 w-[5%] text-center">व्याज %</th>
-                          <th className="border border-slate-900 py-1 px-1.5 w-[9%] text-right">ठेव / शिल्लक (₹)</th>
-                          <th className="border border-slate-900 py-1 px-1.5 w-[8%] text-right">तारण बोजा (₹)</th>
-                          <th className="border border-slate-900 py-1 px-1 w-[5%] text-center">स्थिती</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {item.depositCollaterals && item.depositCollaterals.length > 0 ? (
-                          item.depositCollaterals.map((col, idx) => {
-                            const dispBalance = col.currentBalance > 0 ? col.currentBalance : col.depositAmount;
-                            return (
-                              <tr key={`${col.collateralType}-${col.depositAccountID}-${idx}`} className="hover:bg-slate-50 text-slate-900 text-[10.5px]">
-                                <td className="border border-slate-900 py-1 px-1 text-center font-mono">
-                                  {idx + 1}
-                                </td>
-                                <td className="border border-slate-900 py-1 px-1.5 text-left">
-                                  <span className="font-bold text-slate-950">{col.depositTypeLabel}</span>
-                                  {col.schemeName && col.schemeName !== col.depositTypeLabel && (
-                                    <span className="block text-[9.5px] text-slate-600 leading-tight">
-                                      {col.schemeName}
-                                    </span>
-                                  )}
-                                </td>
-                                <td className="border border-slate-900 py-1 px-1.5 text-center font-mono font-bold text-slate-950">
-                                  {col.depositAccountNo || '-'}
-                                </td>
-                                <td className="border border-slate-900 py-1 px-1.5 text-center font-mono font-bold text-primary bg-slate-50/70">
-                                  {col.legacyDepositAccountNo || '-'}
-                                </td>
-                                <td className="border border-slate-900 py-1 px-1.5 text-left font-medium">
-                                  {col.holderName || item.memberName}
-                                </td>
-                                <td className="border border-slate-900 py-1 px-1 text-center font-mono">
-                                  {formatDisplayDate(col.openingDate)}
-                                </td>
-                                <td className="border border-slate-900 py-1 px-1 text-center font-mono">
-                                  {formatDisplayDate(col.maturityDate)}
-                                </td>
-                                <td className="border border-slate-900 py-1 px-1 text-center font-mono">
-                                  {col.interestRate > 0 ? `${col.interestRate}%` : '-'}
-                                </td>
-                                <td className="border border-slate-900 py-1 px-1.5 cbs-num-cell font-semibold">
-                                  {fmtCurrency(dispBalance)}
-                                </td>
-                                <td className="border border-slate-900 py-1 px-1.5 cbs-num-cell cbs-amt-bal font-bold text-slate-950">
-                                  {fmtCurrency(col.lienAmount)}
-                                </td>
-                                <td className="border border-slate-900 py-1 px-1 text-center text-[9.5px] font-semibold">
-                                  {formatLienStatusMarathi(col.lienStatus)}
-                                </td>
-                              </tr>
-                            );
-                          })
-                        ) : (
-                          <tr>
-                            <td colSpan={11} className="border border-slate-900 py-2 px-3 text-center text-[10.5px] text-slate-600 italic">
-                              हे खाते ठेव तारण कर्ज प्रकारातील आहे; स्वतंत्र तारण ठेव खाते लिंक केलेले नाही
-                              {item.securityDetails ? ` (नोंदवलेला तारण तपशील: ${item.securityDetails})` : ''}.
-                            </td>
-                          </tr>
-                        )}
-                      </tbody>
-                      {item.depositCollaterals && item.depositCollaterals.length > 0 && (
-                        <tfoot>
-                          <tr className="bg-slate-100 font-bold text-slate-950 border-t-2 border-slate-900 text-[11px]">
-                            <td colSpan={8} className="border border-slate-900 py-1 px-2.5 text-right uppercase tracking-wider">
-                              एकूण तारण ठेव रक्कम व तारण बोजा:
-                            </td>
-                            <td className="border border-slate-900 py-1 px-1.5 cbs-num-cell font-bold">
-                              ₹ {fmtCurrency(itemTotals.totalCollateralBalance)}
-                            </td>
-                            <td className="border border-slate-900 py-1 px-1.5 cbs-num-cell cbs-amt-bal font-black text-primary bg-primary/10">
-                              ₹ {fmtCurrency(itemTotals.totalCollateralLien)}
-                            </td>
-                            <td className="border border-slate-900 py-1 px-1"></td>
-                          </tr>
-                        </tfoot>
-                      )}
-                    </table>
-                  </div>
-                )}
-
-                {/* 2. STANDARD CBS LOAN KHATAVANI TRANSACTIONS TABLE FOR THIS LOAN */}
-                <div className="overflow-x-auto">
-                  <table className="cbs-table w-full border-collapse border border-slate-900 text-[11px] leading-tight">
-                    <thead>
-                      <tr className="bg-slate-100 text-slate-900 border-b border-slate-900 text-center font-bold whitespace-nowrap">
-                        <th className="border border-slate-900 py-1 px-1 w-[3.5%] text-center">अ.क्र.</th>
-                        <th className="border border-slate-900 py-1 px-1.5 w-[7.5%] text-center">दिनांक</th>
-                        <th className="border border-slate-900 py-1 px-1.5 w-[8%] text-center">पावती क्र.</th>
-                        <th className="border border-slate-900 py-1 px-2 w-[18%] text-left">तपशील</th>
-                        <th className="border border-slate-900 py-1 px-1.5 w-[8.5%] text-right">वाटप (Dr)</th>
-                        <th className="border border-slate-900 py-1 px-1.5 w-[8.5%] text-right">मुद्दल जमा (Cr)</th>
-                        <th className="border border-slate-900 py-1 px-1.5 w-[7%] text-right">व्याज</th>
-                        <th className="border border-slate-900 py-1 px-1.5 w-[6%] text-right">दंड व्याज</th>
-                        <th className="border border-slate-900 py-1 px-1.5 w-[6.5%] text-right">येणे व्याज</th>
-                        <th className="border border-slate-900 py-1 px-1.5 w-[5.5%] text-right">खर्च</th>
-                        <th className="border border-slate-900 py-1 px-1.5 w-[5.5%] text-right">इतर फी</th>
-                        <th className="border border-slate-900 py-1 px-1.5 w-[7.5%] text-right">एकूण जमा</th>
-                        <th className="border border-slate-900 py-1 px-1 w-[3.5%] text-center">दिवस</th>
-                        <th className="border border-slate-900 py-1 px-1.5 w-[8.5%] text-right font-extrabold">
-                          शिल्लक (₹)
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {item.transactions.length > 0 ? (
-                        item.transactions.map((t, idx) => {
-                          const isOpeningRow = isOpeningBalanceRow(t);
-                          if (!isOpeningRow) {
-                            runningSrNo += 1;
-                          }
-
-                          return (
-                            <tr
-                              key={idx}
-                              className={`hover:bg-slate-50 text-slate-900 text-[10.5px] leading-tight ${
-                                isOpeningRow ? 'bg-amber-50/50 font-semibold' : ''
-                              }`}
-                            >
-                              <td className="border border-slate-900 py-1 px-1 text-center font-mono whitespace-nowrap">
-                                {isOpeningRow ? '-' : runningSrNo}
-                              </td>
-                              <td className="border border-slate-900 py-1 px-1.5 text-center font-mono whitespace-nowrap">
-                                {formatDisplayDate(getEffectiveRowDate(t, item))}
-                              </td>
-                              <td
-                                className="border border-slate-900 py-1 px-1.5 text-center font-mono font-semibold text-slate-900 whitespace-nowrap"
-                                title={
-                                  t.voucherNo
-                                    ? `व्हाउचर क्र.: ${t.voucherNo}${t.passingStatus ? ` (${t.passingStatus === 'Pending' ? 'प्रलंबित' : 'मंजूर'})` : ''}`
-                                    : undefined
-                                }
-                              >
-                                <span>{t.receiptNo || '-'}</span>
-                                {t.passingStatus === 'Pending' && (
-                                  <span className="ml-1 inline-block px-1 py-0 rounded-xs text-[8.5px] font-bold border bg-amber-100 text-amber-900 border-amber-300 align-middle">
-                                    प्रलंबित
-                                  </span>
-                                )}
-                              </td>
-                              <td
-                                className={`border border-slate-900 py-1 px-2 text-left ${
-                                  isOpeningRow ? 'text-primary font-bold whitespace-nowrap' : ''
-                                }`}
-                              >
-                                {getEffectiveRowParticulars(t, item)}
-                              </td>
-                              <td className="border border-slate-900 py-1 px-1.5 cbs-num-cell cbs-amt-dr">
-                                {fmtCellAmount(getEffectiveRowDisbursement(t, item))}
-                              </td>
-                              <td className="border border-slate-900 py-1 px-1.5 cbs-num-cell cbs-amt-cr">
-                                {fmtCellAmount(t.principalDeposit)}
-                              </td>
-                              <td className="border border-slate-900 py-1 px-1.5 cbs-num-cell">
-                                {fmtCellAmount(t.interest)}
-                              </td>
-                              <td className="border border-slate-900 py-1 px-1.5 cbs-num-cell">
-                                {fmtCellAmount(t.penalInterest)}
-                              </td>
-                              <td className="border border-slate-900 py-1 px-1.5 cbs-num-cell">
-                                {fmtCellAmount(t.receivableInterest)}
-                              </td>
-                              <td className="border border-slate-900 py-1 px-1.5 cbs-num-cell">
-                                {fmtCellAmount(t.recoveryCharges)}
-                              </td>
-                              <td className="border border-slate-900 py-1 px-1.5 cbs-num-cell text-purple-900" title={t.otherFeesDetails || undefined}>
-                                {fmtCellAmount(t.otherFees || 0)}
-                              </td>
-                              <td className="border border-slate-900 py-1 px-1.5 cbs-num-cell font-semibold">
-                                {fmtCellAmount(t.total)}
-                              </td>
-                              <td className="border border-slate-900 py-1 px-1 text-center font-mono whitespace-nowrap">
-                                {t.days > 0 ? t.days : '-'}
-                              </td>
-                              <td className="border border-slate-900 py-1 px-1.5 cbs-num-cell cbs-amt-bal font-bold text-slate-950">
-                                {fmtCurrency(t.balance)}
-                              </td>
-                            </tr>
-                          );
-                        })
-                      ) : (
-                        <tr>
-                          <td
-                            colSpan={14}
-                            className="border border-slate-900 py-6 text-center text-slate-500 font-semibold"
-                          >
-                            निवडलेल्या कालावधीत कोणतेही कर्ज व्यवहार आढळले नाहीत.
-                          </td>
-                        </tr>
-                      )}
-                    </tbody>
-                    <tfoot>
-                      <tr className="bg-slate-100 font-bold text-slate-950 border-t-2 border-slate-900 text-[11px] whitespace-nowrap">
-                        <td
-                          colSpan={4}
-                          className="border border-slate-900 py-1.5 px-2.5 text-right uppercase tracking-wider"
-                        >
-                          एकूण व्यवहार / अखेर शिल्लक{showMultipleLoanBlocks ? ` (कर्ज क्र. ${loanIdx + 1})` : ''}:
-                        </td>
-                        <td className="border border-slate-900 py-1.5 px-1.5 cbs-num-cell cbs-amt-dr font-bold">
-                          {fmtCellAmount(itemTotals.totalDisbursed)}
-                        </td>
-                        <td className="border border-slate-900 py-1.5 px-1.5 cbs-num-cell cbs-amt-cr font-bold">
-                          {fmtCellAmount(itemTotals.totalPrincipalCr)}
-                        </td>
-                        <td className="border border-slate-900 py-1.5 px-1.5 cbs-num-cell font-bold">
-                          {fmtCellAmount(itemTotals.totalInterest)}
-                        </td>
-                        <td className="border border-slate-900 py-1.5 px-1.5 cbs-num-cell font-bold">
-                          {fmtCellAmount(itemTotals.totalPenal)}
-                        </td>
-                        <td className="border border-slate-900 py-1.5 px-1.5 cbs-num-cell font-bold">
-                          {fmtCellAmount(itemTotals.totalReceivable)}
-                        </td>
-                        <td className="border border-slate-900 py-1.5 px-1.5 cbs-num-cell font-bold">
-                          {fmtCellAmount(itemTotals.totalCharges)}
-                        </td>
-                        <td className="border border-slate-900 py-1.5 px-1.5 cbs-num-cell font-bold text-purple-900">
-                          {fmtCellAmount(itemTotals.totalOtherFees)}
-                        </td>
-                        <td className="border border-slate-900 py-1.5 px-1.5 cbs-num-cell font-bold">
-                          {fmtCellAmount(itemTotals.totalReceived)}
-                        </td>
-                        <td className="border border-slate-900 py-1.5 px-1"></td>
-                        <td className="border border-slate-900 py-1.5 px-1.5 cbs-num-cell cbs-amt-bal font-black text-primary bg-primary/10">
-                          ₹ {fmtCurrency(itemTotals.closingBalance)}
-                        </td>
-                      </tr>
-                    </tfoot>
-                  </table>
-                </div>
-
-                {/* 3. OPTIONAL CBS INSTALLMENT REPAYMENT SCHEDULE TABLE FOR THIS LOAN */}
-                {showInstallmentChart &&
-                  item.installmentChart &&
-                  item.installmentChart.length > 0 && (
-                    <div>
-                      <div className="bg-slate-100 border border-slate-900 border-b-0 px-2.5 py-1 flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-slate-950">
-                        <div className="flex items-center gap-1.5">
-                          <Calendar size={13} className="text-primary shrink-0" />
-                          <span>कर्ज हप्ता परतफेड वेळापत्रक (Loan Installment Schedule)</span>
-                        </div>
-                        {(item.interestCalculationMethod || item.loanInstallmentType) && (
-                          <span className="font-mono text-[10px] font-semibold text-primary">
-                            पद्धत: {[item.interestCalculationMethod, item.loanInstallmentType].filter(Boolean).join(' | ')}
-                          </span>
-                        )}
-                      </div>
-                      <table className="cbs-table w-full border-collapse border border-slate-900 text-xs">
-                        <thead>
-                          <tr className="bg-slate-100 text-slate-900 border-b border-slate-900 text-center font-bold whitespace-nowrap">
-                            <th className="border border-slate-900 py-1 px-2 w-[9%] text-center">हप्ता क्र.</th>
-                            <th className="border border-slate-900 py-1 px-2 w-[17%] text-center">देय दिनांक</th>
-                            <th className="border border-slate-900 py-1 px-2 w-[18%] text-right">मुद्दल रक्कम (₹)</th>
-                            <th className="border border-slate-900 py-1 px-2 w-[18%] text-right">व्याज रक्कम (₹)</th>
-                            <th className="border border-slate-900 py-1 px-2 w-[19%] text-right font-extrabold">
-                              एकूण हप्ता (₹)
-                            </th>
-                            <th className="border border-slate-900 py-1 px-2 w-[19%] text-right">शिल्लक मुद्दल (₹)</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {item.installmentChart.map((h, i) => (
-                            <tr key={i} className="hover:bg-slate-50 text-slate-900 text-[10.5px]">
-                              <td className="border border-slate-900 py-1 px-2 text-center font-mono font-semibold whitespace-nowrap">
-                                {h.no || i + 1}
-                              </td>
-                              <td className="border border-slate-900 py-1 px-2 text-center font-mono whitespace-nowrap">
-                                {formatDisplayDate(h.date)}
-                              </td>
-                              <td className="border border-slate-900 py-1 px-2 cbs-num-cell">
-                                {fmtCurrency(h.principal || 0)}
-                              </td>
-                              <td className="border border-slate-900 py-1 px-2 cbs-num-cell">
-                                {fmtCurrency(h.interest || 0)}
-                              </td>
-                              <td className="border border-slate-900 py-1 px-2 cbs-num-cell font-bold">
-                                {fmtCurrency(h.total || 0)}
-                              </td>
-                              <td className="border border-slate-900 py-1 px-2 cbs-num-cell text-slate-700">
-                                {fmtCurrency(h.closingBalance ?? h.balance ?? 0)}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                        <tfoot>
-                          <tr className="bg-slate-100 font-bold text-slate-950 border-t-2 border-slate-900 text-[11px] whitespace-nowrap">
-                            <td colSpan={2} className="border border-slate-900 py-1 px-3 text-right uppercase">
-                              एकूण वेळापत्रक बेरीज:
-                            </td>
-                            <td className="border border-slate-900 py-1 px-2 cbs-num-cell font-bold">
-                              ₹{' '}
-                              {fmtCurrency(
-                                item.installmentChart.reduce((acc, curr) => acc + (curr.principal || 0), 0)
-                              )}
-                            </td>
-                            <td className="border border-slate-900 py-1 px-2 cbs-num-cell font-bold">
-                              ₹{' '}
-                              {fmtCurrency(
-                                item.installmentChart.reduce((acc, curr) => acc + (curr.interest || 0), 0)
-                              )}
-                            </td>
-                            <td className="border border-slate-900 py-1 px-2 cbs-num-cell cbs-amt-bal font-black text-primary bg-primary/10">
-                              ₹{' '}
-                              {fmtCurrency(
-                                item.installmentChart.reduce((acc, curr) => acc + (curr.total || 0), 0)
-                              )}
-                            </td>
-                            <td className="border border-slate-900 py-1 px-2 cbs-num-cell text-slate-600">
-                              -
-                            </td>
-                          </tr>
-                        </tfoot>
-                      </table>
-                    </div>
-                  )}
-              </div>
-            );
-          })}
-
-          {/* END-OF-REPORT LOAN CLOSING & INTEREST DUE SUMMARY TABLE */}
-          {activeReports.length > 0 && (() => {
-            const loanTypeCounts = activeReports.reduce<Record<string, number>>((acc, r) => {
-              const key = (r.loanType || '').trim();
-              acc[key] = (acc[key] || 0) + 1;
-              return acc;
-            }, {});
-
-            let sumLoanAmount = 0;
-            let sumLoanBaki = 0;
-            let sumVasulpatra = 0;
-            let sumThakBaki = 0;
-            let sumYeneVyaj = 0;
-            let sumEkunYene = 0;
-
-            const summaryRows = activeReports.map((rep, idx) => {
-              const row = buildEndSummaryRow(rep, loanTypeCounts, idx);
-              sumLoanAmount += row.loanAmt;
-              sumLoanBaki += row.loanBaki;
-              sumVasulpatra += row.vasulpatra;
-              sumThakBaki += row.thakBaki;
-              sumYeneVyaj += row.yeneVyaj;
-              sumEkunYene += row.ekunYene;
-              return row;
-            });
-
-            const singleRow = summaryRows.length === 1 ? summaryRows[0] : null;
-
-            return (
-              <div className="pt-2">
-                <div className="bg-slate-100 border border-slate-900 border-b-0 px-2.5 py-1 flex flex-wrap items-center justify-between gap-2 text-[10.5px] font-bold text-slate-950">
-                  <span>
-                    दिनांक {formatDisplayDate(toDate)} अखेर कर्ज बाकी व येणे व्याज गोषवारा
-                  </span>
-                  {singleRow && singleRow.interestDays > 0 && (
-                    <span className="font-mono text-[10px] font-semibold text-primary">
-                      व्याज गणना: {formatDisplayDate(singleRow.intFromStr)} ते {formatDisplayDate(singleRow.intToStr)} ({singleRow.interestDays} दिवस @ {singleRow.interestRate}%)
-                    </span>
-                  )}
-                </div>
-
-                <table className="cbs-table w-full border-collapse border border-slate-900 text-[11px] leading-tight">
-                  <thead>
-                    <tr className="bg-slate-50 text-slate-900 border-b border-slate-900 text-center font-bold whitespace-nowrap">
-                      <th className="border border-slate-900 py-1 px-2.5 w-[22%] text-left">कर्ज प्रकार</th>
-                      <th className="border border-slate-900 py-1 px-2 w-[11.5%] text-right">मंजूर रक्कम (₹)</th>
-                      <th className="border border-slate-900 py-1 px-2 w-[11.5%] text-right">कर्ज बाकी (₹)</th>
-                      <th className="border border-slate-900 py-1 px-2 w-[11.5%] text-right">वसूलपात्र (₹)</th>
-                      <th className="border border-slate-900 py-1 px-2 w-[10.5%] text-right">थक बाकी (₹)</th>
-                      <th className="border border-slate-900 py-1 px-2 w-[11%] text-right">येणे व्याज (₹)</th>
-                      <th className="border border-slate-900 py-1 px-2 w-[11.5%] text-right">एकूण येणे (₹)</th>
-                      <th className="border border-slate-900 py-1 px-2 w-[10.5%] text-center">थकबाकी दि.</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {summaryRows.map((row) => (
-                      <tr key={row.key} className="hover:bg-slate-50 text-slate-900 text-[11px]">
-                        <td className="border border-slate-900 py-1 px-2.5 text-left font-semibold">
-                          {row.loanTypeLabel}
-                        </td>
-                        <td className="border border-slate-900 py-1 px-2 cbs-num-cell">
-                          {fmtCurrency(row.loanAmt)}
-                        </td>
-                        <td className="border border-slate-900 py-1 px-2 cbs-num-cell font-semibold">
-                          {fmtCurrency(row.loanBaki)}
-                        </td>
-                        <td className="border border-slate-900 py-1 px-2 cbs-num-cell">
-                          {fmtCurrency(row.vasulpatra)}
-                        </td>
-                        <td className={`border border-slate-900 py-1 px-2 cbs-num-cell ${row.thakBaki > 0 ? 'text-rose-700 font-bold' : ''}`}>
-                          {row.thakBaki > 0 ? fmtCurrency(row.thakBaki) : '-'}
-                        </td>
-                        <td
-                          className="border border-slate-900 py-1 px-2 cbs-num-cell"
-                          title={
-                            row.interestDays > 0
-                              ? `व्याज गणना: ${formatDisplayDate(row.intFromStr)} ते ${formatDisplayDate(row.intToStr)} (${row.interestDays} दिवस @ ${row.interestRate}%)`
-                              : undefined
-                          }
-                        >
-                          {row.yeneVyaj > 0 ? fmtCurrency(row.yeneVyaj) : '-'}
-                        </td>
-                        <td className="border border-slate-900 py-1 px-2 cbs-num-cell font-extrabold text-primary bg-primary/5">
-                          {fmtCurrency(row.ekunYene)}
-                        </td>
-                        <td className="border border-slate-900 py-1 px-2 text-center font-mono whitespace-nowrap">
-                          {row.thakBakiDate}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                  {summaryRows.length > 1 && (
-                    <tfoot>
-                      <tr className="bg-slate-100 font-bold text-slate-950 border-t-2 border-slate-900 text-[11px] whitespace-nowrap">
-                        <td className="border border-slate-900 py-1.5 px-2.5 text-right uppercase tracking-wider">
-                          एकूण बेरीज:
-                        </td>
-                        <td className="border border-slate-900 py-1.5 px-2 cbs-num-cell font-bold">
-                          {fmtCurrency(sumLoanAmount)}
-                        </td>
-                        <td className="border border-slate-900 py-1.5 px-2 cbs-num-cell font-bold">
-                          {fmtCurrency(sumLoanBaki)}
-                        </td>
-                        <td className="border border-slate-900 py-1.5 px-2 cbs-num-cell font-bold">
-                          {fmtCurrency(sumVasulpatra)}
-                        </td>
-                        <td className="border border-slate-900 py-1.5 px-2 cbs-num-cell font-bold text-rose-700">
-                          {sumThakBaki > 0 ? fmtCurrency(sumThakBaki) : '-'}
-                        </td>
-                        <td className="border border-slate-900 py-1.5 px-2 cbs-num-cell font-bold">
-                          {sumYeneVyaj > 0 ? fmtCurrency(sumYeneVyaj) : '-'}
-                        </td>
-                        <td className="border border-slate-900 py-1.5 px-2 cbs-num-cell font-extrabold text-primary bg-primary/10">
-                          ₹ {fmtCurrency(sumEkunYene)}
-                        </td>
-                        <td className="border border-slate-900 py-1.5 px-2"></td>
-                      </tr>
-                    </tfoot>
-                  )}
-                </table>
-              </div>
-            );
-          })()}
-        </div>
-      )}
-    </CbsReportLayout>
+      onClose={onClose}
+      toolbarControls={toolbarControls}
+    />
   );
 };
 

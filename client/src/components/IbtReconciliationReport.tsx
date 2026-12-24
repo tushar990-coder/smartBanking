@@ -23,6 +23,20 @@ import CbsReportLayout, { formatDisplayDate, CbsPaperSize, SansthaDetails } from
 import BankLedgerSelect from './common/BankLedgerSelect';
 import { filterBankAccountLedgers, RawLedgerItem } from '../utils/bankLedgerUtils';
 import CbsDateInput from './common/CbsDateInput';
+import toast from 'react-hot-toast';
+import CbsQuestPdfReportViewer from './common/CbsQuestPdfReportViewer';
+import {
+  CbsPaperPreset,
+  UnauthorizedPdfError,
+  buildCleanAddressLine,
+  formatDateDmy,
+  parsePaperPreset,
+  postQuestPdfBlob,
+} from '../utils/cbsPdfReportUtils';
+
+export interface IbtReconciliationReportProps {
+  onClose?: () => void;
+}
 
 interface IbtBranchItem {
   branchID: number;
@@ -136,9 +150,22 @@ interface IbtUnreconciledItem {
   narration: string;
 }
 
-export default function IbtReconciliationReport() {
+export default function IbtReconciliationReport({ onClose }: IbtReconciliationReportProps = {}) {
   const { user } = useAuth();
   const businessDateStr = useBusinessDate();
+
+  const [viewMode, setViewMode] = useState<'pdf' | 'workspace'>('pdf');
+  const [pdfPreset, setPdfPreset] = useState<CbsPaperPreset>('a4-landscape');
+  const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+  const [pdfFilename, setPdfFilename] = useState<string>('IBT_Reconciliation.pdf');
+  const [pdfError, setPdfError] = useState<string | null>(null);
+  const pdfUrlRef = React.useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current);
+    };
+  }, []);
 
   const [activeTab, setActiveTab] = useState<'matrix' | 'drilldown' | 'radar'>('matrix');
   const [paperSize, setPaperSize] = useState<CbsPaperSize>('a4-landscape');
@@ -503,8 +530,163 @@ export default function IbtReconciliationReport() {
   const toDisplay = formatDisplayDate(toDate);
   const periodTextStr = `कालावधी : ${fromDisplay} ते ${toDisplay}`;
 
+  useEffect(() => {
+    if (viewMode !== 'pdf' || !matrixData) return;
+    let active = true;
+    const renderPdf = async () => {
+      setLoading(true);
+      setPdfError(null);
+      try {
+        const { format, orientation } = parsePaperPreset(pdfPreset);
+        const s: any = Array.isArray(sansthaInfo) ? sansthaInfo[0] : sansthaInfo;
+        const payload = {
+          sansthaName: s?.sansthaName || 'सहकारी पतसंस्था मर्यादित',
+          addressLine: buildCleanAddressLine(s),
+          regNo: s?.registrationNo || '-',
+          regDate: s?.registrationDate ? formatDateDmy(s.registrationDate) : '-',
+          financialYearCode: matrixData.financialYearCode || '',
+          fromDate,
+          toDate,
+          totalTurnover: Number(matrixData.totalInterBranchTurnover ?? 0),
+          totalVouchersCount: Number(matrixData.totalVouchersCount ?? 0),
+          totalDiscrepancy: Number(matrixData.totalDiscrepancy ?? 0),
+          overallStatus: matrixData.overallStatus || '',
+          pairs: (matrixData.pairs || []).map((p) => ({
+            branchAName: p.branchAName,
+            branchAPosition: Number(p.branchAPosition ?? 0),
+            branchBName: p.branchBName,
+            branchBPosition: Number(p.branchBPosition ?? 0),
+            difference: Number(p.difference ?? 0),
+            isTallied: Boolean(p.isTallied),
+            totalTurnover: Number(p.totalTurnover ?? 0),
+            voucherCount: Number(p.voucherCount ?? 0)
+          })),
+          vouchers: (drilldownData?.vouchers || []).map((v) => ({
+            voucherDate: v.voucherDate,
+            voucherNo: v.voucherNo,
+            branchName: v.branchName,
+            targetBranchName: v.targetBranchName || '',
+            relatedVoucherNo: v.relatedVoucherNo || '',
+            module: v.module,
+            ibtDrCr: v.ibtDrCr,
+            amount: Number(v.amount ?? 0),
+            narration: v.narration,
+            status: v.status
+          })),
+          unreconciledItems: unreconciledItems.map((u) => ({
+            voucherDate: u.voucherDate,
+            voucherNo: u.voucherNo,
+            branchName: u.branchName,
+            targetBranchName: u.targetBranchName || '',
+            amount: Number(u.amount ?? 0),
+            status: u.status,
+            reason: u.reason
+          })),
+          format,
+          orientation
+        };
+
+        const blob = await postQuestPdfBlob('/api/ReportPdf/IbtReconciliation', payload, user?.token);
+        if (!active) return;
+        if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current);
+        const nextUrl = URL.createObjectURL(blob);
+        pdfUrlRef.current = nextUrl;
+        setPdfUrl(nextUrl);
+        const orientTag = orientation === 'portrait' ? 'Portrait' : 'Landscape';
+        setPdfFilename(`IBT_Reconciliation_${format}_${orientTag}_${fromDate}_to_${toDate}.pdf`);
+      } catch (err: any) {
+        if (!active) return;
+        if (err instanceof UnauthorizedPdfError) {
+          setPdfError(err.message);
+          toast.error(err.message);
+        } else {
+          setPdfError(err?.message || 'IBT ताळमेळ PDF तयार करताना त्रुटी आली.');
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+    renderPdf();
+    return () => { active = false; };
+  }, [viewMode, matrixData, drilldownData, unreconciledItems, pdfPreset, sansthaInfo]);
+
   return (
     <div className="w-full">
+      {viewMode === 'pdf' ? (
+        <CbsQuestPdfReportViewer
+          title="आंतर-शाखा ताळमेळ (IBT)"
+          pdfUrl={pdfUrl}
+          filename={pdfFilename}
+          loading={loading}
+          loadingText="आंतर-शाखा ताळमेळ QuestPDF तयार होत आहे..."
+          error={pdfError || error}
+          onView={() => {
+            fetchMatrixReport();
+            fetchUnreconciledVouchers();
+            fetchDrilldownData();
+          }}
+          onExportExcel={exportToExcel}
+          hasData={Boolean(matrixData)}
+          onClose={onClose}
+          toolbarControls={
+            <>
+              <div className="flex items-center gap-1 bg-white/95 text-slate-900 rounded px-1 h-6 shrink-0">
+                <CbsDateInput
+                  maxToday
+                  value={fromDate}
+                  onChange={(e) => setFromDate(e.target.value)}
+                  className="h-5 border-0 px-0.5 text-[11px] font-medium bg-transparent focus:outline-none w-[92px]"
+                />
+                <span className="text-[10px] text-slate-500 font-bold">ते</span>
+                <CbsDateInput
+                  maxToday
+                  value={toDate}
+                  onChange={(e) => setToDate(e.target.value)}
+                  className="h-5 border-0 px-0.5 text-[11px] font-medium bg-transparent focus:outline-none w-[92px]"
+                />
+              </div>
+              <select
+                value={pdfPreset}
+                onChange={(e) => setPdfPreset(e.target.value as CbsPaperPreset)}
+                className="h-6 border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 focus:outline-none shrink-0"
+              >
+                <option value="a4-landscape">A4 लँडस्केप</option>
+                <option value="legal-landscape">Legal लँडस्केप</option>
+                <option value="a4-portrait">A4 पोर्ट्रेट</option>
+                <option value="legal-portrait">Legal पोर्ट्रेट</option>
+              </select>
+            </>
+          }
+          extraRightControls={
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => handleOpenSettlement(selectedBranchA, selectedBranchB, 0)}
+                className="h-6 px-2 rounded bg-emerald-600/90 hover:bg-emerald-600 text-white border border-white/30 text-[11px] font-semibold cursor-pointer"
+              >
+                सेटलमेंट
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('workspace')}
+                className="h-6 px-2 rounded bg-white/20 hover:bg-white/30 text-white border border-white/40 text-[11px] font-semibold cursor-pointer"
+              >
+                तपशील / रडार
+              </button>
+            </div>
+          }
+        />
+      ) : (
+      <>
+      <div className="mb-2 flex justify-end no-print">
+        <button
+          type="button"
+          onClick={() => setViewMode('pdf')}
+          className="px-3 py-1 rounded bg-primary text-white text-xs font-bold cursor-pointer"
+        >
+          ← PDF अहवाल पहा
+        </button>
+      </div>
       {/* Success Notification Alert */}
       {successMsg && (
         <div className="mx-auto max-w-5xl mb-3 bg-emerald-50 border border-emerald-300 text-emerald-800 px-4 py-2.5 rounded-sm flex items-center justify-between shadow-2xs no-print">
@@ -1151,6 +1333,8 @@ export default function IbtReconciliationReport() {
         )}
 
       </CbsReportLayout>
+      </>
+      )}
 
       {/* ========================================================================= */}
       {/* 1-CLICK IBT SETTLEMENT ACTION MODAL                                       */}

@@ -1,9 +1,26 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import toast from 'react-hot-toast';
 import * as XLSX from 'xlsx';
 import { useAuth } from '../context/AuthContext';
 import { filterBankAccountLedgers, RawLedgerItem } from '../utils/bankLedgerUtils';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
+import CbsQuestPdfReportViewer from './common/CbsQuestPdfReportViewer';
+import {
+  CbsPaperPreset,
+  UnauthorizedPdfError,
+  buildCleanAddressLine,
+  formatDateDmy,
+  getPdfAuthHeaders,
+  getTodayYmd,
+  parsePaperPreset,
+  postQuestPdfBlob,
+  shiftYmdDays,
+} from '../utils/cbsPdfReportUtils';
+
+export interface CashBookReportProps {
+  onClose?: () => void;
+}
 
 interface CashBookEntry {
   voucherNo: string;
@@ -29,705 +46,356 @@ interface CashBookResponse {
   totalPayments: number;
 }
 
-interface SansthaDetails {
-  sansthaID?: number;
-  sansthaName?: string;
-  address?: string;
-  village?: string;
-  taluka?: string;
-  district?: string;
-  pinCode?: string;
-  registrationNo?: string;
-  registrationDate?: string;
-  contactNo?: string;
-  phoneNo?: string;
-  email?: string;
-}
-
-export default function CashBookReport() {
+export default function CashBookReport({ onClose }: CashBookReportProps = {}) {
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
-  const getBizDateStr = (b?: string) => {
-    if (b && b.trim()) return b.split('T')[0];
-    const n = new Date();
-    return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`;
-  };
-  const hasSyncedBusinessDateRef = useRef<boolean>(Boolean(user?.businessDate));
-  const [fromDate, setFromDate] = useState<string>(getBizDateStr(user?.businessDate));
-  const [toDate, setToDate] = useState<string>(getBizDateStr(user?.businessDate));
-
-  useEffect(() => {
-    if (user?.businessDate && !hasSyncedBusinessDateRef.current) {
-      hasSyncedBusinessDateRef.current = true;
-      const bStr = getBizDateStr(user.businessDate);
-      setFromDate(bStr);
-      setToDate(bStr);
-    }
-  }, [user?.businessDate]);
-  const [pages, setPages] = useState<{ date: string; data: CashBookResponse }[]>([]);
-  const [sanstha, setSanstha] = useState<SansthaDetails | null>(null);
-  const [loading, setLoading] = useState<boolean>(false);
-  const [error, setError] = useState<string | null>(null);
-  const [branches, setBranches] = useState<any[]>([]);
-
   const effectiveBranch = getEffectiveBranchId(user, globalBranchId);
-  const initialBranchId = effectiveBranch === null ? 'all' : String(effectiveBranch);
-  const [selectedBranchId, setSelectedBranchId] = useState<string>(initialBranchId);
+
+  const initialDate = user?.businessDate ? user.businessDate.split('T')[0] : getTodayYmd();
+  const [scope, setScope] = useState<'all' | 'branch'>(isHOUser ? (effectiveBranch === null ? 'all' : 'branch') : 'branch');
+  const [selectedBranchId, setSelectedBranchId] = useState<string>(
+    effectiveBranch === null ? (lockedBranchId ? String(lockedBranchId) : '') : String(effectiveBranch)
+  );
   const [bookMode, setBookMode] = useState<'Cash' | 'Bank'>('Cash');
   const [bankLedgers, setBankLedgers] = useState<RawLedgerItem[]>([]);
   const [selectedBankLedgerId, setSelectedBankLedgerId] = useState<string>('all');
+  const [reportViewType, setReportViewType] = useState<'detailed' | 'ledger-wise'>('detailed');
+  const [sideFilter, setSideFilter] = useState<'both' | 'receipt' | 'payment'>('both');
+  const [isRangeMode, setIsRangeMode] = useState<boolean>(false);
+  const [singleDate, setSingleDate] = useState<string>(initialDate);
+  const [fromDate, setFromDate] = useState<string>(initialDate);
+  const [toDate, setToDate] = useState<string>(initialDate);
+  const [paperPreset, setPaperPreset] = useState<CbsPaperPreset>('a4-landscape');
+
+  const [branches, setBranches] = useState<any[]>([]);
+  const [sansthaDetail, setSansthaDetail] = useState<any>(null);
+  const [pages, setPages] = useState<{ date: string; data: CashBookResponse }[]>([]);
+  const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+  const [filename, setFilename] = useState<string>('CashBook.pdf');
+  const [loading, setLoading] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const pdfUrlRef = useRef<string | null>(null);
+  const branchesRef = useRef<any[]>([]);
+  const sansthaRef = useRef<any>(null);
+  const bankLedgersRef = useRef<RawLedgerItem[]>([]);
+  const hasAutoLoadedRef = useRef<boolean>(false);
 
   useEffect(() => {
-    fetchSanstha();
-    fetchBranches();
-    fetchBankLedgers();
-    fetchReport('Cash', 'all');
+    return () => {
+      if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current);
+    };
   }, []);
 
-  const fetchBankLedgers = async () => {
-    try {
-      const res = await fetch('/api/Ledgers');
-      if (res.ok) {
-        const raw = await res.json();
-        setBankLedgers(filterBankAccountLedgers(Array.isArray(raw) ? raw : []));
+  useEffect(() => {
+    let active = true;
+    const init = async () => {
+      try {
+        const [bRes, sRes, lRes] = await Promise.all([
+          fetch('/api/Branches', { headers: getPdfAuthHeaders(user?.token) }),
+          fetch('/api/SansthaDetails', { headers: getPdfAuthHeaders(user?.token) }),
+          fetch('/api/Ledgers', { headers: getPdfAuthHeaders(user?.token) }),
+        ]);
+        if (active && bRes.ok) {
+          const bList = await bRes.json();
+          setBranches(bList);
+          branchesRef.current = bList;
+          if (!selectedBranchId && bList.length > 0) {
+            setSelectedBranchId(String(lockedBranchId || bList[0].branchID));
+          }
+        }
+        if (active && sRes.ok) {
+          const sList = await sRes.json();
+          if (Array.isArray(sList) && sList.length > 0) {
+            setSansthaDetail(sList[0]);
+            sansthaRef.current = sList[0];
+          }
+        }
+        if (active && lRes.ok) {
+          const raw = await lRes.json();
+          const filtered = filterBankAccountLedgers(Array.isArray(raw) ? raw : []);
+          setBankLedgers(filtered);
+          bankLedgersRef.current = filtered;
+        }
+      } catch (err) {
+        console.error('Failed to init CashBook metadata:', err);
+      } finally {
+        if (active && !hasAutoLoadedRef.current) {
+          hasAutoLoadedRef.current = true;
+          loadReport();
+        }
       }
-    } catch (e) {
-      console.error(e);
-    }
-  };
+    };
+    init();
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     if (!isHOUser && user?.branchID) {
-      setSelectedBranchId(user.branchID.toString());
+      setScope('branch');
+      setSelectedBranchId(String(user.branchID));
     }
   }, [user?.branchID, isHOUser]);
 
-  const fetchBranches = async () => {
-    try {
-      const res = await fetch('/api/Branches');
-      if (res.ok) setBranches(await res.json());
-    } catch (e) {
-      console.error(e);
-    }
+  const getSelectedBankLabel = (mode: 'Cash' | 'Bank', bankId: string) => {
+    if (mode !== 'Bank') return '';
+    if (bankId === 'all') return 'सर्व बँक खाती';
+    const list = bankLedgersRef.current.length > 0 ? bankLedgersRef.current : bankLedgers;
+    const matched = list.find((b) => String(b.ledgerID) === bankId);
+    return matched ? `${matched.ledgerID} - ${matched.ledgerName}` : '';
   };
 
-  const fetchSanstha = async () => {
-    try {
-      const res = await fetch('/api/SansthaDetails');
-      if (res.ok) {
-        const result = await res.json();
-        if (result && result.length > 0) setSanstha(result[0]);
-      }
-    } catch (e) {
-      console.error(e);
-    }
-  };
-
-  const fetchReport = async (overrideMode?: 'Cash' | 'Bank', overrideBankId?: string) => {
+  const loadReport = async (overrides?: {
+    singleDate?: string;
+    isRangeMode?: boolean;
+    bookMode?: 'Cash' | 'Bank';
+    bankLedgerId?: string;
+  }) => {
     setLoading(true);
     setError(null);
 
-    const activeMode = overrideMode || bookMode;
-    const activeBankId = overrideBankId !== undefined ? overrideBankId : selectedBankLedgerId;
+    const effRange = overrides?.isRangeMode ?? isRangeMode;
+    const effSingle = overrides?.singleDate ?? singleDate;
+    const effFrom = effRange ? fromDate : effSingle;
+    const effTo = effRange ? toDate : effSingle;
+    const effScope = !isHOUser ? 'branch' : scope;
+    const effBranchId = !isHOUser ? String(lockedBranchId || user?.branchID || selectedBranchId) : selectedBranchId;
+    const effMode = overrides?.bookMode ?? bookMode;
+    const effBankId = overrides?.bankLedgerId ?? selectedBankLedgerId;
+    const { format, orientation } = parsePaperPreset(paperPreset);
 
     try {
-      let url = `/api/Reports/CashBookBatch?date=${fromDate}&toDate=${toDate}&bookMode=${activeMode}`;
-      if (selectedBranchId !== 'all') {
-        url += `&branchId=${selectedBranchId}`;
+      let url = `/api/Reports/CashBookBatch?date=${effFrom}&toDate=${effTo}&bookMode=${effMode}`;
+      if (effScope === 'branch' && effBranchId && effBranchId !== 'all') {
+        url += `&branchId=${effBranchId}`;
       }
-      if (activeMode === 'Bank' && activeBankId !== 'all') {
-        url += `&bankLedgerId=${activeBankId}`;
+      if (effMode === 'Bank' && effBankId !== 'all') {
+        url += `&bankLedgerId=${effBankId}`;
       }
 
-      const response = await fetch(url);
-      const contentType = response.headers.get('content-type');
-      if (response.ok && contentType && contentType.includes('application/json')) {
-        const batchData = await response.json();
-        const newPages: { date: string; data: CashBookResponse }[] = (batchData.days || []).map(
-          (day: { date: string; data: CashBookResponse }) => ({
-            date: day.date,
-            data: day.data,
-          })
-        );
-        setPages(newPages);
-        if (newPages.length === 0) {
-          setError('या तारखांमध्ये कोणताही व्यवहार आढळला नाही. (No transactions found)');
-        }
-      } else {
-        setError('सर्व्हरशी संपर्क होत आहे किंवा नवीन बॅकएंड रीस्टार्ट करा. (Failed to load report - please ensure API server is running)');
+      const res = await fetch(url, { headers: getPdfAuthHeaders(user?.token) });
+      if (res.status === 401) throw new UnauthorizedPdfError();
+      if (!res.ok) throw new Error(`डेटा मिळाला नाही (${res.status})`);
+
+      const batchData = await res.json();
+      const fetchedPages: { date: string; data: CashBookResponse }[] = (batchData?.days || []).map((d: any) => ({
+        date: d.date,
+        data: d.data,
+      }));
+
+      if (fetchedPages.length === 0) {
+        setPages([]);
+        throw new Error('या तारखांमध्ये कोणताही व्यवहार आढळला नाही.');
       }
-    } catch (err) {
-      console.error(err);
-      setError('सर्व्हरशी संपर्क होऊ शकला नाही.');
+
+      setPages(fetchedPages);
+
+      const s = sansthaRef.current || sansthaDetail;
+      const bList = branchesRef.current.length > 0 ? branchesRef.current : branches;
+      const activeBranchObj = bList.find((b) => String(b.branchID) === String(effBranchId));
+      const branchName = effScope === 'all' ? 'सर्व शाखा (एकत्रित)' : (activeBranchObj?.branchName || 'मुख्य शाखा');
+
+      const blob = await postQuestPdfBlob(
+        '/api/ReportPdf/CashBook',
+        {
+          format,
+          orientation,
+          bookMode: effMode,
+          bankLedgerLabel: getSelectedBankLabel(effMode, effBankId),
+          reportViewType,
+          sideFilter,
+          sansthaName: s?.sansthaName || 'सहकारी पतसंस्था मर्यादित',
+          addressLine: buildCleanAddressLine(s),
+          registrationNo: s?.registrationNo || '-',
+          registrationDate: s?.registrationDate ? formatDateDmy(s.registrationDate) : '-',
+          branchName,
+          pages: fetchedPages.map((p) => ({
+            date: p.date,
+            openingBalance: p.data?.openingBalance ?? 0,
+            openingType: p.data?.openingType || 'Dr',
+            closingBalance: p.data?.closingBalance ?? 0,
+            closingType: p.data?.closingType || 'Dr',
+            totalReceipts: p.data?.totalReceipts ?? 0,
+            totalPayments: p.data?.totalPayments ?? 0,
+            receipts: (p.data?.receipts || []).map((g) => ({
+              ledgerId: g.ledgerId,
+              ledgerName: g.ledgerName,
+              totalAmount: g.totalAmount,
+              entries: (g.entries || []).map((e) => ({
+                voucherNo: e.voucherNo,
+                details: e.details,
+                amount: e.amount,
+              })),
+            })),
+            payments: (p.data?.payments || []).map((g) => ({
+              ledgerId: g.ledgerId,
+              ledgerName: g.ledgerName,
+              totalAmount: g.totalAmount,
+              entries: (g.entries || []).map((e) => ({
+                voucherNo: e.voucherNo,
+                details: e.details,
+                amount: e.amount,
+              })),
+            })),
+          })),
+        },
+        user?.token
+      );
+
+      const nextUrl = URL.createObjectURL(blob);
+      if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current);
+      pdfUrlRef.current = nextUrl;
+      setPdfUrl(nextUrl);
+
+      const orientTag = orientation === 'portrait' ? 'Portrait' : 'Landscape';
+      setFilename(`${effMode === 'Bank' ? 'BankBook' : 'CashBook'}_${format}_${orientTag}_${effFrom}_to_${effTo}.pdf`);
+    } catch (err: any) {
+      if (err instanceof UnauthorizedPdfError && pdfUrlRef.current) {
+        toast.error(err.message);
+        return;
+      }
+      setError(err?.message || 'रोख/बँक पुस्तक लोड करताना त्रुटी आली.');
     } finally {
       setLoading(false);
     }
   };
 
-  const handlePrint = () => {
-    window.print();
-  };
-
-  const getSelectedBankLabel = () => {
-    if (bookMode !== 'Bank') return '';
-    if (selectedBankLedgerId === 'all') return 'सर्व बँक खाती (All Bank GLs)';
-    const matched = bankLedgers.find((b) => String(b.ledgerID) === selectedBankLedgerId);
-    return matched ? `${matched.ledgerID} - ${matched.ledgerName}` : '';
-  };
-
   const handleExportExcel = () => {
     if (pages.length === 0) return;
-    const rows: any[] = [];
-    const bookTitle = bookMode === 'Bank'
-      ? `बँक पुस्तक (BANK BOOK)${getSelectedBankLabel() ? ' - ' + getSelectedBankLabel() : ''}`
-      : 'रोख पुस्तक (CASH BOOK)';
-
-    rows.push([sanstha?.sansthaName || 'संस्थेचे नाव']);
-    rows.push([sanstha?.address || '']);
+    const s = sansthaRef.current || sansthaDetail;
+    const effFrom = isRangeMode ? fromDate : singleDate;
+    const effTo = isRangeMode ? toDate : singleDate;
+    const rows: any[][] = [];
+    const bookTitle = bookMode === 'Bank' ? `बँक पुस्तक (BANK BOOK) - ${getSelectedBankLabel(bookMode, selectedBankLedgerId)}` : 'रोख पुस्तक (CASH BOOK)';
+    rows.push([s?.sansthaName || '']);
+    rows.push([buildCleanAddressLine(s)]);
     rows.push([bookTitle]);
-    rows.push([`कालावधी: ${formatDate(fromDate)} ते ${formatDate(toDate)}`]);
+    rows.push([`कालावधी: ${formatDateDmy(effFrom)} ते ${formatDateDmy(effTo)}`]);
     rows.push([]);
 
     pages.forEach((page) => {
       const data = page.data;
-      rows.push([`दिनांक: ${formatDate(page.date)}`]);
+      rows.push([`दिनांक: ${formatDateDmy(page.date)}`]);
       rows.push(['जमा / RECEIPT', '', '', '', 'नावे / PAYMENT', '', '', '']);
       rows.push(['ले.नं.', 'खाते नाव / तपशील', 'व्हाउचर क्र.', 'रक्कम (₹)', 'ले.नं.', 'खाते नाव / तपशील', 'व्हाउचर क्र.', 'रक्कम (₹)']);
-
-      // Opening balance
-      rows.push([
-        '-',
-        'आरंभीची शिल्लक (Dr)',
-        '',
-        data.openingType === 'Dr' ? data.openingBalance : 0,
-        '-',
-        'आरंभीची शिल्लक (Cr)',
-        '',
-        data.openingType === 'Cr' ? data.openingBalance : 0,
-      ]);
-
-      const receiptList: { ledgerId: number; ledgerName: string; voucherNo: string; details: string; amount: number }[] = [];
-      data.receipts.forEach((g) => {
-        g.entries.forEach((e) => {
-          receiptList.push({ ledgerId: g.ledgerId, ledgerName: g.ledgerName, voucherNo: e.voucherNo, details: e.details, amount: e.amount });
-        });
-      });
-
-      const paymentList: { ledgerId: number; ledgerName: string; voucherNo: string; details: string; amount: number }[] = [];
-      data.payments.forEach((g) => {
-        g.entries.forEach((e) => {
-          paymentList.push({ ledgerId: g.ledgerId, ledgerName: g.ledgerName, voucherNo: e.voucherNo, details: e.details, amount: e.amount });
-        });
-      });
-
-      const maxLen = Math.max(receiptList.length, paymentList.length);
+      rows.push(['-', 'आरंभीची शिल्लक (Dr)', '', data.openingType === 'Dr' ? data.openingBalance : 0, '-', 'आरंभीची शिल्लक (Cr)', '', data.openingType === 'Cr' ? data.openingBalance : 0]);
+      const rList: any[] = [];
+      (data.receipts || []).forEach((g) => g.entries.forEach((e) => rList.push({ ledgerId: g.ledgerId, ledgerName: g.ledgerName, ...e })));
+      const pList: any[] = [];
+      (data.payments || []).forEach((g) => g.entries.forEach((e) => pList.push({ ledgerId: g.ledgerId, ledgerName: g.ledgerName, ...e })));
+      const maxLen = Math.max(rList.length, pList.length);
       for (let i = 0; i < maxLen; i++) {
-        const r = receiptList[i];
-        const p = paymentList[i];
+        const r = rList[i];
+        const p = pList[i];
         rows.push([
-          r ? r.ledgerId : '',
-          r ? `${r.ledgerName} ${r.details ? '(' + r.details + ')' : ''}` : '',
-          r ? r.voucherNo : '',
-          r ? r.amount : '',
-          p ? p.ledgerId : '',
-          p ? `${p.ledgerName} ${p.details ? '(' + p.details + ')' : ''}` : '',
-          p ? p.voucherNo : '',
-          p ? p.amount : '',
+          r ? r.ledgerId : '', r ? `${r.ledgerName} - ${r.details}` : '', r ? r.voucherNo : '', r ? r.amount : '',
+          p ? p.ledgerId : '', p ? `${p.ledgerName} - ${p.details}` : '', p ? p.voucherNo : '', p ? p.amount : '',
         ]);
       }
-
-      const openDr = data.openingType === 'Dr' ? data.openingBalance : 0;
-      const openCr = data.openingType === 'Cr' ? data.openingBalance : 0;
-      const closeDr = data.closingType === 'Dr' ? data.closingBalance : 0;
-      const closeCr = data.closingType === 'Cr' ? data.closingBalance : 0;
-      const totalR = openDr + data.totalReceipts + closeCr;
-      const totalP = openCr + data.totalPayments + closeDr;
-
-      rows.push(['', 'एकूण जमा बाजू', '', totalR, '', 'एकूण खर्च + अखेरची शिल्लक', '', totalP]);
+      rows.push(['', 'अखेरची शिल्लक (Cr)', '', data.closingType === 'Cr' ? data.closingBalance : 0, '', 'अखेरची शिल्लक (Dr)', '', data.closingType === 'Dr' ? data.closingBalance : 0]);
       rows.push([]);
     });
 
     const ws = XLSX.utils.aoa_to_sheet(rows);
     const wb = XLSX.utils.book_new();
-    const sheetName = bookMode === 'Bank' ? 'BankBook' : 'CashBook';
-    XLSX.utils.book_append_sheet(wb, ws, sheetName);
-    XLSX.writeFile(wb, `${sheetName}_Report_${fromDate}_to_${toDate}.xlsx`);
+    XLSX.utils.book_append_sheet(wb, ws, bookMode === 'Bank' ? 'Bank Book' : 'Cash Book');
+    XLSX.writeFile(wb, `${bookMode === 'Bank' ? 'BankBook' : 'CashBook'}_${effFrom}_to_${effTo}.xlsx`);
   };
 
-  const formatAmount = (amount: number) => {
-    return Math.abs(amount).toLocaleString('en-IN', {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    });
+  const handleStepDate = (delta: number) => {
+    const next = shiftYmdDays(singleDate, delta);
+    setSingleDate(next);
+    loadReport({ singleDate: next, isRangeMode: false });
   };
 
-  const formatDate = (dateStr: string) => {
-    if (!dateStr) return '';
-    const cleanDate = dateStr.includes('T') ? dateStr.split('T')[0] : dateStr;
-    const parts = cleanDate.split('-');
-    if (parts.length === 3) {
-      const [y, m, d] = parts;
-      return `${d}/${m}/${y}`;
-    }
-    return dateStr;
-  };
-
-  const getBranchName = () => {
-    if (selectedBranchId === 'all') return 'सर्व शाखा (All Branches)';
-    const b = branches.find((item) => item.branchID.toString() === selectedBranchId);
-    return b ? b.branchName : 'मुख्य शाखा';
-  };
+  const availableBranches =
+    isHOUser || !lockedBranchId ? branches : branches.filter((b) => Number(b.branchID) === Number(lockedBranchId));
 
   return (
-    <div className="p-1 max-w-[1300px] mx-auto bg-gray-50 min-h-screen font-sans print:p-0 print:bg-white text-xs">
-      {/* Print styles matching Daybook */}
-      <style>
-        {`
-          @media print {
-            @page { size: landscape; margin: 8mm; }
-            body { background-color: white; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; font-size: 9pt; }
-            .no-print { display: none !important; }
-            .print-only { display: block !important; }
-            .page-break { page-break-after: always; }
-          }
-        `}
-      </style>
+    <CbsQuestPdfReportViewer
+      title={bookMode === 'Bank' ? 'बँक पुस्तक (Bank Book)' : 'रोख पुस्तक (Cash Book)'}
+      pdfUrl={pdfUrl}
+      filename={filename}
+      loading={loading}
+      loadingText={`QuestPDF ${bookMode === 'Bank' ? 'बँक पुस्तक' : 'रोख पुस्तक'} तयार होत आहे...`}
+      error={error}
+      onView={() => loadReport()}
+      onExportExcel={handleExportExcel}
+      hasData={pages.length > 0}
+      onClose={onClose}
+      toolbarControls={
+        <>
+          <select value={bookMode} onChange={(e) => { const m = e.target.value as 'Cash' | 'Bank'; setBookMode(m); loadReport({ bookMode: m }); }} className="h-6 rounded bg-white text-gray-800 px-1.5 text-[11px] font-bold shadow-sm shrink-0 cursor-pointer">
+            <option value="Cash">रोख पुस्तक</option>
+            <option value="Bank">बँक पुस्तक</option>
+          </select>
 
-      {/* Sleek Compact CBS Header & Filter Control Panel (Hidden on Print) */}
-      <div className="bg-white px-3 py-2 rounded-sm shadow-xs border border-gray-200 border-b-2 border-primary mb-3 no-print space-y-1.5">
-        
-        {/* Row 1: Title + Inline Filters + Action Buttons */}
-        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
-          
-          {/* Left: Compact Title + Cash/Bank Toggle */}
-          <div className="flex items-center gap-2 shrink-0">
-            <div className="w-6 h-6 rounded bg-primary/10 border border-primary/20 flex items-center justify-center text-primary">
-              <span className="text-xs">{bookMode === 'Bank' ? '🏦' : '💵'}</span>
-            </div>
-            <h1 className="text-xs font-bold text-gray-900 tracking-tight flex items-center gap-1">
-              <span>{bookMode === 'Bank' ? 'बँक पुस्तक अहवाल' : 'रोख पुस्तक अहवाल'}</span>
-              <span className="text-[10px] font-semibold text-primary font-mono hidden sm:inline">
-                {bookMode === 'Bank' ? '(Bank Book)' : '(Cash Book)'}
-              </span>
-            </h1>
+          {bookMode === 'Bank' && (
+            <select value={selectedBankLedgerId} onChange={(e) => setSelectedBankLedgerId(e.target.value)} className="h-6 rounded bg-white text-gray-800 px-1.5 text-[11px] font-medium shadow-sm shrink-0 max-w-[160px] cursor-pointer">
+              <option value="all">सर्व बँक खाती</option>
+              {bankLedgers.map((b) => (
+                <option key={b.ledgerID} value={String(b.ledgerID)}>{b.ledgerID} - {b.ledgerName}</option>
+              ))}
+            </select>
+          )}
 
-            <div className="inline-flex rounded-sm border border-gray-300 overflow-hidden bg-gray-100 ml-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setBookMode('Cash');
-                  fetchReport('Cash', selectedBankLedgerId);
-                }}
-                className={`px-2 py-0.5 text-[11px] font-bold cursor-pointer transition-colors ${
-                  bookMode === 'Cash'
-                    ? 'bg-primary text-white'
-                    : 'bg-white text-gray-700 hover:bg-gray-50'
-                }`}
-              >
-                रोख वही
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setBookMode('Bank');
-                  fetchReport('Bank', selectedBankLedgerId);
-                }}
-                className={`px-2 py-0.5 text-[11px] font-bold border-l border-gray-300 cursor-pointer transition-colors ${
-                  bookMode === 'Bank'
-                    ? 'bg-primary text-white'
-                    : 'bg-white text-gray-700 hover:bg-gray-50'
-                }`}
-              >
-                बँक वही
-              </button>
-            </div>
-          </div>
-
-          {/* Center: Integrated Inline Filter Inputs */}
-          <div className="flex flex-wrap items-center gap-1.5 flex-1 justify-end sm:justify-center">
-            
-            {/* Branch */}
-            <div className="flex items-center gap-1">
-              <label className="text-[11px] font-semibold text-gray-600 whitespace-nowrap">शाखा:</label>
-              <select
-                value={selectedBranchId}
-                onChange={(e) => setSelectedBranchId(e.target.value)}
-                disabled={!isHOUser}
-                className="h-6 border border-gray-300 rounded-sm px-1.5 text-[11px] font-medium bg-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary w-28 sm:w-32 disabled:bg-gray-100 disabled:text-gray-500 cursor-pointer disabled:cursor-not-allowed"
-              >
-                {isHOUser && <option value="all">सर्व शाखा (All)</option>}
-                {(isHOUser || !lockedBranchId ? branches : branches.filter((b) => Number(b.branchID) === Number(lockedBranchId))).map((b) => (
-                  <option key={b.branchID} value={b.branchID}>
-                    {b.branchName}
-                  </option>
+          <div className="flex items-center gap-1.5 bg-white/95 text-gray-800 rounded px-2 py-0.5 text-[11px] font-semibold shadow-sm shrink-0">
+            <label className="flex items-center gap-1 cursor-pointer">
+              <input type="radio" name="cb-scope" checked={scope === 'all' && isHOUser} disabled={!isHOUser} onChange={() => setScope('all')} style={{ accentColor: 'var(--color-primary)' }} />
+              <span>एकत्रित</span>
+            </label>
+            <label className="flex items-center gap-1 cursor-pointer">
+              <input type="radio" name="cb-scope" checked={scope === 'branch' || !isHOUser} onChange={() => setScope('branch')} style={{ accentColor: 'var(--color-primary)' }} />
+              <span>शाखा</span>
+            </label>
+            {(scope === 'branch' || !isHOUser) && (
+              <select value={selectedBranchId} onChange={(e) => setSelectedBranchId(e.target.value)} disabled={!isHOUser} className="h-5 border border-gray-300 rounded px-1 text-[11px] font-medium bg-white text-gray-800 max-w-[130px] disabled:bg-gray-100">
+                {availableBranches.map((b) => (
+                  <option key={b.branchID} value={b.branchID}>{b.branchName}</option>
                 ))}
               </select>
-            </div>
-
-            {bookMode === 'Bank' && (
-              <div className="flex items-center gap-1">
-                <label className="text-[11px] font-semibold text-gray-600 whitespace-nowrap">बँक खाते:</label>
-                <select
-                  value={selectedBankLedgerId}
-                  onChange={(e) => {
-                    const nextBank = e.target.value;
-                    setSelectedBankLedgerId(nextBank);
-                    fetchReport('Bank', nextBank);
-                  }}
-                  className="h-6 border border-gray-300 rounded-sm px-1.5 text-[11px] font-medium bg-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary w-40 sm:w-52 cursor-pointer"
-                >
-                  <option value="all">सर्व बँक खाती (All Bank GLs)</option>
-                  {bankLedgers.map((bl) => (
-                    <option key={bl.ledgerID} value={String(bl.ledgerID)}>
-                      {bl.ledgerID} - {bl.ledgerName}
-                    </option>
-                  ))}
-                </select>
-              </div>
             )}
-
-            {/* Dates */}
-            <div className="flex items-center gap-1">
-              <label className="text-[11px] font-semibold text-gray-600 whitespace-nowrap">पासून:</label>
-              <CbsDateInput
-                maxToday
-                value={fromDate}
-                onChange={(e) => setFromDate(e.target.value)}
-                className="h-6 border border-gray-300 rounded-sm px-1 text-[11px] font-medium bg-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary w-28"
-              />
-            </div>
-
-            <div className="flex items-center gap-1">
-              <label className="text-[11px] font-semibold text-gray-600 whitespace-nowrap">पर्यंत:</label>
-              <CbsDateInput
-                maxToday
-                value={toDate}
-                onChange={(e) => setToDate(e.target.value)}
-                className="h-6 border border-gray-300 rounded-sm px-1 text-[11px] font-medium bg-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary w-28"
-              />
-            </div>
-
-            {/* View Button */}
-            <button
-              onClick={() => fetchReport()}
-              disabled={loading}
-              className="h-6 bg-primary hover:opacity-90 text-white px-2.5 rounded-sm text-[11px] font-bold shadow-2xs transition-all flex items-center gap-1 cursor-pointer disabled:opacity-50"
-            >
-              <span>{loading ? '...' : 'पहा'}</span>
-            </button>
           </div>
 
-          {/* Right: Export & Print Action Buttons */}
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              onClick={handleExportExcel}
-              disabled={pages.length === 0}
-              className={`h-6 bg-emerald-600 hover:bg-emerald-700 text-white px-2 py-0.5 rounded-sm text-[11px] font-semibold shadow-2xs transition-colors flex items-center gap-1 cursor-pointer ${pages.length === 0 ? 'opacity-50 cursor-not-allowed' : ''}`}
-              title="एक्सेल फाइल डाउनलोड करा"
-            >
-              <span>एक्सेल</span>
-            </button>
+          <select value={reportViewType} onChange={(e) => setReportViewType(e.target.value as 'detailed' | 'ledger-wise')} className="h-6 rounded bg-white text-gray-800 px-1.5 text-[11px] font-semibold shadow-sm shrink-0 cursor-pointer">
+            <option value="detailed">तपशीलवार</option>
+            <option value="ledger-wise">खातेवहीनुसार</option>
+          </select>
 
-            <button
-              onClick={handlePrint}
-              disabled={pages.length === 0}
-              className={`h-6 bg-slate-800 hover:bg-slate-900 text-white px-2 py-0.5 rounded-sm text-[11px] font-semibold shadow-2xs transition-colors flex items-center gap-1 cursor-pointer ${pages.length === 0 ? 'opacity-50 cursor-not-allowed' : ''}`}
-              title="A4 लँडस्केप प्रिंट काढा"
-            >
-              <span>प्रिंट (A4)</span>
-            </button>
-          </div>
+          <select value={sideFilter} onChange={(e) => setSideFilter(e.target.value as 'both' | 'receipt' | 'payment')} className="h-6 rounded bg-white text-gray-800 px-1.5 text-[11px] font-semibold shadow-sm shrink-0 cursor-pointer">
+            <option value="both">जमा - नावे</option>
+            <option value="receipt">फक्त जमा</option>
+            <option value="payment">फक्त नावे</option>
+          </select>
 
-        </div>
+          <label className="flex items-center gap-1 bg-white/95 text-gray-800 rounded px-1.5 py-0.5 text-[11px] font-semibold shadow-sm cursor-pointer shrink-0">
+            <input type="checkbox" checked={isRangeMode} onChange={(e) => setIsRangeMode(e.target.checked)} style={{ accentColor: 'var(--color-primary)' }} />
+            <span>रेंज</span>
+          </label>
 
-      </div>
+          {!isRangeMode ? (
+            <div className="flex items-center gap-1 bg-white/95 text-gray-800 rounded px-1 py-0.5 shadow-sm shrink-0">
+              <button type="button" onClick={() => handleStepDate(-1)} disabled={loading} className="px-1.5 h-5 rounded bg-gray-100 hover:bg-gray-200 text-gray-800 text-[11px] font-bold cursor-pointer disabled:opacity-50">&lt;&lt;</button>
+              <CbsDateInput maxToday value={singleDate} onChange={(e) => setSingleDate(e.target.value)} className="h-5 border border-gray-300 rounded px-1 text-[11px] font-medium bg-white text-gray-900 w-[106px]" />
+              <button type="button" onClick={() => handleStepDate(1)} disabled={loading} className="px-1.5 h-5 rounded bg-gray-100 hover:bg-gray-200 text-gray-800 text-[11px] font-bold cursor-pointer disabled:opacity-50">&gt;&gt;</button>
+            </div>
+          ) : (
+            <div className="flex items-center gap-1 bg-white/95 text-gray-800 rounded px-1.5 py-0.5 shadow-sm shrink-0">
+              <CbsDateInput maxToday value={fromDate} onChange={(e) => setFromDate(e.target.value)} className="h-5 border border-gray-300 rounded px-1 text-[11px] font-medium bg-white text-gray-900 w-[102px]" />
+              <span className="text-[11px] font-bold text-gray-600">ते</span>
+              <CbsDateInput maxToday value={toDate} onChange={(e) => setToDate(e.target.value)} className="h-5 border border-gray-300 rounded px-1 text-[11px] font-medium bg-white text-gray-900 w-[102px]" />
+            </div>
+          )}
 
-      {error && (
-        <div className="bg-red-50 text-red-700 p-3 rounded-sm mb-4 font-bold text-xs shadow-2xs border border-red-200 no-print flex items-center gap-2">
-          <span>⚠️</span> {error}
-        </div>
-      )}
-
-      {/* Report Pages Area */}
-      {pages.length > 0 && (
-        <div className="space-y-6 print:space-y-0">
-          {pages.map((page, idx) => {
-            const pageData = page.data;
-            const pageDate = page.date;
-            const openBalDr = pageData.openingType === 'Dr' ? pageData.openingBalance : 0;
-            const openBalCr = pageData.openingType === 'Cr' ? pageData.openingBalance : 0;
-            const closingBalDr = pageData.closingType === 'Dr' ? pageData.closingBalance : 0;
-            const closingBalCr = pageData.closingType === 'Cr' ? pageData.closingBalance : 0;
-            const totalReceiptsSide = openBalDr + pageData.totalReceipts + closingBalCr;
-            const totalPaymentsSide = openBalCr + pageData.totalPayments + closingBalDr;
-            const bookUnitLabel = bookMode === 'Bank' ? 'बँक' : 'रोख';
-
-            return (
-              <div
-                key={idx}
-                className="bg-white border-2 border-gray-900 p-3 mx-auto shadow-sm print:border-2 print:border-black print:shadow-none print:p-2 bg-white"
-                style={{
-                  maxWidth: '297mm',
-                  minHeight: '200mm',
-                  pageBreakAfter: idx < pages.length - 1 ? 'always' : 'auto',
-                }}
-              >
-                {/* Header Block */}
-                <div className="border-2 border-gray-900 mb-2 p-2 relative bg-gray-50/50 print:bg-white text-center">
-                  <div className="flex justify-between items-center text-[11px] font-bold text-gray-900 border-b border-gray-300 pb-1 mb-1.5">
-                    <div><span>रजि. नं. - </span><span className="font-mono">{sanstha?.registrationNo || '-'}</span></div>
-                    <div><span>शाखा: </span><span className="text-primary font-bold">{getBranchName()}</span></div>
-                    <div><span>रजि. दि. - </span><span className="font-mono">{sanstha?.registrationDate ? formatDate(sanstha.registrationDate) : '-'}</span></div>
-                  </div>
-
-                  <h1 className="text-base font-black text-gray-900 tracking-wide uppercase font-serif">{sanstha?.sansthaName || 'सहकारी पतसंस्था मर्यादित'}</h1>
-                  <h2 className="text-[11px] font-semibold text-gray-700 mt-0.5">{sanstha?.address || ''} {sanstha?.village ? `मु. ${sanstha.village}, ` : ''}{sanstha?.taluka ? `ता. ${sanstha.taluka}, ` : ''}{sanstha?.district ? `जि. ${sanstha.district}` : ''}</h2>
-
-                  <div className="mt-1.5 flex items-center justify-between">
-                    <div className="w-24"></div>
-                    <span className="border-2 border-gray-900 font-extrabold px-6 py-0.5 bg-gray-200 print:bg-gray-100 text-xs tracking-wider text-gray-900 shadow-2xs font-serif uppercase">
-                      {bookMode === 'Bank'
-                        ? `बँक पुस्तक (BANK BOOK)${getSelectedBankLabel() ? ' — ' + getSelectedBankLabel() : ''}`
-                        : 'रोख पुस्तक (CASH BOOK)'}
-                    </span>
-                    <div className="text-right text-[11px] font-bold text-gray-800">
-                      दिनांक : <span className="font-mono">{formatDate(pageDate)}</span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Main 2-Column Table */}
-                <div className="w-full border-2 border-gray-900 flex text-[10.5px] leading-tight">
-                  {/* Left Column: Receipts (जमा) */}
-                  <div className="w-1/2 border-r-2 border-gray-900 flex flex-col">
-                    <div className="border-b-2 border-gray-900 text-center font-black py-1 bg-emerald-100 print:bg-gray-200 text-emerald-900 print:text-black uppercase tracking-wider text-xs">
-                      जमा / RECEIPT
-                    </div>
-
-                    {/* Column Headers */}
-                    <div className="flex border-b-2 border-gray-900 font-bold text-center bg-gray-100 print:bg-gray-200 text-[10px]">
-                      <div className="w-10 border-r border-gray-800 py-1">ले.नं.</div>
-                      <div className="flex-1 border-r border-gray-800 py-1">तपशील (Particulars)</div>
-                      <div className="w-24 border-r border-gray-800 py-1 text-right pr-1">रक्कम (₹)</div>
-                      <div className="w-10 py-1">सही</div>
-                    </div>
-
-                    {/* Table Body */}
-                    <div className="flex-1 pb-1">
-                      {/* Receipts Groups */}
-                      {pageData.receipts.map((group, gIdx) => (
-                        <React.Fragment key={gIdx}>
-                          <div className="flex border-b border-gray-400 font-bold bg-slate-100/80 print:bg-gray-100">
-                            <div className="w-10 border-r border-gray-400 px-1 py-1 text-center font-mono font-bold text-gray-800">
-                              {group.ledgerId}
-                            </div>
-                            <div className="flex-1 border-r border-gray-400 px-1 py-1 font-bold text-gray-900">
-                              {group.ledgerName}
-                            </div>
-                            <div className="w-24 border-r border-gray-400 px-1 py-1 text-right font-mono font-bold bg-gray-200/50 print:bg-gray-100">
-                              {formatAmount(group.totalAmount)}
-                            </div>
-                            <div className="w-10 px-1 py-1"></div>
-                          </div>
-
-                          {group.entries.map((entry, eIdx) => (
-                            <div
-                              key={eIdx}
-                              className="flex border-b border-dashed border-gray-300 print:border-gray-400 text-gray-800"
-                            >
-                              <div className="w-10 border-r border-gray-300 print:border-gray-400 px-1 py-0.5"></div>
-                              <div className="flex-1 border-r border-gray-300 print:border-gray-400 px-1 py-0.5 pl-3 text-[10px]">
-                                {entry.voucherNo && (
-                                  <span className="font-bold text-primary print:text-black mr-1">
-                                    [{entry.voucherNo}]
-                                  </span>
-                                )}
-                                <span>{entry.details}</span>
-                              </div>
-                              <div className="w-24 border-r border-gray-300 print:border-gray-400 px-1 py-0.5 text-right font-mono">
-                                {formatAmount(entry.amount)}
-                              </div>
-                              <div className="w-10 px-1 py-0.5"></div>
-                            </div>
-                          ))}
-                        </React.Fragment>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Right Column: Payments (नावे) */}
-                  <div className="w-1/2 flex flex-col">
-                    <div className="border-b-2 border-gray-900 text-center font-black py-1 bg-rose-100 print:bg-gray-200 text-rose-900 print:text-black uppercase tracking-wider text-xs">
-                      नावे / PAYMENT
-                    </div>
-
-                    {/* Column Headers */}
-                    <div className="flex border-b-2 border-gray-900 font-bold text-center bg-gray-100 print:bg-gray-200 text-[10px]">
-                      <div className="w-10 border-r border-gray-800 py-1">ले.नं.</div>
-                      <div className="flex-1 border-r border-gray-800 py-1">तपशील (Particulars)</div>
-                      <div className="w-24 border-r border-gray-800 py-1 text-right pr-1">रक्कम (₹)</div>
-                      <div className="w-10 py-1">सही</div>
-                    </div>
-
-                    {/* Table Body */}
-                    <div className="flex-1 pb-1">
-                      {/* Credit Opening Balance if any */}
-                      {openBalCr > 0 && (
-                        <div className="flex border-b border-gray-400 font-extrabold bg-amber-50/70 print:bg-gray-100 text-gray-900">
-                          <div className="w-10 border-r border-gray-400 px-1 py-1 text-center">-</div>
-                          <div className="flex-1 border-r border-gray-400 px-1 py-1 font-black text-rose-900 print:text-black">
-                            📌 आरंभीची रोख शिल्लक (Cr)
-                          </div>
-                          <div className="w-24 border-r border-gray-400 px-1 py-1 text-right font-mono font-black">
-                            {formatAmount(openBalCr)}
-                          </div>
-                          <div className="w-10 px-1 py-1"></div>
-                        </div>
-                      )}
-
-                      {pageData.payments.map((group, gIdx) => (
-                        <React.Fragment key={gIdx}>
-                          <div className="flex border-b border-gray-400 font-bold bg-slate-100/80 print:bg-gray-100">
-                            <div className="w-10 border-r border-gray-400 px-1 py-1 text-center font-mono font-bold text-gray-800">
-                              {group.ledgerId}
-                            </div>
-                            <div className="flex-1 border-r border-gray-400 px-1 py-1 font-bold text-gray-900">
-                              {group.ledgerName}
-                            </div>
-                            <div className="w-24 border-r border-gray-400 px-1 py-1 text-right font-mono font-bold bg-gray-200/50 print:bg-gray-100">
-                              {formatAmount(group.totalAmount)}
-                            </div>
-                            <div className="w-10 px-1 py-1"></div>
-                          </div>
-
-                          {group.entries.map((entry, eIdx) => (
-                            <div
-                              key={eIdx}
-                              className="flex border-b border-dashed border-gray-300 print:border-gray-400 text-gray-800"
-                            >
-                              <div className="w-10 border-r border-gray-300 print:border-gray-400 px-1 py-0.5"></div>
-                              <div className="flex-1 border-r border-gray-300 print:border-gray-400 px-1 py-0.5 pl-3 text-[10px]">
-                                {entry.voucherNo && (
-                                  <span className="font-bold text-rose-700 print:text-black mr-1">
-                                    [{entry.voucherNo}]
-                                  </span>
-                                )}
-                                <span>{entry.details}</span>
-                              </div>
-                              <div className="w-24 border-r border-gray-300 print:border-gray-400 px-1 py-0.5 text-right font-mono">
-                                {formatAmount(entry.amount)}
-                              </div>
-                              <div className="w-10 px-1 py-0.5"></div>
-                            </div>
-                          ))}
-                        </React.Fragment>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Grand Totals Section - Symmetrical 3-Row Layout */}
-                <div className="w-full border-b-2 border-l-2 border-r-2 border-gray-900 flex text-[10.5px] font-bold bg-gray-100 print:bg-white">
-                  {/* Left Side Total (Receipts) */}
-                  <div className="w-1/2 border-r-2 border-gray-900 flex flex-col">
-                    {/* Row 1: Total Receipts */}
-                    <div className="flex border-b border-gray-800 font-bold">
-                      <div className="w-10 px-1 py-1"></div>
-                      <div className="flex-1 px-1 py-1 text-center">एकूण जमा (Total Receipts)</div>
-                      <div className="w-24 border-l border-gray-800 px-1 py-1 text-right font-mono font-bold">
-                        {formatAmount(pageData.totalReceipts)}
-                      </div>
-                      <div className="w-10 px-1 py-1 border-l border-gray-800"></div>
-                    </div>
-
-                    {/* Row 2: Opening Balance */}
-                    <div className="flex border-b border-gray-800 font-extrabold bg-amber-50/70 print:bg-gray-200 text-gray-900">
-                      <div className="w-10 px-1 py-1"></div>
-                      <div className="flex-1 px-1 py-1 text-center font-black text-[#5A1A14] print:text-black">
-                        {closingBalCr > 0
-                          ? `📌 आरंभीची शिल्लक (${formatAmount(openBalDr)}) + अखेरची ${bookUnitLabel} ओव्हरड्राफ्ट (Cr: ${formatAmount(closingBalCr)})`
-                          : `📌 आरंभीची ${bookUnitLabel} शिल्लक (Opening Balance)`}
-                      </div>
-                      <div className="w-24 border-l border-gray-800 px-1 py-1 text-right font-mono font-black text-[#5A1A14] print:text-black bg-amber-100 print:bg-gray-300">
-                        {formatAmount(openBalDr + closingBalCr)}
-                      </div>
-                      <div className="w-10 px-1 py-1 border-l border-gray-800"></div>
-                    </div>
-
-                    {/* Row 3: Grand Total Left */}
-                    <div className="flex font-black bg-gray-200 print:bg-gray-100">
-                      <div className="w-10 px-1 py-1"></div>
-                      <div className="flex-1 px-1 py-1 text-center text-xs">एकूण (Grand Total)</div>
-                      <div className="w-24 border-l border-gray-800 px-1 py-1 text-right font-mono font-black bg-slate-300 print:bg-gray-300">
-                        {formatAmount(totalReceiptsSide)}
-                      </div>
-                      <div className="w-10 px-1 py-1 border-l border-gray-800"></div>
-                    </div>
-                  </div>
-
-                  {/* Right Side Total (Payments + Closing Balance) */}
-                  <div className="w-1/2 flex flex-col">
-                    {/* Row 1: Total Payments */}
-                    <div className="flex border-b border-gray-800 font-bold">
-                      <div className="w-10 px-1 py-1"></div>
-                      <div className="flex-1 px-1 py-1 text-center">एकूण खर्च (Total Payments)</div>
-                      <div className="w-24 border-l border-gray-800 px-1 py-1 text-right font-mono font-bold">
-                        {formatAmount(pageData.totalPayments)}
-                      </div>
-                      <div className="w-10 px-1 py-1 border-l border-gray-800"></div>
-                    </div>
-
-                    {/* Row 2: Closing Balance */}
-                    <div className="flex border-b border-gray-800 font-extrabold bg-emerald-100/70 print:bg-gray-200 text-gray-900">
-                      <div className="w-10 px-1 py-1"></div>
-                      <div className="flex-1 px-1 py-1 text-center font-black text-emerald-900 print:text-black">
-                        {openBalCr > 0
-                          ? `📌 अखेरची शिल्लक (${formatAmount(closingBalDr)}) + आरंभीची Cr शिल्लक (${formatAmount(openBalCr)})`
-                          : `📌 अखेरची ${bookUnitLabel} शिल्लक (Closing Balance)`}
-                      </div>
-                      <div className="w-24 border-l border-gray-800 px-1 py-1 text-right font-mono font-black text-emerald-900 print:text-black bg-emerald-200 print:bg-gray-300">
-                        {formatAmount(closingBalDr + openBalCr)}
-                      </div>
-                      <div className="w-10 px-1 py-1 border-l border-gray-800"></div>
-                    </div>
-
-                    {/* Row 3: Grand Total Right */}
-                    <div className="flex font-black bg-gray-200 print:bg-gray-100">
-                      <div className="w-10 px-1 py-1"></div>
-                      <div className="flex-1 px-1 py-1 text-center text-xs">एकूण (Grand Total)</div>
-                      <div className="w-24 border-l border-gray-800 px-1 py-1 text-right font-mono font-black bg-slate-300 print:bg-gray-300">
-                        {formatAmount(totalPaymentsSide)}
-                      </div>
-                      <div className="w-10 px-1 py-1 border-l border-gray-800"></div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Official Balance Banner */}
-                <div className="mt-2.5 p-1.5 bg-amber-50 print:bg-white border-2 border-amber-300 print:border-black rounded-xs text-center font-black text-xs text-amber-900 print:text-black shadow-2xs">
-                  {bookMode === 'Bank'
-                    ? `🏦 अखेरची बँक शिल्लक ₹ ${formatAmount(pageData.closingBalance)} ${pageData.closingType ? `(${pageData.closingType})` : ''}`
-                    : `💼 अखेरची शिल्लक ₹ ${formatAmount(closingBalDr)} (सचिव / सेल्समन / कॅशियर यांचेकडे आहे)`}
-                </div>
-
-                {/* Official Signatures Block */}
-                <div className="flex justify-between items-center px-6 mt-10 pt-2 text-[11px] font-bold text-gray-900">
-                  <div className="w-1/3 text-center">
-                    <div className="border-t-2 border-gray-900 pt-1 w-36 mx-auto">कॅशियर / क्लार्क</div>
-                  </div>
-                  <div className="w-1/3 text-center">
-                    <div className="border-t-2 border-gray-900 pt-1 w-36 mx-auto">सचिव / व्यवस्थापक</div>
-                  </div>
-                  <div className="w-1/3 text-center">
-                    <div className="border-t-2 border-gray-900 pt-1 w-36 mx-auto">अध्यक्ष / चेअरमन</div>
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </div>
+          <select value={paperPreset} onChange={(e) => setPaperPreset(e.target.value as CbsPaperPreset)} className="h-6 rounded bg-white text-gray-800 px-1.5 text-[11px] font-semibold shadow-sm shrink-0 cursor-pointer">
+            <option value="a4-landscape">A4 लँडस्केप</option>
+            <option value="legal-landscape">Legal लँडस्केप</option>
+            <option value="a4-portrait">A4 पोर्ट्रेट</option>
+            <option value="legal-portrait">Legal पोर्ट्रेट</option>
+          </select>
+        </>
+      }
+    />
   );
 }

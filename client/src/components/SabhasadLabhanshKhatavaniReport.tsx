@@ -1,17 +1,18 @@
-import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
 import api from '../utils/api';
 import { useAuth } from '../context/AuthContext';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
 import { formatLocalYmd, getBusinessDateStr } from '../utils/businessDateUtils';
-import { exportHtmlElementToPdf } from '../utils/daybookPdfExport';
 import MemberSearchSelect, { MemberOption } from './common/MemberSearchSelect';
-import SearchableSelect from './SearchableSelect';
-import CbsReportLayout, { formatDisplayDate } from './common/CbsReportLayout';
-import { Search, RefreshCw, Gift, ArrowLeft } from 'lucide-react';
-import toast from 'react-hot-toast';
+import { formatDisplayDate } from './common/CbsReportLayout';
 import CbsDateInput from './common/CbsDateInput';
+import CbsQuestPdfReportViewer from './common/CbsQuestPdfReportViewer';
+import { ArrowLeft } from 'lucide-react';
+import toast from 'react-hot-toast';
+import { CbsPaperPreset, postQuestPdfBlob } from '../utils/cbsPdfReportUtils';
+import { buildLabhanshKhatavaniPayload } from '../utils/sharesReportsPdfBuilder';
 
 interface DividendKhatavaniRow {
   voucherID: number;
@@ -63,6 +64,7 @@ interface DividendKhatavaniReportData {
 
 interface Props {
   onNavigate?: (tab: string, params?: any) => void;
+  onClose?: () => void;
 }
 
 const fmtCurrency = (n: number | null | undefined) =>
@@ -80,7 +82,7 @@ const getDefaultFyStart = (refYmd: string): string => {
   return `${startYear}-04-01`;
 };
 
-export default function SabhasadLabhanshKhatavaniReport({ onNavigate }: Props) {
+export default function SabhasadLabhanshKhatavaniReport({ onNavigate, onClose }: Props) {
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
@@ -102,27 +104,57 @@ export default function SabhasadLabhanshKhatavaniReport({ onNavigate }: Props) {
 
   const [sansthaInfo, setSansthaInfo] = useState<any>(null);
   const [reportData, setReportData] = useState<DividendKhatavaniReportData | null>(null);
-  const [isLoading, setIsLoading] = useState<boolean>(false);
-  const [isExportingPdf, setIsExportingPdf] = useState<boolean>(false);
+  const [dataLoading, setDataLoading] = useState<boolean>(false);
+  const [pdfLoading, setPdfLoading] = useState<boolean>(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+  const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+  const [paperPreset, setPaperPreset] = useState<CbsPaperPreset>('a4-portrait');
   const [cameFromList, setCameFromList] = useState<boolean>(false);
 
-  const reportContainerRef = useRef<HTMLDivElement>(null);
+  const pdfUrlRef = useRef<string | null>(null);
   const autoFetchDoneRef = useRef<boolean>(false);
 
-  const ledgerOptions = useMemo(
-    () => [
-      { value: '', label: '-- लाभांश लेजर निवडा (Auto) --' },
-      ...ledgers.map((l: any) => {
-        const legacyPart = l.legacyLedgerId ? ` [जुना क्र: ${l.legacyLedgerId}]` : '';
-        const engPart = l.ledgerNameEnglish ? ` (${l.ledgerNameEnglish})` : '';
-        const groupPart = l.accountGroup?.groupName ? ` - ${l.accountGroup.groupName}` : '';
-        return {
-          value: String(l.ledgerID),
-          label: `${l.ledgerID} - ${l.ledgerName}${engPart}${legacyPart}${groupPart}`,
-        };
-      }),
-    ],
-    [ledgers]
+  useEffect(() => {
+    return () => {
+      if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current);
+    };
+  }, []);
+
+  const getBranchName = useCallback(
+    (branchOverride?: string, dataBranch?: string) => {
+      if (dataBranch) return dataBranch;
+      const bVal = branchOverride !== undefined ? branchOverride : selectedBranchId;
+      if (!bVal || bVal === 'all') return 'सर्व शाखा';
+      const b = branches.find((item: any) => String(item.branchID) === String(bVal));
+      return b ? b.branchName : 'मुख्य शाखा';
+    },
+    [selectedBranchId, branches]
+  );
+
+  const generatePdf = useCallback(
+    async (data: DividendKhatavaniReportData, preset: CbsPaperPreset, branchOverride?: string) => {
+      setPdfLoading(true);
+      setPdfError(null);
+      try {
+        const payload = buildLabhanshKhatavaniPayload({
+          sansthaDetail: data.sansthaInfo || sansthaInfo,
+          branchName: getBranchName(branchOverride, data.branchName),
+          reportData: data,
+          paperPreset: preset,
+        });
+        const blob = await postQuestPdfBlob('/api/ReportPdf/LabhanshKhatavani', payload, user?.token);
+        const nextUrl = URL.createObjectURL(blob);
+        if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current);
+        pdfUrlRef.current = nextUrl;
+        setPdfUrl(nextUrl);
+      } catch (err: any) {
+        console.error('Error generating dividend khatavani PDF', err);
+        setPdfError(err?.message || 'QuestPDF लाभांश खतावणी तयार करताना त्रुटी आली.');
+      } finally {
+        setPdfLoading(false);
+      }
+    },
+    [sansthaInfo, getBranchName, user?.token]
   );
 
   const fetchReport = useCallback(
@@ -154,7 +186,8 @@ export default function SabhasadLabhanshKhatavaniReport({ onNavigate }: Props) {
         return;
       }
 
-      setIsLoading(true);
+      setDataLoading(true);
+      setPdfError(null);
       try {
         const params = new URLSearchParams();
         if (mId) params.set('memberId', String(mId));
@@ -173,20 +206,28 @@ export default function SabhasadLabhanshKhatavaniReport({ onNavigate }: Props) {
         if (!lId && res.data?.ledgerID) {
           setSelectedLedgerId(String(res.data.ledgerID));
         }
+        await generatePdf(res.data, paperPreset, bId);
       } catch (err: any) {
         console.error('Error fetching dividend khatavani', err);
         const msg =
           err?.response?.data?.message ||
           (typeof err?.response?.data === 'string' ? err.response.data : null) ||
           'लाभांश खतावणी लोड करताना त्रुटी आली.';
+        setPdfError(msg);
         toast.error(msg);
         setReportData(null);
       } finally {
-        setIsLoading(false);
+        setDataLoading(false);
       }
     },
-    [selectedMemberId, selectedCustomerId, selectedLedgerId, fromDate, toDate, selectedBranchId]
+    [selectedMemberId, selectedCustomerId, selectedLedgerId, fromDate, toDate, selectedBranchId, paperPreset, generatePdf]
   );
+
+  useEffect(() => {
+    if (!reportData) return;
+    generatePdf(reportData, paperPreset);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paperPreset]);
 
   useEffect(() => {
     const loadInitial = async () => {
@@ -335,6 +376,11 @@ export default function SabhasadLabhanshKhatavaniReport({ onNavigate }: Props) {
     setSelectedMemberId('');
     setSelectedCustomerId(null);
     setReportData(null);
+    if (pdfUrlRef.current) {
+      URL.revokeObjectURL(pdfUrlRef.current);
+      pdfUrlRef.current = null;
+      setPdfUrl(null);
+    }
     try {
       const res = await api.get(
         newBranch && newBranch !== 'all' ? `/api/Members?branchId=${newBranch}` : '/api/Members'
@@ -357,13 +403,6 @@ export default function SabhasadLabhanshKhatavaniReport({ onNavigate }: Props) {
   const activeSanstha = reportData?.sansthaInfo || sansthaInfo;
   const transactions = reportData?.transactions || [];
 
-  const getBranchName = () => {
-    if (reportData?.branchName) return reportData.branchName;
-    if (!selectedBranchId || selectedBranchId === 'all') return 'सर्व शाखा (All Branches)';
-    const b = branches.find((item: any) => String(item.branchID) === String(selectedBranchId));
-    return b ? b.branchName : 'मुख्य शाखा';
-  };
-
   const handleExportExcel = async () => {
     if (!reportData) {
       toast.error('एक्सपोर्ट करण्यासाठी माहिती उपलब्ध नाही.');
@@ -385,14 +424,13 @@ export default function SabhasadLabhanshKhatavaniReport({ onNavigate }: Props) {
         { header: 'शिल्लक रक्कम (₹)', key: 'balance', width: 18 },
       ];
 
-      // Title rows inserted above table header
       ws.insertRow(1, [activeSanstha?.sansthaName || 'सहकारी पतसंस्था मर्यादित']);
       ws.mergeCells('A1:H1');
       ws.getRow(1).font = { bold: true, size: 14 };
       ws.getRow(1).alignment = { horizontal: 'center' };
 
       ws.insertRow(2, [
-        `सभासद लाभांश खतावणी पत्रक (${formatDisplayDate(reportData.fromDate)} ते ${formatDisplayDate(reportData.toDate)}) | शाखा: ${getBranchName()}`,
+        `सभासद लाभांश खतावणी पत्रक (${formatDisplayDate(reportData.fromDate)} ते ${formatDisplayDate(reportData.toDate)}) | शाखा: ${getBranchName(undefined, reportData.branchName)}`,
       ]);
       ws.mergeCells('A2:H2');
       ws.getRow(2).font = { bold: true, size: 11 };
@@ -405,7 +443,6 @@ export default function SabhasadLabhanshKhatavaniReport({ onNavigate }: Props) {
       ws.mergeCells('A3:H3');
       ws.getRow(3).font = { bold: true, size: 10 };
 
-      // Row 4 is the auto-created table header row
       const headerRow = ws.getRow(4);
       headerRow.font = { bold: true };
       headerRow.alignment = { horizontal: 'center', vertical: 'middle' };
@@ -419,7 +456,6 @@ export default function SabhasadLabhanshKhatavaniReport({ onNavigate }: Props) {
         };
       });
 
-      // Opening Balance Row
       const obRow = ws.addRow({
         sr: '-',
         date: formatDisplayDate(reportData.fromDate),
@@ -432,7 +468,6 @@ export default function SabhasadLabhanshKhatavaniReport({ onNavigate }: Props) {
       });
       obRow.font = { bold: true };
 
-      // Transaction Rows
       transactions.forEach((tx, idx) => {
         const fyTag = tx.financialYear
           ? ` [आ.व. ${tx.financialYear}${tx.dividendPercentage ? ` @ ${tx.dividendPercentage}%` : ''}]`
@@ -449,7 +484,6 @@ export default function SabhasadLabhanshKhatavaniReport({ onNavigate }: Props) {
         });
       });
 
-      // Totals Row
       const totalRow = ws.addRow({
         sr: '',
         date: formatDisplayDate(reportData.toDate),
@@ -489,83 +523,13 @@ export default function SabhasadLabhanshKhatavaniReport({ onNavigate }: Props) {
     }
   };
 
-  const handleDownloadPdf = async () => {
-    if (!reportData || !reportContainerRef.current) {
-      toast.error('PDF डाउनलोड करण्यासाठी माहिती उपलब्ध नाही.');
-      return;
-    }
-
-    const printSheet =
-      (reportContainerRef.current.querySelector('.cbs-print-sheet') as HTMLElement) ||
-      reportContainerRef.current;
-
-    setIsExportingPdf(true);
-    try {
-      const safeMember = (reportData.memberNo || reportData.cifNo || 'Member').replace(/[^a-zA-Z0-9_-]/g, '_');
-      await exportHtmlElementToPdf({
-        element: printSheet,
-        filename: `Sabhasad_Labhansh_Khatavani_${safeMember}_${reportData.toDate.split('T')[0]}.pdf`,
-        format: 'a4',
-        orientation: 'portrait',
-        marginMm: 6,
-      });
-      toast.success('PDF यशस्वीरीत्या डाउनलोड झाली.');
-    } catch (err) {
-      console.error('PDF export failed', err);
-      toast.error('PDF तयार करताना त्रुटी आली.');
-    } finally {
-      setIsExportingPdf(false);
-    }
-  };
-
-  const summaryBanner = reportData ? (
-    <div className="space-y-1.5 text-xs">
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 items-center">
-        <div>
-          <span className="text-slate-500 block text-[9.5px] uppercase font-semibold">सभासद क्र. / CIF</span>
-          <strong className="text-primary font-mono text-[11px] block">
-            {reportData.memberNo || '-'}
-            {reportData.legacyMemberNo ? ` (जुना: ${reportData.legacyMemberNo})` : ''}
-          </strong>
-          {reportData.cifNo && (
-            <span className="text-[10px] text-slate-600 font-mono">CIF: {reportData.cifNo}</span>
-          )}
-        </div>
-        <div>
-          <span className="text-slate-500 block text-[9.5px] uppercase font-semibold">सभासदाचे नाव व संपर्क</span>
-          <strong className="text-slate-900 text-[11px] truncate block">{reportData.memberName || '-'}</strong>
-          <span className="text-[10px] text-slate-600 truncate block">
-            {[reportData.mobileNo, reportData.village || reportData.address].filter(Boolean).join(' | ') || '-'}
-          </span>
-        </div>
-        <div>
-          <span className="text-slate-500 block text-[9.5px] uppercase font-semibold">लाभांश लेजर व शेअर्स</span>
-          <strong className="text-slate-900 text-[11px] truncate block">{reportData.ledgerName}</strong>
-          <span className="text-[10px] text-slate-600 font-mono">
-            शेअर्स: {reportData.totalShareCount} | भांडवल: ₹ {fmtCurrency(reportData.totalShareCapital)}
-          </span>
-        </div>
-        <div className="sm:text-right">
-          <span className="text-slate-500 block text-[9.5px] uppercase font-semibold">अखेरची देय लाभांश शिल्लक</span>
-          <strong className="text-emerald-700 font-mono text-sm block">
-            ₹ {fmtCurrency(reportData.closingBalance)}{' '}
-            <span className="text-[10px] font-bold">({reportData.closingBalanceType})</span>
-          </strong>
-          <span className="text-[10px] text-slate-600 font-mono">
-            जमा: ₹{fmtCurrency(reportData.totalCredit)} | वाटप: ₹{fmtCurrency(reportData.totalDebit)}
-          </span>
-        </div>
-      </div>
-    </div>
-  ) : null;
-
-  const filterControls = (
-    <div className="w-full flex flex-wrap items-center gap-2">
+  const toolbarControls = (
+    <>
       {cameFromList && onNavigate && (
         <button
           type="button"
           onClick={() => onNavigate('sabhasad-labhansh-report')}
-          className="h-6 px-2 rounded-xs border border-slate-300 bg-slate-100 hover:bg-slate-200 text-slate-800 text-[10.5px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+          className="h-6 px-2 rounded bg-white/20 hover:bg-white/30 text-white border border-white/40 text-[10.5px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
           title="सभासद लाभांश यादीकडे परत जा"
         >
           <ArrowLeft size={11} />
@@ -573,224 +537,96 @@ export default function SabhasadLabhanshKhatavaniReport({ onNavigate }: Props) {
         </button>
       )}
 
-      {/* Branch Select */}
-      <div className="flex items-center gap-1 shrink-0">
-        <label className="text-[10.5px] font-semibold text-gray-600 whitespace-nowrap">शाखा:</label>
-        <select
-          value={selectedBranchId}
-          disabled={!isHOUser}
-          onChange={(e) => handleBranchChange(e.target.value)}
-          className="h-6 border border-gray-300 rounded-xs px-1.5 text-[10.5px] font-medium bg-white focus:outline-none focus:border-primary w-28 sm:w-32 disabled:bg-slate-100 disabled:text-slate-600"
-        >
-          {isHOUser && <option value="all">सर्व शाखा (All)</option>}
-          {(isHOUser || !lockedBranchId
-            ? branches
-            : branches.filter((b: any) => Number(b.branchID) === Number(lockedBranchId))
-          ).map((b: any) => (
-            <option key={b.branchID} value={String(b.branchID)}>
-              {b.branchName}
-            </option>
-          ))}
-        </select>
-      </div>
+      <select
+        value={selectedBranchId}
+        disabled={!isHOUser}
+        onChange={(e) => handleBranchChange(e.target.value)}
+        className="h-6 rounded border border-white/60 bg-white px-1.5 text-[11px] font-semibold text-slate-900 focus:outline-none w-24 sm:w-28 disabled:bg-slate-200 disabled:text-slate-600 shrink-0"
+      >
+        {isHOUser && <option value="all">सर्व शाखा</option>}
+        {(isHOUser || !lockedBranchId
+          ? branches
+          : branches.filter((b: any) => Number(b.branchID) === Number(lockedBranchId))
+        ).map((b: any) => (
+          <option key={b.branchID} value={String(b.branchID)}>
+            {b.branchName}
+          </option>
+        ))}
+      </select>
 
-      {/* Member Search */}
-      <div className="flex-1 min-w-[240px] max-w-[380px]">
+      <div className="w-52 sm:w-64 text-slate-900 shrink-0">
         <MemberSearchSelect
           members={members}
           value={selectedMemberId}
           onChange={handleMemberChange}
-          placeholder="सभासद नाव, कोड, जुना क्र. किंवा CIF..."
-          className="text-[11px]"
+          placeholder="सभासद नाव, कोड, जुना क्र..."
           compact={true}
         />
       </div>
 
-      {/* Dividend Ledger Select */}
-      <div className="w-48 sm:w-56">
-        <SearchableSelect
-          name="selectedLedgerId"
-          options={ledgerOptions}
-          value={selectedLedgerId}
-          onChange={(e: any) => setSelectedLedgerId(e.target.value)}
-          placeholder="-- लाभांश लेजर निवडा --"
-        />
-      </div>
+      <select
+        value={selectedLedgerId}
+        onChange={(e) => setSelectedLedgerId(e.target.value)}
+        className="h-6 rounded border border-white/60 bg-white px-1.5 text-[11px] font-bold text-slate-900 focus:outline-none w-36 sm:w-44 shrink-0"
+        title="लाभांश लेजर निवडा"
+      >
+        <option value="">-- लेजर (Auto) --</option>
+        {ledgers.map((l: any) => (
+          <option key={l.ledgerID} value={String(l.ledgerID)}>
+            {l.ledgerID} - {l.ledgerName}
+          </option>
+        ))}
+      </select>
 
-      {/* From Date */}
-      <div className="flex items-center gap-1 shrink-0">
-        <label className="text-[10.5px] font-semibold text-gray-600 whitespace-nowrap">पासून:</label>
+      <div className="bg-white text-slate-900 rounded px-1 h-6 flex items-center gap-1 border border-white/60 shrink-0">
+        <span className="text-[10px] font-bold text-slate-600">पासून</span>
         <CbsDateInput
           maxToday
           value={fromDate}
           onChange={(e) => setFromDate(e.target.value)}
-          className="h-6 border border-gray-300 rounded-xs px-1 text-[10.5px] font-medium bg-white focus:outline-none focus:border-primary w-28"
+          className="h-5 border-0 bg-transparent text-[11px] font-semibold text-slate-900 focus:outline-none w-[90px]"
         />
       </div>
 
-      {/* To Date */}
-      <div className="flex items-center gap-1 shrink-0">
-        <label className="text-[10.5px] font-semibold text-gray-600 whitespace-nowrap">पर्यंत:</label>
+      <div className="bg-white text-slate-900 rounded px-1 h-6 flex items-center gap-1 border border-white/60 shrink-0">
+        <span className="text-[10px] font-bold text-slate-600">पर्यंत</span>
         <CbsDateInput
           maxToday
           value={toDate}
           onChange={(e) => setToDate(e.target.value)}
-          className="h-6 border border-gray-300 rounded-xs px-1 text-[10.5px] font-medium bg-white focus:outline-none focus:border-primary w-28"
+          className="h-5 border-0 bg-transparent text-[11px] font-semibold text-slate-900 focus:outline-none w-[90px]"
         />
       </div>
 
-      {/* View Button */}
-      <button
-        type="button"
-        onClick={() => fetchReport()}
-        disabled={isLoading || isExportingPdf}
-        className="h-6 bg-primary hover:opacity-90 text-white px-3 rounded-xs text-[11px] font-bold shadow-2xs transition-all flex items-center gap-1 cursor-pointer disabled:opacity-50 shrink-0"
+      <select
+        value={paperPreset}
+        onChange={(e) => setPaperPreset(e.target.value as CbsPaperPreset)}
+        className="h-6 rounded border border-white/60 bg-white px-1 text-[11px] font-semibold text-slate-900 focus:outline-none shrink-0"
+        title="कागद आकार"
       >
-        {isLoading ? <RefreshCw size={11} className="animate-spin" /> : <Search size={11} />}
-        <span>पहा</span>
-      </button>
-    </div>
+        <option value="a4-portrait">A4 उभे</option>
+        <option value="a4-landscape">A4 आडवे</option>
+        <option value="legal-portrait">Legal उभे</option>
+        <option value="legal-landscape">Legal आडवे</option>
+      </select>
+    </>
   );
 
-  return (
-    <div ref={reportContainerRef}>
-      <CbsReportLayout
-        defaultPaperSize="a4-portrait"
-        allowPaperSizeToggle={true}
-        reportTitle="सभासद लाभांश खतावणी पत्रक"
-        reportSubtitle="Member Dividend Khatavani / Ledger Statement"
-        periodText={`${formatDisplayDate(fromDate)} ते ${formatDisplayDate(toDate)}`}
-        branchName={getBranchName()}
-        sansthaInfo={activeSanstha}
-        summaryBanner={summaryBanner}
-        signatureTier="3-tier"
-        signatureTitles={[
-          { title: 'लिपिक / तयार करणार', subtitle: '(Clerk / Maker)' },
-          { title: 'लेखापाल / तपासनीस', subtitle: '(Accountant / Checker)' },
-          { title: 'शाखा व्यवस्थापक / सचिव', subtitle: '(Manager / Secretary)' },
-        ]}
-        onExportExcel={handleExportExcel}
-        onDownloadPdf={handleDownloadPdf}
-        toolbarSecondRow={filterControls}
-        isLoading={isLoading}
-        hasData={Boolean(reportData)}
-        preparedBy={user?.username || 'Admin'}
-        emptyState={
-          <div className="bg-white p-12 text-center text-gray-500 rounded-xs border border-gray-200 shadow-xs max-w-4xl mx-auto">
-            <Gift size={32} className="mx-auto mb-2 text-primary/40" />
-            <p className="font-semibold text-xs">
-              कृपया सभासद, लाभांश लेजर व कालावधी निवडून &quot;पहा&quot; बटणावर क्लिक करा.
-            </p>
-          </div>
-        }
-      >
-        <table className="cbs-table w-full border-collapse border border-slate-900 text-[11px]">
-          <thead>
-            <tr className="bg-slate-100 text-slate-900 border-b border-slate-900 text-center font-bold">
-              <th className="border border-slate-900 py-1.5 px-1 w-[5%] text-center">अ.क्र.</th>
-              <th className="border border-slate-900 py-1.5 px-1.5 w-[10%] text-center">दिनांक</th>
-              <th className="border border-slate-900 py-1.5 px-1.5 w-[13%] text-center">व्हाउचर क्र.</th>
-              <th className="border border-slate-900 py-1.5 px-1.5 w-[12%] text-center">प्रकार / माध्यम</th>
-              <th className="border border-slate-900 py-1.5 px-2 w-[26%] text-left">तपशील (Particulars)</th>
-              <th className="border border-slate-900 py-1.5 px-1.5 w-[11%] text-right">नावे / वाटप (Dr ₹)</th>
-              <th className="border border-slate-900 py-1.5 px-1.5 w-[11%] text-right">जमा / देय (Cr ₹)</th>
-              <th className="border border-slate-900 py-1.5 px-1.5 w-[12%] text-right font-extrabold">
-                शिल्लक (₹)
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {/* Opening Balance Row */}
-            {reportData && (
-              <tr className="bg-slate-50/80 font-bold text-slate-900 text-[10.5px]">
-                <td className="border border-slate-900 py-1 px-1 text-center font-mono">-</td>
-                <td className="border border-slate-900 py-1 px-1.5 text-center font-mono">
-                  {formatDisplayDate(reportData.fromDate)}
-                </td>
-                <td className="border border-slate-900 py-1 px-1.5 text-center font-mono">-</td>
-                <td className="border border-slate-900 py-1 px-1.5 text-center text-[10px]">आरंभी शिल्लक</td>
-                <td className="border border-slate-900 py-1 px-2 italic text-primary">
-                  आरंभीची देय लाभांश शिल्लक (Opening Balance)
-                </td>
-                <td className="border border-slate-900 py-1 px-1.5 text-right font-mono">-</td>
-                <td className="border border-slate-900 py-1 px-1.5 text-right font-mono">-</td>
-                <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-bold text-slate-950 whitespace-nowrap">
-                  {fmtCurrency(reportData.openingBalance)}{' '}
-                  <span className="text-[9.5px] font-semibold text-slate-600">
-                    {reportData.openingBalanceType}
-                  </span>
-                </td>
-              </tr>
-            )}
+  const safeMember = (reportData?.memberNo || reportData?.cifNo || 'Member').replace(/[^a-zA-Z0-9_-]/g, '_');
 
-            {transactions.length === 0 ? (
-              <tr>
-                <td
-                  colSpan={8}
-                  className="text-center py-6 text-slate-500 font-semibold border border-slate-900"
-                >
-                  निवडलेल्या कालावधीत कोणतेही लाभांश व्यवहार आढळले नाहीत.
-                </td>
-              </tr>
-            ) : (
-              transactions.map((tx, idx) => (
-                <tr
-                  key={tx.voucherDetailID || `${tx.voucherID}-${idx}`}
-                  className="hover:bg-slate-50 text-slate-900 text-[10.5px]"
-                >
-                  <td className="border border-slate-900 py-1 px-1 text-center font-mono">{idx + 1}</td>
-                  <td className="border border-slate-900 py-1 px-1.5 text-center font-mono whitespace-nowrap">
-                    {formatDisplayDate(tx.voucherDate)}
-                  </td>
-                  <td className="border border-slate-900 py-1 px-1.5 text-center font-mono font-semibold whitespace-nowrap">
-                    {tx.voucherNo || '-'}
-                  </td>
-                  <td className="border border-slate-900 py-1 px-1.5 text-center whitespace-nowrap text-[10px]">
-                    {tx.paymentMode || tx.voucherType || '-'}
-                  </td>
-                  <td className="border border-slate-900 py-1 px-2">
-                    <span>{tx.particulars || '-'}</span>
-                    {tx.financialYear && (
-                      <span className="ml-1 inline-block px-1 py-0 text-[9.5px] font-semibold rounded bg-primary/10 text-primary border border-primary/20">
-                        आ.व. {tx.financialYear}
-                        {tx.dividendPercentage ? ` (${tx.dividendPercentage}%)` : ''}
-                      </span>
-                    )}
-                  </td>
-                  <td className="border border-slate-900 py-1 px-1.5 text-right font-mono text-rose-700 font-semibold whitespace-nowrap">
-                    {tx.debitAmount > 0 ? fmtCurrency(tx.debitAmount) : '-'}
-                  </td>
-                  <td className="border border-slate-900 py-1 px-1.5 text-right font-mono text-emerald-700 font-semibold whitespace-nowrap">
-                    {tx.creditAmount > 0 ? fmtCurrency(tx.creditAmount) : '-'}
-                  </td>
-                  <td className="border border-slate-900 py-1 px-1.5 text-right font-mono font-bold text-slate-950 whitespace-nowrap">
-                    {fmtCurrency(tx.runningBalance)}{' '}
-                    <span className="text-[9.5px] font-semibold text-slate-600">{tx.balanceType}</span>
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-          {reportData && (
-            <tfoot>
-              <tr className="bg-slate-100 font-bold text-slate-950 border-t-2 border-slate-900 text-[11px]">
-                <td colSpan={5} className="border border-slate-900 py-1.5 px-2 text-right uppercase tracking-wide">
-                  एकूण व्यवहार / अखेरची देय शिल्लक:
-                </td>
-                <td className="border border-slate-900 py-1.5 px-1.5 text-right font-mono text-rose-800 whitespace-nowrap">
-                  ₹ {fmtCurrency(reportData.totalDebit)}
-                </td>
-                <td className="border border-slate-900 py-1.5 px-1.5 text-right font-mono text-emerald-800 whitespace-nowrap">
-                  ₹ {fmtCurrency(reportData.totalCredit)}
-                </td>
-                <td className="border border-slate-900 py-1.5 px-1.5 text-right font-mono font-black text-primary bg-primary/10 whitespace-nowrap">
-                  ₹ {fmtCurrency(reportData.closingBalance)} {reportData.closingBalanceType}
-                </td>
-              </tr>
-            </tfoot>
-          )}
-        </table>
-      </CbsReportLayout>
-    </div>
+  return (
+    <CbsQuestPdfReportViewer
+      title="लाभांश खतावणी"
+      pdfUrl={pdfUrl}
+      filename={`Sabhasad_Labhansh_Khatavani_${safeMember}_${toDate}.pdf`}
+      loading={dataLoading || pdfLoading}
+      loadingText={dataLoading ? 'डेटा लोड होत आहे...' : 'QuestPDF लाभांश खतावणी तयार होत आहे...'}
+      error={pdfError}
+      onView={() => fetchReport()}
+      onExportExcel={handleExportExcel}
+      hasData={Boolean(reportData)}
+      onClose={onClose}
+      toolbarControls={toolbarControls}
+    />
   );
 }

@@ -1,20 +1,34 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import axios from 'axios';
+import toast from 'react-hot-toast';
 import {
   Search,
   RefreshCw,
   Receipt,
   PlusCircle,
   AlertTriangle,
-  X
+  X,
+  Share2,
+  FileText,
+  Table2
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import CbsReportLayout, { formatDisplayDate } from './common/CbsReportLayout';
 import GoldLoanReceiptPrintModal, { GoldLoanReceiptData } from './GoldLoanReceiptPrintModal';
+import CbsQuestPdfReportViewer from './common/CbsQuestPdfReportViewer';
 import { useAuth } from '../context/AuthContext';
 import { getBusinessDateStr } from '../utils/businessDateUtils';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
+import { getAmountInWordsMarathi } from '../utils/marathiWords';
+import {
+  CbsPaperPreset,
+  UnauthorizedPdfError,
+  buildCleanAddressLine,
+  formatDateDmy,
+  parsePaperPreset,
+  postQuestPdfBlob,
+} from '../utils/cbsPdfReportUtils';
 
 export interface GoldJewelryItem {
   srNo: number;
@@ -81,6 +95,7 @@ export interface GoldJewelryReportResponse {
 interface GoldJewelryReportProps {
   onNavigate?: (tab: string, params?: any) => void;
   receiptCertificateMode?: boolean;
+  onClose?: () => void;
 }
 
 const formatShortLoanAccNo = (accNo?: string | null): string => {
@@ -141,7 +156,7 @@ const getSmartInitialAsOfDate = (businessDate?: string): string => {
   return getBusinessDateStr(businessDate);
 };
 
-export default function GoldJewelryReport({ onNavigate, receiptCertificateMode = false }: GoldJewelryReportProps = {}) {
+export default function GoldJewelryReport({ onNavigate, receiptCertificateMode = false, onClose }: GoldJewelryReportProps = {}) {
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
@@ -170,6 +185,23 @@ export default function GoldJewelryReport({ onNavigate, receiptCertificateMode =
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [receiptModalData, setReceiptModalData] = useState<GoldLoanReceiptData | null>(null);
   const [previewPhotoModal, setPreviewPhotoModal] = useState<string | null>(null);
+
+  // QuestPDF State (both Register and Pledge Receipt Certificate modes)
+  const [viewMode, setViewMode] = useState<'pdf' | 'interactive'>('pdf');
+  const [paperPreset, setPaperPreset] = useState<CbsPaperPreset>(receiptCertificateMode ? 'a4-portrait' : 'a4-landscape');
+  const [copyMode, setCopyMode] = useState<'single' | 'dual'>('single');
+  const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+  const [pdfFilename, setPdfFilename] = useState<string>(receiptCertificateMode ? 'GoldPledgeReceipt.pdf' : 'GoldJewelryRegister.pdf');
+  const [pdfLoading, setPdfLoading] = useState<boolean>(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+  const [pdfReloadTick, setPdfReloadTick] = useState<number>(0);
+  const pdfUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current);
+    };
+  }, []);
 
   const isMarathi = digitMode === 'marathi';
   const d = (val: string | number | null | undefined) => (isMarathi ? toMarathiDigits(val) : String(val ?? ''));
@@ -719,6 +751,16 @@ export default function GoldJewelryReport({ onNavigate, receiptCertificateMode =
         <option value="4-tier">४-स्तरीय स्वाक्षरी</option>
       </select>
 
+      {/* Return to QuestPDF View button inside interactive table mode */}
+      <button
+        type="button"
+        onClick={() => setViewMode('pdf')}
+        className="h-6 bg-slate-800 hover:bg-slate-900 text-white px-2 rounded text-[10.5px] font-bold shadow-2xs flex items-center gap-1 cursor-pointer"
+      >
+        <FileText size={11} />
+        <span>PDF अहवाल पहा</span>
+      </button>
+
       {/* Refresh Button */}
       <button
         type="button"
@@ -745,8 +787,149 @@ export default function GoldJewelryReport({ onNavigate, receiptCertificateMode =
     </div>
   );
 
-  // Direct Pledge Receipt & Valuation Certificate Mode (opened from Report Dashboard)
-  if (receiptCertificateMode) {
+  // Mode A: Tabular QuestPDF for Gold Jewelry Register
+  useEffect(() => {
+    if (receiptCertificateMode || viewMode !== 'pdf') return;
+    let active = true;
+    const renderRegisterPdf = async () => {
+      setPdfLoading(true);
+      setPdfError(null);
+      try {
+        const { format, orientation } = parsePaperPreset(paperPreset);
+        const seenAcc = new Set<string>();
+        const pdfRows: any[] = filteredItems.map((item, idx) => {
+          const accKey = item.loanAccountID > 0 ? `ACC_${item.loanAccountID}` : `APP_${item.loanApplicationID || idx}`;
+          const isFirst = !seenAcc.has(accKey);
+          seenAcc.add(accKey);
+          const isPending = Boolean(item.isCollateralDetailPending);
+          const ornamentText = isPending
+            ? (item.netWeight > 0 || (item.securityValue && item.securityValue > 0) ? 'सारांश (दागिने बाकी)' : 'तपशील भरणे बाकी')
+            : `${item.ornamentName || 'सोने दागिना'}${item.purity > 0 ? ` (${d(item.purity)}K)` : ''}`;
+          const custodyText = isFirst && item.custodyLocationDisplay
+            ? (item.isRepledged
+                ? item.custodyLocationDisplay.replace(/^पुनर्गहाण\s*\(Re-pledged\):\s*/i, 'पुनर्गहाण: ')
+                : item.custodyLocationDisplay.replace(/^शाखा तिजोरी\s*\(रॅक\/ट्रे:\s*/i, 'तिजोरी: ').replace(/\)$/, ''))
+            : '-';
+          const valuerText = item.valuerName
+            ? `${item.valuerName}${item.valuationReceiptNo ? ` (#${d(item.valuationReceiptNo)})` : ''}`
+            : '-';
+
+          return {
+            rowKind: 'data',
+            cells: [
+              d(idx + 1),
+              d(formatShortLoanAccNo(item.loanAccountNo)),
+              item.legacyAccountNumber ? d(item.legacyAccountNumber) : '-',
+              item.loanDisbursementDate ? d(formatDateDmy(item.loanDisbursementDate)) : '-',
+              item.borrowerName || '-',
+              isFirst ? fmtCurrency(item.sanctionedAmount, isMarathi) : '-',
+              isFirst ? fmtCurrency(item.principalBalance, isMarathi) : '-',
+              ornamentText,
+              custodyText,
+              isPending ? (item.quantity > 0 ? d(item.quantity) : '-') : d(item.quantity || 1),
+              isPending ? (item.grossWeight > 0 ? fmtWeight(item.grossWeight, isMarathi) : '-') : fmtWeight(item.grossWeight, isMarathi),
+              isPending ? (item.netWeight > 0 ? fmtWeight(item.netWeight, isMarathi) : '-') : fmtWeight(item.netWeight, isMarathi),
+              isPending ? (item.estimatedValue > 0 ? fmtCurrency(item.estimatedValue, isMarathi) : '-') : fmtCurrency(item.estimatedValue, isMarathi),
+              isPending
+                ? ((item.valuerValuation || item.securityValue || 0) > 0 ? fmtCurrency(item.valuerValuation || item.securityValue || 0, isMarathi) : '-')
+                : fmtCurrency(item.valuerValuation || item.estimatedValue, isMarathi),
+              valuerText
+            ]
+          };
+        });
+
+        if (filteredItems.length > 0) {
+          pdfRows.push({
+            rowKind: 'grand-total',
+            cells: [
+              '', '', '', '',
+              `एकूण (खाती: ${d(metrics.uniqueAccountsCount)}) :`,
+              fmtCurrency(metrics.totalSanctioned, isMarathi),
+              fmtCurrency(metrics.totalPrincipalBalance, isMarathi),
+              `जिन्नस: ${d(metrics.recordedOrnamentsCount)}`,
+              '',
+              d(metrics.totalQuantity),
+              fmtWeight(metrics.totalGrossWeight, isMarathi),
+              fmtWeight(metrics.totalNetWeight, isMarathi),
+              fmtCurrency(metrics.totalEstimatedValue, isMarathi),
+              fmtCurrency(metrics.totalValuerValue, isMarathi),
+              ''
+            ]
+          });
+        }
+
+        const payload = {
+          sansthaName: activeSanstha?.sansthaName || 'सहकारी पतसंस्था मर्यादित',
+          addressLine: buildCleanAddressLine(activeSanstha),
+          regNo: activeSanstha?.registrationNo || '-',
+          regDate: activeSanstha?.registrationDate ? formatDateDmy(activeSanstha.registrationDate) : '-',
+          branchName: resolvedBranchName,
+          reportTitle: 'सोने जिन्नस यादी (GOLD JEWELRY REGISTER)',
+          leftMetaLabel: 'एकूण खाती',
+          leftMetaValue: `${d(metrics.uniqueAccountsCount)} खाती`,
+          rightMetaLabel: 'दिनांक अखेर',
+          rightMetaValue: asOfDate ? d(formatDateDmy(asOfDate)) : 'आजअखेर',
+          filePrefix: 'GoldJewelryRegister',
+          kpis: [
+            { label: 'एकूण सोनेतारण खाती', value: `${d(metrics.uniqueAccountsCount)} खाती` },
+            { label: 'नोंदवलेले जिन्नस / नग', value: `${d(metrics.recordedOrnamentsCount)} जिन्नस (${d(metrics.totalQuantity)} नग)` },
+            { label: 'ग्रॉस / शुद्ध वजन', value: `${fmtWeight(metrics.totalGrossWeight, isMarathi)}g / ${fmtWeight(metrics.totalNetWeight, isMarathi)}g` },
+            { label: 'सोनार मूल्यांकन / मुद्दल बाकी', value: `₹ ${fmtCurrency(metrics.totalValuerValue, isMarathi)} / ₹ ${fmtCurrency(metrics.totalPrincipalBalance, isMarathi)}` }
+          ],
+          columns: [
+            { header: 'अ.क्र.', widthWeight: 0.42, align: 'center', isNumeric: true },
+            { header: 'खाते क्र.', widthWeight: 0.85, align: 'center', isNumeric: true },
+            { header: 'जुना क्र.', widthWeight: 0.6, align: 'center', isNumeric: true },
+            { header: 'दिनांक', widthWeight: 0.85, align: 'center', isNumeric: true },
+            { header: 'कर्जदाराचे नाव', widthWeight: 1.65, align: 'left', isNumeric: false },
+            { header: 'मंजूर ₹', widthWeight: 0.9, align: 'right', isNumeric: true },
+            { header: 'मुद्दल बाकी ₹', widthWeight: 0.9, align: 'right', isNumeric: true },
+            { header: 'दागिना तपशील', widthWeight: 1.35, align: 'left', isNumeric: false },
+            { header: 'कस्टडी / ठिकाण', widthWeight: 1.1, align: 'left', isNumeric: false },
+            { header: 'नग', widthWeight: 0.42, align: 'center', isNumeric: true },
+            { header: 'ग्रॉस (g)', widthWeight: 0.72, align: 'right', isNumeric: true },
+            { header: 'शुद्ध (g)', widthWeight: 0.72, align: 'right', isNumeric: true },
+            { header: 'सिस्टीम ₹', widthWeight: 0.88, align: 'right', isNumeric: true },
+            { header: 'सोनार मूल्य ₹', widthWeight: 0.95, align: 'right', isNumeric: true },
+            { header: 'सोनार / पावती', widthWeight: 1.05, align: 'left', isNumeric: false }
+          ],
+          rows: pdfRows,
+          emptyMessage: 'निवडलेल्या निकषांनुसार सोने जिन्नस नोंदी आढळल्या नाहीत.',
+          closingBannerText: `एकूण खाती : ${d(metrics.uniqueAccountsCount)}  |  निव्वळ वजन : ${fmtWeight(metrics.totalNetWeight, isMarathi)} ग्रॅम  |  अधिकृत मूल्यांकन : ₹ ${fmtCurrency(metrics.totalValuerValue, isMarathi)}`,
+          signatureMode: signatureTier,
+          footerLeftText: `सोने जिन्नस यादी | ${resolvedBranchName}`,
+          format,
+          orientation
+        };
+
+        const blob = await postQuestPdfBlob('/api/ReportPdf/TabularReport', payload, user?.token);
+        if (!active) return;
+        if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current);
+        const nextUrl = URL.createObjectURL(blob);
+        pdfUrlRef.current = nextUrl;
+        setPdfUrl(nextUrl);
+        const orientTag = orientation === 'portrait' ? 'Portrait' : 'Landscape';
+        setPdfFilename(`GoldJewelryRegister_${format}_${orientTag}_${asOfDate || 'All'}.pdf`);
+      } catch (err: any) {
+        if (!active) return;
+        if (err instanceof UnauthorizedPdfError) {
+          setPdfError(err.message);
+          toast.error(err.message);
+        } else {
+          setPdfError(err?.message || 'सोने जिन्नस यादी PDF तयार करताना त्रुटी आली.');
+        }
+      } finally {
+        if (active) setPdfLoading(false);
+      }
+    };
+
+    renderRegisterPdf();
+    return () => { active = false; };
+  }, [receiptCertificateMode, viewMode, filteredItems, paperPreset, digitMode, signatureTier, activeSanstha, resolvedBranchName, asOfDate, pdfReloadTick]);
+
+  // Mode B: Gold Loan Pledge Receipt & Valuation Certificate QuestPDF
+  const certEntriesData = useMemo(() => {
+    if (!receiptCertificateMode) return { recordedUniqueAccounts: [] as Array<{ key: string; item: GoldJewelryItem }>, activeEntry: null as { key: string; item: GoldJewelryItem } | null, directReceiptData: null as GoldLoanReceiptData | null };
     const recordedAccountsMap = new Map<string, GoldJewelryItem>();
     for (const it of filteredItems) {
       if (it.isCollateralDetailPending) continue;
@@ -754,105 +937,378 @@ export default function GoldJewelryReport({ onNavigate, receiptCertificateMode =
         it.loanAccountID > 0
           ? String(it.loanAccountID)
           : it.loanAccountNo || `APP_${it.loanApplicationID || it.goldLoanDetailID}`;
-      if (!recordedAccountsMap.has(key)) {
-        recordedAccountsMap.set(key, it);
-      }
+      if (!recordedAccountsMap.has(key)) recordedAccountsMap.set(key, it);
     }
-    const recordedUniqueAccounts = Array.from(recordedAccountsMap.entries()).map(([key, item]) => ({
-      key,
-      item
-    }));
-    const activeEntry =
-      recordedUniqueAccounts.find((e) => e.key === selectedCertKey) ||
-      recordedUniqueAccounts[0] ||
-      null;
+    const recordedUniqueAccounts = Array.from(recordedAccountsMap.entries()).map(([key, item]) => ({ key, item }));
+    const activeEntry = recordedUniqueAccounts.find((e) => e.key === selectedCertKey) || recordedUniqueAccounts[0] || null;
     const directReceiptData = activeEntry ? buildReceiptDataForItem(activeEntry.item) : null;
+    return { recordedUniqueAccounts, activeEntry, directReceiptData };
+  }, [receiptCertificateMode, filteredItems, selectedCertKey, reportData]);
+
+  useEffect(() => {
+    if (!receiptCertificateMode) return;
+    const rData = certEntriesData.directReceiptData;
+    if (!rData) {
+      if (pdfUrlRef.current) {
+        URL.revokeObjectURL(pdfUrlRef.current);
+        pdfUrlRef.current = null;
+      }
+      setPdfUrl(null);
+      return;
+    }
+
+    let active = true;
+    const renderCertPdf = async () => {
+      setPdfLoading(true);
+      setPdfError(null);
+      try {
+        const { format, orientation } = parsePaperPreset(paperPreset);
+        const items = rData.items || [];
+        const totalQty = items.reduce((s, i) => s + (Number(i.quantity) || 1), 0);
+        const totalGross = items.reduce((s, i) => s + (Number(i.grossWeight) || 0), 0);
+        const totalNet = items.reduce((s, i) => s + (Number(i.netWeight) || 0), 0);
+        const totalSys = items.reduce((s, i) => s + (Number(i.estimatedValue) || 0), 0);
+        const totalVal = items.reduce((s, i) => s + (Number(i.valuerValuation) || Number(i.estimatedValue) || 0), 0);
+        const officialVal = totalVal > 0 ? totalVal : totalSys;
+        const cleanScheme = (rData.loanSchemeName || 'सुवर्ण तारण कर्ज')
+          .replace(/\s*\(?\s*[\d०-९]+(?:\.[\d०-९]+)?\s*%\s*(?:p\.?\s*a\.?|वार्षिक)?\s*\)?/gi, '')
+          .replace(/\s{2,}/g, ' ')
+          .trim() || 'सुवर्ण तारण कर्ज';
+        const primaryPhoto = items.find((it) => it.imagePath && it.imagePath.trim())?.imagePath || '';
+
+        const payload = {
+          sansthaName: activeSanstha?.sansthaName || 'सहकारी पतसंस्था मर्यादित',
+          addressLine: buildCleanAddressLine(activeSanstha),
+          phone: activeSanstha?.contactNo || activeSanstha?.phoneNo || activeSanstha?.phone || '',
+          regNo: activeSanstha?.registrationNo || '-',
+          regDate: activeSanstha?.registrationDate || '',
+          branchName: rData.branchName || resolvedBranchName,
+          receiptNo: rData.receiptNo || `GLR-${new Date().getFullYear()}-${String(rData.loanAccountID || '001').padStart(4, '0')}`,
+          receiptDate: rData.receiptDate || asOfDate || getBusinessDateStr(user?.businessDate),
+          loanAccountNo: rData.loanAccountNo || '',
+          applicationNo: rData.applicationNo || '',
+          loanSchemeName: cleanScheme,
+          borrowerName: rData.borrowerName || '-',
+          cifNo: rData.cifNo || '',
+          memberCode: rData.memberCode || '',
+          mobileNo: rData.mobileNo || '',
+          address: rData.address || '',
+          sanctionedAmount: rData.sanctionedAmount || 0,
+          primaryValuerName: rData.valuerName || items.find((i) => i.valuerName)?.valuerName || '-',
+          primaryValuerReceiptNo: rData.valuationReceiptNo || items.find((i) => i.valuationReceiptNo)?.valuationReceiptNo || '-',
+          primaryValuerDate: rData.valuationDate || items.find((i) => i.valuationDate)?.valuationDate || rData.receiptDate || '',
+          totalQuantity: totalQty,
+          totalGrossWeight: totalGross,
+          totalNetWeight: totalNet,
+          officialValuation: officialVal,
+          valuationInWords: getAmountInWordsMarathi(Math.round(officialVal)),
+          primaryPhotoBase64OrPath: primaryPhoto,
+          copyMode,
+          format,
+          orientation,
+          items: items.map((it, idx) => ({
+            srNo: idx + 1,
+            ornamentName: it.ornamentName || '-',
+            quantity: Number(it.quantity) || 1,
+            grossWeight: Number(it.grossWeight) || 0,
+            netWeight: Number(it.netWeight) || 0,
+            purityText: String(it.purity || '-'),
+            goldRatePerGram: Number(it.goldRatePerGram) || 0,
+            valuation: Number(it.valuerValuation) || Number(it.estimatedValue) || 0,
+            remarks: it.remarks || '-'
+          }))
+        };
+
+        const blob = await postQuestPdfBlob('/api/ReportPdf/GoldPledgeReceipt', payload, user?.token);
+        if (!active) return;
+        if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current);
+        const nextUrl = URL.createObjectURL(blob);
+        pdfUrlRef.current = nextUrl;
+        setPdfUrl(nextUrl);
+        setPdfFilename(`GoldPledgeReceipt_${rData.loanAccountNo || rData.receiptNo}_${copyMode === 'dual' ? 'DualCopy' : 'SingleCopy'}_${format}.pdf`);
+      } catch (err: any) {
+        if (!active) return;
+        if (err instanceof UnauthorizedPdfError) {
+          setPdfError(err.message);
+          toast.error(err.message);
+        } else {
+          setPdfError(err?.message || 'सुवर्ण तारण पावती PDF तयार करताना त्रुटी आली.');
+        }
+      } finally {
+        if (active) setPdfLoading(false);
+      }
+    };
+
+    renderCertPdf();
+    return () => { active = false; };
+  }, [receiptCertificateMode, certEntriesData.directReceiptData, copyMode, paperPreset, activeSanstha, resolvedBranchName, pdfReloadTick]);
+
+  const handleCertWhatsAppShare = () => {
+    const rData = certEntriesData.directReceiptData;
+    if (!rData) return;
+    const sName = activeSanstha?.sansthaName || 'सहकारी पतसंस्था';
+    const accNo = rData.loanAccountNo || rData.applicationNo || '-';
+    const cleanMob = (rData.mobileNo || '').replace(/\D/g, '');
+    const items = rData.items || [];
+    const totalQty = items.reduce((s, i) => s + (Number(i.quantity) || 1), 0);
+    const totalNet = items.reduce((s, i) => s + (Number(i.netWeight) || 0), 0);
+    const officialVal = items.reduce((s, i) => s + (Number(i.valuerValuation) || Number(i.estimatedValue) || 0), 0);
+    const itemLines = items.map((it, idx) =>
+      `${idx + 1}. *${it.ornamentName}* | नग: ${it.quantity} | ग्रॉस: ${fmtWeight(it.grossWeight)}g | निव्वळ: ${fmtWeight(it.netWeight)}g | शुद्धता: ${it.purity} | व्हॅल्युएशन: ₹${fmtCurrency(it.valuerValuation || it.estimatedValue)}`
+    ).join('\n');
+    const msg = `🏦 *${sName}*\n📜 *सुवर्ण कर्ज तारण ठेव पावती*\nकर्जदार: *${rData.borrowerName}*\nखाते क्र.: ${accNo}\nपावती क्र.: ${rData.receiptNo || '-'}\n${itemLines}\nएकूण नग: ${totalQty} | निव्वळ वजन: ${fmtWeight(totalNet)}g\nअधिकृत मूल्यांकन: ₹${fmtCurrency(officialVal)}`;
+    const encoded = encodeURIComponent(msg);
+    window.open(cleanMob ? `https://api.whatsapp.com/send?phone=91${cleanMob}&text=${encoded}` : `https://api.whatsapp.com/send?text=${encoded}`, '_blank');
+  };
+
+  // Direct Pledge Receipt & Valuation Certificate Mode (QuestPDF Viewer)
+  if (receiptCertificateMode) {
+    const { recordedUniqueAccounts, activeEntry, directReceiptData } = certEntriesData;
+
+    const certToolbar = (
+      <>
+        {isHOUser && (
+          <select
+            value={selectedBranchId}
+            onChange={(e) => { setSelectedBranchId(e.target.value); setSelectedCertKey(''); }}
+            className="h-6 border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 focus:outline-none shrink-0"
+          >
+            <option value="all">सर्व शाखा</option>
+            {branches.map((b) => (
+              <option key={b.branchID} value={String(b.branchID)}>{b.branchName}</option>
+            ))}
+          </select>
+        )}
+
+        <select
+          value={activeEntry?.key || ''}
+          onChange={(e) => setSelectedCertKey(e.target.value)}
+          className="h-6 max-w-[230px] border border-white/40 rounded px-1 text-[11px] font-semibold bg-white text-slate-900 focus:outline-none shrink-0"
+        >
+          {recordedUniqueAccounts.length === 0 ? (
+            <option value="">-- दागिने नोंदवलेले खाते नाही --</option>
+          ) : (
+            recordedUniqueAccounts.map(({ key, item }) => (
+              <option key={key} value={key}>
+                {formatShortLoanAccNo(item.loanAccountNo)}{item.legacyAccountNumber ? ` [${item.legacyAccountNumber}]` : ''} — {item.borrowerName}
+              </option>
+            ))
+          )}
+        </select>
+
+        <input
+          type="text"
+          placeholder="नाव / खाते शोधा..."
+          value={searchTerm}
+          onChange={(e) => setSearchTerm(e.target.value)}
+          className="h-6 w-28 border border-white/40 rounded px-1.5 text-[11px] bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none shrink-0"
+        />
+
+        <select
+          value={copyMode}
+          onChange={(e) => setCopyMode(e.target.value as 'single' | 'dual')}
+          className="h-6 border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 focus:outline-none shrink-0"
+        >
+          <option value="single">एकल प्रत</option>
+          <option value="dual">दुहेरी प्रत</option>
+        </select>
+
+        <select
+          value={paperPreset}
+          onChange={(e) => setPaperPreset(e.target.value as CbsPaperPreset)}
+          className="h-6 border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 focus:outline-none shrink-0"
+        >
+          <option value="a4-portrait">A4 पोर्ट्रेट</option>
+          <option value="legal-portrait">Legal पोर्ट्रेट</option>
+        </select>
+      </>
+    );
+
+    const certExtraRight = directReceiptData ? (
+      <button
+        type="button"
+        onClick={handleCertWhatsAppShare}
+        className="h-6 px-2 rounded bg-green-600/90 hover:bg-green-600 text-white border border-white/30 text-[11px] font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+        title="WhatsApp वर पाठवा"
+      >
+        <Share2 size={12} />
+        <span className="hidden xl:inline">WhatsApp</span>
+      </button>
+    ) : undefined;
 
     return (
-      <div className="p-2 sm:p-3 space-y-2.5 max-w-5xl mx-auto">
-        {/* Compact Account & Branch Selector Toolbar (Hidden on Print) */}
-        <div className="bg-white border border-amber-300 rounded-md p-2.5 shadow-2xs flex flex-wrap items-center gap-2 no-print">
-          {isHOUser && (
-            <div className="flex items-center gap-1">
-              <label className="text-[11px] font-bold text-slate-700 whitespace-nowrap">शाखा:</label>
-              <select
-                value={selectedBranchId}
-                onChange={(e) => {
-                  setSelectedBranchId(e.target.value);
-                  setSelectedCertKey('');
-                }}
-                className="h-7 border border-slate-300 rounded px-2 text-xs bg-white text-slate-800 font-semibold"
-              >
-                <option value="all">सर्व शाखा</option>
-                {branches.map((b) => (
-                  <option key={b.branchID} value={String(b.branchID)}>
-                    {b.branchName}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
+      <CbsQuestPdfReportViewer
+        title="सुवर्ण तारण ठेव पावती"
+        pdfUrl={pdfUrl}
+        filename={pdfFilename}
+        loading={isLoading || pdfLoading}
+        loadingText={pdfLoading ? 'सुवर्ण तारण पावती QuestPDF तयार होत आहे...' : 'सुवर्ण कर्ज माहिती लोड होत आहे...'}
+        error={pdfError}
+        onView={() => { handleFetchReport(); setPdfReloadTick((t) => t + 1); }}
+        hasData={Boolean(directReceiptData)}
+        onClose={onClose}
+        toolbarControls={certToolbar}
+        extraRightControls={certExtraRight}
+      />
+    );
+  }
 
-          <div className="flex items-center gap-1 flex-1 min-w-[240px]">
-            <label className="text-[11px] font-bold text-slate-700 whitespace-nowrap">सुवर्ण कर्ज खाते निवडा:</label>
-            <select
-              value={activeEntry?.key || ''}
-              onChange={(e) => setSelectedCertKey(e.target.value)}
-              className="h-7 flex-1 border border-amber-400 rounded px-2 text-xs bg-amber-50/40 text-slate-900 font-bold"
+  // Mode A: Gold Jewelry Register — default live QuestPDF viewer
+  if (viewMode === 'pdf') {
+    const regToolbar = (
+      <>
+        <select
+          value={selectedBranchId}
+          disabled={!isHOUser}
+          onChange={e => { setSelectedBranchId(e.target.value); setSelectedLoanId(''); }}
+          className="h-6 max-w-[110px] border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 disabled:bg-slate-200 focus:outline-none shrink-0"
+        >
+          {isHOUser && <option value="all">सर्व शाखा</option>}
+          {(isHOUser || !lockedBranchId ? branches : branches.filter((b: any) => Number(b.branchID) === Number(lockedBranchId))).map((b: any) => (
+            <option key={b.branchID} value={b.branchID.toString()}>{b.branchName}</option>
+          ))}
+        </select>
+
+        <select
+          value={statusFilter}
+          onChange={e => setStatusFilter(e.target.value)}
+          className="h-6 border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 focus:outline-none shrink-0"
+        >
+          <option value="Active">चालू</option>
+          <option value="Closed">बंद</option>
+          <option value="All">सर्व</option>
+        </select>
+
+        <select
+          value={detailFilter}
+          onChange={e => setDetailFilter(e.target.value as 'all' | 'recorded' | 'pending')}
+          className="h-6 border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 focus:outline-none shrink-0"
+        >
+          <option value="all">सर्व नोंदी</option>
+          <option value="recorded">नोंदवलेली</option>
+          <option value="pending">बाकी</option>
+        </select>
+
+        <select
+          value={custodyFilter}
+          onChange={e => setCustodyFilter(e.target.value)}
+          className="h-6 max-w-[110px] border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 focus:outline-none shrink-0"
+        >
+          <option value="all">सर्व कस्टडी</option>
+          <option value="BRANCH_SAFE">तिजोरी</option>
+          <option value="OWN_LOCKER">संस्था लॉकर</option>
+          <option value="EXTERNAL_LOCKER">बाह्य बँक</option>
+          <option value="REPLEDGED_BORROWING">पुनर्गहाण</option>
+          <option value="RELEASED_TO_CUSTOMER">सुपूर्द</option>
+        </select>
+
+        <div className="flex items-center bg-white/95 rounded h-6 px-1 shrink-0">
+          <CbsDateInput
+            maxToday
+            value={asOfDate}
+            onChange={e => setAsOfDate(e.target.value)}
+            className="h-5 border-0 px-0.5 text-[11px] font-medium bg-transparent text-slate-900 focus:outline-none w-[86px]"
+          />
+          {asOfDate && (
+            <button
+              type="button"
+              onClick={() => setAsOfDate('')}
+              title="सर्व तारखा पहा"
+              className="text-slate-500 hover:text-red-600 cursor-pointer"
             >
-              {recordedUniqueAccounts.length === 0 ? (
-                <option value="">-- दागिने नोंदवलेले कोणतेही सुवर्ण कर्ज खाते नाही --</option>
-              ) : (
-                recordedUniqueAccounts.map(({ key, item }) => (
-                  <option key={key} value={key}>
-                    {formatShortLoanAccNo(item.loanAccountNo)}
-                    {item.legacyAccountNumber ? ` [जुना: ${item.legacyAccountNumber}]` : ''} — {item.borrowerName}
-                  </option>
-                ))
-              )}
-            </select>
-          </div>
-
-          <div className="relative w-44">
-            <Search size={12} className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              placeholder="नाव / खाते / जुना क्र. शोधा..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full pl-6 pr-2 h-7 border border-slate-300 rounded text-xs bg-white text-slate-800 focus:outline-none focus:border-primary"
-            />
-          </div>
-
-          <button
-            type="button"
-            onClick={handleFetchReport}
-            disabled={isLoading}
-            className="h-7 bg-primary hover:opacity-90 text-white px-2.5 rounded text-xs font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
-          >
-            {isLoading ? <RefreshCw size={12} className="animate-spin" /> : <Search size={12} />}
-            <span>पहा</span>
-          </button>
+              <X size={11} />
+            </button>
+          )}
         </div>
 
-        {/* Direct Inline A4 Certificate Report */}
-        {isLoading ? (
-          <div className="bg-white border border-slate-200 rounded-md p-10 text-center text-sm font-semibold text-slate-600">
-            सुवर्ण कर्ज तारण ठेव पावती व मूल्यांकन प्रमाणपत्र लोड होत आहे...
-          </div>
-        ) : directReceiptData ? (
+        <input
+          type="text"
+          placeholder="शोधा..."
+          value={searchTerm}
+          onChange={e => setSearchTerm(e.target.value)}
+          className="h-6 w-24 border border-white/40 rounded px-1.5 text-[11px] bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none shrink-0"
+        />
+
+        <select
+          value={digitMode}
+          onChange={e => setDigitMode(e.target.value as 'marathi' | 'english')}
+          className="h-6 border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 focus:outline-none shrink-0"
+        >
+          <option value="marathi">१,२,३</option>
+          <option value="english">1,2,3</option>
+        </select>
+
+        <select
+          value={signatureTier}
+          onChange={e => setSignatureTier(e.target.value as '3-tier' | '4-tier')}
+          className="h-6 border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 focus:outline-none shrink-0"
+        >
+          <option value="3-tier">३-स्तरीय</option>
+          <option value="4-tier">४-स्तरीय</option>
+        </select>
+
+        <select
+          value={paperPreset}
+          onChange={e => setPaperPreset(e.target.value as CbsPaperPreset)}
+          className="h-6 border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 focus:outline-none shrink-0"
+        >
+          <option value="a4-landscape">A4 लँडस्केप</option>
+          <option value="legal-landscape">Legal लँडस्केप</option>
+          <option value="a4-portrait">A4 पोर्ट्रेट</option>
+          <option value="legal-portrait">Legal पोर्ट्रेट</option>
+        </select>
+      </>
+    );
+
+    const regExtraRight = (
+      <>
+        {selectedLoanId && filteredItems.length > 0 && (
+          <button
+            type="button"
+            onClick={() => handleOpenReceipt(filteredItems[0])}
+            className="h-6 px-2 rounded bg-amber-500/90 hover:bg-amber-500 text-white border border-white/30 text-[11px] font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+          >
+            <Receipt size={12} />
+            <span className="hidden xl:inline">पावती</span>
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => setViewMode('interactive')}
+          className="h-6 px-2 rounded bg-white/20 hover:bg-white/30 text-white border border-white/35 text-[11px] font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+          title="फोटो झूम, पावती, कस्टडी व अर्ज कृतींसाठी इंटरअ‍ॅक्टिव्ह यादी उघडा"
+        >
+          <Table2 size={12} />
+          <span className="hidden xl:inline">इंटरअ‍ॅक्टिव्ह यादी</span>
+        </button>
+      </>
+    );
+
+    return (
+      <>
+        <CbsQuestPdfReportViewer
+          title="सोने जिन्नस यादी"
+          pdfUrl={pdfUrl}
+          filename={pdfFilename}
+          loading={isLoading || pdfLoading}
+          loadingText={pdfLoading ? 'सोने जिन्नस यादी QuestPDF तयार होत आहे...' : 'सोने जिन्नस यादी लोड होत आहे...'}
+          error={pdfError}
+          onView={() => { handleFetchReport(); setPdfReloadTick((t) => t + 1); }}
+          onExportExcel={handleExportExcel}
+          hasData={filteredItems.length > 0}
+          onClose={onClose}
+          toolbarControls={regToolbar}
+          extraRightControls={regExtraRight}
+        />
+        {receiptModalData && (
           <GoldLoanReceiptPrintModal
-            inline
-            isOpen={true}
-            receiptData={directReceiptData}
+            isOpen={!!receiptModalData}
+            onClose={() => setReceiptModalData(null)}
+            receiptData={receiptModalData}
             activeSanstha={activeSanstha}
           />
-        ) : (
-          <div className="bg-white border border-amber-200 rounded-md p-10 text-center text-sm font-semibold text-slate-600">
-            निवडलेल्या निकषांनुसार दागिन्यांचा तपशील नोंदवलेले कोणतेही सुवर्ण कर्ज खाते आढळले नाही.
-          </div>
         )}
-      </div>
+      </>
     );
   }
 

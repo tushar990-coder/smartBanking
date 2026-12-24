@@ -27,6 +27,8 @@ namespace Bhisi.Api.Services
                 if (_initialized) return;
 
                 QuestPDF.Settings.License = LicenseType.Community;
+                // QuestPDF 2026.9.0+ throws on missing emoji/dingbat glyphs inside user narrations (e.g. ✍️, ✅, ⚠️).
+                QuestPDF.Settings.ThrowOnMissingTextGlyphs = false;
 
                 string[] searchDirs =
                 {
@@ -125,11 +127,51 @@ namespace Bhisi.Api.Services
             }
         }
 
+        /// <summary>
+        /// Strips unsupported emoji, dingbat, and variation-selector codepoints so PDFs never crash
+        /// or show blank boxes, while strictly preserving Devanagari, ZWJ/ZWNJ, ₹, Latin, and digits.
+        /// </summary>
+        public static string SanitizePdfText(string? text)
+        {
+            if (string.IsNullOrEmpty(text)) return string.Empty;
+
+            var sb = new System.Text.StringBuilder(text.Length);
+            bool lastWasSpace = false;
+
+            foreach (char c in text)
+            {
+                if (char.IsSurrogate(c) ||
+                    (c >= '\u2300' && c <= '\u23FF') ||
+                    (c >= '\u2600' && c <= '\u27BF') ||
+                    (c >= '\u2B00' && c <= '\u2BFF') ||
+                    (c >= '\uFE00' && c <= '\uFE0F'))
+                {
+                    continue;
+                }
+
+                if (c == ' ' || c == '\t')
+                {
+                    if (!lastWasSpace && sb.Length > 0)
+                    {
+                        sb.Append(' ');
+                        lastWasSpace = true;
+                    }
+                    continue;
+                }
+
+                sb.Append(c);
+                lastWasSpace = false;
+            }
+
+            return sb.ToString().Trim();
+        }
+
         public static TextStyle DefaultStyle(float fontSize)
         {
             return TextStyle.Default
                 .FontFamily(DevanagariFontFamily)
                 .FontSize(fontSize)
+                .LineHeight(1.12f)
                 .FontColor("#000000")
                 .Fallback(f => f.FontFamily(LatinFallbackFontFamily));
         }
@@ -139,6 +181,7 @@ namespace Bhisi.Api.Services
             return TextStyle.Default
                 .FontFamily(LatinFallbackFontFamily)
                 .FontSize(fontSize)
+                .LineHeight(1.08f)
                 .FontColor("#000000")
                 .Fallback(f => f.FontFamily(DevanagariFontFamily));
         }

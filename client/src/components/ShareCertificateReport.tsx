@@ -1,12 +1,10 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import axios from 'axios';
 import ShareCertificatePreview, { CertificateData } from './ShareCertificatePreview';
 import {
   Award,
   Search,
-  Printer,
   RefreshCw,
-  ArrowLeft,
   Edit2,
   XCircle,
   CheckCircle2,
@@ -14,21 +12,41 @@ import {
   ArrowUpDown,
   RotateCcw,
   ChevronLeft,
-  ChevronRight
+  ChevronRight,
+  Table2,
+  FileText,
+  X
 } from 'lucide-react';
 import CbsDateInput from './common/CbsDateInput';
-import { useBusinessDate } from '../context/AuthContext';
+import CbsQuestPdfReportViewer from './common/CbsQuestPdfReportViewer';
+import { useAuth, useBusinessDate } from '../context/AuthContext';
 import { getStoredAuthToken } from '../utils/authStorage';
+import { CbsPaperPreset, formatDateDmy, postQuestPdfBlob } from '../utils/cbsPdfReportUtils';
+import { buildShareCertificateRegisterTabularPayload } from '../utils/sharesReportsPdfBuilder';
 
 interface Props {
   onBack?: () => void;
+  onClose?: () => void;
 }
 
-const ShareCertificateReport: React.FC<Props> = ({ onBack }) => {
+const ShareCertificateReport: React.FC<Props> = ({ onBack, onClose }) => {
+  const { user } = useAuth();
   const businessDateStr = useBusinessDate();
   const [certificates, setCertificates] = useState<CertificateData[]>([]);
   const [branches, setBranches] = useState<{ branchID: number; branchName: string }[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
+  const [viewMode, setViewMode] = useState<'pdf' | 'manage'>('pdf');
+  const [paperPreset, setPaperPreset] = useState<CbsPaperPreset>('a4-landscape');
+  const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+  const [pdfLoading, setPdfLoading] = useState<boolean>(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+  const pdfUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current);
+    };
+  }, []);
 
   // Filters
   const [search, setSearch] = useState<string>('');
@@ -404,82 +422,243 @@ const ShareCertificateReport: React.FC<Props> = ({ onBack }) => {
     }
   };
 
+  const getSelectedBranchName = useCallback(() => {
+    if (branchFilter === 'ALL') return 'सर्व शाखा';
+    const hit = branches.find((b) => String(b.branchID) === String(branchFilter));
+    return hit ? hit.branchName : 'मुख्य शाखा';
+  }, [branchFilter, branches]);
+
+  const getSelectedStatusLabel = useCallback(() => {
+    if (statusFilter === 'ALL') return 'सर्व स्थिती';
+    if (statusFilter === 'Active') return 'सक्रिय';
+    if (statusFilter === 'PendingApproval') return 'प्रलंबित';
+    if (statusFilter === 'Transferred') return 'हस्तांतरित';
+    if (statusFilter === 'Surrendered') return 'समर्पित';
+    if (statusFilter === 'Cancelled') return 'रद्द';
+    return statusFilter;
+  }, [statusFilter]);
+
+  const periodText = useMemo(() => {
+    if (fromDate && toDate) return `${formatDateDmy(fromDate)} ते ${formatDateDmy(toDate)}`;
+    if (fromDate) return `${formatDateDmy(fromDate)} पासून`;
+    if (toDate) return `${formatDateDmy(toDate)} पर्यंत`;
+    return 'सर्व नोंदी';
+  }, [fromDate, toDate]);
+
+  const generateRegisterPdf = useCallback(async () => {
+    setPdfLoading(true);
+    setPdfError(null);
+    try {
+      const payload = buildShareCertificateRegisterTabularPayload({
+        sansthaDetail: sanstha,
+        branchName: getSelectedBranchName(),
+        statusLabel: getSelectedStatusLabel(),
+        periodText,
+        rows: filteredAndSortedCertificates,
+        totalActiveShares,
+        totalActiveCapital,
+        paperPreset,
+      });
+      const blob = await postQuestPdfBlob('/api/ReportPdf/TabularReport', payload, user?.token);
+      const nextUrl = URL.createObjectURL(blob);
+      if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current);
+      pdfUrlRef.current = nextUrl;
+      setPdfUrl(nextUrl);
+    } catch (err: any) {
+      console.error('Error generating Share Certificate Register PDF:', err);
+      setPdfError(err?.message || 'QuestPDF शेअर प्रमाणपत्र नोंदवही तयार करताना त्रुटी आली.');
+    } finally {
+      setPdfLoading(false);
+    }
+  }, [
+    sanstha,
+    getSelectedBranchName,
+    getSelectedStatusLabel,
+    periodText,
+    filteredAndSortedCertificates,
+    totalActiveShares,
+    totalActiveCapital,
+    paperPreset,
+    user?.token,
+  ]);
+
+  useEffect(() => {
+    if (viewMode !== 'pdf') return;
+    if (loading) return;
+    const t = setTimeout(() => {
+      generateRegisterPdf();
+    }, 220);
+    return () => clearTimeout(t);
+  }, [viewMode, loading, generateRegisterPdf]);
+
+  const handleCloseScreen = onClose || onBack;
+
+  const toolbarControls = (
+    <>
+      <select
+        value={branchFilter}
+        onChange={(e) => setBranchFilter(e.target.value)}
+        className="h-6 rounded border border-white/60 bg-white px-1.5 text-[11px] font-semibold text-slate-900 focus:outline-none w-28 sm:w-32 shrink-0"
+        title="शाखा निवडा"
+      >
+        <option value="ALL">सर्व शाखा</option>
+        {branches.map((b) => (
+          <option key={b.branchID} value={String(b.branchID)}>
+            {b.branchName}
+          </option>
+        ))}
+      </select>
+
+      <select
+        value={statusFilter}
+        onChange={(e) => setStatusFilter(e.target.value)}
+        className="h-6 rounded border border-white/60 bg-white px-1.5 text-[11px] font-semibold text-slate-900 focus:outline-none w-24 sm:w-28 shrink-0"
+        title="स्थिती निवडा"
+      >
+        <option value="ALL">सर्व स्थिती</option>
+        <option value="Active">सक्रिय</option>
+        <option value="PendingApproval">प्रलंबित</option>
+        <option value="Transferred">हस्तांतरित</option>
+        <option value="Surrendered">समर्पित</option>
+        <option value="Cancelled">रद्द</option>
+      </select>
+
+      <div className="bg-white text-slate-900 rounded px-1 h-6 flex items-center gap-1 border border-white/60 shrink-0">
+        <span className="text-[10px] font-bold text-slate-600">पासून</span>
+        <CbsDateInput
+          maxToday
+          value={fromDate}
+          onChange={(e) => setFromDate(e.target.value)}
+          className="h-5 border-0 bg-transparent text-[11px] font-semibold text-slate-900 focus:outline-none w-[86px]"
+        />
+      </div>
+
+      <div className="bg-white text-slate-900 rounded px-1 h-6 flex items-center gap-1 border border-white/60 shrink-0">
+        <span className="text-[10px] font-bold text-slate-600">पर्यंत</span>
+        <CbsDateInput
+          maxToday
+          value={toDate}
+          onChange={(e) => setToDate(e.target.value)}
+          className="h-5 border-0 bg-transparent text-[11px] font-semibold text-slate-900 focus:outline-none w-[86px]"
+        />
+      </div>
+
+      <input
+        type="text"
+        value={search}
+        onChange={(e) => {
+          setSearch(e.target.value);
+          setPage(1);
+        }}
+        placeholder="नाव / LF / प्रमाणपत्र..."
+        className="h-6 rounded border border-white/60 bg-white px-2 text-[11px] font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none w-32 sm:w-40 shrink-0"
+      />
+
+      <button
+        type="button"
+        onClick={() => setSortOrder((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
+        className="h-6 px-1.5 rounded bg-white/20 hover:bg-white/30 text-white border border-white/40 text-[10.5px] font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+        title="क्रमवारी बदला"
+      >
+        <ArrowUpDown className="w-3 h-3" />
+        <span>{sortOrder === 'asc' ? '१→' : '←१'}</span>
+      </button>
+
+      <select
+        value={paperPreset}
+        onChange={(e) => setPaperPreset(e.target.value as CbsPaperPreset)}
+        className="h-6 rounded border border-white/60 bg-white px-1 text-[11px] font-semibold text-slate-900 focus:outline-none shrink-0"
+        title="कागद आकार"
+      >
+        <option value="a4-landscape">A4 आडवे</option>
+        <option value="legal-landscape">Legal आडवे</option>
+        <option value="a4-portrait">A4 उभे</option>
+        <option value="legal-portrait">Legal उभे</option>
+      </select>
+
+      <button
+        type="button"
+        onClick={clearFilters}
+        title="फिल्टर्स रीसेट करा"
+        className="h-6 px-1.5 rounded bg-white/20 hover:bg-white/30 text-white border border-white/40 flex items-center justify-center cursor-pointer shrink-0"
+      >
+        <RotateCcw className="w-3 h-3" />
+      </button>
+    </>
+  );
+
+  const modeToggleBtn = (
+    <button
+      type="button"
+      onClick={() => setViewMode(viewMode === 'pdf' ? 'manage' : 'pdf')}
+      className="h-6 px-2.5 rounded bg-white/20 hover:bg-white/30 text-white border border-white/40 text-[11px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+      title={viewMode === 'pdf' ? 'अधिकृत प्रमाणपत्र प्रिंट, संपादन व रद्दीकरण' : 'QuestPDF नोंदवही पहा'}
+    >
+      {viewMode === 'pdf' ? <Table2 size={12} /> : <FileText size={12} />}
+      <span>{viewMode === 'pdf' ? 'प्रमाणपत्र प्रिंट / संपादन' : 'PDF रजिस्टर'}</span>
+    </button>
+  );
+
   return (
-    <div className="p-2.5 max-w-7xl mx-auto bg-slate-50 min-h-screen font-sans pb-6 text-xs space-y-2.5">
-      <div className="share-cert-report-main space-y-2.5">
-        
-        {/* Print Only Header for Share Certificate Register */}
-        <div className="hidden print:block text-center border-b-2 border-black pb-2.5 mb-3">
-          <h1 className="text-lg font-bold uppercase text-black">
-            {sanstha?.sansthaName || 'आदर्श नागरिक सहकारी पतसंस्था मर्यादित'}
-          </h1>
-          <p className="text-[11px] font-semibold text-gray-800">
-            {sanstha?.address || 'मुख्य कार्यालय'}, {sanstha?.village || ''} {sanstha?.taluka ? `ता. ${sanstha.taluka}` : ''}{' '}
-            {sanstha?.district ? `जि. ${sanstha.district}` : ''}
-            {sanstha?.registrationNo ? ` | नोंदणी क्र.: ${sanstha.registrationNo}` : ''}
-          </p>
-          <h2 className="text-sm font-bold mt-1 text-slate-900 underline">
-            अधिकृत शेअर प्रमाणपत्र नोंदवही अहवाल (Official Share Certificate Register)
-          </h2>
-          <div className="flex justify-between items-center text-[10px] text-slate-700 font-semibold mt-1 px-1">
-            <span>अहवाल दिनांक: {new Date().toLocaleDateString('en-GB')}</span>
-            <span>एकूण प्रमाणपत्रे: {totalCerts} | सक्रिय शेअर्स: {totalActiveShares}</span>
-            <span>एकूण भागभांडवल: ₹{totalActiveCapital.toLocaleString('en-IN')}</span>
-          </div>
-        </div>
-
-        {/* Screen Header Banner (Matches Active App Theme) */}
-        <div className="bg-primary/10 border border-primary/30 rounded-sm px-3.5 py-2 shadow-2xs flex flex-wrap items-center justify-between gap-2 no-print">
-          <div className="flex items-center gap-2.5">
-            {onBack && (
-              <button
-                onClick={onBack}
-                className="bg-white hover:bg-primary/10 text-primary px-2.5 py-1.5 rounded-sm border border-primary/30 flex items-center gap-1 text-xs font-bold transition shadow-2xs cursor-pointer"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                <span>मागे (Back)</span>
-              </button>
-            )}
-            <div className="p-1.5 bg-primary/15 text-primary border border-primary/30 rounded-sm">
-              <Award className="w-4 h-4" />
+    <div className="w-full">
+      {viewMode === 'pdf' ? (
+        <CbsQuestPdfReportViewer
+          title="शेअर प्रमाणपत्र नोंदवही"
+          pdfUrl={pdfUrl}
+          filename={`ShareCertificateRegister_${new Date().toISOString().slice(0, 10)}.pdf`}
+          loading={loading || pdfLoading}
+          loadingText={loading ? 'प्रमाणपत्र माहिती लोड होत आहे...' : 'QuestPDF नोंदवही तयार होत आहे...'}
+          error={pdfError}
+          onView={fetchCertificates}
+          onExportExcel={handleExportExcel}
+          hasData={totalCerts > 0}
+          onClose={handleCloseScreen}
+          toolbarControls={toolbarControls}
+          extraRightControls={modeToggleBtn}
+        />
+      ) : (
+        <div className="flex flex-col h-[calc(100vh-56px)] w-full overflow-hidden bg-slate-50">
+          {/* Shared Compact Theme Toolbar in Manage Mode */}
+          <div
+            style={{ background: 'var(--cbs-brand-gradient)' }}
+            className="flex flex-nowrap items-center gap-1.5 px-2.5 py-1 text-white shadow-md shrink-0 z-10 overflow-x-auto whitespace-nowrap"
+          >
+            <div className="font-bold text-xs tracking-tight shrink-0 mr-1">
+              शेअर प्रमाणपत्र व्यवस्थापन
             </div>
-            <div>
-              <h1 className="text-sm font-bold text-primary tracking-wide leading-tight">
-                अधिकृत शेअर प्रमाणपत्र अहवाल व प्रिंट केंद्र (Official Share Certificate Report)
-              </h1>
-              <p className="text-[10.5px] text-slate-600 font-medium">
-                नोंदणीकृत सभासदांचे अधिकृत भाग प्रमाणपत्र प्रिव्ह्यू, प्रिंट, दुय्यम प्रत (Duplicate) व रजिस्टर अहवाल
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
+            {toolbarControls}
             <button
+              type="button"
               onClick={fetchCertificates}
-              className="bg-white hover:bg-primary/10 text-primary border border-primary/30 px-3 py-1.5 rounded-sm font-bold transition text-xs flex items-center gap-1.5 shadow-2xs cursor-pointer"
+              disabled={loading}
+              className="h-6 px-3 rounded bg-white hover:bg-amber-50 text-[11px] font-bold shadow cursor-pointer disabled:opacity-60 shrink-0"
+              style={{ color: 'var(--color-primary)' }}
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              <span>रिफ्रेश</span>
+              {loading ? 'लोड...' : 'रिफ्रेश'}
             </button>
+            <div className="flex-1 min-w-[4px]" />
+            {modeToggleBtn}
             <button
+              type="button"
               onClick={handleExportExcel}
               disabled={totalCerts === 0}
-              className="bg-emerald-600 hover:bg-emerald-700 disabled:bg-gray-300 text-white px-3 py-1.5 rounded-sm text-xs font-bold shadow-2xs transition-colors flex items-center gap-1.5 cursor-pointer"
+              className="h-6 px-2 rounded bg-emerald-600/90 hover:bg-emerald-600 text-white border border-white/30 text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-45 shrink-0"
             >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
-              <span>एक्सेल (CSV/Excel)</span>
+              <FileSpreadsheet size={13} />
+              <span className="hidden xl:inline">एक्सेल</span>
             </button>
             <button
-              onClick={() => window.print()}
-              disabled={totalCerts === 0}
-              className="bg-primary hover:opacity-90 disabled:bg-gray-300 text-white px-3 py-1.5 rounded-sm text-xs font-bold shadow-2xs transition-opacity flex items-center gap-1.5 cursor-pointer"
+              type="button"
+              onClick={handleCloseScreen}
+              className="w-6 h-6 rounded bg-white/20 hover:bg-white/30 text-white flex items-center justify-center cursor-pointer shrink-0"
+              title="बंद करा"
             >
-              <Printer className="w-3.5 h-3.5" />
-              <span>रजिस्टर प्रिंट (Print)</span>
+              <X size={14} />
             </button>
           </div>
-        </div>
 
+          <div className="flex-1 overflow-auto p-2.5 max-w-full font-sans pb-6 text-xs space-y-2.5">
+            <div className="max-w-7xl mx-auto space-y-2.5">
         {/* 4 Stat Summary Cards (Compact Soft Shades with Left Accent Border) */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 no-print">
           <div className="bg-amber-50/70 p-2.5 rounded-sm border border-amber-200 border-l-4 border-l-[#B44814] shadow-2xs flex items-center justify-between">
@@ -879,9 +1058,12 @@ const ShareCertificateReport: React.FC<Props> = ({ onBack }) => {
             )}
           </div>
         </div>
+          </div>
+        </div>
       </div>
+      )}
 
-      {/* Official Share Certificate Preview Modal */}
+      {/* Official Share Certificate Preview Modal (QuestPDF Vector) */}
       {selectedCert && (
         <ShareCertificatePreview
           certificate={selectedCert}

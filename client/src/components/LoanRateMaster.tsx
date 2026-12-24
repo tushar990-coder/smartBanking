@@ -30,6 +30,14 @@ import CbsDateInput from './common/CbsDateInput';
 import { useAuth } from '../context/AuthContext';
 import { isHeadOfficeUser, getLockedBranchId, resolveWriteBranchId } from '../utils/branchAccess';
 import { invalidateApiCache } from '../utils/apiCache';
+import CbsQuestPdfReportViewer from './common/CbsQuestPdfReportViewer';
+import {
+  CbsPaperPreset,
+  UnauthorizedPdfError,
+  formatDateDmy,
+  parsePaperPreset,
+  postQuestPdfBlob,
+} from '../utils/cbsPdfReportUtils';
 
 interface Ledger {
   ledgerID: number;
@@ -126,9 +134,10 @@ interface LoanRateHistory {
 
 interface LoanRateMasterProps {
   isReportOnly?: boolean;
+  onClose?: () => void;
 }
 
-export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterProps) {
+export default function LoanRateMaster({ isReportOnly = false, onClose }: LoanRateMasterProps) {
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
@@ -979,141 +988,167 @@ export default function LoanRateMaster({ isReportOnly = false }: LoanRateMasterP
     ? (loanRates.reduce((acc, r) => acc + (Number(r.overdueInterestRate) || 0), 0) / loanRates.length).toFixed(2)
     : '0.00';
 
+  // Report-only QuestPDF state
+  const [pdfPaperPreset, setPdfPaperPreset] = useState<CbsPaperPreset>('a4-landscape');
+  const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+  const [pdfLoading, setPdfLoading] = useState<boolean>(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+  const [pdfFilename, setPdfFilename] = useState<string>('LoanRateMaster.pdf');
+  const [pdfReloadTick, setPdfReloadTick] = useState<number>(0);
+  const pdfUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current);
+    };
+  }, []);
+
   const labelClass = "block text-[11px] font-bold text-gray-700 mb-0.5";
   const inputClass = "w-full text-[11px] border border-gray-300 rounded-sm px-2 py-1 focus:ring-1 focus:ring-primary focus:border-primary focus:outline-none bg-white text-gray-900 font-medium transition duration-150 h-[28px]";
 
+  useEffect(() => {
+    if (!isReportOnly) return;
+    let active = true;
+    const renderPdf = async () => {
+      setPdfLoading(true);
+      setPdfError(null);
+      try {
+        const { format, orientation } = parsePaperPreset(pdfPaperPreset);
+        const cleanText = (val?: string | null, fallback = '-') =>
+          val && !val.includes('?') && !val.includes('à') ? val : fallback;
+
+        const pdfRows = filteredLoanRates.map((rate, idx) => ({
+          rowKind: 'data',
+          cells: [
+            String(idx + 1),
+            rate.loanCode || '-',
+            rate.loanType || '-',
+            rate.shortName || '-',
+            rate.securityType || '-',
+            formatPercent(rate.interestRate),
+            formatPercent(rate.overdueInterestRate),
+            String(rate.durationMonths || 0),
+            rate.installmentType || '-',
+            cleanText(rate.interestCalculationMethod, 'Reducing (घटती पद्धत)'),
+            getLedgerName(rate.loanLedgerID),
+            rate.isActive ? 'सक्रिय' : 'निष्क्रिय',
+          ],
+        }));
+
+        const filteredActiveCount = filteredLoanRates.filter((r) => r.isActive).length;
+        const filteredAvgRate = filteredLoanRates.length > 0
+          ? (filteredLoanRates.reduce((acc, r) => acc + (Number(r.interestRate) || 0), 0) / filteredLoanRates.length).toFixed(2)
+          : '0.00';
+        const filteredAvgOverdue = filteredLoanRates.length > 0
+          ? (filteredLoanRates.reduce((acc, r) => acc + (Number(r.overdueInterestRate) || 0), 0) / filteredLoanRates.length).toFixed(2)
+          : '0.00';
+
+        const todayStr = new Date().toISOString().split('T')[0];
+        const payload = {
+          sansthaName: sansthaName || 'सहकारी पतसंस्था मर्यादित',
+          addressLine: sansthaAddress || '-',
+          regNo: registrationNo || '-',
+          regDate: registrationDate ? formatDateDmy(registrationDate) : '-',
+          branchName: isHOUser ? 'सर्व शाखा (एकत्रित)' : (user?.branchName || 'मुख्य शाखा'),
+          reportTitle: 'कर्ज दर पत्रक अहवाल (LOAN RATE MASTER)',
+          leftMetaLabel: 'एकूण योजना',
+          leftMetaValue: `${filteredLoanRates.length} (सक्रिय: ${filteredActiveCount})`,
+          rightMetaLabel: 'दिनांक',
+          rightMetaValue: formatDateDmy(todayStr),
+          filePrefix: 'LoanRateMaster',
+          kpis: [
+            { label: 'एकूण कर्ज योजना', value: String(filteredLoanRates.length) },
+            { label: 'सक्रिय योजना', value: String(filteredActiveCount) },
+            { label: 'सरासरी व्याजदर', value: `${filteredAvgRate}%` },
+            { label: 'सरासरी थकीत दर', value: `${filteredAvgOverdue}%` },
+          ],
+          columns: [
+            { header: 'अ.क्र.', widthWeight: 0.45, align: 'center', isNumeric: true },
+            { header: 'कोड', widthWeight: 0.7, align: 'center', isNumeric: true },
+            { header: 'कर्ज प्रकार', widthWeight: 1.3, align: 'left', isNumeric: false },
+            { header: 'योजनेचे नाव', widthWeight: 1.5, align: 'left', isNumeric: false },
+            { header: 'तारण', widthWeight: 0.8, align: 'center', isNumeric: false },
+            { header: 'व्याजदर %', widthWeight: 0.75, align: 'right', isNumeric: true },
+            { header: 'थकीत दर %', widthWeight: 0.75, align: 'right', isNumeric: true },
+            { header: 'मुदत', widthWeight: 0.6, align: 'center', isNumeric: true },
+            { header: 'हप्ता प्रकार', widthWeight: 0.85, align: 'center', isNumeric: false },
+            { header: 'व्याज पद्धत', widthWeight: 1.35, align: 'left', isNumeric: false },
+            { header: 'कर्ज खाते', widthWeight: 1.4, align: 'left', isNumeric: false },
+            { header: 'स्थिती', widthWeight: 0.7, align: 'center', isNumeric: false },
+          ],
+          rows: pdfRows,
+          emptyMessage: 'कोणतीही कर्ज दर नोंद उपलब्ध नाही.',
+          closingBannerText: `एकूण योजना : ${filteredLoanRates.length}  |  सक्रिय : ${filteredActiveCount}  |  सरासरी व्याजदर : ${filteredAvgRate}%`,
+          signatureMode: '3-tier',
+          footerLeftText: `कर्ज दर पत्रक अहवाल | दिनांक: ${formatDateDmy(todayStr)}`,
+          format,
+          orientation,
+        };
+
+        const blob = await postQuestPdfBlob('/api/ReportPdf/TabularReport', payload, user?.token);
+        if (!active) return;
+        if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current);
+        const nextUrl = URL.createObjectURL(blob);
+        pdfUrlRef.current = nextUrl;
+        setPdfUrl(nextUrl);
+        const orientTag = orientation === 'portrait' ? 'Portrait' : 'Landscape';
+        setPdfFilename(`LoanRateMaster_${format}_${orientTag}_${todayStr}.pdf`);
+      } catch (err: any) {
+        if (!active) return;
+        if (err instanceof UnauthorizedPdfError) {
+          setPdfError(err.message);
+        } else {
+          setPdfError(err?.message || 'कर्ज दर पत्रक PDF तयार करताना त्रुटी आली.');
+        }
+      } finally {
+        if (active) setPdfLoading(false);
+      }
+    };
+    renderPdf();
+    return () => { active = false; };
+  }, [isReportOnly, loanRates, ledgers, searchTerm, pdfPaperPreset, sansthaName, sansthaAddress, registrationNo, registrationDate, pdfReloadTick]);
+
   if (isReportOnly) {
+    const toolbarControls = (
+      <>
+        <input
+          type="text"
+          value={searchTerm}
+          onChange={(e) => setSearchTerm(e.target.value)}
+          placeholder="प्रकार / कोड / योजना..."
+          className="h-6 w-40 border border-white/40 rounded px-1.5 text-[11px] bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none shrink-0"
+        />
+        <select
+          value={pdfPaperPreset}
+          onChange={(e) => setPdfPaperPreset(e.target.value as CbsPaperPreset)}
+          className="h-6 border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 focus:outline-none shrink-0"
+        >
+          <option value="a4-landscape">A4 लँडस्केप</option>
+          <option value="legal-landscape">Legal लँडस्केप</option>
+          <option value="a4-portrait">A4 पोर्ट्रेट</option>
+          <option value="legal-portrait">Legal पोर्ट्रेट</option>
+        </select>
+      </>
+    );
+
     return (
-      <div className="p-3 space-y-3 font-sans text-xs bg-gray-50 min-h-screen">
-        {/* Top Banner & Action Buttons */}
-        <div className="flex flex-col sm:flex-row justify-between items-center gap-3 bg-white p-3 rounded-sm shadow-sm border border-gray-200 no-print">
-          <h1 className="text-base font-bold text-gray-800 tracking-wide flex items-center gap-2">
-            <span className="w-2 h-4 bg-primary rounded-xs"></span>
-            कर्ज दर पत्रक अहवाल (Loan Rate Master Report)
-          </h1>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1.5 bg-gray-100 px-2 py-1 rounded-sm border border-gray-300">
-              <span className="text-gray-600 font-bold text-[11px]">शोधा:</span>
-              <input
-                type="text"
-                placeholder="प्रकार / कोड / कर्जाचे नाव / पद्धत..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                className="px-2 py-0.5 text-xs text-gray-900 bg-white rounded-xs border border-gray-300 focus:outline-none w-48"
-              />
-            </div>
-            <button
-              onClick={() => window.print()}
-              className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-3 py-1.5 rounded-sm shadow-xs transition-colors h-8 text-xs flex items-center gap-1 cursor-pointer"
-            >
-              🖨️ प्रिंट (Print)
-            </button>
-            <button
-              onClick={handleExportExcel}
-              className="bg-primary hover:opacity-90 text-white font-bold px-3 py-1.5 rounded-sm shadow-xs transition-colors h-8 text-xs flex items-center gap-1 cursor-pointer"
-            >
-              📊 एक्सेल (Excel Export)
-            </button>
-          </div>
-        </div>
-
-        {/* Report Content Document */}
-        <div className="bg-white p-4 rounded-sm shadow-sm border border-gray-200">
-          <div className="text-center mb-4 pb-2 border-b-2 border-gray-800">
-            <div className="flex justify-between items-start text-[10px] font-bold mb-2">
-              <div><span>रजि. नं. - </span><span className="font-mono">{registrationNo || '-'}</span></div>
-              <div><span>रजि. दिनांक - </span><span className="font-mono">{registrationDate ? new Date(registrationDate).toLocaleDateString('en-GB') : '-'}</span></div>
-            </div>
-            <h1 className="text-xl font-bold text-gray-900 mb-1">{sansthaName}</h1>
-            <p className="text-sm text-gray-700 mb-4">{sansthaAddress}</p>
-            
-            <div className="flex justify-center items-center">
-              <div className="border border-gray-400 px-6 py-1 shadow-sm font-bold text-gray-800 text-base bg-gray-50">
-                कर्ज दर पत्रक अहवाल
-              </div>
-            </div>
-          </div>
-
-          <div className="overflow-x-auto">
-            <table className="w-full text-[11px] border-collapse whitespace-nowrap text-center border border-gray-800 leading-tight">
-              <thead>
-                <tr className="bg-[#5A1A14] font-bold border-b border-gray-800 text-amber-50 divide-x divide-gray-800">
-                  <th className="p-1.5 border border-gray-800 w-10 whitespace-nowrap">अ.नं.</th>
-                  <th className="p-1.5 border border-gray-800 text-left pl-2 whitespace-nowrap">कर्ज प्रकार</th>
-                  <th className="p-1.5 border border-gray-800 text-center whitespace-nowrap">कोड</th>
-                  <th className="p-1.5 border border-gray-800 text-left pl-2 whitespace-nowrap">कर्जाचे नाव</th>
-                  <th className="p-1.5 border border-gray-800 text-center whitespace-nowrap">तारणी प्रकार</th>
-                  <th className="p-1.5 border border-gray-800 text-right pr-2 whitespace-nowrap">व्याजदर (%)</th>
-                  <th className="p-1.5 border border-gray-800 text-right pr-2 whitespace-nowrap">थकीत दर (%)</th>
-                  <th className="p-1.5 border border-gray-800 text-center whitespace-nowrap">मुदत (महिने)</th>
-                  <th className="p-1.5 border border-gray-800 text-center whitespace-nowrap">हप्ता प्रकार</th>
-                  <th className="p-1.5 border border-gray-800 text-center whitespace-nowrap">हप्ता संख्या</th>
-                  <th className="p-1.5 border border-gray-800 text-center whitespace-nowrap">कर्ज हप्ता प्रकार</th>
-                  <th className="p-1.5 border border-gray-800 text-left pl-2 whitespace-nowrap">व्याज आकारणी पद्धत</th>
-                  <th className="p-1.5 border border-gray-800 text-left pl-2 whitespace-nowrap">पोस्टिंग वारंवारता</th>
-                  <th className="p-1.5 border border-gray-800 text-left pl-2 whitespace-nowrap">पोस्टिंग प्रकार</th>
-                  <th className="p-1.5 border border-gray-800 text-left pl-2 whitespace-nowrap">कर्ज खाते</th>
-                  <th className="p-1.5 border border-gray-800 text-left pl-2 whitespace-nowrap">व्याज खाते</th>
-                  <th className="p-1.5 border border-gray-800 text-left pl-2 whitespace-nowrap">थकीत व्याज खाते</th>
-                  <th className="p-1.5 border border-gray-800 text-center whitespace-nowrap">स्थिती</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-800">
-                {filteredLoanRates.length === 0 ? (
-                  <tr>
-                    <td colSpan={18} className="p-6 text-center text-gray-500 italic border border-gray-800">
-                      कोणतीही कर्ज दर नोंद उपलब्ध नाही.
-                    </td>
-                  </tr>
-                ) : (
-                  filteredLoanRates.map((rate, idx) => (
-                    <tr key={rate.loanRateID} className="hover:bg-gray-50 border border-gray-800 divide-x divide-gray-800">
-                      <td className="p-1.5 border border-gray-800 text-center font-medium align-middle">{idx + 1}</td>
-                      <td className="p-1.5 border border-gray-800 text-left pl-2 font-bold text-primary align-middle">{rate.loanType}</td>
-                      <td className="p-1.5 border border-gray-800 text-center font-mono font-bold align-middle">{rate.loanCode || '-'}</td>
-                      <td className="p-1.5 border border-gray-800 text-left pl-2 font-semibold align-middle">
-                        <div>{rate.shortName || '-'}</div>
-                        {renderGoldChargeBadges(rate)}
-                      </td>
-                      <td className="p-1.5 border border-gray-800 text-center align-middle">{rate.securityType || '-'}</td>
-                      <td className="p-1.5 border border-gray-800 text-right pr-2 font-bold text-emerald-700 align-middle">
-                        {formatPercent(rate.interestRate)}
-                      </td>
-                      <td className="p-1.5 border border-gray-800 text-right pr-2 font-bold text-red-600 align-middle">
-                        {formatPercent(rate.overdueInterestRate)}
-                      </td>
-                      <td className="p-1.5 border border-gray-800 text-center font-bold align-middle">{rate.durationMonths || 0}</td>
-                      <td className="p-1.5 border border-gray-800 text-center align-middle">{rate.installmentType || '-'}</td>
-                      <td className="p-1.5 border border-gray-800 text-center font-bold align-middle">{rate.installmentCount || 0}</td>
-                      <td className="p-1.5 border border-gray-800 text-center align-middle">
-                        {rate.loanInstallmentType && !rate.loanInstallmentType.includes('?') && !rate.loanInstallmentType.includes('à') ? rate.loanInstallmentType : 'कर्जावरती'}
-                      </td>
-                      <td className="p-1.5 border border-gray-800 text-left pl-2 align-middle">
-                        {rate.interestCalculationMethod && !rate.interestCalculationMethod.includes('?') && !rate.interestCalculationMethod.includes('à') ? rate.interestCalculationMethod : 'Reducing (घटती पद्धत)'}
-                      </td>
-                      <td className="p-1.5 border border-gray-800 text-left pl-2 align-middle">
-                        {rate.interestPostingFrequency && !rate.interestPostingFrequency.includes('?') && !rate.interestPostingFrequency.includes('à') ? rate.interestPostingFrequency : 'मासिक (Monthly)'}
-                      </td>
-                      <td className="p-1.5 border border-gray-800 text-left pl-2 align-middle">
-                        {rate.interestPostingType && !rate.interestPostingType.includes('?') && !rate.interestPostingType.includes('à') ? rate.interestPostingType : 'कर्जावर'}
-                      </td>
-                      <td className="p-1.5 border border-gray-800 text-left pl-2 align-middle">{getLedgerName(rate.loanLedgerID)}</td>
-                      <td className="p-1.5 border border-gray-800 text-left pl-2 align-middle">{getLedgerName(rate.interestLedgerID)}</td>
-                      <td className="p-1.5 border border-gray-800 text-left pl-2 align-middle">{getLedgerName(rate.overdueInterestLedgerID)}</td>
-                      <td className="p-1.5 border border-gray-800 text-center font-bold align-middle">
-                        <span className={rate.isActive ? 'text-green-700' : 'text-red-600'}>
-                          {rate.isActive ? 'सक्रिय' : 'निष्क्रिय'}
-                        </span>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </div>
+      <CbsQuestPdfReportViewer
+        title="कर्ज दर पत्रक अहवाल"
+        pdfUrl={pdfUrl}
+        filename={pdfFilename}
+        loading={pdfLoading}
+        loadingText="कर्ज दर पत्रक QuestPDF तयार होत आहे..."
+        error={pdfError}
+        onView={() => {
+          fetchLoanRates();
+          fetchLedgers();
+          setPdfReloadTick((t) => t + 1);
+        }}
+        onExportExcel={handleExportExcel}
+        hasData={filteredLoanRates.length > 0}
+        onClose={onClose}
+        toolbarControls={toolbarControls}
+      />
     );
   }
 

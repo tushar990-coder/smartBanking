@@ -1,21 +1,26 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import axios from 'axios';
 import * as XLSX from 'xlsx';
+import toast from 'react-hot-toast';
 import Select, { components } from 'react-select';
 import FdAccrualPosting from './FdAccrualPosting';
 import CbsReportLayout, { formatDisplayDate, CbsPaperSize, CbsSignatureTier } from './common/CbsReportLayout';
+import CbsQuestPdfReportViewer from './common/CbsQuestPdfReportViewer';
 import { 
   Search, 
   RefreshCw, 
   Building2,
   Calendar,
   Users,
-  FileText
+  FileText,
+  Table2
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { getEffectiveBranchId, isHeadOfficeUser } from '../utils/branchAccess';
 import { filterSchemesForBranch } from '../utils/apiCache';
 import CbsDateInput from './common/CbsDateInput';
+import { CbsPaperPreset, UnauthorizedPdfError, postQuestPdfBlob } from '../utils/cbsPdfReportUtils';
+import { PHASE2_FD_PDF_REPORT_TYPES, buildFdReportPdfRequest, buildFdLedgerPdfRequest } from '../utils/fdReportsPdfBuilder';
 
 export const format14DigitDisplay = (num?: string) => {
   if (!num) return '-';
@@ -395,6 +400,7 @@ interface FdCustomerSummaryRow {
 interface FdReportsProps {
   onNavigate?: (tab: string, params?: any) => void;
   onBack?: () => void;
+  onClose?: () => void;
 }
 
 const fmtCurrency = (n: number | null | undefined) => {
@@ -404,7 +410,7 @@ const fmtCurrency = (n: number | null | undefined) => {
   });
 };
 
-export default function FdReports({ onNavigate }: FdReportsProps) {
+export default function FdReports({ onNavigate, onClose }: FdReportsProps) {
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
 
@@ -417,6 +423,24 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
     return reportType === 'CustomerSummary' ? 'a4-portrait' : 'a4-landscape';
   });
   const [signatureTier, setSignatureTier] = useState<CbsSignatureTier>('3-tier');
+
+  // QuestPDF Viewer State (Phase 2: 7 Registers + CustomerSummary)
+  const [screenMode, setScreenMode] = useState<'pdf' | 'interactive'>('pdf');
+  const [pdfPaperPreset, setPdfPaperPreset] = useState<CbsPaperPreset>(() =>
+    reportType === 'CustomerSummary' ? 'a4-portrait' : 'a4-landscape'
+  );
+  const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+  const [pdfFilename, setPdfFilename] = useState<string>('FdReport.pdf');
+  const [pdfLoading, setPdfLoading] = useState<boolean>(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+  const [pdfReloadTick, setPdfReloadTick] = useState<number>(0);
+  const pdfUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current);
+    };
+  }, []);
 
   const [branches, setBranches] = useState<any[]>([]);
   const [schemes, setSchemes] = useState<any[]>([]);
@@ -559,11 +583,10 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
 
   const handleReportTypeChange = (nextType: string) => {
     setReportType(nextType);
-    if (nextType === 'CustomerSummary') {
-      setPaperSize('a4-portrait');
-    } else {
-      setPaperSize('a4-landscape');
-    }
+    const nextSize = nextType === 'CustomerSummary' ? 'a4-portrait' : 'a4-landscape';
+    setPaperSize(nextSize);
+    setPdfPaperPreset(nextSize as CbsPaperPreset);
+    setScreenMode('pdf');
     try {
       const url = new URL(window.location.href);
       url.searchParams.set('reportType', nextType);
@@ -2818,7 +2841,17 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
         </select>
       </div>
 
-      {/* 11. Refresh Button */}
+      {/* 11. Return to QuestPDF button & Refresh Button */}
+      {PHASE2_FD_PDF_REPORT_TYPES.has(reportType) && (
+        <button
+          type="button"
+          onClick={() => setScreenMode('pdf')}
+          className="h-6 bg-slate-800 hover:bg-slate-900 text-white px-2 rounded text-[10.5px] font-bold flex items-center gap-1 cursor-pointer"
+        >
+          <FileText size={11} />
+          <span>PDF अहवाल पहा</span>
+        </button>
+      )}
       {reportType !== 'AccrualProvision' && (
         <button
           type="button"
@@ -2891,6 +2924,466 @@ export default function FdReports({ onNavigate }: FdReportsProps) {
         </div>
         <FdAccrualPosting />
       </div>
+    );
+  }
+
+  // Live QuestPDF rendering for ALL FD reports (7 registers + CustomerSummary + MemberLedger)
+  useEffect(() => {
+    if (!PHASE2_FD_PDF_REPORT_TYPES.has(reportType) || screenMode !== 'pdf') return;
+
+    if (reportType === 'MemberLedger' && (!customerLedger || !ledgerViewData || ledgerViewData.visibleGroups.length === 0)) {
+      if (pdfUrlRef.current) {
+        URL.revokeObjectURL(pdfUrlRef.current);
+        pdfUrlRef.current = null;
+      }
+      setPdfUrl(null);
+      setPdfError(null);
+      return;
+    }
+
+    let active = true;
+    const renderPdf = async () => {
+      setPdfLoading(true);
+      setPdfError(null);
+      try {
+        const selectedSchemeObj = schemes.find((s: any) => Number(s.fdSchemeID) === Number(selectedSchemeId));
+        const built = reportType === 'MemberLedger'
+          ? buildFdLedgerPdfRequest({
+              sansthaDetail,
+              branchName: activeBranchName,
+              paperPreset: pdfPaperPreset,
+              signatureTier,
+              customerLedger,
+              ledgerViewData,
+              ledgerViewMode,
+              fromDate,
+              toDate,
+              classifyTx: classifyFdLedgerTxAmounts,
+              resolveOpening: resolveOpeningBreakdown,
+              formatNarration: formatSafeFdNarration,
+            })
+          : buildFdReportPdfRequest({
+              reportType,
+              sansthaDetail,
+              branchName: activeBranchName,
+              periodText: getPeriodText(),
+              fromDate,
+              toDate,
+              asOfDate,
+              paperPreset: pdfPaperPreset,
+              signatureTier,
+              selectedSchemeName: selectedSchemeObj?.schemeName || '',
+              filteredData,
+              filteredVoucherPassing,
+              filteredDeletedEntries,
+              filteredRenewedData,
+              filteredCustomerSummary,
+              summaryViewMode,
+            });
+        const blob = await postQuestPdfBlob(built.endpoint, built.payload, user?.token);
+        if (!active) return;
+        if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current);
+        const nextUrl = URL.createObjectURL(blob);
+        pdfUrlRef.current = nextUrl;
+        setPdfUrl(nextUrl);
+        setPdfFilename(built.filename);
+      } catch (err: any) {
+        if (!active) return;
+        if (err instanceof UnauthorizedPdfError) {
+          setPdfError(err.message);
+          toast.error(err.message);
+        } else {
+          setPdfError(err?.message || 'मुदत ठेव QuestPDF तयार करताना त्रुटी आली.');
+        }
+      } finally {
+        if (active) setPdfLoading(false);
+      }
+    };
+    renderPdf();
+    return () => { active = false; };
+  }, [
+    reportType, screenMode, data, voucherPassingData, deletedEntriesData, renewedData,
+    customerSummaryData, customerLedger, ledgerViewData, ledgerViewMode, selectedLedgerFdAccountId,
+    ledgerFullHistory, searchTerm, selectedSchemeId, summaryViewMode, pdfPaperPreset,
+    signatureTier, sansthaDetail, branchID, fromDate, toDate, asOfDate,
+    outstandingSourceFilter, includeAllOpeningHistory, migratedUseAsOfDate,
+    migratedOnlyLiveAsOf, includePriorMaturedDue, renewalAllDates, pdfReloadTick
+  ]);
+
+  if (PHASE2_FD_PDF_REPORT_TYPES.has(reportType) && screenMode === 'pdf') {
+    const showSchemeSelect = ['Register', 'Outstanding', 'MaturityDue', 'MigratedFD', 'RenewedFD', 'MemberLedger'].includes(reportType);
+    const showDateRange = ['Register', 'MaturityDue', 'VoucherPassing', 'DeletedEntries', 'RenewedFD', 'MemberLedger'].includes(reportType);
+
+    const pdfToolbar = (
+      <>
+        <select
+          value={reportType}
+          onChange={(e) => handleReportTypeChange(e.target.value)}
+          className="h-6 max-w-[175px] border border-white/40 rounded px-1 text-[11px] font-bold bg-white text-slate-900 focus:outline-none shrink-0"
+        >
+          <option value="Register">१. मुदत ठेव नोंदवही</option>
+          <option value="Outstanding">२. मुदत ठेव बाकी</option>
+          <option value="MaturityDue">३. मुदतपूर्ती देय</option>
+          <option value="MemberLedger">४. मुदत ठेव खातावणी</option>
+          <option value="AccrualProvision">५. व्याज तरतूद</option>
+          <option value="VoucherPassing">६. व्हाउचर पासिंग</option>
+          <option value="DeletedEntries">७. रद्द नोंदी व रोलबॅक</option>
+          <option value="MigratedFD">८. स्थलांतरित मुदत ठेव</option>
+          <option value="CustomerSummary">९. ग्राहक-निहाय एकत्रित</option>
+          <option value="RenewedFD">१०. नूतनीकरण अहवाल</option>
+        </select>
+
+        <select
+          value={branchID}
+          disabled={!isHOUser}
+          onChange={(e) => setBranchID(Number(e.target.value))}
+          className="h-6 max-w-[115px] border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 disabled:bg-slate-200 focus:outline-none shrink-0"
+        >
+          {isHOUser && <option value={0}>सर्व शाखा</option>}
+          {branches.map((b: any) => (
+            <option key={b.branchID} value={b.branchID}>{b.branchName}</option>
+          ))}
+        </select>
+
+        {showSchemeSelect && (
+          <select
+            value={selectedSchemeId}
+            onChange={(e) => {
+              const nextId = Number(e.target.value);
+              setSelectedSchemeId(nextId);
+              if (reportType === 'MemberLedger') {
+                setSelectedLedgerFdAccountId(0);
+                setSavedSingleFdAccountId(0);
+              }
+            }}
+            className="h-6 max-w-[125px] border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 focus:outline-none shrink-0"
+          >
+            <option value={0}>सर्व योजना</option>
+            {schemes.map((s: any) => (
+              <option key={s.fdSchemeID} value={s.fdSchemeID}>{s.schemeName}</option>
+            ))}
+          </select>
+        )}
+
+        {reportType === 'MemberLedger' && (
+          <>
+            <div className="w-56 shrink-0">
+              <Select
+                value={selectedLedgerOption}
+                onInputChange={(newVal: string, actionMeta: any) => {
+                  if (actionMeta?.action === 'input-change') setLedgerSearchInput(newVal || '');
+                  else if (actionMeta?.action === 'menu-close' || actionMeta?.action === 'set-value') setLedgerSearchInput('');
+                }}
+                onBlur={() => setLedgerSearchInput('')}
+                onChange={(opt: any) => {
+                  setLedgerSearchInput('');
+                  if (!opt) {
+                    setSelectedCustomerID(0); setSelectedLedgerFdAccountId(0); setSavedSingleFdAccountId(0); return;
+                  }
+                  if (opt.kind === 'all') {
+                    setSelectedCustomerID(-1); setSelectedLedgerFdAccountId(0); setSavedSingleFdAccountId(0); return;
+                  }
+                  if (opt.kind === 'account' && opt.account) {
+                    setLedgerViewMode('single');
+                    setSelectedCustomerID(opt.account.customerID);
+                    setSelectedLedgerFdAccountId(opt.account.fdAccountID);
+                    setSavedSingleFdAccountId(opt.account.fdAccountID);
+                    return;
+                  }
+                  if (opt.kind === 'customer' && opt.customer) {
+                    setSelectedCustomerID(opt.customer.customerID);
+                    setSelectedLedgerFdAccountId(0);
+                    setSavedSingleFdAccountId(0);
+                  }
+                }}
+                options={ledgerFilteredSortedOptions}
+                components={FD_LEDGER_SELECT_COMPONENTS}
+                filterOption={() => true}
+                isClearable
+                isSearchable
+                menuPortalTarget={typeof document !== 'undefined' ? document.body : null}
+                placeholder="ठेवीदार / जुना ठेव क्र. / सर्व..."
+                noOptionsMessage={() => ledgerOptionsError || 'नोंद सापडली नाही'}
+                formatOptionLabel={(opt: any) => {
+                  if (opt.kind === 'all') return <span className="font-bold text-slate-900">सर्व खाती ({opt.totalAccountsCount})</span>;
+                  if (opt.kind === 'account' && opt.account) {
+                    const a: FdLedgerAccountOption = opt.account;
+                    const oldNo = a.legacyAccountNumber || a.receiptNo;
+                    return <span className="text-slate-900 font-semibold">{oldNo ? `[${oldNo}] ` : ''}{a.accountNo} - {a.customerName}</span>;
+                  }
+                  const c: FdLedgerCustomerOption = opt.customer;
+                  return <span className="text-slate-900 font-semibold">{c.cifNo} - {c.customerName} ({c.fdCount})</span>;
+                }}
+                styles={{
+                  control: (base: any) => ({ ...base, minHeight: '24px', height: '24px', fontSize: '10.5px', backgroundColor: '#ffffff', borderColor: 'rgba(255,255,255,0.5)', color: '#0f172a', boxShadow: 'none' }),
+                  singleValue: (base: any) => ({ ...base, color: '#0f172a', fontWeight: 600, margin: 0 }),
+                  input: (base: any) => ({ ...base, color: '#0f172a', margin: 0, padding: 0 }),
+                  placeholder: (base: any) => ({ ...base, color: '#64748b' }),
+                  valueContainer: (base: any) => ({ ...base, height: '24px', padding: '0 4px', overflow: 'hidden' }),
+                  indicatorsContainer: (base: any) => ({ ...base, height: '24px' }),
+                  option: (base: any, st: any) => ({ ...base, fontSize: '11px', color: '#0f172a', backgroundColor: st.isFocused ? '#f1f5f9' : '#ffffff', padding: '4px 8px' }),
+                  menuPortal: (base: any) => ({ ...base, zIndex: 99999 }),
+                  menu: (base: any) => ({ ...base, minWidth: '340px', width: 'max-content', maxWidth: '90vw' })
+                }}
+              />
+            </div>
+
+            <select
+              value={ledgerViewMode}
+              onChange={(e) => {
+                const mode = e.target.value as 'single' | 'consolidated';
+                setLedgerViewMode(mode);
+                if (mode === 'consolidated') {
+                  if (selectedLedgerFdAccountId > 0) setSavedSingleFdAccountId(selectedLedgerFdAccountId);
+                  setSelectedLedgerFdAccountId(0);
+                } else if (savedSingleFdAccountId > 0 && customerLedger?.accounts.some((a) => a.fdAccountID === savedSingleFdAccountId)) {
+                  setSelectedLedgerFdAccountId(savedSingleFdAccountId);
+                }
+              }}
+              className="h-6 border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 focus:outline-none shrink-0"
+            >
+              <option value="single">सिंगल</option>
+              <option value="consolidated">एकत्रित</option>
+            </select>
+
+            {selectedCustomerID > 0 && ledgerViewMode === 'single' && customerLedger && customerLedger.accounts.length > 1 && (
+              <select
+                value={selectedLedgerFdAccountId}
+                onChange={(e) => {
+                  const nextId = Number(e.target.value);
+                  setSelectedLedgerFdAccountId(nextId);
+                  setSavedSingleFdAccountId(nextId);
+                }}
+                className="h-6 max-w-[140px] border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 focus:outline-none shrink-0"
+              >
+                <option value={0}>सर्व पावत्या ({customerLedger.accounts.length})</option>
+                {customerLedger.accounts.map((acc) => (
+                  <option key={acc.fdAccountID} value={acc.fdAccountID}>
+                    {acc.legacyAccountNumber || acc.accountNo}
+                  </option>
+                ))}
+              </select>
+            )}
+          </>
+        )}
+
+        {(reportType === 'Outstanding' || reportType === 'CustomerSummary') && (
+          <div className="flex items-center bg-white/95 rounded h-6 px-1 shrink-0">
+            <CbsDateInput
+              maxToday
+              value={asOfDate}
+              onChange={(e) => setAsOfDate(e.target.value)}
+              className="h-5 border-0 px-0.5 text-[11px] font-medium bg-transparent text-slate-900 focus:outline-none w-[86px]"
+            />
+          </div>
+        )}
+
+        {reportType === 'Outstanding' && (
+          <select
+            value={outstandingSourceFilter}
+            onChange={(e) => setOutstandingSourceFilter(e.target.value as 'ALL' | 'OPENING_BALANCE' | 'NEW_ONLY')}
+            className="h-6 border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 focus:outline-none shrink-0"
+          >
+            <option value="ALL">सर्व स्रोत</option>
+            <option value="OPENING_BALANCE">OB खाती</option>
+            <option value="NEW_ONLY">फक्त नवीन</option>
+          </select>
+        )}
+
+        {reportType === 'Outstanding' && outstandingSourceFilter === 'OPENING_BALANCE' && (
+          <label className="flex items-center gap-1 text-[10.5px] font-semibold text-white cursor-pointer bg-white/15 border border-white/30 px-1.5 h-6 rounded shrink-0">
+            <input
+              type="checkbox"
+              checked={includeAllOpeningHistory}
+              onChange={(e) => setIncludeAllOpeningHistory(e.target.checked)}
+              className="w-3 h-3 accent-white rounded cursor-pointer"
+            />
+            <span>बंदसह</span>
+          </label>
+        )}
+
+        {reportType === 'MigratedFD' && (
+          <>
+            <label className="flex items-center gap-1 text-[10.5px] font-semibold text-white cursor-pointer bg-white/15 border border-white/30 px-1.5 h-6 rounded shrink-0">
+              <input
+                type="checkbox"
+                checked={migratedUseAsOfDate}
+                onChange={(e) => setMigratedUseAsOfDate(e.target.checked)}
+                className="w-3 h-3 accent-white rounded cursor-pointer"
+              />
+              <span>तारीख</span>
+            </label>
+            {migratedUseAsOfDate && (
+              <>
+                <div className="flex items-center bg-white/95 rounded h-6 px-1 shrink-0">
+                  <CbsDateInput
+                    maxToday
+                    value={asOfDate}
+                    onChange={(e) => setAsOfDate(e.target.value)}
+                    className="h-5 border-0 px-0.5 text-[11px] font-medium bg-transparent text-slate-900 focus:outline-none w-[86px]"
+                  />
+                </div>
+                <label className="flex items-center gap-1 text-[10.5px] font-semibold text-white cursor-pointer bg-white/15 border border-white/30 px-1.5 h-6 rounded shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={migratedOnlyLiveAsOf}
+                    onChange={(e) => setMigratedOnlyLiveAsOf(e.target.checked)}
+                    className="w-3 h-3 accent-white rounded cursor-pointer"
+                  />
+                  <span>शिल्लक</span>
+                </label>
+              </>
+            )}
+          </>
+        )}
+
+        {showDateRange && (
+          <>
+            {reportType === 'RenewedFD' && (
+              <label className="flex items-center gap-1 text-[10.5px] font-semibold text-white cursor-pointer bg-white/15 border border-white/30 px-1.5 h-6 rounded shrink-0">
+                <input
+                  type="checkbox"
+                  checked={renewalAllDates}
+                  onChange={(e) => setRenewalAllDates(e.target.checked)}
+                  className="w-3 h-3 accent-white rounded cursor-pointer"
+                />
+                <span>सर्व</span>
+              </label>
+            )}
+            {reportType === 'MaturityDue' && (
+              <label className="flex items-center gap-1 text-[10.5px] font-semibold text-white cursor-pointer bg-white/15 border border-white/30 px-1.5 h-6 rounded shrink-0">
+                <input
+                  type="checkbox"
+                  checked={includePriorMaturedDue}
+                  onChange={(e) => setIncludePriorMaturedDue(e.target.checked)}
+                  className="w-3 h-3 accent-white rounded cursor-pointer"
+                />
+                <span>मागील देयसह</span>
+              </label>
+            )}
+            {reportType === 'MemberLedger' && (
+              <label className="flex items-center gap-1 text-[10.5px] font-semibold text-white cursor-pointer bg-white/15 border border-white/30 px-1.5 h-6 rounded shrink-0">
+                <input
+                  type="checkbox"
+                  checked={ledgerFullHistory}
+                  onChange={(e) => setLedgerFullHistory(e.target.checked)}
+                  className="w-3 h-3 accent-white rounded cursor-pointer"
+                />
+                <span>संपूर्ण</span>
+              </label>
+            )}
+            <div className="flex items-center gap-1 bg-white/95 text-slate-900 rounded px-1 h-6 shrink-0">
+              <CbsDateInput
+                maxToday
+                value={fromDate}
+                onChange={(e) => setFromDate(e.target.value)}
+                disabled={(reportType === 'MemberLedger' && ledgerFullHistory) || (reportType === 'RenewedFD' && renewalAllDates) || (reportType === 'MaturityDue' && includePriorMaturedDue)}
+                className="h-5 border-0 px-0.5 text-[11px] font-medium bg-transparent focus:outline-none w-[86px]"
+              />
+              <span className="text-[10px] text-slate-500 font-bold">ते</span>
+              <CbsDateInput
+                maxToday
+                value={toDate}
+                onChange={(e) => setToDate(e.target.value)}
+                disabled={reportType === 'RenewedFD' && renewalAllDates}
+                className="h-5 border-0 px-0.5 text-[11px] font-medium bg-transparent focus:outline-none w-[86px]"
+              />
+            </div>
+          </>
+        )}
+
+        {reportType === 'VoucherPassing' && (
+          <select
+            value={voucherPassingStatus}
+            onChange={(e) => setVoucherPassingStatus(e.target.value)}
+            className="h-6 border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 focus:outline-none shrink-0"
+          >
+            <option value="ALL">सर्व स्थिती</option>
+            <option value="Approved">मंजूर</option>
+            <option value="Pending">प्रलंबित</option>
+          </select>
+        )}
+
+        {reportType === 'CustomerSummary' && (
+          <select
+            value={summaryViewMode}
+            onChange={(e) => {
+              const next = e.target.value as 'DualColumn' | 'Detailed';
+              setSummaryViewMode(next);
+              setPdfPaperPreset(next === 'Detailed' ? 'a4-landscape' : 'a4-portrait');
+            }}
+            className="h-6 border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 focus:outline-none shrink-0"
+          >
+            <option value="DualColumn">२-स्तंभी</option>
+            <option value="Detailed">तपशीलवार</option>
+          </select>
+        )}
+
+        <input
+          type="text"
+          value={searchTerm}
+          onChange={(e) => setSearchTerm(e.target.value)}
+          placeholder="शोधा..."
+          className="h-6 w-24 border border-white/40 rounded px-1.5 text-[11px] bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none shrink-0"
+        />
+
+        <select
+          value={signatureTier}
+          onChange={(e) => setSignatureTier(e.target.value as CbsSignatureTier)}
+          className="h-6 border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 focus:outline-none shrink-0"
+        >
+          <option value="3-tier">३-स्तरीय</option>
+          <option value="4-tier">४-स्तरीय</option>
+        </select>
+
+        <select
+          value={pdfPaperPreset}
+          onChange={(e) => setPdfPaperPreset(e.target.value as CbsPaperPreset)}
+          className="h-6 border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 focus:outline-none shrink-0"
+        >
+          <option value="a4-landscape">A4 लँडस्केप</option>
+          <option value="legal-landscape">Legal लँडस्केप</option>
+          <option value="a4-portrait">A4 पोर्ट्रेट</option>
+          <option value="legal-portrait">Legal पोर्ट्रेट</option>
+        </select>
+      </>
+    );
+
+    const pdfExtraRight = (
+      <button
+        type="button"
+        onClick={() => setScreenMode('interactive')}
+        className="h-6 px-2 rounded bg-white/20 hover:bg-white/30 text-white border border-white/35 text-[11px] font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+        title="इंटरअ‍ॅक्टिव्ह यादी (नूतनीकरण व ड्रिलडाऊन) उघडा"
+      >
+        <Table2 size={12} />
+        <span className="hidden xl:inline">इंटरअ‍ॅक्टिव्ह यादी</span>
+      </button>
+    );
+
+    return (
+      <CbsQuestPdfReportViewer
+        title={getReportTitle()}
+        pdfUrl={pdfUrl}
+        filename={pdfFilename}
+        loading={loading || pdfLoading}
+        loadingText={pdfLoading ? 'मुदत ठेव QuestPDF अहवाल तयार होत आहे...' : 'मुदत ठेव अहवाल लोड होत आहे...'}
+        error={pdfError}
+        onView={() => {
+          if (reportType === 'MemberLedger') {
+            fetchLedgerCustomerOptions(branchID, selectedSchemeId);
+            if (selectedCustomerID === -1 || selectedCustomerID > 0) fetchCustomerLedgerData(selectedCustomerID);
+          } else {
+            fetchReportData();
+          }
+          setPdfReloadTick((t) => t + 1);
+        }}
+        onExportExcel={handleExportExcel}
+        hasData={getHasData()}
+        onClose={onClose}
+        toolbarControls={pdfToolbar}
+        extraRightControls={pdfExtraRight}
+      />
     );
   }
 

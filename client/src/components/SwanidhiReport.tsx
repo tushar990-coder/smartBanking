@@ -6,6 +6,16 @@ import { useAuth } from '../context/AuthContext';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
 import { getBusinessDateStr } from '../utils/businessDateUtils';
 import { exportHtmlElementToPdf } from '../utils/daybookPdfExport';
+import toast from 'react-hot-toast';
+import CbsQuestPdfReportViewer from './common/CbsQuestPdfReportViewer';
+import {
+  CbsPaperPreset,
+  UnauthorizedPdfError,
+  buildCleanAddressLine,
+  formatDateDmy,
+  parsePaperPreset,
+  postQuestPdfBlob,
+} from '../utils/cbsPdfReportUtils';
 import {
   Printer,
   FileSpreadsheet,
@@ -84,7 +94,11 @@ const fmtLakh = (n: number | null | undefined) => {
   return (n || 0).toFixed(2);
 };
 
-export default function SwanidhiReport() {
+export interface SwanidhiReportProps {
+  onClose?: () => void;
+}
+
+export default function SwanidhiReport({ onClose }: SwanidhiReportProps = {}) {
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
@@ -103,6 +117,17 @@ export default function SwanidhiReport() {
   const [loading, setLoading] = useState<boolean>(false);
   const [exportingPdf, setExportingPdf] = useState<boolean>(false);
   const [reportData, setReportData] = useState<any>(null);
+  const [paperPreset, setPaperPreset] = useState<CbsPaperPreset>('a4-portrait');
+  const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+  const [pdfFilename, setPdfFilename] = useState<string>('Swanidhi_Rule35.pdf');
+  const [pdfError, setPdfError] = useState<string | null>(null);
+  const pdfUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current);
+    };
+  }, []);
 
   // Mapping & Config State
   const [canEditConfig, setCanEditConfig] = useState<boolean>(isHOUser);
@@ -538,6 +563,195 @@ export default function SwanidhiReport() {
 
   const hasSavingGlVariance = Math.abs(bCap.savingGlVariance || 0) >= 1 && (bCap.savingGlBalance || 0) > 0;
   const hasPigmyGlVariance = Math.abs(bCap.pigmyGlVariance || 0) >= 1 && (bCap.pigmyGlBalance || 0) > 0;
+
+  useEffect(() => {
+    if (activeTab !== 'report' || !reportData) return;
+    let active = true;
+    const renderPdf = async () => {
+      setLoading(true);
+      setPdfError(null);
+      try {
+        const { format, orientation } = parsePaperPreset(paperPreset);
+        const flatInclusions: any[] = [];
+        inclusionRows.forEach((r: any) => {
+          flatInclusions.push({
+            srNo: r.srNo || '',
+            particular: r.particular || '',
+            reference: r.reference || '',
+            amountRupees: Number(r.amountInRupees ?? 0),
+            amountLakhs: Number(r.amountInLakhs ?? 0),
+            isSubItem: false,
+            isBold: true
+          });
+          if (Array.isArray(r.items)) {
+            r.items.forEach((si: any) => {
+              const val = Number(si.balance ?? si.amount ?? 0);
+              flatInclusions.push({
+                srNo: '',
+                particular: si.ledgerName || si.label || '',
+                reference: 'उप-लेजर',
+                amountRupees: val,
+                amountLakhs: Number((val / 100000).toFixed(2)),
+                isSubItem: true,
+                isBold: false
+              });
+            });
+          }
+        });
+
+        const netVal = Number(bCap.netOwnedFunds ?? reportData?.netSwanidhi?.amountInRupees ?? 0);
+        const grossVal = Number(bCap.grossOwnedFunds ?? reportData?.totalA?.amountInRupees ?? 0);
+        const dedVal = Number(bCap.totalDeductions ?? reportData?.totalB?.amountInRupees ?? 0);
+        const maxLim = Number(bCap.maxBorrowingLimit ?? Math.max(0, netVal * selectedMultiplier));
+        const actualLiab = Number(bCap.actualOutsideLiabilities ?? 0);
+        const exp2 = reportData.explanation2Breakdown || reportData.dividendCalc || {};
+
+        const payload = {
+          sansthaName: reportData.sanstha?.sansthaName || 'सहकारी पतसंस्था मर्यादित',
+          addressLine: buildCleanAddressLine(reportData.sanstha),
+          regNo: reportData.sanstha?.registrationNo || '-',
+          regDate: reportData.sanstha?.registrationDate ? formatDateDmy(reportData.sanstha.registrationDate) : '-',
+          branchName: reportData.branchName || 'सर्व शाखा (एकत्रित)',
+          asOnDate: reportData.targetDate || asOnDate,
+          multiplier: Number(selectedMultiplier || 10),
+          inclusionRows: flatInclusions,
+          totalGrossRupees: grossVal,
+          totalGrossLakhs: Number((grossVal / 100000).toFixed(2)),
+          deductionRows: deductionRows.map((d: any) => ({
+            srNo: d.srNo || '१.',
+            particular: d.particular || 'संचित तोटा',
+            reference: d.reference || '',
+            amountRupees: Number(d.amountInRupees ?? 0),
+            amountLakhs: Number(d.amountInLakhs ?? 0),
+            isSubItem: false,
+            isBold: false
+          })),
+          totalDeductionRupees: dedVal,
+          totalDeductionLakhs: Number((dedVal / 100000).toFixed(2)),
+          netSwanidhiRupees: netVal,
+          netSwanidhiLakhs: Number((netVal / 100000).toFixed(2)),
+          maxBorrowingLimitRupees: maxLim,
+          savingBalance: Number(bCap.savingBalance ?? 0),
+          fdBalance: Number(bCap.fdBalance ?? 0),
+          rdBalance: Number(bCap.rdBalance ?? 0),
+          pigmyBalance: Number(bCap.pigmyBalance ?? 0),
+          outsideBankLoans: Number(bCap.outsideBankLoans ?? 0),
+          actualOutsideLiabilities: actualLiab,
+          surplusHeadroom: Number(bCap.surplusHeadroom ?? (maxLim - actualLiab)),
+          isComplied: Boolean(isComplied),
+          complianceStatusText,
+          detailedComplianceNote,
+          certifiedNetProfit: Number(exp2.certifiedNetProfit ?? 0),
+          averageDividendRate: Number(exp2.averageDividendRate ?? 0),
+          estimatedDividendAmount: Number(exp2.estimatedDividendAmount ?? 0),
+          surplusProfitInOwnedFunds: Number(exp2.surplusProfitInOwnedFunds ?? 0),
+          format,
+          orientation
+        };
+
+        const blob = await postQuestPdfBlob('/api/ReportPdf/Swanidhi', payload, user?.token);
+        if (!active) return;
+        if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current);
+        const nextUrl = URL.createObjectURL(blob);
+        pdfUrlRef.current = nextUrl;
+        setPdfUrl(nextUrl);
+        const orientTag = orientation === 'portrait' ? 'Portrait' : 'Landscape';
+        setPdfFilename(`Swanidhi_Rule35_${format}_${orientTag}_${reportData.targetDate || asOnDate}.pdf`);
+      } catch (err: any) {
+        if (!active) return;
+        if (err instanceof UnauthorizedPdfError) {
+          setPdfError(err.message);
+          toast.error(err.message);
+        } else {
+          setPdfError(err?.message || 'स्वनिधी PDF तयार करताना त्रुटी आली.');
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+    renderPdf();
+    return () => { active = false; };
+  }, [activeTab, reportData, paperPreset, selectedMultiplier]);
+
+  if (activeTab === 'report') {
+    const pdfToolbar = (
+      <>
+        <select
+          value={selectedBranchId}
+          disabled={!isHOUser}
+          onChange={(e) => handleBranchChange(e.target.value)}
+          className="h-6 border border-white/40 rounded px-1.5 text-[11px] font-medium bg-white text-slate-900 focus:outline-none w-28 disabled:bg-slate-100 disabled:text-slate-600 shrink-0"
+        >
+          {isHOUser && <option value="all">सर्व शाखा</option>}
+          {(isHOUser || !lockedBranchId ? branches : branches.filter((b: any) => Number(b.branchID) === Number(lockedBranchId))).map((b: any) => (
+            <option key={b.branchID} value={String(b.branchID)}>
+              {b.branchName}
+            </option>
+          ))}
+        </select>
+
+        <div className="flex items-center gap-1 bg-white/95 text-slate-900 rounded px-1 h-6 shrink-0">
+          <CbsDateInput
+            maxToday
+            value={asOnDate}
+            onChange={(e) => setAsOnDate(e.target.value)}
+            className="h-5 border-0 px-0.5 text-[11px] font-medium bg-transparent focus:outline-none w-[92px]"
+          />
+        </div>
+
+        <select
+          value={String(selectedMultiplier)}
+          onChange={(e) => {
+            const m = Number(e.target.value) || 10;
+            setSelectedMultiplier(m);
+            fetchReport(asOnDate, m, selectedBranchId);
+          }}
+          className="h-6 border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 focus:outline-none shrink-0"
+          title="उचल मर्यादा गुणक"
+        >
+          <option value="8">८ पट</option>
+          <option value="10">१० पट</option>
+          <option value="12">१२ पट</option>
+        </select>
+
+        <select
+          value={paperPreset}
+          onChange={(e) => setPaperPreset(e.target.value as CbsPaperPreset)}
+          className="h-6 border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 focus:outline-none shrink-0"
+        >
+          <option value="a4-portrait">A4 पोर्ट्रेट</option>
+          <option value="legal-portrait">Legal पोर्ट्रेट</option>
+          <option value="a4-landscape">A4 लँडस्केप</option>
+          <option value="legal-landscape">Legal लँडस्केप</option>
+        </select>
+      </>
+    );
+
+    return (
+      <CbsQuestPdfReportViewer
+        title="स्वनिधी अहवाल (नियम ३५)"
+        pdfUrl={pdfUrl}
+        filename={pdfFilename}
+        loading={loading}
+        loadingText="स्वनिधी QuestPDF तयार होत आहे..."
+        error={pdfError}
+        onView={() => fetchReport(asOnDate, selectedMultiplier, selectedBranchId)}
+        onExportExcel={handleExportExcel}
+        hasData={Boolean(reportData)}
+        onClose={onClose}
+        toolbarControls={pdfToolbar}
+        extraRightControls={
+          <button
+            type="button"
+            onClick={() => setActiveTab('mapping')}
+            className="h-6 px-2 rounded bg-white/20 hover:bg-white/30 text-white border border-white/40 text-[11px] font-semibold cursor-pointer shrink-0"
+          >
+            मॅपिंग / सेटिंग्ज
+          </button>
+        }
+      />
+    );
+  }
 
   return (
     <div className="p-2 sm:p-3 max-w-7xl mx-auto min-h-screen flex flex-col bg-slate-50 text-[11px] font-sans print:p-0 print:bg-white">

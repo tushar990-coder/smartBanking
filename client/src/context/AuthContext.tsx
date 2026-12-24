@@ -24,6 +24,26 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+const isStandaloneReportTab = (): boolean => {
+  try {
+    return (
+      typeof window !== 'undefined' &&
+      (new URLSearchParams(window.location.search).get('standalone') === '1' ||
+        sessionStorage.getItem('cbs_standalone_report_tab') === '1')
+    );
+  } catch {
+    return false;
+  }
+};
+
+const broadcastSessionMessage = (payload: Record<string, unknown>) => {
+  try {
+    const channel = new BroadcastChannel('smart_banking_session_sync');
+    channel.postMessage(payload);
+    channel.close();
+  } catch (_) {}
+};
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<AuthUser | null>(() => {
     initializeAuthSessionOnBoot();
@@ -39,6 +59,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUser(userData);
     setStoredAuthUser(userData, true);
     prewarmMasterDataCache();
+    broadcastSessionMessage({ type: 'SESSION_UPDATED', user: userData });
   };
 
   const logout = () => {
@@ -48,11 +69,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       window.history.replaceState(null, '', '/');
     } catch (_) {}
-    try {
-      const channel = new BroadcastChannel('smart_banking_session_sync');
-      channel.postMessage({ type: 'LOGOUT' });
-      channel.close();
-    } catch (_) {}
+    broadcastSessionMessage({ type: 'LOGOUT' });
   };
 
   const switchBranch = async (branchID: number, branchName: string): Promise<boolean> => {
@@ -88,6 +105,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setStoredAuthUser(updatedUser, false);
       invalidateApiCache('/api/');
       prewarmMasterDataCache();
+      broadcastSessionMessage({ type: 'SESSION_UPDATED', user: updatedUser });
       try {
         window.dispatchEvent(new CustomEvent('globalBranchChange', { detail: { branchId: branchID.toString() } }));
       } catch (_) {}
@@ -145,7 +163,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       channel = new BroadcastChannel('smart_banking_session_sync');
       channel.onmessage = (event) => {
         if (!event?.data) return;
+        if (event.data.type === 'SESSION_UPDATED' && event.data.user?.token) {
+          setStoredAuthUser(event.data.user, false);
+          invalidateApiCache('/api/');
+          setUser(event.data.user);
+          return;
+        }
         if (event.data.type === 'LOGOUT') {
+          // Keep standalone report tabs open even when the main tab logs out
+          if (isStandaloneReportTab()) {
+            return;
+          }
           clearStoredAuthSession(false);
           invalidateApiCache('/api/');
           setUser(null);

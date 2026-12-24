@@ -11,7 +11,12 @@ import {
   AlertTriangle,
   ChevronRight,
   Calendar,
-  FileBarChart2
+  FileBarChart2,
+  Download,
+  FileText,
+  Table2,
+  ExternalLink,
+  X
 } from 'lucide-react';
 import CbsReportLayout, { formatDisplayDate, CbsPaperSize, CbsSignatureTier } from './common/CbsReportLayout';
 import CbsDateInput from './common/CbsDateInput';
@@ -19,6 +24,13 @@ import BalanceSheet from './BalanceSheet';
 import { useAuth } from '../context/AuthContext';
 import { getEffectiveBranchId, isHeadOfficeUser } from '../utils/branchAccess';
 import { getCachedMasterData } from '../utils/apiCache';
+import { openAuthenticatedChildTab } from '../utils/authStorage';
+import { CbsPaperPreset, isStandaloneReportMode, postQuestPdfBlob } from '../utils/cbsPdfReportUtils';
+import {
+  buildObSummaryTabularPayload,
+  buildObBalanceSheetPdfPayload,
+  buildObModuleTabularPayload
+} from '../utils/openingBalanceReportsPdfBuilder';
 
 type ModuleKey =
   | 'summary'
@@ -174,28 +186,82 @@ const getDayBeforeIso = (isoDate?: string | null): string => {
   return dt.toISOString().split('T')[0];
 };
 
-const OpeningBalanceReportsMaster: React.FC = () => {
+interface OpeningBalanceReportsMasterProps {
+  onClose?: () => void;
+}
+
+const VALID_MODULES = new Set<string>(MODULE_META.map((m) => m.key));
+const VALID_PAPERS = new Set<string>(['a4-landscape', 'legal-landscape', 'a4-portrait', 'legal-portrait']);
+
+const OpeningBalanceReportsMaster: React.FC<OpeningBalanceReportsMasterProps> = ({ onClose }) => {
   const { user, globalBranchId } = useAuth();
+  const isStandalone = isStandaloneReportMode();
   const isHOUser = isHeadOfficeUser(user);
   const effectiveBranch = getEffectiveBranchId(user, globalBranchId);
   const initialBranchId = typeof effectiveBranch === 'number' && effectiveBranch > 0
     ? effectiveBranch
     : (isHOUser ? 0 : (user?.branchID || 1));
 
-  // Default to empty ('') — NO heavy report loads until user explicitly selects a report from dropdown
-  const [activeModule, setActiveModule] = useState<SelectedReportKey>('');
-  const [branchId, setBranchId] = useState<number>(initialBranchId);
-  const [financialYearId, setFinancialYearId] = useState<number>(0);
-  const [asOfDate, setAsOfDate] = useState<string>('');
+  // Read initial query parameters when opened in a dedicated standalone report tab
+  const urlInit = useMemo(() => {
+    try {
+      const p = new URLSearchParams(window.location.search);
+      const rawMod = (p.get('module') || '').trim();
+      const rawBranch = parseInt(p.get('branchId') || '', 10);
+      const rawFy = parseInt(p.get('fyId') || '', 10);
+      const rawPaper = (p.get('paper') || '').trim();
+      const rawSig = (p.get('sig') || '').trim();
+      return {
+        module: (VALID_MODULES.has(rawMod) ? rawMod : '') as SelectedReportKey,
+        branchId: !Number.isNaN(rawBranch) && rawBranch >= 0 ? rawBranch : null,
+        fyId: !Number.isNaN(rawFy) && rawFy > 0 ? rawFy : null,
+        asOfDate: (p.get('asOfDate') || '').trim(),
+        paper: (VALID_PAPERS.has(rawPaper) ? rawPaper : 'a4-landscape') as CbsPaperPreset,
+        sig: (rawSig === '4-tier' ? '4-tier' : '3-tier') as CbsSignatureTier,
+        status: (p.get('status') || 'ALL').trim() || 'ALL'
+      };
+    } catch {
+      return {
+        module: '' as SelectedReportKey,
+        branchId: null,
+        fyId: null,
+        asOfDate: '',
+        paper: 'a4-landscape' as CbsPaperPreset,
+        sig: '3-tier' as CbsSignatureTier,
+        status: 'ALL'
+      };
+    }
+  }, []);
+
+  // Default to empty ('') inside workspace — opens immediately when launched in a standalone tab with ?module=...
+  const [activeModule, setActiveModule] = useState<SelectedReportKey>(() => (isStandalone ? urlInit.module : ''));
+  const [branchId, setBranchId] = useState<number>(() => (isStandalone && urlInit.branchId !== null && (isHOUser || urlInit.branchId === initialBranchId) ? urlInit.branchId : initialBranchId));
+  const [financialYearId, setFinancialYearId] = useState<number>(() => (isStandalone && urlInit.fyId ? urlInit.fyId : 0));
+  const [asOfDate, setAsOfDate] = useState<string>(() => (isStandalone ? urlInit.asOfDate : ''));
   const [metaCutoffDate, setMetaCutoffDate] = useState<string>('');
   const [financialYears, setFinancialYears] = useState<FinancialYearItem[]>([]);
   const [metaLoaded, setMetaLoaded] = useState<boolean>(false);
   const [selectedFilterId, setSelectedFilterId] = useState<number>(0);
   const [selectedAgentId, setSelectedAgentId] = useState<number>(0);
-  const [statusFilter, setStatusFilter] = useState<string>('ALL');
+  const [statusFilter, setStatusFilter] = useState<string>(() => (isStandalone ? urlInit.status : 'ALL'));
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [paperSize] = useState<CbsPaperSize>('a4-landscape');
-  const [signatureTier, setSignatureTier] = useState<CbsSignatureTier>('3-tier');
+  const [paperPreset, setPaperPreset] = useState<CbsPaperPreset>(() => (isStandalone ? urlInit.paper : 'a4-landscape'));
+  const [viewMode, setViewMode] = useState<'pdf' | 'interactive'>('pdf');
+  const [signatureTier, setSignatureTier] = useState<CbsSignatureTier>(() => (isStandalone ? urlInit.sig : '3-tier'));
+
+  const [bsData, setBsData] = useState<any>(null);
+  const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+  const [pdfLoading, setPdfLoading] = useState<boolean>(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+  const pdfUrlRef = useRef<string | null>(null);
+  const bsCacheRef = useRef<Record<string, any>>({});
+
+  useEffect(() => {
+    return () => {
+      if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current);
+    };
+  }, []);
 
   const [branches, setBranches] = useState<any[]>(() => {
     const cached = getCachedMasterData<any[]>('/api/Branches');
@@ -232,7 +298,7 @@ const OpeningBalanceReportsMaster: React.FC = () => {
       if (cancelled) return;
       if (metaRes.data) {
         setFinancialYears(Array.isArray(metaRes.data.financialYears) ? metaRes.data.financialYears : []);
-        if (metaRes.data.financialYearId > 0) {
+        if (metaRes.data.financialYearId > 0 && !(isStandalone && urlInit.fyId)) {
           setFinancialYearId(metaRes.data.financialYearId);
         }
         if (metaRes.data.effectiveCutoffDate) {
@@ -325,26 +391,62 @@ const OpeningBalanceReportsMaster: React.FC = () => {
     }
   }, [branchId, financialYearId, asOfDate, selectedFilterId, selectedAgentId, statusFilter]);
 
+  const fetchBalanceSheetOpening = useCallback(async (forceRefresh = false): Promise<any | null> => {
+    const cacheKey = `${branchId}|${financialYearId}|${asOfDate}`;
+    if (!forceRefresh && bsCacheRef.current[cacheKey]) {
+      const cached = bsCacheRef.current[cacheKey];
+      setBsData(cached);
+      return cached;
+    }
+
+    const seq = ++requestSeqRef.current;
+    setLoading(true);
+    try {
+      const params: Record<string, any> = { openingOnly: true };
+      if (branchId > 0) params.branchId = branchId;
+      if (financialYearId > 0) params.financialYearId = financialYearId;
+      if (asOfDate) params.toDate = asOfDate;
+
+      const res = await axios.get('/api/Reports/BalanceSheet', { params });
+      bsCacheRef.current[cacheKey] = res.data;
+      if (seq === requestSeqRef.current) {
+        setBsData(res.data);
+      }
+      return res.data;
+    } catch (err: any) {
+      if (seq === requestSeqRef.current) {
+        toast.error(err?.response?.data?.message || 'आरंभिक ताळेबंद पत्रक लोड करताना त्रुटी आली.');
+        setBsData(null);
+      }
+      return null;
+    } finally {
+      if (seq === requestSeqRef.current) setLoading(false);
+    }
+  }, [branchId, financialYearId, asOfDate]);
+
   // Trigger report load ONLY when user has selected a report AND lightweight meta has resolved
   useEffect(() => {
     if (!metaLoaded) return;
     if (!activeModule) {
       setModuleData(null);
+      setBsData(null);
       setLoading(false);
       return;
     }
     if (activeModule === 'summary') {
       setModuleData(null);
+      setBsData(null);
       fetchSummary(false);
       return;
     }
     if (activeModule === 'balance-sheet') {
       setModuleData(null);
-      setLoading(false);
+      fetchBalanceSheetOpening(bsRefreshToken > 0);
       return;
     }
+    setBsData(null);
     fetchModuleReport(activeModule, false);
-  }, [metaLoaded, activeModule, branchId, financialYearId, asOfDate, selectedFilterId, selectedAgentId, statusFilter, fetchSummary, fetchModuleReport]);
+  }, [metaLoaded, activeModule, branchId, financialYearId, asOfDate, selectedFilterId, selectedAgentId, statusFilter, bsRefreshToken, fetchSummary, fetchModuleReport, fetchBalanceSheetOpening]);
 
   const handleModuleSwitch = (next: SelectedReportKey, initialStatus = 'ALL') => {
     setActiveModule(next);
@@ -352,15 +454,22 @@ const OpeningBalanceReportsMaster: React.FC = () => {
     setSelectedAgentId(0);
     setStatusFilter(initialStatus);
     setSearchTerm('');
+    setPdfError(null);
     if (!next || next === 'balance-sheet') {
       setModuleData(null);
+    }
+    if (next !== 'balance-sheet') {
+      setBsData(null);
     }
   };
 
   const handleRefreshCurrent = () => {
     if (!activeModule) return;
     if (activeModule === 'balance-sheet') {
+      const cacheKey = `${branchId}|${financialYearId}|${asOfDate}`;
+      delete bsCacheRef.current[cacheKey];
       setBsRefreshToken((prev) => prev + 1);
+      fetchBalanceSheetOpening(true);
       return;
     }
     if (activeModule === 'summary') {
@@ -1186,6 +1295,64 @@ const OpeningBalanceReportsMaster: React.FC = () => {
     const todayTag = new Date().toISOString().split('T')[0];
     const cutoffIso = activeCutoffDateStr || todayTag;
     const fileDateTag = activeCutoffDateStr ? `AsOn_${activeCutoffDateStr}` : todayTag;
+    if (activeModule === 'balance-sheet') {
+      if (!bsData) {
+        toast.error('एक्सपोर्ट करण्यासाठी ताळेबंद डेटा उपलब्ध नाही.');
+        return;
+      }
+      const flattenBs = (nodes: any[]): { name: string; amount: number }[] => {
+        const out: { name: string; amount: number }[] = [];
+        for (const g of nodes || []) {
+          const gPrefix = g.displayOrder && g.displayOrder > 0 ? `${g.displayOrder} - ` : g.code ? `${g.code} - ` : '';
+          out.push({ name: `${gPrefix}${g.name}`, amount: Number(g.amount || 0) });
+          for (const c of g.children || []) {
+            const cPrefix = c.isGroup ? (c.displayOrder > 0 ? `${c.displayOrder} - ` : '') : `${c.code || c.id} - `;
+            out.push({ name: `   ${cPrefix}${c.name}`, amount: Number(c.amount || 0) });
+          }
+        }
+        return out;
+      };
+      const liabFlat = flattenBs(bsData.liabilities || []);
+      const assetFlat = flattenBs(bsData.assets || []);
+      const sansthaTitle = sansthaDetail?.sansthaName || 'सहकारी पतसंस्था मर्यादित';
+      const bsRows: any[] = [
+        [`${sansthaTitle} — आरंभिक शिल्लक ताळेबंद पत्रक (Opening Balance Sheet)`],
+        [`शाखा: ${activeBranchName} | दिनांक ${formatDisplayDate(cutoffIso)} अखेर${activeFyCode ? ` | आर्थिक वर्ष: ${activeFyCode}` : ''}`],
+        [],
+        ['देयता बाजू / भांडवल व देणी (Liabilities)', 'आरंभिक शिल्लक (₹)', '', 'जिंदगी बाजू / मालमत्ता व येणी (Assets)', 'आरंभिक शिल्लक (₹)']
+      ];
+      const maxBsRows = Math.max(liabFlat.length, assetFlat.length);
+      for (let i = 0; i < maxBsRows; i++) {
+        bsRows.push([
+          liabFlat[i]?.name || '',
+          liabFlat[i] ? liabFlat[i].amount : '',
+          '',
+          assetFlat[i]?.name || '',
+          assetFlat[i] ? assetFlat[i].amount : ''
+        ]);
+      }
+      const totLiab = Number(bsData.totalLiabilities || 0);
+      const totAsset = Number(bsData.totalAssets || 0);
+      const bsDiff = Math.abs(totLiab - totAsset);
+      if (bsDiff >= 0.01) {
+        bsRows.push([
+          totAsset > totLiab ? 'आरंभिक शिल्लक तफावत (Difference in Opening Balances)' : '',
+          totAsset > totLiab ? Number(bsDiff.toFixed(2)) : '',
+          '',
+          totLiab > totAsset ? 'आरंभिक शिल्लक तफावत (Difference in Opening Balances)' : '',
+          totLiab > totAsset ? Number(bsDiff.toFixed(2)) : ''
+        ]);
+      }
+      bsRows.push([]);
+      bsRows.push(['एकूण देयता (Total Liabilities)', totLiab, '', 'एकूण मालमत्ता (Total Assets)', totAsset]);
+      const ws = XLSX.utils.aoa_to_sheet(bsRows);
+      ws['!cols'] = [{ wch: 46 }, { wch: 18 }, { wch: 3 }, { wch: 46 }, { wch: 18 }];
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Opening_Balance_Sheet');
+      XLSX.writeFile(wb, `Opening_Balance_Sheet_${fileDateTag}.xlsx`);
+      return;
+    }
+
     if (activeModule === 'summary') {
       if (!summaryData?.modules?.length) {
         toast.error('एक्सपोर्ट करण्यासाठी डेटा उपलब्ध नाही.');
@@ -3038,26 +3205,212 @@ const OpeningBalanceReportsMaster: React.FC = () => {
 
   const hasData = activeModule === 'summary'
     ? Boolean(summaryData?.modules?.length)
+    : activeModule === 'balance-sheet'
+    ? Boolean(bsData)
     : (activeModule !== '' && filteredRows.length > 0);
 
+  const normalizedSigTier: '3-tier' | '4-tier' = signatureTier === '4-tier' ? '4-tier' : '3-tier';
+
+  const generateActiveQuestPdf = useCallback(async () => {
+    if (!activeModule || viewMode !== 'pdf') return;
+    if (loading) return;
+
+    let endpoint = '/api/ReportPdf/TabularReport';
+    let payload: any = null;
+
+    if (activeModule === 'summary') {
+      if (!summaryData?.modules?.length) {
+        setPdfUrl(null);
+        return;
+      }
+      payload = buildObSummaryTabularPayload({
+        sansthaDetail,
+        branchName: activeBranchName,
+        fyCode: activeFyCode,
+        cutoffDisplay: activeCutoffDisplay,
+        signatureTier: normalizedSigTier,
+        paperPreset,
+        summaryData
+      });
+    } else if (activeModule === 'balance-sheet') {
+      if (!bsData) {
+        setPdfUrl(null);
+        return;
+      }
+      endpoint = '/api/ReportPdf/BalanceSheet';
+      payload = buildObBalanceSheetPdfPayload({
+        sansthaDetail,
+        branchName: activeBranchName,
+        fyCode: activeFyCode,
+        toDateIso: activeCutoffDateStr,
+        signatureTier: normalizedSigTier,
+        paperPreset,
+        reportData: bsData
+      });
+    } else {
+      if (!moduleData) {
+        setPdfUrl(null);
+        return;
+      }
+      const isFiltered =
+        Boolean(selectedFilterId) ||
+        Boolean(searchTerm.trim()) ||
+        (activeModule === 'pigmy' && selectedAgentId !== 0) ||
+        (statusFilter !== 'ALL' && statusFilter !== '');
+      payload = buildObModuleTabularPayload({
+        moduleKey: activeModule,
+        titleMr: moduleData.titleMr || activeMeta?.shortMr || 'आरंभिक शिल्लक अहवाल',
+        sansthaDetail,
+        branchName: activeBranchName,
+        fyCode: activeFyCode,
+        cutoffDisplay: activeCutoffDisplay,
+        filterLabel: moduleData.filterLabel,
+        filterValue: selectedFilterOptionName || undefined,
+        agentValue: selectedAgentOptionName || undefined,
+        statusFilter,
+        signatureTier: normalizedSigTier,
+        paperPreset,
+        rows: filteredRows,
+        totals: moduleData.totals,
+        isFiltered
+      });
+    }
+
+    setPdfLoading(true);
+    setPdfError(null);
+    try {
+      const blob = await postQuestPdfBlob(endpoint, payload, user?.token);
+      const nextUrl = URL.createObjectURL(blob);
+      if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current);
+      pdfUrlRef.current = nextUrl;
+      setPdfUrl(nextUrl);
+    } catch (err: any) {
+      console.error('Opening Balance QuestPDF generation failed:', err);
+      setPdfError(err?.message || 'QuestPDF आरंभिक शिल्लक अहवाल तयार करताना त्रुटी आली.');
+    } finally {
+      setPdfLoading(false);
+    }
+  }, [
+    activeModule,
+    viewMode,
+    loading,
+    summaryData,
+    bsData,
+    moduleData,
+    filteredRows,
+    sansthaDetail,
+    activeBranchName,
+    activeFyCode,
+    activeCutoffDisplay,
+    activeCutoffDateStr,
+    normalizedSigTier,
+    paperPreset,
+    selectedFilterId,
+    selectedAgentId,
+    selectedFilterOptionName,
+    selectedAgentOptionName,
+    statusFilter,
+    searchTerm,
+    activeMeta?.shortMr,
+    user?.token
+  ]);
+
+  useEffect(() => {
+    if (!activeModule || viewMode !== 'pdf' || loading) return;
+    const t = setTimeout(() => {
+      generateActiveQuestPdf();
+    }, 250);
+    return () => clearTimeout(t);
+  }, [activeModule, viewMode, loading, generateActiveQuestPdf]);
+
+  const handleDownloadPdf = () => {
+    if (!pdfUrl || !activeModule) return;
+    const tag = activeCutoffDateStr ? `AsOn_${activeCutoffDateStr}` : new Date().toISOString().split('T')[0];
+    const a = document.createElement('a');
+    a.href = pdfUrl;
+    a.download = `OpeningBalance_${activeModule}_${tag}.pdf`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  };
+
+  useEffect(() => {
+    if (!isStandalone) return;
+    const label = activeMeta?.shortMr || 'आरंभिक शिल्लक अहवाल';
+    document.title = `${label} | SMART BANKING`;
+  }, [isStandalone, activeMeta?.shortMr]);
+
+  const openReportInNewTab = useCallback((modKey: ModuleKey, extraStatus?: string) => {
+    const qp = new URLSearchParams();
+    qp.set('tab', 'opening-balance-report-view');
+    qp.set('module', modKey);
+    qp.set('branchId', String(branchId));
+    if (financialYearId > 0) qp.set('fyId', String(financialYearId));
+    if (asOfDate) qp.set('asOfDate', asOfDate);
+    qp.set('paper', paperPreset);
+    qp.set('sig', signatureTier);
+    if (extraStatus && extraStatus !== 'ALL') qp.set('status', extraStatus);
+    qp.set('standalone', '1');
+
+    const childWin = openAuthenticatedChildTab(`/?${qp.toString()}`);
+    if (!childWin) {
+      // Fallback inline if browser popup blocker blocks new tab
+      handleModuleSwitch(modKey, extraStatus || 'ALL');
+    }
+  }, [branchId, financialYearId, asOfDate, paperPreset, signatureTier]);
+
+  const handleCloseStandalone = () => {
+    if (isStandalone) {
+      window.close();
+      setTimeout(() => {
+        if (!window.closed) onClose?.();
+      }, 150);
+      return;
+    }
+    onClose?.();
+  };
+
+  const handleDropdownChange = (val: SelectedReportKey) => {
+    if (!val) {
+      handleModuleSwitch('');
+      return;
+    }
+    if (!isStandalone) {
+      openReportInNewTab(val);
+      return;
+    }
+    handleModuleSwitch(val);
+  };
+
   return (
-    <div className="space-y-2">
-      {/* Sleek Single-Row Report Selector & Filter Toolbar (Hidden on Print) */}
-      <div className="bg-white/95 border border-amber-200/90 border-b-2 border-b-[#B44814] rounded-xl px-3 py-2 shadow-2xs no-print">
-        <div className="flex flex-wrap items-center gap-2 text-xs">
+    <div className={isStandalone ? 'flex flex-col h-screen w-full overflow-hidden bg-gray-200' : 'space-y-2'}>
+      {/* Report Selector & Filter Toolbar (Themed gradient in standalone tab, soft warm card in workspace) */}
+      <div
+        style={isStandalone ? { background: 'var(--cbs-brand-gradient)' } : undefined}
+        className={
+          isStandalone
+            ? 'px-2.5 py-1.5 text-white shadow-md shrink-0 z-10 no-print'
+            : 'bg-white/95 border border-amber-200/90 border-b-2 border-b-[#B44814] rounded-xl px-3 py-2 shadow-2xs no-print'
+        }
+      >
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
           {/* Primary Report Type Dropdown */}
-          <div className="flex items-center gap-1.5 bg-[#FFF8F1] border-2 border-[#B44814]/70 rounded-lg px-2 py-1 shadow-2xs">
-            <FileBarChart2 size={14} className="text-[#7C2418] shrink-0" />
-            <label htmlFor="ob-report-select" className="text-[11px] font-extrabold text-[#5A1A14] whitespace-nowrap">
-              अहवाल प्रकार:
+          <div className={
+            isStandalone
+              ? 'flex items-center gap-1 bg-white text-slate-900 border border-white/60 rounded px-1.5 py-0.5 shadow-2xs'
+              : 'flex items-center gap-1.5 bg-[#FFF8F1] border-2 border-[#B44814]/70 rounded-lg px-2 py-1 shadow-2xs'
+          }>
+            <FileBarChart2 size={13} className="text-[#7C2418] shrink-0" />
+            <label htmlFor="ob-report-select" className="text-[10.5px] font-extrabold text-[#5A1A14] whitespace-nowrap">
+              अहवाल:
             </label>
             <select
               id="ob-report-select"
               value={activeModule}
-              onChange={(e) => handleModuleSwitch(e.target.value as SelectedReportKey)}
-              className="h-6 text-[11.5px] border-none bg-transparent focus:ring-0 p-0 pr-5 text-[#4A1410] font-bold cursor-pointer min-w-[235px] sm:min-w-[290px]"
+              onChange={(e) => handleDropdownChange(e.target.value as SelectedReportKey)}
+              className="h-5 text-[11px] border-none bg-transparent focus:ring-0 p-0 pr-4 text-[#4A1410] font-bold cursor-pointer min-w-[200px] sm:min-w-[250px]"
             >
-              <option value="">-- आरंभिक शिल्लक अहवाल निवडा --</option>
+              <option value="">-- आरंभिक शिल्लक अहवाल निवडा (New Tab) --</option>
               {MODULE_META.map((m) => (
                 <option key={m.key} value={m.key}>
                   {m.dropdownLabel}
@@ -3068,14 +3421,14 @@ const OpeningBalanceReportsMaster: React.FC = () => {
 
           {/* Branch Selector */}
           {branches.length > 0 && (
-            <div className="flex items-center gap-1 bg-slate-50 border border-slate-300 rounded-md px-2 py-1">
+            <div className={isStandalone ? 'flex items-center gap-1 bg-white text-slate-900 border border-white/60 rounded px-1.5 py-0.5' : 'flex items-center gap-1 bg-slate-50 border border-slate-300 rounded-md px-2 py-1'}>
               <Building2 size={12} className="text-slate-500 shrink-0" />
               <label className="text-[10.5px] text-slate-600 font-semibold whitespace-nowrap">शाखा:</label>
               <select
                 value={branchId}
                 onChange={(e) => setBranchId(parseInt(e.target.value, 10))}
                 disabled={!isHOUser}
-                className="h-5 text-[11px] border-none bg-transparent focus:ring-0 p-0 text-slate-800 font-semibold cursor-pointer max-w-[150px] disabled:text-slate-500"
+                className="h-5 text-[11px] border-none bg-transparent focus:ring-0 p-0 text-slate-800 font-semibold cursor-pointer max-w-[140px] disabled:text-slate-500"
               >
                 {isHOUser && <option value={0}>सर्व शाखा (All)</option>}
                 {(isHOUser ? branches : branches.filter((b) => Number(b.branchID) === (user?.branchID || branchId))).map((b) => (
@@ -3087,9 +3440,9 @@ const OpeningBalanceReportsMaster: React.FC = () => {
 
           {/* Financial Year Selector */}
           {financialYears.length > 0 && (
-            <div className="flex items-center gap-1 bg-slate-50 border border-slate-300 rounded-md px-2 py-1">
+            <div className={isStandalone ? 'flex items-center gap-1 bg-white text-slate-900 border border-white/60 rounded px-1.5 py-0.5' : 'flex items-center gap-1 bg-slate-50 border border-slate-300 rounded-md px-2 py-1'}>
               <Calendar size={12} className="text-slate-500 shrink-0" />
-              <label className="text-[10.5px] text-slate-600 font-semibold whitespace-nowrap">आर्थिक वर्ष:</label>
+              <label className="text-[10.5px] text-slate-600 font-semibold whitespace-nowrap">आ.व.:</label>
               <select
                 value={financialYearId}
                 onChange={(e) => {
@@ -3227,7 +3580,22 @@ const OpeningBalanceReportsMaster: React.FC = () => {
           )}
 
           {/* Right-side compact utility actions */}
-          <div className="flex items-center gap-1.5 ml-auto">
+          <div className="flex items-center gap-1.5 ml-auto flex-wrap">
+            {/* Paper Preset (QuestPDF) */}
+            {activeModule && (
+              <select
+                value={paperPreset}
+                onChange={(e) => setPaperPreset(e.target.value as CbsPaperPreset)}
+                className="h-7 bg-slate-50 border border-slate-300 rounded-md px-1.5 text-[11px] font-semibold text-slate-800 cursor-pointer"
+                title="QuestPDF कागद आकार"
+              >
+                <option value="a4-landscape">A4 आडवे</option>
+                <option value="legal-landscape">Legal आडवे</option>
+                <option value="a4-portrait">A4 उभे</option>
+                <option value="legal-portrait">Legal उभे</option>
+              </select>
+            )}
+
             {/* Signature Tier */}
             <div className="flex items-center gap-1 bg-slate-50 border border-slate-300 rounded-md px-2 py-1">
               <label className="text-[10.5px] text-slate-600 font-semibold whitespace-nowrap">स्वाक्षरी:</label>
@@ -3240,6 +3608,51 @@ const OpeningBalanceReportsMaster: React.FC = () => {
                 <option value="4-tier">४-स्तरीय</option>
               </select>
             </div>
+
+            {/* PDF / Interactive Toggle */}
+            {activeModule && (
+              <button
+                type="button"
+                onClick={() => setViewMode((m) => (m === 'pdf' ? 'interactive' : 'pdf'))}
+                className={`h-7 px-2.5 rounded-md text-[11px] font-bold border flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                  viewMode === 'pdf'
+                    ? 'bg-amber-50 hover:bg-amber-100 text-[#7C2418] border-amber-300'
+                    : 'bg-[#7C2418] hover:bg-[#5A1A14] text-white border-[#7C2418]'
+                }`}
+                title={viewMode === 'pdf' ? 'ड्रिल-डाउन, GL फिल्टर व ऑडिट बटणांसाठी इंटरअ‍ॅक्टिव्ह यादी' : 'QuestPDF प्रिंट प्रिव्ह्यू पहा'}
+              >
+                {viewMode === 'pdf' ? <Table2 size={12} /> : <FileText size={12} />}
+                <span>{viewMode === 'pdf' ? 'इंटरअ‍ॅक्टिव्ह यादी' : 'PDF पहा'}</span>
+              </button>
+            )}
+
+            {/* Current Report Excel */}
+            {activeModule && viewMode === 'pdf' && (
+              <button
+                type="button"
+                onClick={handleExportCurrentExcel}
+                disabled={!hasData || loading}
+                className="h-7 bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 rounded-md text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-45 whitespace-nowrap"
+                title="सध्याचा अहवाल Excel मध्ये डाउनलोड करा"
+              >
+                <FileSpreadsheet size={12} />
+                <span>एक्सेल</span>
+              </button>
+            )}
+
+            {/* QuestPDF Download */}
+            {activeModule && viewMode === 'pdf' && (
+              <button
+                type="button"
+                onClick={handleDownloadPdf}
+                disabled={!pdfUrl || loading || pdfLoading}
+                className="h-7 bg-[#7C2418] hover:bg-[#5A1A14] text-white px-2.5 rounded-md text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-45 whitespace-nowrap"
+                title="QuestPDF डाउनलोड करा"
+              >
+                <Download size={12} />
+                <span>PDF डाउनलोड</span>
+              </button>
+            )}
 
             {/* Multi-Sheet All Modules Excel Export */}
             <button
@@ -3257,67 +3670,161 @@ const OpeningBalanceReportsMaster: React.FC = () => {
             <button
               type="button"
               onClick={handleRefreshCurrent}
-              disabled={loading || !activeModule}
-              className="h-7 bg-slate-100 hover:bg-slate-200 text-slate-700 px-2 rounded-md border border-slate-300 flex items-center cursor-pointer disabled:opacity-40"
+              disabled={loading || pdfLoading || !activeModule}
+              className={
+                isStandalone
+                  ? 'h-6 w-6 rounded bg-white/20 hover:bg-white/30 text-white border border-white/40 flex items-center justify-center cursor-pointer disabled:opacity-40'
+                  : 'h-7 bg-slate-100 hover:bg-slate-200 text-slate-700 px-2 rounded-md border border-slate-300 flex items-center cursor-pointer disabled:opacity-40'
+              }
               title="निवडलेला अहवाल रिफ्रेश करा"
             >
-              <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
+              <RefreshCw size={12} className={(loading || pdfLoading) ? 'animate-spin' : ''} />
             </button>
+
+            {/* Close button in Standalone Tab */}
+            {isStandalone && (
+              <button
+                type="button"
+                onClick={handleCloseStandalone}
+                className="h-6 w-6 rounded bg-white/20 hover:bg-white/30 text-white flex items-center justify-center cursor-pointer shrink-0"
+                title="टॅब बंद करा"
+              >
+                <X size={14} />
+              </button>
+            )}
           </div>
         </div>
       </div>
 
-      {/* Prompt Card when no report is selected yet (Zero auto-load) */}
+      {/* 14 Compact Report Launcher Cards when no report is active (Workspace mode — click opens New Tab!) */}
       {!activeModule ? (
-        <div className="bg-[#FFFBF7] border border-dashed border-amber-300 rounded-xl py-14 px-6 text-center shadow-2xs">
-          <div className="w-12 h-12 rounded-full bg-amber-100/80 border border-amber-300 text-[#7C2418] flex items-center justify-center mx-auto mb-3">
-            <FileBarChart2 size={24} />
+        <div className={isStandalone ? 'p-4 flex-1 overflow-auto bg-slate-50' : 'bg-[#FFFBF7] border border-amber-200/90 rounded-xl p-4 shadow-2xs space-y-3'}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-extrabold text-[#5A1A14] flex items-center gap-1.5">
+                <FileBarChart2 size={16} className="text-[#B44814]" />
+                <span>आरंभिक शिल्लक अहवाल केंद्र (QuestPDF — New Tab)</span>
+              </h3>
+              <p className="text-[11px] text-[#7C2418]/80">
+                कोणत्याही अहवालावर क्लिक करा — तो थेट <strong>नवीन टॅबवर</strong> फुल-स्क्रीन सिंगल-लाइन QuestPDF मध्ये उघडेल (शाखा, आ.व., तारीख व कागद आकार आपोआप लागू होतात).
+              </p>
+            </div>
           </div>
-          <h3 className="text-sm font-extrabold text-[#5A1A14] mb-1">
-            कृपया वरील &quot;अहवाल प्रकार&quot; ड्रॉपडाऊनमधून आवश्यक मॉड्यूल निवडा
-          </h3>
-          <p className="text-xs text-[#7C2418]/80 max-w-xl mx-auto">
-            तुम्ही मॉड्यूल निवडताच फक्त तोच अहवाल जलद उघडेल. त्यानंतर तुम्ही तो थेट A4 / Legal वर प्रिंट करू शकता किंवा Excel मध्ये डाउनलोड करू शकता.
-          </p>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2">
+            {MODULE_META.map((m) => (
+              <button
+                key={m.key}
+                type="button"
+                onClick={() => openReportInNewTab(m.key)}
+                className="group text-left bg-white hover:bg-[#FFF8F1] border border-amber-200 hover:border-[#B44814] rounded-lg px-3 py-2.5 shadow-2xs transition-all cursor-pointer flex items-center justify-between gap-2"
+              >
+                <div className="min-w-0">
+                  <div className="text-[11.5px] font-bold text-[#4A1410] group-hover:text-[#7C2418] truncate">
+                    {m.shortMr}
+                  </div>
+                  <div className="text-[10px] text-slate-500 truncate mt-0.5">
+                    {m.dropdownLabel}
+                  </div>
+                </div>
+                <span className="w-6 h-6 rounded bg-amber-50 group-hover:bg-[#B44814] text-[#7C2418] group-hover:text-white border border-amber-200 group-hover:border-[#B44814] flex items-center justify-center shrink-0 transition-colors">
+                  <ExternalLink size={12} />
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : viewMode === 'pdf' ? (
+        <div className={
+          isStandalone
+            ? 'relative flex-1 w-full overflow-hidden bg-gray-300'
+            : 'relative w-full h-[calc(100vh-235px)] min-h-[560px] rounded-xl overflow-hidden border border-amber-200 bg-gray-300 shadow-xs'
+        }>
+          {(loading || pdfLoading) && (
+            <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-white/75 backdrop-blur-[1px]">
+              <div
+                className="w-9 h-9 rounded-full border-4 border-gray-200 animate-spin mb-2"
+                style={{ borderTopColor: 'var(--color-primary)' }}
+              />
+              <span className="text-xs font-bold text-gray-800">
+                {loading ? 'आरंभिक शिल्लक माहिती लोड होत आहे...' : 'QuestPDF अहवाल तयार होत आहे...'}
+              </span>
+            </div>
+          )}
+
+          {pdfError && !loading && !pdfLoading && (
+            <div className="p-6 flex items-center justify-center h-full">
+              <div className="bg-white border border-red-200 rounded-lg shadow px-5 py-4 max-w-md text-center space-y-2">
+                <div className="text-sm font-bold text-red-700">अहवाल लोड होऊ शकला नाही</div>
+                <div className="text-xs text-gray-700">{pdfError}</div>
+                <button
+                  type="button"
+                  onClick={generateActiveQuestPdf}
+                  className="px-3 py-1 rounded text-xs font-bold text-white cursor-pointer"
+                  style={{ background: 'var(--color-primary)' }}
+                >
+                  पुन्हा प्रयत्न करा
+                </button>
+              </div>
+            </div>
+          )}
+
+          {!pdfError && pdfUrl && (
+            <iframe
+              src={`${pdfUrl}#zoom=100`}
+              title={reportTitle}
+              className="w-full h-full border-0 bg-gray-200"
+            />
+          )}
+
+          {!pdfError && !pdfUrl && !loading && !pdfLoading && (
+            <div className="flex items-center justify-center h-full text-xs font-semibold text-gray-600 bg-white">
+              या मॉड्यूलसाठी निवडलेल्या निकषांनुसार कोणतीही आरंभिक शिल्लक नोंद आढळली नाही.
+            </div>
+          )}
         </div>
       ) : activeModule === 'balance-sheet' ? (
-        <BalanceSheet
-          openingOnly={true}
-          embedded={true}
-          branchIdOverride={branchId}
-          financialYearIdOverride={financialYearId > 0 ? financialYearId : undefined}
-          asOfDateOverride={asOfDate || undefined}
-          signatureTierOverride={signatureTier === '4-tier' ? '4-tier' : '3-tier'}
-          refreshToken={bsRefreshToken}
-          sansthaDetailOverride={sansthaDetail}
-          branchesOverride={branches}
-        />
+        <div className={isStandalone ? 'flex-1 overflow-auto bg-slate-50 p-2' : ''}>
+          <BalanceSheet
+            openingOnly={true}
+            embedded={true}
+            branchIdOverride={branchId}
+            financialYearIdOverride={financialYearId > 0 ? financialYearId : undefined}
+            asOfDateOverride={asOfDate || undefined}
+            signatureTierOverride={signatureTier === '4-tier' ? '4-tier' : '3-tier'}
+            refreshToken={bsRefreshToken}
+            sansthaDetailOverride={sansthaDetail}
+            branchesOverride={branches}
+          />
+        </div>
       ) : (
-        /* Printable CBS Report Layout */
-        <CbsReportLayout
-          defaultPaperSize={paperSize}
-          allowPaperSizeToggle={true}
-          reportTitle={reportTitle}
-          reportSubtitle={reportSubtitle}
-          periodLabel="दिनांक:"
-          periodText={periodText}
-          branchName={activeBranchName}
-          sansthaInfo={sansthaDetail}
-          summaryBanner={renderSummaryBanner()}
-          signatureTier={signatureTier}
-          signatureTitles={signatureTitles}
-          onExportExcel={handleExportCurrentExcel}
-          isLoading={loading}
-          hasData={hasData}
-          preparedBy={user?.username || 'Admin'}
-          emptyState={
-            <div className="py-12 text-center text-slate-500 font-medium border border-dashed border-slate-300 rounded bg-white">
-              <p className="text-xs font-bold text-slate-700">या मॉड्यूलसाठी निवडलेल्या निकषांनुसार कोणतीही आरंभिक शिल्लक नोंद आढळली नाही.</p>
-            </div>
-          }
-        >
-          {renderModuleTable()}
-        </CbsReportLayout>
+        <div className={isStandalone ? 'flex-1 overflow-auto bg-slate-50 p-2' : ''}>
+          {/* Printable CBS Report Layout */}
+          <CbsReportLayout
+            defaultPaperSize={paperSize}
+            allowPaperSizeToggle={true}
+            reportTitle={reportTitle}
+            reportSubtitle={reportSubtitle}
+            periodLabel="दिनांक:"
+            periodText={periodText}
+            branchName={activeBranchName}
+            sansthaInfo={sansthaDetail}
+            summaryBanner={renderSummaryBanner()}
+            signatureTier={signatureTier}
+            signatureTitles={signatureTitles}
+            onExportExcel={handleExportCurrentExcel}
+            isLoading={loading}
+            hasData={hasData}
+            preparedBy={user?.username || 'Admin'}
+            emptyState={
+              <div className="py-12 text-center text-slate-500 font-medium border border-dashed border-slate-300 rounded bg-white">
+                <p className="text-xs font-bold text-slate-700">या मॉड्यूलसाठी निवडलेल्या निकषांनुसार कोणतीही आरंभिक शिल्लक नोंद आढळली नाही.</p>
+              </div>
+            }
+          >
+            {renderModuleTable()}
+          </CbsReportLayout>
+        </div>
       )}
     </div>
   );

@@ -527,14 +527,14 @@ export default function ReportDashboard({ setActiveTab }: ReportDashboardProps) 
       const serialized = parsed.toString();
       return {
         url: serialized
-          ? `/?tab=${encodeURIComponent(tab)}&${serialized}`
-          : `/?tab=${encodeURIComponent(tab)}`,
+          ? `/?tab=${encodeURIComponent(tab)}&${serialized}&standalone=1`
+          : `/?tab=${encodeURIComponent(tab)}&standalone=1`,
         tab,
         params
       };
     }
     return {
-      url: `/?tab=${encodeURIComponent(reportId)}`,
+      url: `/?tab=${encodeURIComponent(reportId)}&standalone=1`,
       tab: reportId
     };
   };

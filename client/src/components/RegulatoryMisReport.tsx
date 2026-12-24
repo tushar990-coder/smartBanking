@@ -37,6 +37,18 @@ import {
 } from 'lucide-react';
 import CbsDateInput from './common/CbsDateInput';
 import CbsLoader from './common/CbsLoader';
+import CbsQuestPdfReportViewer from './common/CbsQuestPdfReportViewer';
+import {
+  CbsPaperPreset,
+  UnauthorizedPdfError,
+  formatDateDmy,
+  parsePaperPreset,
+  postQuestPdfBlob,
+} from '../utils/cbsPdfReportUtils';
+
+export interface RegulatoryMisReportProps {
+  onClose?: () => void;
+}
 
 interface SansthaInfo {
   sansthaName: string;
@@ -176,11 +188,24 @@ const hasNonEmptyInstitutionInvestments = (invObj: any): boolean => {
   );
 };
 
-export default function RegulatoryMisReport() {
+export default function RegulatoryMisReport({ onClose }: RegulatoryMisReportProps = {}) {
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
   const effectiveBranch = getEffectiveBranchId(user, globalBranchId);
+
+  const [viewMode, setViewMode] = useState<'pdf' | 'editor'>('pdf');
+  const [pdfPreset, setPdfPreset] = useState<CbsPaperPreset>('a4-portrait');
+  const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+  const [pdfFilename, setPdfFilename] = useState<string>('Regulatory_MIS.pdf');
+  const [pdfError, setPdfError] = useState<string | null>(null);
+  const pdfUrlRef = React.useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current);
+    };
+  }, []);
 
   const [branches, setBranches] = useState<Array<{ branchID: number; branchCode?: string; branchName: string }>>([]);
   const [activeTab, setActiveTab] = useState<number>(1);
@@ -729,8 +754,7 @@ export default function RegulatoryMisReport() {
   };
 
   const handleOpenPreview = () => {
-    setIsPreviewOpen(true);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    setViewMode('pdf');
   };
 
   const handleDirectBrowserPrint = () => {
@@ -816,8 +840,262 @@ export default function RegulatoryMisReport() {
     Number(investments.institutions?.rrbBanks || 0) +
     Number(investments.institutions?.otherInstitutions || 0);
 
+  useEffect(() => {
+    if (viewMode !== 'pdf') return;
+    let active = true;
+    const renderPdf = async () => {
+      setLoading(true);
+      setPdfError(null);
+      try {
+        const { format, orientation } = parsePaperPreset(pdfPreset);
+        const sections = [
+          {
+            sectionTitle: '१. संस्थेची सर्वसाधारण व व्यवस्थापन माहिती (General Info)',
+            rows: [
+              { label: 'एकूण शाखा संख्या', value: fmtInt(generalInfo.branchCount) },
+              { label: 'एकूण सभासद संख्या', value: fmtInt(generalInfo.totalMembers) },
+              { label: 'नियमित सभासद', value: fmtInt(generalInfo.regularMembers) },
+              { label: 'नाममात्र सभासद', value: fmtInt(generalInfo.nominalMembers) },
+              { label: 'KYC पूर्ण संख्या / %', value: `${fmtInt(generalInfo.kycCount)} (${Number(generalInfo.kycPercentage || 0).toFixed(1)}%)` },
+              { label: 'ऑडिट वर्ग / वर्ष', value: `${generalInfo.auditClass || '-'} (${generalInfo.auditYear || '-'})` },
+              { label: 'अध्यक्ष', value: generalInfo.chairmanName || '-' },
+              { label: 'व्यवस्थापक / सचिव', value: generalInfo.managerName || '-' },
+              { label: 'अधिकारी / कर्मचारी', value: `${fmtInt(generalInfo.officersCount)} / ${fmtInt(generalInfo.staffCount)}` },
+              { label: 'CBS कार्यरत स्थिती', value: generalInfo.isCbsFunctional ? 'होय' : 'नाही' }
+            ],
+            tableHeaders: [],
+            tableRows: []
+          },
+          {
+            sectionTitle: '२. भागभांडवल, निधी व ठेवी (Capital, Funds & Deposits)',
+            rows: [
+              { label: 'वसूल भागभांडवल', value: `₹ ${fmt(capitalDeposits.paidUpCapital)}` },
+              { label: 'खेळते भांडवल', value: `₹ ${fmt(capitalDeposits.workingCapital)}` },
+              { label: 'राखीव निधी', value: `₹ ${fmt(capitalDeposits.reserveFund)}` },
+              { label: 'इमारत निधी', value: `₹ ${fmt(capitalDeposits.buildingFund)}` },
+              { label: 'स्वनिधी (Svanidhi)', value: `₹ ${fmt(capitalDeposits.svanidhi)}` },
+              { label: 'कमाल उचल मर्यादा (१२ पट)', value: `₹ ${fmt(capitalDeposits.borrowingLimit)}` },
+              { label: 'एकूण ठेवी', value: `₹ ${fmt(capitalDeposits.deposits?.totalDeposits)}` },
+              { label: 'प्रत्यक्ष बाह्य देणी', value: `₹ ${fmt(capitalDeposits.actualLiability)}` }
+            ],
+            tableHeaders: ['ठेव स्लॅब तपशील', 'खातेदार संख्या', 'एकूण ठेव रक्कम (₹)'],
+            tableRows: ['slab1', 'slab2', 'slab3', 'slab4', 'slab5', 'slab6'].map((k) => [
+              capitalDeposits.slabs?.[k]?.label || DEFAULT_SLAB_LABELS[k],
+              fmtInt(capitalDeposits.slabs?.[k]?.count),
+              `₹ ${fmt(capitalDeposits.slabs?.[k]?.amount)}`
+            ])
+          },
+          {
+            sectionTitle: '३. कर्जवाटप, थकबाकी व कलम १०१ / ९१ वसुली',
+            rows: [
+              { label: 'एकूण कर्ज खाती', value: fmtInt(loansRecovery.totalLoansCount) },
+              { label: 'एकूण कर्ज शिल्लक', value: `₹ ${fmt(loansRecovery.totalLoansAmount)}` },
+              { label: 'थकीत कर्ज रक्कम', value: `₹ ${fmt(loansRecovery.overdueAmount)}` },
+              { label: 'थकबाकी प्रमाण (%)', value: `${Number(loansRecovery.overduePercentage || 0).toFixed(2)} %` },
+              { label: 'सुरक्षित कर्जे', value: `₹ ${fmt(loansRecovery.securedLoansAmount)}` },
+              { label: 'विनातारण कर्जे', value: `₹ ${fmt(loansRecovery.unsecuredLoansAmount)}` }
+            ],
+            tableHeaders: ['वसुली कलम', 'पात्र (संख्या / ₹)', 'दाखल (संख्या / ₹)', 'प्राप्त (संख्या / ₹)'],
+            tableRows: [
+              [
+                'कलम १०१ वसुली',
+                `${fmtInt(loansRecovery.sec101?.eligibleCount)} / ₹${fmt(loansRecovery.sec101?.eligibleAmount)}`,
+                `${fmtInt(loansRecovery.sec101?.filedCount)} / ₹${fmt(loansRecovery.sec101?.filedAmount)}`,
+                `${fmtInt(loansRecovery.sec101?.obtainedCount)} / ₹${fmt(loansRecovery.sec101?.obtainedAmount)}`
+              ],
+              [
+                'कलम ९१ लवाद',
+                `${fmtInt(loansRecovery.sec91?.eligibleCount)} / ₹${fmt(loansRecovery.sec91?.eligibleAmount)}`,
+                `${fmtInt(loansRecovery.sec91?.filedCount)} / ₹${fmt(loansRecovery.sec91?.filedAmount)}`,
+                `${fmtInt(loansRecovery.sec91?.obtainedCount)} / ₹${fmt(loansRecovery.sec91?.obtainedAmount)}`
+              ]
+            ]
+          },
+          {
+            sectionTitle: '४. रोख, बँक व संस्थेची गुंतवणूक (Investments)',
+            rows: [
+              { label: 'हातातील रोख शिल्लक', value: `₹ ${fmt(investments.cashInHand)}` },
+              { label: 'बँक बचत व चालू शिल्लक', value: `₹ ${fmt(Number(investments.bankSavings || 0) + Number(investments.bankCurrent || 0))}` },
+              { label: 'अल्पमुदत ठेवी', value: `₹ ${fmt(investments.shortTermDeposits)}` },
+              { label: 'एकूण संस्था गुंतवणूक', value: `₹ ${fmt(totalInstitutionInvestments)}` },
+              { label: 'राज्य / जिल्हा मध्यवर्ती बँक', value: `₹ ${fmt(Number(investments.institutions?.mscBank || 0) + Number(investments.institutions?.dccBank || 0))}` },
+              { label: 'राष्ट्रीयीकृत / इतर बँका', value: `₹ ${fmt(Number(investments.institutions?.nationalizedBanks || 0) + Number(investments.institutions?.urbanBanks || 0) + Number(investments.institutions?.privateBanks || 0))}` }
+            ],
+            tableHeaders: [],
+            tableRows: []
+          },
+          {
+            sectionTitle: '५. आर्थिक गुणोत्तरे व एनपीए (Financial Ratios & NPA)',
+            rows: [
+              { label: 'CRR प्रमाण (%)', value: `${Number(financialRatios.crr || 0).toFixed(2)} %` },
+              { label: 'SLR प्रमाण (%)', value: `${Number(financialRatios.slr || 0).toFixed(2)} %` },
+              { label: 'CD प्रमाण (%)', value: `${Number(financialRatios.cdRatio || 0).toFixed(2)} %` },
+              { label: 'CRAR प्रमाण (%)', value: `${Number(financialRatios.crar || 0).toFixed(2)} %` },
+              { label: 'ढोबळ NPA (%)', value: `${Number(financialRatios.grossNpa || 0).toFixed(2)} %` },
+              { label: 'निव्वळ NPA (%)', value: `${Number(financialRatios.netNpa || 0).toFixed(2)} %` },
+              { label: 'NPA आवश्यक तरतूद', value: `₹ ${fmt(financialRatios.npaProvisionRequired)}` },
+              { label: 'NPA केलेली तरतूद', value: `₹ ${fmt(financialRatios.npaProvisionMade)}` },
+              { label: 'निव्वळ नफा', value: `₹ ${fmt(financialRatios.netProfit)}` },
+              { label: 'निव्वळ तोटा', value: `₹ ${fmt(financialRatios.netLoss)}` }
+            ],
+            tableHeaders: [],
+            tableRows: []
+          },
+          {
+            sectionTitle: '६. नियामक मंडळ अंशदान पात्रता (Contribution)',
+            rows: [
+              { label: '३१ मार्च अखेर ठेवी', value: `₹ ${fmt(contribution.totalDepositsMarch31)}` },
+              { label: 'अंशदान दर', value: contribution.ratePerHundred || '-' },
+              { label: 'देय अंशदान रक्कम', value: `₹ ${fmt(contribution.contributionPayableAmount)}` },
+              { label: 'भरणा स्थिती', value: contribution.paymentStatus || '-' },
+              { label: 'पात्रता स्थिती', value: contribution.isEligible ? 'पात्र' : 'अपात्र' },
+              { label: 'चलन / UTR क्र.', value: contribution.challanUtrNo || '-' }
+            ],
+            tableHeaders: [],
+            tableRows: []
+          },
+          {
+            sectionTitle: '७. इतर वैधानिक माहिती (Other Statutory Info)',
+            rows: [
+              { label: 'इतर व्यवसाय', value: other.otherBusiness || '-' },
+              { label: 'व्यापारी तपशील', value: other.tradingDetails || '-' },
+              { label: 'अनावश्यक मालमत्ता', value: other.unnecessaryProperty || '-' },
+              { label: 'घोषणा दिनांक', value: fmtDate(other.declarationDate) }
+            ],
+            tableHeaders: [],
+            tableRows: []
+          }
+        ];
+
+        const payload = {
+          sansthaName: sansthaInfo.sansthaName || 'सहकारी पतसंस्था मर्यादित',
+          addressLine: sansthaInfo.address || '',
+          regNo: sansthaInfo.registrationNo || '-',
+          regDate: sansthaInfo.registrationDate ? formatDateDmy(sansthaInfo.registrationDate) : '-',
+          branchName: selectedBranchLabel,
+          financialYear,
+          asOnDate,
+          isLocked,
+          sections,
+          declarationText: 'आम्ही प्रमाणित करतो की वरील सर्व माहिती संस्थेच्या मूळ हिशोबपुस्तकांनुसार आणि लेखापरीक्षित कागदपत्रांनुसार सत्य व अचूक आहे.',
+          signatoryName: other.signatoryName || generalInfo.managerName || '-',
+          signatoryDesignation: other.signatoryDesignation || 'मुख्य कार्यकारी अधिकारी / व्यवस्थापक',
+          declarationDate: other.declarationDate || asOnDate,
+          format,
+          orientation
+        };
+
+        const blob = await postQuestPdfBlob('/api/ReportPdf/RegulatoryMis', payload, user?.token);
+        if (!active) return;
+        if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current);
+        const nextUrl = URL.createObjectURL(blob);
+        pdfUrlRef.current = nextUrl;
+        setPdfUrl(nextUrl);
+        const orientTag = orientation === 'portrait' ? 'Portrait' : 'Landscape';
+        setPdfFilename(`Regulatory_MIS_${format}_${orientTag}_${asOnDate}.pdf`);
+      } catch (err: any) {
+        if (!active) return;
+        if (err instanceof UnauthorizedPdfError) {
+          setPdfError(err.message);
+          toast.error(err.message);
+        } else {
+          setPdfError(err?.message || 'वैधानिक एम.आय.एस. PDF तयार करताना त्रुटी आली.');
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+    renderPdf();
+    return () => { active = false; };
+  }, [viewMode, pdfPreset, financialYear, asOnDate, branchId, isLocked, generalInfo, capitalDeposits, loansRecovery, investments, financialRatios, contribution, other, sansthaInfo]);
+
+  if (viewMode === 'pdf') {
+    const pdfToolbar = (
+      <>
+        <select
+          value={financialYear}
+          onChange={(e) => setFinancialYear(e.target.value)}
+          className="h-6 border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 focus:outline-none w-24 shrink-0"
+        >
+          <option value="2026-2027">2026-2027</option>
+          <option value="2025-2026">2025-2026</option>
+          <option value="2024-2025">2024-2025</option>
+          <option value="2023-2024">2023-2024</option>
+        </select>
+
+        <select
+          value={String(branchId)}
+          disabled={!isHOUser}
+          onChange={(e) => setBranchId(Number(e.target.value) || 0)}
+          className="h-6 border border-white/40 rounded px-1.5 text-[11px] font-medium bg-white text-slate-900 focus:outline-none w-28 disabled:bg-slate-100 disabled:text-slate-600 shrink-0"
+        >
+          {isHOUser && <option value="0">सर्व शाखा</option>}
+          {(isHOUser || !lockedBranchId ? branches : branches.filter((b) => Number(b.branchID) === Number(lockedBranchId))).map((b) => (
+            <option key={b.branchID} value={String(b.branchID)}>
+              {b.branchName}
+            </option>
+          ))}
+        </select>
+
+        <div className="flex items-center gap-1 bg-white/95 text-slate-900 rounded px-1 h-6 shrink-0">
+          <CbsDateInput
+            maxToday
+            value={asOnDate}
+            onChange={(e) => setAsOnDate(e.target.value)}
+            className="h-5 border-0 px-0.5 text-[11px] font-medium bg-transparent focus:outline-none w-[92px]"
+          />
+        </div>
+
+        <select
+          value={pdfPreset}
+          onChange={(e) => setPdfPreset(e.target.value as CbsPaperPreset)}
+          className="h-6 border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 focus:outline-none shrink-0"
+        >
+          <option value="a4-portrait">A4 पोर्ट्रेट</option>
+          <option value="legal-portrait">Legal पोर्ट्रेट</option>
+          <option value="a4-landscape">A4 लँडस्केप</option>
+          <option value="legal-landscape">Legal लँडस्केप</option>
+        </select>
+      </>
+    );
+
+    return (
+      <CbsQuestPdfReportViewer
+        title="वैधानिक एम.आय.एस. (MIS)"
+        pdfUrl={pdfUrl}
+        filename={pdfFilename}
+        loading={loading}
+        loadingText="वैधानिक एम.आय.एस. QuestPDF तयार होत आहे..."
+        error={pdfError}
+        onView={() => fetchAutoCompute(false, asOnDate)}
+        onExportExcel={handleExportExcel}
+        hasData={true}
+        onClose={onClose}
+        toolbarControls={pdfToolbar}
+        extraRightControls={
+          <button
+            type="button"
+            onClick={() => setViewMode('editor')}
+            className="h-6 px-2 rounded bg-white/20 hover:bg-white/30 text-white border border-white/40 text-[11px] font-semibold cursor-pointer shrink-0"
+          >
+            संपादन / सेव्ह (७ विभाग)
+          </button>
+        }
+      />
+    );
+  }
+
   return (
     <div className="relative p-2 sm:p-3 max-w-7xl mx-auto min-h-screen flex flex-col bg-slate-50 text-[11px] font-sans print:p-0 print:bg-white text-gray-800">
+      <div className="mb-2 flex justify-end no-print">
+        <button
+          type="button"
+          onClick={() => setViewMode('pdf')}
+          className="px-3 py-1 rounded bg-primary text-white text-xs font-bold cursor-pointer"
+        >
+          ← PDF अहवाल पहा
+        </button>
+      </div>
       {loading && <CbsLoader variant="overlay" />}
       {/* Print Specific CSS */}
       <style>

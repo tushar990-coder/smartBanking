@@ -1,9 +1,20 @@
 import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
+import toast from 'react-hot-toast';
 import * as XLSX from 'xlsx';
 import { useAuth } from '../context/AuthContext';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
 import CbsReportLayout, { CbsPaperSize, formatDisplayDate } from './common/CbsReportLayout';
+import CbsQuestPdfReportViewer from './common/CbsQuestPdfReportViewer';
+import {
+  CbsPaperPreset,
+  UnauthorizedPdfError,
+  buildCleanAddressLine,
+  formatDateDmy,
+  getPdfAuthHeaders,
+  parsePaperPreset,
+  postQuestPdfBlob,
+} from '../utils/cbsPdfReportUtils';
 import {
   Search,
   RefreshCw,
@@ -45,6 +56,7 @@ export interface BalanceSheetProps {
   refreshToken?: number;
   sansthaDetailOverride?: any;
   branchesOverride?: any[];
+  onClose?: () => void;
 }
 
 const TreeNode: React.FC<{ node: ReportNode; level: number; openingOnly?: boolean }> = ({
@@ -148,20 +160,33 @@ export default function BalanceSheet({
   signatureTierOverride,
   refreshToken = 0,
   sansthaDetailOverride,
-  branchesOverride
+  branchesOverride,
+  onClose
 }: BalanceSheetProps = {}) {
+  const isEmbeddedOrOpening = Boolean(embedded || openingOnly);
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [paperSize] = useState<CbsPaperSize>('a4-landscape');
-  const [signatureTier, setSignatureTier] = useState<'3-tier' | '4-tier'>(signatureTierOverride || '3-tier');
+  const [paperPreset, setPaperPreset] = useState<CbsPaperPreset>('a4-landscape');
+  const [signatureTier, setSignatureTier] = useState<'3-tier' | '4-tier' | 'statutory-auditor'>(signatureTierOverride || '3-tier');
   const [reportData, setReportData] = useState<any>(null);
   const [loading, setLoading] = useState(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+  const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+  const [pdfFilename, setPdfFilename] = useState<string>('BalanceSheet.pdf');
   const [sansthaDetail, setSansthaDetail] = useState<any>(sansthaDetailOverride ?? null);
   const [branches, setBranches] = useState<any[]>(branchesOverride ?? []);
   const requestSeqRef = useRef<number>(0);
+  const pdfUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current);
+    };
+  }, []);
 
   const effectiveBranch = getEffectiveBranchId(user, globalBranchId);
   const initialBranchId =
@@ -275,18 +300,117 @@ export default function BalanceSheet({
       if (selectedBranchId !== 'all') params.append('branchId', selectedBranchId);
       if (params.toString()) url += `?${params.toString()}`;
 
-      const res = await axios.get(url);
+      const res = await axios.get(url, { headers: getPdfAuthHeaders(user?.token) });
       if (seq === requestSeqRef.current) {
         setReportData(res.data);
+        setPdfError(null);
       }
-    } catch (error) {
+    } catch (error: any) {
       console.error('Error fetching Balance Sheet', error);
+      if (seq === requestSeqRef.current) {
+        if (error instanceof UnauthorizedPdfError || error?.response?.status === 401) {
+          const msg = 'सत्र अद्ययावत आवश्यक — मुख्य टॅबवर लॉगिन केल्यावर पुन्हा प्रयत्न करा.';
+          setPdfError(msg);
+          if (!isEmbeddedOrOpening) toast.error(msg);
+        } else {
+          setPdfError(error?.response?.data?.message || error?.message || 'ताळेबंद डेटा लोड करताना त्रुटी आली.');
+        }
+      }
     } finally {
       if (seq === requestSeqRef.current) {
         setLoading(false);
       }
     }
   };
+
+  useEffect(() => {
+    if (isEmbeddedOrOpening || !reportData) return;
+    let active = true;
+
+    const flattenForPdf = (nodes: ReportNode[], level = 0): any[] => {
+      const out: any[] = [];
+      for (const n of nodes || []) {
+        const prefix = n.isGroup
+          ? n.displayOrder && n.displayOrder > 0
+            ? `${n.displayOrder} - `
+            : n.code
+            ? `${n.code} - `
+            : ''
+          : `${n.code || n.id} - `;
+        out.push({
+          label: `${prefix}${n.name}`,
+          level,
+          isGroup: Boolean(n.isGroup || level === 0),
+          isMemo: false,
+          prevAmount: Number(n.previousYearAmount || 0),
+          currAmount: Number(n.amount || 0)
+        });
+        if (n.children && n.children.length > 0) {
+          out.push(...flattenForPdf(n.children, level + 1));
+        }
+      }
+      return out;
+    };
+
+    const generatePdf = async () => {
+      setLoading(true);
+      setPdfError(null);
+      try {
+        const { format, orientation } = parsePaperPreset(paperPreset);
+        const branchNameStr =
+          selectedBranchId === 'all'
+            ? 'सर्व शाखा (एकत्रित)'
+            : branches.find((b) => String(b.branchID) === String(selectedBranchId))?.branchName || '';
+
+        const payload = {
+          sansthaName: sansthaDetail?.sansthaName || 'सहकारी पतसंस्था मर्यादित',
+          addressLine: buildCleanAddressLine(sansthaDetail),
+          regNo: sansthaDetail?.registrationNo || '-',
+          regDate: sansthaDetail?.registrationDate ? formatDateDmy(sansthaDetail.registrationDate) : '-',
+          branchName: branchNameStr || 'सर्व शाखा',
+          financialYearCode: reportData.financialYearCode || '',
+          fromDate,
+          toDate,
+          previousYearLabel: reportData.previousYearLabel || 'मागील वर्ष',
+          currentYearLabel: reportData.currentYearLabel || (toDate ? formatDateDmy(toDate) : 'चालू वर्ष'),
+          variant: 'standard',
+          signatureMode: signatureTier,
+          authorizedCapitalPrev: Number(reportData.authorizedCapital?.previousYearAmount || 0),
+          authorizedCapitalCurr: Number(reportData.authorizedCapital?.currentYearAmount || 0),
+          liabilityRows: flattenForPdf(reportData.liabilities || []),
+          assetRows: flattenForPdf(reportData.assets || []),
+          totalPrevLiabilities: Number(reportData.totalPreviousYearLiabilities || 0),
+          totalLiabilities: Number(reportData.totalLiabilities || 0),
+          totalPrevAssets: Number(reportData.totalPreviousYearAssets || 0),
+          totalAssets: Number(reportData.totalAssets || 0),
+          format,
+          orientation
+        };
+
+        const blob = await postQuestPdfBlob('/api/ReportPdf/BalanceSheet', payload, user?.token);
+        if (!active) return;
+        if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current);
+        const nextUrl = URL.createObjectURL(blob);
+        pdfUrlRef.current = nextUrl;
+        setPdfUrl(nextUrl);
+        const orientTag = orientation === 'portrait' ? 'Portrait' : 'Landscape';
+        setPdfFilename(`BalanceSheet_${format}_${orientTag}_${toDate}.pdf`);
+      } catch (err: any) {
+        if (!active) return;
+        if (err instanceof UnauthorizedPdfError) {
+          setPdfError(err.message);
+          toast.error(err.message);
+        } else {
+          setPdfError(err?.message || 'ताळेबंद PDF तयार करताना त्रुटी आली.');
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+
+    generatePdf();
+    return () => { active = false; };
+  }, [isEmbeddedOrOpening, reportData, paperPreset, signatureTier, sansthaDetail, selectedBranchId, branches]);
 
   useEffect(() => {
     if (openingOnly) {
@@ -737,6 +861,82 @@ export default function BalanceSheet({
     </div>
   ) : undefined;
 
+  if (!isEmbeddedOrOpening) {
+    const pdfToolbar = (
+      <>
+        <select
+          value={selectedBranchId}
+          disabled={!isHOUser}
+          onChange={(e) => setSelectedBranchId(e.target.value)}
+          className="h-6 border border-white/40 rounded px-1.5 text-[11px] font-medium bg-white text-slate-900 focus:outline-none w-28 disabled:bg-slate-100 disabled:text-slate-600 shrink-0"
+        >
+          {isHOUser && <option value="all">सर्व शाखा</option>}
+          {(isHOUser || !lockedBranchId
+            ? branches
+            : branches.filter((b) => Number(b.branchID) === Number(lockedBranchId))
+          ).map((b) => (
+            <option key={b.branchID} value={b.branchID.toString()}>
+              {b.branchName}
+            </option>
+          ))}
+        </select>
+
+        <div className="flex items-center gap-1 bg-white/95 text-slate-900 rounded px-1 h-6 shrink-0">
+          <CbsDateInput
+            maxToday
+            value={fromDate}
+            onChange={(e) => setFromDate(e.target.value)}
+            className="h-5 border-0 px-0.5 text-[11px] font-medium bg-transparent focus:outline-none w-[92px]"
+          />
+          <span className="text-[10px] text-slate-500 font-bold">ते</span>
+          <CbsDateInput
+            maxToday
+            value={toDate}
+            onChange={(e) => setToDate(e.target.value)}
+            className="h-5 border-0 px-0.5 text-[11px] font-medium bg-transparent focus:outline-none w-[92px]"
+          />
+        </div>
+
+        <select
+          value={signatureTier}
+          onChange={(e) => setSignatureTier(e.target.value as '3-tier' | '4-tier' | 'statutory-auditor')}
+          className="h-6 border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 focus:outline-none shrink-0"
+        >
+          <option value="3-tier">३-स्तर</option>
+          <option value="4-tier">४-स्तर</option>
+          <option value="statutory-auditor">लेखापरीक्षक</option>
+        </select>
+
+        <select
+          value={paperPreset}
+          onChange={(e) => setPaperPreset(e.target.value as CbsPaperPreset)}
+          className="h-6 border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 focus:outline-none shrink-0"
+        >
+          <option value="a4-landscape">A4 लँडस्केप</option>
+          <option value="legal-landscape">Legal लँडस्केप</option>
+          <option value="a4-portrait">A4 पोर्ट्रेट</option>
+          <option value="legal-portrait">Legal पोर्ट्रेट</option>
+        </select>
+      </>
+    );
+
+    return (
+      <CbsQuestPdfReportViewer
+        title="ताळेबंद पत्रक (Balance Sheet)"
+        pdfUrl={pdfUrl}
+        filename={pdfFilename}
+        loading={loading}
+        loadingText="ताळेबंद पत्रक QuestPDF तयार होत आहे..."
+        error={pdfError}
+        onView={fetchReport}
+        onExportExcel={handleExportExcel}
+        hasData={Boolean(reportData)}
+        onClose={onClose}
+        toolbarControls={pdfToolbar}
+      />
+    );
+  }
+
   return (
     <CbsReportLayout
       defaultPaperSize={paperSize}
@@ -749,7 +949,7 @@ export default function BalanceSheet({
       branchName={selectedBranchName}
       sansthaInfo={sansthaDetail}
       summaryBanner={summaryBanner}
-      signatureTier={signatureTier}
+      signatureTier={signatureTier === '4-tier' ? '4-tier' : '3-tier'}
       signatureTitles={
         signatureTier === '4-tier'
           ? [

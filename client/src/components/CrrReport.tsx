@@ -27,6 +27,19 @@ import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../ut
 import CbsDateInput from './common/CbsDateInput';
 import CbsLoader from './common/CbsLoader';
 import { formatDisplayDate } from './common/CbsReportLayout';
+import CbsQuestPdfReportViewer from './common/CbsQuestPdfReportViewer';
+import {
+  CbsPaperPreset,
+  UnauthorizedPdfError,
+  buildCleanAddressLine,
+  formatDateDmy,
+  parsePaperPreset,
+  postQuestPdfBlob,
+} from '../utils/cbsPdfReportUtils';
+
+export interface CrrReportProps {
+  onClose?: () => void;
+}
 
 interface CashDetail {
   ledgerId: number;
@@ -158,13 +171,27 @@ const resolveMonthStartIso = (isoDate: string): string => {
   return `${fallback.slice(0, 7)}-01`;
 };
 
-export default function CrrReport() {
+export default function CrrReport({ onClose }: CrrReportProps = {}) {
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
   const effectiveBranch = getEffectiveBranchId(user, globalBranchId);
 
   const initialDate = resolveInitialBusinessDate(user?.businessDate);
+
+  const [viewMode, setViewMode] = useState<'pdf' | 'dashboard'>('pdf');
+  const [pdfScope, setPdfScope] = useState<'full' | 'summary' | 'daily' | 'branch'>('full');
+  const [pdfPreset, setPdfPreset] = useState<CbsPaperPreset>('a4-portrait');
+  const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+  const [pdfFilename, setPdfFilename] = useState<string>('CRR_Report.pdf');
+  const [pdfError, setPdfError] = useState<string | null>(null);
+  const pdfUrlRef = React.useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current);
+    };
+  }, []);
 
   const [branches, setBranches] = useState<BranchOption[]>([]);
   const [branchId, setBranchId] = useState<number>(() =>
@@ -282,16 +309,16 @@ export default function CrrReport() {
   }, [fetchCrrSummary]);
 
   useEffect(() => {
-    if (activeTab === 'daily' || isPreviewOpen) {
+    if (activeTab === 'daily' || isPreviewOpen || viewMode === 'pdf') {
       fetchDailyStatement();
     }
-  }, [activeTab, isPreviewOpen, fetchDailyStatement]);
+  }, [activeTab, isPreviewOpen, viewMode, fetchDailyStatement]);
 
   useEffect(() => {
-    if (activeTab === 'branch' || isPreviewOpen) {
+    if (activeTab === 'branch' || isPreviewOpen || viewMode === 'pdf') {
       fetchBranchRetention();
     }
-  }, [activeTab, isPreviewOpen, fetchBranchRetention]);
+  }, [activeTab, isPreviewOpen, viewMode, fetchBranchRetention]);
 
   const handleAsOnDateChange = (nextDate: string) => {
     setAsOnDate(nextDate);
@@ -469,8 +496,205 @@ export default function CrrReport() {
   const showPrintBranch = printScope === 'full' || activeTab === 'branch';
   const showPrintFramework = printScope === 'active-tab' && activeTab === 'framework';
 
+  useEffect(() => {
+    if (viewMode !== 'pdf' || !summaryData) return;
+    let active = true;
+    const renderPdf = async () => {
+      setLoading(true);
+      setPdfError(null);
+      try {
+        const { format, orientation } = parsePaperPreset(pdfPreset);
+        const payload = {
+          sansthaName: summaryData.sanstha?.name || 'सहकारी पतसंस्था मर्यादित',
+          addressLine: buildCleanAddressLine(summaryData.sanstha),
+          regNo: summaryData.sanstha?.registrationNo || '-',
+          regDate: summaryData.sanstha?.registrationDate ? formatDateDmy(summaryData.sanstha.registrationDate) : '-',
+          branchName: selectedBranchLabel,
+          asOnDate: summaryData.asOnDate || asOnDate,
+          fromDate,
+          toDate,
+          scope: pdfScope,
+          targetCrrPercent: Number(summaryData.targetCrrPercent ?? targetCrrPercent),
+          statutoryMinPercent: Number(summaryData.statutoryMinPercent ?? 3),
+          statutoryMaxPercent: Number(summaryData.statutoryMaxPercent ?? 6),
+          totalDeposits: Number(summaryData.totalDeposits ?? 0),
+          fixedDeposits: Number(summaryData.depositBreakup?.fixedDeposits ?? 0),
+          savingDeposits: Number(summaryData.depositBreakup?.savingDeposits ?? 0),
+          recurringDeposits: Number(summaryData.depositBreakup?.recurringDeposits ?? 0),
+          pigmyDeposits: Number(summaryData.depositBreakup?.pigmyDeposits ?? 0),
+          cashInHand: Number(summaryData.cashInHand ?? 0),
+          bankCurrentBalances: Number(summaryData.bankCurrentBalances ?? 0),
+          totalLiquidCash: Number(summaryData.totalLiquidCash ?? 0),
+          actualCrrPercent: Number(summaryData.actualCrrPercent ?? 0),
+          requiredCrrAmount: Number(summaryData.requiredCrrAmount ?? 0),
+          surplusDeficitAmount: Number(summaryData.surplusDeficitAmount ?? 0),
+          complianceStatus: summaryData.complianceStatus || 'Complied',
+          statusTextMarathi: summaryData.statusTextMarathi || '',
+          isEligibleForContribution: Boolean(summaryData.isEligibleForContribution),
+          cashDetails: (summaryData.cashDetails || []).map((c) => ({
+            ledgerName: c.ledgerName,
+            accountType: 'Cash',
+            balance: Number(c.balance ?? 0)
+          })),
+          bankCurrentDetails: (summaryData.bankCurrentDetails || []).map((b) => ({
+            ledgerName: b.ledgerName,
+            accountType: b.accountType,
+            balance: Number(b.balance ?? 0)
+          })),
+          averageCrrPercent: Number(dailyData?.averageCrrPercent ?? 0),
+          deficitDaysCount: Number(dailyData?.deficitDaysCount ?? 0),
+          dailyRows: (dailyData?.rows || []).map((r) => ({
+            displayDate: r.displayDate,
+            dayOfWeek: r.dayOfWeek,
+            totalDeposits: Number(r.totalDeposits ?? 0),
+            cashInHand: Number(r.cashInHand ?? 0),
+            bankCurrent: Number(r.bankCurrent ?? 0),
+            totalLiquidCash: Number(r.totalLiquidCash ?? 0),
+            crrPercent: Number(r.crrPercent ?? 0),
+            requiredAmount: Number(r.requiredAmount ?? 0),
+            surplusDeficit: Number(r.surplusDeficit ?? 0),
+            statusBadge: r.statusBadge
+          })),
+          branchRows: branchData.map((b) => ({
+            branchName: b.branchName,
+            approvedCashLimit: Number(b.approvedCashLimit ?? 0),
+            actualCashBalance: Number(b.actualCashBalance ?? 0),
+            variance: Number(b.variance ?? 0),
+            insuranceLimit: Number(b.insuranceLimit ?? 0),
+            isBreached: Boolean(b.isBreached),
+            statusBadge: b.statusBadge
+          })),
+          format,
+          orientation
+        };
+
+        const blob = await postQuestPdfBlob('/api/ReportPdf/CrrReport', payload, user?.token);
+        if (!active) return;
+        if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current);
+        const nextUrl = URL.createObjectURL(blob);
+        pdfUrlRef.current = nextUrl;
+        setPdfUrl(nextUrl);
+        const orientTag = orientation === 'portrait' ? 'Portrait' : 'Landscape';
+        setPdfFilename(`CRR_Report_${format}_${orientTag}_${asOnDate}.pdf`);
+      } catch (err: any) {
+        if (!active) return;
+        if (err instanceof UnauthorizedPdfError) {
+          setPdfError(err.message);
+          toast.error(err.message);
+        } else {
+          setPdfError(err?.message || 'CRR PDF तयार करताना त्रुटी आली.');
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+    renderPdf();
+    return () => { active = false; };
+  }, [viewMode, summaryData, dailyData, branchData, pdfScope, pdfPreset]);
+
+  if (viewMode === 'pdf') {
+    const pdfToolbar = (
+      <>
+        <select
+          value={String(branchId)}
+          disabled={!isHOUser}
+          onChange={(e) => setBranchId(Number(e.target.value) || 0)}
+          className="h-6 border border-white/40 rounded px-1.5 text-[11px] font-medium bg-white text-slate-900 focus:outline-none w-28 disabled:bg-slate-100 disabled:text-slate-600 shrink-0"
+        >
+          {isHOUser && <option value="0">सर्व शाखा</option>}
+          {(isHOUser || !lockedBranchId ? branches : branches.filter((b) => Number(b.branchID) === Number(lockedBranchId))).map((b) => (
+            <option key={b.branchID} value={String(b.branchID)}>
+              {b.branchName}
+            </option>
+          ))}
+        </select>
+
+        <div className="flex items-center gap-1 bg-white/95 text-slate-900 rounded px-1 h-6 shrink-0">
+          <CbsDateInput
+            maxToday
+            value={asOnDate}
+            onChange={(e) => handleAsOnDateChange(e.target.value)}
+            className="h-5 border-0 px-0.5 text-[11px] font-medium bg-transparent focus:outline-none w-[92px]"
+          />
+        </div>
+
+        <select
+          value={String(targetCrrPercent)}
+          onChange={(e) => setTargetCrrPercent(Number(e.target.value) || 3)}
+          className="h-6 border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 focus:outline-none shrink-0"
+          title="लक्ष्य CRR %"
+        >
+          <option value="3">3.00%</option>
+          <option value="4">4.00%</option>
+          <option value="5">5.00%</option>
+          <option value="6">6.00%</option>
+        </select>
+
+        <select
+          value={pdfScope}
+          onChange={(e) => setPdfScope(e.target.value as any)}
+          className="h-6 border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 focus:outline-none shrink-0"
+        >
+          <option value="full">संपूर्ण</option>
+          <option value="summary">सारांश</option>
+          <option value="daily">दैनिक</option>
+          <option value="branch">शाखानिहाय</option>
+        </select>
+
+        <select
+          value={pdfPreset}
+          onChange={(e) => setPdfPreset(e.target.value as CbsPaperPreset)}
+          className="h-6 border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 focus:outline-none shrink-0"
+        >
+          <option value="a4-portrait">A4 पोर्ट्रेट</option>
+          <option value="a4-landscape">A4 लँडस्केप</option>
+          <option value="legal-portrait">Legal पोर्ट्रेट</option>
+          <option value="legal-landscape">Legal लँडस्केप</option>
+        </select>
+      </>
+    );
+
+    return (
+      <CbsQuestPdfReportViewer
+        title="CRR अहवाल (रोख राखीव प्रमाण)"
+        pdfUrl={pdfUrl}
+        filename={pdfFilename}
+        loading={loading}
+        loadingText="CRR QuestPDF तयार होत आहे..."
+        error={pdfError}
+        onView={() => {
+          fetchCrrSummary();
+          fetchDailyStatement();
+          fetchBranchRetention();
+        }}
+        onExportExcel={handleExportExcel}
+        hasData={Boolean(summaryData)}
+        onClose={onClose}
+        toolbarControls={pdfToolbar}
+        extraRightControls={
+          <button
+            type="button"
+            onClick={() => setViewMode('dashboard')}
+            className="h-6 px-2 rounded bg-white/20 hover:bg-white/30 text-white border border-white/40 text-[11px] font-semibold cursor-pointer shrink-0"
+          >
+            डॅशबोर्ड / नियम
+          </button>
+        }
+      />
+    );
+  }
+
   return (
     <div className="crr-root-wrapper relative p-2 sm:p-3 max-w-7xl mx-auto min-h-screen flex flex-col bg-slate-50 text-[11px] font-sans print:min-h-0 print:max-w-none print:p-0 print:m-0 print:bg-white text-gray-800">
+      <div className="mb-2 flex justify-end no-print">
+        <button
+          type="button"
+          onClick={() => setViewMode('pdf')}
+          className="px-3 py-1 rounded bg-primary text-white text-xs font-bold cursor-pointer"
+        >
+          ← PDF अहवाल पहा
+        </button>
+      </div>
       {loading && <CbsLoader variant="overlay" />}
 
       {/* Clean Multi-Page Safe Print CSS (Zero visibility:hidden Blank-Page Bug) */}

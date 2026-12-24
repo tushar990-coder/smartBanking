@@ -13,6 +13,8 @@ namespace Bhisi.Api.Services
         public string Orientation { get; set; } = "landscape"; // "landscape" or "portrait"
         public string VoucherStatus { get; set; } = "approved"; // "approved" | "pending" | "all"
         public string ReportViewType { get; set; } = "detailed"; // "detailed" | "ledger-wise"
+        public string SideFilter { get; set; } = "both"; // "both" | "receipt" | "payment"
+        public string? CustomTitle { get; set; }
         public string SansthaName { get; set; } = "सहकारी पतसंस्था मर्यादित";
         public string AddressLine { get; set; } = string.Empty;
         public string RegistrationNo { get; set; } = "-";
@@ -54,21 +56,58 @@ namespace Bhisi.Api.Services
     }
 
     /// <summary>
-    /// Native QuestPDF vector document for रोजकीर्द अहवाल (Daybook Report).
-    /// Supports A4 &amp; Legal in both Landscape (12-column unified) and Portrait (2 stacked 6-column tables)
-    /// with crisp Devanagari Marathi typography, repeating headers, and native Page X / Y footers.
+    /// Executive Cooperative Bank QuestPDF vector document for रोजकीर्द अहवाल (Daybook Report).
+    /// Uses BorderLeft on independent QuestPDF Layers (never BorderRight) so neighboring cell
+    /// background fills can NEVER anti-alias or erase vertical column dividers.
     /// </summary>
     public sealed class DaybookQuestPdfDocument : IDocument
     {
         private static readonly CultureInfo IndianCulture = new("en-IN");
+
+        // Executive banking palette (high contrast on screen and B&W laser printers)
+        private const string SlateDark = "#1E293B";
+        private const string OuterBorderColor = "#0F172A";
+        private const string CenterDividerColor = "#0F172A";
+        private const string ColDividerColor = "#1E293B";
+        private const string GroupTopBorderColor = "#1E293B";
+        private const string GroupBottomBorderColor = "#475569";
+        private const string DetailHairlineColor = "#CBD5E1";
+        private const string TotalInnerBorderColor = "#64748B";
+
+        private const float OuterBorderW = 1.2f;
+        private const float CenterDividerW = 1.6f;
+        private const float ColDividerW = 0.75f;
+        private const float DetailHairlineW = 0.35f;
+
+        private const string TitleBadgeBg = "#F1F5F9";
+        private const string ReceiptHeaderBg = "#DCFCE7";
+        private const string ReceiptHeaderText = "#14532D";
+        private const string PaymentHeaderBg = "#FEE2E2";
+        private const string PaymentHeaderText = "#7F1D1D";
+        private const string SubHeaderBg = "#F1F5F9";
+        private const string GroupBg = "#F1F5F9";
+        private const string TotalSubBg = "#F8FAFC";
+        private const string TotalBalBg = "#F1F5F9";
+        private const string TotalGrandBg = "#E2E8F0";
+
+        private const string TextPrimary = "#000000";
+        private const string TextDark = "#0F172A";
+        private const string TextMuted = "#334155";
+        private const string TextDash = "#64748B";
+        private const string BadgeAccent = "#9A3412";
+        private const string TallyOkColor = "#166534";
+        private const string TallyErrColor = "#DC2626";
 
         private readonly DaybookPdfRequestDto _req;
         private readonly string _format;
         private readonly bool _isPortrait;
         private readonly string _status;
         private readonly bool _isDetailed;
+        private readonly string _sideFilter;
         private readonly float _baseFontSize;
         private readonly float _subFontSize;
+        private readonly float _numBaseFontSize;
+        private readonly float _numSubFontSize;
 
         private readonly record struct FlatRow(bool IsGroup, DaybookPdfGroupDto? Group, int GroupIndex, DaybookPdfEntryDto? Entry);
 
@@ -80,8 +119,14 @@ namespace Bhisi.Api.Services
             _isPortrait = string.Equals(req.Orientation?.Trim(), "portrait", StringComparison.OrdinalIgnoreCase);
             _status = (req.VoucherStatus ?? "approved").Trim().ToLowerInvariant();
             _isDetailed = !string.Equals(req.ReportViewType?.Trim(), "ledger-wise", StringComparison.OrdinalIgnoreCase);
-            _baseFontSize = (!_isPortrait && _format == "A4") ? 6.9f : 7.8f;
-            _subFontSize = (!_isPortrait && _format == "A4") ? 6.4f : 7.2f;
+            string side = (req.SideFilter ?? "both").Trim().ToLowerInvariant();
+            _sideFilter = side is "receipt" or "payment" ? side : "both";
+
+            bool isA4Landscape = !_isPortrait && _format == "A4";
+            _baseFontSize = isA4Landscape ? 9.0f : 9.8f;
+            _subFontSize = isA4Landscape ? 8.4f : 9.2f;
+            _numBaseFontSize = isA4Landscape ? 8.5f : 9.2f;
+            _numSubFontSize = isA4Landscape ? 8.0f : 8.6f;
         }
 
         public DocumentMetadata GetMetadata() => new()
@@ -98,6 +143,54 @@ namespace Bhisi.Api.Services
             string clean = dateStr.Split('T')[0].Trim();
             var parts = clean.Split('-');
             return parts.Length == 3 ? $"{parts[2]}/{parts[1]}/{parts[0]}" : clean;
+        }
+
+        private static string CleanMeta(string? val)
+        {
+            string sanitized = QuestPdfFontHelper.SanitizePdfText(val);
+            return string.IsNullOrWhiteSpace(sanitized) ? "-" : sanitized;
+        }
+
+        /// <summary>
+        /// Draws independent cell borders using BorderLeft (NOT BorderRight) inside QuestPDF Layers.
+        /// In Table rendering (left-to-right), a cell's BorderLeft draws AFTER its left neighbor's
+        /// background fill, making every internal vertical column divider 100% solid and unbroken.
+        /// </summary>
+        private static void StyledCell(
+            IContainer cell,
+            float leftWidth,
+            string leftColor,
+            float bottomWidth,
+            string bottomColor,
+            Action<IContainer> content,
+            float topWidth = 0f,
+            string topColor = OuterBorderColor,
+            string? bg = null,
+            float padH = 3f,
+            float padV = 2f)
+        {
+            IContainer root = string.IsNullOrEmpty(bg) ? cell : cell.Background(bg);
+            root.Layers(layers =>
+            {
+                layers.PrimaryLayer()
+                    .AlignMiddle()
+                    .PaddingHorizontal(padH)
+                    .PaddingVertical(padV)
+                    .Element(content);
+
+                if (topWidth > 0f)
+                {
+                    layers.Layer().BorderTop(topWidth).BorderColor(topColor);
+                }
+                if (bottomWidth > 0f)
+                {
+                    layers.Layer().BorderBottom(bottomWidth).BorderColor(bottomColor);
+                }
+                if (leftWidth > 0f)
+                {
+                    layers.Layer().BorderLeft(leftWidth).BorderColor(leftColor);
+                }
+            });
         }
 
         private static List<FlatRow> FlattenGroups(List<DaybookPdfGroupDto>? groups, bool detailed)
@@ -141,14 +234,39 @@ namespace Bhisi.Api.Services
                     page.MarginVertical(6, Unit.Millimetre);
                     page.MarginHorizontal(5, Unit.Millimetre);
                     page.PageColor(Colors.White);
-                    page.DefaultTextStyle(QuestPdfFontHelper.DefaultStyle(_baseFontSize));
+                    page.DefaultTextStyle(QuestPdfFontHelper.DefaultStyle(_baseFontSize).FontColor(TextPrimary));
 
                     page.Content().Column(col =>
                     {
-                        col.Spacing(4);
+                        col.Spacing(5);
                         col.Item().Element(c => ComposeDayHeader(c, day));
 
-                        if (!_isPortrait)
+                        if (_sideFilter == "receipt")
+                        {
+                            ComposeSingleSide(
+                                col,
+                                "जमा / RECEIPT",
+                                _isDetailed ? "तपशील (Particulars)" : "खातेवहीचे नाव (Ledger Name)",
+                                FlattenGroups(day.Receipts, _isDetailed),
+                                "एकूण जमा (Total Receipts)", day.TotalReceiptsCash, day.TotalReceiptsTransfer,
+                                "आरंभीची रोख शिल्लक (Opening Balance)", day.OpeningBalance,
+                                topGap: 0f);
+                        }
+                        else if (_sideFilter == "payment")
+                        {
+                            string closingLabel = _status == "pending"
+                                ? "अपेक्षित अखेर रोख शिल्लक (Anticipated Cash)"
+                                : "अखेरची रोख शिल्लक (Closing Balance)";
+                            ComposeSingleSide(
+                                col,
+                                "नावे / PAYMENT",
+                                _isDetailed ? "तपशील (Particulars)" : "खातेवहीचे नाव (Ledger Name)",
+                                FlattenGroups(day.Payments, _isDetailed),
+                                "एकूण खर्च (Total Payments)", day.TotalPaymentsCash, day.TotalPaymentsTransfer,
+                                closingLabel, day.ClosingBalance,
+                                topGap: 0f);
+                        }
+                        else if (!_isPortrait)
                         {
                             ComposeLandscapeDay(col, day);
                         }
@@ -157,15 +275,15 @@ namespace Bhisi.Api.Services
                             ComposePortraitDay(col, day);
                         }
 
-                        col.Item().ShowEntire().PaddingTop(4).Element(c => ComposeClosingAndSignatures(c, day));
+                        col.Item().ShowEntire().PaddingTop(6).Element(c => ComposeClosingAndSignatures(c, day));
                     });
 
-                    page.Footer().BorderTop(0.5f).BorderColor("#CBD5E1").PaddingTop(2).Row(row =>
+                    page.Footer().BorderTop(0.6f).BorderColor("#94A3B8").PaddingTop(2.5f).Row(row =>
                     {
-                        row.RelativeItem().Text(footerLeft).FontSize(6.8f).FontColor("#4B5563");
-                        row.ConstantItem(90).AlignRight().Text(txt =>
+                        row.RelativeItem().Text(footerLeft).FontSize(7.8f).Medium().FontColor(TextMuted);
+                        row.ConstantItem(95).AlignRight().Text(txt =>
                         {
-                            txt.DefaultTextStyle(QuestPdfFontHelper.DefaultStyle(6.8f).FontColor("#4B5563"));
+                            txt.DefaultTextStyle(QuestPdfFontHelper.DefaultStyle(7.8f).Medium().FontColor(TextMuted));
                             txt.Span("पान ");
                             txt.CurrentPageNumber();
                             txt.Span(" / ");
@@ -176,63 +294,74 @@ namespace Bhisi.Api.Services
             }
         }
 
+        /// <summary>
+        /// Clean open executive letterhead header — no clunky double outer boxes.
+        /// </summary>
         private void ComposeDayHeader(IContainer container, DaybookPdfPageDto day)
         {
-            string paperLabel = _isPortrait
-                ? (_format == "Legal" ? "Legal पोर्ट्रेट" : "A4 पोर्ट्रेट")
-                : (_format == "Legal" ? "Legal लँडस्केप" : "A4 लँडस्केप");
+            string viewLabel = _isDetailed ? "तपशीलवार" : "खातेवहीनुसार";
 
-            string reportTitle = _status == "pending"
-                ? (_isDetailed ? "कच्ची रोजकीर्द - व्हाउचर पासिंग पूर्व (DRAFT DAYBOOK)" : "कच्ची खातेवहीनुसार रोजकीर्द (DRAFT LEDGER-WISE)")
+            string reportTitle = !string.IsNullOrWhiteSpace(_req.CustomTitle)
+                ? _req.CustomTitle.Trim()
+                : _status == "pending"
+                ? (_isDetailed ? "कच्ची रोजकीर्द (DRAFT DAYBOOK)" : "कच्ची खातेवहीनुसार रोजकीर्द")
                 : _status == "all"
-                ? (_isDetailed ? "एकत्रित रोजकीर्द - मंजूर व प्रलंबित (COMBINED DAYBOOK)" : "एकत्रित खातेवहीनुसार रोजकीर्द (COMBINED LEDGER-WISE)")
-                : (_isDetailed ? "रोजकीर्द (DAYBOOK)" : "खातेवहीनुसार रोजकीर्द (LEDGER-WISE DAYBOOK)");
+                ? (_isDetailed ? "एकत्रित रोजकीर्द (COMBINED DAYBOOK)" : "एकत्रित खातेवहीनुसार रोजकीर्द")
+                : (_isDetailed ? "रोजकीर्द (DAYBOOK)" : "खातेवहीनुसार रोजकीर्द (LEDGER-WISE)");
 
-            container.Border(1.2f).BorderColor(Colors.Black).Padding(4).Column(col =>
+            container.BorderBottom(1.5f).BorderColor(OuterBorderColor).PaddingBottom(4).Column(col =>
             {
-                col.Spacing(1.5f);
-
                 if (_status == "pending")
                 {
-                    col.Item().Border(0.6f).BorderColor(Colors.Black).Background("#F3F4F6").PaddingHorizontal(4).PaddingVertical(1.5f).Row(r =>
-                    {
-                        r.RelativeItem().Text("कच्ची रोजकीर्द / व्हाउचर पासिंग पूर्व मसुदा (DRAFT PRE-POSTING DAYBOOK)").Bold().FontSize(7.2f);
-                        r.ConstantItem(130).AlignRight().Text("अंतिम पासिंग बाकी (UNPOSTED)").Bold().FontSize(6.8f);
-                    });
+                    col.Item().PaddingBottom(3).Background("#FEF3C7").BorderLeft(3.0f).BorderColor("#D97706")
+                        .PaddingHorizontal(8).PaddingVertical(2.5f).Row(r =>
+                        {
+                            r.RelativeItem().Text("कच्ची रोजकीर्द / व्हाउचर पासिंग पूर्व मसुदा (DRAFT PRE-POSTING DAYBOOK)").Bold().FontSize(8.2f).FontColor("#92400E");
+                            r.ConstantItem(150).AlignRight().Text("अंतिम पासिंग बाकी (UNPOSTED)").Bold().FontSize(8.0f).FontColor("#92400E");
+                        });
                 }
 
-                col.Item().BorderBottom(0.6f).BorderColor(Colors.Black).PaddingBottom(2).Row(r =>
+                // Subtle top metadata bar
+                col.Item().BorderBottom(0.6f).BorderColor("#CBD5E1").PaddingBottom(3).Row(r =>
                 {
                     r.RelativeItem().AlignLeft().Text(t =>
                     {
-                        t.Span("रजि. नं. - ").Bold().FontSize(7.5f);
-                        t.Span(_req.RegistrationNo ?? "-").Style(QuestPdfFontHelper.NumericStyle(7.5f).Bold());
+                        t.Span("रजि. नं. : ").SemiBold().FontSize(8.8f).FontColor(TextMuted);
+                        t.Span(CleanMeta(_req.RegistrationNo)).Style(QuestPdfFontHelper.NumericStyle(8.8f).Bold().FontColor(SlateDark));
                     });
-                    r.RelativeItem().AlignCenter().Text($"शाखा: {_req.BranchName}").Bold().FontSize(7.5f);
+                    r.RelativeItem().AlignCenter().Text($"शाखा : {CleanMeta(_req.BranchName)}").SemiBold().FontSize(8.8f).FontColor(SlateDark);
                     r.RelativeItem().AlignRight().Text(t =>
                     {
-                        t.Span("रजि. दि. - ").Bold().FontSize(7.5f);
-                        t.Span(_req.RegistrationDate ?? "-").Style(QuestPdfFontHelper.NumericStyle(7.5f).Bold());
+                        t.Span("रजि. दि. : ").SemiBold().FontSize(8.8f).FontColor(TextMuted);
+                        t.Span(CleanMeta(_req.RegistrationDate)).Style(QuestPdfFontHelper.NumericStyle(8.8f).Bold().FontColor(SlateDark));
                     });
                 });
 
-                col.Item().AlignCenter().Text(_req.SansthaName).Bold().FontSize(12f);
+                // Prestigious Society Name & Address
+                col.Item().PaddingTop(4).AlignCenter().Text(_req.SansthaName).Bold().FontSize(16.0f).FontColor(TextDark);
 
                 if (!string.IsNullOrWhiteSpace(_req.AddressLine))
                 {
-                    col.Item().AlignCenter().Text(_req.AddressLine).SemiBold().FontSize(7.6f);
+                    col.Item().PaddingTop(1).AlignCenter().Text(_req.AddressLine).Medium().FontSize(9.6f).FontColor(SlateDark);
                 }
 
-                col.Item().PaddingTop(2).Row(r =>
+                // Title Badge & Date row
+                col.Item().PaddingTop(4).PaddingBottom(2).Row(r =>
                 {
-                    r.ConstantItem(110).AlignLeft().AlignMiddle().Text(paperLabel).FontSize(6.8f).FontColor("#4B5563");
-                    r.RelativeItem().AlignCenter().Border(1.0f).BorderColor(Colors.Black).Background("#E5E7EB")
-                        .PaddingHorizontal(10).PaddingVertical(1.5f)
-                        .Text(reportTitle).Bold().FontSize(8.2f);
-                    r.ConstantItem(110).AlignRight().AlignMiddle().Text(t =>
+                    r.ConstantItem(150).AlignLeft().AlignMiddle().Text(t =>
                     {
-                        t.Span("दिनांक : ").Bold().FontSize(7.8f);
-                        t.Span(FmtDate(day.Date)).Style(QuestPdfFontHelper.NumericStyle(7.8f).Bold());
+                        t.Span("अहवाल प्रकार : ").SemiBold().FontSize(8.6f).FontColor(TextMuted);
+                        t.Span(viewLabel).Bold().FontSize(8.6f).FontColor(SlateDark);
+                    });
+                    r.RelativeItem().AlignCenter()
+                        .Border(1.0f).BorderColor(OuterBorderColor)
+                        .Background(TitleBadgeBg)
+                        .PaddingHorizontal(16).PaddingVertical(3.5f)
+                        .Text(reportTitle).Bold().FontSize(10.2f).FontColor(TextDark);
+                    r.ConstantItem(150).AlignRight().AlignMiddle().Text(t =>
+                    {
+                        t.Span("दिनांक : ").Bold().FontSize(9.2f).FontColor(TextDark);
+                        t.Span(FmtDate(day.Date)).Style(QuestPdfFontHelper.NumericStyle(9.2f).Bold().FontColor(TextDark));
                     });
                 });
             });
@@ -242,13 +371,23 @@ namespace Bhisi.Api.Services
         {
             for (int side = 0; side < 2; side++)
             {
-                columns.RelativeColumn(3.5f);  // ले.नं.
-                columns.RelativeColumn(20.5f); // तपशील
-                columns.RelativeColumn(7.5f);  // रोख
-                columns.RelativeColumn(7.5f);  // वर्ग
-                columns.RelativeColumn(8.0f);  // एकूण
-                columns.RelativeColumn(3.0f);  // सही
+                columns.RelativeColumn(3.0f);  // ले.नं.
+                columns.RelativeColumn(22.4f); // तपशील (Particulars)
+                columns.RelativeColumn(7.2f);  // रोख (₹)
+                columns.RelativeColumn(7.2f);  // वर्ग (₹)
+                columns.RelativeColumn(7.4f);  // एकूण (₹)
+                columns.RelativeColumn(2.8f);  // सही
             }
+        }
+
+        private static void DefinePortraitColumns(TableColumnsDefinitionDescriptor columns)
+        {
+            columns.RelativeColumn(5.5f);  // ले.नं.
+            columns.RelativeColumn(49.5f); // तपशील (Particulars)
+            columns.RelativeColumn(13.5f); // रोख (₹)
+            columns.RelativeColumn(13.5f); // वर्ग (₹)
+            columns.RelativeColumn(13.5f); // एकूण (₹)
+            columns.RelativeColumn(4.5f);  // सही
         }
 
         private void ComposeLandscapeDay(ColumnDescriptor col, DaybookPdfPageDto day)
@@ -258,77 +397,90 @@ namespace Bhisi.Api.Services
             int maxRows = Math.Max(receiptRows.Count, paymentRows.Count);
             string particularsLabel = _isDetailed ? "तपशील (Particulars)" : "खातेवहीचे नाव (Ledger Name)";
 
-            // Seamless table + attached totals block (zero vertical gap between main rows and Grand Totals)
             col.Item().Column(tCol =>
             {
-                tCol.Item().Border(1.2f).BorderColor(Colors.Black).Table(table =>
+                tCol.Item().Border(OuterBorderW).BorderColor(OuterBorderColor).Table(table =>
                 {
                     table.ColumnsDefinition(DefineLandscapeColumns);
 
                     table.Header(header =>
                     {
-                        header.Cell().ColumnSpan(6).BorderRight(1.5f).BorderBottom(1.0f).BorderColor(Colors.Black)
-                            .Background("#E5E7EB").PaddingVertical(2.5f).AlignCenter().Text("जमा / RECEIPT").Bold().FontSize(8.2f);
-                        header.Cell().ColumnSpan(6).BorderBottom(1.0f).BorderColor(Colors.Black)
-                            .Background("#E5E7EB").PaddingVertical(2.5f).AlignCenter().Text("नावे / PAYMENT").Bold().FontSize(8.2f);
+                        StyledCell(header.Cell().ColumnSpan(6),
+                            leftWidth: 0f, leftColor: OuterBorderColor,
+                            bottomWidth: 0.8f, bottomColor: OuterBorderColor,
+                            content: c => c.AlignCenter().Text("जमा / RECEIPT").Bold().FontSize(10.0f).FontColor(ReceiptHeaderText),
+                            bg: ReceiptHeaderBg, padH: 3f, padV: 3.5f);
 
-                        AddSideHeaderCells(header, particularsLabel, isCenterDiv: true);
-                        AddSideHeaderCells(header, particularsLabel, isCenterDiv: false);
+                        StyledCell(header.Cell().ColumnSpan(6),
+                            leftWidth: CenterDividerW, leftColor: CenterDividerColor,
+                            bottomWidth: 0.8f, bottomColor: OuterBorderColor,
+                            content: c => c.AlignCenter().Text("नावे / PAYMENT").Bold().FontSize(10.0f).FontColor(PaymentHeaderText),
+                            bg: PaymentHeaderBg, padH: 3f, padV: 3.5f);
+
+                        AddSideHeaderCells(header, particularsLabel, isRightHalf: false);
+                        AddSideHeaderCells(header, particularsLabel, isRightHalf: true);
                     });
 
                     if (maxRows == 0)
                     {
-                        table.Cell().ColumnSpan(6).BorderRight(1.5f).BorderColor(Colors.Black).Padding(8).AlignCenter()
-                            .Text("कोणतीही जमा नोंद नाही.").FontColor("#6B7280");
-                        table.Cell().ColumnSpan(6).Padding(8).AlignCenter()
-                            .Text("कोणतीही नावे नोंद नाही.").FontColor("#6B7280");
+                        StyledCell(table.Cell().ColumnSpan(6),
+                            leftWidth: 0f, leftColor: OuterBorderColor,
+                            bottomWidth: 0f, bottomColor: DetailHairlineColor,
+                            content: c => c.AlignCenter().Text("कोणतीही जमा नोंद नाही.").FontColor(TextMuted),
+                            padH: 4f, padV: 12f);
+
+                        StyledCell(table.Cell().ColumnSpan(6),
+                            leftWidth: CenterDividerW, leftColor: CenterDividerColor,
+                            bottomWidth: 0f, bottomColor: DetailHairlineColor,
+                            content: c => c.AlignCenter().Text("कोणतीही नावे नोंद नाही.").FontColor(TextMuted),
+                            padH: 4f, padV: 12f);
                     }
                     else
                     {
                         for (int i = 0; i < maxRows; i++)
                         {
-                            AddSideDataCells(table, i < receiptRows.Count ? receiptRows[i] : null, isCenterDiv: true);
-                            AddSideDataCells(table, i < paymentRows.Count ? paymentRows[i] : null, isCenterDiv: false);
+                            AddSideDataCells(table, i < receiptRows.Count ? receiptRows[i] : null, isRightHalf: false);
+                            AddSideDataCells(table, i < paymentRows.Count ? paymentRows[i] : null, isRightHalf: true);
                         }
                     }
                 });
 
-                // Symmetrical 3-row Grand Totals (ShowEntire so it NEVER splits and NEVER repeats on earlier pages)
                 string closingLabel = _status == "pending" ? "अपेक्षित अखेर रोख शिल्लक" : "अखेरची रोख शिल्लक (Closing)";
-                tCol.Item().ShowEntire().BorderLeft(1.2f).BorderRight(1.2f).BorderBottom(1.2f).BorderColor(Colors.Black).Table(totals =>
-                {
-                    totals.ColumnsDefinition(DefineLandscapeColumns);
+                tCol.Item().ShowEntire()
+                    .BorderLeft(OuterBorderW).BorderRight(OuterBorderW).BorderBottom(OuterBorderW).BorderColor(OuterBorderColor)
+                    .Table(totals =>
+                    {
+                        totals.ColumnsDefinition(DefineLandscapeColumns);
 
-                    // Row 1: Subtotals
-                    AddTotalCells(totals, "एकूण जमा (Total Receipts)", day.TotalReceiptsCash, day.TotalReceiptsTransfer, day.TotalReceiptsCash + day.TotalReceiptsTransfer, "#F9FAFB", false, true);
-                    AddTotalCells(totals, "एकूण खर्च (Total Payments)", day.TotalPaymentsCash, day.TotalPaymentsTransfer, day.TotalPaymentsCash + day.TotalPaymentsTransfer, "#F9FAFB", false, false);
+                        AddTotalCells(totals, "एकूण जमा (Total Receipts)", day.TotalReceiptsCash, day.TotalReceiptsTransfer,
+                            day.TotalReceiptsCash + day.TotalReceiptsTransfer, TotalSubBg, false, isRightHalf: false,
+                            topWidth: 1.0f, topColor: OuterBorderColor, bottomWidth: 0.5f, bottomColor: TotalInnerBorderColor);
+                        AddTotalCells(totals, "एकूण खर्च (Total Payments)", day.TotalPaymentsCash, day.TotalPaymentsTransfer,
+                            day.TotalPaymentsCash + day.TotalPaymentsTransfer, TotalSubBg, false, isRightHalf: true,
+                            topWidth: 1.0f, topColor: OuterBorderColor, bottomWidth: 0.5f, bottomColor: TotalInnerBorderColor);
 
-                    // Row 2: Opening / Closing
-                    AddTotalCells(totals, "आरंभीची रोख शिल्लक (Opening)", day.OpeningBalance, null, day.OpeningBalance, "#E5E7EB", true, true);
-                    AddTotalCells(totals, closingLabel, day.ClosingBalance, null, day.ClosingBalance, "#E5E7EB", true, false);
+                        AddTotalCells(totals, "आरंभीची रोख शिल्लक (Opening)", day.OpeningBalance, null,
+                            day.OpeningBalance, TotalBalBg, true, isRightHalf: false,
+                            topWidth: 0f, topColor: OuterBorderColor, bottomWidth: 0.5f, bottomColor: TotalInnerBorderColor);
+                        AddTotalCells(totals, closingLabel, day.ClosingBalance, null,
+                            day.ClosingBalance, TotalBalBg, true, isRightHalf: true,
+                            topWidth: 0f, topColor: OuterBorderColor, bottomWidth: 0.5f, bottomColor: TotalInnerBorderColor);
 
-                    // Row 3: Grand Totals
-                    AddTotalCells(totals, "सर्व एकूण (Grand Total)", day.TotalReceiptsCash + day.OpeningBalance, day.TotalReceiptsTransfer, day.TotalReceiptsCash + day.TotalReceiptsTransfer + day.OpeningBalance, "#D1D5DB", false, true, isGrand: true);
-                    AddTotalCells(totals, "सर्व एकूण (Grand Total)", day.TotalPaymentsCash + day.ClosingBalance, day.TotalPaymentsTransfer, day.TotalPaymentsCash + day.TotalPaymentsTransfer + day.ClosingBalance, "#D1D5DB", false, false, isGrand: true);
-                });
+                        AddTotalCells(totals, "सर्व एकूण (Grand Total)", day.TotalReceiptsCash + day.OpeningBalance, day.TotalReceiptsTransfer,
+                            day.TotalReceiptsCash + day.TotalReceiptsTransfer + day.OpeningBalance, TotalGrandBg, false, isRightHalf: false,
+                            topWidth: 1.0f, topColor: OuterBorderColor, bottomWidth: 0f, bottomColor: OuterBorderColor, isGrand: true);
+                        AddTotalCells(totals, "सर्व एकूण (Grand Total)", day.TotalPaymentsCash + day.ClosingBalance, day.TotalPaymentsTransfer,
+                            day.TotalPaymentsCash + day.TotalPaymentsTransfer + day.ClosingBalance, TotalGrandBg, false, isRightHalf: true,
+                            topWidth: 1.0f, topColor: OuterBorderColor, bottomWidth: 0f, bottomColor: OuterBorderColor, isGrand: true);
+                    });
             });
-        }
-
-        private static void DefinePortraitColumns(TableColumnsDefinitionDescriptor columns)
-        {
-            columns.RelativeColumn(6f);  // ले.नं.
-            columns.RelativeColumn(46f); // तपशील
-            columns.RelativeColumn(13f); // रोख
-            columns.RelativeColumn(13f); // वर्ग
-            columns.RelativeColumn(15f); // एकूण
-            columns.RelativeColumn(7f);  // सही
         }
 
         private void ComposePortraitDay(ColumnDescriptor col, DaybookPdfPageDto day)
         {
             string particularsLabel = _isDetailed ? "तपशील (Particulars)" : "खातेवहीचे नाव (Ledger Name)";
 
-            ComposePortraitSide(col, "१. जमा / RECEIPT", particularsLabel,
+            ComposeSingleSide(col, "१. जमा / RECEIPT", particularsLabel,
                 FlattenGroups(day.Receipts, _isDetailed),
                 "एकूण जमा (Total Receipts)", day.TotalReceiptsCash, day.TotalReceiptsTransfer,
                 "आरंभीची रोख शिल्लक (Opening Balance)", day.OpeningBalance,
@@ -338,14 +490,14 @@ namespace Bhisi.Api.Services
                 ? "अपेक्षित अखेर रोख शिल्लक (Anticipated Cash)"
                 : "अखेरची रोख शिल्लक (Closing Balance)";
 
-            ComposePortraitSide(col, "२. नावे / PAYMENT", particularsLabel,
+            ComposeSingleSide(col, "२. नावे / PAYMENT", particularsLabel,
                 FlattenGroups(day.Payments, _isDetailed),
                 "एकूण खर्च (Total Payments)", day.TotalPaymentsCash, day.TotalPaymentsTransfer,
                 closingLabel, day.ClosingBalance,
                 topGap: 8f);
         }
 
-        private void ComposePortraitSide(
+        private void ComposeSingleSide(
             ColumnDescriptor col,
             string sideTitle,
             string particularsLabel,
@@ -359,71 +511,106 @@ namespace Bhisi.Api.Services
         {
             col.Item().PaddingTop(topGap).Column(pCol =>
             {
-                pCol.Item().Border(1.2f).BorderColor(Colors.Black).Table(table =>
+                pCol.Item().Border(OuterBorderW).BorderColor(OuterBorderColor).Table(table =>
                 {
                     table.ColumnsDefinition(DefinePortraitColumns);
 
                     table.Header(header =>
                     {
-                        header.Cell().ColumnSpan(6).BorderBottom(1.0f).BorderColor(Colors.Black).Background("#E5E7EB")
-                            .PaddingVertical(2.5f).AlignCenter().Text(sideTitle).Bold().FontSize(8.8f);
-                        AddSideHeaderCells(header, particularsLabel, isCenterDiv: false);
+                        bool isReceipt = sideTitle.Contains("जमा") || sideTitle.Contains("RECEIPT", StringComparison.OrdinalIgnoreCase);
+                        StyledCell(header.Cell().ColumnSpan(6),
+                            leftWidth: 0f, leftColor: OuterBorderColor,
+                            bottomWidth: 0.8f, bottomColor: OuterBorderColor,
+                            content: c => c.AlignCenter().Text(sideTitle).Bold().FontSize(10.0f).FontColor(isReceipt ? ReceiptHeaderText : PaymentHeaderText),
+                            bg: isReceipt ? ReceiptHeaderBg : PaymentHeaderBg, padH: 3f, padV: 3.5f);
+
+                        AddSideHeaderCells(header, particularsLabel, isRightHalf: false);
                     });
 
                     if (rows.Count == 0)
                     {
-                        table.Cell().ColumnSpan(6).Padding(8).AlignCenter().Text("कोणतीही नोंद नाही.").FontColor("#6B7280");
+                        StyledCell(table.Cell().ColumnSpan(6),
+                            leftWidth: 0f, leftColor: OuterBorderColor,
+                            bottomWidth: 0f, bottomColor: DetailHairlineColor,
+                            content: c => c.AlignCenter().Text("कोणतीही नोंद नाही.").FontColor(TextMuted),
+                            padH: 4f, padV: 12f);
                     }
                     else
                     {
                         foreach (var r in rows)
                         {
-                            AddSideDataCells(table, r, isCenterDiv: false);
+                            AddSideDataCells(table, r, isRightHalf: false);
                         }
                     }
                 });
 
-                pCol.Item().ShowEntire().BorderLeft(1.2f).BorderRight(1.2f).BorderBottom(1.2f).BorderColor(Colors.Black).Table(totals =>
-                {
-                    totals.ColumnsDefinition(DefinePortraitColumns);
-                    AddTotalCells(totals, subtotalLabel, totalCash, totalTransfer, totalCash + totalTransfer, "#F9FAFB", false, false);
-                    AddTotalCells(totals, balanceLabel, balanceAmount, null, balanceAmount, "#E5E7EB", true, false);
-                    AddTotalCells(totals, "सर्व एकूण (Grand Total)", totalCash + balanceAmount, totalTransfer, totalCash + totalTransfer + balanceAmount, "#D1D5DB", false, false, isGrand: true);
-                });
+                pCol.Item().ShowEntire()
+                    .BorderLeft(OuterBorderW).BorderRight(OuterBorderW).BorderBottom(OuterBorderW).BorderColor(OuterBorderColor)
+                    .Table(totals =>
+                    {
+                        totals.ColumnsDefinition(DefinePortraitColumns);
+                        AddTotalCells(totals, subtotalLabel, totalCash, totalTransfer, totalCash + totalTransfer,
+                            TotalSubBg, false, isRightHalf: false, topWidth: 1.0f, topColor: OuterBorderColor, bottomWidth: 0.5f, bottomColor: TotalInnerBorderColor);
+                        AddTotalCells(totals, balanceLabel, balanceAmount, null, balanceAmount,
+                            TotalBalBg, true, isRightHalf: false, topWidth: 0f, topColor: OuterBorderColor, bottomWidth: 0.5f, bottomColor: TotalInnerBorderColor);
+                        AddTotalCells(totals, "सर्व एकूण (Grand Total)", totalCash + balanceAmount, totalTransfer, totalCash + totalTransfer + balanceAmount,
+                            TotalGrandBg, false, isRightHalf: false, topWidth: 1.0f, topColor: OuterBorderColor, bottomWidth: 0f, bottomColor: OuterBorderColor, isGrand: true);
+                    });
             });
         }
 
-        private void AddSideHeaderCells(TableCellDescriptor header, string particularsLabel, bool isCenterDiv)
+        private static (float Width, string Color) LeftBorderForCol(int colIdx, bool isRightHalf)
         {
-            IContainer HCell(IContainer c) =>
-                c.BorderBottom(1.0f).BorderRight(0.5f).BorderColor(Colors.Black)
-                 .Background("#E5E7EB")
-                 .PaddingHorizontal(3)
-                 .PaddingVertical(2);
-
-            HCell(header.Cell()).AlignCenter().Text("ले.नं.").Bold().FontSize(_baseFontSize);
-            HCell(header.Cell()).AlignLeft().Text(particularsLabel).Bold().FontSize(_baseFontSize);
-            HCell(header.Cell()).AlignRight().Text("रोख (₹)").Bold().FontSize(_baseFontSize);
-            HCell(header.Cell()).AlignRight().Text("वर्ग (₹)").Bold().FontSize(_baseFontSize);
-            HCell(header.Cell()).AlignRight().Text("एकूण (₹)").Bold().FontSize(_baseFontSize);
-            var sigCell = header.Cell().BorderBottom(1.0f).BorderRight(isCenterDiv ? 1.5f : 0f).BorderColor(Colors.Black)
-                .Background("#E5E7EB").PaddingHorizontal(2).PaddingVertical(2);
-            sigCell.AlignCenter().Text("सही").Bold().FontSize(_baseFontSize);
+            if (colIdx == 0)
+            {
+                return isRightHalf ? (CenterDividerW, CenterDividerColor) : (0f, OuterBorderColor);
+            }
+            return (ColDividerW, ColDividerColor);
         }
 
-        private void AddSideDataCells(TableDescriptor table, FlatRow? row, bool isCenterDiv)
+        private void AddSideHeaderCells(TableCellDescriptor header, string particularsLabel, bool isRightHalf)
         {
+            void HCell(int colIdx, Action<IContainer> content)
+            {
+                var (lw, lc) = LeftBorderForCol(colIdx, isRightHalf);
+                StyledCell(
+                    header.Cell(),
+                    leftWidth: lw,
+                    leftColor: lc,
+                    bottomWidth: 1.0f,
+                    bottomColor: OuterBorderColor,
+                    content: content,
+                    bg: SubHeaderBg,
+                    padH: 3.0f,
+                    padV: 2.8f);
+            }
+
+            HCell(0, c => c.AlignCenter().Text("ले.नं.").Bold().FontSize(_baseFontSize).FontColor(TextDark));
+            HCell(1, c => c.AlignLeft().Text(particularsLabel).Bold().FontSize(_baseFontSize).FontColor(TextDark));
+            HCell(2, c => c.AlignRight().Text("रोख (₹)").Bold().FontSize(_baseFontSize).FontColor(TextDark));
+            HCell(3, c => c.AlignRight().Text("वर्ग (₹)").Bold().FontSize(_baseFontSize).FontColor(TextDark));
+            HCell(4, c => c.AlignRight().Text("एकूण (₹)").Bold().FontSize(_baseFontSize).FontColor(TextDark));
+            HCell(5, c => c.AlignCenter().Text("सही").Bold().FontSize(_baseFontSize - 0.3f).FontColor(TextDark));
+        }
+
+        private void AddSideDataCells(TableDescriptor table, FlatRow? row, bool isRightHalf)
+        {
+            // Empty filler row on shorter side: draw ONLY vertical BorderLeft dividers — zero horizontal clutter!
             if (!row.HasValue)
             {
                 for (int i = 0; i < 6; i++)
                 {
-                    bool isLast = i == 5;
-                    table.Cell()
-                        .BorderBottom(0.35f).BorderColor("#D1D5DB")
-                        .BorderRight(isLast ? (isCenterDiv ? 1.5f : 0f) : 0.4f)
-                        .BorderColor(isLast && isCenterDiv ? Colors.Black : "#9CA3AF")
-                        .PaddingVertical(1.5f)
-                        .Text(string.Empty);
+                    var (lw, lc) = LeftBorderForCol(i, isRightHalf);
+                    StyledCell(
+                        table.Cell(),
+                        leftWidth: lw,
+                        leftColor: lc,
+                        bottomWidth: 0f,
+                        bottomColor: DetailHairlineColor,
+                        content: c => c.Text(string.Empty),
+                        bg: null,
+                        padH: 3.0f,
+                        padV: 2.0f);
                 }
                 return;
             }
@@ -432,67 +619,87 @@ namespace Bhisi.Api.Services
             if (r.IsGroup && r.Group != null)
             {
                 var g = r.Group;
-                string bg = (!_isDetailed && r.GroupIndex % 2 == 0) ? "#FFFFFF" : "#F3F4F6";
+                string? bg = (!_isDetailed && r.GroupIndex % 2 == 0) ? null : GroupBg;
 
-                IContainer GCell(IContainer c, string cellBg, bool last = false)
+                void GCell(int colIdx, Action<IContainer> content)
                 {
-                    var x = c.BorderTop(0.6f).BorderBottom(0.6f)
-                        .BorderRight(last ? (isCenterDiv ? 1.5f : 0f) : 0.5f)
-                        .BorderColor(Colors.Black)
-                        .Background(cellBg)
-                        .PaddingHorizontal(3).PaddingVertical(2);
-                    return x;
+                    var (lw, lc) = LeftBorderForCol(colIdx, isRightHalf);
+                    StyledCell(
+                        table.Cell(),
+                        leftWidth: lw,
+                        leftColor: lc,
+                        bottomWidth: 0.6f,
+                        bottomColor: GroupBottomBorderColor,
+                        content: content,
+                        topWidth: 0.85f,
+                        topColor: GroupTopBorderColor,
+                        bg: bg,
+                        padH: 3.0f,
+                        padV: 2.2f);
                 }
 
-                GCell(table.Cell(), bg).AlignCenter().Text(g.LedgerId.ToString()).Style(QuestPdfFontHelper.NumericStyle(_baseFontSize).Bold());
-                GCell(table.Cell(), bg).AlignLeft().Text(g.LedgerName ?? string.Empty).Bold().FontSize(_baseFontSize);
-                GCell(table.Cell(), bg).AlignRight().Text(g.TotalCash > 0 ? FmtAmt(g.TotalCash) : "-").Style(QuestPdfFontHelper.NumericStyle(_baseFontSize).Bold());
-                GCell(table.Cell(), bg).AlignRight().Text(g.TotalTransfer > 0 ? FmtAmt(g.TotalTransfer) : "-").Style(QuestPdfFontHelper.NumericStyle(_baseFontSize).Bold());
-                GCell(table.Cell(), "#E5E7EB").AlignRight().Text(FmtAmt(g.TotalCash + g.TotalTransfer)).Style(QuestPdfFontHelper.NumericStyle(_baseFontSize).Bold());
-                GCell(table.Cell(), bg, last: true).Text(string.Empty);
+                GCell(0, c => c.AlignCenter().Text(g.LedgerId.ToString())
+                    .Style(QuestPdfFontHelper.NumericStyle(_numBaseFontSize).Bold().FontColor(TextPrimary)));
+                GCell(1, c => c.AlignLeft().Text(g.LedgerName ?? string.Empty)
+                    .Bold().FontSize(_baseFontSize).FontColor(TextPrimary));
+                GCell(2, c => c.AlignRight().Text(g.TotalCash > 0 ? FmtAmt(g.TotalCash) : "-")
+                    .Style(QuestPdfFontHelper.NumericStyle(_numBaseFontSize).Bold().FontColor(g.TotalCash > 0 ? TextPrimary : TextDash)));
+                GCell(3, c => c.AlignRight().Text(g.TotalTransfer > 0 ? FmtAmt(g.TotalTransfer) : "-")
+                    .Style(QuestPdfFontHelper.NumericStyle(_numBaseFontSize).Bold().FontColor(g.TotalTransfer > 0 ? TextPrimary : TextDash)));
+                GCell(4, c => c.AlignRight().Text(FmtAmt(g.TotalCash + g.TotalTransfer))
+                    .Style(QuestPdfFontHelper.NumericStyle(_numBaseFontSize).Bold().FontColor(TextPrimary)));
+                GCell(5, c => c.Text(string.Empty));
                 return;
             }
 
             if (r.Entry != null)
             {
                 var e = r.Entry;
-                IContainer ECell(IContainer c, bool last = false)
+                void ECell(int colIdx, Action<IContainer> content)
                 {
-                    var x = c.BorderBottom(0.35f).BorderColor("#D1D5DB");
-                    if (last)
-                    {
-                        if (isCenterDiv) x = x.BorderRight(1.5f).BorderColor(Colors.Black);
-                    }
-                    else
-                    {
-                        x = x.BorderRight(0.4f).BorderColor("#9CA3AF");
-                    }
-                    return x.PaddingHorizontal(3).PaddingVertical(1.5f);
+                    var (lw, lc) = LeftBorderForCol(colIdx, isRightHalf);
+                    StyledCell(
+                        table.Cell(),
+                        leftWidth: lw,
+                        leftColor: lc,
+                        bottomWidth: DetailHairlineW,
+                        bottomColor: DetailHairlineColor,
+                        content: content,
+                        bg: null, // Transparent so page white shows cleanly & never covers neighbor borders!
+                        padH: 3.0f,
+                        padV: 2.0f);
                 }
 
-                ECell(table.Cell()).Text(string.Empty);
-                ECell(table.Cell()).PaddingLeft(5).AlignLeft().Text(txt =>
+                ECell(0, c => c.Text(string.Empty));
+                ECell(1, c => c.PaddingLeft(2).AlignLeft().Text(txt =>
                 {
+                    txt.DefaultTextStyle(QuestPdfFontHelper.DefaultStyle(_subFontSize).Medium().LineHeight(1.15f).FontColor(TextPrimary));
                     if (!string.IsNullOrWhiteSpace(e.VoucherNo))
                     {
-                        txt.Span($"[{e.VoucherNo}]").Style(QuestPdfFontHelper.NumericStyle(_subFontSize).SemiBold());
+                        txt.Span($"[{e.VoucherNo}]")
+                            .Style(QuestPdfFontHelper.NumericStyle(_numSubFontSize).SemiBold().LineHeight(1.15f).FontColor(TextMuted));
                         if (e.IsCrossBranch)
                         {
-                            txt.Span(" [आंतर-शाखा]").FontSize(_subFontSize - 0.6f).Bold();
+                            txt.Span(" [आंतर-शाखा]")
+                                .FontSize(_subFontSize - 0.3f).Bold().FontColor(BadgeAccent);
                         }
                         if (_status != "approved" && !string.IsNullOrWhiteSpace(e.Status))
                         {
                             string st = string.Equals(e.Status, "Approved", StringComparison.OrdinalIgnoreCase) ? "मंजूर" : "प्रलंबित";
-                            txt.Span($" [{st}]").FontSize(_subFontSize - 0.6f).SemiBold();
+                            txt.Span($" [{st}]")
+                                .FontSize(_subFontSize - 0.3f).SemiBold().FontColor(TextMuted);
                         }
                         txt.Span(" ");
                     }
-                    txt.Span(e.Narration ?? string.Empty).FontSize(_subFontSize);
-                });
-                ECell(table.Cell()).AlignRight().Text(e.CashAmount > 0 ? FmtAmt(e.CashAmount) : "-").Style(QuestPdfFontHelper.NumericStyle(_subFontSize));
-                ECell(table.Cell()).AlignRight().Text(e.TransferAmount > 0 ? FmtAmt(e.TransferAmount) : "-").Style(QuestPdfFontHelper.NumericStyle(_subFontSize));
-                ECell(table.Cell()).AlignRight().Text(FmtAmt(e.CashAmount + e.TransferAmount)).Style(QuestPdfFontHelper.NumericStyle(_subFontSize));
-                ECell(table.Cell(), last: true).Text(string.Empty);
+                    txt.Span(QuestPdfFontHelper.SanitizePdfText(e.Narration)).Medium().FontSize(_subFontSize).FontColor(TextPrimary);
+                }));
+                ECell(2, c => c.AlignRight().Text(e.CashAmount > 0 ? FmtAmt(e.CashAmount) : "-")
+                    .Style(QuestPdfFontHelper.NumericStyle(_numSubFontSize).Medium().FontColor(e.CashAmount > 0 ? TextPrimary : TextDash)));
+                ECell(3, c => c.AlignRight().Text(e.TransferAmount > 0 ? FmtAmt(e.TransferAmount) : "-")
+                    .Style(QuestPdfFontHelper.NumericStyle(_numSubFontSize).Medium().FontColor(e.TransferAmount > 0 ? TextPrimary : TextDash)));
+                ECell(4, c => c.AlignRight().Text(FmtAmt(e.CashAmount + e.TransferAmount))
+                    .Style(QuestPdfFontHelper.NumericStyle(_numSubFontSize).Medium().FontColor(TextPrimary)));
+                ECell(5, c => c.Text(string.Empty));
             }
         }
 
@@ -504,32 +711,52 @@ namespace Bhisi.Api.Services
             decimal total,
             string bg,
             bool dashTransfer,
-            bool isCenterDiv,
+            bool isRightHalf,
+            float topWidth,
+            string topColor,
+            float bottomWidth,
+            string bottomColor,
             bool isGrand = false)
         {
-            IContainer TCell(IContainer c, bool last = false)
+            void TCell(IContainer cell, int colIdx, Action<IContainer> content)
             {
-                return c.BorderTop(isGrand ? 1.0f : 0.5f)
-                    .BorderBottom(isGrand ? 0f : 0.5f)
-                    .BorderRight(last ? (isCenterDiv ? 1.5f : 0f) : 0.5f)
-                    .BorderColor(Colors.Black)
-                    .Background(bg)
-                    .PaddingHorizontal(3).PaddingVertical(2.0f);
+                var (lw, lc) = LeftBorderForCol(colIdx, isRightHalf);
+                StyledCell(
+                    cell,
+                    leftWidth: lw,
+                    leftColor: lc,
+                    bottomWidth: bottomWidth,
+                    bottomColor: bottomColor,
+                    content: content,
+                    topWidth: topWidth,
+                    topColor: topColor,
+                    bg: bg,
+                    padH: 3.0f,
+                    padV: isGrand ? 2.8f : 2.3f);
             }
 
-            TCell(table.Cell()).Text(string.Empty);
-            TCell(table.Cell()).AlignCenter().Text(label).Bold().FontSize(_baseFontSize);
-            TCell(table.Cell()).AlignRight().Text(FmtAmt(cash)).Style(QuestPdfFontHelper.NumericStyle(_baseFontSize).Bold());
+            // ColumnSpan(2) covers col 0 + col 1 (left edge uses col 0 rule)
+            TCell(table.Cell().ColumnSpan(2), 0, c => c.PaddingRight(4).AlignRight()
+                .Text(label).Bold().FontSize(_baseFontSize).FontColor(TextPrimary));
+
+            TCell(table.Cell(), 2, c => c.AlignRight()
+                .Text(FmtAmt(cash)).Style(QuestPdfFontHelper.NumericStyle(_numBaseFontSize).Bold().FontColor(TextPrimary)));
+
             if (dashTransfer || !transfer.HasValue)
             {
-                TCell(table.Cell()).AlignCenter().Text("-").Style(QuestPdfFontHelper.NumericStyle(_baseFontSize).Bold());
+                TCell(table.Cell(), 3, c => c.AlignCenter()
+                    .Text("-").Style(QuestPdfFontHelper.NumericStyle(_numBaseFontSize).Bold().FontColor(TextDash)));
             }
             else
             {
-                TCell(table.Cell()).AlignRight().Text(FmtAmt(transfer.Value)).Style(QuestPdfFontHelper.NumericStyle(_baseFontSize).Bold());
+                TCell(table.Cell(), 3, c => c.AlignRight()
+                    .Text(FmtAmt(transfer.Value)).Style(QuestPdfFontHelper.NumericStyle(_numBaseFontSize).Bold().FontColor(TextPrimary)));
             }
-            TCell(table.Cell()).AlignRight().Text(FmtAmt(total)).Style(QuestPdfFontHelper.NumericStyle(_baseFontSize).Bold());
-            TCell(table.Cell(), last: true).Text(string.Empty);
+
+            TCell(table.Cell(), 4, c => c.AlignRight()
+                .Text(FmtAmt(total)).Style(QuestPdfFontHelper.NumericStyle(_numBaseFontSize).Bold().FontColor(TextPrimary)));
+
+            TCell(table.Cell(), 5, c => c.Text(string.Empty));
         }
 
         private void ComposeClosingAndSignatures(IContainer container, DaybookPdfPageDto day)
@@ -538,18 +765,43 @@ namespace Bhisi.Api.Services
                 ? $"अपेक्षित अखेर रोख शिल्लक (व्हाउचर पासिंगनंतर) ₹ {FmtAmt(day.ClosingBalance)} (कॅशियर / मुख्य रोकडपाल यांचेकडे अपेक्षित)"
                 : $"अखेरची रोख शिल्लक ₹ {FmtAmt(day.ClosingBalance)} (सचिव / सेल्समन / कॅशियर यांचेकडे आहे)";
 
+            decimal grandReceipt = day.OpeningBalance + day.TotalReceiptsCash + day.TotalReceiptsTransfer;
+            decimal grandPayment = day.ClosingBalance + day.TotalPaymentsCash + day.TotalPaymentsTransfer;
+            decimal diff = Math.Abs(grandReceipt - grandPayment);
+            bool isTallied = diff < 0.01m;
+
             container.Column(col =>
             {
-                col.Item().Border(1.2f).BorderColor(Colors.Black).Background("#F3F4F6")
-                    .PaddingVertical(3.5f).PaddingHorizontal(6).AlignCenter()
-                    .Text(bannerText).Bold().FontSize(8.2f);
+                // Sleek left-accent closing balance bar + tally status badge (nested so border colors never overwrite)
+                col.Item().Border(0.6f).BorderColor("#CBD5E1").Layers(layers =>
+                {
+                    layers.PrimaryLayer()
+                        .Background("#F8FAFC")
+                        .PaddingVertical(5f)
+                        .PaddingLeft(11f)
+                        .PaddingRight(8f)
+                        .Row(r =>
+                        {
+                            r.RelativeItem().AlignLeft().AlignMiddle()
+                                .Text(bannerText).Bold().FontSize(9.4f).FontColor(TextDark);
 
-                col.Item().PaddingTop(26).PaddingHorizontal(24).Row(r =>
+                            if (_sideFilter == "both")
+                            {
+                                r.ConstantItem(175).AlignRight().AlignMiddle()
+                                    .Text(isTallied ? "ताळमेळ अचूक (Tallied)" : $"फरक: ₹ {FmtAmt(diff)}")
+                                    .Style(QuestPdfFontHelper.NumericStyle(9.0f).Bold()
+                                        .FontColor(isTallied ? TallyOkColor : TallyErrColor));
+                            }
+                        });
+                    layers.Layer().BorderLeft(3.2f).BorderColor(SlateDark);
+                });
+
+                col.Item().PaddingTop(28).PaddingHorizontal(24).Row(r =>
                 {
                     void SigBox(string label)
                     {
-                        r.RelativeItem().PaddingHorizontal(14).BorderTop(0.9f).BorderColor(Colors.Black)
-                            .PaddingTop(2.5f).AlignCenter().Text(label).Bold().FontSize(8f);
+                        r.RelativeItem().PaddingHorizontal(16).BorderTop(0.9f).BorderColor(TextMuted)
+                            .PaddingTop(3f).AlignCenter().Text(label).Bold().FontSize(9.2f).FontColor(TextDark);
                     }
                     SigBox("कॅशियर / क्लार्क");
                     SigBox("सचिव / व्यवस्थापक");

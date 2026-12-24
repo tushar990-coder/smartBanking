@@ -10,6 +10,11 @@ import { setupAxiosCacheAdapter, invalidateApiCache, prewarmMasterDataCache, exe
 import { initializeAuthSessionOnBoot, getStoredAuthUserRaw, clearStoredAuthSession } from './utils/authStorage'
 
 initializeAuthSessionOnBoot();
+try {
+  if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('standalone') === '1') {
+    sessionStorage.setItem('cbs_standalone_report_tab', '1');
+  }
+} catch {}
 setupAxiosCacheAdapter();
 
 const apiBase = getApiBaseUrl();
@@ -119,6 +124,22 @@ axios.interceptors.response.use(
     if (error.response && error.response.status === 401) {
       const isLoginRequest = error.config && error.config.url && error.config.url.includes('/api/Auth/login');
       if (!isLoginRequest && getStoredAuthUserRaw()) {
+        const isStandalone = (() => {
+          try {
+            return (
+              typeof window !== 'undefined' &&
+              (new URLSearchParams(window.location.search).get('standalone') === '1' ||
+                sessionStorage.getItem('cbs_standalone_report_tab') === '1')
+            );
+          } catch {
+            return false;
+          }
+        })();
+        if (isStandalone) {
+          console.warn('Standalone report tab received 401; preserving open report view.');
+          toast.error('सत्र अद्ययावत आवश्यक — मुख्य टॅबवर लॉगिन केल्यावर पुन्हा प्रयत्न करा.');
+          return Promise.reject(error);
+        }
         console.warn("Session expired or unauthorized. Clearing user session.");
         clearStoredAuthSession(false);
         window.location.reload();

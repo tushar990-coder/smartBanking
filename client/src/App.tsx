@@ -82,6 +82,7 @@ const TrialBalance = React.lazy(() => import('./components/TrialBalance'));
 const TrialBalanceNamunaN = React.lazy(() => import('./components/TrialBalanceNamunaN'));
 const ProfitAndLoss = React.lazy(() => import('./components/ProfitAndLoss'));
 const Daybook = React.lazy(() => import('./components/Daybook'));
+const DaybookPdfSample = React.lazy(() => import('./components/DaybookPdfSample'));
 const LegacyDaybook = React.lazy(() => import('./components/LegacyDaybook'));
 const DaybookSummary = React.lazy(() => import('./components/DaybookSummary'));
 const BalanceSheet = React.lazy(() => import('./components/BalanceSheet'));
@@ -137,6 +138,7 @@ const SavingPassbookMaster = React.lazy(() => import('./components/SavingPassboo
 import GlobalContextMenu from './components/GlobalContextMenu';
 const SettingsDashboard = React.lazy(() => import('./components/SettingsDashboard'));
 const OpeningBalanceDashboard = React.lazy(() => import('./components/OpeningBalanceDashboard'));
+const OpeningBalanceReportsMaster = React.lazy(() => import('./components/OpeningBalanceReportsMaster'));
 const BranchLedgerOpeningMaster = React.lazy(() => import('./components/BranchLedgerOpeningMaster'));
 const CommitteeMaster = React.lazy(() => import('./components/CommitteeMaster'));
 const CoOpAuditComplianceMaster = React.lazy(() => import('./components/CoOpAuditComplianceMaster'));
@@ -467,6 +469,7 @@ function App() {
     'trial-balance-namuna-n': '/reports/trial-balance-form-n',
     'cash-book': '/reports/cash-book',
     'daybook': '/reports/daybook',
+    'daybook-pdf-sample': '/reports/daybook-pdf-sample',
     'draft-daybook': '/reports/draft-daybook',
     'legacy-daybook': '/reports/legacy-daybook',
     'daybook-summary': '/reports/daybook-summary',
@@ -507,6 +510,7 @@ function App() {
     'closed-loan-report': '/reports/closed-loans',
     'share-certificate-report': '/reports/share-certificate',
     'j-namuna-report': '/reports/member-list',
+    'opening-balance-report-view': '/reports/opening-balance-report',
 
     // Utilities & System Settings
     'interest-calculator': '/utilities/interest-calculator',
@@ -560,6 +564,16 @@ function App() {
   const [navKey, setNavKey] = useState<number>(0);
 
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
+  const [isStandaloneReport] = useState<boolean>(() => {
+    try {
+      return (
+        new URLSearchParams(window.location.search).get('standalone') === '1' ||
+        sessionStorage.getItem('cbs_standalone_report_tab') === '1'
+      );
+    } catch {
+      return false;
+    }
+  });
 
   useEffect(() => {
     let isMounted = true;
@@ -734,21 +748,26 @@ function App() {
     const currentUsername = user?.username || null;
 
     if (currentUsername && currentUsername !== prevUsername) {
-      // User just logged in or switched account! Always land cleanly on Dashboard (no heavy login tasks popup)
-      handleNavigate('dashboard');
+      // User just logged in or switched account!
+      // Keep standalone report tabs open on their current report instead of redirecting to dashboard.
+      if (!isStandaloneReport) {
+        handleNavigate('dashboard');
+      }
       try {
         sessionStorage.removeItem('just_logged_in');
       } catch (_) {}
     } else if (!currentUsername && prevUsername) {
-      // User logged out! Reset state and browser URL cleanly
-      setActiveTab('dashboard');
-      try {
-        window.history.replaceState(null, '', '/');
-      } catch (_) {}
+      // User logged out! Reset state and browser URL cleanly (except standalone report tabs)
+      if (!isStandaloneReport) {
+        setActiveTab('dashboard');
+        try {
+          window.history.replaceState(null, '', '/');
+        } catch (_) {}
+      }
     }
 
     prevUserRef.current = currentUsername;
-  }, [user]);
+  }, [user, isStandaloneReport]);
 
   if (!user) {
     return (
@@ -779,28 +798,31 @@ function App() {
         onClose={() => setShowBiometricModal(false)}
         username={user?.username}
       />
-      {/* Glassmorphic Sidebar */}
-      <Sidebar
-        isSidebarOpen={isSidebarOpen}
-        setIsSidebarOpen={setIsSidebarOpen}
-        activeTab={activeTab}
-        handleNavigate={(tab: string, params?: any) => {
-          try {
-            sessionStorage.removeItem('cbs_active_customer_transfer');
-          } catch {}
-          handleNavigate(tab, params);
-        }}
-        user={user}
-        logout={logout}
-        showOpeningBalanceInSidebar={showOpeningBalanceInSidebar}
-      />
+      {/* Glassmorphic Sidebar (Hidden in standalone report tabs) */}
+      {!isStandaloneReport && (
+        <Sidebar
+          isSidebarOpen={isSidebarOpen}
+          setIsSidebarOpen={setIsSidebarOpen}
+          activeTab={activeTab}
+          handleNavigate={(tab: string, params?: any) => {
+            try {
+              sessionStorage.removeItem('cbs_active_customer_transfer');
+            } catch {}
+            handleNavigate(tab, params);
+          }}
+          user={user}
+          logout={logout}
+          showOpeningBalanceInSidebar={showOpeningBalanceInSidebar}
+        />
+      )}
       
       {/* Main Content */}
-      <main className="flex-1 flex flex-col bg-gray-50 overflow-hidden relative">
+      <main className={`flex-1 flex flex-col bg-gray-50 relative ${isStandaloneReport ? 'w-screen h-screen overflow-auto' : 'overflow-hidden'}`}>
         {/* Network Disconnection Status Monitor Banner */}
         <NetworkStatusBanner />
 
-        {/* Global Header - Slim & Compact Ribbon (Theme-Aware) */}
+        {/* Global Header - Slim & Compact Ribbon (Theme-Aware, hidden in standalone report tabs) */}
+        {!isStandaloneReport && (
         <header
           className={`h-9 backdrop-blur-md border-b flex justify-between items-center px-2 sm:px-3 shrink-0 shadow-2xs z-10 print:hidden text-xs gap-2 transition-colors ${
             isBrightTheme
@@ -989,12 +1011,13 @@ function App() {
             </button>
           </div>
         </header>
+        )}
 
         <div className="relative flex-1 flex flex-col overflow-hidden">
           <CbsGlobalLoadingOverlay navPulseKey={`${activeTab}-${navKey}`} />
           <div key={`${activeTab}-${lastMemberId || 'clean'}-${navKey}-${user?.branchID || 0}`} className="flex-1 w-full overflow-y-auto">
           {/* Quick return to Khatedar 360 Sticky Banner */}
-          {activeTab !== 'member-360' && activeTab !== 'customer-360' && activeTab !== 'khatedar-360' && Boolean(new URLSearchParams(window.location.search).get('customerId') || new URLSearchParams(window.location.search).get('memberId') || lastMemberId) && (
+          {!isStandaloneReport && activeTab !== 'member-360' && activeTab !== 'customer-360' && activeTab !== 'khatedar-360' && Boolean(new URLSearchParams(window.location.search).get('customerId') || new URLSearchParams(window.location.search).get('memberId') || lastMemberId) && (
             <div
               className="text-white px-3.5 py-1.5 flex items-center justify-between shadow-xs border-b border-amber-300/40 font-sans shrink-0 sticky top-0 z-30 animate-in fade-in duration-200"
               style={{ background: 'linear-gradient(90deg, #7C2418 0%, #B44814 55%, #D97706 100%)' }}
@@ -1122,7 +1145,7 @@ function App() {
         {activeTab === 'saving-setting' && <SavingInterestSettingMaster />}
         {activeTab === 'saving-posting' && <SavingInterestPostingMaster />}
         {activeTab === 'saving-closing' && <SavingAccountClosingMaster onNavigate={handleNavigate} />}
-        {activeTab === 'saving-passbook' && <SavingPassbookMaster />}
+        {activeTab === 'saving-passbook' && <SavingPassbookMaster onClose={() => handleNavigate('reports')} />}
 
         {/* Fixed Deposit Module */}
         {activeTab === 'fd' && <FdRdDashboard onNavigate={handleNavigate} />}
@@ -1142,8 +1165,8 @@ function App() {
         {activeTab === 'fd-withdrawal' && <FdWithdrawalMaturity onNavigate={handleNavigate} />}
         {activeTab === 'fd-accrual' && <FdAccrualPosting />}
         {activeTab === 'fd-mis-payout' && <FdMisInterestPayout />}
-        {(activeTab === 'fd-reports' || activeTab.startsWith('fd-reports&')) && <FdReports onNavigate={handleNavigate} />}
-        {activeTab === 'fd-customer-summary' && <FdCustomerSummaryReport onNavigate={handleNavigate} />}
+        {(activeTab === 'fd-reports' || activeTab.startsWith('fd-reports&')) && <FdReports onNavigate={handleNavigate} onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'fd-customer-summary' && <FdCustomerSummaryReport onNavigate={handleNavigate} onClose={() => handleNavigate('reports')} />}
 
         {/* Pigmy Deposit Module */}
         {activeTab === 'pigmy' && <PigmyDashboard onNavigate={handleNavigate} />}
@@ -1155,8 +1178,8 @@ function App() {
         {activeTab === 'pigmy-commission' && <AgentCommissionMaster />}
         {activeTab === 'pigmy-interest' && <PigmyInterestPosting />}
         {activeTab === 'pigmy-closure' && <PigmyClosureMaster onNavigate={handleNavigate} />}
-        {activeTab.startsWith('pigmy-reports') && <PigmyReports />}
-        {activeTab === 'pigmy-khatavani-report' && <PigmyKhatavaniReport />}
+        {activeTab.startsWith('pigmy-reports') && <PigmyReports onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'pigmy-khatavani-report' && <PigmyKhatavaniReport onClose={() => handleNavigate('reports')} />}
 
         {/* Recurring Deposit Module */}
         {(activeTab === 'rd' || activeTab === 'rd-dashboard') && <RdDashboard onNavigate={handleNavigate} />}
@@ -1176,8 +1199,8 @@ function App() {
         {(activeTab === 'rd-collect' || activeTab === 'rd-collection') && <RdInstallmentCollection onNavigate={handleNavigate} />}
         {activeTab === 'rd-withdrawal' && <RdWithdrawalMaturity onNavigate={handleNavigate} />}
         {activeTab === 'rd-accrual' && <RdAccrualPosting />}
-        {(activeTab === 'rd-reports' || activeTab.startsWith('rd-reports&')) && <RdReports />}
-        {activeTab === 'rd-khatavani-report' && <RdKhatavaniReport />}
+        {(activeTab === 'rd-reports' || activeTab.startsWith('rd-reports&')) && <RdReports onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'rd-khatavani-report' && <RdKhatavaniReport onClose={() => handleNavigate('reports')} />}
 
         {/* Investment Module */}
         {(activeTab === 'investment' || activeTab === 'inv-institution') && <InvestmentInstitutionMaster />}
@@ -1232,50 +1255,54 @@ function App() {
 
         {/* Reports */}
         {activeTab === 'reports' && <ReportDashboard setActiveTab={handleNavigate} />}
-        {activeTab === 'trial-balance' && <TrialBalance />}
-        {activeTab === 'trial-balance-namuna-n' && <TrialBalanceNamunaN />}
-        {activeTab === 'cash-book' && <CashBookReport />}
-        {activeTab === 'daybook' && <Daybook />}
-        {activeTab === 'draft-daybook' && <Daybook initialVoucherStatus="pending" />}
-        {activeTab === 'legacy-daybook' && <LegacyDaybook />}
-        {activeTab === 'daybook-summary' && <DaybookSummary />}
-        {activeTab === 'profit-loss' && <ProfitAndLoss />}
-        {activeTab === 'balance-sheet' && <BalanceSheet />}
-        {activeTab === 'balance-sheet-form-n' && <BalanceSheetFormN />}
-        {activeTab === 'ibt-reconciliation-report' && <IbtReconciliationReport />}
-        {activeTab === 'swanidhi-report' && <SwanidhiReport />}
-        {activeTab === 'regulatory-mis-report' && <RegulatoryMisReport />}
-        {activeTab === 'crr-report' && <CrrReport />}
-        {activeTab === 'general-ledger' && <GeneralLedger />}
-        {activeTab === 'voucher-batch-print' && <VoucherBatchPrint />}
-        {activeTab === 'member-balance-report' && <MemberBalanceReport />}
-        {activeTab === 'share-certificate-report' && <ShareCertificateReport />}
-        {activeTab === 'loan-disbursement-register' && <LoanDisbursementRegister />}
-        {activeTab === 'loan-collection-register' && <LoanCollectionRegister />}
-        {activeTab === 'loan-ledger-report' && <LoanLedgerReport />}
-        {activeTab === 'loan-outstanding-report' && <LoanOutstandingReport />}
-        {activeTab === 'closed-loan-report' && <ClosedLoanAccountsReport />}
-        {(activeTab === 'loan-overdue-report' || activeTab === 'loan-overdue-recovery') && <LoanOverdueReport onNavigate={handleNavigate} />}
-        {activeTab === 'loan-recovery-notice-report' && <LoanRecoveryNoticeReport />}
-        {activeTab === 'interest-waiver-register' && <InterestWaiverRegister />}
-        {activeTab === 'guarantor-loan-report' && <GuarantorReport />}
+        {activeTab === 'trial-balance' && <TrialBalance onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'trial-balance-namuna-n' && <TrialBalanceNamunaN onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'cash-book' && <CashBookReport onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'daybook' && <Daybook onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'daybook-pdf-sample' && <Daybook onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'draft-daybook' && <Daybook initialVoucherStatus="pending" onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'legacy-daybook' && <LegacyDaybook onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'daybook-summary' && <DaybookSummary onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'profit-loss' && <ProfitAndLoss onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'balance-sheet' && <BalanceSheet onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'balance-sheet-form-n' && <BalanceSheetFormN onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'ibt-reconciliation-report' && <IbtReconciliationReport onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'swanidhi-report' && <SwanidhiReport onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'regulatory-mis-report' && <RegulatoryMisReport onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'crr-report' && <CrrReport onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'general-ledger' && <GeneralLedger onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'voucher-batch-print' && <VoucherBatchPrint onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'member-balance-report' && <MemberBalanceReport onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'share-certificate-report' && <ShareCertificateReport onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'loan-disbursement-register' && <LoanDisbursementRegister onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'loan-collection-register' && <LoanCollectionRegister onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'loan-ledger-report' && <LoanLedgerReport onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'loan-outstanding-report' && <LoanOutstandingReport onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'closed-loan-report' && <ClosedLoanAccountsReport onClose={() => handleNavigate('reports')} />}
+        {(activeTab === 'loan-overdue-report' || activeTab === 'loan-overdue-recovery') && <LoanOverdueReport onNavigate={handleNavigate} onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'loan-recovery-notice-report' && <LoanRecoveryNoticeReport onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'interest-waiver-register' && <InterestWaiverRegister onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'guarantor-loan-report' && <GuarantorReport onClose={() => handleNavigate('reports')} />}
         {activeTab === 'customer-list-report' && <CustomerListReport />}
         {activeTab === 'customer-opening-balance-report' && <CustomerOpeningBalanceReport />}
         {(activeTab === 'member-list-report' || activeTab === 'j-namuna-report') && <MemberListReport />}
         {activeTab === 'aadhaar-list' && <AadhaarCardYadiReport />}
-        {activeTab === 'sabhasad-labhansh-report' && <SabhasadLabhanshReport onNavigate={handleNavigate} />}
-        {activeTab === 'sabhasad-labhansh-khatavani-report' && <SabhasadLabhanshKhatavaniReport onNavigate={handleNavigate} />}
-        {activeTab === 'shares-khatavani-report' && <SharesKhatavaniReport />}
+        {activeTab === 'sabhasad-labhansh-report' && <SabhasadLabhanshReport onNavigate={handleNavigate} onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'sabhasad-labhansh-khatavani-report' && <SabhasadLabhanshKhatavaniReport onNavigate={handleNavigate} onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'shares-khatavani-report' && <SharesKhatavaniReport onClose={() => handleNavigate('reports')} />}
         {activeTab === 'cbs-sample-report' && <CbsSampleReport />}
         {activeTab === 'i-namuna-report' && <INamunaReport />}
         {activeTab === 'voter-list-report' && <VoterListReport />}
-        {activeTab === 'saving-account-list-report' && <SavingAccountListReport />}
-        {activeTab === 'saving-khatavani-report' && <SavingKhatavaniReport />}
-        {activeTab === 'npa-register' && <NpaRegister onNavigate={handleNavigate} />}
-        {activeTab === 'gold-jewelry-report' && <GoldJewelryReport onNavigate={handleNavigate} />}
-        {activeTab === 'gold-pledge-receipt-report' && <GoldJewelryReport onNavigate={handleNavigate} receiptCertificateMode />}
-        {activeTab === 'loan-rate' && <LoanRateMaster isReportOnly={true} />}
+        {activeTab === 'saving-account-list-report' && <SavingAccountListReport onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'saving-khatavani-report' && <SavingKhatavaniReport onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'npa-register' && <NpaRegister onNavigate={handleNavigate} onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'gold-jewelry-report' && <GoldJewelryReport onNavigate={handleNavigate} onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'gold-pledge-receipt-report' && <GoldJewelryReport onNavigate={handleNavigate} receiptCertificateMode onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'loan-rate' && <LoanRateMaster isReportOnly={true} onClose={() => handleNavigate('reports')} />}
         {activeTab === 'audit-logs' && <AuditLogReport />}
+        {activeTab === 'opening-balance-report-view' && (
+          <OpeningBalanceReportsMaster onClose={() => handleNavigate('opening-balance')} />
+        )}
 
         {/* Utilities */}
         {activeTab === 'interest-calculator' && <InterestCalculator />}

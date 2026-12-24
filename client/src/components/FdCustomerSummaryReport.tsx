@@ -1,7 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 import * as XLSX from 'xlsx';
+import toast from 'react-hot-toast';
 import CbsReportLayout, { formatDisplayDate, CbsPaperSize } from './common/CbsReportLayout';
+import CbsQuestPdfReportViewer from './common/CbsQuestPdfReportViewer';
 import { 
   Search, 
   RefreshCw, 
@@ -11,11 +13,20 @@ import {
   Receipt, 
   Calendar,
   Building2,
-  FileSpreadsheet
+  FileText,
+  Table2
 } from 'lucide-react';
 import { useAuth, useBusinessDate } from '../context/AuthContext';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
+import {
+  CbsPaperPreset,
+  UnauthorizedPdfError,
+  buildCleanAddressLine,
+  formatDateDmy,
+  parsePaperPreset,
+  postQuestPdfBlob,
+} from '../utils/cbsPdfReportUtils';
 
 const fmtCurrency = (n: number | null | undefined) => {
   return (n || 0).toLocaleString('en-IN', {
@@ -64,12 +75,14 @@ interface FdCustomerSummaryReportProps {
   initialBranchId?: string | number;
   initialAsOfDate?: string;
   onNavigate?: (tab: string, params?: any) => void;
+  onClose?: () => void;
 }
 
 export default function FdCustomerSummaryReport({
   initialBranchId,
   initialAsOfDate,
-  onNavigate
+  onNavigate,
+  onClose
 }: FdCustomerSummaryReportProps) {
   const { user, globalBranchId } = useAuth();
   const businessDateStr = useBusinessDate();
@@ -103,6 +116,23 @@ export default function FdCustomerSummaryReport({
   const [error, setError] = useState<string>('');
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [expandedCustomers, setExpandedCustomers] = useState<Record<number, boolean>>({});
+
+  // QuestPDF Viewer State
+  const [screenMode, setScreenMode] = useState<'pdf' | 'interactive'>('pdf');
+  const [paperPreset, setPaperPreset] = useState<CbsPaperPreset>('a4-portrait');
+  const [includeReceiptBreakdown, setIncludeReceiptBreakdown] = useState<boolean>(true);
+  const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+  const [pdfFilename, setPdfFilename] = useState<string>('FdCustomerSummary.pdf');
+  const [pdfLoading, setPdfLoading] = useState<boolean>(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+  const [pdfReloadTick, setPdfReloadTick] = useState<number>(0);
+  const pdfUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current);
+    };
+  }, []);
 
   const isMountedRef = useRef(true);
 
@@ -247,6 +277,79 @@ export default function FdCustomerSummaryReport({
     XLSX.writeFile(wb, `Mudatband_Thev_Yadi_${asOfDate}.xlsx`);
   };
 
+  // Live QuestPDF Generation for DualColumn & Detailed modes
+  useEffect(() => {
+    if (screenMode !== 'pdf') return;
+    let active = true;
+    const renderPdf = async () => {
+      setPdfLoading(true);
+      setPdfError(null);
+      try {
+        const { format, orientation } = parsePaperPreset(paperPreset);
+        const totalMat = filteredRows.reduce((s, r) => s + (Number(r.maturityAmount) || 0), 0);
+        const payload = {
+          sansthaName: sansthaDetail?.sansthaName || 'सहकारी पतसंस्था मर्यादित',
+          addressLine: buildCleanAddressLine(sansthaDetail),
+          regNo: sansthaDetail?.registrationNo || '-',
+          regDate: sansthaDetail?.registrationDate ? formatDateDmy(sansthaDetail.registrationDate) : '-',
+          branchName: selectedBranchName,
+          asOfDate,
+          viewMode: summaryViewMode,
+          rowsPerColumn,
+          includeReceiptBreakdown,
+          signatureMode: signatureTier,
+          format,
+          orientation,
+          totalCustomers: filteredRows.length,
+          totalFdCount: totalFilteredFdCount,
+          totalDepositAmount: totalFilteredDeposit,
+          totalMaturityAmount: totalMat,
+          rows: filteredRows.map((r, idx) => ({
+            srNo: idx + 1,
+            accountOrCifNo: r.cifNo || r.accountNo || '-',
+            customerName: r.customerName || '-',
+            mobileNo: r.mobileNo || '',
+            fdCount: Number(r.fdCount) || 0,
+            depositAmount: Number(r.depositAmount) || 0,
+            maturityAmount: Number(r.maturityAmount) || 0,
+            accounts: (r.accounts || []).map((acc) => ({
+              accountNo: acc.accountNo || '-',
+              legacyAccountNumber: acc.legacyAccountNumber || '',
+              schemeName: acc.schemeName || '-',
+              openingDate: acc.openingDate || '',
+              maturityDate: acc.maturityDate || '',
+              interestRate: Number(acc.interestRate) || 0,
+              depositAmount: Number(acc.depositAmount) || 0,
+              maturityAmount: Number(acc.maturityAmount) || 0
+            }))
+          }))
+        };
+
+        const blob = await postQuestPdfBlob('/api/ReportPdf/FdCustomerSummary', payload, user?.token);
+        if (!active) return;
+        if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current);
+        const nextUrl = URL.createObjectURL(blob);
+        pdfUrlRef.current = nextUrl;
+        setPdfUrl(nextUrl);
+        const orientTag = orientation === 'portrait' ? 'Portrait' : 'Landscape';
+        setPdfFilename(`FdCustomerSummary_${summaryViewMode}_${format}_${orientTag}_${asOfDate}.pdf`);
+      } catch (err: any) {
+        if (!active) return;
+        if (err instanceof UnauthorizedPdfError) {
+          setPdfError(err.message);
+          toast.error(err.message);
+        } else {
+          setPdfError(err?.message || 'मुदतबंद ठेव यादी QuestPDF तयार करताना त्रुटी आली.');
+        }
+      } finally {
+        if (active) setPdfLoading(false);
+      }
+    };
+
+    renderPdf();
+    return () => { active = false; };
+  }, [screenMode, reportData, searchTerm, summaryViewMode, rowsPerColumn, includeReceiptBreakdown, signatureTier, paperPreset, sansthaDetail, asOfDate, selectedBranchName, pdfReloadTick]);
+
   // 1. CBS Standard Summary Banner (4-column executive metric strip)
   const summaryBanner = (
     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 items-center text-xs">
@@ -379,6 +482,16 @@ export default function FdCustomerSummaryReport({
         </div>
       )}
 
+      {/* Return to PDF Report button */}
+      <button
+        type="button"
+        onClick={() => setScreenMode('pdf')}
+        className="h-6 bg-slate-800 hover:bg-slate-900 text-white px-2 rounded text-[10.5px] font-bold flex items-center gap-1 cursor-pointer"
+      >
+        <FileText size={11} />
+        <span>PDF अहवाल पहा</span>
+      </button>
+
       {/* Refresh Button */}
       <button
         type="button"
@@ -391,6 +504,139 @@ export default function FdCustomerSummaryReport({
       </button>
     </div>
   );
+
+  if (screenMode === 'pdf') {
+    const pdfToolbar = (
+      <>
+        <div className="flex items-center bg-white/95 rounded h-6 px-1 shrink-0" title="अखेर तारीख">
+          <CbsDateInput
+            maxToday
+            value={asOfDate}
+            onChange={(e) => {
+              setAsOfDate(e.target.value);
+              loadReportData(e.target.value, branchId);
+            }}
+            className="h-5 border-0 px-0.5 text-[11px] font-medium bg-transparent text-slate-900 focus:outline-none w-[88px]"
+          />
+        </div>
+
+        {branches.length > 1 && (
+          <select
+            value={branchId}
+            disabled={!isHOUser}
+            onChange={(e) => {
+              setBranchId(e.target.value);
+              loadReportData(asOfDate, e.target.value);
+            }}
+            className="h-6 max-w-[125px] border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 disabled:bg-slate-200 focus:outline-none shrink-0"
+          >
+            {isHOUser && <option value="all">सर्व शाखा</option>}
+            {(isHOUser || !lockedBranchId ? branches : branches.filter(b => Number(b.branchID) === Number(lockedBranchId))).map(b => (
+              <option key={b.branchID} value={b.branchID}>{b.branchName}</option>
+            ))}
+          </select>
+        )}
+
+        <input
+          type="text"
+          placeholder="CIF, नाव..."
+          value={searchTerm}
+          onChange={(e) => setSearchTerm(e.target.value)}
+          className="h-6 w-28 border border-white/40 rounded px-1.5 text-[11px] bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none shrink-0"
+        />
+
+        <select
+          value={summaryViewMode}
+          onChange={(e) => {
+            const next = e.target.value as 'DualColumn' | 'Detailed';
+            setSummaryViewMode(next);
+            if (next === 'Detailed' && paperPreset === 'a4-portrait') {
+              setPaperPreset('a4-landscape');
+            } else if (next === 'DualColumn' && paperPreset === 'a4-landscape') {
+              setPaperPreset('a4-portrait');
+            }
+          }}
+          className="h-6 border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 focus:outline-none shrink-0"
+        >
+          <option value="DualColumn">२-स्तंभी</option>
+          <option value="Detailed">तपशीलवार</option>
+        </select>
+
+        {summaryViewMode === 'DualColumn' ? (
+          <select
+            value={rowsPerColumn}
+            onChange={(e) => setRowsPerColumn(Number(e.target.value))}
+            className="h-6 border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 focus:outline-none shrink-0"
+            title="एका स्तंभात ओळी"
+          >
+            <option value={25}>२५ ओळी</option>
+            <option value={30}>३० ओळी</option>
+            <option value={35}>३५ ओळी</option>
+            <option value={40}>४० ओळी</option>
+          </select>
+        ) : (
+          <label className="flex items-center gap-1 text-[10.5px] font-semibold text-white cursor-pointer bg-white/15 border border-white/30 px-1.5 h-6 rounded shrink-0">
+            <input
+              type="checkbox"
+              checked={includeReceiptBreakdown}
+              onChange={(e) => setIncludeReceiptBreakdown(e.target.checked)}
+              className="w-3 h-3 accent-white rounded cursor-pointer"
+            />
+            <span>पावत्यांसह</span>
+          </label>
+        )}
+
+        <select
+          value={signatureTier}
+          onChange={(e) => setSignatureTier(e.target.value as '3-tier' | '4-tier')}
+          className="h-6 border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 focus:outline-none shrink-0"
+        >
+          <option value="3-tier">३-स्तरीय</option>
+          <option value="4-tier">४-स्तरीय</option>
+        </select>
+
+        <select
+          value={paperPreset}
+          onChange={(e) => setPaperPreset(e.target.value as CbsPaperPreset)}
+          className="h-6 border border-white/40 rounded px-1 text-[11px] font-medium bg-white text-slate-900 focus:outline-none shrink-0"
+        >
+          <option value="a4-portrait">A4 पोर्ट्रेट</option>
+          <option value="a4-landscape">A4 लँडस्केप</option>
+          <option value="legal-portrait">Legal पोर्ट्रेट</option>
+          <option value="legal-landscape">Legal लँडस्केप</option>
+        </select>
+      </>
+    );
+
+    const pdfExtraRight = (
+      <button
+        type="button"
+        onClick={() => setScreenMode('interactive')}
+        className="h-6 px-2 rounded bg-white/20 hover:bg-white/30 text-white border border-white/35 text-[11px] font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+        title="इंटरअ‍ॅक्टिव्ह पावतीनिहाय ड्रिलडाऊन यादी पहा"
+      >
+        <Table2 size={12} />
+        <span className="hidden xl:inline">इंटरअ‍ॅक्टिव्ह तपशील</span>
+      </button>
+    );
+
+    return (
+      <CbsQuestPdfReportViewer
+        title="मुदतबंद ठेव यादी"
+        pdfUrl={pdfUrl}
+        filename={pdfFilename}
+        loading={isLoading || pdfLoading}
+        loadingText={pdfLoading ? 'मुदतबंद ठेव यादी QuestPDF तयार होत आहे...' : 'मुदतबंद ठेव माहिती लोड होत आहे...'}
+        error={error || pdfError}
+        onView={() => { loadReportData(); setPdfReloadTick((t) => t + 1); }}
+        onExportExcel={handleExportExcel}
+        hasData={filteredRows.length > 0}
+        onClose={onClose}
+        toolbarControls={pdfToolbar}
+        extraRightControls={pdfExtraRight}
+      />
+    );
+  }
 
   return (
     <div className="space-y-2">

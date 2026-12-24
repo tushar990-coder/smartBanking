@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Bhisi.Api.Controllers;
 using Bhisi.Api.Data;
 using Bhisi.Api.Models;
+using Bhisi.Api.Services;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -227,6 +228,143 @@ namespace Bhisi.Api.Tests
             Assert.Equal(50000m, doc.RootElement.GetProperty("Balance").GetDecimal());
             Assert.Equal(50000m, doc.RootElement.GetProperty("LatestBalance").GetDecimal());
             Assert.False(doc.RootElement.GetProperty("HasFutureVouchers").GetBoolean());
+        }
+
+        private static async Task SeedPaymentScenarioAsync(AppDbContext db)
+        {
+            db.FinancialYears.Add(new FinancialYear
+            {
+                FinancialYearID = 1,
+                YearCode = "2026-2027",
+                StartDate = new DateTime(2026, 4, 1),
+                EndDate = new DateTime(2027, 3, 31),
+                IsActive = true
+            });
+            db.Branches.Add(new Branch
+            {
+                BranchID = 1,
+                BranchCode = "001",
+                BranchName = "मुख्य शाखा",
+                BranchType = "HeadOffice",
+                DefaultCashLedgerID = 158,
+                IsActive = true
+            });
+            db.AccountGroups.AddRange(
+                new AccountGroup { GroupID = 31, GroupName = "हातावरील रोख शिल्लक", NatureOfGroup = "Assets", IsActive = true },
+                new AccountGroup { GroupID = 32, GroupName = "बँकेतील शिल्लक", NatureOfGroup = "Assets", IsActive = true },
+                new AccountGroup { GroupID = 34, GroupName = "बचत खाते", ParentGroupID = 32, NatureOfGroup = "Assets", IsActive = true }
+            );
+            db.Ledgers.AddRange(
+                new Ledger { LedgerID = 158, GroupID = 31, LedgerCode = "158", LedgerName = "हाता. रोख शिल्लक मेन शाखा", AccountType = "Cash In Hand", OpeningBalance = 0m, OpeningBalanceType = "Dr", IsActive = true },
+                new Ledger { LedgerID = 174, GroupID = 34, LedgerCode = "174", LedgerName = "बँक ऑफ महाराष्ट्र", AccountType = "Bank Account", OpeningBalance = 0m, OpeningBalanceType = "Dr", IsActive = true }
+            );
+            db.BranchLedgerOpeningBalances.Add(new BranchLedgerOpeningBalance
+            {
+                BranchID = 1,
+                LedgerID = 158,
+                FinancialYearID = 1,
+                OpeningBalance = 3056503m,
+                OpeningBalanceType = "Dr"
+            });
+
+            // Approved 07/04/2026 -> net cash = 41,73,898 Dr
+            db.Vouchers.Add(new Voucher
+            {
+                VoucherID = 1,
+                BranchID = 1,
+                VoucherNo = "V-APR7",
+                VoucherDate = new DateTime(2026, 4, 7),
+                VoucherType = "Journal",
+                Status = "Approved",
+                TotalAmount = 3442985m
+            });
+            db.VoucherDetails.AddRange(
+                new VoucherDetail { VoucherDetailID = 1, VoucherID = 1, LedgerID = 158, DrCr = "Dr", Amount = 3442985m },
+                new VoucherDetail { VoucherDetailID = 2, VoucherID = 1, LedgerID = 158, DrCr = "Cr", Amount = 2325590m }
+            );
+
+            // Approved 06/05/2026 -> net cash overall drops to 48,500 Dr
+            db.Vouchers.Add(new Voucher
+            {
+                VoucherID = 2,
+                BranchID = 1,
+                VoucherNo = "V-MAY6",
+                VoucherDate = new DateTime(2026, 5, 6),
+                VoucherType = "Journal",
+                Status = "Approved",
+                TotalAmount = 9177479m
+            });
+            db.VoucherDetails.AddRange(
+                new VoucherDetail { VoucherDetailID = 3, VoucherID = 2, LedgerID = 158, DrCr = "Dr", Amount = 5052081m },
+                new VoucherDetail { VoucherDetailID = 4, VoucherID = 2, LedgerID = 158, DrCr = "Cr", Amount = 9177479m }
+            );
+            await db.SaveChangesAsync();
+        }
+
+        [Fact]
+        public async Task PostVoucher_BackdatedPayment_ChecksCashAsOfVoucherDate_SucceedsWhenAsOfCashSufficient()
+        {
+            await using var db = CreateContext(nameof(PostVoucher_BackdatedPayment_ChecksCashAsOfVoucherDate_SucceedsWhenAsOfCashSufficient));
+            await SeedPaymentScenarioAsync(db);
+
+            var ctrl = new VouchersController(db, new VoucherRollbackAndDeleteService(db))
+            {
+                ControllerContext = BuildHoAdminContext()
+            };
+
+            var voucher = new Voucher
+            {
+                BranchID = 1,
+                VoucherNo = "AUTO",
+                VoucherDate = new DateTime(2026, 4, 7),
+                VoucherType = "Payment",
+                Narration = "Bank deposit from cash",
+                TotalAmount = 100000m,
+                VoucherDetails = new List<VoucherDetail>
+                {
+                    new VoucherDetail { LedgerID = 158, DrCr = "Cr", Amount = 100000m },
+                    new VoucherDetail { LedgerID = 174, DrCr = "Dr", Amount = 100000m }
+                }
+            };
+
+            var res = await ctrl.PostVoucher(voucher);
+            var created = Assert.IsType<CreatedAtActionResult>(res.Result);
+            var saved = Assert.IsType<Voucher>(created.Value);
+            Assert.Equal("Pending", saved.Status);
+        }
+
+        [Fact]
+        public async Task PostVoucher_PaymentExceedingAsOfDateCash_Returns400WithMessage()
+        {
+            await using var db = CreateContext(nameof(PostVoucher_PaymentExceedingAsOfDateCash_Returns400WithMessage));
+            await SeedPaymentScenarioAsync(db);
+
+            var ctrl = new VouchersController(db, new VoucherRollbackAndDeleteService(db))
+            {
+                ControllerContext = BuildHoAdminContext()
+            };
+
+            var voucher = new Voucher
+            {
+                BranchID = 1,
+                VoucherNo = "AUTO",
+                VoucherDate = new DateTime(2026, 4, 7),
+                VoucherType = "Payment",
+                Narration = "Excess cash payment",
+                TotalAmount = 5000000m,
+                VoucherDetails = new List<VoucherDetail>
+                {
+                    new VoucherDetail { LedgerID = 158, DrCr = "Cr", Amount = 5000000m },
+                    new VoucherDetail { LedgerID = 174, DrCr = "Dr", Amount = 5000000m }
+                }
+            };
+
+            var res = await ctrl.PostVoucher(voucher);
+            var badReq = Assert.IsType<BadRequestObjectResult>(res.Result);
+            using var doc = JsonDocument.Parse(JsonSerializer.Serialize(badReq.Value));
+            var msg = doc.RootElement.GetProperty("message").GetString() ?? string.Empty;
+            Assert.True(msg.Contains("07/04/2026") || msg.Contains("07-04-2026"), $"Unexpected date format in: {msg}");
+            Assert.True(msg.Contains("4,173,898") || msg.Contains("41,73,898"), $"Unexpected balance format in: {msg}");
         }
     }
 }

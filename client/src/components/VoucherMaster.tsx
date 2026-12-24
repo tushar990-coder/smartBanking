@@ -1643,7 +1643,13 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
         });
       }
 
-      const resData = await response.json().catch(() => null);
+      const rawText = await response.text().catch(() => '');
+      let resData: any = null;
+      try {
+        resData = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        resData = rawText;
+      }
 
       if (response.ok) {
         alert(editingVoucherId ? "व्हाउचर यशस्वीरित्या अपडेट झाले!" : "व्हाउचर यशस्वीरित्या सेव्ह झाले!");
@@ -1652,7 +1658,17 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
           fetchVouchers();
         }
       } else {
-        alert(resData?.message || resData || "व्हाउचर सेव्ह करण्यात त्रुटी आली.");
+        let errMsg = '';
+        if (typeof resData === 'string') {
+          errMsg = resData;
+        } else if (resData?.message) {
+          errMsg = resData.message;
+        } else if (resData?.errors && typeof resData.errors === 'object') {
+          errMsg = Object.values(resData.errors).flat().join('\n');
+        } else if (resData?.title) {
+          errMsg = resData.title;
+        }
+        alert(errMsg || "व्हाउचर सेव्ह करण्यात त्रुटी आली.");
       }
     } catch (err) {
       console.error(err);

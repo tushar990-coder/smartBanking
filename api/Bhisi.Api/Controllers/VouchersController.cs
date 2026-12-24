@@ -564,7 +564,11 @@ namespace Bhisi.Api.Controllers
                     }
                     var approvedCashQuery = _context.VoucherDetails
                         .Include(vd => vd.Voucher)
-                        .Where(vd => vd.LedgerID == branchCashLedgerId && vd.Voucher != null && vd.Voucher.Status == "Approved" && vd.Voucher.BranchID == voucher.BranchID);
+                        .Where(vd => vd.LedgerID == branchCashLedgerId
+                            && vd.Voucher != null
+                            && vd.Voucher.Status == "Approved"
+                            && vd.Voucher.BranchID == voucher.BranchID
+                            && vd.Voucher.VoucherDate.Date <= voucher.VoucherDate.Date);
                     if (fyBaseline.BaselineStartDate.HasValue)
                     {
                         approvedCashQuery = approvedCashQuery.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate >= fyBaseline.BaselineStartDate.Value);
@@ -576,7 +580,10 @@ namespace Bhisi.Api.Controllers
 
                     if (currentCash < cashOutflow)
                     {
-                        return BadRequest($"शाखेत पुरेशी रोख शिल्लक उपलब्ध नाही. उपलब्ध रोख: ₹ {currentCash:N2}, आवश्यक रोख: ₹ {cashOutflow:N2}");
+                        return BadRequest(new
+                        {
+                            message = $"दिनांक {voucher.VoucherDate:dd/MM/yyyy} अखेर शाखेत पुरेशी रोख शिल्लक उपलब्ध नाही. उपलब्ध रोख: ₹ {currentCash:N2}, आवश्यक रोख: ₹ {cashOutflow:N2}"
+                        });
                     }
                 }
             }
@@ -730,7 +737,12 @@ namespace Bhisi.Api.Controllers
                     }
                     var approvedCashQuery = _context.VoucherDetails
                         .Include(vd => vd.Voucher)
-                        .Where(vd => vd.LedgerID == branchCashLedgerId && vd.VoucherID != id && vd.Voucher != null && vd.Voucher.Status == "Approved" && vd.Voucher.BranchID == existingVoucher.BranchID);
+                        .Where(vd => vd.LedgerID == branchCashLedgerId
+                            && vd.VoucherID != id
+                            && vd.Voucher != null
+                            && vd.Voucher.Status == "Approved"
+                            && vd.Voucher.BranchID == existingVoucher.BranchID
+                            && vd.Voucher.VoucherDate.Date <= voucher.VoucherDate.Date);
                     if (fyBaseline.BaselineStartDate.HasValue)
                     {
                         approvedCashQuery = approvedCashQuery.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate >= fyBaseline.BaselineStartDate.Value);
@@ -742,7 +754,10 @@ namespace Bhisi.Api.Controllers
 
                     if (currentCash < cashOutflow)
                     {
-                        return BadRequest($"शाखेत पुरेशी रोख शिल्लक उपलब्ध नाही. उपलब्ध रोख: ₹ {currentCash:N2}, आवश्यक रोख: ₹ {cashOutflow:N2}");
+                        return BadRequest(new
+                        {
+                            message = $"दिनांक {voucher.VoucherDate:dd/MM/yyyy} अखेर शाखेत पुरेशी रोख शिल्लक उपलब्ध नाही. उपलब्ध रोख: ₹ {currentCash:N2}, आवश्यक रोख: ₹ {cashOutflow:N2}"
+                        });
                     }
                 }
             }

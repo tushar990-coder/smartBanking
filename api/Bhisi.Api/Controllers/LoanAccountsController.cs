@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -3784,7 +3785,7 @@ namespace Bhisi.Api.Controllers
             return NoContent();
         }
 
-        private async Task PerformLoanAccountCascadeDeleteAsync(LoanAccount loanAccount)
+        private async Task PerformLoanAccountCascadeDeleteAsync(LoanAccount loanAccount, bool deferPostDeleteSync = false)
         {
             int id = loanAccount.LoanAccountID;
 
@@ -4199,24 +4200,27 @@ namespace Bhisi.Api.Controllers
             }
             await _context.SaveChangesAsync();
 
-            if (wasOpeningBalance)
+            if (!deferPostDeleteSync && wasOpeningBalance)
             {
                 await SyncLoanSchemeGlOpeningBalanceAsync(deletedLoanRateId);
             }
 
-            // If the deleted record was the highest/only LoanAccountID, automatically decrement/reseed identity counter
-            try
+            if (!deferPostDeleteSync)
             {
-                var maxRemainingId = await _context.LoanAccounts.MaxAsync(l => (int?)l.LoanAccountID) ?? 0;
-                if (id >= maxRemainingId)
+                // If the deleted record was the highest/only LoanAccountID, automatically decrement/reseed identity counter
+                try
                 {
-                    int reseedVal = maxRemainingId;
-                    await _context.Database.ExecuteSqlInterpolatedAsync($"DBCC CHECKIDENT ('LoanAccounts', RESEED, {reseedVal});");
+                    var maxRemainingId = await _context.LoanAccounts.MaxAsync(l => (int?)l.LoanAccountID) ?? 0;
+                    if (id >= maxRemainingId)
+                    {
+                        int reseedVal = maxRemainingId;
+                        await _context.Database.ExecuteSqlInterpolatedAsync($"DBCC CHECKIDENT ('LoanAccounts', RESEED, {reseedVal});");
+                    }
                 }
-            }
-            catch (Exception reseedEx)
-            {
-                Console.WriteLine($"[WARNING] LoanAccount reseed error: {reseedEx.Message}");
+                catch (Exception reseedEx)
+                {
+                    Console.WriteLine($"[WARNING] LoanAccount reseed error: {reseedEx.Message}");
+                }
             }
         }
 
@@ -4297,6 +4301,257 @@ namespace Bhisi.Api.Controllers
                 await transaction.RollbackAsync();
                 if (ex is InvalidOperationException) return BadRequest(new { message = ex.Message });
                 return StatusCode(500, "Internal server error: " + ex.Message);
+            }
+        }
+
+        // POST: api/LoanAccounts/OpeningBalance/BulkDelete
+        [HttpPost("OpeningBalance/BulkDelete")]
+        [Authorize]
+        public async Task<IActionResult> BulkDeleteOpeningBalances([FromBody] BulkDeleteLoanOpeningBalancesRequest request)
+        {
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null) return Conflict(new { message = lockError });
+
+            var distinctIds = (request?.LoanAccountIds ?? new List<int>())
+                .Where(id => id > 0)
+                .Distinct()
+                .ToList();
+            if (!distinctIds.Any())
+            {
+                return BadRequest(new { message = "डिलीट करण्यासाठी किमान एक कर्ज खाते निवडा." });
+            }
+
+            var accounts = await _context.LoanAccounts
+                .Where(l => distinctIds.Contains(l.LoanAccountID))
+                .ToListAsync();
+            if (!accounts.Any())
+            {
+                return NotFound(new { message = "निवडलेली कर्ज खाती डेटाबेसमध्ये सापडली नाहीत." });
+            }
+
+            if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+            {
+                int callerBranchId = User.GetOperatingBranchId();
+                if (callerBranchId > 0 && accounts.Any(a => a.BranchID != callerBranchId))
+                {
+                    return StatusCode(403, new { message = "तुम्ही फक्त तुमच्या स्वतःच्या शाखेची कर्ज आरंभिक शिल्लक खाती डिलीट करू शकता." });
+                }
+            }
+
+            var candidateIds = accounts.Select(a => a.LoanAccountID).ToList();
+
+            var idsWithCollections = new HashSet<int>(await _context.LoanCollections
+                .Where(c => candidateIds.Contains(c.LoanAccountID))
+                .Select(c => c.LoanAccountID)
+                .Distinct()
+                .ToListAsync());
+
+            var legalCaseIds = await _context.Sec101CaseMasters
+                .Where(c => candidateIds.Contains(c.LoanAccountId))
+                .Select(c => c.LoanAccountId)
+                .ToListAsync();
+            var legalNoticeIds = await _context.Sec101NoticeHistories
+                .Where(n => candidateIds.Contains(n.LoanAccountId))
+                .Select(n => n.LoanAccountId)
+                .ToListAsync();
+            var legalExpIds = await _context.Sec101LegalExpenses
+                .Where(e => candidateIds.Contains(e.LoanAccountId))
+                .Select(e => e.LoanAccountId)
+                .ToListAsync();
+            var idsWithLegal = new HashSet<int>(legalCaseIds.Union(legalNoticeIds).Union(legalExpIds));
+
+            // Pre-check for approved post-OB vouchers linked to disbursements or overdue ledgers
+            var disbVoucherLinks = await _context.LoanDisbursements
+                .Where(d => candidateIds.Contains(d.LoanAccountID) && d.VoucherID.HasValue && d.VoucherID.Value > 0)
+                .Select(d => new { d.LoanAccountID, VoucherID = d.VoucherID!.Value })
+                .ToListAsync();
+            var ovIntVoucherLinks = await _context.OverdueInterestLedgers
+                .Where(o => candidateIds.Contains(o.LoanAccountID) && o.VoucherID.HasValue && o.VoucherID.Value > 0)
+                .Select(o => new { o.LoanAccountID, VoucherID = o.VoucherID!.Value })
+                .ToListAsync();
+            var ovRecVoucherLinks = await _context.OverdueRecoveryLedgers
+                .Where(o => candidateIds.Contains(o.LoanAccountID) && o.VoucherID.HasValue && o.VoucherID.Value > 0)
+                .Select(o => new { o.LoanAccountID, VoucherID = o.VoucherID!.Value })
+                .ToListAsync();
+
+            var allVoucherLinks = disbVoucherLinks
+                .Concat(ovIntVoucherLinks)
+                .Concat(ovRecVoucherLinks)
+                .ToList();
+
+            var idsWithApprovedPostObVoucher = new HashSet<int>();
+            if (allVoucherLinks.Any())
+            {
+                var linkedVIds = allVoucherLinks.Select(x => x.VoucherID).Distinct().ToList();
+                var obCutoff = new DateTime(2026, 3, 31);
+                var approvedPostObVouchers = await _context.Vouchers
+                    .AsNoTracking()
+                    .Where(v => (linkedVIds.Contains(v.VoucherID) || (v.RelatedVoucherID.HasValue && linkedVIds.Contains(v.RelatedVoucherID.Value)))
+                                && v.Status == "Approved"
+                                && v.VoucherDate.Date > obCutoff)
+                    .Select(v => new { v.VoucherID, v.RelatedVoucherID })
+                    .ToListAsync();
+
+                var approvedVIdSet = new HashSet<int>();
+                foreach (var av in approvedPostObVouchers)
+                {
+                    approvedVIdSet.Add(av.VoucherID);
+                    if (av.RelatedVoucherID.HasValue) approvedVIdSet.Add(av.RelatedVoucherID.Value);
+                }
+
+                foreach (var link in allVoucherLinks)
+                {
+                    if (approvedVIdSet.Contains(link.VoucherID))
+                    {
+                        idsWithApprovedPostObVoucher.Add(link.LoanAccountID);
+                    }
+                }
+            }
+
+            var deletableAccounts = new List<LoanAccount>();
+            var skippedItems = new List<object>();
+
+            foreach (var acc in accounts)
+            {
+                string st = (acc.Status ?? string.Empty).Trim();
+                if (!acc.IsOpeningBalance)
+                {
+                    skippedItems.Add(new
+                    {
+                        loanAccountID = acc.LoanAccountID,
+                        loanAccountNo = acc.LoanAccountNo,
+                        reason = "हे नियमित कर्ज खाते आहे (आरंभिक शिल्लक नाही) — एकत्र डिलीटमधून वगळले."
+                    });
+                }
+                else if (st.Equals("Closed", StringComparison.OrdinalIgnoreCase) ||
+                         st.Equals("Settled", StringComparison.OrdinalIgnoreCase) ||
+                         st.Equals("OTS", StringComparison.OrdinalIgnoreCase))
+                {
+                    skippedItems.Add(new
+                    {
+                        loanAccountID = acc.LoanAccountID,
+                        loanAccountNo = acc.LoanAccountNo,
+                        reason = "हे कर्ज खाते आधीच बंद (Closed/Settled) झाले आहे."
+                    });
+                }
+                else if (idsWithCollections.Contains(acc.LoanAccountID))
+                {
+                    skippedItems.Add(new
+                    {
+                        loanAccountID = acc.LoanAccountID,
+                        loanAccountNo = acc.LoanAccountNo,
+                        reason = "या खात्यावर कर्ज वसुली/हप्ते नोंदवलेले आहेत — सुरक्षिततेसाठी वगळले."
+                    });
+                }
+                else if (idsWithLegal.Contains(acc.LoanAccountID))
+                {
+                    skippedItems.Add(new
+                    {
+                        loanAccountID = acc.LoanAccountID,
+                        loanAccountNo = acc.LoanAccountNo,
+                        reason = "या खात्यावर कलम १०१/९१ कायदेशीर नोंदी आहेत — सुरक्षिततेसाठी वगळले."
+                    });
+                }
+                else if (idsWithApprovedPostObVoucher.Contains(acc.LoanAccountID))
+                {
+                    skippedItems.Add(new
+                    {
+                        loanAccountID = acc.LoanAccountID,
+                        loanAccountNo = acc.LoanAccountNo,
+                        reason = "या खात्याशी संबंधित ३१/०३ नंतरचे मंजूर (Approved) व्हाउचर अस्तित्वात आहे — प्रथम अन-पास करा."
+                    });
+                }
+                else
+                {
+                    deletableAccounts.Add(acc);
+                }
+            }
+
+            if (!deletableAccounts.Any())
+            {
+                return Ok(new
+                {
+                    success = false,
+                    deletedCount = 0,
+                    deletedTotalPrincipal = 0m,
+                    skippedCount = skippedItems.Count,
+                    skippedItems,
+                    message = "निवडलेल्या कोणत्याही खात्यावर एकत्र डिलीट करता आले नाही. कृपया वगळलेल्या खात्यांची कारणे तपासा."
+                });
+            }
+
+            using var transaction = await _context.Database.BeginTransactionAsync();
+            try
+            {
+                var affectedRateIds = new HashSet<int>();
+                decimal deletedTotalPrincipal = 0m;
+                var deletedNos = new List<string>();
+                int maxDeletedId = 0;
+
+                foreach (var acc in deletableAccounts)
+                {
+                    affectedRateIds.Add(acc.LoanRateID);
+                    deletedTotalPrincipal += acc.PrincipalBalance;
+                    deletedNos.Add(acc.LoanAccountNo ?? acc.LoanAccountID.ToString());
+                    if (acc.LoanAccountID > maxDeletedId) maxDeletedId = acc.LoanAccountID;
+                    await PerformLoanAccountCascadeDeleteAsync(acc, deferPostDeleteSync: true);
+                }
+
+                // Batch GL sync once per affected LoanRateID
+                foreach (var rateId in affectedRateIds)
+                {
+                    await SyncLoanSchemeGlOpeningBalanceAsync(rateId);
+                }
+
+                var (delUserId, delUsername, delIp) = GetAuditContext();
+                _context.AuditLogs.Add(new AuditLog
+                {
+                    UserID = delUserId,
+                    Username = delUsername,
+                    Action = "LOAN_OB_BULK_DELETED",
+                    EntityName = "LoanAccount",
+                    EntityID = $"BULK({deletableAccounts.Count})",
+                    Timestamp = DateTime.Now,
+                    IPAddress = delIp,
+                    Status = "Success",
+                    Details = $"Loan OB BULK DELETED: {deletableAccounts.Count} account(s), Total Principal: ₹{deletedTotalPrincipal:N2}, Skipped: {skippedItems.Count}. Sample A/Cs: {string.Join(", ", deletedNos.Take(20))}{(deletedNos.Count > 20 ? " ..." : "")}"
+                });
+                await _context.SaveChangesAsync();
+
+                try
+                {
+                    var maxRemainingId = await _context.LoanAccounts.MaxAsync(l => (int?)l.LoanAccountID) ?? 0;
+                    if (maxDeletedId >= maxRemainingId)
+                    {
+                        await _context.Database.ExecuteSqlInterpolatedAsync($"DBCC CHECKIDENT ('LoanAccounts', RESEED, {maxRemainingId});");
+                    }
+                }
+                catch (Exception reseedEx)
+                {
+                    Console.WriteLine($"[WARNING] LoanAccount bulk reseed error: {reseedEx.Message}");
+                }
+
+                await transaction.CommitAsync();
+
+                string summaryMsg = skippedItems.Count > 0
+                    ? $"✅ {deletableAccounts.Count} कर्ज आरंभिक शिल्लक खाती (एकूण मुद्दल: ₹{deletedTotalPrincipal:N2}) यशस्वीरित्या डिलीट झाली व मुख्य खतावणी (GL) सिंक करण्यात आली! ({skippedItems.Count} खाती सुरक्षिततेसाठी वगळली गेली.)"
+                    : $"✅ {deletableAccounts.Count} कर्ज आरंभिक शिल्लक खाती (एकूण मुद्दल: ₹{deletedTotalPrincipal:N2}) यशस्वीरित्या डिलीट झाली व मुख्य खतावणी (GL) सिंक करण्यात आली!";
+
+                return Ok(new
+                {
+                    success = true,
+                    deletedCount = deletableAccounts.Count,
+                    deletedTotalPrincipal,
+                    skippedCount = skippedItems.Count,
+                    skippedItems,
+                    message = summaryMsg
+                });
+            }
+            catch (Exception ex)
+            {
+                await transaction.RollbackAsync();
+                if (ex is InvalidOperationException) return BadRequest(new { message = ex.Message });
+                return StatusCode(500, new { message = "एकत्र डिलीट करताना त्रुटी आली: " + ex.Message });
             }
         }
 
@@ -5056,6 +5311,11 @@ namespace Bhisi.Api.Controllers
         public decimal InstallmentAmount { get; set; }
         public string InstallmentFrequency { get; set; } = "मासिक (Monthly)";
         public int NoOfInstallments { get; set; }
+    }
+
+    public class BulkDeleteLoanOpeningBalancesRequest
+    {
+        public List<int> LoanAccountIds { get; set; } = new();
     }
 
     public class LoanOpeningBalanceBulkImportRequestDto

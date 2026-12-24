@@ -212,6 +212,7 @@ namespace Bhisi.Api.Controllers
             [FromQuery] int? page = null,
             [FromQuery] int? pageSize = null)
         {
+            bool callerSuppliedDateFilter = fromDate.HasValue || toDate.HasValue;
             toDate = Helpers.UserContextExtensions.ResolveReportUpperBoundToday(toDate);
             var query = _context.PigmyCollections
                 .AsNoTracking()
@@ -268,7 +269,7 @@ namespace Bhisi.Api.Controllers
                 if (ps < 1 || ps > 5000) ps = 100;
                 query = query.Skip((p - 1) * ps).Take(ps);
             }
-            else if (!fromDate.HasValue && !toDate.HasValue && !pigmyAccountId.HasValue)
+            else if (!callerSuppliedDateFilter && !pigmyAccountId.HasValue)
             {
                 // Default safety limit for unconstrained queries (Pillar 2)
                 query = query.Take(200);

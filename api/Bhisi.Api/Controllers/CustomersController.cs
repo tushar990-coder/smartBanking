@@ -184,21 +184,43 @@ namespace Bhisi.Api.Controllers
 
                 if (!string.IsNullOrWhiteSpace(search))
                 {
-                    string s = search.Trim().ToLower();
-                    query = query.Where(c => (c.FirstName != null && c.FirstName.ToLower().Contains(s)) || 
-                                             (c.MiddleName != null && c.MiddleName.ToLower().Contains(s)) ||
-                                             (c.LastName != null && c.LastName.ToLower().Contains(s)) || 
-                                             ((c.FirstName + " " + (c.MiddleName ?? "") + " " + c.LastName).ToLower().Contains(s)) ||
-                                             ((c.FirstName + " " + c.LastName).ToLower().Contains(s)) ||
-                                             (c.FirstNameEng != null && c.FirstNameEng.ToLower().Contains(s)) ||
-                                             (c.MiddleNameEng != null && c.MiddleNameEng.ToLower().Contains(s)) ||
-                                             (c.LastNameEng != null && c.LastNameEng.ToLower().Contains(s)) ||
-                                             (c.CIFNo != null && c.CIFNo.ToLower().Contains(s)) ||
-                                             (c.LegacyCustomerNo != null && c.LegacyCustomerNo.ToLower().Contains(s)) ||
-                                             (c.MobileNo != null && c.MobileNo.Contains(s)) ||
-                                             (c.AadhaarNo != null && c.AadhaarNo.Contains(s)) ||
-                                             (c.PANNo != null && c.PANNo.ToLower().Contains(s)) ||
-                                             (c.Village != null && c.Village.ToLower().Contains(s)));
+                    string rawSearch = search.Trim();
+                    if (_context.Database.IsSqlServer())
+                    {
+                        // SQL Server uses case-insensitive collation by default; avoid LOWER() wrapper to cut CPU and help index plans
+                        query = query.Where(c => (c.FirstName != null && c.FirstName.Contains(rawSearch)) ||
+                                                 (c.MiddleName != null && c.MiddleName.Contains(rawSearch)) ||
+                                                 (c.LastName != null && c.LastName.Contains(rawSearch)) ||
+                                                 ((c.FirstName + " " + (c.MiddleName ?? "") + " " + c.LastName).Contains(rawSearch)) ||
+                                                 ((c.FirstName + " " + c.LastName).Contains(rawSearch)) ||
+                                                 (c.FirstNameEng != null && c.FirstNameEng.Contains(rawSearch)) ||
+                                                 (c.MiddleNameEng != null && c.MiddleNameEng.Contains(rawSearch)) ||
+                                                 (c.LastNameEng != null && c.LastNameEng.Contains(rawSearch)) ||
+                                                 (c.CIFNo != null && c.CIFNo.Contains(rawSearch)) ||
+                                                 (c.LegacyCustomerNo != null && c.LegacyCustomerNo.Contains(rawSearch)) ||
+                                                 (c.MobileNo != null && c.MobileNo.Contains(rawSearch)) ||
+                                                 (c.AadhaarNo != null && c.AadhaarNo.Contains(rawSearch)) ||
+                                                 (c.PANNo != null && c.PANNo.Contains(rawSearch)) ||
+                                                 (c.Village != null && c.Village.Contains(rawSearch)));
+                    }
+                    else
+                    {
+                        string s = rawSearch.ToLower();
+                        query = query.Where(c => (c.FirstName != null && c.FirstName.ToLower().Contains(s)) ||
+                                                 (c.MiddleName != null && c.MiddleName.ToLower().Contains(s)) ||
+                                                 (c.LastName != null && c.LastName.ToLower().Contains(s)) ||
+                                                 ((c.FirstName + " " + (c.MiddleName ?? "") + " " + c.LastName).ToLower().Contains(s)) ||
+                                                 ((c.FirstName + " " + c.LastName).ToLower().Contains(s)) ||
+                                                 (c.FirstNameEng != null && c.FirstNameEng.ToLower().Contains(s)) ||
+                                                 (c.MiddleNameEng != null && c.MiddleNameEng.ToLower().Contains(s)) ||
+                                                 (c.LastNameEng != null && c.LastNameEng.ToLower().Contains(s)) ||
+                                                 (c.CIFNo != null && c.CIFNo.ToLower().Contains(s)) ||
+                                                 (c.LegacyCustomerNo != null && c.LegacyCustomerNo.ToLower().Contains(s)) ||
+                                                 (c.MobileNo != null && c.MobileNo.Contains(s)) ||
+                                                 (c.AadhaarNo != null && c.AadhaarNo.Contains(s)) ||
+                                                 (c.PANNo != null && c.PANNo.ToLower().Contains(s)) ||
+                                                 (c.Village != null && c.Village.ToLower().Contains(s)));
+                    }
                 }
 
                 int? totalMatchingCount = null;

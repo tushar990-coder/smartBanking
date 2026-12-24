@@ -12,6 +12,7 @@ namespace Bhisi.Api.Controllers
     [Microsoft.AspNetCore.Authorization.Authorize]
     public class LedgersController : ControllerBase
     {
+        private const string AllLedgersCacheKey = "master:ledgers:all";
         private readonly AppDbContext _context;
         private readonly IMemoryCache? _cache;
 
@@ -20,6 +21,8 @@ namespace Bhisi.Api.Controllers
             _context = context;
             _cache = cache;
         }
+
+        private void InvalidateLedgerListCache() => _cache?.Remove(AllLedgersCacheKey);
 
         // GET: api/Ledgers/NextId
         [HttpGet("NextId")]
@@ -43,9 +46,18 @@ namespace Bhisi.Api.Controllers
         [HttpGet]
         public async Task<ActionResult<IEnumerable<Ledger>>> GetLedgers()
         {
-            return await _context.Ledgers
+            if (_cache != null && _cache.TryGetValue(AllLedgersCacheKey, out List<Ledger>? cached) && cached != null)
+            {
+                return cached;
+            }
+
+            var ledgers = await _context.Ledgers
+                .AsNoTracking()
                 .Include(l => l.AccountGroup)
                 .ToListAsync();
+
+            _cache?.Set(AllLedgersCacheKey, ledgers, TimeSpan.FromMinutes(5));
+            return ledgers;
         }
 
         // GET: api/Ledgers/5
@@ -53,6 +65,7 @@ namespace Bhisi.Api.Controllers
         public async Task<ActionResult<Ledger>> GetLedger(int id)
         {
             var ledger = await _context.Ledgers
+                .AsNoTracking()
                 .Include(l => l.AccountGroup)
                 .FirstOrDefaultAsync(l => l.LedgerID == id);
 
@@ -302,6 +315,7 @@ namespace Bhisi.Api.Controllers
                     catch { }
                 }
 
+                InvalidateLedgerListCache();
                 LoanCollectionsController.InvalidateFeeLedgerCache(_cache);
                 return CreatedAtAction(nameof(GetLedger), new { id = ledger.LedgerID }, ledger);
             }
@@ -369,6 +383,7 @@ namespace Bhisi.Api.Controllers
                 }
             }
 
+            InvalidateLedgerListCache();
             LoanCollectionsController.InvalidateFeeLedgerCache(_cache);
             return NoContent();
         }
@@ -394,6 +409,7 @@ namespace Bhisi.Api.Controllers
             {
                 _context.Ledgers.Remove(ledger);
                 await _context.SaveChangesAsync();
+                InvalidateLedgerListCache();
                 LoanCollectionsController.InvalidateFeeLedgerCache(_cache);
 
                 if (_context.Database.IsSqlServer())
@@ -406,6 +422,7 @@ namespace Bhisi.Api.Controllers
                     catch { }
                 }
 
+                InvalidateLedgerListCache();
                 LoanCollectionsController.InvalidateFeeLedgerCache(_cache);
                 return NoContent();
             }

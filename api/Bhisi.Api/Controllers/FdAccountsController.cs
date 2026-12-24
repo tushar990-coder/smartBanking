@@ -95,7 +95,6 @@ namespace Bhisi.Api.Controllers
     public class FdAccountsController : ControllerBase
     {
         private readonly AppDbContext _context;
-        private static DateTime _lastListRenewalHealUtc = DateTime.MinValue;
 
         public FdAccountsController(AppDbContext context)
         {
@@ -613,12 +612,6 @@ namespace Bhisi.Api.Controllers
         {
             var sessionDate = User.GetSessionBusinessDate(Request);
             var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
-
-            if (!light && !sessionCutoffEnd.HasValue && (DateTime.UtcNow - _lastListRenewalHealUtc).TotalMinutes >= 15)
-            {
-                _lastListRenewalHealUtc = DateTime.UtcNow;
-                await HealOrphanedRenewalsInternalAsync();
-            }
 
             var query = _context.FdAccounts
                 .AsNoTracking()

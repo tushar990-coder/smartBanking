@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using Bhisi.Api.Data;
 using Bhisi.Api.Models;
 
@@ -11,20 +12,31 @@ namespace Bhisi.Api.Controllers
     [Authorize]
     public class BranchesController : ControllerBase
     {
+        private const string AllBranchesCacheKey = "master:branches:all";
         private readonly AppDbContext _context;
+        private readonly IMemoryCache? _cache;
 
-        public BranchesController(AppDbContext context)
+        public BranchesController(AppDbContext context, IMemoryCache? cache = null)
         {
             _context = context;
+            _cache = cache;
         }
+
+        private void InvalidateBranchCache() => _cache?.Remove(AllBranchesCacheKey);
 
         [HttpGet]
         [AllowAnonymous]
         public async Task<ActionResult<IEnumerable<Branch>>> GetBranches()
         {
+            if (_cache != null && _cache.TryGetValue(AllBranchesCacheKey, out List<Branch>? cached) && cached != null)
+            {
+                return cached;
+            }
+
             try
             {
                 var branches = await _context.Branches
+                    .AsNoTracking()
                     .Include(b => b.DefaultCashLedger)
                     .Include(b => b.DefaultIbtLedger)
                     .ToListAsync();
@@ -43,6 +55,7 @@ namespace Bhisi.Api.Controllers
                     branches.Add(defaultBranch);
                 }
 
+                _cache?.Set(AllBranchesCacheKey, branches, TimeSpan.FromMinutes(5));
                 return branches;
             }
             catch
@@ -65,6 +78,7 @@ namespace Bhisi.Api.Controllers
         public async Task<ActionResult<Branch>> GetBranch(int id)
         {
             var branch = await _context.Branches
+                .AsNoTracking()
                 .Include(b => b.DefaultCashLedger)
                 .Include(b => b.DefaultIbtLedger)
                 .FirstOrDefaultAsync(b => b.BranchID == id);
@@ -155,6 +169,7 @@ namespace Bhisi.Api.Controllers
 
             _context.Branches.Add(branch);
             await _context.SaveChangesAsync();
+            InvalidateBranchCache();
 
             return Ok(branch);
         }
@@ -216,6 +231,7 @@ namespace Bhisi.Api.Controllers
                 }
             }
 
+            InvalidateBranchCache();
             return Ok(branch);
         }
 
@@ -247,6 +263,7 @@ namespace Bhisi.Api.Controllers
 
             _context.Branches.Remove(branch);
             await _context.SaveChangesAsync();
+            InvalidateBranchCache();
 
             return NoContent();
         }

@@ -1137,13 +1137,12 @@ namespace Bhisi.Api.Helpers
 
                 return new OkObjectResult(new
                 {
-                    Message = $"आरडी मुदतपूर्व खाते यशस्वीरित्या बंद करण्यात आले! अंतिम परतावा: ₹{settlement.FinalPayout:N2}",
                     message = $"आरडी मुदतपूर्व खाते यशस्वीरित्या बंद करण्यात आले! अंतिम परतावा: ₹{settlement.FinalPayout:N2}",
-                    VoucherId = finalVoucherId,
-                    RecalcInt = settlement.EffectiveInterest,
-                    PenaltyDeduction = settlement.PrincipalPenalty,
-                    Clawback = settlement.ClawbackExpenseCredit,
-                    NetPayout = settlement.FinalPayout
+                    voucherId = finalVoucherId,
+                    recalcInt = settlement.EffectiveInterest,
+                    penaltyDeduction = settlement.PrincipalPenalty,
+                    clawback = settlement.ClawbackExpenseCredit,
+                    netPayout = settlement.FinalPayout
                 });
             }
             catch (Exception ex)
@@ -1368,10 +1367,9 @@ namespace Bhisi.Api.Helpers
 
                 return new OkObjectResult(new
                 {
-                    Message = "RD renewed to FD successfully",
-                    FdAccountNo = newFd.AccountNo,
+                    message = "RD renewed to FD successfully",
                     fdAccountNo = newFd.AccountNo,
-                    TransferredAmount = settlement.FinalPayout
+                    transferredAmount = settlement.FinalPayout
                 });
             }
             catch (Exception ex)

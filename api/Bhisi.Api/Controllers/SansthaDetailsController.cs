@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using Bhisi.Api.Data;
 using Bhisi.Api.Helpers;
 using Bhisi.Api.Models;
@@ -16,12 +17,18 @@ namespace Bhisi.Api.Controllers
     [ApiController]
     public class SansthaDetailsController : ControllerBase
     {
+        private const string AllSansthaCacheKey = "master:sanstha:all";
+        private static volatile bool _obVisibilityColumnEnsured = false;
         private readonly AppDbContext _context;
+        private readonly IMemoryCache? _cache;
 
-        public SansthaDetailsController(AppDbContext context)
+        public SansthaDetailsController(AppDbContext context, IMemoryCache? cache = null)
         {
             _context = context;
+            _cache = cache;
         }
+
+        private void InvalidateSansthaCache() => _cache?.Remove(AllSansthaCacheKey);
 
         public class ToggleOpeningBalanceMenuRequest
         {
@@ -30,7 +37,7 @@ namespace Bhisi.Api.Controllers
 
         private async Task EnsureSansthaOpeningBalanceVisibilityColumnAsync()
         {
-            if (!_context.Database.IsRelational()) return;
+            if (_obVisibilityColumnEnsured || !_context.Database.IsRelational()) return;
             try
             {
                 await _context.Database.ExecuteSqlRawAsync(@"
@@ -40,6 +47,7 @@ namespace Bhisi.Api.Controllers
                         ALTER TABLE [SansthaDetails] ADD [ShowOpeningBalanceInSidebar] bit NOT NULL DEFAULT 1;
                     END
                 ");
+                _obVisibilityColumnEnsured = true;
             }
             catch { /* Ignore on non-SQL Server providers */ }
         }
@@ -49,8 +57,15 @@ namespace Bhisi.Api.Controllers
         [AllowAnonymous]
         public async Task<ActionResult<IEnumerable<SansthaDetail>>> GetSansthaDetails()
         {
+            if (_cache != null && _cache.TryGetValue(AllSansthaCacheKey, out List<SansthaDetail>? cached) && cached != null)
+            {
+                return cached;
+            }
+
             await EnsureSansthaOpeningBalanceVisibilityColumnAsync();
-            return await _context.SansthaDetails.ToListAsync();
+            var list = await _context.SansthaDetails.AsNoTracking().ToListAsync();
+            _cache?.Set(AllSansthaCacheKey, list, TimeSpan.FromMinutes(5));
+            return list;
         }
 
         // GET: api/SansthaDetails/5
@@ -146,6 +161,7 @@ namespace Bhisi.Api.Controllers
                             : sansthaDetail.AllowManualReceiptNoOnRenewal;
                         _context.SansthaDetails.Add(sansthaDetail);
                         await _context.SaveChangesAsync();
+                        InvalidateSansthaCache();
                         return Ok(sansthaDetail);
                     }
                 }
@@ -154,6 +170,7 @@ namespace Bhisi.Api.Controllers
 
                 await _context.SaveChangesAsync();
                 await EnsureInitialAuthorizedCapitalHistoryAsync(existing);
+                InvalidateSansthaCache();
                 return Ok(existing);
             }
             catch (Exception ex)
@@ -181,6 +198,7 @@ namespace Bhisi.Api.Controllers
 
                     await _context.SaveChangesAsync();
                     await EnsureInitialAuthorizedCapitalHistoryAsync(existing);
+                    InvalidateSansthaCache();
                     return Ok(existing);
                 }
 
@@ -193,6 +211,7 @@ namespace Bhisi.Api.Controllers
                 _context.SansthaDetails.Add(sansthaDetail);
                 await _context.SaveChangesAsync();
                 await EnsureInitialAuthorizedCapitalHistoryAsync(sansthaDetail);
+                InvalidateSansthaCache();
 
                 return CreatedAtAction("GetSansthaDetail", new { id = sansthaDetail.SansthaID }, sansthaDetail);
             }
@@ -213,6 +232,7 @@ namespace Bhisi.Api.Controllers
 
             _context.SansthaDetails.Remove(sansthaDetail);
             await _context.SaveChangesAsync();
+            InvalidateSansthaCache();
 
             return NoContent();
         }
@@ -238,6 +258,7 @@ namespace Bhisi.Api.Controllers
 
             sansthaDetail.ShowOpeningBalanceInSidebar = request?.ShowInSidebar ?? !sansthaDetail.ShowOpeningBalanceInSidebar;
             await _context.SaveChangesAsync();
+            InvalidateSansthaCache();
 
             return Ok(new
             {
@@ -259,6 +280,7 @@ namespace Bhisi.Api.Controllers
 
             sansthaDetail.IsMigrationLocked = !sansthaDetail.IsMigrationLocked;
             await _context.SaveChangesAsync();
+            InvalidateSansthaCache();
 
             return Ok(new { message = $"Migration lock is now {(sansthaDetail.IsMigrationLocked ? "LOCKED" : "OPEN")}.", isLocked = sansthaDetail.IsMigrationLocked });
         }
@@ -347,6 +369,7 @@ namespace Bhisi.Api.Controllers
             }
 
             await _context.SaveChangesAsync();
+            InvalidateSansthaCache();
         }
 
         public class AuthorizedCapitalRevisionRequest

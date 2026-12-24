@@ -16,32 +16,32 @@ const inFlightRequests = new Map<string, Promise<any>>();
 
 // Master endpoints and their TTLs (in milliseconds)
 const CACHEABLE_PATTERNS: Array<{ pattern: RegExp; ttl: number; group: string }> = [
-  { pattern: /^\/api\/branches(\?.*)?$/i, ttl: 5 * 60 * 1000, group: 'branches' },
-  { pattern: /^\/api\/loanrates(\?.*)?$/i, ttl: 5 * 60 * 1000, group: 'loanrates' },
-  { pattern: /^\/api\/securitytypes(\?.*)?$/i, ttl: 5 * 60 * 1000, group: 'securitytypes' },
-  { pattern: /^\/api\/sansthadetails(\?.*)?$/i, ttl: 5 * 60 * 1000, group: 'sansthadetails' },
-  { pattern: /^\/api\/customers(\?.*)?$/i, ttl: 2 * 60 * 1000, group: 'customers' },
-  { pattern: /^\/api\/members(\?.*)?$/i, ttl: 2 * 60 * 1000, group: 'members' },
-  { pattern: /^\/api\/ledgers(\?.*)?$/i, ttl: 90 * 1000, group: 'ledgers' },
-  { pattern: /^\/api\/accountgroups(\?.*)?$/i, ttl: 5 * 60 * 1000, group: 'accountgroups' },
-  { pattern: /^\/api\/fdschemes(\?.*)?$/i, ttl: 5 * 60 * 1000, group: 'fdschemes' },
-  { pattern: /^\/api\/rdschemes(\?.*)?$/i, ttl: 5 * 60 * 1000, group: 'rdschemes' },
-  { pattern: /^\/api\/pigmyschemes(\?.*)?$/i, ttl: 5 * 60 * 1000, group: 'pigmyschemes' },
-  { pattern: /^\/api\/pigmyagents(\?.*)?$/i, ttl: 5 * 60 * 1000, group: 'pigmyagents' },
-  { pattern: /^\/api\/shareschemes(\?.*)?$/i, ttl: 5 * 60 * 1000, group: 'shareschemes' },
-  { pattern: /^\/api\/investmentschemes(\?.*)?$/i, ttl: 5 * 60 * 1000, group: 'investmentschemes' },
-  { pattern: /^\/api\/investmentinstitutions(\?.*)?$/i, ttl: 5 * 60 * 1000, group: 'investmentinstitutions' },
-  { pattern: /^\/api\/financialyears(\?.*)?$/i, ttl: 5 * 60 * 1000, group: 'financialyears' },
-  { pattern: /^\/api\/lockertypes(\?.*)?$/i, ttl: 5 * 60 * 1000, group: 'lockertypes' },
-  { pattern: /^\/api\/assetcategories(\?.*)?$/i, ttl: 5 * 60 * 1000, group: 'assetcategories' },
+  { pattern: /^\/api\/branches(\?.*)?$/i, ttl: 10 * 60 * 1000, group: 'branches' },
+  { pattern: /^\/api\/loanrates(\?.*)?$/i, ttl: 10 * 60 * 1000, group: 'loanrates' },
+  { pattern: /^\/api\/securitytypes(\?.*)?$/i, ttl: 10 * 60 * 1000, group: 'securitytypes' },
+  { pattern: /^\/api\/sansthadetails(\?.*)?$/i, ttl: 10 * 60 * 1000, group: 'sansthadetails' },
+  { pattern: /^\/api\/customers(\?.*)?$/i, ttl: 5 * 60 * 1000, group: 'customers' },
+  { pattern: /^\/api\/members(\?.*)?$/i, ttl: 5 * 60 * 1000, group: 'members' },
+  { pattern: /^\/api\/ledgers(\?.*)?$/i, ttl: 5 * 60 * 1000, group: 'ledgers' },
+  { pattern: /^\/api\/accountgroups(\?.*)?$/i, ttl: 10 * 60 * 1000, group: 'accountgroups' },
+  { pattern: /^\/api\/fdschemes(\?.*)?$/i, ttl: 10 * 60 * 1000, group: 'fdschemes' },
+  { pattern: /^\/api\/rdschemes(\?.*)?$/i, ttl: 10 * 60 * 1000, group: 'rdschemes' },
+  { pattern: /^\/api\/pigmyschemes(\?.*)?$/i, ttl: 10 * 60 * 1000, group: 'pigmyschemes' },
+  { pattern: /^\/api\/pigmyagents(\?.*)?$/i, ttl: 10 * 60 * 1000, group: 'pigmyagents' },
+  { pattern: /^\/api\/shareschemes(\?.*)?$/i, ttl: 10 * 60 * 1000, group: 'shareschemes' },
+  { pattern: /^\/api\/investmentschemes(\?.*)?$/i, ttl: 10 * 60 * 1000, group: 'investmentschemes' },
+  { pattern: /^\/api\/investmentinstitutions(\?.*)?$/i, ttl: 10 * 60 * 1000, group: 'investmentinstitutions' },
+  { pattern: /^\/api\/financialyears(\?.*)?$/i, ttl: 10 * 60 * 1000, group: 'financialyears' },
+  { pattern: /^\/api\/lockertypes(\?.*)?$/i, ttl: 10 * 60 * 1000, group: 'lockertypes' },
+  { pattern: /^\/api\/assetcategories(\?.*)?$/i, ttl: 10 * 60 * 1000, group: 'assetcategories' },
   { pattern: /^\/api\/shareaccounts\/nextshareconfig(\?.*)?$/i, ttl: 60 * 1000, group: 'nextshareconfig' },
-  { pattern: /^\/api\/(savingsettings\/interest|savinginterestsettings)(\?.*)?$/i, ttl: 5 * 60 * 1000, group: 'savinginterestsettings' },
+  { pattern: /^\/api\/(savingsettings\/interest|savinginterestsettings)(\?.*)?$/i, ttl: 10 * 60 * 1000, group: 'savinginterestsettings' },
   { pattern: /^\/api\/(savingaccounts|savingaccountmasters)(\?.*)?$/i, ttl: 90 * 1000, group: 'savingaccounts' },
   { pattern: /^\/api\/fdaccounts(\?.*)?$/i, ttl: 90 * 1000, group: 'fdaccounts' },
   { pattern: /^\/api\/rdaccounts(\?.*)?$/i, ttl: 90 * 1000, group: 'rdaccounts' },
   { pattern: /^\/api\/pigmyaccounts(\?.*)?$/i, ttl: 90 * 1000, group: 'pigmyaccounts' },
   { pattern: /^\/api\/investmentaccounts(\?.*)?$/i, ttl: 90 * 1000, group: 'investmentaccounts' },
-  { pattern: /^\/api\/loancollections\/fee-ledgers(\?.*)?$/i, ttl: 5 * 60 * 1000, group: 'feeledgers' },
+  { pattern: /^\/api\/loancollections\/fee-ledgers(\?.*)?$/i, ttl: 10 * 60 * 1000, group: 'feeledgers' },
   { pattern: /^\/api\/loanaccounts\?.*lightweight=true.*$/i, ttl: 60 * 1000, group: 'loanaccounts' },
   { pattern: /^\/api\/loanapplications\/pending-(sanctions|disbursements)(\?.*)?$/i, ttl: 30 * 1000, group: 'loanapplications' },
   { pattern: /^\/api\/dashboard(\?.*)?$/i, ttl: 45 * 1000, group: 'dashboard' },
@@ -624,35 +624,30 @@ export async function executeCachedFetch(
   return result.rawResponse;
 }
 
+let prewarmTimerId: ReturnType<typeof setTimeout> | null = null;
+
 /**
- * Pre-warm core master datasets in background after login so forms open in 0ms.
+ * Pre-warm only the 4 lightweight core shell masters (server-cached) after login/boot.
+ * Module-specific schemes & large Customer lists load lazily when their screen opens
+ * to avoid login-time request bursts on shared VPS CPU.
  */
 export function prewarmMasterDataCache(): void {
   const savedUser = getStoredAuthUserRaw();
   if (!savedUser) return;
 
+  if (prewarmTimerId) {
+    clearTimeout(prewarmTimerId);
+    prewarmTimerId = null;
+  }
+
   const bgCfg = { headers: { 'X-Cbs-Background': '1' } };
 
-  // Stage 1: Lightweight core dropdown masters (250ms — yields priority to Login/Dashboard paint)
-  setTimeout(() => {
+  prewarmTimerId = setTimeout(() => {
+    prewarmTimerId = null;
     axios.get('/api/Branches', bgCfg).catch(() => {});
     axios.get('/api/SansthaDetails', bgCfg).catch(() => {});
     axios.get('/api/FinancialYears', bgCfg).catch(() => {});
-    axios.get('/api/LoanRates', bgCfg).catch(() => {});
-    axios.get('/api/SecurityTypes', bgCfg).catch(() => {});
-    axios.get('/api/FdSchemes', bgCfg).catch(() => {});
-    axios.get('/api/RdSchemes', bgCfg).catch(() => {});
-    axios.get('/api/PigmySchemes', bgCfg).catch(() => {});
-    axios.get('/api/PigmyAgents', bgCfg).catch(() => {});
-    axios.get('/api/SavingSettings/Interest', bgCfg).catch(() => {});
-    axios.get('/api/ShareSchemes', bgCfg).catch(() => {});
     axios.get('/api/Ledgers', bgCfg).catch(() => {});
-  }, 250);
-
-  // Stage 2: Lightweight Customer & Loan Fee-Ledger lookup caches (600ms — omits heavy unpaginated /api/Members)
-  setTimeout(() => {
-    axios.get('/api/Customers?lightweight=true', bgCfg).catch(() => {});
-    axios.get('/api/LoanCollections/fee-ledgers', bgCfg).catch(() => {});
-  }, 600);
+  }, 400);
 }
 

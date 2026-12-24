@@ -304,7 +304,7 @@ try
                 sqlOptions.CommandTimeout(60);
             })
             .ConfigureWarnings(w => w.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.RelationalEventId.PendingModelChangesWarning)),
-        poolSize: 128);
+        poolSize: 32);
 
     // Register Services
     builder.Services.AddHttpContextAccessor();
@@ -403,6 +403,32 @@ try
             }
         }
 
+        const string startupSchemaFingerprint = "2026-12-24-phase4-perf-v1";
+        bool skipStartupDdl = false;
+        if (tablesExist)
+        {
+            try
+            {
+                var markerHit = db.Database.SqlQueryRaw<int>(@"
+                    IF OBJECT_ID('dbo.SchemaStartupMarkers', 'U') IS NOT NULL
+                       AND EXISTS (SELECT 1 FROM dbo.SchemaStartupMarkers WHERE MarkerKey = {0})
+                        SELECT 1 AS Value
+                    ELSE
+                        SELECT 0 AS Value", startupSchemaFingerprint).AsEnumerable().FirstOrDefault();
+                skipStartupDdl = markerHit == 1;
+            }
+            catch
+            {
+                skipStartupDdl = false;
+            }
+        }
+
+        if (skipStartupDdl)
+        {
+            Log.Information("Startup schema fingerprint {Fingerprint} already applied; skipping DDL self-heal fast-path.", startupSchemaFingerprint);
+        }
+        else
+        {
         try
         {
             db.Database.ExecuteSqlRaw(@"
@@ -5680,6 +5706,81 @@ try
                    AND COL_LENGTH('dbo.SystemNotifications', 'ModuleName') IS NOT NULL
                    AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_SystemNotifications_Branch_Status_Module' AND object_id = OBJECT_ID('dbo.SystemNotifications'))
                     EXEC(N'CREATE NONCLUSTERED INDEX [IX_SystemNotifications_Branch_Status_Module] ON [dbo].[SystemNotifications] ([BranchID], [Status], [ModuleName]);');
+
+                -- Phase 4 Live-DMV Covering Indexes (VoucherNo, PigmyCollections, FdTransactions, FdAccounts, PigmyTransactions, SavingTransactions)
+                IF OBJECT_ID('dbo.Vouchers', 'U') IS NOT NULL
+                BEGIN
+                    IF COL_LENGTH('dbo.Vouchers', 'VoucherNo') IS NOT NULL
+                       AND COL_LENGTH('dbo.Vouchers', 'BranchID') IS NOT NULL
+                       AND COL_LENGTH('dbo.Vouchers', 'VoucherDate') IS NOT NULL
+                       AND COL_LENGTH('dbo.Vouchers', 'Status') IS NOT NULL
+                       AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_Vouchers_VoucherNo' AND object_id = OBJECT_ID('dbo.Vouchers'))
+                        EXEC(N'CREATE NONCLUSTERED INDEX [IX_Vouchers_VoucherNo] ON [dbo].[Vouchers] ([VoucherNo]) INCLUDE ([BranchID], [VoucherDate], [Status]);');
+                    IF COL_LENGTH('dbo.Vouchers', 'BranchID') IS NOT NULL
+                       AND COL_LENGTH('dbo.Vouchers', 'VoucherType') IS NOT NULL
+                       AND COL_LENGTH('dbo.Vouchers', 'VoucherNo') IS NOT NULL
+                       AND COL_LENGTH('dbo.Vouchers', 'VoucherDate') IS NOT NULL
+                       AND COL_LENGTH('dbo.Vouchers', 'Status') IS NOT NULL
+                       AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_Vouchers_Branch_VoucherType' AND object_id = OBJECT_ID('dbo.Vouchers'))
+                        EXEC(N'CREATE NONCLUSTERED INDEX [IX_Vouchers_Branch_VoucherType] ON [dbo].[Vouchers] ([BranchID], [VoucherType]) INCLUDE ([VoucherNo], [VoucherDate], [Status]);');
+                END
+
+                IF OBJECT_ID('dbo.PigmyCollections', 'U') IS NOT NULL
+                BEGIN
+                    IF COL_LENGTH('dbo.PigmyCollections', 'VoucherId') IS NOT NULL
+                       AND COL_LENGTH('dbo.PigmyCollections', 'PigmyAccountId') IS NOT NULL
+                       AND COL_LENGTH('dbo.PigmyCollections', 'CollectionDate') IS NOT NULL
+                       AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_PigmyCollections_VoucherId' AND object_id = OBJECT_ID('dbo.PigmyCollections'))
+                        EXEC(N'CREATE NONCLUSTERED INDEX [IX_PigmyCollections_VoucherId] ON [dbo].[PigmyCollections] ([VoucherId]) INCLUDE ([PigmyAccountId], [CollectionDate]);');
+                    IF COL_LENGTH('dbo.PigmyCollections', 'AgentId') IS NOT NULL
+                       AND COL_LENGTH('dbo.PigmyCollections', 'CollectionDate') IS NOT NULL
+                       AND COL_LENGTH('dbo.PigmyCollections', 'CollectionAmount') IS NOT NULL
+                       AND COL_LENGTH('dbo.PigmyCollections', 'PigmyAccountId') IS NOT NULL
+                       AND COL_LENGTH('dbo.PigmyCollections', 'CollectionSource') IS NOT NULL
+                       AND COL_LENGTH('dbo.PigmyCollections', 'IsVoucherGenerated') IS NOT NULL
+                       AND COL_LENGTH('dbo.PigmyCollections', 'VoucherId') IS NOT NULL
+                       AND COL_LENGTH('dbo.PigmyCollections', 'RemittanceDepositId') IS NOT NULL
+                       AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_PigmyCollections_Agent_Date_Amount' AND object_id = OBJECT_ID('dbo.PigmyCollections'))
+                        EXEC(N'CREATE NONCLUSTERED INDEX [IX_PigmyCollections_Agent_Date_Amount] ON [dbo].[PigmyCollections] ([AgentId], [CollectionDate], [CollectionAmount]) INCLUDE ([PigmyAccountId], [CollectionSource], [IsVoucherGenerated], [VoucherId], [RemittanceDepositId]);');
+                END
+
+                IF OBJECT_ID('dbo.FdTransactions', 'U') IS NOT NULL
+                   AND COL_LENGTH('dbo.FdTransactions', 'VoucherID') IS NOT NULL
+                   AND COL_LENGTH('dbo.FdTransactions', 'TransactionType') IS NOT NULL
+                   AND COL_LENGTH('dbo.FdTransactions', 'FdAccountID') IS NOT NULL
+                   AND COL_LENGTH('dbo.FdTransactions', 'Amount') IS NOT NULL
+                   AND COL_LENGTH('dbo.FdTransactions', 'TransactionDate') IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_FdTransactions_VoucherID_Type' AND object_id = OBJECT_ID('dbo.FdTransactions'))
+                    EXEC(N'CREATE NONCLUSTERED INDEX [IX_FdTransactions_VoucherID_Type] ON [dbo].[FdTransactions] ([VoucherID], [TransactionType]) INCLUDE ([FdAccountID], [Amount], [TransactionDate]);');
+
+                IF OBJECT_ID('dbo.FdAccounts', 'U') IS NOT NULL
+                   AND COL_LENGTH('dbo.FdAccounts', 'BranchID') IS NOT NULL
+                   AND COL_LENGTH('dbo.FdAccounts', 'FdSchemeID') IS NOT NULL
+                   AND COL_LENGTH('dbo.FdAccounts', 'IsLegacyAccount') IS NOT NULL
+                   AND COL_LENGTH('dbo.FdAccounts', 'Status') IS NOT NULL
+                   AND COL_LENGTH('dbo.FdAccounts', 'CustomerID') IS NOT NULL
+                   AND COL_LENGTH('dbo.FdAccounts', 'OpeningDate') IS NOT NULL
+                   AND COL_LENGTH('dbo.FdAccounts', 'DepositAmount') IS NOT NULL
+                   AND COL_LENGTH('dbo.FdAccounts', 'MaturityDate') IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_FdAccounts_Branch_Scheme_Legacy_Status' AND object_id = OBJECT_ID('dbo.FdAccounts'))
+                    EXEC(N'CREATE NONCLUSTERED INDEX [IX_FdAccounts_Branch_Scheme_Legacy_Status] ON [dbo].[FdAccounts] ([BranchID], [FdSchemeID], [IsLegacyAccount], [Status]) INCLUDE ([CustomerID], [OpeningDate], [DepositAmount], [MaturityDate]);');
+
+                IF OBJECT_ID('dbo.PigmyTransactions', 'U') IS NOT NULL
+                   AND COL_LENGTH('dbo.PigmyTransactions', 'TransactionDate') IS NOT NULL
+                   AND COL_LENGTH('dbo.PigmyTransactions', 'PigmyAccountID') IS NOT NULL
+                   AND COL_LENGTH('dbo.PigmyTransactions', 'TransactionType') IS NOT NULL
+                   AND COL_LENGTH('dbo.PigmyTransactions', 'DrAmount') IS NOT NULL
+                   AND COL_LENGTH('dbo.PigmyTransactions', 'CrAmount') IS NOT NULL
+                   AND COL_LENGTH('dbo.PigmyTransactions', 'ReferenceId') IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_PigmyTransactions_TransactionDate' AND object_id = OBJECT_ID('dbo.PigmyTransactions'))
+                    EXEC(N'CREATE NONCLUSTERED INDEX [IX_PigmyTransactions_TransactionDate] ON [dbo].[PigmyTransactions] ([TransactionDate]) INCLUDE ([PigmyAccountID], [TransactionType], [DrAmount], [CrAmount], [ReferenceId]);');
+
+                IF OBJECT_ID('dbo.SavingTransactions', 'U') IS NOT NULL
+                   AND COL_LENGTH('dbo.SavingTransactions', 'VoucherNo') IS NOT NULL
+                   AND COL_LENGTH('dbo.SavingTransactions', 'SavingAccountID') IS NOT NULL
+                   AND COL_LENGTH('dbo.SavingTransactions', 'TargetSavingAccountID') IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_SavingTransactions_VoucherNo' AND object_id = OBJECT_ID('dbo.SavingTransactions'))
+                    EXEC(N'CREATE NONCLUSTERED INDEX [IX_SavingTransactions_VoucherNo] ON [dbo].[SavingTransactions] ([VoucherNo]) INCLUDE ([SavingAccountID], [TargetSavingAccountID]);');
             ");
 
             await db.Database.ExecuteSqlRawAsync(@"
@@ -5720,6 +5821,27 @@ try
         catch (Exception ex)
         {
             Log.Warning(ex, "Failed to run SansthaBorrowing full lifecycle DDL upgrade on startup");
+        }
+
+        try
+        {
+            await db.Database.ExecuteSqlRawAsync(@"
+                IF OBJECT_ID('dbo.SchemaStartupMarkers', 'U') IS NULL
+                BEGIN
+                    CREATE TABLE [dbo].[SchemaStartupMarkers] (
+                        [MarkerKey] NVARCHAR(120) NOT NULL PRIMARY KEY,
+                        [AppliedOnUtc] DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME()
+                    );
+                END
+                IF NOT EXISTS (SELECT 1 FROM [dbo].[SchemaStartupMarkers] WHERE [MarkerKey] = {0})
+                BEGIN
+                    INSERT INTO [dbo].[SchemaStartupMarkers] ([MarkerKey], [AppliedOnUtc]) VALUES ({0}, SYSUTCDATETIME());
+                END", startupSchemaFingerprint);
+        }
+        catch (Exception markerEx)
+        {
+            Log.Warning(markerEx, "Failed to persist SchemaStartupMarkers entry.");
+        }
         }
     }
 

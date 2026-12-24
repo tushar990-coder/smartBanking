@@ -7,16 +7,23 @@ export default function NetworkStatusBanner() {
   const [showRestoredMessage, setShowRestoredMessage] = useState(false);
   const [isChecking, setIsChecking] = useState(false);
   const consecutiveFailuresRef = useRef<number>(0);
+  const isDisconnectedRef = useRef<boolean>(false);
 
   useEffect(() => {
     let timerId: NodeJS.Timeout | null = null;
     let intervalId: NodeJS.Timeout | null = null;
     let isMounted = true;
 
-    const pingServer = async () => {
+    const pingServer = async (force = false) => {
+      // Skip background-tab pings to cut idle heartbeat traffic across multi-tab users
+      if (!force && typeof document !== 'undefined' && document.hidden) {
+        return;
+      }
+
       // 1. If browser is explicitly offline (airplane mode, cable unplugged)
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
         consecutiveFailuresRef.current = 3;
+        isDisconnectedRef.current = true;
         if (isMounted) setIsServerDisconnected(true);
         return;
       }
@@ -26,7 +33,8 @@ export default function NetworkStatusBanner() {
         const res = await api.get('/license/status', { timeout: 7000 });
         if (res.status < 500) {
           consecutiveFailuresRef.current = 0;
-          if (isMounted && isServerDisconnected) {
+          if (isMounted && isDisconnectedRef.current) {
+            isDisconnectedRef.current = false;
             setIsServerDisconnected(false);
             setShowRestoredMessage(true);
             if (timerId) clearTimeout(timerId);
@@ -37,30 +45,39 @@ export default function NetworkStatusBanner() {
           return;
         }
       } catch {
-        // Handled cleanly below without triggering duplicate cross-origin fetch calls
+        // Handled below without triggering duplicate cross-origin fetch calls
       }
 
       // 3. Only trigger disconnect alert after 3 consecutive failed checks (prevents momentary false alarms)
       consecutiveFailuresRef.current += 1;
       if (consecutiveFailuresRef.current >= 3 && isMounted) {
+        isDisconnectedRef.current = true;
         setIsServerDisconnected(true);
       }
     };
 
-    // Periodic heartbeat every 45s (battery friendly and prevents cloud server overload)
-    intervalId = setInterval(pingServer, 45000);
+    // Periodic heartbeat every 120s (paused while tab is hidden)
+    intervalId = setInterval(() => pingServer(false), 120000);
 
     const handleOffline = () => {
       consecutiveFailuresRef.current = 3;
+      isDisconnectedRef.current = true;
       if (isMounted) setIsServerDisconnected(true);
     };
 
     const handleOnline = () => {
-      pingServer();
+      pingServer(true);
+    };
+
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && !document.hidden && isDisconnectedRef.current) {
+        pingServer(true);
+      }
     };
 
     window.addEventListener('offline', handleOffline);
     window.addEventListener('online', handleOnline);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
       isMounted = false;
@@ -68,8 +85,9 @@ export default function NetworkStatusBanner() {
       if (intervalId) clearInterval(intervalId);
       window.removeEventListener('offline', handleOffline);
       window.removeEventListener('online', handleOnline);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [isServerDisconnected]);
+  }, []);
 
   const checkConnection = async () => {
     setIsChecking(true);
@@ -77,6 +95,7 @@ export default function NetworkStatusBanner() {
       const res = await api.get('/license/status', { timeout: 7000 });
       if (res.status < 500) {
         consecutiveFailuresRef.current = 0;
+        isDisconnectedRef.current = false;
         setIsServerDisconnected(false);
         setShowRestoredMessage(true);
         setTimeout(() => setShowRestoredMessage(false), 4000);
@@ -88,6 +107,7 @@ export default function NetworkStatusBanner() {
       setIsChecking(false);
     }
     // If explicit retry failed
+    isDisconnectedRef.current = true;
     setIsServerDisconnected(true);
   };
 

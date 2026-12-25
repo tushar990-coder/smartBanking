@@ -118,8 +118,8 @@ namespace Bhisi.Api.Services
             for (int side = 0; side < 2; side++)
             {
                 columns.RelativeColumn(3.5f);  // ले.नं.
-                columns.RelativeColumn(27.0f); // तपशील
-                columns.RelativeColumn(9.5f);  // व्हाउचर क्र.
+                columns.RelativeColumn(29.0f); // तपशील
+                columns.RelativeColumn(7.5f);  // व्हाउचर क्र.
                 columns.RelativeColumn(10.0f); // रक्कम (₹)
             }
         }
@@ -127,8 +127,8 @@ namespace Bhisi.Api.Services
         private static void DefineSingleColumns(TableColumnsDefinitionDescriptor columns)
         {
             columns.RelativeColumn(7.0f);  // ले.नं.
-            columns.RelativeColumn(54.0f); // तपशील
-            columns.RelativeColumn(19.0f); // व्हाउचर क्र.
+            columns.RelativeColumn(58.0f); // तपशील
+            columns.RelativeColumn(15.0f); // व्हाउचर क्र.
             columns.RelativeColumn(20.0f); // रक्कम (₹)
         }
 
@@ -459,7 +459,7 @@ namespace Bhisi.Api.Services
                 ECell(0, c => c.Text(string.Empty));
                 ECell(1, c => c.PaddingLeft(3).AlignLeft().Text(e.Details ?? string.Empty)
                     .Medium().FontSize(_subFontSize).LineHeight(1.15f).FontColor(CbsQuestPdfComponents.TextPrimary));
-                ECell(2, c => c.AlignCenter().Text(e.VoucherNo ?? "-")
+                ECell(2, c => c.AlignCenter().Text(CbsQuestPdfComponents.FormatShortVoucherNo(e.VoucherNo))
                     .Style(QuestPdfFontHelper.NumericStyle(_numSubFontSize).SemiBold().FontColor(CbsQuestPdfComponents.TextMuted)));
                 ECell(3, c => c.AlignRight().Text(CbsQuestPdfComponents.FmtAmt(e.Amount))
                     .Style(QuestPdfFontHelper.NumericStyle(_numSubFontSize).Medium().FontColor(CbsQuestPdfComponents.TextPrimary)));

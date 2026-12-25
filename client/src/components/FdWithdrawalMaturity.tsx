@@ -3,6 +3,7 @@ import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
 import { getCachedMasterData, markCustomer360Dirty, filterSchemesForBranch } from '../utils/apiCache';
 import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import { 
   BookOpen, 
   Layers, 
@@ -749,12 +750,14 @@ export interface FdWithdrawalMaturityProps {
   voucherId?: number;
   isPassingMode?: boolean;
   onNavigate?: (tab: string) => void;
+  onClose?: () => void;
 }
 
 const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
   voucherId: propVoucherId,
   isPassingMode: propIsPassingMode,
-  onNavigate
+  onNavigate,
+  onClose
 }) => {
   const { user, globalBranchId } = useAuth();
   const activeBusinessDate = user?.businessDate ? user.businessDate.split('T')[0] : new Date().toISOString().split('T')[0];
@@ -4287,6 +4290,8 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
           >
             <RefreshCw className={`w-3.5 h-3.5 text-primary ${loading || passingLoading ? 'animate-spin' : ''}`} />
           </button>
+
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="light" className="w-7 h-7 rounded-sm" />}
         </div>
       </div>
 

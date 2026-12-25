@@ -1,15 +1,17 @@
 import React, { useState, useEffect, useRef, Suspense } from 'react';
 import axios from 'axios';
 import { FileText, Award, Banknote, ChevronRight } from 'lucide-react';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 const LoanApplicationMaster = React.lazy(() => import('./LoanApplicationMaster'));
 const LoanSanctionMaster = React.lazy(() => import('./LoanSanctionMaster'));
 const LoanDisbursementMaster = React.lazy(() => import('./LoanDisbursementMaster'));
 
 interface LoanProcessMasterProps {
     onNavigate?: (tab: string, params?: any) => void;
+    onClose?: () => void;
 }
 
-const LoanProcessMaster: React.FC<LoanProcessMasterProps> = ({ onNavigate }) => {
+const LoanProcessMaster: React.FC<LoanProcessMasterProps> = ({ onNavigate, onClose }) => {
     const [activeTab, setActiveTab] = useState(() => {
         const params = new URLSearchParams(window.location.search);
         const subTab = params.get('subTab');
@@ -224,6 +226,12 @@ const LoanProcessMaster: React.FC<LoanProcessMasterProps> = ({ onNavigate }) => 
                         </span>
                     )}
                 </button>
+
+                {onClose && (
+                    <div className="ml-auto flex items-center pb-1">
+                        <CbsFormCloseButton onClose={onClose} variant="light" className="w-7 h-7 rounded-sm" />
+                    </div>
+                )}
             </div>
 
             {lastGoldDisbursement && (

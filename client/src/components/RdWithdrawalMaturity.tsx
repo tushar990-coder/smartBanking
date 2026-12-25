@@ -6,6 +6,7 @@ import BankLedgerSelect from './common/BankLedgerSelect';
 import CashLedgerReflectBadge from './common/CashLedgerReflectBadge';
 import CbsDateInput from './common/CbsDateInput';
 import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import {
   Landmark,
   Building2,
@@ -125,7 +126,8 @@ export default function RdWithdrawalMaturity({
   voucherId: propVoucherId,
   isPassingMode: propIsPassingMode,
   onNavigate,
-}: RdWithdrawalMaturityProps = {}) {
+  onClose,
+}: RdWithdrawalMaturityProps & { onClose?: () => void } = {}) {
   const queryParams = new URLSearchParams(window.location.search);
   const voucherId =
     propVoucherId ||
@@ -907,6 +909,8 @@ export default function RdWithdrawalMaturity({
           >
             <RefreshCw className={`w-3.5 h-3.5 text-primary ${loading ? 'animate-spin' : ''}`} />
           </button>
+
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="light" className="w-7 h-7 rounded-sm" />}
         </div>
       </div>
 

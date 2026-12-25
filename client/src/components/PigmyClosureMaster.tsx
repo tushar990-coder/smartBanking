@@ -6,6 +6,7 @@ import { getEffectiveBranchId, resolveWriteBranchId } from '../utils/branchAcces
 import BankLedgerSelect from './common/BankLedgerSelect';
 import CashLedgerReflectBadge from './common/CashLedgerReflectBadge';
 import SearchableSelect, { SearchableSelectOption } from './SearchableSelect';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import {
   Banknote,
   Building2,
@@ -215,6 +216,7 @@ interface PigmyClosureMasterProps {
   voucherId?: number;
   isPassingMode?: boolean;
   onNavigate?: (tab: string, subTab?: string) => void;
+  onClose?: () => void;
 }
 
 const isCashOrBankLedger = (l: LedgerItem): boolean => {
@@ -228,7 +230,8 @@ const isCashOrBankLedger = (l: LedgerItem): boolean => {
 const PigmyClosureMaster: React.FC<PigmyClosureMasterProps> = ({
   voucherId: propVoucherId,
   isPassingMode: propIsPassingMode,
-  onNavigate
+  onNavigate,
+  onClose
 }) => {
   const { user, globalBranchId } = useAuth();
   const queryParams = new URLSearchParams(window.location.search);
@@ -1470,6 +1473,7 @@ const PigmyClosureMaster: React.FC<PigmyClosureMasterProps> = ({
           >
             <RefreshCw className={`w-3.5 h-3.5 ${accountsLoading ? 'animate-spin' : ''}`} />
           </button>
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="light" className="w-7 h-7 rounded-sm" />}
         </div>
       </div>
 

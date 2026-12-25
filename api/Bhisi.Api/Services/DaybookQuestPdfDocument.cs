@@ -676,7 +676,7 @@ namespace Bhisi.Api.Services
                     txt.DefaultTextStyle(QuestPdfFontHelper.DefaultStyle(_subFontSize).Medium().LineHeight(1.15f).FontColor(TextPrimary));
                     if (!string.IsNullOrWhiteSpace(e.VoucherNo))
                     {
-                        txt.Span($"[{e.VoucherNo}]")
+                        txt.Span($"[{CbsQuestPdfComponents.FormatShortVoucherNo(e.VoucherNo)}]")
                             .Style(QuestPdfFontHelper.NumericStyle(_numSubFontSize).SemiBold().LineHeight(1.15f).FontColor(TextMuted));
                         if (e.IsCrossBranch)
                         {

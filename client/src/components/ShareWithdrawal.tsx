@@ -6,6 +6,7 @@ import MemberSearchSelect, { MemberOption } from './common/MemberSearchSelect';
 import { useAuth } from '../context/AuthContext';
 import { ArrowLeft, CheckCircle, XCircle, ShieldCheck, Lock, AlertCircle } from 'lucide-react';
 import CbsDateInput from './common/CbsDateInput';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 
 interface Member extends MemberOption {}
 
@@ -23,9 +24,10 @@ export interface ShareWithdrawalProps {
   onNavigate?: (tab: string, params?: any) => void;
   voucherId?: string | number | null;
   isPassingMode?: boolean;
+  onClose?: () => void;
 }
 
-const ShareWithdrawal: React.FC<ShareWithdrawalProps> = ({ onNavigate, voucherId, isPassingMode }) => {
+const ShareWithdrawal: React.FC<ShareWithdrawalProps> = ({ onNavigate, voucherId, isPassingMode, onClose }) => {
   const queryParams = new URLSearchParams(window.location.search);
   const effectiveVoucherId = voucherId || queryParams.get('voucherId');
   const isPassing = isPassingMode || queryParams.get('passingMode') === 'true';
@@ -388,8 +390,11 @@ const ShareWithdrawal: React.FC<ShareWithdrawalProps> = ({ onNavigate, voucherId
         <div className="text-xs font-bold text-primary flex items-center gap-1.5">
           <span>📤</span> शेअर परतावा / काढून घेणे (Share Withdrawal & Refund)
         </div>
-        <div className="text-[10px] bg-amber-100 text-[#7C2418] font-bold px-2 py-0.5 rounded-sm border border-amber-200">
-          शेअर मॉड्युल (Share Capital Module)
+        <div className="flex items-center gap-2">
+          <div className="text-[10px] bg-amber-100 text-[#7C2418] font-bold px-2 py-0.5 rounded-sm border border-amber-200">
+            शेअर मॉड्युल (Share Capital Module)
+          </div>
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="light" className="w-7 h-7 rounded-sm" />}
         </div>
       </div>
 

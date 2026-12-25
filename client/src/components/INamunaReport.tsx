@@ -103,7 +103,7 @@ const fmtCurrency = (n: number | null | undefined) => {
   });
 };
 
-export default function INamunaReport() {
+export default function INamunaReport({ onClose }: { onClose?: () => void } = {}) {
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
@@ -444,6 +444,7 @@ export default function INamunaReport() {
 
   return (
     <CbsReportLayout
+      onClose={onClose}
       defaultPaperSize="legal-landscape"
       allowPaperSizeToggle={true}
       reportTitle={

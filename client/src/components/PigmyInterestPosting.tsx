@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import api from '../utils/api';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import { toast } from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
 import { getEffectiveBranchId, resolveWriteBranchId } from '../utils/branchAccess';
@@ -31,7 +32,7 @@ interface PigmySchemeItem {
   status?: string;
 }
 
-const PigmyInterestPosting: React.FC = () => {
+const PigmyInterestPosting: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
   const { user, globalBranchId } = useAuth();
   const activeBizStr = getBusinessDateStr(user?.businessDate);
   const activeBizDate = parseYmdAsLocalDate(activeBizStr);
@@ -156,6 +157,7 @@ const PigmyInterestPosting: React.FC = () => {
                 </p>
               </div>
             </div>
+            {onClose && <CbsFormCloseButton onClose={onClose} variant="dark" />}
           </div>
 
           <div className="p-3.5 sm:p-4 space-y-3.5">

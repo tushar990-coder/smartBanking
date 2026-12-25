@@ -58,7 +58,7 @@ interface CustomerReportResponseDto {
   rows: CustomerReportRowDto[];
 }
 
-export default function CustomerListReport() {
+export default function CustomerListReport({ onClose }: { onClose?: () => void } = {}) {
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
@@ -526,6 +526,7 @@ export default function CustomerListReport() {
 
       {/* 3. AUDIT-READY CBS REPORT LAYOUT & DATA TABLE */}
       <CbsReportLayout
+        onClose={onClose}
         defaultPaperSize="a4-landscape"
         allowPaperSizeToggle={true}
         reportTitle="खातेदार यादी अहवाल (Customer / CIF Master Register)"

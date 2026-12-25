@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import axios from 'axios';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import {
   ArrowUp,
   ArrowDown,
@@ -112,6 +113,7 @@ interface DemandColumnSettingUiRow extends DemandColumnSettingRow {
 
 interface DemandSettingsMasterProps {
   onNavigate?: (tab: string) => void;
+  onClose?: () => void;
 }
 
 type LedgerSlotRole = 'principal' | 'interest' | 'receivable' | 'overdue';
@@ -348,7 +350,7 @@ const validateSettingsRows = (
   return null;
 };
 
-export default function DemandSettingsMaster({ onNavigate }: DemandSettingsMasterProps) {
+export default function DemandSettingsMaster({ onNavigate, onClose }: DemandSettingsMasterProps) {
   const { user } = useAuth();
   const canEditSettings = hasPermission(user?.role, 'Settings', 'Edit');
 
@@ -1022,6 +1024,7 @@ export default function DemandSettingsMaster({ onNavigate }: DemandSettingsMaste
                 <ChevronRight className="w-3.5 h-3.5" />
               </button>
             )}
+            {onClose && <CbsFormCloseButton onClose={onClose} variant="light" />}
           </div>
         </div>
 

@@ -6,6 +6,7 @@ import { RotateCcw, Trash2, CheckCircle, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import CbsDateInput from './common/CbsDateInput';
 import api from '../utils/api';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 
 interface SavingAccount {
   savingAccountID: number;
@@ -37,9 +38,10 @@ interface SavingAccountClosingMasterProps {
   voucherId?: number;
   isReadOnly?: boolean;
   onNavigate?: (tab: string, params?: any) => void;
+  onClose?: () => void;
 }
 
-const SavingAccountClosingMaster: React.FC<SavingAccountClosingMasterProps> = ({ voucherId, isReadOnly, onNavigate }) => {
+const SavingAccountClosingMaster: React.FC<SavingAccountClosingMasterProps> = ({ voucherId, isReadOnly, onNavigate, onClose }) => {
   const queryParams = new URLSearchParams(window.location.search);
   const voucherIdFromUrl = voucherId || (queryParams.get('voucherId') ? Number(queryParams.get('voucherId')) : undefined);
   const isPassingMode = Boolean(isReadOnly || queryParams.get('passingMode') === 'true');
@@ -433,8 +435,9 @@ const SavingAccountClosingMaster: React.FC<SavingAccountClosingMasterProps> = ({
       )}
 
       {/* Title Header */}
-      <div className="mb-2 flex justify-between items-end border-b-2 border-red-600 pb-1">
+      <div className="mb-2 flex justify-between items-center border-b-2 border-red-600 pb-1">
         <h1 className="text-lg font-bold text-gray-800">बचत खाते बंद करणे (Saving Account Closing)</h1>
+        {onClose && <CbsFormCloseButton onClose={onClose} variant="light" className="w-7 h-7 rounded-sm" />}
       </div>
 
       {/* Main Content Form */}

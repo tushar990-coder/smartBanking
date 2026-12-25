@@ -10,6 +10,7 @@ import {
   CheckSquare, Plus, Layers, BookOpen, CreditCard, Calendar
 } from 'lucide-react';
 import CbsDateInput from './common/CbsDateInput';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 
 interface Member extends MemberOption {}
 
@@ -48,9 +49,10 @@ export interface ShareTransferMasterProps {
   onNavigate?: (tab: string, params?: any) => void;
   voucherId?: string | number | null;
   isPassingMode?: boolean;
+  onClose?: () => void;
 }
 
-export default function ShareTransferMaster({ onNavigate, voucherId, isPassingMode }: ShareTransferMasterProps = {}) {
+export default function ShareTransferMaster({ onNavigate, voucherId, isPassingMode, onClose }: ShareTransferMasterProps = {}) {
   const queryParams = new URLSearchParams(window.location.search);
   const effectiveVoucherId = voucherId || queryParams.get('voucherId');
   const isPassing = isPassingMode || queryParams.get('passingMode') === 'true';
@@ -557,6 +559,8 @@ export default function ShareTransferMaster({ onNavigate, voucherId, isPassingMo
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             <span>रिफ्रेश</span>
           </button>
+
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="light" />}
         </div>
       </div>
 

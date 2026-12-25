@@ -239,6 +239,12 @@ export default function RdOpeningBalanceMigration() {
   const [deleteTarget, setDeleteTarget] = useState<{ id: number; accNo: string } | null>(null);
   const [modalMessage, setModalMessage] = useState('');
   const [modalIsSuccess, setModalIsSuccess] = useState(false);
+  const [selectedBulkIds, setSelectedBulkIds] = useState<Set<number>>(new Set());
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [bulkDeleteReport, setBulkDeleteReport] = useState<{
+    message: string;
+    skippedItems: Array<{ rdAccountID: number; accountNo: string; reason: string }>;
+  } | null>(null);
 
   const confirmDelete = async () => {
     if (!deleteTarget) return;
@@ -1198,6 +1204,111 @@ export default function RdOpeningBalanceMigration() {
   const getRdOpeningAmount = (a: any) =>
     Number(a.openingBalance !== undefined && a.openingBalance !== null ? a.openingBalance : (a.totalDepositedAmount || 0));
 
+  const getRdId = (acc: any) => Number(acc?.rdAccountID || acc?.rdAccountId || 0);
+  const isRdRowBulkSelectable = (acc: any) =>
+    getRdId(acc) > 0 && (acc?.status || 'Active') === 'Active';
+
+  const selectableFilteredAccounts = filteredAccounts.filter(isRdRowBulkSelectable);
+  const allVisibleSelected =
+    selectableFilteredAccounts.length > 0 &&
+    selectableFilteredAccounts.every((a) => selectedBulkIds.has(getRdId(a)));
+  const selectedBulkTotalDeposited = migratedAccounts
+    .filter((a) => selectedBulkIds.has(getRdId(a)))
+    .reduce((sum, a) => sum + getRdOpeningAmount(a), 0);
+
+  const toggleBulkSelectRow = (id: number) => {
+    setSelectedBulkIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleBulkSelectAllVisible = () => {
+    setSelectedBulkIds((prev) => {
+      const next = new Set(prev);
+      if (allVisibleSelected) {
+        selectableFilteredAccounts.forEach((a) => next.delete(getRdId(a)));
+      } else {
+        selectableFilteredAccounts.forEach((a) => next.add(getRdId(a)));
+      }
+      return next;
+    });
+  };
+
+  const handleBulkDeleteSelected = async () => {
+    if (obLock.isLocked) {
+      alert('या आर्थिक वर्षाची ३१/०३ आरंभिक शिल्लक लॉक (Freeze) केलेली आहे. एकत्र डिलीट करता येणार नाही.');
+      return;
+    }
+    const ids = Array.from(selectedBulkIds);
+    if (ids.length === 0) return;
+
+    const totalFormatted = selectedBulkTotalDeposited.toLocaleString('en-IN', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    });
+    const confirmed = window.confirm(
+      `तुम्हाला नक्की खालील आरडी आरंभिक शिल्लक खाती एकत्र डिलीट करायची आहेत का?\n\n` +
+        `• निवडलेली खाती: ${ids.length}\n` +
+        `• एकूण आरंभिक जमा मुद्दल: ₹${totalFormatted}\n\n` +
+        `ही सर्व स्थलांतरित आरडी खाती कायमस्वरूपी डिलीट होतील व मुख्य खतावणी (GL) / Trial Balance आपोआप अपडेट होईल.\n` +
+        `(नंतरचे हप्ते/व्यवहार किंवा कर्ज तारण बोजा असलेली खाती सुरक्षिततेसाठी आपोआप वगळली जातील.)`
+    );
+    if (!confirmed) return;
+
+    setBulkDeleting(true);
+    setBulkDeleteReport(null);
+    try {
+      const res = await api.post('/RdAccounts/OpeningBalance/BulkDelete', {
+        rdAccountIds: ids,
+      });
+      const data = res.data || {};
+      const skippedItems = Array.isArray(data.skippedItems) ? data.skippedItems : [];
+      const summaryMsg =
+        data.message || `${data.deletedCount || 0} आरडी खाती यशस्वीरित्या डिलीट झाली!`;
+
+      setSelectedBulkIds(new Set());
+      if (editingAccountId && ids.includes(editingAccountId)) {
+        resetForm(true);
+      }
+
+      await fetchMigratedAccounts();
+      fetchNextAccountNo(
+        resolveBranchIdOrFallback(user, formData.branchID, globalBranchId),
+        formData.rdSchemeID
+      );
+
+      setMessage(summaryMsg);
+      setIsSuccess(Boolean(data.success ?? true));
+      setModalMessage(summaryMsg);
+      setModalIsSuccess(Boolean(data.success ?? true));
+
+      if (skippedItems.length > 0) {
+        setBulkDeleteReport({
+          message: summaryMsg,
+          skippedItems,
+        });
+      }
+      alert(summaryMsg);
+    } catch (error: any) {
+      console.error('Bulk delete RD opening balances error', error);
+      const msg =
+        error?.response?.data?.message ||
+        (typeof error?.response?.data === 'string' ? error.response.data : '') ||
+        error?.message ||
+        'एकत्र डिलीट करताना त्रुटी आली.';
+      setMessage(msg);
+      setIsSuccess(false);
+      setModalMessage(msg);
+      setModalIsSuccess(false);
+      alert(msg);
+    } finally {
+      setBulkDeleting(false);
+    }
+  };
+
   const filteredInstallmentTotal = filteredAccounts.reduce((s, a) => s + Number(a.installmentAmount || 0), 0);
   const filteredDepositedTotal = filteredAccounts.reduce((s, a) => s + getRdOpeningAmount(a), 0);
   const filteredCurrentTotal = filteredAccounts.reduce((s, a) => s + Number(a.totalDepositedAmount || 0), 0);
@@ -1854,14 +1965,97 @@ export default function RdOpeningBalanceMigration() {
               </div>
             )}
 
-            {/* Modal Table Content (Ultra-Compact Single-Line 19-Column .cbs-list-table) */}
+            {/* Bulk Delete Action Bar (Rose Theme — matches Loan/FD Opening Balance Bulk Delete) */}
+            {selectedBulkIds.size > 0 && (
+              <div className="mx-3 mt-2 bg-rose-50 border border-rose-300 rounded-md px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 shrink-0 shadow-2xs">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-rose-900 font-bold">
+                  <span className="bg-rose-600 text-white px-2 py-0.5 rounded-full font-mono text-[11px]">
+                    {selectedBulkIds.size}
+                  </span>
+                  <span>
+                    आरडी खाती निवडली • एकूण आरंभिक जमा मुद्दल:{' '}
+                    <span className="font-mono text-rose-800">
+                      ₹{selectedBulkTotalDeposited.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </span>
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedBulkIds(new Set())}
+                    disabled={bulkDeleting}
+                    className="px-2.5 py-1 bg-white hover:bg-rose-100 text-rose-800 border border-rose-300 rounded text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    निवड रद्द करा
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleBulkDeleteSelected}
+                    disabled={obLock.isLocked || bulkDeleting}
+                    className="px-3 py-1 bg-rose-600 hover:bg-rose-700 text-white border border-rose-700 rounded text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer shadow-2xs disabled:opacity-50 disabled:cursor-not-allowed"
+                    title={obLock.isLocked ? 'आरंभिक शिल्लक लॉक असल्याने एकत्र डिलीट बंद आहे' : 'निवडलेली सर्व स्थलांतरित आरडी खाती एकत्र डिलीट करा'}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>
+                      {bulkDeleting
+                        ? 'डिलीट होत आहे...'
+                        : `निवडलेली ${selectedBulkIds.size} खाती एकत्र डिलीट करा`}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Skipped Items Summary Banner */}
+            {bulkDeleteReport && bulkDeleteReport.skippedItems.length > 0 && (
+              <div className="mx-3 mt-2 bg-amber-50 border border-amber-300 rounded-md px-3 py-2 text-[11px] text-amber-950 shrink-0">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="font-bold text-amber-900 mb-1">
+                      ⚠️ {bulkDeleteReport.message} (वगळलेली खाती: {bulkDeleteReport.skippedItems.length})
+                    </div>
+                    <ul className="list-disc pl-4 space-y-0.5 max-h-24 overflow-y-auto slim-scrollbar">
+                      {bulkDeleteReport.skippedItems.map((item) => (
+                        <li key={item.rdAccountID}>
+                          <span className="font-mono font-bold">{item.accountNo}</span> — {item.reason}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setBulkDeleteReport(null)}
+                    className="text-amber-700 hover:text-amber-950 p-0.5 rounded cursor-pointer"
+                    title="बंद करा"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Modal Table Content (Ultra-Compact Single-Line 21-Column .cbs-list-table) */}
             <div className="flex-1 overflow-auto p-2 bg-[#FFFBF7] slim-scrollbar">
               <div className="bg-white rounded-lg shadow-2xs border border-amber-200/90 overflow-x-auto slim-scrollbar">
-                <table className="cbs-list-table min-w-[1850px]">
+                <table className="cbs-list-table min-w-[1900px]">
                   <thead>
                     <tr>
+                      <th className="text-center w-9 border-r border-amber-200/20 sticky left-0 bg-[#5A1A14] z-20">
+                        <input
+                          type="checkbox"
+                          checked={allVisibleSelected}
+                          disabled={selectableFilteredAccounts.length === 0 || obLock.isLocked || bulkDeleting}
+                          onChange={toggleBulkSelectAllVisible}
+                          className="w-3.5 h-3.5 accent-rose-500 cursor-pointer disabled:cursor-not-allowed align-middle"
+                          title={
+                            selectableFilteredAccounts.length === 0
+                              ? 'निवडण्यासाठी सक्रिय स्थलांतरित आरडी खाती नाहीत'
+                              : `या यादीतील सर्व ${selectableFilteredAccounts.length} आरडी खाती निवडा`
+                          }
+                        />
+                      </th>
+                      <th className="text-center w-24 border-r border-amber-200/20 sticky left-9 bg-[#5A1A14] z-20">कृती</th>
                       <th className="text-center w-10 border-r border-amber-200/20">अ.क्र.</th>
-                      <th className="text-center w-24 border-r border-amber-200/20 sticky left-0 bg-[#5A1A14] z-20">कृती</th>
                       <th className="text-left border-r border-amber-200/20">CBS खाते क्र.</th>
                       <th className="text-center border-r border-amber-200/20">जुना खाते क्र.</th>
                       <th className="text-left border-r border-amber-200/20">शाखा</th>
@@ -1884,6 +2078,9 @@ export default function RdOpeningBalanceMigration() {
                   </thead>
                   <tbody>
                     {filteredAccounts.map((acc, idx) => {
+                      const rowId = getRdId(acc);
+                      const isRowSelectable = isRdRowBulkSelectable(acc);
+                      const isRowSelected = selectedBulkIds.has(rowId);
                       const custObj = acc.customerID ? customerMap.get(Number(acc.customerID)) : null;
                       const custName = acc.customerName || (acc.customer ? [acc.customer.firstName, acc.customer.middleName, acc.customer.lastName].filter(Boolean).join(' ') : (acc.member ? [acc.member.firstName, acc.member.middleName, acc.member.lastName].filter(Boolean).join(' ') : '-'));
                       const cif = acc.cifNo || acc.customer?.cifNo || custObj?.cifNo || (acc.customerID ? `CUST-${acc.customerID}` : (acc.member?.memberCode || '-'));
@@ -1891,9 +2088,24 @@ export default function RdOpeningBalanceMigration() {
                       const brName = acc.branchName || acc.branch?.branchName || (acc.branchID ? branchMap.get(Number(acc.branchID)) : '') || 'मुख्य शाखा';
                       const schName = acc.rdScheme?.schemeName || acc.schemeName || (acc.rdSchemeID ? schemeMap.get(Number(acc.rdSchemeID)) : '') || '-';
                       return (
-                        <tr key={acc.rdAccountID || acc.rdAccountId} className="whitespace-nowrap">
-                          <td className="text-center font-mono text-[#7A5243] font-bold border-r border-amber-100">{idx + 1}</td>
+                        <tr key={rowId || idx} className={`whitespace-nowrap ${isRowSelected ? 'bg-rose-50/70' : ''}`}>
                           <td className="text-center border-r border-amber-100 sticky left-0 bg-inherit z-10">
+                            <input
+                              type="checkbox"
+                              checked={isRowSelected}
+                              disabled={!isRowSelectable || obLock.isLocked || bulkDeleting}
+                              onChange={() => toggleBulkSelectRow(rowId)}
+                              className="w-3.5 h-3.5 accent-rose-600 cursor-pointer disabled:cursor-not-allowed align-middle"
+                              title={
+                                !isRowSelectable
+                                  ? 'बंद झालेले खाते एकत्र डिलीटसाठी निवडता येत नाही'
+                                  : isRowSelected
+                                    ? 'निवड काढा'
+                                    : 'एकत्र डिलीटसाठी निवडा'
+                              }
+                            />
+                          </td>
+                          <td className="text-center border-r border-amber-100 sticky left-9 bg-inherit z-10">
                             <div className="inline-flex items-center gap-1">
                               <button 
                                 type="button" 
@@ -1905,7 +2117,7 @@ export default function RdOpeningBalanceMigration() {
                               </button>
                               <button 
                                 type="button" 
-                                onClick={() => setDeleteTarget({ id: acc.rdAccountID || acc.rdAccountId, accNo: acc.accountNo })} 
+                                onClick={() => setDeleteTarget({ id: rowId, accNo: acc.accountNo })} 
                                 className="px-1.5 py-0.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 rounded text-[10px] font-bold inline-flex items-center gap-0.5 cursor-pointer"
                               >
                                 <Trash2 className="w-2.5 h-2.5" />
@@ -1913,6 +2125,7 @@ export default function RdOpeningBalanceMigration() {
                               </button>
                             </div>
                           </td>
+                          <td className="text-center font-mono text-[#7A5243] font-bold border-r border-amber-100">{idx + 1}</td>
                           <td className="font-mono font-bold text-[#9A3412] border-r border-amber-100">{acc.accountNo}</td>
                           <td className="text-center font-mono border-r border-amber-100">
                             {acc.legacyAccountNumber ? (
@@ -1960,7 +2173,7 @@ export default function RdOpeningBalanceMigration() {
                     })}
                     {filteredAccounts.length === 0 && (
                       <tr>
-                        <td colSpan={20} className="px-6 py-10 text-center text-[#8C5E4F] font-bold bg-[#FFFBF7]">
+                        <td colSpan={21} className="px-6 py-10 text-center text-[#8C5E4F] font-bold bg-[#FFFBF7]">
                           कोणतेही स्थलांतरित आरडी खाते सापडले नाही.
                         </td>
                       </tr>
@@ -1969,7 +2182,7 @@ export default function RdOpeningBalanceMigration() {
                   {filteredAccounts.length > 0 && (
                     <tfoot className="sticky bottom-0 bg-[#FDF4EF] border-t-2 border-amber-300 font-extrabold text-[#4A1410]">
                       <tr className="whitespace-nowrap">
-                        <td colSpan={11} className="px-3 py-1.5 text-right border-r border-amber-200 text-[11px]">
+                        <td colSpan={12} className="px-3 py-1.5 text-right border-r border-amber-200 text-[11px]">
                           एकूण ({filteredAccounts.length} खाती):
                         </td>
                         <td className="px-2 py-1.5 text-right font-mono text-[11px] border-r border-amber-200">

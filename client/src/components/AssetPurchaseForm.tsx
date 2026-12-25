@@ -8,6 +8,7 @@ import { isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
 import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 import api from '../utils/api';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 
 interface Category {
   categoryID: number;
@@ -25,9 +26,10 @@ export interface AssetPurchaseFormProps {
   onNavigate?: (tab: string, params?: any) => void;
   voucherId?: string | number | null;
   isPassingMode?: boolean;
+  onClose?: () => void;
 }
 
-const AssetPurchaseForm: React.FC<AssetPurchaseFormProps> = ({ onNavigate, voucherId, isPassingMode }) => {
+const AssetPurchaseForm: React.FC<AssetPurchaseFormProps> = ({ onNavigate, voucherId, isPassingMode, onClose }) => {
   const { user, globalBranchId } = useAuth();
   const effectiveBranchId = resolveWriteBranchId(user, globalBranchId);
 
@@ -353,6 +355,7 @@ const AssetPurchaseForm: React.FC<AssetPurchaseFormProps> = ({ onNavigate, vouch
       <div className="bg-white rounded shadow-sm border border-gray-200">
         <div className="bg-primary text-white px-4 py-2 rounded-t flex items-center justify-between">
           <h2 className="text-sm font-bold">🛒 नवीन मालमत्ता खरेदी नोंद (New Asset Purchase Entry)</h2>
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="dark" />}
         </div>
 
         <form onSubmit={handleSubmit} className="p-4 space-y-4">

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import { useAuth } from '../context/AuthContext';
 import { isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
 import { invalidateApiCache } from '../utils/apiCache';
@@ -112,9 +113,10 @@ interface Voucher {
 
 interface VoucherPostingProps {
   onNavigate?: (tab: string, params?: any) => void;
+  onClose?: () => void;
 }
 
-const VoucherPosting: React.FC<VoucherPostingProps> = ({ onNavigate }) => {
+const VoucherPosting: React.FC<VoucherPostingProps> = ({ onNavigate, onClose }) => {
   const { user, globalBranchId } = useAuth();
   const [vouchers, setVouchers] = useState<Voucher[]>([]);
   const [selectedVouchers, setSelectedVouchers] = useState<Set<number>>(new Set());
@@ -1265,6 +1267,8 @@ const VoucherPosting: React.FC<VoucherPostingProps> = ({ onNavigate }) => {
             <RefreshCw className={`w-3.5 h-3.5 text-primary ${loading || loadingApproved ? 'animate-spin' : ''}`} />
             <span className="hidden sm:inline">रीफ्रेश</span>
           </button>
+
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="light" className="w-7 h-7 rounded-sm" />}
         </div>
       </div>
 

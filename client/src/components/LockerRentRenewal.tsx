@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import { useAuth } from '../context/AuthContext';
 import { 
   DollarSign, 
@@ -56,9 +57,10 @@ export interface LockerRentRenewalProps {
   onNavigate?: (tab: string, params?: any) => void;
   voucherId?: string | number | null;
   isPassingMode?: boolean;
+  onClose?: () => void;
 }
 
-const LockerRentRenewal: React.FC<LockerRentRenewalProps> = ({ onNavigate, voucherId, isPassingMode }) => {
+const LockerRentRenewal: React.FC<LockerRentRenewalProps> = ({ onNavigate, voucherId, isPassingMode, onClose }) => {
   const queryParams = new URLSearchParams(window.location.search);
   const effectiveVoucherId = voucherId || queryParams.get('voucherId');
   const isPassing = isPassingMode || queryParams.get('passingMode') === 'true';
@@ -427,18 +429,21 @@ const LockerRentRenewal: React.FC<LockerRentRenewalProps> = ({ onNavigate, vouch
           </div>
         </div>
 
-        <button
-          onClick={handleRunBatchAutoDebit}
-          disabled={loading || autoDebitEligibleCount === 0}
-          className={`px-3.5 py-1.5 text-xs font-bold rounded-md shadow-xs flex items-center gap-1.5 transition-all ${
-            autoDebitEligibleCount > 0 
-              ? 'bg-purple-600 hover:bg-purple-700 text-white shadow-purple-200' 
-              : 'bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200'
-          }`}
-        >
-          <Sparkles size={14} className={autoDebitEligibleCount > 0 ? 'text-amber-300' : ''} />
-          एकत्रित ऑटो-डेबिट चालवा ({autoDebitEligibleCount} खाती)
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={handleRunBatchAutoDebit}
+            disabled={loading || autoDebitEligibleCount === 0}
+            className={`px-3.5 py-1.5 text-xs font-bold rounded-md shadow-xs flex items-center gap-1.5 transition-all ${
+              autoDebitEligibleCount > 0 
+                ? 'bg-purple-600 hover:bg-purple-700 text-white shadow-purple-200' 
+                : 'bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200'
+            }`}
+          >
+            <Sparkles size={14} className={autoDebitEligibleCount > 0 ? 'text-amber-300' : ''} />
+            एकत्रित ऑटो-डेबिट चालवा ({autoDebitEligibleCount} खाती)
+          </button>
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="light" />}
+        </div>
       </div>
 
       {message && (

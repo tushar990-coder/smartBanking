@@ -8,6 +8,7 @@ import { getCachedMasterData, invalidateApiCache, filterSchemesForBranch } from 
 import { isHeadOfficeUser, resolveBranchIdOrFallback, resolveWriteBranchId } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
 import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 
 interface Customer extends Partial<CustomerOption> {
   customerID?: number;
@@ -102,7 +103,7 @@ const buildSavingSchemeLedgers = (iSettings: any[], allLedgersList: Ledger[] = [
   return Array.from(uniqueLedgerMap.values());
 };
 
-const SavingAccountMaster: React.FC = () => {
+const SavingAccountMaster: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
   const { user, globalBranchId } = useAuth();
   const [accounts, setAccounts] = useState<SavingAccount[]>(() => getCachedMasterData<SavingAccount[]>('/api/SavingAccounts') || []);
   const [customers, setCustomers] = useState<Customer[]>(() => getCachedMasterData<Customer[]>('/api/Customers?lightweight=true') || []);
@@ -795,6 +796,7 @@ const SavingAccountMaster: React.FC = () => {
           >
             <span>📂 उघडलेली खाती ({accounts.length})</span>
           </button>
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="dark" />}
         </div>
       </div>
 

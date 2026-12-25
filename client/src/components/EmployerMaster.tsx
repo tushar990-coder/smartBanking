@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Building2, Plus, Search, Edit, Trash2, X, Check, Phone, MapPin } from 'lucide-react';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 
 interface Employer {
   id: number;
@@ -9,7 +10,7 @@ interface Employer {
   isActive: boolean;
 }
 
-export default function EmployerMaster() {
+export default function EmployerMaster({ onClose }: { onClose?: () => void } = {}) {
   const [employers, setEmployers] = useState<Employer[]>([]);
   const [loading, setLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -141,14 +142,17 @@ export default function EmployerMaster() {
           </div>
         </div>
 
-        <button 
-          type="button"
-          onClick={() => showModal()}
-          className="flex items-center gap-1.5 cbs-btn-primary text-white px-3.5 py-1.5 rounded-lg font-bold text-xs transition-all cursor-pointer mt-2 sm:mt-0"
-        >
-          <Plus className="w-4 h-4" />
-          <span>नवीन खाते प्रकार / नियोक्ता जोडा</span>
-        </button>
+        <div className="flex items-center gap-2 mt-2 sm:mt-0">
+          <button 
+            type="button"
+            onClick={() => showModal()}
+            className="flex items-center gap-1.5 cbs-btn-primary text-white px-3.5 py-1.5 rounded-lg font-bold text-xs transition-all cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>नवीन खाते प्रकार / नियोक्ता जोडा</span>
+          </button>
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="light" />}
+        </div>
       </div>
 
       {/* Main Content Card */}

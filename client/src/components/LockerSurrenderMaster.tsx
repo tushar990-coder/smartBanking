@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import { useAuth } from '../context/AuthContext';
 import { 
   LogOut, 
@@ -67,9 +68,10 @@ export interface LockerSurrenderMasterProps {
   onNavigate?: (tab: string, params?: any) => void;
   voucherId?: string | number | null;
   isPassingMode?: boolean;
+  onClose?: () => void;
 }
 
-const LockerSurrenderMaster: React.FC<LockerSurrenderMasterProps> = ({ onNavigate, voucherId, isPassingMode }) => {
+const LockerSurrenderMaster: React.FC<LockerSurrenderMasterProps> = ({ onNavigate, voucherId, isPassingMode, onClose }) => {
   const queryParams = new URLSearchParams(window.location.search);
   const effectiveVoucherId = voucherId || queryParams.get('voucherId');
   const isPassing = isPassingMode || queryParams.get('passingMode') === 'true';
@@ -503,26 +505,29 @@ const LockerSurrenderMaster: React.FC<LockerSurrenderMasterProps> = ({ onNavigat
         </div>
 
         {/* Tab Switcher */}
-        {!isPassing && (
-          <div className="flex items-center bg-slate-100 p-1 rounded-lg border border-slate-200">
-            <button
-              onClick={() => setActiveTab('surrender')}
-              className={`px-3 py-1 text-xs font-bold rounded-md flex items-center gap-1.5 transition-all ${
-                activeTab === 'surrender' ? 'bg-white text-rose-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <Plus size={14} /> लॉकर समर्पण फॉर्म
-            </button>
-            <button
-              onClick={() => setActiveTab('history')}
-              className={`px-3 py-1 text-xs font-bold rounded-md flex items-center gap-1.5 transition-all ${
-                activeTab === 'history' ? 'bg-white text-rose-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <List size={14} /> समर्पण इतिहास ({surrenders.length})
-            </button>
-          </div>
-        )}
+        <div className="flex items-center gap-2">
+          {!isPassing && (
+            <div className="flex items-center bg-slate-100 p-1 rounded-lg border border-slate-200">
+              <button
+                onClick={() => setActiveTab('surrender')}
+                className={`px-3 py-1 text-xs font-bold rounded-md flex items-center gap-1.5 transition-all ${
+                  activeTab === 'surrender' ? 'bg-white text-rose-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Plus size={14} /> लॉकर समर्पण फॉर्म
+              </button>
+              <button
+                onClick={() => setActiveTab('history')}
+                className={`px-3 py-1 text-xs font-bold rounded-md flex items-center gap-1.5 transition-all ${
+                  activeTab === 'history' ? 'bg-white text-rose-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <List size={14} /> समर्पण इतिहास ({surrenders.length})
+              </button>
+            </div>
+          )}
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="light" />}
+        </div>
       </div>
 
       {message && (

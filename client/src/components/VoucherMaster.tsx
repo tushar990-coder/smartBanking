@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import { 
   Receipt, RefreshCw, CheckCircle2, AlertCircle, Plus, RotateCcw, 
   CheckSquare, Search, Printer, Edit2, Trash2, Layers, BookOpen, Building2, 
@@ -143,9 +144,10 @@ interface Voucher {
 
 interface VoucherMasterProps {
   onNavigate?: (tab: string, params?: any) => void;
+  onClose?: () => void;
 }
 
-export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
+export default function VoucherMaster({ onNavigate, onClose }: VoucherMasterProps = {}) {
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const [ledgers, setLedgers] = useState<Ledger[]>(() => getCachedMasterData<Ledger[]>('/api/Ledgers') || []);
@@ -1963,6 +1965,8 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
               <Layers className="w-3.5 h-3.5" />
               <span>📋 व्हाउचर्स यादी पहा</span>
             </button>
+
+            {onClose && <CbsFormCloseButton onClose={onClose} variant="light" />}
           </div>
         </div>
       )}

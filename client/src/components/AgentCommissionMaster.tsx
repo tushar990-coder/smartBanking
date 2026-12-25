@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import BankLedgerSelect from './common/BankLedgerSelect';
 import { useAuth } from '../context/AuthContext';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
@@ -90,7 +91,7 @@ interface SavingAccount {
   totalBalance?: number;
 }
 
-export default function AgentCommissionMaster() {
+export default function AgentCommissionMaster({ onClose }: { onClose?: () => void } = {}) {
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
@@ -386,6 +387,7 @@ export default function AgentCommissionMaster() {
             </div>
           </div>
 
+          <div className="flex items-center gap-2">
           {message && (
             <div className={`px-3 py-1 rounded-full font-bold text-xs flex items-center gap-1.5 shadow-xs ${
               message.type === 'success' ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' : 'bg-rose-50 text-rose-800 border border-rose-200'
@@ -394,6 +396,8 @@ export default function AgentCommissionMaster() {
               <span>{message.text}</span>
             </div>
           )}
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="dark" />}
+          </div>
         </div>
 
         <div className="p-3.5 space-y-3.5">

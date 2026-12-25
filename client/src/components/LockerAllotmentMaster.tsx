@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import { resolveBranchIdOrFallback, resolveWriteBranchId } from '../utils/branchAccess';
 import { 
   UserCheck, 
@@ -103,9 +104,10 @@ export interface LockerAllotmentMasterProps {
   onNavigate?: (tab: string, params?: any) => void;
   voucherId?: string | number | null;
   isPassingMode?: boolean;
+  onClose?: () => void;
 }
 
-const LockerAllotmentMaster: React.FC<LockerAllotmentMasterProps> = ({ initialLockerId, onNavigate, voucherId, isPassingMode }) => {
+const LockerAllotmentMaster: React.FC<LockerAllotmentMasterProps> = ({ initialLockerId, onNavigate, voucherId, isPassingMode, onClose }) => {
   const { user, globalBranchId } = useAuth();
   const activeBusinessDate = user?.businessDate ? user.businessDate.split('T')[0] : new Date().toISOString().split('T')[0];
 
@@ -590,6 +592,7 @@ const LockerAllotmentMaster: React.FC<LockerAllotmentMasterProps> = ({ initialLo
             <List size={14} /> वाटप यादी ({allotments.length})
           </button>
         </div>
+        {onClose && <CbsFormCloseButton onClose={onClose} variant="light" />}
       </div>
 
       {/* ⚠️ Amber Checker Alert Banner */}

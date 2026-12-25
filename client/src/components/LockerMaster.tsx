@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import { useAuth } from '../context/AuthContext';
 import { resolveWriteBranchId } from '../utils/branchAccess';
 import { 
@@ -62,9 +63,10 @@ interface LockerItem {
 
 interface LockerMasterProps {
   onNavigateToAllotment?: (lockerId: number) => void;
+  onClose?: () => void;
 }
 
-const LockerMaster: React.FC<LockerMasterProps> = ({ onNavigateToAllotment }) => {
+const LockerMaster: React.FC<LockerMasterProps> = ({ onNavigateToAllotment, onClose }) => {
   const { user } = useAuth();
   const [lockers, setLockers] = useState<LockerItem[]>([]);
   const [lockerTypes, setLockerTypes] = useState<LockerType[]>([]);
@@ -382,6 +384,7 @@ const LockerMaster: React.FC<LockerMasterProps> = ({ onNavigateToAllotment }) =>
             <Sparkles className="w-3.5 h-3.5 text-amber-500" />
             <span>एकत्रित लॉकर्स जोडा (Bulk)</span>
           </button>
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="dark" />}
         </div>
       </div>
 

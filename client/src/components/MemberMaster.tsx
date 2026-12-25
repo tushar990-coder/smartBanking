@@ -19,6 +19,7 @@ import ShareCertificatePreview from './ShareCertificatePreview';
 import VoucherPrint from './VoucherPrint';
 import CbsDateInput from './common/CbsDateInput';
 import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 
 interface Customer extends CustomerOption {
   customerID: number;
@@ -108,9 +109,10 @@ interface Branch {
 
 interface MemberMasterProps {
   onNavigate?: (tab: string, params?: any) => void;
+  onClose?: () => void;
 }
 
-export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
+export default function MemberMaster({ onNavigate, onClose }: MemberMasterProps = {}) {
   const { user, globalBranchId } = useAuth();
   const [customers, setCustomers] = useState<Customer[]>(() => getCachedMasterData<Customer[]>('/api/Customers') || []);
   const [members, setMembers] = useState<Member[]>(() => getCachedMasterData<Member[]>('/api/Members') || []);
@@ -1228,6 +1230,8 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
             <Layers className="w-4 h-4" />
             <span>📋 नोंदणीकृत सभासद यादी{members.length > 0 ? ` (${members.length})` : ''}</span>
           </button>
+
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="light" />}
         </div>
       </div>
 

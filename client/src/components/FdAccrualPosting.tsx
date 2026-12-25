@@ -6,6 +6,7 @@ import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../ut
 import { Calculator, Search, AlertCircle, CheckCircle2 } from 'lucide-react';
 import CbsDateInput from './common/CbsDateInput';
 import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 
 interface PreviewItem {
   fdAccountID: number;
@@ -30,7 +31,7 @@ interface PreviewItem {
   isSelected: boolean;
 }
 
-const FdAccrualPosting: React.FC = () => {
+const FdAccrualPosting: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
@@ -214,9 +215,12 @@ const FdAccrualPosting: React.FC = () => {
             <p className="text-[10px] text-amber-100 font-normal">खातेदारानुसार (Customer-wise) व्याज मोजणी, मुद्दलावर / व्याजावर निवड आणि सिस्टीम ऑटो-व्हाउचर पोस्टिंग</p>
           </div>
         </div>
-        <span className="text-[10px] bg-[#7C2418]/60 border border-amber-400/40 text-amber-100 font-semibold px-2 py-0.5 rounded font-mono">
-          प्रोव्हिजन मॉड्यूल
-        </span>
+        <div className="flex items-center gap-2">
+          <span className="text-[10px] bg-[#7C2418]/60 border border-amber-400/40 text-amber-100 font-semibold px-2 py-0.5 rounded font-mono">
+            प्रोव्हिजन मॉड्यूल
+          </span>
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="dark" />}
+        </div>
       </div>
 
       {/* Error / Success Alerts */}

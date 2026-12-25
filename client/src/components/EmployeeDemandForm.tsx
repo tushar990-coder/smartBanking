@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import { resolveWriteBranchId } from '../utils/branchAccess';
 import axios from 'axios';
 import {
@@ -111,6 +112,7 @@ interface SavedNoticeSummary {
 
 interface EmployeeDemandFormProps {
   onNavigate?: (tab: string, params?: any) => void;
+  onClose?: () => void;
 }
 
 const fmtNum = (val: number) =>
@@ -119,7 +121,7 @@ const fmtNum = (val: number) =>
 const fmtDec = (val: number) =>
   Number(val || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-export default function EmployeeDemandForm({ onNavigate }: EmployeeDemandFormProps) {
+export default function EmployeeDemandForm({ onNavigate, onClose }: EmployeeDemandFormProps) {
   const { user, globalBranchId } = useAuth();
   const canViewSettings = hasPermission(user?.role, 'Settings', 'View');
   const activeBizStr = getBusinessDateStr(user?.businessDate);
@@ -861,6 +863,7 @@ export default function EmployeeDemandForm({ onNavigate }: EmployeeDemandFormPro
               </button>
             </>
           )}
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="light" className="w-7 h-7 rounded-sm" />}
         </div>
       </div>
 

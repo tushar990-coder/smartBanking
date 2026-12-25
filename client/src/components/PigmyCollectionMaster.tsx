@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import api from '../utils/api';
 import { toast } from 'react-hot-toast';
 import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import { useAuth } from '../context/AuthContext';
 import * as XLSX from 'xlsx';
 import { 
@@ -97,9 +98,10 @@ interface PigmyCollectionMasterProps {
   voucherId?: number;
   isPassingMode?: boolean;
   onNavigate?: (tab: string, subTab?: string) => void;
+  onClose?: () => void;
 }
 
-export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPassingMode: propIsPassingMode, onNavigate }: PigmyCollectionMasterProps = {}) {
+export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPassingMode: propIsPassingMode, onNavigate, onClose }: PigmyCollectionMasterProps = {}) {
   const queryParams = new URLSearchParams(window.location.search);
   const voucherId = propVoucherId || (queryParams.get('voucherId') ? parseInt(queryParams.get('voucherId')!, 10) : undefined);
   const isPassingMode = propIsPassingMode ?? (queryParams.get('passingMode') === 'true');
@@ -2148,6 +2150,7 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
               <ArrowPathIcon className={`w-3.5 h-3.5 ${fetchingAccounts ? 'animate-spin' : ''}`} />
               <span>रिफ्रेश</span>
             </button>
+            {onClose && <CbsFormCloseButton onClose={onClose} variant="dark" />}
           </div>
         </div>
 

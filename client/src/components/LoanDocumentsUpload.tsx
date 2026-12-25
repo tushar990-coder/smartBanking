@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import { resolveWriteBranchId } from '../utils/branchAccess';
 import axios from 'axios';
 import {
@@ -54,6 +55,7 @@ interface LoanAccountMeta {
 interface LoanDocumentsUploadProps {
   onNavigate?: (tab: string, params?: any) => void;
   initialLoanAccountId?: number | null;
+  onClose?: () => void;
 }
 
 const DOCUMENT_TYPES = [
@@ -76,7 +78,7 @@ const fmtAmt = (n?: number | null) =>
 const fmtWt = (n?: number | null) =>
   Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
 
-export default function LoanDocumentsUpload({ onNavigate, initialLoanAccountId }: LoanDocumentsUploadProps = {}) {
+export default function LoanDocumentsUpload({ onNavigate, initialLoanAccountId, onClose }: LoanDocumentsUploadProps = {}) {
   const { user, globalBranchId } = useAuth();
   const activeBizDate = getBusinessDateStr(user?.businessDate);
 
@@ -503,8 +505,8 @@ export default function LoanDocumentsUpload({ onNavigate, initialLoanAccountId }
           </div>
         </div>
 
-        {onNavigate && (
-          <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2">
+          {onNavigate && (
             <button
               type="button"
               onClick={() => onNavigate('bank-borrowing')}
@@ -512,8 +514,9 @@ export default function LoanDocumentsUpload({ onNavigate, initialLoanAccountId }
             >
               <Building2 size={13} /> बँक कर्जे <ArrowRight size={12} />
             </button>
-          </div>
-        )}
+          )}
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="dark" />}
+        </div>
       </div>
 
       {/* Filter Pills + Loan Account Search */}

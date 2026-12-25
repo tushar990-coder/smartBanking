@@ -86,7 +86,7 @@ const formatInr = (val: number | undefined | null) => {
   return num.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 };
 
-export default function CoOpAuditComplianceMaster() {
+export default function CoOpAuditComplianceMaster({ onClose }: { onClose?: () => void } = {}) {
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
@@ -655,6 +655,7 @@ export default function CoOpAuditComplianceMaster() {
   return (
     <>
       <CbsReportLayout
+        onClose={onClose}
         defaultPaperSize="a4-portrait"
         allowPaperSizeToggle={true}
         reportTitle={reportTitle}

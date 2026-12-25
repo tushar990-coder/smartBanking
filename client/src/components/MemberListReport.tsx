@@ -26,7 +26,7 @@ interface MemberDto {
   joiningDate?: string | null;
 }
 
-export default function MemberListReport() {
+export default function MemberListReport({ onClose }: { onClose?: () => void } = {}) {
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
@@ -222,6 +222,7 @@ export default function MemberListReport() {
 
   return (
     <CbsReportLayout
+      onClose={onClose}
       defaultPaperSize="a4-portrait"
       allowPaperSizeToggle={true}
       reportTitle="नोंदणीकृत सभासद यादी"

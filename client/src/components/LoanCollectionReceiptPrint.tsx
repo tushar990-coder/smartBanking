@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
+import { openLoanReceiptInNewTab } from '../utils/loanReceiptPrint';
 
 interface LoanCollectionReceiptPrintProps {
   collectionId: number;
@@ -132,6 +133,54 @@ ${collection.surchargeCollected > 0 ? `• सरचार्ज: ₹ ${collecti
         <div className="space-x-2 flex items-center">
           <button onClick={onBack} className="bg-gray-500 hover:bg-gray-600 text-white px-3 py-1 rounded-sm text-xs font-medium transition-colors">
             मागे जा (Back)
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const borrower = collection.loanAccount?.customer;
+              const borrowerName = borrower ? `${borrower.firstName || ''} ${borrower.lastName || ''}`.trim() : 'खातेदार';
+              const fees = (collection.fees || [])
+                .filter((f: any) => (Number(f.amount) || 0) > 0)
+                .map((f: any) => ({ name: f.ledger?.ledgerName || 'इतर वसूल', amount: Number(f.amount || 0) }));
+              const totalCollected = Number(collection.totalAmountReceived || 0) + fees.reduce((s: number, f: any) => s + f.amount, 0);
+              openLoanReceiptInNewTab(
+                {
+                  loanCollectionID: collection.loanCollectionID,
+                  receiptNo: String(collection.receiptNo || '-'),
+                  collectionDate: String(collection.collectionDate || ''),
+                  loanAccountNo: String(collection.loanAccount?.loanAccountNo || '-'),
+                  legacyAccountNumber: collection.loanAccount?.legacyAccountNumber || null,
+                  loanType: collection.loanAccount?.loanRate?.shortName || collection.loanAccount?.loanRate?.loanType || null,
+                  borrowerName,
+                  cifNo: borrower?.cifNo || null,
+                  mobileNo: borrower?.mobileNo || null,
+                  collectingBranchName: collection.branch?.branchName || null,
+                  homeBranchName: collection.loanAccount?.branch?.branchName || null,
+                  isCrossBranch: Boolean(collection.isCrossBranch || (collection.homeBranchID && collection.homeBranchID !== collection.branchID)),
+                  paymentMode: String(collection.paymentMode || 'Cash'),
+                  bankName: collection.bankName || null,
+                  chequeNo: collection.chequeNo || null,
+                  transferFromPigmyAccountNo: collection.transferFromPigmyAccountNo || null,
+                  transferFromSavingAccountNo: collection.transferFromSavingAccountNo || null,
+                  savingCustomerName: collection.savingCustomerName || null,
+                  fees,
+                  penaltyInterestCollected: Number(collection.penaltyInterestCollected || 0),
+                  receivableInterestCollected: Number(collection.receivableInterestCollected || 0),
+                  interestCollected: Number(collection.interestCollected || 0),
+                  surchargeCollected: Number(collection.surchargeCollected || 0),
+                  principalCollected: Number(collection.principalCollected || 0),
+                  totalCollected,
+                  remainingPrincipalBalance: collection.loanAccount?.principalBalance !== undefined ? Number(collection.loanAccount.principalBalance) : undefined,
+                  isOTS: Boolean(collection.isOTS),
+                  isLoanClosed: collection.loanAccount?.status === 'Closed' || collection.loanAccount?.status === 'Closed_OTS',
+                  remarks: collection.remarks || null,
+                },
+                sanstha
+              );
+            }}
+            className="bg-amber-500 hover:bg-amber-600 text-white px-3 py-1 rounded-sm shadow-sm font-bold text-xs transition-colors flex items-center gap-1 inline-flex"
+          >
+            <span>↗</span> नवीन टॅब (A4 दुहेरी / थर्मल)
           </button>
           <button onClick={handleWhatsAppShare} className="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1 rounded-sm shadow-sm font-medium text-xs transition-colors flex items-center gap-1 inline-flex">
             <span>📲</span> WhatsApp वर पाठवा

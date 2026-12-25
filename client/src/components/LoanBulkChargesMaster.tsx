@@ -27,9 +27,11 @@ import { getBusinessDateStr } from '../utils/businessDateUtils';
 import { getCachedMasterData } from '../utils/apiCache';
 import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 
 export interface LoanBulkChargesMasterProps {
   onNavigate?: (tab: string, params?: any) => void;
+  onClose?: () => void;
 }
 
 interface BranchItem {
@@ -154,7 +156,7 @@ const formatAmount = (num?: number | null): string => {
   });
 };
 
-export default function LoanBulkChargesMaster({ onNavigate }: LoanBulkChargesMasterProps) {
+export default function LoanBulkChargesMaster({ onNavigate, onClose }: LoanBulkChargesMasterProps) {
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
@@ -934,6 +936,8 @@ export default function LoanBulkChargesMaster({ onNavigate }: LoanBulkChargesMas
                 <span>मागे</span>
               </button>
             )}
+
+            {onClose && <CbsFormCloseButton onClose={onClose} variant="light" className="w-6 h-6 rounded-sm" />}
           </div>
         </div>
 

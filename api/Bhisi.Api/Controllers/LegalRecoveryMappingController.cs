@@ -213,6 +213,64 @@ namespace Bhisi.Api.Controllers
             return Ok(new { Message = "सर्व लेजर मॅपिंग यशस्वीरीत्या सेव्ह झाले आहेत. (Mappings saved successfully)" });
         }
 
+        // GET: api/LegalRecoveryMapping/auto-setup-preview?branchId=1
+        [HttpGet("auto-setup-preview")]
+        public async Task<ActionResult<Helpers.LegalMappingAutoSetupPreviewDto>> GetAutoSetupPreview([FromQuery] int? branchId = null)
+        {
+            bool isHO = User.IsHeadOfficeAdmin();
+            int operatingBranch = User.GetOperatingBranchId();
+            int? scopedBranch = isHO
+                ? (branchId.HasValue && branchId.Value > 0 ? branchId.Value : (int?)null)
+                : (operatingBranch > 0 ? operatingBranch : 1);
+
+            var preview = await Helpers.LegalRecoveryLedgerAutoSetupHelper.BuildPreviewAsync(_context, scopedBranch);
+            return Ok(preview);
+        }
+
+        // POST: api/LegalRecoveryMapping/auto-setup-apply
+        [HttpPost("auto-setup-apply")]
+        public async Task<ActionResult<Helpers.LegalMappingAutoSetupApplyResultDto>> ApplyAutoSetup(
+            [FromBody] Helpers.LegalMappingAutoSetupApplyRequest request)
+        {
+            if (!IsManagerOrAdmin())
+            {
+                return StatusCode(403, new { message = "लेजर ऑटो-सेटअप करण्यासाठी केवळ अ‍ॅडमिन किंवा शाखा व्यवस्थापक अधिकृत आहेत." });
+            }
+
+            request ??= new Helpers.LegalMappingAutoSetupApplyRequest();
+            int? targetBranchId = request.BranchId.HasValue && request.BranchId.Value > 0
+                ? request.BranchId.Value
+                : (int?)null;
+
+            if (!targetBranchId.HasValue && !User.IsHeadOfficeAdmin())
+            {
+                return StatusCode(403, new { message = "ग्लोबल (सर्व शाखा) लेजर ऑटो-सेटअप करण्याची परवानगी केवळ मुख्य कार्यालयास (HO) आहे." });
+            }
+            if (targetBranchId.HasValue && !User.CanAccessBranch(targetBranchId.Value))
+            {
+                return StatusCode(403, new { message = "आपण केवळ स्वतःच्या शाखेचे लेजर ऑटो-सेटअप करू शकता." });
+            }
+
+            try
+            {
+                int userId = User.GetUserId();
+                string username = User?.Identity?.Name ?? "system";
+                var result = await Helpers.LegalRecoveryLedgerAutoSetupHelper.ApplyAutoSetupAsync(
+                    _context,
+                    targetBranchId,
+                    request.CreateMissingLedgers,
+                    request.TransactionTypes,
+                    userId > 0 ? userId : 1,
+                    username);
+
+                return Ok(result);
+            }
+            catch (Exception ex)
+            {
+                return StatusCode(500, new { message = $"ऑटो-सेटअप करताना त्रुटी आली: {ex.InnerException?.Message ?? ex.Message}" });
+            }
+        }
+
         // DELETE: api/LegalRecoveryMapping/5
         [HttpDelete("{id}")]
         public async Task<IActionResult> DeleteMapping(int id)

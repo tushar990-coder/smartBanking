@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import {
   Building2,
   Building,
@@ -40,7 +41,7 @@ interface InvestmentInstitution {
   isActive: boolean;
 }
 
-const InvestmentInstitutionMaster: React.FC = () => {
+const InvestmentInstitutionMaster: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
   const { user } = useAuth();
   const [institutions, setInstitutions] = useState<InvestmentInstitution[]>([]);
   const [branches, setBranches] = useState<any[]>([]);
@@ -366,6 +367,8 @@ const InvestmentInstitutionMaster: React.FC = () => {
             <Layers className="w-4 h-4" />
             <span>📋 नोंदवलेली संस्था यादी पहा ({institutions.length})</span>
           </button>
+
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="light" />}
         </div>
       </div>
 

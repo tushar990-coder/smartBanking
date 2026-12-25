@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import axios from 'axios';
 import { Package, Search, X, Edit, Trash2, Plus, Eye, RefreshCw, BookOpen } from 'lucide-react';
 import SearchableSelect, { SearchableSelectOption } from './SearchableSelect';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import { useAuth } from '../context/AuthContext';
 import { resolveWriteBranchId } from '../utils/branchAccess';
 import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
@@ -25,7 +26,7 @@ interface AssetCategory {
   disposalProfitLossLedger?: { ledgerID: number; ledgerName: string } | null;
 }
 
-const AssetCategoryMaster: React.FC = () => {
+const AssetCategoryMaster: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
   const { user } = useAuth();
   const [categories, setCategories] = useState<AssetCategory[]>([]);
   const [branches, setBranches] = useState<any[]>([]);
@@ -258,6 +259,7 @@ const AssetCategoryMaster: React.FC = () => {
               <Eye className="w-3.5 h-3.5" />
               <span>मालमत्ता वर्ग यादी ({categories.length})</span>
             </button>
+            {onClose && <CbsFormCloseButton onClose={onClose} variant="dark" />}
           </div>
         </div>
 

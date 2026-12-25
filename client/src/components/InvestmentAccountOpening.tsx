@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import axios from 'axios';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import {
   Briefcase,
   Layers,
@@ -68,7 +69,7 @@ const isValidIsoDate = (dateStr: string): boolean => {
   return d.getFullYear() === year && d.getMonth() === month - 1 && d.getDate() === day;
 };
 
-const InvestmentAccountOpening: React.FC = () => {
+const InvestmentAccountOpening: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
   const { user, globalBranchId } = useAuth();
   const activeBusinessDate = user?.businessDate ? user.businessDate.split('T')[0] : new Date().toISOString().split('T')[0];
   const isHOUser = isHeadOfficeUser(user);
@@ -624,6 +625,8 @@ const InvestmentAccountOpening: React.FC = () => {
             <Layers className="w-4 h-4" />
             <span>📋 नोंदवलेली गुंतवणूक खाती पहा ({accounts.length})</span>
           </button>
+
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="light" />}
         </div>
       </div>
 

@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import { 
   FileText, 
   Printer, 
@@ -17,7 +18,7 @@ import CbsDateInput from './common/CbsDateInput';
 import { useBusinessDate } from '../context/AuthContext';
 import { formatLocalYmd, parseYmdAsLocalDate } from '../utils/businessDateUtils';
 
-const LockerReports: React.FC = () => {
+const LockerReports: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
   const businessDateStr = useBusinessDate();
   const [activeReportTab, setActiveReportTab] = useState<'occupancy' | 'allotment' | 'visits' | 'notices'>(() => {
     const rt = new URLSearchParams(window.location.search).get('reportType');
@@ -113,12 +114,15 @@ const LockerReports: React.FC = () => {
           </div>
         </div>
 
-        <button
-          onClick={() => window.print()}
-          className="px-3 py-1.5 text-xs font-bold text-white bg-slate-800 hover:bg-slate-900 rounded-md shadow-xs flex items-center gap-1"
-        >
-          <Printer size={14} /> अहवाल प्रिंट करा
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => window.print()}
+            className="px-3 py-1.5 text-xs font-bold text-white bg-slate-800 hover:bg-slate-900 rounded-md shadow-xs flex items-center gap-1"
+          >
+            <Printer size={14} /> अहवाल प्रिंट करा
+          </button>
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="light" />}
+        </div>
       </div>
 
       {/* Navigation Report Tabs */}

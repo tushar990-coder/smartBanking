@@ -472,6 +472,296 @@ export default function Sec101NoticeMaster({
     }
   };
 
+  const escapeHtml = (val: unknown): string =>
+    String(val ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+
+  const formatNoticeDateDmy = (val?: string | null): string => {
+    if (!val) return '-';
+    const isoMatch = String(val).trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (isoMatch) {
+      return `${isoMatch[3]}/${isoMatch[2]}/${isoMatch[1]}`;
+    }
+    return String(val);
+  };
+
+  const openNoticeInNewTab = (n: NoticeRecord) => {
+    const win = window.open('', '_blank');
+    if (!win) {
+      // Fallback if browser popup blocker blocks opening a new tab
+      setPrintNotice(n);
+      return;
+    }
+
+    const sansthaName = sanstha?.sansthaNameMarathi || sanstha?.sansthaName || 'सहकारी पतसंस्था मर्यादित';
+    const sansthaAddr = sanstha?.address || '';
+    const regNo = sanstha?.registrationNo || '-';
+    const phoneNo = sanstha?.phoneNo || sanstha?.contactNo || '-';
+    const noticeTitle =
+      n.noticeType === 'FINAL_NOTICE'
+        ? `महाराष्ट्र सहकारी संस्था अधिनियम १९६० चे ${n.caseType === 'SEC_91' ? 'कलम ९१' : 'कलम १०१'} अन्वये अंतिम कायदेशीर मागणी नोटीस`
+        : `थकबाकी कर्ज वसुली मागणी नोटीस (${n.noticeType === 'NOTICE_2' ? 'द्वितीय' : 'प्रथम'})`;
+    const recipientRole =
+      n.recipientType === 'GUARANTOR_1'
+        ? 'जामीनदार क्र. १'
+        : n.recipientType === 'GUARANTOR_2'
+          ? 'जामीनदार क्र. २'
+          : 'मुख्य कर्जदार';
+    const recipientName = n.customerName || n.memberName || '-';
+    const isGuarantor = Boolean(n.recipientType && n.recipientType !== 'BORROWER');
+    const bodyPara = isGuarantor
+      ? `आपण कर्ज खाते क्र. ${n.loanAccountNo} (${n.memberName || '-'}) या कर्जास जामीनदार आहात. सदर कर्जाची परतफेड न झाल्यामुळे कर्जाच्या अटींनुसार मुख्य कर्जदारासमवेत आपणही थकबाकी भरण्यास संयुक्त व वैयक्तिकरीत्या जबाबदार आहात.`
+      : `आपण संस्थेकडून कर्ज खाते क्र. ${n.loanAccountNo} अन्वये कर्ज घेतले होते. कर्जाच्या अटी व शर्तीनुसार आपण नियमित हप्ते भरणे बंधनकारक होते. परंतु वारंवार सूचना देऊनही आपण कर्जाची परतफेड केलेली नाही.`;
+    const lawClause =
+      n.caseType === 'SEC_91'
+        ? 'कलम ९१ अन्वये मा. सहकारी न्यायालयात लवाद दावा दाखल केला जाईल'
+        : 'कलम १०१ अन्वये मा. सहाय्यक/उपनिबंधक यांच्याकडे वसुली दाखला मिळवण्यासाठी दावा दाखल केला जाईल';
+    const postalStatusLabel = POSTAL_STATUS_LABELS[n.postalStatus]?.label || n.postalStatus || '-';
+    const totalFmt = (n.totalDemandAmount || 0).toLocaleString('en-IN');
+
+    const html = `<!DOCTYPE html>
+<html lang="mr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtml(noticeTitle)} - ${escapeHtml(n.noticeNumber)}</title>
+  <style>
+    @page { size: A4 portrait; margin: 12mm; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 0;
+      background: #e2e8f0;
+      font-family: 'Noto Sans Devanagari', 'Nirmala UI', 'Mangal', system-ui, -apple-system, sans-serif;
+      color: #1e293b;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    .toolbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: #5A1A14;
+      color: #fff;
+      padding: 10px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.2);
+    }
+    .toolbar-title {
+      font-size: 13px;
+      font-weight: 700;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .toolbar-actions { display: flex; gap: 8px; flex-shrink: 0; }
+    .btn {
+      border: none;
+      border-radius: 6px;
+      padding: 7px 14px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .btn-print { background: #f59e0b; color: #1e1b4b; }
+    .btn-print:hover { background: #fbbf24; }
+    .btn-close { background: rgba(255,255,255,0.18); color: #fff; border: 1px solid rgba(255,255,255,0.35); }
+    .btn-close:hover { background: rgba(255,255,255,0.28); }
+    .sheet {
+      width: 210mm;
+      min-height: 270mm;
+      margin: 16px auto;
+      background: #fff;
+      padding: 16mm 16mm 14mm;
+      box-shadow: 0 8px 30px rgba(15, 23, 42, 0.16);
+      border-radius: 4px;
+    }
+    .header {
+      text-align: center;
+      border-bottom: 2px solid #1e293b;
+      padding-bottom: 12px;
+      margin-bottom: 16px;
+    }
+    .header h1 { margin: 0 0 4px; font-size: 20px; font-weight: 800; color: #0f172a; }
+    .header p { margin: 2px 0; font-size: 11.5px; color: #475569; }
+    .badge-wrap { text-align: center; margin: 14px 0 18px; }
+    .badge {
+      display: inline-block;
+      background: #ffe4e6;
+      color: #881337;
+      border: 1px solid #fda4af;
+      padding: 6px 18px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 800;
+    }
+    .meta-row {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 700;
+      color: #334155;
+      margin-bottom: 14px;
+    }
+    .recipient {
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      padding: 12px 14px;
+      font-size: 12px;
+      line-height: 1.65;
+      margin-bottom: 16px;
+    }
+    .content {
+      font-size: 12.5px;
+      line-height: 1.75;
+      text-align: justify;
+    }
+    .content p { margin: 0 0 10px; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 14px 0 16px;
+      font-size: 12px;
+    }
+    thead tr { background: #5A1A14; color: #fffbeb; }
+    th, td {
+      border: 1px solid #cbd5e1;
+      padding: 7px 10px;
+    }
+    th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; }
+    tr.total { background: #fff1f2; color: #881337; font-weight: 800; }
+    tr.total td.num { font-size: 14px; }
+    .warn { color: #881337; font-weight: 700; }
+    .footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      margin-top: 38px;
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .footer-note { font-size: 10.5px; font-weight: 500; color: #475569; margin-top: 3px; }
+    .sig { text-align: center; }
+    .sig-space { height: 42px; }
+    @media print {
+      body { background: #fff; }
+      .no-print { display: none !important; }
+      .sheet {
+        width: auto;
+        min-height: auto;
+        margin: 0;
+        padding: 0;
+        box-shadow: none;
+        border-radius: 0;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar no-print">
+    <div class="toolbar-title">${escapeHtml(noticeTitle)} — ${escapeHtml(n.noticeNumber)}</div>
+    <div class="toolbar-actions">
+      <button type="button" class="btn btn-print" onclick="window.print()">🖨️ प्रिंट काढा / PDF सेव्ह करा</button>
+      <button type="button" class="btn btn-close" onclick="window.close()">✕ बंद करा</button>
+    </div>
+  </div>
+  <div class="sheet">
+    <div class="header">
+      <h1>${escapeHtml(sansthaName)}</h1>
+      ${sansthaAddr ? `<p>${escapeHtml(sansthaAddr)}</p>` : ''}
+      <p>नोंदणी क्र.: ${escapeHtml(regNo)} | फोन: ${escapeHtml(phoneNo)} | शाखा: ${escapeHtml(n.branchName || '-')}</p>
+    </div>
+
+    <div class="badge-wrap">
+      <span class="badge">${escapeHtml(noticeTitle)}</span>
+    </div>
+
+    <div class="meta-row">
+      <div>जावक क्र.: ${escapeHtml(n.noticeNumber)}</div>
+      <div>दिनांक: ${escapeHtml(formatNoticeDateDmy(n.noticeDate))}</div>
+    </div>
+
+    <div class="recipient">
+      <div><strong>प्रति (${escapeHtml(recipientRole)}):</strong> ${escapeHtml(recipientName)}${n.cifNo ? ` (CIF: ${escapeHtml(n.cifNo)})` : ''}</div>
+      <div><strong>पत्ता:</strong> ${escapeHtml(n.address || '-')}</div>
+      <div><strong>कर्ज खाते क्र.:</strong> ${escapeHtml(n.loanAccountNo)}${n.legacyLoanNo ? ` (${escapeHtml(n.legacyLoanNo)})` : ''} | <strong>मोबाईल:</strong> ${escapeHtml(n.mobileNo || '-')}</div>
+    </div>
+
+    <div class="content">
+      <p>महोदय / महोदया,</p>
+      <p>${escapeHtml(bodyPara)}</p>
+      <p>सदर नोटीस दिनांकापर्यंत सदर खात्यावर खालीलप्रमाणे रक्कम थकीत आहे:</p>
+
+      <table>
+        <thead>
+          <tr>
+            <th style="text-align:left">तपशील</th>
+            <th class="num">रक्कम (₹)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>१. थकीत मुद्दल (Principal Overdue)</td>
+            <td class="num">₹${escapeHtml((n.principalDue || 0).toLocaleString('en-IN'))}</td>
+          </tr>
+          <tr>
+            <td>२. थकीत नियमित व्याज (Interest Overdue)</td>
+            <td class="num">₹${escapeHtml((n.interestDue || 0).toLocaleString('en-IN'))}</td>
+          </tr>
+          <tr>
+            <td>३. दंडव्याज (Penal Interest)</td>
+            <td class="num">₹${escapeHtml((n.penalInterestDue || 0).toLocaleString('en-IN'))}</td>
+          </tr>
+          <tr>
+            <td>४. नोटीस व टपाल खर्च (Notice Fee)</td>
+            <td class="num">₹${escapeHtml((n.noticeFee || 0).toLocaleString('en-IN'))}</td>
+          </tr>
+          <tr class="total">
+            <td>एकूण मागणी रक्कम (Total Demand)</td>
+            <td class="num">₹${escapeHtml(totalFmt)}</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <p class="warn">
+        तरी ही नोटीस मिळाल्यापासून दि. <strong>${escapeHtml(formatNoticeDateDmy(n.dueDate))}</strong> पर्यंत वरील एकूण रक्कम ₹${escapeHtml(totalFmt)} पुढील चालू व्याजासह संस्थेत भरून पावती घ्यावी.
+      </p>
+      <p>
+        मुदतीत रक्कम न भरल्यास, महाराष्ट्र सहकारी संस्था अधिनियम १९६० चे <strong>${escapeHtml(lawClause)}</strong>, तसेच नियम १०७ अन्वये स्थावर/जंगम मालमत्ता जप्ती व लिलाव कारवाई करण्यात येईल, याची नोंद घ्यावी.
+      </p>
+    </div>
+
+    <div class="footer">
+      <div>
+        <div>टपाल पोहोच / RPAD: ${escapeHtml(n.postalTrackingNo || 'हातोहात / स्पीड पोस्ट')}</div>
+        <div class="footer-note">स्थिती: ${escapeHtml(postalStatusLabel)}</div>
+      </div>
+      <div class="sig">
+        <div>आपला नम्र,</div>
+        <div class="sig-space"></div>
+        <div>शाखा व्यवस्थापक / मुख्य कार्यकारी अधिकारी</div>
+        <div>${escapeHtml(sansthaName)}</div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>`;
+
+    win.document.open();
+    win.document.write(html);
+    win.document.close();
+    win.focus();
+  };
+
   const handleDownloadPdf = async () => {
     if (!printModalRef.current || !printNotice) return;
     setDownloadingPdf(true);
@@ -565,21 +855,8 @@ export default function Sec101NoticeMaster({
             </div>
           </div>
         ) : (
-          <div className="bg-white px-3 py-2 rounded-sm border border-gray-200 border-t-2 border-t-primary shadow-xs flex flex-wrap items-center justify-between gap-2.5 print:hidden">
+          <div className="bg-white px-3 py-1.5 rounded-sm border border-gray-200 border-t-2 border-t-primary shadow-xs flex flex-wrap items-center justify-between gap-2 print:hidden">
             <div className="flex items-center gap-2">
-              <label className="text-xs font-bold text-gray-700">शाखा (Branch):</label>
-              <select
-                value={selectedBranchId}
-                disabled={!isHo}
-                onChange={(e) => setSelectedBranchId(Number(e.target.value))}
-                className="border border-gray-300 rounded-sm px-2.5 py-1 text-xs font-semibold text-gray-800 bg-white focus:border-primary focus:ring-1 focus:ring-primary outline-none disabled:bg-gray-100"
-              >
-                {branches.map((b) => (
-                  <option key={b.branchID} value={b.branchID}>
-                    {b.branchName} ({b.branchCode})
-                  </option>
-                ))}
-              </select>
               <button
                 type="button"
                 onClick={fetchData}
@@ -588,8 +865,8 @@ export default function Sec101NoticeMaster({
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               </button>
-              <span className="text-[11px] text-gray-600 font-medium hidden sm:inline pl-1">
-                पात्र खाती: <strong className="text-primary">{loans.length}</strong> | नोटिसा: <strong className="text-primary">{notices.length}</strong>
+              <span className="text-[11px] text-gray-700 font-semibold">
+                पात्र खाती: <strong className="text-primary">{loans.length}</strong> • नोटिसा: <strong className="text-primary">{notices.length}</strong>
               </span>
             </div>
 
@@ -659,9 +936,9 @@ export default function Sec101NoticeMaster({
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
             {/* Left: Borrower Loan Selector */}
             <div className="lg:col-span-5 bg-white p-3.5 rounded-sm border border-gray-200 border-t-2 border-t-primary shadow-xs space-y-2.5">
-              <h2 className="text-xs font-bold text-primary border-l-4 border-primary pl-2 flex items-center gap-1.5 border-b border-gray-100 pb-2">
-                <AlertTriangle className="w-4 h-4 text-amber-600" />
-                थकबाकीदार कर्ज खाती (Customer-First Selection)
+              <h2 className="text-xs font-bold text-primary border-l-4 border-primary pl-2 flex items-center gap-1.5 border-b border-gray-100 pb-1.5">
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
+                थकबाकीदार कर्ज खाती
               </h2>
 
               <SearchableSelect
@@ -696,89 +973,37 @@ export default function Sec101NoticeMaster({
                       <div
                         key={loan.loanAccountID}
                         onClick={() => handleSelectLoan(loan.loanAccountID)}
-                        className={`p-2.5 rounded-sm border cursor-pointer transition space-y-2 ${
+                        className={`px-2.5 py-2 rounded-sm border cursor-pointer transition space-y-1 ${
                           isSelected ? 'border-primary bg-primary/10 shadow-xs ring-1 ring-primary/20' : 'border-gray-200 hover:border-primary/40 bg-white'
                         }`}
                       >
-                        {/* Header Row: Name + CIF + Badges + Total Recoverable */}
-                        <div className="flex justify-between items-start gap-2">
-                          <div className="min-w-0">
-                            <div className="font-black text-xs text-gray-900 flex flex-wrap items-center gap-1.5">
-                              <span className="truncate">{loan.customerName || loan.memberName}</span>
-                              {loan.isNpa && (
-                                <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-rose-100 text-rose-800 border border-rose-200">
-                                  {loan.npaCategory || 'NPA'}
-                                </span>
-                              )}
-                              {loan.hasActiveCase && (
-                                <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-orange-100 text-[#7C2418] border border-amber-200">
-                                  दावा: {loan.activeCaseNumber}
-                                </span>
-                              )}
-                            </div>
-                            <div className="text-[10px] text-gray-600 font-mono mt-0.5">
-                              खाते: <strong className="text-gray-900">{loan.loanAccountNo}</strong> | CIF: {loan.cifNo || loan.memberCode || '-'}
-                              {loan.legacyCustomerNo ? ` (${loan.legacyCustomerNo})` : ''}
-                            </div>
+                        <div className="flex justify-between items-center gap-2">
+                          <div className="min-w-0 flex items-center gap-1.5 flex-wrap">
+                            <span className="font-bold text-xs text-gray-900 truncate">{loan.customerName || loan.memberName}</span>
+                            {loan.isNpa && (
+                              <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-rose-100 text-rose-800 border border-rose-200">
+                                {loan.npaCategory || 'NPA'}
+                              </span>
+                            )}
+                            {loan.hasActiveCase && (
+                              <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-orange-100 text-[#7C2418] border border-amber-200">
+                                दावा: {loan.activeCaseNumber}
+                              </span>
+                            )}
                           </div>
-                          <div className="text-right shrink-0">
-                            <span className="text-[11px] font-black text-rose-700 bg-rose-100 px-2 py-0.5 rounded inline-block">
-                              ₹{(loan.totalOutstandingWithAccrued ?? loan.totalOutstanding ?? 0).toLocaleString('en-IN')}
-                            </span>
-                            <div className="text-[9px] text-gray-500 font-medium mt-0.5">एकूण वसुलीपात्र</div>
-                          </div>
+                          <span className="text-[11px] font-black text-rose-700 bg-rose-50 border border-rose-200 px-1.5 py-0.5 rounded shrink-0">
+                            ₹{(loan.totalOutstandingWithAccrued ?? loan.totalOutstanding ?? 0).toLocaleString('en-IN')}
+                          </span>
                         </div>
-
-                        {/* Loan Terms Strip */}
-                        <div className="grid grid-cols-3 gap-1.5 bg-slate-50/90 border border-slate-200/80 rounded-lg p-1.5 text-[10px]">
-                          <div>
-                            <div className="text-gray-500">योजना / दर</div>
-                            <div className="font-bold text-slate-900 truncate" title={loan.loanScheme}>
-                              {loan.loanScheme} ({loan.interestRate || 0}%{loan.penalRate ? ` + ${loan.penalRate}%` : ''})
-                            </div>
-                          </div>
-                          <div>
-                            <div className="text-gray-500">मंजूर / वाटप</div>
-                            <div className="font-bold text-slate-900">
-                              ₹{Number(loan.sanctionedAmount || 0).toLocaleString('en-IN')} • {fmtDmy(loan.loanDisbursementDate || loan.openingDate)}
-                            </div>
-                          </div>
-                          <div>
-                            <div className="text-gray-500">हप्ता / मुदतपूर्ती</div>
-                            <div className="font-bold text-slate-900">
-                              ₹{Number(loan.installmentAmount || 0).toLocaleString('en-IN')} • {fmtDmy(loan.maturityDate)}
-                            </div>
-                          </div>
-                        </div>
-
-                        {/* Overdue Dues Breakdown */}
-                        <div className="grid grid-cols-4 gap-1.5 text-[10px] pt-0.5">
-                          <div className="bg-white border border-gray-200 rounded px-1.5 py-1">
-                            <div className="text-[9px] text-gray-500">मुद्दल बाकी</div>
-                            <div className="font-bold text-gray-900">₹{(loan.principalBalance || 0).toLocaleString('en-IN')}</div>
-                          </div>
-                          <div className="bg-amber-50/70 border border-amber-200 rounded px-1.5 py-1">
-                            <div className="text-[9px] text-amber-800">नियमित व्याज</div>
-                            <div className="font-bold text-amber-950">₹{regInt.toLocaleString('en-IN')}</div>
-                          </div>
-                          <div className="bg-rose-50/70 border border-rose-200 rounded px-1.5 py-1">
-                            <div className="text-[9px] text-rose-800">दंडव्याज</div>
-                            <div className="font-bold text-rose-950">₹{penInt.toLocaleString('en-IN')}</div>
-                          </div>
-                          <div className="bg-slate-50 border border-slate-200 rounded px-1.5 py-1">
-                            <div className="text-[9px] text-slate-600">थकीत हप्ते / दिवस</div>
-                            <div className="font-bold text-slate-900">
-                              {(loan.totalInstallments || 0) > 0
-                                ? `${loan.overdueInstallmentsCount || 0}/${loan.totalInstallments} (${loan.overdueDays || 0} दि.)`
-                                : ((loan.overdueDays || 0) > 0 ? `मुदतबाह्य (${loan.overdueDays} दि.)` : 'एकरकमी / बुलेट')}
-                            </div>
-                          </div>
-                        </div>
-
-                        {/* Footer */}
-                        <div className="text-[10px] text-gray-600 flex flex-wrap justify-between items-center gap-1 pt-0.5 border-t border-gray-100">
-                          <span>शेवटचा भरणा: <strong>{fmtDmy(loan.lastInstallmentPaidDate)}</strong></span>
-                          <span>नोटिसा: <strong>{loan.noticesCount || 0}</strong>{(loan.netUnpaidLegalExpenses || 0) > 0 ? ` | खर्च: ₹${loan.netUnpaidLegalExpenses?.toLocaleString('en-IN')}` : ''}</span>
+                        <div className="flex flex-wrap justify-between items-center gap-x-2 gap-y-0.5 text-[10px] text-gray-600">
+                          <span className="font-mono">
+                            <strong className="text-gray-800">{loan.loanAccountNo}</strong> • {loan.loanScheme}
+                          </span>
+                          <span>
+                            मुद्दल: <strong>₹{(loan.principalBalance || 0).toLocaleString('en-IN')}</strong>
+                            {' '}• व्याज: <strong>₹{(regInt + penInt).toLocaleString('en-IN')}</strong>
+                            {' '}• नोटिसा: <strong>{loan.noticesCount || 0}</strong>
+                          </span>
                         </div>
                       </div>
                     );
@@ -792,7 +1017,7 @@ export default function Sec101NoticeMaster({
               <div className="flex flex-wrap justify-between items-center gap-2 border-b border-gray-100 pb-2">
                 <h2 className="text-xs font-bold text-primary border-l-4 border-primary pl-2 flex items-center gap-1.5">
                   <FileText className="w-4 h-4 text-primary" />
-                  नोटीस तपशील व मागणी पत्र (Notice Preparation)
+                  नोटीस तपशील व मागणी पत्र
                 </h2>
                 <div className="flex items-center gap-1.5">
                   <label className="text-[10px] font-bold text-gray-600">कायदा कलम:</label>
@@ -1170,8 +1395,10 @@ export default function Sec101NoticeMaster({
                                 <Truck className="w-3 h-3" /> पोहोच
                               </button>
                               <button
-                                onClick={() => setPrintNotice(n)}
-                                className="bg-gray-100 hover:bg-gray-200 text-gray-800 px-2 py-1 rounded text-[10px] font-bold inline-flex items-center gap-1 border border-gray-300"
+                                type="button"
+                                onClick={() => openNoticeInNewTab(n)}
+                                className="bg-amber-500 hover:bg-amber-600 text-white px-2.5 py-1 rounded text-[10px] font-bold inline-flex items-center gap-1 border border-amber-600 shadow-xs"
+                                title="नोटीस नवीन टॅबमध्ये पहा / प्रिंट करा"
                               >
                                 <Printer className="w-3 h-3" /> प्रिंट
                               </button>
@@ -1369,6 +1596,13 @@ export default function Sec101NoticeMaster({
 
             {/* Print Action Buttons */}
             <div className="flex justify-end gap-3 p-4 border-t bg-slate-50 rounded-b-2xl print:hidden">
+              <button
+                type="button"
+                onClick={() => openNoticeInNewTab(printNotice)}
+                className="bg-amber-500 hover:bg-amber-600 text-white px-4 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 shadow-sm"
+              >
+                <Printer className="w-4 h-4" /> नवीन टॅबमध्ये उघडा ↗
+              </button>
               <button
                 onClick={handleDownloadPdf}
                 disabled={downloadingPdf}

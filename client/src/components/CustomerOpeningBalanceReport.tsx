@@ -62,7 +62,7 @@ const fmtCurrency = (n: number | null | undefined) => {
   });
 };
 
-export default function CustomerOpeningBalanceReport() {
+export default function CustomerOpeningBalanceReport({ onClose }: { onClose?: () => void } = {}) {
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
@@ -553,6 +553,7 @@ export default function CustomerOpeningBalanceReport() {
 
   return (
     <CbsReportLayout
+      onClose={onClose}
       defaultPaperSize={paperSize}
       allowPaperSizeToggle={true}
       reportTitle="खातेदार बाकी रिपोर्ट (लेजर खाते प्रमाणे)"

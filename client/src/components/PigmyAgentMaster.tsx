@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import { 
   UserPlus, 
   Edit3, 
@@ -69,7 +70,7 @@ interface DeleteDependencyInfo {
   message: string;
 }
 
-export default function PigmyAgentMaster() {
+export default function PigmyAgentMaster({ onClose }: { onClose?: () => void } = {}) {
   const businessDateStr = useBusinessDate();
   const [agents, setAgents] = useState<PigmyAgent[]>([]);
   const [branches, setBranches] = useState<Branch[]>([]);
@@ -560,6 +561,7 @@ export default function PigmyAgentMaster() {
             </div>
           </div>
 
+          <div className="flex items-center gap-2">
           <button 
             onClick={fetchAgents}
             disabled={loading}
@@ -568,6 +570,8 @@ export default function PigmyAgentMaster() {
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             <span>रिफ्रेश करा</span>
           </button>
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="dark" />}
+          </div>
         </div>
 
         <div className="p-3.5">

@@ -18,15 +18,17 @@ import {
 } from 'lucide-react';
 import CbsDateInput from './common/CbsDateInput';
 import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 
 const fmt = (n: number) => '₹ ' + (Number(n) || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 interface CashDenominationProps {
   onNavigate?: (tab: string, params?: any) => void;
   initialCashierId?: number;
+  onClose?: () => void;
 }
 
-export default function CashDenominationEntry({ onNavigate, initialCashierId }: CashDenominationProps) {
+export default function CashDenominationEntry({ onNavigate, initialCashierId, onClose }: CashDenominationProps) {
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
@@ -303,6 +305,8 @@ export default function CashDenominationEntry({ onNavigate, initialCashierId }: 
               <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
               <span>रिफ्रेश</span>
             </button>
+
+            {onClose && <CbsFormCloseButton onClose={onClose} variant="dark" />}
           </div>
         </div>
 

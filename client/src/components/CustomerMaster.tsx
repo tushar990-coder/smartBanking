@@ -11,6 +11,7 @@ import { useAuth, useBusinessDate } from '../context/AuthContext';
 import { getBusinessDateStr } from '../utils/businessDateUtils';
 import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
 import { invalidateApiCache } from '../utils/apiCache';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import { transliterateMarathi } from '../utils/transliterateMarathi';
 import { isValidAadhaar, isValidPAN, maskAadhaar } from '../utils/kycValidation';
 import CustomerBulkEntry from './CustomerBulkEntry';
@@ -82,7 +83,13 @@ interface Branch {
   branchName: string;
 }
 
-export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: string) => void }) {
+export default function CustomerMaster({
+  onNavigate,
+  onClose,
+}: {
+  onNavigate?: (tab: string) => void;
+  onClose?: () => void;
+}) {
   const { user } = useAuth();
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [branches, setBranches] = useState<Branch[]>([]);
@@ -1494,6 +1501,10 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
               <Layers className="w-3.5 h-3.5 text-amber-100" />
               <span>खातेदार यादी ({totalCustomersCount})</span>
             </button>
+
+            {(onClose || onNavigate) && (
+              <CbsFormCloseButton onClose={onClose} onNavigate={onNavigate} variant="light" />
+            )}
           </div>
         </div>
 

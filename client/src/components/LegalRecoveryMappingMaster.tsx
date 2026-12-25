@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
-import { Scale, Save, CheckCircle, AlertCircle, RefreshCw, ShieldCheck } from 'lucide-react';
+import { Scale, Save, CheckCircle, AlertCircle, RefreshCw, Sparkles, X } from 'lucide-react';
 import SearchableSelect from './SearchableSelect';
 import { useAuth } from '../context/AuthContext';
 import { isHeadOfficeUser, getLockedBranchId, resolveWriteBranchId } from '../utils/branchAccess';
@@ -103,7 +103,7 @@ const TRANSACTION_TYPES: { key: string; label: string; defaultDr: string; defaul
   },
   {
     key: 'BORROWER_SURPLUS_PAYABLE',
-    label: '९. नियम १०७ लिलाव अतिरिक्त रक्कम देय (Borrower Surplus Payable)',
+    label: '११. नियम १०७ लिलाव अतिरिक्त रक्कम देय (Borrower Surplus Payable)',
     defaultDr: 'रोख / बँक खाते (Cash/Bank)',
     defaultCr: 'कर्जदार अतिरिक्त लिलाव देय खाते (Payable)',
     desc: 'लिलाव विक्रीतून सर्व कर्ज व खर्च वजा करून उरणारी रक्कम ठेवण्यासाठी दायित्व खाते'
@@ -134,6 +134,33 @@ export default function LegalRecoveryMappingMaster({ branchId: propBranchId, emb
   const [loading, setLoading] = useState<boolean>(true);
   const [saving, setSaving] = useState<boolean>(false);
   const [message, setMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
+  const [showAutoSetupModal, setShowAutoSetupModal] = useState<boolean>(false);
+  const [autoPreviewLoading, setAutoPreviewLoading] = useState<boolean>(false);
+  const [autoApplying, setAutoApplying] = useState<boolean>(false);
+  const [createMissingLedgers, setCreateMissingLedgers] = useState<boolean>(true);
+  const [autoPreview, setAutoPreview] = useState<{
+    branchId: number | null;
+    alreadyMappedCount: number;
+    existingMatchedCount: number;
+    newLedgersToCreateCount: number;
+    newLedgersSummary: Array<{
+      blueprintKey: string;
+      ledgerName: string;
+      ledgerNameEnglish?: string;
+      groupName: string;
+      natureOfGroup: string;
+      openingBalanceType: string;
+    }>;
+    rows: Array<{
+      transactionType: string;
+      label: string;
+      mappingStatus: 'AlreadyMapped' | 'ReadyExisting' | 'NeedsCreate';
+      existingMappingId?: number | null;
+      isInheritedGlobal: boolean;
+      debit: { status: string; ledgerName: string; groupName: string; natureOfGroup: string; isCashLedger: boolean };
+      credit: { status: string; ledgerName: string; groupName: string; natureOfGroup: string; isCashLedger: boolean };
+    }>;
+  } | null>(null);
 
   useEffect(() => {
     if (!isHo && lockedBranchId) {
@@ -270,6 +297,93 @@ export default function LegalRecoveryMappingMaster({ branchId: propBranchId, emb
     }
   };
 
+  const openAutoSetupPreview = async () => {
+    if (!canEditMapping) {
+      setMessage({ text: 'अधिकृत ब्रांच मॅनेजर किंवा अ‍ॅडमिन यांनाच लेजर ऑटो-सेटअप करण्याची परवानगी आहे.', type: 'error' });
+      return;
+    }
+    setAutoPreviewLoading(true);
+    setMessage(null);
+    setShowAutoSetupModal(true);
+    setAutoPreview(null);
+    try {
+      const targetBranchId = selectedBranchKey === 'global' ? null : Number(selectedBranchKey);
+      const url = targetBranchId
+        ? `/api/LegalRecoveryMapping/auto-setup-preview?branchId=${targetBranchId}`
+        : '/api/LegalRecoveryMapping/auto-setup-preview';
+      const res = await axios.get(url);
+      setAutoPreview(res.data);
+    } catch (e: any) {
+      console.error(e);
+      setShowAutoSetupModal(false);
+      setMessage({
+        text: 'ऑटो-सेटअप प्रिव्ह्यू लोड करताना त्रुटी आली: ' + (e.response?.data?.message || e.message),
+        type: 'error'
+      });
+    } finally {
+      setAutoPreviewLoading(false);
+    }
+  };
+
+  const handleApplyAutoSetup = async () => {
+    if (!canEditMapping || !autoPreview) return;
+    setAutoApplying(true);
+    setMessage(null);
+    try {
+      const targetBranchId = selectedBranchKey === 'global' ? null : Number(selectedBranchKey);
+      const res = await axios.post('/api/LegalRecoveryMapping/auto-setup-apply', {
+        branchId: targetBranchId,
+        createMissingLedgers
+      });
+      setShowAutoSetupModal(false);
+      setAutoPreview(null);
+      await fetchInitialData();
+      await loadMappingsForBranch(selectedBranchKey);
+      if (onDataChanged) onDataChanged();
+      setMessage({
+        text: res.data?.message || 'ऑटो-मॅपिंग व गहाळ लेजर्स यशस्वीरीत्या पूर्ण झाले!',
+        type: 'success'
+      });
+    } catch (e: any) {
+      console.error(e);
+      setMessage({
+        text: 'ऑटो-सेटअप लागू करताना त्रुटी आली: ' + (e.response?.data?.message || e.message),
+        type: 'error'
+      });
+    } finally {
+      setAutoApplying(false);
+    }
+  };
+
+  const renderSideBadge = (side: { status: string; ledgerName: string; groupName: string }) => {
+    const badgeClass =
+      side.status === 'AlreadyMapped'
+        ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+        : side.status === 'ExistingMatched'
+          ? 'bg-blue-100 text-blue-800 border-blue-300'
+          : 'bg-amber-100 text-amber-900 border-amber-300';
+    const badgeText =
+      side.status === 'AlreadyMapped'
+        ? '✓ जतन'
+        : side.status === 'ExistingMatched'
+          ? '🔗 विद्यमान'
+          : '➕ नवीन';
+
+    return (
+      <div className="space-y-0.5">
+        <div className="flex items-center gap-1 flex-wrap">
+          <span className={`text-[9.5px] font-bold px-1.5 py-0.5 rounded border whitespace-nowrap ${badgeClass}`}>
+            {badgeText}
+          </span>
+          <span className="font-semibold text-gray-800 text-[11px]">{side.ledgerName}</span>
+        </div>
+        {side.groupName && (
+          <div className="text-[10px] text-gray-500">ग्रुप: {side.groupName}</div>
+        )}
+      </div>
+    );
+  };
+
   const ledgerOptions = ledgers.map((l) => ({
     value: l.ledgerID,
     label: `${l.ledgerName} (${l.accountType || 'General'})`
@@ -289,57 +403,77 @@ export default function LegalRecoveryMappingMaster({ branchId: propBranchId, emb
               सहकार कायदा कलम १०१ व ९१ कोर्ट फी, वकिली फी, नोटीस फी व लिलाव खर्चासाठी संस्थेचे डायनॅमिक लेजर्स मॅप करा. (Zero Hardcoding)
             </p>
           </div>
-          <button
-            type="button"
-            onClick={handleSaveAll}
-            disabled={saving || !canEditMapping || loading}
-            className="flex items-center gap-1.5 bg-primary hover:opacity-95 text-white px-4 py-1.5 rounded-sm font-bold text-xs shadow-xs transition disabled:opacity-50"
-          >
-            {saving ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-            सर्व मॅपिंग सेव्ह करा (Save All)
-          </button>
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={openAutoSetupPreview}
+              disabled={saving || !canEditMapping || loading || autoPreviewLoading}
+              className="flex items-center gap-1.5 bg-amber-500 hover:bg-amber-600 text-white px-3.5 py-1.5 rounded-sm font-bold text-xs shadow-xs transition disabled:opacity-50"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              ऑटो-मॅप / लेजर तयार करा
+            </button>
+            <button
+              type="button"
+              onClick={handleSaveAll}
+              disabled={saving || !canEditMapping || loading}
+              className="flex items-center gap-1.5 bg-primary hover:opacity-95 text-white px-4 py-1.5 rounded-sm font-bold text-xs shadow-xs transition disabled:opacity-50"
+            >
+              {saving ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+              सर्व मॅपिंग सेव्ह करा (Save All)
+            </button>
+          </div>
         </div>
       ) : (
         <div className="bg-white px-3 py-2 rounded-sm border border-gray-200 border-t-2 border-t-primary shadow-xs flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-center gap-2">
-            <label className="text-xs font-bold text-gray-700">शाखा निवडा (Select Branch):</label>
-            <select
-              value={selectedBranchKey}
-              disabled={!isHo}
-              onChange={(e) => setSelectedBranchKey(e.target.value)}
-              className="border border-gray-300 rounded-sm px-2.5 py-1 text-xs font-semibold text-gray-800 bg-white focus:border-primary focus:ring-1 focus:ring-primary outline-none disabled:bg-gray-100"
-            >
-              {isHo && <option value="global">सर्व शाखांसाठी डीफॉल्ट (Global Default)</option>}
-              {branches.map((b) => (
-                <option key={b.branchID} value={String(b.branchID)}>
-                  {b.branchName} ({b.branchCode})
-                </option>
-              ))}
-            </select>
-            <span className="text-[11px] text-gray-500 font-medium hidden sm:inline">
-              एकूण {TRANSACTION_TYPES.length} लेजर मॅपिंग
-            </span>
+            {isHo ? (
+              <div className="flex bg-slate-100 p-0.5 rounded-sm border border-gray-200">
+                <button
+                  type="button"
+                  onClick={() => setSelectedBranchKey(String(propBranchId || resolveWriteBranchId(user, globalBranchId) || 1))}
+                  className={`px-2.5 py-1 rounded-sm text-[11px] font-bold transition ${
+                    selectedBranchKey !== 'global' ? 'bg-primary text-white shadow-xs' : 'text-gray-700 hover:text-primary'
+                  }`}
+                >
+                  सध्याची शाखा
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedBranchKey('global')}
+                  className={`px-2.5 py-1 rounded-sm text-[11px] font-bold transition ${
+                    selectedBranchKey === 'global' ? 'bg-primary text-white shadow-xs' : 'text-gray-700 hover:text-primary'
+                  }`}
+                >
+                  सर्व शाखा डीफॉल्ट
+                </button>
+              </div>
+            ) : (
+              <span className="text-xs font-bold text-gray-700">एकूण {TRANSACTION_TYPES.length} लेजर मॅपिंग</span>
+            )}
           </div>
-          <button
-            type="button"
-            onClick={handleSaveAll}
-            disabled={saving || !canEditMapping || loading}
-            className="flex items-center gap-1.5 bg-primary hover:opacity-95 text-white px-3.5 py-1 rounded-sm font-bold text-xs shadow-xs transition disabled:opacity-50"
-          >
-            {saving ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-            सर्व मॅपिंग सेव्ह करा (Save All)
-          </button>
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={openAutoSetupPreview}
+              disabled={saving || !canEditMapping || loading || autoPreviewLoading}
+              className="flex items-center gap-1.5 bg-amber-500 hover:bg-amber-600 text-white px-3 py-1 rounded-sm font-bold text-xs shadow-xs transition disabled:opacity-50"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              ऑटो-मॅप / लेजर तयार करा
+            </button>
+            <button
+              type="button"
+              onClick={handleSaveAll}
+              disabled={saving || !canEditMapping || loading}
+              className="flex items-center gap-1.5 bg-primary hover:opacity-95 text-white px-3.5 py-1 rounded-sm font-bold text-xs shadow-xs transition disabled:opacity-50"
+            >
+              {saving ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+              सर्व मॅपिंग सेव्ह करा (Save All)
+            </button>
+          </div>
         </div>
       )}
-
-      {/* Info Alert */}
-      <div className="bg-primary/5 border border-primary/20 rounded-sm p-2.5 flex items-start gap-2.5 text-slate-800 text-xs">
-        <ShieldCheck className="w-4 h-4 text-primary flex-shrink-0 mt-0.5" />
-        <div>
-          <span className="font-bold text-primary">डायनॅमिक लेजर रचना माहिती: </span>
-          येथे मॅप केलेले लेजर्स कोर्ट फी, वकील फी, नोटीस फी व नियम १०७ लिलाव वसुलीसाठी <strong>व्हाउचर (Auto-Voucher)</strong> तयार करण्याकरिता वापरले जातील. (Zero Hardcoding Principle)
-        </div>
-      </div>
 
       {/* Branch Selector (Standalone mode) */}
       {!embedded && (
@@ -457,6 +591,134 @@ export default function LegalRecoveryMappingMaster({ branchId: propBranchId, emb
           </button>
         </div>
       </div>
+
+      {/* Auto-Setup Preview Modal */}
+      {showAutoSetupModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-[1px] p-3">
+          <div className="bg-white rounded-md shadow-2xl border border-gray-200 w-full max-w-5xl max-h-[90vh] flex flex-col overflow-hidden">
+            <div className="px-4 py-2.5 bg-primary text-white flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-amber-300" />
+                <div>
+                  <h3 className="text-sm font-bold">कायदेशीर वसुली लेजर ऑटो-सेटअप प्रिव्ह्यू (Dry-Run)</h3>
+                  <p className="text-[10px] text-white/80">
+                    आधीच सेव्ह केलेल्या मॅपिंगला बदल न करता विद्यमान खाती शोधून व गहाळ खाती योग्य ग्रुपखाली तयार करून मॅप केली जातील.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => !autoApplying && setShowAutoSetupModal(false)}
+                className="p-1 rounded hover:bg-white/15"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {autoPreviewLoading ? (
+              <div className="p-10 text-center text-gray-600 flex flex-col items-center gap-2">
+                <RefreshCw className="w-6 h-6 animate-spin text-primary" />
+                <span className="text-xs font-semibold">संस्थेची विद्यमान खाती व अकाउंट ग्रुप्स तपासले जात आहेत...</span>
+              </div>
+            ) : autoPreview ? (
+              <>
+                <div className="px-4 py-2 bg-slate-50 border-b border-gray-200 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="px-2.5 py-1 rounded bg-emerald-50 border border-emerald-300 text-emerald-800 font-bold text-[11px]">
+                      🟢 आधीच सेव्ह: {autoPreview.alreadyMappedCount}
+                    </span>
+                    <span className="px-2.5 py-1 rounded bg-blue-50 border border-blue-300 text-blue-800 font-bold text-[11px]">
+                      🔵 विद्यमान सापडले: {autoPreview.existingMatchedCount}
+                    </span>
+                    <span className="px-2.5 py-1 rounded bg-amber-50 border border-amber-300 text-amber-900 font-bold text-[11px]">
+                      🟠 नवीन लेजर तयार होतील: {autoPreview.newLedgersToCreateCount}
+                    </span>
+                  </div>
+                  <label className="flex items-center gap-1.5 text-xs font-semibold text-gray-800 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={createMissingLedgers}
+                      onChange={(e) => setCreateMissingLedgers(e.target.checked)}
+                      className="rounded border-gray-300 text-primary focus:ring-primary"
+                    />
+                    गहाळ लेजर्स योग्य ग्रुपखाली आपोआप तयार करा
+                  </label>
+                </div>
+
+                <div className="flex-1 overflow-y-auto">
+                  <table className="w-full text-[11px] border-collapse">
+                    <thead className="bg-gray-100 sticky top-0 border-b border-gray-300 text-gray-700 z-10">
+                      <tr>
+                        <th className="px-3 py-2 text-left font-bold border-r border-gray-200">कायदेशीर व्यवहार</th>
+                        <th className="px-3 py-2 text-left font-bold border-r border-gray-200">नावे खाते (Debit Ledger)</th>
+                        <th className="px-3 py-2 text-left font-bold">जमा खाते (Credit Ledger)</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-200">
+                      {autoPreview.rows.map((row) => (
+                        <tr
+                          key={row.transactionType}
+                          className={
+                            row.mappingStatus === 'AlreadyMapped'
+                              ? 'bg-emerald-50/30'
+                              : row.mappingStatus === 'ReadyExisting'
+                                ? 'bg-blue-50/25'
+                                : 'bg-amber-50/30'
+                          }
+                        >
+                          <td className="px-3 py-2 border-r border-gray-200 align-top font-bold text-gray-800">
+                            <div>{row.label}</div>
+                            {row.isInheritedGlobal && (
+                              <span className="inline-block mt-0.5 text-[9.5px] font-bold bg-amber-100 text-amber-800 px-1.5 py-0.2 rounded">
+                                सध्या Global Default लागू (शाखा मॅपिंग सेव्ह होईल)
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2 border-r border-gray-200 align-top">
+                            {renderSideBadge(row.debit)}
+                          </td>
+                          <td className="px-3 py-2 align-top">
+                            {renderSideBadge(row.credit)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {createMissingLedgers && autoPreview.newLedgersSummary.length > 0 && (
+                  <div className="px-4 py-2 bg-amber-50 border-t border-amber-200 text-[10.5px] text-amber-950">
+                    <span className="font-bold">तयार होणारी नवीन खाती ({autoPreview.newLedgersSummary.length}): </span>
+                    {autoPreview.newLedgersSummary.map((nl) => `${nl.ledgerName} (${nl.groupName})`).join(' • ')}
+                  </div>
+                )}
+
+                <div className="px-4 py-2.5 bg-slate-50 border-t border-gray-200 flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={autoApplying}
+                    onClick={() => setShowAutoSetupModal(false)}
+                    className="px-3.5 py-1.5 rounded-sm border border-gray-300 bg-white hover:bg-gray-100 text-gray-700 text-xs font-bold"
+                  >
+                    रद्द करा
+                  </button>
+                  <button
+                    type="button"
+                    disabled={autoApplying || (autoPreview.alreadyMappedCount === autoPreview.rows.length)}
+                    onClick={handleApplyAutoSetup}
+                    className="flex items-center gap-1.5 px-4 py-1.5 rounded-sm bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs disabled:opacity-50"
+                  >
+                    {autoApplying ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                    {createMissingLedgers
+                      ? 'लागू करा व गहाळ लेजर्स तयार करा'
+                      : 'फक्त विद्यमान खाती मॅप करा'}
+                  </button>
+                </div>
+              </>
+            ) : null}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

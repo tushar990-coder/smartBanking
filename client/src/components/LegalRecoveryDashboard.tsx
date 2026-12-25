@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import axios from 'axios';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import { 
   Scale, 
   ShieldAlert, 
@@ -46,7 +47,7 @@ interface DashboardStats {
   upcomingHearingsNext15Days: number;
 }
 
-export default function LegalRecoveryDashboard({ initialSubTab = 'overview' }: LegalRecoveryDashboardProps) {
+export default function LegalRecoveryDashboard({ initialSubTab = 'overview', onClose }: LegalRecoveryDashboardProps & { onClose?: () => void }) {
   const { user, globalBranchId } = useAuth();
   const isHo = isHeadOfficeUser(user);
 
@@ -98,71 +99,71 @@ export default function LegalRecoveryDashboard({ initialSubTab = 'overview' }: L
   const effectiveBranch = getEffectiveBranchId(user, globalBranchId, selectedBranchId);
   const writeBranchId = resolveWriteBranchId(user, selectedBranchId);
 
-  // Dashboard Sub-Module Navigation Tabs
+  // Ordered workflow tabs (plain Marathi labels + live count badges)
   const recoveryActionButtons = [
     {
       id: 'overview',
-      titleMr: 'मुख्य डॅशबोर्ड',
-      titleEn: 'OVERVIEW',
+      titleMr: 'डॅशबोर्ड',
       icon: LayoutDashboard,
       tab: 'overview' as const,
-      desc: 'केस स्थिती व सुनावणी अलर्ट'
-    },
-    {
-      id: 'tracker',
-      titleMr: 'ग्राहक १०१/९१ ट्रॅकर',
-      titleEn: 'CUSTOMER TRACKER',
-      icon: UserCheck,
-      tab: 'tracker' as const,
-      desc: 'ग्राहकनिहाय संपूर्ण केस प्रगती'
+      count: undefined as number | undefined,
+      alertDot: false
     },
     {
       id: 'notices',
-      titleMr: '३-टप्प्यांच्या नोटिसा',
-      titleEn: 'DEMAND NOTICES',
+      titleMr: '१. नोटिसा',
       icon: ShieldAlert,
       tab: 'notices' as const,
-      desc: '१ली, २री व कलम १०१ अंतिम नोटीस'
+      count: stats?.totalNoticesIssued,
+      alertDot: false
     },
     {
       id: 'filing',
-      titleMr: 'दावा अर्ज व Form M',
-      titleEn: 'CASE FILING',
+      titleMr: '२. दावा व Form M',
       icon: FileText,
       tab: 'filing' as const,
-      desc: 'दावा दाखल व थकबाकी तक्ता'
+      count: stats?.filedCases,
+      alertDot: false
     },
     {
       id: 'hearings',
-      titleMr: 'केस डायरी व सुनावणी',
-      titleEn: 'HEARING DIARY',
+      titleMr: '३. सुनावणी व दाखला',
       icon: Calendar,
       tab: 'hearings' as const,
-      desc: 'सुनावणी हजेरी व दाखला नोंद'
+      count: stats ? (stats.hearingCases || 0) + (stats.certificatesIssued || 0) : undefined,
+      alertDot: Boolean(stats && stats.upcomingHearingsNext15Days > 0)
     },
     {
       id: 'executions',
-      titleMr: 'जप्ती, कपात व लिलाव',
-      titleEn: 'RULE 107 / SEC 49',
+      titleMr: '४. जप्ती व लिलाव',
       icon: Gavel,
       tab: 'executions' as const,
-      desc: 'पगार कपात व मालमत्ता लिलाव'
+      count: stats?.executionCases,
+      alertDot: false
+    },
+    {
+      id: 'tracker',
+      titleMr: 'ग्राहक ट्रॅकर',
+      icon: UserCheck,
+      tab: 'tracker' as const,
+      count: undefined as number | undefined,
+      alertDot: false
     },
     {
       id: 'reports',
-      titleMr: 'अहवाल व खतावणी',
-      titleEn: 'LEGAL REPORTS',
+      titleMr: 'अहवाल',
       icon: FileSpreadsheet,
       tab: 'reports' as const,
-      desc: 'केस रजिस्टर व खर्च खतावणी'
+      count: undefined as number | undefined,
+      alertDot: false
     },
     {
       id: 'mapping',
-      titleMr: 'लेजर मॅपिंग',
-      titleEn: 'COA SETUP',
+      titleMr: 'लेजर सेटअप',
       icon: Settings,
       tab: 'mapping' as const,
-      desc: 'डायनॅमिक लेजर जोडणी'
+      count: undefined as number | undefined,
+      alertDot: false
     }
   ];
 
@@ -212,25 +213,18 @@ export default function LegalRecoveryDashboard({ initialSubTab = 'overview' }: L
 
   return (
     <div className="p-2.5 max-w-full h-full flex flex-col bg-transparent text-[11px] font-sans space-y-2.5">
-      {/* Clean CBS Header & Compact Tab Navigation (Hidden on Print) */}
-      <div className="bg-white rounded-sm shadow-xs border border-gray-200 border-b-2 border-primary p-3 space-y-2.5 print:hidden">
-        <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-2.5">
-          <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-sm bg-primary/10 border border-primary/20 text-primary shrink-0">
-              <Scale className="w-5 h-5" />
-            </div>
-            <div>
-              <h1 className="text-sm lg:text-base font-bold tracking-tight text-primary flex items-center gap-2">
-                सहकार कायदा कलम १०१/९१ कायदेशीर वसुली केंद्र
-              </h1>
-              <p className="text-[11px] text-slate-600 font-medium">
-                महाराष्ट्र सहकारी संस्था अधिनियम १९६० अंतर्गत कायदेशीर वसुली, Form 'M' थकबाकी तक्ता व नियम १०७ अंमलबजावणी
-              </p>
-            </div>
+      {/* Compact Single-Row CBS Header & Numbered Workflow Tabs (Hidden on Print) */}
+      <div className="bg-white rounded-sm shadow-xs border border-gray-200 border-b-2 border-primary px-3 py-2 space-y-2 print:hidden">
+        <div className="flex flex-wrap justify-between items-center gap-2">
+          <div className="flex items-center gap-2">
+            <Scale className="w-4 h-4 text-primary shrink-0" />
+            <h1 className="text-sm font-bold tracking-tight text-primary">
+              कलम १०१/९१ कायदेशीर वसुली केंद्र
+            </h1>
           </div>
 
-          {/* Branch Switcher */}
-          <div className="flex items-center gap-2 self-end lg:self-auto">
+          {/* Single Master Branch Switcher */}
+          <div className="flex items-center gap-1.5">
             <span className="text-[11px] font-bold text-slate-700">शाखा:</span>
             <select
               value={selectedBranchId === 'all' ? 'all' : selectedBranchId}
@@ -239,20 +233,21 @@ export default function LegalRecoveryDashboard({ initialSubTab = 'overview' }: L
                 const val = e.target.value;
                 setSelectedBranchId(val === 'all' ? 'all' : Number(val));
               }}
-              className="bg-white text-slate-800 font-semibold text-xs border border-gray-300 rounded-sm px-2.5 py-1 focus:border-primary focus:ring-1 focus:ring-primary outline-none disabled:bg-gray-100 disabled:text-slate-500"
+              className="bg-white text-slate-800 font-semibold text-xs border border-gray-300 rounded-sm px-2 py-1 focus:border-primary focus:ring-1 focus:ring-primary outline-none disabled:bg-gray-100 disabled:text-slate-500"
             >
-              {isHo && <option value="all">सर्व शाखा (All Branches)</option>}
+              {isHo && <option value="all">सर्व शाखा</option>}
               {branches.map((b) => (
                 <option key={b.branchID} value={b.branchID}>
                   {b.branchName} ({b.branchCode})
                 </option>
               ))}
             </select>
+            {onClose && <CbsFormCloseButton onClose={onClose} variant="light" className="w-7 h-7 rounded-sm" />}
           </div>
         </div>
 
-        {/* Sub-Module Navigation Tabs */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-1.5 pt-2.5 border-t border-gray-200">
+        {/* Slim Numbered Tab Bar */}
+        <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-gray-100">
           {recoveryActionButtons.map((btn) => {
             const IconComponent = btn.icon;
             const isActive = activeSubTab === btn.tab;
@@ -261,19 +256,26 @@ export default function LegalRecoveryDashboard({ initialSubTab = 'overview' }: L
                 key={btn.id}
                 type="button"
                 onClick={() => setActiveSubTab(btn.tab)}
-                className={`flex items-center gap-2 px-2.5 py-1.5 rounded-sm border text-left transition cursor-pointer select-none ${
+                className={`relative flex items-center gap-1.5 px-2.5 py-1.5 rounded-sm border text-xs transition cursor-pointer select-none whitespace-nowrap ${
                   isActive
                     ? 'bg-primary text-white border-primary shadow-xs font-bold'
                     : 'bg-white text-slate-700 border-gray-200 hover:bg-primary/10 hover:border-primary/30 hover:text-primary font-semibold'
                 }`}
               >
-                <IconComponent className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-primary'}`} />
-                <div className="min-w-0">
-                  <div className="text-[11px] leading-tight truncate">{btn.titleMr}</div>
-                  <div className={`text-[8.5px] font-mono tracking-wider uppercase truncate ${isActive ? 'text-white/80' : 'text-slate-400'}`}>
-                    {btn.titleEn}
-                  </div>
-                </div>
+                <IconComponent className={`w-3.5 h-3.5 shrink-0 ${isActive ? 'text-white' : 'text-primary'}`} />
+                <span>{btn.titleMr}</span>
+                {typeof btn.count === 'number' && btn.count > 0 && (
+                  <span
+                    className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold leading-tight ${
+                      isActive ? 'bg-white/25 text-white' : 'bg-primary/10 text-primary'
+                    }`}
+                  >
+                    {btn.count}
+                  </span>
+                )}
+                {btn.alertDot && (
+                  <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" title="आगामी सुनावण्या आहेत" />
+                )}
               </button>
             );
           })}
@@ -282,159 +284,165 @@ export default function LegalRecoveryDashboard({ initialSubTab = 'overview' }: L
 
       {/* Main Content Area */}
       {activeSubTab === 'overview' && (
-        <div className="space-y-3">
+        <div className="space-y-2.5">
           {/* Upcoming Hearing Alert Banner */}
           {stats && stats.upcomingHearingsNext15Days > 0 && (
-            <div className="bg-amber-50 border border-amber-300 border-l-4 border-l-amber-600 rounded-sm p-2.5 flex items-center justify-between shadow-xs">
-              <div className="flex items-center gap-2.5">
-                <div className="p-1.5 bg-amber-100 text-amber-800 rounded-sm">
-                  <Clock className="w-4 h-4 animate-pulse" />
-                </div>
-                <div>
-                  <h3 className="text-xs font-bold text-amber-950">
-                    आगामी १५ दिवसांत {stats.upcomingHearingsNext15Days} कोर्ट सुनावण्या नियोजित आहेत!
-                  </h3>
-                  <p className="text-[11px] text-amber-800">
-                    वेळेवर हजर राहण्यासाठी आणि वकिलांशी समन्वय साधण्यासाठी केस डायरी तपासा.
-                  </p>
-                </div>
+            <div className="bg-amber-50 border border-amber-300 border-l-4 border-l-amber-600 rounded-sm px-3 py-2 flex items-center justify-between gap-2 shadow-xs">
+              <div className="flex items-center gap-2 text-xs text-amber-950 font-bold">
+                <Clock className="w-4 h-4 text-amber-700 shrink-0" />
+                <span>आगामी १५ दिवसांत {stats.upcomingHearingsNext15Days} कोर्ट सुनावण्या आहेत.</span>
               </div>
               <button
                 type="button"
                 onClick={() => setActiveSubTab('hearings')}
-                className="bg-amber-700 hover:bg-amber-800 text-white text-xs font-bold px-3 py-1.5 rounded-sm shadow-xs transition shrink-0"
+                className="bg-amber-700 hover:bg-amber-800 text-white text-xs font-bold px-3 py-1 rounded-sm transition shrink-0"
               >
                 सुनावण्या पहा →
               </button>
             </div>
           )}
 
-          {/* Metric Stats Cards Grid */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            {/* Total Claim Amount */}
-            <div className="bg-white p-3.5 rounded-sm border border-gray-200 border-t-2 border-t-primary shadow-xs space-y-1">
-              <div className="flex justify-between items-center text-gray-500">
-                <span className="text-[11px] font-bold uppercase tracking-wider">एकूण दावा रक्कम</span>
-                <DollarSign className="w-4 h-4 text-primary" />
-              </div>
-              <div className="text-xl font-bold text-gray-900">
-                {loading ? '...' : `₹${stats?.totalClaimAmount?.toLocaleString('en-IN') || '0'}`}
-              </div>
-              <p className="text-[10px] text-gray-500 font-medium">दाखल केलेल्या सर्व केसेसची थकबाकी</p>
-            </div>
-
-            {/* Total Cases Filed */}
-            <div className="bg-white p-3.5 rounded-sm border border-gray-200 border-t-2 border-t-primary shadow-xs space-y-1">
-              <div className="flex justify-between items-center text-gray-500">
-                <span className="text-[11px] font-bold uppercase tracking-wider">दाखल दावे (Cases)</span>
-                <Scale className="w-4 h-4 text-primary" />
-              </div>
-              <div className="text-xl font-bold text-gray-900">
-                {stats?.totalCases || 0}
-              </div>
-              <div className="flex gap-2 text-[10px] font-semibold text-gray-600">
-                <span>दाखल: {stats?.filedCases || 0}</span>
-                <span>• सुनावणी: {stats?.hearingCases || 0}</span>
-              </div>
-            </div>
-
-            {/* Recovery Certificates Granted */}
-            <div className="bg-white p-3.5 rounded-sm border border-gray-200 border-t-2 border-t-primary shadow-xs space-y-1">
-              <div className="flex justify-between items-center text-gray-500">
-                <span className="text-[11px] font-bold uppercase tracking-wider">वसुली दाखले मंजूर</span>
-                <Award className="w-4 h-4 text-primary" />
-              </div>
-              <div className="text-xl font-bold text-primary">
-                {stats?.certificatesIssued || 0}
-              </div>
-              <p className="text-[10px] text-gray-500 font-medium">निबंधकांकडून मंजूर झालेले कलम १०१ दाखले</p>
-            </div>
-
-            {/* Executions / Rule 107 */}
-            <div className="bg-white p-3.5 rounded-sm border border-gray-200 border-t-2 border-t-primary shadow-xs space-y-1">
-              <div className="flex justify-between items-center text-gray-500">
-                <span className="text-[11px] font-bold uppercase tracking-wider">जप्ती व पगार कपात</span>
-                <Gavel className="w-4 h-4 text-primary" />
-              </div>
-              <div className="text-xl font-bold text-primary">
-                {stats?.executionCases || 0}
-              </div>
-              <p className="text-[10px] text-gray-500 font-medium">नियम १०७ व कलम ४९ अंमलबजावणी</p>
-            </div>
-          </div>
-
-          {/* Guided Workflow Cards */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            {/* Step 1 Card */}
-            <div
-              onClick={() => setActiveSubTab('notices')}
-              className="p-3.5 rounded-sm border border-gray-200 border-t-2 border-t-primary hover:border-primary bg-white shadow-xs hover:shadow-sm cursor-pointer transition space-y-2"
-            >
-              <div className="w-7 h-7 bg-primary text-white rounded-sm flex items-center justify-center font-bold text-xs">
-                १
-              </div>
-              <h3 className="text-xs font-bold text-gray-900">३-टप्प्यांच्या कायदेशीर नोटिसा</h3>
-              <p className="text-[11px] text-gray-600 leading-relaxed">
-                थकबाकीदारांना १ली नोटीस (३० दिवस), २री नोटीस (६० दिवस) व कलम १०१ अंतिम कायदेशीर इशारा नोटीस (१५ दिवस) काढा.
-              </p>
-              <div className="text-xs font-bold text-primary flex items-center gap-1 pt-1">
-                नोटीस जनरेटर सुरू करा <ArrowRight className="w-3.5 h-3.5" />
-              </div>
-            </div>
-
-            {/* Step 2 Card */}
-            <div
-              onClick={() => setActiveSubTab('filing')}
-              className="p-3.5 rounded-sm border border-gray-200 border-t-2 border-t-primary hover:border-primary bg-white shadow-xs hover:shadow-sm cursor-pointer transition space-y-2"
-            >
-              <div className="w-7 h-7 bg-primary text-white rounded-sm flex items-center justify-center font-bold text-xs">
-                २
-              </div>
-              <h3 className="text-xs font-bold text-gray-900">कलम १०१ दावा अर्ज व Form 'M'</h3>
-              <p className="text-[11px] text-gray-600 leading-relaxed">
-                मा. निबंधकांकडे अधिकृत मराठी दावा अर्ज, वैधानिक थकबाकी तक्ता (Form M) व कोर्ट फी ऑटो-व्हाउचर तयार करा.
-              </p>
-              <div className="text-xs font-bold text-primary flex items-center gap-1 pt-1">
-                दावा अर्ज दाखल करा <ArrowRight className="w-3.5 h-3.5" />
-              </div>
-            </div>
-
-            {/* Step 3 Card */}
-            <div
-              onClick={() => setActiveSubTab('executions')}
-              className="p-3.5 rounded-sm border border-gray-200 border-t-2 border-t-primary hover:border-primary bg-white shadow-xs hover:shadow-sm cursor-pointer transition space-y-2"
-            >
-              <div className="w-7 h-7 bg-primary text-white rounded-sm flex items-center justify-center font-bold text-xs">
-                ३
-              </div>
-              <h3 className="text-xs font-bold text-gray-900">नियम १०७ जप्ती, पगार कपात व लिलाव</h3>
-              <p className="text-[11px] text-gray-600 leading-relaxed">
-                दाखला मिळाल्यानंतर कलम ४९ पगार कपात आदेश, स्थावर/जंगम मालमत्ता जप्ती पंचनामा व लिलाव जाहीरनामा प्रिंट करा.
-              </p>
-              <div className="text-xs font-bold text-primary flex items-center gap-1 pt-1">
-                जप्ती व लिलाव सुरू करा <ArrowRight className="w-3.5 h-3.5" />
-              </div>
-            </div>
-          </div>
-
-          {/* Legal Expense & Zero-Hardcoding Info Card */}
-          <div className="bg-white p-3.5 rounded-sm border border-gray-200 border-l-4 border-l-primary shadow-xs flex flex-col md:flex-row justify-between items-center gap-3">
-            <div className="space-y-0.5">
-              <div className="text-[10px] font-bold bg-primary/10 text-primary border border-primary/20 px-2 py-0.5 rounded-sm uppercase inline-block">
-                शून्य हार्डकोडिंग (Zero Hardcoding Principle)
-              </div>
-              <h3 className="text-xs font-bold text-gray-900">डायनॅमिक लेजर इंटिग्रेशन</h3>
-              <p className="text-[11px] text-gray-600 max-w-2xl">
-                सर्व कोर्ट फी (₹{stats?.totalCourtFees?.toLocaleString('en-IN') || '0'}), वकिली फी, नोटीस फी व इतर कायदेशीर खर्च (एकूण ₹{stats?.totalExpenses?.toLocaleString('en-IN') || '0'}) संस्थेच्या चार्ट ऑफ अकाउंट्सनुसार डायनॅमिकली ऑटो-व्हाउचर पोस्ट होतात.
-              </p>
-            </div>
+          {/* 4 Clickable Summary KPI Cards */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
             <button
               type="button"
-              onClick={() => setActiveSubTab('mapping')}
-              className="px-4 py-1.5 rounded-sm text-xs font-bold shadow-xs transition whitespace-nowrap bg-primary hover:opacity-95 text-white"
+              onClick={() => setActiveSubTab('notices')}
+              className="text-left bg-white px-3.5 py-2.5 rounded-sm border border-gray-200 border-t-2 border-t-primary hover:border-primary shadow-xs transition cursor-pointer"
             >
-              लेजर मॅपिंग तपासा →
+              <div className="flex justify-between items-center text-gray-500 text-[11px] font-bold">
+                <span>जारी नोटिसा</span>
+                <ShieldAlert className="w-4 h-4 text-primary" />
+              </div>
+              <div className="text-xl font-bold text-gray-900 mt-0.5">{loading ? '...' : (stats?.totalNoticesIssued || 0)}</div>
+              <div className="text-[10px] text-primary font-semibold">नोटिसा पहा →</div>
             </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveSubTab('filing')}
+              className="text-left bg-white px-3.5 py-2.5 rounded-sm border border-gray-200 border-t-2 border-t-primary hover:border-primary shadow-xs transition cursor-pointer"
+            >
+              <div className="flex justify-between items-center text-gray-500 text-[11px] font-bold">
+                <span>दाखल दावे</span>
+                <Scale className="w-4 h-4 text-primary" />
+              </div>
+              <div className="text-xl font-bold text-gray-900 mt-0.5">{loading ? '...' : (stats?.totalCases || 0)}</div>
+              <div className="text-[10px] text-gray-600 font-semibold">
+                दाखल: {stats?.filedCases || 0} • सुनावणी: {stats?.hearingCases || 0}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveSubTab('hearings')}
+              className="text-left bg-white px-3.5 py-2.5 rounded-sm border border-gray-200 border-t-2 border-t-primary hover:border-primary shadow-xs transition cursor-pointer"
+            >
+              <div className="flex justify-between items-center text-gray-500 text-[11px] font-bold">
+                <span>वसुली दाखले मंजूर</span>
+                <Award className="w-4 h-4 text-primary" />
+              </div>
+              <div className="text-xl font-bold text-primary mt-0.5">{loading ? '...' : (stats?.certificatesIssued || 0)}</div>
+              <div className="text-[10px] text-primary font-semibold">सुनावणी व दाखला →</div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveSubTab('executions')}
+              className="text-left bg-white px-3.5 py-2.5 rounded-sm border border-gray-200 border-t-2 border-t-primary hover:border-primary shadow-xs transition cursor-pointer"
+            >
+              <div className="flex justify-between items-center text-gray-500 text-[11px] font-bold">
+                <span>एकूण दावा रक्कम</span>
+                <DollarSign className="w-4 h-4 text-primary" />
+              </div>
+              <div className="text-xl font-bold text-gray-900 mt-0.5">
+                {loading ? '...' : `₹${stats?.totalClaimAmount?.toLocaleString('en-IN') || '0'}`}
+              </div>
+              <div className="text-[10px] text-gray-600 font-semibold">जप्ती/कपात: {stats?.executionCases || 0}</div>
+            </button>
+          </div>
+
+          {/* 4-Step Visual Workflow Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+            <div
+              onClick={() => setActiveSubTab('notices')}
+              className="p-3 rounded-sm border border-gray-200 border-l-4 border-l-primary hover:border-primary bg-white shadow-xs cursor-pointer transition space-y-1"
+            >
+              <div className="flex items-center gap-2">
+                <span className="w-6 h-6 bg-primary text-white rounded-full flex items-center justify-center font-bold text-[11px] shrink-0">१</span>
+                <h3 className="text-xs font-bold text-gray-900">नोटीस काढा</h3>
+              </div>
+              <p className="text-[11px] text-gray-600">१ली, २री व कलम १०१ अंतिम मागणी नोटीस व प्रिंट.</p>
+              <div className="text-[11px] font-bold text-primary flex items-center gap-1 pt-0.5">
+                सुरू करा <ArrowRight className="w-3 h-3" />
+              </div>
+            </div>
+
+            <div
+              onClick={() => setActiveSubTab('filing')}
+              className="p-3 rounded-sm border border-gray-200 border-l-4 border-l-primary hover:border-primary bg-white shadow-xs cursor-pointer transition space-y-1"
+            >
+              <div className="flex items-center gap-2">
+                <span className="w-6 h-6 bg-primary text-white rounded-full flex items-center justify-center font-bold text-[11px] shrink-0">२</span>
+                <h3 className="text-xs font-bold text-gray-900">दावा व Form M</h3>
+              </div>
+              <p className="text-[11px] text-gray-600">निबंधक दावा अर्ज, Form M तक्ता व कोर्ट फी.</p>
+              <div className="text-[11px] font-bold text-primary flex items-center gap-1 pt-0.5">
+                दावा दाखल करा <ArrowRight className="w-3 h-3" />
+              </div>
+            </div>
+
+            <div
+              onClick={() => setActiveSubTab('hearings')}
+              className="p-3 rounded-sm border border-gray-200 border-l-4 border-l-primary hover:border-primary bg-white shadow-xs cursor-pointer transition space-y-1"
+            >
+              <div className="flex items-center gap-2">
+                <span className="w-6 h-6 bg-primary text-white rounded-full flex items-center justify-center font-bold text-[11px] shrink-0">३</span>
+                <h3 className="text-xs font-bold text-gray-900">सुनावणी व दाखला</h3>
+              </div>
+              <p className="text-[11px] text-gray-600">सुनावणी तारखा नोंदवा व वसुली दाखला मंजूर करा.</p>
+              <div className="text-[11px] font-bold text-primary flex items-center gap-1 pt-0.5">
+                डायरी उघडा <ArrowRight className="w-3 h-3" />
+              </div>
+            </div>
+
+            <div
+              onClick={() => setActiveSubTab('executions')}
+              className="p-3 rounded-sm border border-gray-200 border-l-4 border-l-primary hover:border-primary bg-white shadow-xs cursor-pointer transition space-y-1"
+            >
+              <div className="flex items-center gap-2">
+                <span className="w-6 h-6 bg-primary text-white rounded-full flex items-center justify-center font-bold text-[11px] shrink-0">४</span>
+                <h3 className="text-xs font-bold text-gray-900">जप्ती व लिलाव</h3>
+              </div>
+              <p className="text-[11px] text-gray-600">पगार कपात, मालमत्ता जप्ती व लिलाव वसुली.</p>
+              <div className="text-[11px] font-bold text-primary flex items-center gap-1 pt-0.5">
+                कार्यवाही सुरू करा <ArrowRight className="w-3 h-3" />
+              </div>
+            </div>
+          </div>
+
+          {/* Slim 1-Line Expenses & Quick Links Bar */}
+          <div className="bg-white px-3 py-2 rounded-sm border border-gray-200 shadow-xs flex flex-wrap justify-between items-center gap-2">
+            <div className="text-[11px] text-slate-700 font-medium flex flex-wrap items-center gap-x-3 gap-y-0.5">
+              <span>कोर्ट फी खर्च: <strong className="text-primary">₹{stats?.totalCourtFees?.toLocaleString('en-IN') || '0'}</strong></span>
+              <span>•</span>
+              <span>एकूण कायदेशीर खर्च: <strong className="text-primary">₹{stats?.totalExpenses?.toLocaleString('en-IN') || '0'}</strong></span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setActiveSubTab('tracker')}
+                className="px-3 py-1 rounded-sm text-xs font-bold border border-gray-300 bg-white hover:bg-primary/10 text-slate-700 hover:text-primary transition"
+              >
+                ग्राहक ट्रॅकर →
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveSubTab('mapping')}
+                className="px-3 py-1 rounded-sm text-xs font-bold bg-primary hover:opacity-95 text-white transition"
+              >
+                लेजर सेटअप →
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -18,13 +18,16 @@ import {
   Save,
   X,
   AlertTriangle,
-  ShieldCheck
+  ShieldCheck,
+  Printer
 } from 'lucide-react';
+import { openSavingReceiptInNewTab, SavingReceiptData, SavingReceiptSanstha } from '../utils/savingReceiptPrint';
 import SearchableSelect from './SearchableSelect';
 import { filterBankAccountLedgers, buildBankLedgerOptions } from '../utils/bankLedgerUtils';
 import { getCachedMasterData } from '../utils/apiCache';
 import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 import CbsDateInput from './common/CbsDateInput';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 
 interface SavingAccount {
   savingAccountID: number;
@@ -161,9 +164,10 @@ interface SavingTransactionEntryProps {
   voucherId?: number;
   isReadOnly?: boolean;
   onNavigate?: (tab: string, params?: any) => void;
+  onClose?: () => void;
 }
 
-const SavingTransactionEntry: React.FC<SavingTransactionEntryProps> = ({ voucherId, isReadOnly, onNavigate }) => {
+const SavingTransactionEntry: React.FC<SavingTransactionEntryProps> = ({ voucherId, isReadOnly, onNavigate, onClose }) => {
   const queryParams = new URLSearchParams(window.location.search);
   const voucherIdFromUrl = voucherId || (queryParams.get('voucherId') ? Number(queryParams.get('voucherId')) : undefined);
   const isPassingMode = Boolean(isReadOnly || queryParams.get('passingMode') === 'true');
@@ -202,6 +206,14 @@ const SavingTransactionEntry: React.FC<SavingTransactionEntryProps> = ({ voucher
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
+  const [sansthaInfo, setSansthaInfo] = useState<SavingReceiptSanstha | null>(null);
+  const [autoPrintReceipt, setAutoPrintReceipt] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('cbs_saving_auto_open_receipt') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [searchQuery, setSearchQuery] = useState('');
   const [showOrphansOnly, setShowOrphansOnly] = useState(false);
   const [showTxnModal, setShowTxnModal] = useState(false);
@@ -250,6 +262,16 @@ const SavingTransactionEntry: React.FC<SavingTransactionEntryProps> = ({ voucher
     const controller = new AbortController();
     fetchAccounts(undefined, controller.signal);
     fetchTransactions(controller.signal);
+    axios
+      .get(`${API_URL}/SansthaDetails`, { signal: controller.signal })
+      .then((res) => {
+        const d = res.data;
+        const first = Array.isArray(d) ? d[0] : d;
+        if (isMountedRef.current && first) {
+          setSansthaInfo(first);
+        }
+      })
+      .catch(() => {});
     return () => {
       isMountedRef.current = false;
       controller.abort();
@@ -708,9 +730,53 @@ const SavingTransactionEntry: React.FC<SavingTransactionEntryProps> = ({ voucher
 
       const savedAmt = parseFloat(formData.amount) || 0;
       const matchedAcc = accounts.find((acc) => acc.savingAccountID === formData.savingAccountID);
+      const targetAcc =
+        formData.paymentMode === 'Transfer'
+          ? accounts.find((acc) => acc.savingAccountID === Number(formData.targetSavingAccountID))
+          : undefined;
+      const matchedBank =
+        formData.paymentMode === 'Bank'
+          ? bankLedgers.find((b: any) => Number(b.ledgerID) === Number(formData.bankLedgerID))
+          : undefined;
       const txnLabel = formData.transactionType === 'Deposit' ? 'बचत जमा' : 'बचत नावे';
       const newBalVal = response.data?.currentBalance !== undefined ? Number(response.data.currentBalance) : undefined;
+      const balAfter =
+        response.data?.balanceAfterTxn !== undefined
+          ? Number(response.data.balanceAfterTxn)
+          : newBalVal !== undefined
+            ? newBalVal
+            : 0;
       const vNo = response.data?.voucherNo ? String(response.data.voucherNo) : '';
+
+      const receiptPayload: SavingReceiptData = {
+        transactionID: response.data?.transactionID,
+        voucherNo: vNo,
+        transactionDate: response.data?.transactionDate || formData.transactionDate,
+        transactionType: formData.transactionType,
+        paymentMode: formData.paymentMode,
+        amount: savedAmt,
+        previousBalance:
+          matchedAcc?.currentBalance !== undefined ? Number(matchedAcc.currentBalance) : undefined,
+        balanceAfterTxn: balAfter,
+        accountNo: String(response.data?.accountNo || matchedAcc?.accountNo || ''),
+        oldAccountNo: matchedAcc?.oldAccountNo || matchedAcc?.legacyAccountNumber || null,
+        customerName: matchedAcc?.customerName || '',
+        cifNo: matchedAcc?.cifNo || null,
+        mobileNo: (matchedAcc as any)?.mobileNo || (matchedAcc as any)?.customerMobile || (matchedAcc as any)?.phoneNo || null,
+        branchName: matchedAcc?.branchName || user?.branchName || null,
+        schemeName: matchedAcc?.ledgerName || null,
+        bankLedgerName: matchedBank?.ledgerName || null,
+        checkNo: formData.checkNo || null,
+        targetAccountNo: targetAcc?.accountNo || null,
+        targetCustomerName: targetAcc?.customerName || null,
+        narration: formData.narration || null,
+        cashierName: user?.username || null,
+        isDuplicate: false,
+      };
+
+      if (autoPrintReceipt) {
+        openSavingReceiptInNewTab(receiptPayload, sansthaInfo);
+      }
 
       setSaveSuccessModal({
         title: `${txnLabel} नोंद यशस्वी!`,
@@ -726,6 +792,11 @@ const SavingTransactionEntry: React.FC<SavingTransactionEntryProps> = ({ voucher
           newBalVal !== undefined
             ? `₹${newBalVal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`
             : undefined,
+        secondaryAction: {
+          label: 'पावती प्रिंट करा (P)',
+          shortcutKey: 'p',
+          onClick: () => openSavingReceiptInNewTab(receiptPayload, sansthaInfo),
+        },
       });
 
       const currentAccId = formData.savingAccountID;
@@ -1015,6 +1086,8 @@ const SavingTransactionEntry: React.FC<SavingTransactionEntryProps> = ({ voucher
             <RefreshCw className={`w-3.5 h-3.5 text-primary ${refreshing ? 'animate-spin' : ''}`} />
             <span className="hidden sm:inline">रीफ्रेश</span>
           </button>
+
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="light" className="w-7 h-7 rounded-sm" />}
         </div>
       </div>
 
@@ -1439,20 +1512,37 @@ const SavingTransactionEntry: React.FC<SavingTransactionEntryProps> = ({ voucher
                     </button>
                   </>
                 ) : (
-                  <button
-                    type="submit"
-                    disabled={loading || isInsufficient || isTargetInsufficient}
-                    className="px-5 py-1.5 rounded-sm font-bold text-xs bg-primary hover:opacity-90 text-white shadow-xs transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                  >
-                    <Save size={14} />
-                    <span>
-                      {loading
-                        ? 'जतन करत आहे...'
-                        : formData.transactionType === 'Deposit'
-                          ? 'रक्कम जमा करा (Save Deposit)'
-                          : 'रक्कम नावे करा (Save Withdrawal)'}
-                    </span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <label className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={autoPrintReceipt}
+                        onChange={(e) => {
+                          const next = e.target.checked;
+                          setAutoPrintReceipt(next);
+                          try {
+                            localStorage.setItem('cbs_saving_auto_open_receipt', next ? '1' : '0');
+                          } catch {}
+                        }}
+                        className="rounded border-gray-300 text-primary focus:ring-primary"
+                      />
+                      <span>सेव्ह होताच पावती उघडा</span>
+                    </label>
+                    <button
+                      type="submit"
+                      disabled={loading || isInsufficient || isTargetInsufficient}
+                      className="px-5 py-1.5 rounded-sm font-bold text-xs bg-primary hover:opacity-90 text-white shadow-xs transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <Save size={14} />
+                      <span>
+                        {loading
+                          ? 'जतन करत आहे...'
+                          : formData.transactionType === 'Deposit'
+                            ? 'रक्कम जमा करा (Save Deposit)'
+                            : 'रक्कम नावे करा (Save Withdrawal)'}
+                      </span>
+                    </button>
+                  </div>
                 )}
               </div>
             </div>
@@ -1789,21 +1879,52 @@ const SavingTransactionEntry: React.FC<SavingTransactionEntryProps> = ({ voucher
                           {t.voucherNo || '-'}
                         </td>
                         <td className="px-2 py-1 text-center whitespace-nowrap align-middle">
-                          {!t.voucherNo && canDeleteOrphanSavingTxn ? (
+                          <div className="inline-flex items-center justify-center gap-1.5">
                             <button
                               type="button"
-                              onClick={() => handleDeleteOrphanTransaction(t)}
-                              className="px-2 py-0.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 rounded-sm text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                              title="व्हाउचर नसलेली अनाथ बचत नोंद डिलीट करा"
+                              onClick={() => {
+                                const matched = accounts.find((a) => a.savingAccountID === t.savingAccountID);
+                                openSavingReceiptInNewTab(
+                                  {
+                                    transactionID: t.transactionID,
+                                    voucherNo: t.voucherNo,
+                                    transactionDate: t.transactionDate,
+                                    transactionType: t.transactionType,
+                                    paymentMode: t.paymentMode,
+                                    amount: t.amount,
+                                    balanceAfterTxn: t.balanceAfterTxn,
+                                    accountNo: t.accountNo || matched?.accountNo || '',
+                                    oldAccountNo: matched?.oldAccountNo || matched?.legacyAccountNumber || null,
+                                    customerName: t.customerName || matched?.customerName || '',
+                                    cifNo: matched?.cifNo || null,
+                                    mobileNo: (matched as any)?.mobileNo || (matched as any)?.customerMobile || (matched as any)?.phoneNo || null,
+                                    branchName: matched?.branchName || user?.branchName || null,
+                                    schemeName: matched?.ledgerName || null,
+                                    narration: t.narration || null,
+                                    cashierName: user?.username || null,
+                                    isDuplicate: true,
+                                  },
+                                  sansthaInfo
+                                );
+                              }}
+                              className="px-2 py-0.5 bg-amber-500 hover:bg-amber-600 text-white border border-amber-600 rounded-sm text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                              title="बचत पावती (डुप्लिकेट प्रत) नवीन टॅबमध्ये प्रिंट करा"
                             >
-                              <Trash2 className="w-3 h-3" />
-                              <span>डिलीट</span>
+                              <Printer className="w-3 h-3" />
+                              <span>पावती</span>
                             </button>
-                          ) : (
-                            <span className="text-[10px] text-gray-400" title={t.voucherNo ? `व्हाउचर क्र. ${t.voucherNo} Pass Voucher मधून व्यवस्थापित करा` : ''}>
-                              {t.voucherNo ? 'Pass Voucher' : '-'}
-                            </span>
-                          )}
+                            {!t.voucherNo && canDeleteOrphanSavingTxn ? (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteOrphanTransaction(t)}
+                                className="px-2 py-0.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 rounded-sm text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                title="व्हाउचर नसलेली अनाथ बचत नोंद डिलीट करा"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span>डिलीट</span>
+                              </button>
+                            ) : null}
+                          </div>
                         </td>
                       </tr>
                     ))

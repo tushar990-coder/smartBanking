@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import axios from 'axios';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import { useAuth } from '../context/AuthContext';
 import {
   Landmark,
@@ -93,9 +94,10 @@ const round2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
 
 interface InvestmentMaturityClaimProps {
   onNavigate?: (tab: string) => void;
+  onClose?: () => void;
 }
 
-const InvestmentMaturityClaim: React.FC<InvestmentMaturityClaimProps> = ({ onNavigate }) => {
+const InvestmentMaturityClaim: React.FC<InvestmentMaturityClaimProps> = ({ onNavigate, onClose }) => {
   const { user } = useAuth();
   const getLocalTodayStr = () => {
     const n = new Date();
@@ -1139,6 +1141,7 @@ const InvestmentMaturityClaim: React.FC<InvestmentMaturityClaimProps> = ({ onNav
             <Clock className="w-3.5 h-3.5 text-amber-600" />
             ९० दिवसांत देय: <strong className="font-mono">{dueSoonCount}</strong>
           </span>
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="light" className="w-7 h-7 rounded-md" />}
         </div>
       </div>
 

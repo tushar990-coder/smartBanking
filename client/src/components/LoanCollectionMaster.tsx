@@ -6,15 +6,22 @@ import BankLedgerSelect from './common/BankLedgerSelect';
 import SearchableSelect, { SearchableSelectOption } from './SearchableSelect';
 import { filterBankAccountLedgers, isBankAccountLedger, isCashLedgerOption } from '../utils/bankLedgerUtils';
 import LoanCollectionReceiptPrint from './LoanCollectionReceiptPrint';
+import {
+    openLoanReceiptInNewTab,
+    fetchAndOpenLoanReceiptInNewTab,
+    LoanReceiptData
+} from '../utils/loanReceiptPrint';
 import AddLoanRecoveryExpenseModal from './common/AddLoanRecoveryExpenseModal';
 import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 import { useAuth } from '../context/AuthContext';
 import { resolveBranchIdOrFallback, resolveWriteBranchId } from '../utils/branchAccess';
 import { getCachedMasterData, markCustomer360Dirty } from '../utils/apiCache';
 import CbsDateInput from './common/CbsDateInput';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 
 export interface LoanCollectionMasterProps {
     onNavigate?: (tab: string, params?: any) => void;
+    onClose?: () => void;
 }
 
 export const format14DigitDisplay = (num?: string) => {
@@ -334,7 +341,7 @@ const isGoldLoanAccountObj = (acc: any): boolean => {
     );
 };
 
-const LoanCollectionMaster: React.FC<LoanCollectionMasterProps> = ({ onNavigate }) => {
+const LoanCollectionMaster: React.FC<LoanCollectionMasterProps> = ({ onNavigate, onClose }) => {
     const { user, globalBranchId } = useAuth();
     const activeBusinessDate = user?.businessDate ? user.businessDate.split('T')[0] : new Date().toISOString().split('T')[0];
     const isHOUser = user?.role === 'Admin' || user?.role === 'SuperAdmin' || user?.role === 'Super Admin' || user?.role === 'HeadOffice' || user?.role === 'HO_Manager';
@@ -375,6 +382,14 @@ const LoanCollectionMaster: React.FC<LoanCollectionMasterProps> = ({ onNavigate 
     
     // Printing state
     const [lastSavedCollectionId, setLastSavedCollectionId] = useState<number | null>(null);
+    const [lastSavedReceiptData, setLastSavedReceiptData] = useState<LoanReceiptData | null>(null);
+    const [autoPrintReceipt, setAutoPrintReceipt] = useState<boolean>(() => {
+        try {
+            return localStorage.getItem('cbs_loan_auto_open_receipt') === '1';
+        } catch {
+            return false;
+        }
+    });
     const [printingCollectionId, setPrintingCollectionId] = useState<number | null>(null);
     const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
 
@@ -2478,9 +2493,73 @@ const LoanCollectionMaster: React.FC<LoanCollectionMasterProps> = ({ onNavigate 
                 selectedAccount?.member?.memberID;
             markCustomer360Dirty(savedCustId);
 
-            // Save the ID for printing
+            // Save the ID and snapshot receipt data for instant printing
             if (savedCollectionId) {
                 setLastSavedCollectionId(savedCollectionId);
+            }
+
+            const savedFeesList = (Array.isArray(formData.fees) ? formData.fees : [])
+                .filter((f: any) => Number(f.amount || 0) > 0)
+                .map((f: any) => {
+                    const matchedLed = ledgers.find((l) => Number(l.ledgerID) === Number(f.ledgerID));
+                    return {
+                        name: matchedLed?.ledgerName || 'इतर वसूल',
+                        amount: Number(f.amount || 0),
+                    };
+                });
+            const savedFeesTotal = savedFeesList.reduce((s, f) => s + f.amount, 0);
+            const savedPrincipal = Number(res.data?.principalCollected ?? formData.principalCollected ?? 0);
+            const prevPrinBal = Number(selectedAccount?.principalBalance || 0);
+            const remPrinBal = Math.max(0, prevPrinBal - savedPrincipal);
+            const collectingBrObj = branches.find((b: any) => Number(b.branchID) === Number(selectedBranchId));
+            const homeBrId = Number(selectedAccount?.branchID || selectedBranchId);
+            const homeBrObj = branches.find((b: any) => Number(b.branchID) === homeBrId);
+            const borrowerObj = selectedAccount?.customer;
+            const borrowerFullName = borrowerObj
+                ? `${borrowerObj.firstName || ''} ${borrowerObj.middleName || ''} ${borrowerObj.lastName || ''}`.replace(/\s+/g, ' ').trim()
+                : (selectedAccount?.customerName || 'खातेदार');
+            const totalWithFees = Number(
+                res.data?.totalReceiptAmount ?? (Number(formData.totalAmountReceived || 0) + savedFeesTotal)
+            );
+
+            const savedReceiptSnapshot: LoanReceiptData = {
+                loanCollectionID: savedCollectionId,
+                receiptNo: String(res.data?.receiptNo || formData.receiptNo || '-'),
+                collectionDate: String(res.data?.collectionDate || formData.collectionDate || activeBusinessDate),
+                loanAccountNo: String(res.data?.settledLoanAccountNo || selectedAccount?.loanAccountNo || '-'),
+                legacyAccountNumber: selectedAccount?.legacyAccountNumber || null,
+                loanType: selectedAccount?.loanRate?.shortName || selectedAccount?.loanRate?.loanType || null,
+                borrowerName: borrowerFullName,
+                cifNo: borrowerObj?.cifNo || selectedAccount?.cifNo || null,
+                mobileNo: borrowerObj?.mobileNo || selectedAccount?.mobileNo || null,
+                collectingBranchName: collectingBrObj?.branchName || user?.branchName || null,
+                homeBranchName: homeBrObj?.branchName || null,
+                isCrossBranch: Boolean(selectedBranchId && homeBrId && Number(selectedBranchId) !== homeBrId),
+                paymentMode: String(formData.paymentMode || 'Cash'),
+                bankName: isBankOrCheque ? (formData.bankName || null) : null,
+                chequeNo: isBankOrCheque ? (formData.chequeNo || null) : null,
+                transferFromPigmyAccountNo: isPigmy ? (selectedPigmyAccount?.accountNo || formData.transferFromPigmyAccountNo || null) : null,
+                transferFromSavingAccountNo: isSaving ? (selectedSavingAccount?.accountNo || formData.transferFromSavingAccountNo || null) : null,
+                savingCustomerName: isSaving ? (selectedSavingAccount?.customerName || formData.savingCustomerName || null) : null,
+                fees: savedFeesList,
+                penaltyInterestCollected: Number(res.data?.penaltyInterestCollected ?? formData.penaltyInterestCollected ?? 0),
+                receivableInterestCollected: Number(res.data?.receivableInterestCollected ?? formData.receivableInterestCollected ?? 0),
+                interestCollected: Number(res.data?.interestCollected ?? formData.interestCollected ?? 0),
+                surchargeCollected: Number(res.data?.surchargeCollected ?? formData.surchargeCollected ?? 0),
+                principalCollected: savedPrincipal,
+                totalCollected: totalWithFees,
+                previousPrincipalBalance: prevPrinBal,
+                remainingPrincipalBalance: remPrinBal,
+                isOTS: Boolean(formData.isOTS),
+                isLoanClosed: Boolean(res.data?.isLoanFullySettled || remPrinBal <= 0.01),
+                remarks: formData.remarks || null,
+                cashierName: user?.username || null,
+                isDuplicate: false,
+            };
+            setLastSavedReceiptData(savedReceiptSnapshot);
+
+            if (autoPrintReceipt) {
+                openLoanReceiptInNewTab(savedReceiptSnapshot, sanstha);
             }
 
             // In-memory update of account balance to prevent sluggishness from re-fetching all accounts
@@ -2532,7 +2611,7 @@ const LoanCollectionMaster: React.FC<LoanCollectionMasterProps> = ({ onNavigate 
             if (!hasLienPrompt && !hasGoldCustodyPrompt) {
                 const savedReceiptNo = String(res.data?.receiptNo || formData.receiptNo || '');
                 const savedLoanAccNo = String(res.data?.settledLoanAccountNo || selectedAccount?.loanAccountNo || '');
-                const savedTotalAmt = Number(formData.totalAmountReceived || 0);
+                const savedTotalAmt = savedReceiptSnapshot.totalCollected;
                 setSaveSuccessModal({
                     title: 'पावती यशस्वीरित्या जतन झाली!',
                     subtitle: 'कर्ज वसुली पावतीची नोंद पूर्ण झाली आहे.',
@@ -2542,6 +2621,16 @@ const LoanCollectionMaster: React.FC<LoanCollectionMasterProps> = ({ onNavigate 
                     ],
                     amountLabel: savedTotalAmt > 0 ? 'एकूण जमा रक्कम' : undefined,
                     amountValue: savedTotalAmt > 0 ? `₹${savedTotalAmt.toLocaleString('en-IN', { minimumFractionDigits: 2 })}` : undefined,
+                    secondaryAmountLabel: 'उर्वरित मुद्दल',
+                    secondaryAmountValue: `₹${(savedReceiptSnapshot.remainingPrincipalBalance ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`,
+                    secondaryAction: {
+                        label: 'पावती प्रिंट करा (P)',
+                        shortcutKey: 'p',
+                        onClick: () => {
+                            const ok = openLoanReceiptInNewTab(savedReceiptSnapshot, sanstha);
+                            if (!ok && savedCollectionId) setPrintingCollectionId(savedCollectionId);
+                        },
+                    },
                 });
             }
 
@@ -2690,8 +2779,15 @@ ${c.surchargeCollected > 0 ? `• सरचार्ज: ₹ ${c.surchargeCollec
     };
 
     const handlePrintClick = () => {
-        if (lastSavedCollectionId) {
-            setPrintingCollectionId(lastSavedCollectionId);
+        if (lastSavedReceiptData && lastSavedReceiptData.loanCollectionID === lastSavedCollectionId) {
+            const ok = openLoanReceiptInNewTab(lastSavedReceiptData, sanstha);
+            if (!ok && lastSavedCollectionId) {
+                setPrintingCollectionId(lastSavedCollectionId);
+            }
+        } else if (lastSavedCollectionId) {
+            fetchAndOpenLoanReceiptInNewTab(lastSavedCollectionId, sanstha, false, user?.username).then((ok) => {
+                if (!ok) setPrintingCollectionId(lastSavedCollectionId);
+            });
         } else {
             alert('कृपया आधी माहिती जतन (Save) करा. (Please save the entry first)');
         }
@@ -2741,6 +2837,7 @@ ${c.surchargeCollected > 0 ? `• सरचार्ज: ₹ ${c.surchargeCollec
         (window as any).selectedLoanAccountId = undefined;
         (window as any).selectedLoanMemberId = undefined;
         setLastSavedCollectionId(null);
+        setLastSavedReceiptData(null);
         fetchNextReceiptNo(selectedBranchId);
     };
 
@@ -3015,6 +3112,8 @@ ${c.surchargeCollected > 0 ? `• सरचार्ज: ₹ ${c.surchargeCollec
                     >
                         <RefreshCw className={`w-3.5 h-3.5 text-primary ${loading ? 'animate-spin' : ''}`} />
                     </button>
+
+                    {onClose && <CbsFormCloseButton onClose={onClose} variant="light" className="w-7 h-7 rounded-sm" />}
                 </div>
             </div>
 
@@ -4381,6 +4480,22 @@ ${c.surchargeCollected > 0 ? `• सरचार्ज: ₹ ${c.surchargeCollec
                                             <span>WhatsApp</span>
                                         </button>
 
+                                        <label className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 cursor-pointer select-none pr-1">
+                                            <input
+                                                type="checkbox"
+                                                checked={autoPrintReceipt}
+                                                onChange={(e) => {
+                                                    const next = e.target.checked;
+                                                    setAutoPrintReceipt(next);
+                                                    try {
+                                                        localStorage.setItem('cbs_loan_auto_open_receipt', next ? '1' : '0');
+                                                    } catch {}
+                                                }}
+                                                className="rounded border-gray-300 text-primary focus:ring-primary"
+                                            />
+                                            <span>सेव्ह होताच पावती उघडा</span>
+                                        </label>
+
                                         <button
                                             type="button"
                                             onClick={handlePrintClick}
@@ -5404,7 +5519,18 @@ ${c.surchargeCollected > 0 ? `• सरचार्ज: ₹ ${c.surchargeCollec
                                                                     remarks: c.remarks || ''
                                                                 });
                                                             }} className="bg-slate-600 hover:bg-slate-700 text-white p-1 rounded-sm shadow-2xs cursor-pointer" title="Edit"><Edit size={12} /></button>
-                                                            <button onClick={() => setPrintingCollectionId(c.loanCollectionID)} className="bg-primary hover:opacity-90 text-white p-1 rounded-sm shadow-2xs cursor-pointer" title="Print"><Printer size={12} /></button>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => {
+                                                                    fetchAndOpenLoanReceiptInNewTab(c.loanCollectionID, sanstha, true, user?.username).then((ok) => {
+                                                                        if (!ok) setPrintingCollectionId(c.loanCollectionID);
+                                                                    });
+                                                                }}
+                                                                className="bg-amber-500 hover:bg-amber-600 text-white p-1 rounded-sm shadow-2xs cursor-pointer"
+                                                                title="पावती (डुप्लिकेट प्रत) नवीन टॅबमध्ये प्रिंट करा"
+                                                            >
+                                                                <Printer size={12} />
+                                                            </button>
                                                             <button onClick={() => handleDirectWhatsAppShare(c)} className="bg-emerald-600 hover:bg-emerald-700 text-white p-1 rounded-sm shadow-2xs flex items-center justify-center cursor-pointer" title="WhatsApp वर पाठवा"><Share2 size={12} /></button>
                                                             {(!c.voucher || c.voucher.status !== 'Approved') && (!c.homeBranchVoucher || c.homeBranchVoucher.status !== 'Approved') && (
                                                                 <button type="button" onClick={() => handleDeleteReceipt(c.loanCollectionID)} className="bg-rose-600 hover:bg-rose-700 text-white p-1 rounded-sm shadow-2xs cursor-pointer" title="पावती व व्हाउचर डिलीट करा (Hard Delete)"><Trash2 size={12} /></button>

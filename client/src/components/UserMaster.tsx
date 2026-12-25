@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import {
   Users, RefreshCw, CheckCircle2, ShieldCheck, ShieldAlert, Lock,
   Unlock, KeyRound, Edit2, Plus, RotateCcw, CheckSquare, Layers,
@@ -67,7 +68,7 @@ const formatRoleOptionLabel = (roleName: string): string => {
   return roleName;
 };
 
-export default function UserMaster() {
+export default function UserMaster({ onClose }: { onClose?: () => void } = {}) {
   const { user: currentUser } = useAuth();
   const [users, setUsers] = useState<User[]>([]);
   const [roles, setRoles] = useState<Role[]>([]);
@@ -499,6 +500,8 @@ export default function UserMaster() {
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             <span>रिफ्रेश</span>
           </button>
+
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="light" className="w-7 h-7 rounded-sm" />}
         </div>
       </div>
 

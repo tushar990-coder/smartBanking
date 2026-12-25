@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import axios from 'axios';
 import { FileSpreadsheet, Download, Search, Printer, Plus, RefreshCw } from 'lucide-react';
 import AddLoanRecoveryExpenseModal from './common/AddLoanRecoveryExpenseModal';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import { useAuth } from '../context/AuthContext';
 import { getBusinessDateStr } from '../utils/businessDateUtils';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
@@ -60,6 +61,7 @@ interface Sec101LegalReportsProps {
   embedded?: boolean;
   onDataChanged?: () => void;
   onNavigate?: (tab: string, params?: any) => void;
+  onClose?: () => void;
 }
 
 export default function Sec101LegalReports({
@@ -68,6 +70,7 @@ export default function Sec101LegalReports({
   embedded = false,
   onDataChanged,
   onNavigate,
+  onClose,
 }: Sec101LegalReportsProps = {}) {
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
@@ -287,6 +290,7 @@ export default function Sec101LegalReports({
             >
               <Plus className="w-3.5 h-3.5" /> वसूली / पोसटेज / कायदेशीर खर्च नोंदवा
             </button>
+            {onClose && <CbsFormCloseButton onClose={onClose} variant="light" className="w-7 h-7 rounded-sm" />}
           </div>
         </div>
       )}
@@ -295,20 +299,24 @@ export default function Sec101LegalReports({
       <div className="bg-white p-3 rounded-sm border border-gray-200 border-t-2 border-t-primary shadow-xs space-y-2.5 print:hidden">
         <div className="flex flex-wrap justify-between items-center gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <label className="text-xs font-bold text-gray-700">शाखा:</label>
-            <select
-              value={selectedBranchId}
-              disabled={!isHOUser}
-              onChange={(e) => setSelectedBranchId(Number(e.target.value))}
-              className="border border-gray-300 rounded-sm px-2.5 py-1 text-xs font-semibold text-gray-800 bg-white focus:border-primary focus:ring-1 focus:ring-primary outline-none disabled:bg-slate-100"
-            >
-              {isHOUser && <option value={0}>सर्व शाखा (All Branches)</option>}
-              {(isHOUser || !lockedBranchId ? branches : branches.filter((b) => Number(b.branchID) === Number(lockedBranchId))).map((b) => (
-                <option key={b.branchID} value={b.branchID}>
-                  {b.branchName} ({b.branchCode})
-                </option>
-              ))}
-            </select>
+            {!embedded && (
+              <>
+                <label className="text-xs font-bold text-gray-700">शाखा:</label>
+                <select
+                  value={selectedBranchId}
+                  disabled={!isHOUser}
+                  onChange={(e) => setSelectedBranchId(Number(e.target.value))}
+                  className="border border-gray-300 rounded-sm px-2.5 py-1 text-xs font-semibold text-gray-800 bg-white focus:border-primary focus:ring-1 focus:ring-primary outline-none disabled:bg-slate-100"
+                >
+                  {isHOUser && <option value={0}>सर्व शाखा (All Branches)</option>}
+                  {(isHOUser || !lockedBranchId ? branches : branches.filter((b) => Number(b.branchID) === Number(lockedBranchId))).map((b) => (
+                    <option key={b.branchID} value={b.branchID}>
+                      {b.branchName} ({b.branchCode})
+                    </option>
+                  ))}
+                </select>
+              </>
+            )}
 
             <div className="flex bg-slate-100 p-0.5 rounded-sm border border-gray-200">
               <button

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import api from '../utils/api';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import { toast } from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
 import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
@@ -44,7 +45,7 @@ interface Branch {
   branchName: string;
 }
 
-export default function PigmyAccountOpening() {
+export default function PigmyAccountOpening({ onClose }: { onClose?: () => void } = {}) {
   const [customers, setCustomers] = useState<any[]>(() => getCachedMasterData<any[]>('/api/Customers?lightweight=true') || []);
   const [branches, setBranches] = useState<Branch[]>(() => getCachedMasterData<Branch[]>('/api/Branches') || []);
   const [schemes, setSchemes] = useState<any[]>(() =>
@@ -672,6 +673,7 @@ export default function PigmyAccountOpening() {
             <ListOrdered className="w-3.5 h-3.5" />
             <span>खाती यादी ({savedAccounts.length})</span>
           </button>
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="dark" />}
         </div>
       </div>
 

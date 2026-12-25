@@ -30,14 +30,16 @@ import CbsLoader from './common/CbsLoader';
 const OpeningBalanceDashboard = React.lazy(() => import('./OpeningBalanceDashboard'));
 import { useAuth } from '../context/AuthContext';
 import { hasPermission } from '../utils/permissionUtils';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 
 interface SettingsDashboardProps {
   defaultCategory?: string;
   defaultSub?: string;
   onNavigate?: (tab: string) => void;
+  onClose?: () => void;
 }
 
-const SettingsDashboard: React.FC<SettingsDashboardProps> = ({ defaultCategory, defaultSub, onNavigate }) => {
+const SettingsDashboard: React.FC<SettingsDashboardProps> = ({ defaultCategory, defaultSub, onNavigate, onClose }) => {
   const { user } = useAuth();
   const canViewSettings = hasPermission(user?.role, 'Settings', 'View');
 
@@ -203,7 +205,8 @@ const SettingsDashboard: React.FC<SettingsDashboardProps> = ({ defaultCategory, 
   return (
     <div className="flex flex-col min-h-[calc(100vh-75px)] cbs-page-canvas p-2 text-[11px] font-sans">
       {/* Top Main Categories Navigation */}
-      <div className="bg-[#FFFBF7]/95 p-1.5 rounded-lg shadow-xs border border-amber-200/80 mb-2 flex space-x-1 flex-shrink-0 overflow-x-auto">
+      <div className="bg-[#FFFBF7]/95 p-1.5 rounded-lg shadow-xs border border-amber-200/80 mb-2 flex items-center justify-between gap-2 flex-shrink-0">
+        <div className="flex space-x-1 overflow-x-auto">
         {tabs.map(tab => (
           <button
             key={tab.id}
@@ -218,6 +221,8 @@ const SettingsDashboard: React.FC<SettingsDashboardProps> = ({ defaultCategory, 
             {tab.label}
           </button>
         ))}
+        </div>
+        {onClose && <CbsFormCloseButton onClose={onClose} variant="light" className="w-7 h-7 rounded-md" />}
       </div>
 
       {/* Main Workspace Layout */}

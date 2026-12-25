@@ -17,9 +17,11 @@ import BankLedgerSelect from './common/BankLedgerSelect';
 import { useAuth } from '../context/AuthContext';
 import { getBusinessDateStr } from '../utils/businessDateUtils';
 import CbsDateInput from './common/CbsDateInput';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 
 interface BorrowingRepaymentMasterProps {
   onNavigate?: (tab: string, params?: any) => void;
+  onClose?: () => void;
 }
 
 const fmtAmt = (n?: number | null) =>
@@ -34,7 +36,7 @@ const fmtDate = (d?: string | null) => {
   return isNaN(dt.getTime()) ? '—' : dt.toLocaleDateString('en-IN');
 };
 
-export default function BorrowingRepaymentMaster({ onNavigate }: BorrowingRepaymentMasterProps) {
+export default function BorrowingRepaymentMaster({ onNavigate, onClose }: BorrowingRepaymentMasterProps) {
   const { user } = useAuth();
   const activeBizDate = getBusinessDateStr(user?.businessDate);
   const searchParams = new URLSearchParams(window.location.search);
@@ -609,6 +611,7 @@ export default function BorrowingRepaymentMaster({ onNavigate }: BorrowingRepaym
               ← डॅशबोर्ड
             </button>
           )}
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="dark" />}
         </div>
       </div>
 

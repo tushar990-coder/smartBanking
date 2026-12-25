@@ -6,6 +6,7 @@ import VoucherPrint from './VoucherPrint';
 import SearchableSelect from './SearchableSelect';
 import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 import BankLedgerSelect from './common/BankLedgerSelect';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import { filterBankAccountLedgers } from '../utils/bankLedgerUtils';
 import { getCachedMasterData, filterSchemesForBranch } from '../utils/apiCache';
 import { useAuth } from '../context/AuthContext';
@@ -112,9 +113,10 @@ export interface ShareMasterProps {
   onNavigate?: (tab: string, params?: any) => void;
   voucherId?: string | number | null;
   isPassingMode?: boolean;
+  onClose?: () => void;
 }
 
-export default function ShareMaster({ initialMemberId, onNavigate, voucherId, isPassingMode }: ShareMasterProps = {}) {
+export default function ShareMaster({ initialMemberId, onNavigate, voucherId, isPassingMode, onClose }: ShareMasterProps = {}) {
   const queryParams = new URLSearchParams(window.location.search);
   const effectiveVoucherId = voucherId || queryParams.get('voucherId');
   const isPassing = isPassingMode || queryParams.get('passingMode') === 'true';
@@ -965,6 +967,8 @@ export default function ShareMaster({ initialMemberId, onNavigate, voucherId, is
             <BookOpen className="w-4 h-4" />
             <span>📋 सर्व शेअर्स व्यवहार{allTransactions.length > 0 ? ` (${allTransactions.length})` : ''}</span>
           </button>
+
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="light" />}
         </div>
       </div>
 

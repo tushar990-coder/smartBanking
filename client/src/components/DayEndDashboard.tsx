@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import {
   ShieldAlert, CheckCircle2, Lock, Unlock, Play,
   AlertTriangle, Building2, Calendar, Banknote,
@@ -102,7 +103,7 @@ const addOneDayStr = (dateStr: string): string => {
   return `${y}-${m}-${dd}`;
 };
 
-const DayEndDashboard: React.FC<DayEndDashboardProps> = ({ onNavigate }) => {
+const DayEndDashboard: React.FC<DayEndDashboardProps & { onClose?: () => void }> = ({ onNavigate, onClose }) => {
   const { user, globalBranchId, updateBusinessDate, switchBranch } = useAuth();
   const defaultBranchId = resolveWriteBranchId(user, globalBranchId);
 
@@ -508,6 +509,8 @@ const DayEndDashboard: React.FC<DayEndDashboardProps> = ({ onNavigate }) => {
             />
             <span>रिफ्रेश</span>
           </button>
+
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="light" className="w-7 h-7 rounded-sm" />}
         </div>
       </div>
 

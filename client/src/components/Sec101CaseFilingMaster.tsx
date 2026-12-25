@@ -425,24 +425,26 @@ export default function Sec101CaseFilingMaster({
           </div>
         )}
 
-        {/* Top Search & Branch Bar */}
+        {/* Top Search Bar (Branch dropdown only in standalone mode) */}
         <div className="bg-white px-3 py-2 rounded-sm border border-gray-200 border-t-2 border-t-primary shadow-xs flex flex-wrap items-center justify-between gap-2.5 print:hidden">
           <div className="flex items-center gap-2.5 flex-1">
-            <div className="flex items-center gap-1.5">
-              <label className="text-xs font-bold text-gray-700 whitespace-nowrap">शाखा:</label>
-              <select
-                value={selectedBranchId}
-                disabled={!isHo}
-                onChange={(e) => setSelectedBranchId(Number(e.target.value))}
-                className="border border-gray-300 rounded-sm px-2.5 py-1 text-xs font-semibold text-gray-800 bg-white focus:border-primary focus:ring-1 focus:ring-primary outline-none disabled:bg-gray-100"
-              >
-                {branches.map((b) => (
-                  <option key={b.branchID} value={b.branchID}>
-                    {b.branchName} ({b.branchCode})
-                  </option>
-                ))}
-              </select>
-            </div>
+            {!embedded && (
+              <div className="flex items-center gap-1.5">
+                <label className="text-xs font-bold text-gray-700 whitespace-nowrap">शाखा:</label>
+                <select
+                  value={selectedBranchId}
+                  disabled={!isHo}
+                  onChange={(e) => setSelectedBranchId(Number(e.target.value))}
+                  className="border border-gray-300 rounded-sm px-2.5 py-1 text-xs font-semibold text-gray-800 bg-white focus:border-primary focus:ring-1 focus:ring-primary outline-none disabled:bg-gray-100"
+                >
+                  {branches.map((b) => (
+                    <option key={b.branchID} value={b.branchID}>
+                      {b.branchName} ({b.branchCode})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <div className="flex-1 max-w-lg">
               <SearchableSelect
                 options={loanSelectOptions}

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import axios from 'axios';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import {
   AlertTriangle,
   Banknote,
@@ -88,12 +89,13 @@ interface RecoveryHistoryRow {
 interface DemandRecoveryMasterProps {
   initialNoticeId?: number;
   onNavigate?: (tab: string, params?: any) => void;
+  onClose?: () => void;
 }
 
 const fmtDec = (v: number) =>
   Number(v || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-export default function DemandRecoveryMaster({ initialNoticeId, onNavigate }: DemandRecoveryMasterProps) {
+export default function DemandRecoveryMaster({ initialNoticeId, onNavigate, onClose }: DemandRecoveryMasterProps) {
   const { user } = useAuth();
   const activeBizStr = getBusinessDateStr(user?.businessDate);
 
@@ -507,6 +509,7 @@ export default function DemandRecoveryMaster({ initialNoticeId, onNavigate }: De
               ← डिमांड फॉर्म
             </button>
           )}
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="light" className="w-7 h-7 rounded-sm" />}
         </div>
       </div>
 

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import api from '../utils/api';
 import { getCachedMasterData, invalidateApiCache } from '../utils/apiCache';
 import { useAuth } from '../context/AuthContext';
@@ -201,7 +202,7 @@ type ModuleKey = 'savings' | 'fd' | 'rd' | 'pigmy' | 'loans' | 'shares';
 const fmtMoney = (n?: number | null) =>
     Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-export default function Member360Dashboard({ onNavigate }: Member360DashboardProps) {
+export default function Member360Dashboard({ onNavigate, onClose }: Member360DashboardProps & { onClose?: () => void }) {
     const { user, globalBranchId } = useAuth();
     const effectiveBranchId = getEffectiveBranchId(user, globalBranchId);
     const defaultBusinessDate = (user?.businessDate ? user.businessDate.split('T')[0] : new Date().toISOString().split('T')[0]);
@@ -1093,6 +1094,8 @@ export default function Member360Dashboard({ onNavigate }: Member360DashboardPro
                             <Eye className="w-3.5 h-3.5" />
                             <span className="hidden sm:inline">३६०° स्टेटमेंट</span>
                         </button>
+
+                        {onClose && <CbsFormCloseButton onClose={onClose} variant="light" />}
                     </div>
                 </div>
 

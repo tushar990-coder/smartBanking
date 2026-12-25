@@ -5,9 +5,11 @@ import { Unlock, AlertTriangle, ShieldCheck, Search } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { getBusinessDateStr } from '../utils/businessDateUtils';
 import CbsDateInput from './common/CbsDateInput';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 
 interface BorrowingGoldUnpledgeMasterProps {
   onNavigate?: (tab: string, params?: any) => void;
+  onClose?: () => void;
 }
 
 const fmtAmt = (n?: number | null) =>
@@ -22,7 +24,7 @@ const fmtDate = (d?: string | null) => {
   return isNaN(dt.getTime()) ? '—' : dt.toLocaleDateString('en-IN');
 };
 
-export default function BorrowingGoldUnpledgeMaster({ onNavigate }: BorrowingGoldUnpledgeMasterProps) {
+export default function BorrowingGoldUnpledgeMaster({ onNavigate, onClose }: BorrowingGoldUnpledgeMasterProps) {
   const { user } = useAuth();
   const activeBizDate = getBusinessDateStr(user?.businessDate);
   const urlBorrowingId = Number(new URLSearchParams(window.location.search).get('borrowingId') || 0);
@@ -172,15 +174,18 @@ export default function BorrowingGoldUnpledgeMaster({ onNavigate }: BorrowingGol
             </p>
           </div>
         </div>
-        {onNavigate && (
-          <button
-            type="button"
-            onClick={() => onNavigate('borrowing-dashboard')}
-            className="px-3 py-1 bg-white/15 hover:bg-white/25 text-white rounded font-bold text-xs cursor-pointer"
-          >
-            ← डॅशबोर्ड
-          </button>
-        )}
+        <div className="flex items-center gap-2">
+          {onNavigate && (
+            <button
+              type="button"
+              onClick={() => onNavigate('borrowing-dashboard')}
+              className="px-3 py-1 bg-white/15 hover:bg-white/25 text-white rounded font-bold text-xs cursor-pointer"
+            >
+              ← डॅशबोर्ड
+            </button>
+          )}
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="dark" />}
+        </div>
       </div>
 
       {/* Urgent Closed Customer Loan Alert Banner */}

@@ -413,28 +413,32 @@ export default function Sec101ExecutionAuctionMaster({
           </div>
         )}
 
-        {/* Branch Bar */}
-        <div className="bg-white px-3 py-2 rounded-sm border border-gray-200 border-t-2 border-t-primary shadow-xs flex flex-wrap items-center justify-between gap-2.5 print:hidden">
+        {/* Summary / Branch Bar */}
+        <div className="bg-white px-3 py-1.5 rounded-sm border border-gray-200 border-t-2 border-t-primary shadow-xs flex flex-wrap items-center justify-between gap-2 print:hidden">
           <div className="flex items-center gap-2">
-            <label className="text-xs font-bold text-gray-700">शाखा (Branch):</label>
-            <select
-              value={selectedBranchId}
-              disabled={!isHo}
-              onChange={(e) => setSelectedBranchId(Number(e.target.value))}
-              className="border border-gray-300 rounded-sm px-2.5 py-1 text-xs font-semibold text-gray-800 bg-white focus:border-primary focus:ring-1 focus:ring-primary outline-none disabled:bg-gray-100"
-            >
-              {branches.map((b) => (
-                <option key={b.branchID} value={b.branchID}>
-                  {b.branchName} ({b.branchCode})
-                </option>
-              ))}
-            </select>
-            <button type="button" onClick={fetchData} className="p-1.5 border border-gray-300 rounded-sm bg-white hover:bg-primary/10 hover:text-primary transition" title="रिफ्रेश करा">
+            {!embedded && (
+              <>
+                <label className="text-xs font-bold text-gray-700">शाखा (Branch):</label>
+                <select
+                  value={selectedBranchId}
+                  disabled={!isHo}
+                  onChange={(e) => setSelectedBranchId(Number(e.target.value))}
+                  className="border border-gray-300 rounded-sm px-2.5 py-1 text-xs font-semibold text-gray-800 bg-white focus:border-primary focus:ring-1 focus:ring-primary outline-none disabled:bg-gray-100"
+                >
+                  {branches.map((b) => (
+                    <option key={b.branchID} value={b.branchID}>
+                      {b.branchName} ({b.branchCode})
+                    </option>
+                  ))}
+                </select>
+              </>
+            )}
+            <button type="button" onClick={fetchData} className="p-1 border border-gray-300 rounded-sm bg-white hover:bg-primary/10 hover:text-primary transition" title="रिफ्रेश करा">
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             </button>
           </div>
-          <span className="text-[11px] text-gray-600 font-medium">
-            दाखला / निवाडा मंजूर केसेस: <strong className="text-primary">{cases.length}</strong> | जप्ती/कपात नोंदी: <strong className="text-primary">{executions.length}</strong>
+          <span className="text-[11px] text-gray-700 font-semibold">
+            दाखला मंजूर केसेस: <strong className="text-primary">{cases.length}</strong> • जप्ती/कपात नोंदी: <strong className="text-primary">{executions.length}</strong>
           </span>
         </div>
 

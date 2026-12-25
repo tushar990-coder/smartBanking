@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import axios from 'axios';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import { useAuth } from '../context/AuthContext';
 import { isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
 import {
@@ -66,7 +67,7 @@ interface Ledger extends RawLedgerItem {
   ledgerName: string;
 }
 
-const AssetMaster: React.FC = () => {
+const AssetMaster: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
   const { user, globalBranchId } = useAuth();
   const activeBusinessDate = user?.businessDate ? user.businessDate.split('T')[0] : new Date().toISOString().split('T')[0];
   const isHeadOfficeOrAdmin = isHeadOfficeUser(user);
@@ -716,6 +717,8 @@ const AssetMaster: React.FC = () => {
             <BookOpen size={13} className={syncingGl ? 'animate-spin' : ''} />
             <span className="hidden sm:inline">{syncingGl ? 'सिंक होत आहे...' : 'ताळेबंद सिंक (GL)'}</span>
           </button>
+
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="light" />}
         </div>
       </div>
 

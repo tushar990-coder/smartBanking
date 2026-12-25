@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import axios from 'axios';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import {
   Save,
   Edit2,
@@ -131,7 +132,7 @@ const getDefaultSlabs = (
   ];
 };
 
-export default function PigmySchemeMaster() {
+export default function PigmySchemeMaster({ onClose }: { onClose?: () => void } = {}) {
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
@@ -883,6 +884,8 @@ export default function PigmySchemeMaster() {
             <Layers className="w-3.5 h-3.5 text-[#B44814]" />
             <span>नोंदवलेली योजना यादी ({schemes.length})</span>
           </button>
+
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="dark" />}
         </div>
       </div>
 

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import axios from 'axios';
 import MemberSearchSelect, { MemberOption } from './common/MemberSearchSelect';
 import CbsDateInput from './common/CbsDateInput';
@@ -27,7 +28,7 @@ interface CommitteeMember {
   overdueAmount?: number;
 }
 
-export default function CommitteeMaster() {
+export default function CommitteeMaster({ onClose }: { onClose?: () => void } = {}) {
   const businessDateStr = useBusinessDate();
   const [committee, setCommittee] = useState<CommitteeMember[]>([]);
   const [members, setMembers] = useState<Member[]>([]);
@@ -275,6 +276,7 @@ export default function CommitteeMaster() {
             >
               <span>{viewMode === 'cards' ? '📊 तक्ता प्रकार' : '🗂️ कार्ड प्रकार'}</span>
             </button>
+            {onClose && <CbsFormCloseButton onClose={onClose} variant="dark" />}
           </div>
         </div>
 

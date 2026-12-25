@@ -93,7 +93,7 @@ interface InvestmentRenewedRow {
   passingStatus?: string;
 }
 
-const InvestmentReports: React.FC = () => {
+const InvestmentReports: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
@@ -759,6 +759,7 @@ const InvestmentReports: React.FC = () => {
 
   return (
     <CbsReportLayout
+      onClose={onClose}
       defaultPaperSize={paperSize}
       allowPaperSizeToggle={true}
       titleStyle="classic-badge"

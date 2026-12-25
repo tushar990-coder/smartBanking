@@ -4,6 +4,7 @@ import CbsLoader from './common/CbsLoader';
 import { useAuth } from '../context/AuthContext';
 import { isHeadOfficeUser } from '../utils/branchAccess';
 import { useOpeningBalanceLock } from '../hooks/useOpeningBalanceLock';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 
 const SavingOpeningBalance = React.lazy(() => import('./SavingOpeningBalance'));
 const FdOpeningBalanceMigration = React.lazy(() => import('./FdOpeningBalanceMigration'));
@@ -22,11 +23,12 @@ const DeadstockOpeningBalance = React.lazy(() => import('./DeadstockOpeningBalan
 interface OpeningBalanceDashboardProps {
   defaultSub?: string;
   onNavigate?: (tab: string, params?: any) => void;
+  onClose?: () => void;
 }
 
 const GLOBAL_ONLY_TABS = new Set(['cash-ob', 'bank-ob', 'ledger-ob']);
 
-const OpeningBalanceDashboard: React.FC<OpeningBalanceDashboardProps> = ({ defaultSub }) => {
+const OpeningBalanceDashboard: React.FC<OpeningBalanceDashboardProps> = ({ defaultSub, onClose }) => {
   const { user } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const obLock = useOpeningBalanceLock();
@@ -139,6 +141,8 @@ const OpeningBalanceDashboard: React.FC<OpeningBalanceDashboardProps> = ({ defau
             {obLock.isLocked ? <Lock size={11} /> : <Unlock size={11} />}
             <span>{obLock.isLocked ? 'आरंभिक शिल्लक लॉक (Read-Only)' : 'नोंदणी सुरू (Open)'}</span>
           </span>
+
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="light" className="w-7 h-7 rounded-md" />}
         </div>
       </div>
 

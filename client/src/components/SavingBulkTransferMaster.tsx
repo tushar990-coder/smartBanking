@@ -28,9 +28,11 @@ import { getBusinessDateStr } from '../utils/businessDateUtils';
 import { getCachedMasterArray, invalidateApiCache } from '../utils/apiCache';
 import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 
 export interface SavingBulkTransferMasterProps {
   onNavigate?: (tab: string, params?: any) => void;
+  onClose?: () => void;
 }
 
 interface BranchItem {
@@ -164,7 +166,7 @@ const normalizeMatchToken = (raw: any): string => {
   return convertMarathiDigits(String(raw)).trim().toUpperCase();
 };
 
-const SavingBulkTransferMaster: React.FC<SavingBulkTransferMasterProps> = ({ onNavigate }) => {
+const SavingBulkTransferMaster: React.FC<SavingBulkTransferMasterProps> = ({ onNavigate, onClose }) => {
   const { user } = useAuth();
   const isHo = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
@@ -987,6 +989,8 @@ const SavingBulkTransferMaster: React.FC<SavingBulkTransferMasterProps> = ({ onN
                 <span>मागे</span>
               </button>
             )}
+
+            {onClose && <CbsFormCloseButton onClose={onClose} variant="light" className="w-6 h-6 rounded-md" />}
           </div>
         </div>
 

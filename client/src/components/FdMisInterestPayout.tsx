@@ -4,6 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
 import { getCachedMasterData, filterSchemesForBranch } from '../utils/apiCache';
 import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import {
   CheckCircle2,
   AlertCircle,
@@ -247,7 +248,7 @@ const computeRowDaysAndInterest = (
   };
 };
 
-export const FdMisInterestPayout: React.FC = () => {
+export const FdMisInterestPayout: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
   const { user } = useAuth();
   const [activeTab, setActiveTab] = useState<'payout' | 'register'>('payout');
 
@@ -1247,8 +1248,9 @@ export const FdMisInterestPayout: React.FC = () => {
           </div>
         </div>
 
+        <div className="flex items-center gap-2 self-start sm:self-auto">
         {/* Tab Switcher */}
-        <div className="flex items-center bg-black/20 p-0.5 rounded-sm border border-white/20 self-start sm:self-auto">
+        <div className="flex items-center bg-black/20 p-0.5 rounded-sm border border-white/20">
           <button
             type="button"
             onClick={() => setActiveTab('payout')}
@@ -1273,6 +1275,8 @@ export const FdMisInterestPayout: React.FC = () => {
             <History size={13} />
             मासिक वाटप नोंदवही
           </button>
+        </div>
+        {onClose && <CbsFormCloseButton onClose={onClose} variant="dark" />}
         </div>
       </div>
 

@@ -9,6 +9,7 @@ import {
   Layers,
   FileCheck
 } from 'lucide-react';
+import CbsFormCloseButton from './CbsFormCloseButton';
 import './cbsPrintStyles.css';
 import CbsLoader from './CbsLoader';
 
@@ -63,6 +64,8 @@ export interface CbsReportLayoutProps {
   onDownloadPdf?: () => void;
   /** Direct Print callback (defaults to window.print) */
   onPrint?: () => void;
+  /** Optional close handler (closes standalone tab or navigates back) */
+  onClose?: () => void;
   /** Additional controls inside toolbar */
   extraToolbarControls?: React.ReactNode;
   /** Optional full-width second filter row inside the unified toolbar */
@@ -113,6 +116,7 @@ export default function CbsReportLayout({
   onExportExcel,
   onDownloadPdf,
   onPrint,
+  onClose,
   extraToolbarControls,
   toolbarSecondRow,
   isLoading = false,
@@ -344,6 +348,8 @@ export default function CbsReportLayout({
             <Printer size={12} />
             <span>प्रिंट ({paperSize === 'legal-landscape' ? 'Legal' : paperSize === 'a4-landscape' ? 'A4 Land.' : 'A4'})</span>
           </button>
+
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="light" className="w-6 h-6 rounded-xs" />}
 
         </div>
 

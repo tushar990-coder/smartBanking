@@ -6,9 +6,11 @@ import SearchableSelect, { SearchableSelectOption } from './SearchableSelect';
 import { useAuth } from '../context/AuthContext';
 import { getBusinessDateStr } from '../utils/businessDateUtils';
 import CbsDateInput from './common/CbsDateInput';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 
 interface BorrowingReportsProps {
   onNavigate?: (tab: string, params?: any) => void;
+  onClose?: () => void;
 }
 
 const fmtAmt = (n?: number | null) =>
@@ -23,7 +25,7 @@ const fmtDate = (d?: string | null) => {
   return isNaN(dt.getTime()) ? '—' : dt.toLocaleDateString('en-IN');
 };
 
-export default function BorrowingReports({ onNavigate }: BorrowingReportsProps) {
+export default function BorrowingReports({ onNavigate, onClose }: BorrowingReportsProps) {
   const { user } = useAuth();
   const activeBizDate = getBusinessDateStr(user?.businessDate);
   const searchParams = new URLSearchParams(window.location.search);
@@ -254,6 +256,7 @@ export default function BorrowingReports({ onNavigate }: BorrowingReportsProps) 
               ← डॅशबोर्ड
             </button>
           )}
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="dark" />}
         </div>
       </div>
 

@@ -1842,6 +1842,17 @@ namespace Bhisi.Api.Controllers
                 return BadRequest(new { message = "या आरडी खात्याचे ओपनिंग व्हाउचर मंजूर (Approved) झालेले आहे. खाते डिलीट करण्यापूर्वी व्हाउचर पासिंगमधून संबंधित व्हाउचर अन-पास (Unpass) करा." });
             }
 
+            bool hasActiveLien = account.IsLienMarked || await _context.LoanDepositCollaterals
+                .AnyAsync(c => c.DepositAccountID == id &&
+                               (c.CollateralType == "RecurringDeposit" || c.CollateralType == "RD") &&
+                               c.LienStatus != "Released" &&
+                               c.LienStatus != "Invoked");
+
+            if (hasActiveLien)
+            {
+                return BadRequest(new { message = "या आरडी खात्यावर सक्रिय कर्ज तारण बोजा (Lien) नोंदवला आहे. प्रथम कर्ज बोजा मोकळा करा आणि नंतर खाते डिलीट करा." });
+            }
+
             if (hasSubsequentTxns || hasSubsequentPaidSchedules)
             {
                 return BadRequest(new { message = "हे खाते डिलीट करता येणार नाही कारण या खात्यावर नंतरचे आर्थिक व्यवहार (Transactions / हप्ते) झालेले आहेत." });
@@ -1983,6 +1994,49 @@ namespace Bhisi.Api.Controllers
 
                     await _context.SaveChangesAsync();
                 }
+                else
+                {
+                    var legacyOpVouchers = await _context.Vouchers
+                        .Include(v => v.VoucherDetails)
+                        .Where(v => (allCandidateVIds.Contains(v.VoucherID) && v.VoucherNo != null && v.VoucherNo.StartsWith("JV-RD-OP-")) ||
+                                    (!string.IsNullOrEmpty(account.AccountNo) && v.VoucherNo == $"JV-RD-OP-{account.AccountNo}"))
+                        .ToListAsync();
+
+                    if (legacyOpVouchers.Any())
+                    {
+                        var legacyVouchersToDelete = new List<Voucher>();
+                        foreach (var lv in legacyOpVouchers)
+                        {
+                            bool usedElsewhere = await _context.RdTransactions.AnyAsync(t => t.VoucherID == lv.VoucherID) ||
+                                                 await _context.RDInstallmentSchedules.AnyAsync(s => s.VoucherID == lv.VoucherID) ||
+                                                 await _context.RdInterestAccruals.AnyAsync(a => a.VoucherID == lv.VoucherID);
+                            if (!usedElsewhere)
+                            {
+                                legacyVouchersToDelete.Add(lv);
+                            }
+                        }
+
+                        if (legacyVouchersToDelete.Any())
+                        {
+                            var delVoucherIds = legacyVouchersToDelete.Select(v => v.VoucherID).ToList();
+                            var revRefs = await _context.Vouchers
+                                .Where(v => v.RelatedVoucherID.HasValue && delVoucherIds.Contains(v.RelatedVoucherID.Value))
+                                .ToListAsync();
+                            foreach (var rv in revRefs) rv.RelatedVoucherID = null;
+                            foreach (var dv in legacyVouchersToDelete) dv.RelatedVoucherID = null;
+                            await _context.SaveChangesAsync();
+
+                            foreach (var dv in legacyVouchersToDelete)
+                            {
+                                if (dv.VoucherDetails != null && dv.VoucherDetails.Any())
+                                {
+                                    _context.VoucherDetails.RemoveRange(dv.VoucherDetails);
+                                }
+                                _context.Vouchers.Remove(dv);
+                            }
+                        }
+                    }
+                }
                 await _context.SaveChangesAsync();
 
                 // If the deleted record was the highest/only RdAccountID, automatically decrement/reseed identity counter
@@ -2020,6 +2074,328 @@ namespace Bhisi.Api.Controllers
             {
                 await transaction.RollbackAsync();
                 return StatusCode(500, new { message = $"खाते डिलीट करताना त्रुटी आली: {ex.Message}" });
+            }
+        }
+
+        // POST: api/RdAccounts/OpeningBalance/BulkDelete
+        [HttpPost("OpeningBalance/BulkDelete")]
+        [Authorize]
+        public async Task<IActionResult> BulkDeleteOpeningBalances([FromBody] BulkDeleteRdOpeningBalancesRequest request)
+        {
+            string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
+            if (lockError != null) return Conflict(new { message = lockError });
+
+            var distinctIds = (request?.RdAccountIds ?? new List<int>())
+                .Where(id => id > 0)
+                .Distinct()
+                .ToList();
+            if (!distinctIds.Any())
+            {
+                return BadRequest(new { message = "डिलीट करण्यासाठी किमान एक आरडी खाते निवडा." });
+            }
+
+            var accounts = await _context.RdAccounts
+                .Where(a => distinctIds.Contains(a.RdAccountID))
+                .ToListAsync();
+            if (!accounts.Any())
+            {
+                return NotFound(new { message = "निवडलेली आरडी खाती डेटाबेसमध्ये सापडली नाहीत." });
+            }
+
+            if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+            {
+                int callerBranchId = User.GetOperatingBranchId();
+                if (callerBranchId > 0 && accounts.Any(a => a.BranchID != callerBranchId))
+                {
+                    return StatusCode(403, new { message = "तुम्ही फक्त तुमच्या स्वतःच्या शाखेची आरडी आरंभिक शिल्लक खाती डिलीट करू शकता." });
+                }
+            }
+
+            var candidateIds = accounts.Select(a => a.RdAccountID).ToList();
+
+            var allTxns = await _context.RdTransactions
+                .Where(t => candidateIds.Contains(t.RdAccountID))
+                .ToListAsync();
+            var txnsByAccount = allTxns
+                .GroupBy(t => t.RdAccountID)
+                .ToDictionary(g => g.Key, g => g.ToList());
+
+            var allSchedules = await _context.RDInstallmentSchedules
+                .Where(s => candidateIds.Contains(s.RdAccountID))
+                .ToListAsync();
+            var schedulesByAccount = allSchedules
+                .GroupBy(s => s.RdAccountID)
+                .ToDictionary(g => g.Key, g => g.ToList());
+
+            var activeLienRdIds = new HashSet<int>(await _context.LoanDepositCollaterals
+                .Where(c => candidateIds.Contains(c.DepositAccountID) &&
+                            (c.CollateralType == "RecurringDeposit" || c.CollateralType == "RD") &&
+                            c.LienStatus != "Released" &&
+                            c.LienStatus != "Invoked")
+                .Select(c => c.DepositAccountID)
+                .Distinct()
+                .ToListAsync());
+
+            var deletableAccounts = new List<RdAccount>();
+            var skippedItems = new List<object>();
+
+            foreach (var acc in accounts)
+            {
+                string st = (acc.Status ?? string.Empty).Trim();
+                txnsByAccount.TryGetValue(acc.RdAccountID, out var accTxns);
+                accTxns ??= new List<RdTransaction>();
+                schedulesByAccount.TryGetValue(acc.RdAccountID, out var accScheds);
+                accScheds ??= new List<RdInstallmentSchedule>();
+
+                int initialAllowedInstallments = acc.TotalPaidInstallments;
+                bool hasSubsequentTxns = accTxns.Any(t =>
+                    t.InstallmentNo > initialAllowedInstallments ||
+                    (t.TransactionType != "Installment" && t.TransactionType != "Accrual" && t.TransactionType != "Opening") ||
+                    (t.TransactionDate.Date > acc.OpeningDate.Date && !(t.Narration ?? "").Contains("मायग्रेटेड"))
+                );
+                bool hasSubsequentPaidSchedules = accScheds.Any(s =>
+                    s.InstallmentNo > initialAllowedInstallments && s.Status == "Paid");
+
+                if (!acc.IsLegacyAccount)
+                {
+                    skippedItems.Add(new
+                    {
+                        rdAccountID = acc.RdAccountID,
+                        accountNo = acc.AccountNo,
+                        reason = "हे नियमित आरडी खाते आहे (आरंभिक स्थलांतर नाही) — एकत्र डिलीटमधून वगळले."
+                    });
+                }
+                else if (st.Equals("Closed", StringComparison.OrdinalIgnoreCase) ||
+                         st.Equals("Matured", StringComparison.OrdinalIgnoreCase) ||
+                         st.Equals("PrematureClosed", StringComparison.OrdinalIgnoreCase))
+                {
+                    skippedItems.Add(new
+                    {
+                        rdAccountID = acc.RdAccountID,
+                        accountNo = acc.AccountNo,
+                        reason = "हे आरडी खाते आधीच बंद (Closed/Matured) झाले आहे."
+                    });
+                }
+                else if (acc.IsLienMarked || activeLienRdIds.Contains(acc.RdAccountID))
+                {
+                    skippedItems.Add(new
+                    {
+                        rdAccountID = acc.RdAccountID,
+                        accountNo = acc.AccountNo,
+                        reason = "या आरडी खात्यावर सक्रिय कर्ज तारण बोजा (Lien) नोंदवला आहे — सुरक्षिततेसाठी वगळले."
+                    });
+                }
+                else if (hasSubsequentTxns || hasSubsequentPaidSchedules)
+                {
+                    skippedItems.Add(new
+                    {
+                        rdAccountID = acc.RdAccountID,
+                        accountNo = acc.AccountNo,
+                        reason = "या खात्यावर स्थलांतरानंतरचे हप्ते/आर्थिक व्यवहार नोंदवलेले आहेत — सुरक्षिततेसाठी वगळले."
+                    });
+                }
+                else
+                {
+                    deletableAccounts.Add(acc);
+                }
+            }
+
+            if (!deletableAccounts.Any())
+            {
+                return Ok(new
+                {
+                    success = false,
+                    deletedCount = 0,
+                    deletedTotalDeposited = 0m,
+                    skippedCount = skippedItems.Count,
+                    skippedItems,
+                    message = "निवडलेल्या कोणत्याही खात्यावर एकत्र डिलीट करता आले नाही. कृपया वगळलेल्या खात्यांची कारणे तपासा."
+                });
+            }
+
+            using var transaction = await _context.Database.BeginTransactionAsync();
+            try
+            {
+                var delIds = deletableAccounts.Select(a => a.RdAccountID).ToList();
+                var delIdSet = new HashSet<int>(delIds);
+                var delAccNos = deletableAccounts
+                    .Where(a => !string.IsNullOrWhiteSpace(a.AccountNo))
+                    .Select(a => a.AccountNo)
+                    .Distinct()
+                    .ToList();
+                var delOpVoucherNos = delAccNos.Select(n => $"JV-RD-OP-{n}").ToList();
+                var affectedBranchIds = deletableAccounts.Select(a => a.BranchID).Distinct().ToList();
+                decimal deletedTotalDeposited = deletableAccounts.Sum(a => a.TotalDepositedAmount);
+                int maxDeletedId = deletableAccounts.Max(a => a.RdAccountID);
+
+                var txnsToDelete = allTxns.Where(t => delIdSet.Contains(t.RdAccountID)).ToList();
+                var schedulesToDelete = allSchedules.Where(s => delIdSet.Contains(s.RdAccountID)).ToList();
+                var accrualsToDelete = await _context.RdInterestAccruals
+                    .Where(a => delIds.Contains(a.RdAccountID))
+                    .ToListAsync();
+
+                var candidateVIds = txnsToDelete
+                    .Where(t => t.VoucherID.HasValue && t.VoucherID.Value > 0)
+                    .Select(t => t.VoucherID!.Value)
+                    .Union(schedulesToDelete
+                        .Where(s => s.VoucherID.HasValue && s.VoucherID.Value > 0)
+                        .Select(s => s.VoucherID!.Value))
+                    .Union(accrualsToDelete
+                        .Where(a => a.VoucherID > 0)
+                        .Select(a => a.VoucherID))
+                    .Distinct()
+                    .ToList();
+
+                if (txnsToDelete.Any()) _context.RdTransactions.RemoveRange(txnsToDelete);
+                if (accrualsToDelete.Any()) _context.RdInterestAccruals.RemoveRange(accrualsToDelete);
+                if (schedulesToDelete.Any()) _context.RDInstallmentSchedules.RemoveRange(schedulesToDelete);
+                _context.RdAccounts.RemoveRange(deletableAccounts);
+                await _context.SaveChangesAsync();
+
+                // Clean up orphan JV-RD-OP-* migration vouchers
+                var opVouchers = await _context.Vouchers
+                    .Include(v => v.VoucherDetails)
+                    .Where(v => (delOpVoucherNos.Any() && v.VoucherNo != null && delOpVoucherNos.Contains(v.VoucherNo)) ||
+                                (candidateVIds.Any() && candidateVIds.Contains(v.VoucherID) && v.VoucherNo != null && v.VoucherNo.StartsWith("JV-RD-OP-")))
+                    .ToListAsync();
+
+                if (opVouchers.Any())
+                {
+                    var opVIds = opVouchers.Select(v => v.VoucherID).ToList();
+                    var usedInTx = new HashSet<int>(await _context.RdTransactions
+                        .Where(t => t.VoucherID.HasValue && opVIds.Contains(t.VoucherID.Value))
+                        .Select(t => t.VoucherID!.Value)
+                        .Distinct()
+                        .ToListAsync());
+                    var usedInSched = new HashSet<int>(await _context.RDInstallmentSchedules
+                        .Where(s => s.VoucherID.HasValue && opVIds.Contains(s.VoucherID.Value))
+                        .Select(s => s.VoucherID!.Value)
+                        .Distinct()
+                        .ToListAsync());
+                    var usedInAccrual = new HashSet<int>(await _context.RdInterestAccruals
+                        .Where(a => opVIds.Contains(a.VoucherID))
+                        .Select(a => a.VoucherID)
+                        .Distinct()
+                        .ToListAsync());
+
+                    var vouchersToDelete = opVouchers
+                        .Where(v => !usedInTx.Contains(v.VoucherID) && !usedInSched.Contains(v.VoucherID) && !usedInAccrual.Contains(v.VoucherID))
+                        .ToList();
+
+                    if (vouchersToDelete.Any())
+                    {
+                        var delVIds = vouchersToDelete.Select(v => v.VoucherID).ToList();
+                        var revRefs = await _context.Vouchers
+                            .Where(v => v.RelatedVoucherID.HasValue && delVIds.Contains(v.RelatedVoucherID.Value))
+                            .ToListAsync();
+                        foreach (var rv in revRefs) rv.RelatedVoucherID = null;
+                        foreach (var dv in vouchersToDelete) dv.RelatedVoucherID = null;
+                        await _context.SaveChangesAsync();
+
+                        foreach (var dv in vouchersToDelete)
+                        {
+                            if (dv.VoucherDetails != null && dv.VoucherDetails.Any())
+                            {
+                                _context.VoucherDetails.RemoveRange(dv.VoucherDetails);
+                            }
+                            _context.Vouchers.Remove(dv);
+                        }
+                    }
+                }
+
+                // Rollback RD account sequence once per affected branch
+                foreach (var branchId in affectedBranchIds)
+                {
+                    var remainingAccounts = await _context.RdAccounts
+                        .Where(a => a.BranchID == branchId)
+                        .Select(a => a.AccountNo)
+                        .ToListAsync();
+
+                    int remainingMaxSeq = 0;
+                    foreach (var accNo in remainingAccounts)
+                    {
+                        if (string.IsNullOrEmpty(accNo)) continue;
+                        string digits = new string(accNo.Where(char.IsDigit).ToArray());
+                        if (digits.Length == 14 && int.TryParse(digits.Substring(6, 7), out int parsedSeq) && parsedSeq > remainingMaxSeq)
+                        {
+                            remainingMaxSeq = parsedSeq;
+                        }
+                    }
+
+                    var seq = await _context.RdAccountSequences
+                        .FirstOrDefaultAsync(s => s.BranchID == branchId && (s.SchemeCodeNumeric == 501 || s.ProductType == "RD"));
+                    if (seq != null)
+                    {
+                        seq.CurrentValue = remainingMaxSeq;
+                        seq.LastSequenceNumber = remainingMaxSeq;
+                        seq.UpdatedOn = DateTime.UtcNow;
+                        _context.RdAccountSequences.Update(seq);
+                    }
+                }
+
+                int auditUserId = User?.Identity?.IsAuthenticated == true && User.GetUserId() > 0 ? User.GetUserId() : 1;
+                string auditUsername = User?.Identity?.Name ?? "system";
+                string auditIp = HttpContext.Connection.RemoteIpAddress?.ToString() ?? "";
+                var sampleNos = delAccNos.Count > 0
+                    ? delAccNos
+                    : deletableAccounts.Select(a => a.RdAccountID.ToString()).ToList();
+
+                _context.AuditLogs.Add(new AuditLog
+                {
+                    UserID = auditUserId,
+                    Username = auditUsername,
+                    Action = "RD_OB_BULK_DELETED",
+                    EntityName = "RdAccount",
+                    EntityID = $"BULK({deletableAccounts.Count})",
+                    Timestamp = DateTime.Now,
+                    IPAddress = auditIp,
+                    Status = "Success",
+                    Details = $"RD OB BULK DELETED: {deletableAccounts.Count} account(s), Total Deposited: ₹{deletedTotalDeposited:N2}, Skipped: {skippedItems.Count}. Sample A/Cs: {string.Join(", ", sampleNos.Take(20))}{(sampleNos.Count > 20 ? " ..." : "")}"
+                });
+                await _context.SaveChangesAsync();
+
+                try
+                {
+                    var maxRemainingId = await _context.RdAccounts.MaxAsync(r => (int?)r.RdAccountID) ?? 0;
+                    if (maxDeletedId >= maxRemainingId)
+                    {
+                        await _context.Database.ExecuteSqlInterpolatedAsync($"DBCC CHECKIDENT ('RdAccounts', RESEED, {maxRemainingId});");
+                    }
+                }
+                catch (Exception reseedEx)
+                {
+                    Console.WriteLine($"[WARNING] RdAccount bulk reseed error: {reseedEx.Message}");
+                }
+
+                await transaction.CommitAsync();
+
+                try
+                {
+                    await SyncRdOpeningBalancesInternalAsync();
+                }
+                catch (Exception syncEx)
+                {
+                    Console.WriteLine($"Error syncing RD opening balance on bulk delete: {syncEx.Message}");
+                }
+
+                string summaryMsg = skippedItems.Count > 0
+                    ? $"✅ {deletableAccounts.Count} आरडी आरंभिक शिल्लक खाती (एकूण जमा मुद्दल: ₹{deletedTotalDeposited:N2}) यशस्वीरित्या डिलीट झाली व मुख्य खतावणी (GL) सिंक करण्यात आली! ({skippedItems.Count} खाती सुरक्षिततेसाठी वगळली गेली.)"
+                    : $"✅ {deletableAccounts.Count} आरडी आरंभिक शिल्लक खाती (एकूण जमा मुद्दल: ₹{deletedTotalDeposited:N2}) यशस्वीरित्या डिलीट झाली व मुख्य खतावणी (GL) सिंक करण्यात आली!";
+
+                return Ok(new
+                {
+                    success = true,
+                    deletedCount = deletableAccounts.Count,
+                    deletedTotalDeposited,
+                    skippedCount = skippedItems.Count,
+                    skippedItems,
+                    message = summaryMsg
+                });
+            }
+            catch (Exception ex)
+            {
+                await transaction.RollbackAsync();
+                return StatusCode(500, new { message = "एकत्र डिलीट करताना त्रुटी आली: " + ex.Message });
             }
         }
 
@@ -4648,5 +5024,10 @@ namespace Bhisi.Api.Controllers
                 }
             });
         }
+    }
+
+    public class BulkDeleteRdOpeningBalancesRequest
+    {
+        public List<int> RdAccountIds { get; set; } = new();
     }
 }

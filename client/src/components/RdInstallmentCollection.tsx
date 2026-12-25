@@ -1,6 +1,7 @@
 import CashLedgerReflectBadge from './common/CashLedgerReflectBadge';
 import BankLedgerSelect from './common/BankLedgerSelect';
 import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import { RawLedgerItem } from '../utils/bankLedgerUtils';
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
@@ -89,12 +90,14 @@ export interface RdInstallmentCollectionProps {
   voucherId?: number;
   isPassingMode?: boolean;
   onNavigate?: (tab: string) => void;
+  onClose?: () => void;
 }
 
 export default function RdInstallmentCollection({
   voucherId: propVoucherId,
   isPassingMode: propIsPassingMode,
-  onNavigate
+  onNavigate,
+  onClose
 }: RdInstallmentCollectionProps = {}) {
   const urlParams = new URLSearchParams(window.location.search);
   const voucherIdFromUrl = urlParams.get('voucherId') ? parseInt(urlParams.get('voucherId')!) : undefined;
@@ -1416,6 +1419,8 @@ export default function RdInstallmentCollection({
           >
             <RefreshCw className={`w-3.5 h-3.5 text-primary ${loading || loadingSchedule ? 'animate-spin' : ''}`} />
           </button>
+
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="light" className="w-7 h-7 rounded-sm" />}
         </div>
       </div>
 

@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import axios from 'axios';
 import { ArrowLeft, Eye, Printer, ShieldAlert } from 'lucide-react';
 import { CBS_REPORT_VIEW_BTN_CLASS } from './common/CbsQuestPdfReportViewer';
@@ -35,7 +36,7 @@ const resolveLoanBorrowerName = (l: any): string => {
 const fmtLakh = (val: any): string =>
   Number(val || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-const NpaStatementReport: React.FC<NpaStatementReportProps> = ({ onBack }) => {
+const NpaStatementReport: React.FC<NpaStatementReportProps & { onClose?: () => void }> = ({ onBack, onClose }) => {
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
@@ -210,6 +211,7 @@ const NpaStatementReport: React.FC<NpaStatementReportProps> = ({ onBack }) => {
             <Printer size={12} />
             <span>प्रिंट (A4)</span>
           </button>
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="light" className="w-6 h-6 rounded-sm" />}
         </div>
       </div>
 

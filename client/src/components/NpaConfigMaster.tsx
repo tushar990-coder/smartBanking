@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import axios from 'axios';
 import { ArrowLeft, CheckCircle2, AlertCircle, Save, Settings } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -39,7 +40,7 @@ const getBusinessDateStr = (rawDate?: string | null): string => {
   return getLocalTodayStr();
 };
 
-const NpaConfigMaster: React.FC<Props> = ({ onBack }) => {
+const NpaConfigMaster: React.FC<Props & { onClose?: () => void }> = ({ onBack, onClose }) => {
   const { user } = useAuth();
   const [selectedFy, setSelectedFy] = useState<string>('');
   const [config, setConfig] = useState<NpaConfig>({ financialYear: '2026-27', concessionPeriodDays: 180 });
@@ -142,6 +143,7 @@ const NpaConfigMaster: React.FC<Props> = ({ onBack }) => {
           </div>
         </div>
 
+        <div className="flex items-center gap-1.5">
         {onBack && (
           <button
             onClick={onBack}
@@ -151,6 +153,8 @@ const NpaConfigMaster: React.FC<Props> = ({ onBack }) => {
             <span>मागे (Back)</span>
           </button>
         )}
+        {onClose && <CbsFormCloseButton onClose={onClose} variant="light" className="w-7 h-7 rounded-sm" />}
+        </div>
       </div>
 
       {message && (

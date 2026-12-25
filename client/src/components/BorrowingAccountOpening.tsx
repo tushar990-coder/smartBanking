@@ -17,9 +17,11 @@ import SearchableSelect, { SearchableSelectOption } from './SearchableSelect';
 import { useAuth } from '../context/AuthContext';
 import { getBusinessDateStr } from '../utils/businessDateUtils';
 import CbsDateInput from './common/CbsDateInput';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 
 interface BorrowingAccountOpeningProps {
   onNavigate?: (tab: string, params?: any) => void;
+  onClose?: () => void;
 }
 
 const BORROWING_TYPES = [
@@ -81,7 +83,7 @@ const diffDaysIso = (fromIso: string, toIso: string): number => {
   return Math.max(1, Math.round((utcTo - utcFrom) / 86400000));
 };
 
-export default function BorrowingAccountOpening({ onNavigate }: BorrowingAccountOpeningProps) {
+export default function BorrowingAccountOpening({ onNavigate, onClose }: BorrowingAccountOpeningProps) {
   const { user, globalBranchId } = useAuth();
   const activeBizDate = getBusinessDateStr(user?.businessDate);
 
@@ -641,15 +643,18 @@ export default function BorrowingAccountOpening({ onNavigate }: BorrowingAccount
             </p>
           </div>
         </div>
-        {onNavigate && (
-          <button
-            type="button"
-            onClick={() => onNavigate('borrowing-disbursement')}
-            className="px-3 py-1 rounded bg-amber-400 hover:bg-amber-500 text-slate-950 font-bold flex items-center gap-1 cursor-pointer"
-          >
-            <span>पुढील टप्पा: २. रक्कम उचल (Disbursement) →</span>
-          </button>
-        )}
+        <div className="flex items-center gap-2">
+          {onNavigate && (
+            <button
+              type="button"
+              onClick={() => onNavigate('borrowing-disbursement')}
+              className="px-3 py-1 rounded bg-amber-400 hover:bg-amber-500 text-slate-950 font-bold flex items-center gap-1 cursor-pointer"
+            >
+              <span>पुढील टप्पा: २. रक्कम उचल (Disbursement) →</span>
+            </button>
+          )}
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="dark" />}
+        </div>
       </div>
 
       {/* Account Creation Form */}

@@ -3,6 +3,7 @@ import BankLedgerSelect from './common/BankLedgerSelect';
 import { useAuth } from '../context/AuthContext';
 import { getBusinessDateStr } from '../utils/businessDateUtils';
 import CbsDateInput from './common/CbsDateInput';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import api from '../utils/api';
 import { resolveWriteBranchId } from '../utils/branchAccess';
 
@@ -93,9 +94,10 @@ interface AgentDayBookMasterProps {
   voucherId?: number;
   isPassingMode?: boolean;
   onNavigate?: (tab: string, subTab?: string) => void;
+  onClose?: () => void;
 }
 
-const AgentDayBookMaster: React.FC<AgentDayBookMasterProps> = ({ voucherId: propVoucherId, isPassingMode: propIsPassingMode, onNavigate }) => {
+const AgentDayBookMaster: React.FC<AgentDayBookMasterProps> = ({ voucherId: propVoucherId, isPassingMode: propIsPassingMode, onNavigate, onClose }) => {
   const queryParams = new URLSearchParams(window.location.search);
   const voucherId = propVoucherId || (queryParams.get('voucherId') ? parseInt(queryParams.get('voucherId')!, 10) : undefined);
   const isPassingMode = propIsPassingMode ?? (queryParams.get('passingMode') === 'true');
@@ -555,12 +557,15 @@ const AgentDayBookMaster: React.FC<AgentDayBookMasterProps> = ({ voucherId: prop
             </div>
           </div>
 
+          <div className="flex items-center gap-2">
           <button
             onClick={fetchSummary}
             className="px-3 py-1 bg-white/15 hover:bg-white/25 text-white font-bold rounded-full border border-white/30 flex items-center gap-1 text-xs cursor-pointer transition"
           >
             <span>↻ रिफ्रेश</span>
           </button>
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="dark" />}
+          </div>
         </div>
 
         <div className="p-3.5 space-y-3">

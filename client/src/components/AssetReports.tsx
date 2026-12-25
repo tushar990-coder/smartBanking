@@ -3,13 +3,14 @@ import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
 import { isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 
 interface Ledger {
   ledgerID: number;
   ledgerName: string;
 }
 
-const AssetReports: React.FC = () => {
+const AssetReports: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
   const { user, globalBranchId } = useAuth();
   const isHeadOfficeOrAdmin = isHeadOfficeUser(user);
   const effectiveBranchId = resolveWriteBranchId(user, globalBranchId);
@@ -251,10 +252,13 @@ const AssetReports: React.FC = () => {
         {/* Header Tabs */}
         <div className="bg-primary text-white px-4 py-2 rounded-t flex items-center justify-between print:hidden">
           <h2 className="text-sm font-bold">📊 मालमत्ता अहवाल (Asset Management Reports)</h2>
+          <div className="flex items-center gap-2">
           <div className="flex gap-1">
             <button onClick={() => setActiveTab('register')} className={`px-2.5 py-0.5 rounded text-[10px] font-bold ${activeTab === 'register' ? 'bg-white text-primary' : 'bg-[#7C2418] text-white'}`}>📋 मालमत्ता रजिस्टर</button>
             <button onClick={() => setActiveTab('depreciation')} className={`px-2.5 py-0.5 rounded text-[10px] font-bold ${activeTab === 'depreciation' ? 'bg-white text-primary' : 'bg-[#7C2418] text-white'}`}>⚡ घसारा आकारणी (Depr Run)</button>
             <button onClick={() => setActiveTab('maintenance')} className={`px-2.5 py-0.5 rounded text-[10px] font-bold ${activeTab === 'maintenance' ? 'bg-white text-primary' : 'bg-[#7C2418] text-white'}`}>🛠️ देखभाल रजिस्टर</button>
+          </div>
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="dark" />}
           </div>
         </div>
 

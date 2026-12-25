@@ -50,15 +50,6 @@ interface LegacyDaybookResponse {
   totalPaymentsTransfer: number;
 }
 
-const formatShortVoucherDisplay = (raw?: string | null): string => {
-  if (!raw) return '';
-  const v = raw.trim();
-  if (!v) return '';
-  if (v.length <= 14 && !/^\d{3}-[A-Z]+-\d{2}-\d{2}-\d+$/i.test(v)) return v;
-  const stdMatch = v.match(/^(?:\d{2,4}-)?([A-Z]+)-\d{2}-\d{2}-0*(\d+)$/i);
-  return stdMatch ? `${stdMatch[1].toUpperCase()}-${parseInt(stdMatch[2], 10)}` : v;
-};
-
 export default function LegacyDaybook({ initialVoucherStatus, onClose }: LegacyDaybookProps = {}) {
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
@@ -247,7 +238,7 @@ export default function LegacyDaybook({ initialVoucherStatus, onClose }: LegacyD
               totalCash: g.totalCash,
               totalTransfer: g.totalTransfer,
               entries: g.entries.map((e) => ({
-                voucherNo: formatShortVoucherDisplay(e.voucherNo),
+                voucherNo: e.voucherNo,
                 narration: e.narration,
                 cashAmount: e.cashAmount,
                 transferAmount: e.transferAmount,
@@ -261,7 +252,7 @@ export default function LegacyDaybook({ initialVoucherStatus, onClose }: LegacyD
               totalCash: g.totalCash,
               totalTransfer: g.totalTransfer,
               entries: g.entries.map((e) => ({
-                voucherNo: formatShortVoucherDisplay(e.voucherNo),
+                voucherNo: e.voucherNo,
                 narration: e.narration,
                 cashAmount: e.cashAmount,
                 transferAmount: e.transferAmount,

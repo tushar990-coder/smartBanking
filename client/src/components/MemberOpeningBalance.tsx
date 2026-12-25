@@ -3,6 +3,7 @@ import { Wallet, Search, PlusCircle, Save, Trash2, RefreshCw, BookOpen, Layers, 
 import MemberSearchSelect, { MemberOption, MemberSearchSelectHandle } from './common/MemberSearchSelect';
 import { useOpeningBalanceLock } from '../hooks/useOpeningBalanceLock';
 import OpeningBalanceLockBanner from './OpeningBalanceLockBanner';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 
 interface Ledger {
   ledgerID: number;
@@ -22,7 +23,7 @@ interface MemberOpeningBalance {
   ledger?: Ledger;
 }
 
-export default function MemberOpeningBalanceForm() {
+export default function MemberOpeningBalanceForm({ onClose }: { onClose?: () => void } = {}) {
   const obLock = useOpeningBalanceLock();
   const [ledgers, setLedgers] = useState<Ledger[]>([]);
   const [members, setMembers] = useState<Member[]>([]);
@@ -265,6 +266,8 @@ export default function MemberOpeningBalanceForm() {
             <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
             <span>{isSyncing ? 'सिंक होत आहे...' : 'लेजर सिंक करा'}</span>
           </button>
+
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="light" />}
         </div>
       </div>
 

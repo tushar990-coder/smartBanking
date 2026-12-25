@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
 import { resolveWriteBranchId } from '../utils/branchAccess';
@@ -106,8 +107,9 @@ export default function TodaysTasksDashboard({
   onNavigate,
   showLoginModal = false,
   onCloseLoginModal,
-  branchId: propBranchId
-}: TodaysTasksDashboardProps) {
+  branchId: propBranchId,
+  onClose
+}: TodaysTasksDashboardProps & { onClose?: () => void }) {
   const { user, globalBranchId } = useAuth();
   const gridSectionRef = useRef<HTMLDivElement | null>(null);
 
@@ -1147,6 +1149,8 @@ export default function TodaysTasksDashboard({
                   <Bell className="w-3.5 h-3.5 text-amber-100" />
                   <span>सूचना विंडो</span>
                 </button>
+
+                {onClose && <CbsFormCloseButton onClose={onClose} variant="light" />}
               </div>
             </div>
 

@@ -32,6 +32,7 @@ import { transliterateMarathi } from '../utils/transliterateMarathi';
 import { isValidAadhaar, isValidPAN } from '../utils/kycValidation';
 import { invalidateApiCache } from '../utils/apiCache';
 import CbsDateInput from './common/CbsDateInput';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 
 export interface BulkCustomerRow {
   id: string; // unique client id
@@ -94,6 +95,7 @@ interface BranchOption {
 interface CustomerBulkEntryProps {
   onBack?: () => void;
   onNavigateToCustomers?: () => void;
+  onClose?: () => void;
 }
 
 const STORAGE_DRAFT_KEY = 'BHISI_CUSTOMER_BULK_ENTRY_DRAFT_V2';
@@ -292,7 +294,7 @@ function getExactExcelCell(row: Record<string, any>, exactKeys: string[], fallba
   return '';
 }
 
-export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: CustomerBulkEntryProps) {
+export default function CustomerBulkEntry({ onBack, onNavigateToCustomers, onClose }: CustomerBulkEntryProps) {
   const [sansthaDefaults, setSansthaDefaults] = useState<SansthaDefaults | null>(null);
   const [branches, setBranches] = useState<BranchOption[]>([]);
   const [isHoAdmin, setIsHoAdmin] = useState(false);
@@ -2372,6 +2374,10 @@ export default function CustomerBulkEntry({ onBack, onNavigateToCustomers }: Cus
               </>
             )}
           </button>
+
+          {onClose && (
+            <CbsFormCloseButton onClose={onClose} variant="light" className="w-6 h-6 rounded-sm" />
+          )}
         </div>
       </div>
 

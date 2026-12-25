@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import {
   ChevronLeft,
   ChevronRight,
@@ -62,6 +63,7 @@ interface SocietyBranch {
 
 interface EmployeeBankDetailsProps {
   onNavigate?: (tab: string, params?: any) => void;
+  onClose?: () => void;
 }
 
 type GridViewMode = 'ALL_COLUMNS' | 'BANK_COMPACT';
@@ -245,7 +247,7 @@ function validateRowsForSave(
   return { errorsByCustomer, summaryMessage: firstError };
 }
 
-const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate }) => {
+const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate, onClose }) => {
   const { user, globalBranchId } = useAuth();
   const isHoAdmin = useMemo(() => {
     const role = (user?.role || user?.roleName || '').trim().toLowerCase();
@@ -1392,6 +1394,8 @@ const EmployeeBankDetails: React.FC<EmployeeBankDetailsProps> = ({ onNavigate })
             >
               <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
             </button>
+
+            {onClose && <CbsFormCloseButton onClose={onClose} variant="light" className="w-7 h-7 rounded-md" />}
 
             <button
               type="button"

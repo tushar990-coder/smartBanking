@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { Calculator, Calendar, Percent, IndianRupee, Plus, X, Trash2, Printer, RotateCcw } from 'lucide-react';
 import CbsDateInput from './common/CbsDateInput';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 
-export default function InterestCalculator() {
+export default function InterestCalculator({ onClose }: { onClose?: () => void } = {}) {
   const [activeTab, setActiveTab] = useState<'reducing' | 'flat' | 'standard'>('reducing');
 
   // --- Standard Calculator State ---
@@ -336,10 +337,11 @@ export default function InterestCalculator() {
 
   return (
     <div className="p-1 max-w-7xl mx-auto bg-gray-50 min-h-screen font-sans pb-4">
-      <div className="mb-2 flex justify-between items-end border-b-2 border-primary pb-1">
+      <div className="mb-2 flex justify-between items-center border-b-2 border-primary pb-1">
         <h1 className="text-lg font-bold text-gray-800 flex items-center gap-2">
           <Calculator className="text-primary" size={18} /> व्याज कॅल्क्युलेटर (Interest Calculator)
         </h1>
+        {onClose && <CbsFormCloseButton onClose={onClose} variant="light" className="w-7 h-7 rounded-sm" />}
       </div>
 
       <div className="bg-white rounded-sm shadow-sm border border-gray-200 overflow-hidden">

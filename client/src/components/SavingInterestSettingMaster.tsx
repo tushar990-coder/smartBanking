@@ -26,6 +26,7 @@ import { useAuth } from '../context/AuthContext';
 import { isHeadOfficeUser, getLockedBranchId, resolveWriteBranchId } from '../utils/branchAccess';
 import { invalidateApiCache } from '../utils/apiCache';
 import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 
 interface Ledger {
   ledgerID: number;
@@ -81,7 +82,7 @@ const normalizeNumericStr = (val: string | number): string => {
 const isAbortErr = (err: any) =>
   axios.isCancel(err) || err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED';
 
-const SavingInterestSettingMaster: React.FC = () => {
+const SavingInterestSettingMaster: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
@@ -505,6 +506,8 @@ const SavingInterestSettingMaster: React.FC = () => {
             <Layers className="w-4 h-4" />
             <span>📋 नोंदवलेली योजना यादी पहा ({settings.length})</span>
           </button>
+
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="light" />}
         </div>
       </div>
 

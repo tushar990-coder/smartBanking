@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import { 
   Clock, 
   Plus, 
@@ -55,7 +56,7 @@ interface VisitRecord {
   createdAt: string;
 }
 
-const LockerVisitRegister: React.FC = () => {
+const LockerVisitRegister: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
   const { user } = useAuth();
   const businessDateStr = useBusinessDate();
   const [visits, setVisits] = useState<VisitRecord[]>([]);
@@ -271,12 +272,15 @@ const LockerVisitRegister: React.FC = () => {
           </div>
         </div>
 
-        <button
-          onClick={() => window.print()}
-          className="px-3 py-1.5 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-md shadow-xs flex items-center gap-1"
-        >
-          <Printer size={14} /> नोंदवही प्रिंट करा
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => window.print()}
+            className="px-3 py-1.5 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-md shadow-xs flex items-center gap-1"
+          >
+            <Printer size={14} /> नोंदवही प्रिंट करा
+          </button>
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="light" />}
+        </div>
       </div>
 
       {message && (

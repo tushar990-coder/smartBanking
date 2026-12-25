@@ -6,6 +6,7 @@ import { getBusinessDateStr } from '../utils/businessDateUtils';
 import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
 import { filterSchemesForBranch } from '../utils/apiCache';
 import CbsDateInput from './common/CbsDateInput';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 
 interface Branch {
   branchID: number;
@@ -36,7 +37,7 @@ interface RdInterestPreviewRow {
   calculatedInterest: number;
 }
 
-export default function RdAccrualPosting() {
+export default function RdAccrualPosting({ onClose }: { onClose?: () => void } = {}) {
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
@@ -179,6 +180,7 @@ export default function RdAccrualPosting() {
                 </p>
               </div>
             </div>
+            {onClose && <CbsFormCloseButton onClose={onClose} variant="dark" />}
           </div>
 
           <div className="p-3.5 sm:p-4 space-y-3.5">

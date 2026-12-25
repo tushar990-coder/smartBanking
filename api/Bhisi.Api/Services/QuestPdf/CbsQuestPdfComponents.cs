@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using System.Text.RegularExpressions;
 using QuestPDF.Fluent;
 using QuestPDF.Helpers;
 using QuestPDF.Infrastructure;
@@ -318,6 +319,98 @@ namespace Bhisi.Api.Services
                     txt.TotalPages();
                 });
             });
+        }
+
+        /// <summary>
+        /// Converts verbose CBS VoucherNo strings (e.g. 001-PAY-26-27-00237, VCH-SHR-20260401-0001,
+        /// PAY-FD-INT-001-401-0000895-6) into compact single-line codes for PDF books while leaving
+        /// database VoucherNo values and CSV/Excel exports untouched.
+        /// </summary>
+        public static string FormatShortVoucherNo(string? raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return "-";
+            string s = raw.Trim();
+            if (s.Length <= 10) return s;
+
+            // 1. Standard Branch-Type-FY-Seq (e.g. 001-REC-26-27-00005, 001-PAY-26-27-00237, 001-JV-26-27-00105, 001-CON-26-27-00003)
+            var stdMatch = Regex.Match(s, @"^\d{1,4}-(REC|PAY|JV|CON|PV|RV|DR|CR)-\d{2}-\d{2}-0*(\d+)(?:-(R\d+))?$", RegexOptions.IgnoreCase);
+            if (stdMatch.Success)
+            {
+                string type = stdMatch.Groups[1].Value.ToUpperInvariant();
+                string seq = stdMatch.Groups[2].Value;
+                string rev = stdMatch.Groups[3].Success ? $"-{stdMatch.Groups[3].Value.ToUpperInvariant()}" : string.Empty;
+                return $"{type}-{seq}{rev}";
+            }
+
+            // 2. Share allotment date-stamped (e.g. VCH-SHR-20260401-0001)
+            var shrMatch = Regex.Match(s, @"^VCH-SHR-\d{8}-0*(\d+)$", RegexOptions.IgnoreCase);
+            if (shrMatch.Success)
+            {
+                return $"SHR-{shrMatch.Groups[1].Value}";
+            }
+
+            string upper = s.ToUpperInvariant();
+
+            // 3. FD / RD / CBS 14-digit account-linked vouchers (e.g. PAY-FD-INT-001-401-0000895-6, REC-FD-OPEN-00140100008956)
+            var accMatch = Regex.Match(s, @"(\d{3})-?(\d{3})-?0*(\d{1,7})-?(\d)$");
+            if (accMatch.Success && (upper.Contains("FD") || upper.Contains("RD") || upper.Contains("PIGMY") || upper.Contains("PGM") || upper.Contains("SAV")))
+            {
+                string accSeq = string.IsNullOrEmpty(accMatch.Groups[3].Value) ? "0" : accMatch.Groups[3].Value;
+                if (upper.Contains("FD-INT") || upper.Contains("FD_INT")) return $"FDI-{accSeq}";
+                if (upper.Contains("FD")) return $"FD-{accSeq}";
+                if (upper.Contains("RD")) return $"RD-{accSeq}";
+                if (upper.Contains("PIGMY") || upper.Contains("PGM")) return $"PGM-{accSeq}";
+                if (upper.Contains("SAV")) return $"SAV-{accSeq}";
+                return $"AC-{accSeq}";
+            }
+
+            // 4. FD / RD / Pigmy / Saving / Closure / Withdrawal / MIS date-stamped or legacy vouchers
+            var trailMatch = Regex.Match(s, @"0*(\d+)$");
+            if (trailMatch.Success)
+            {
+                string num = trailMatch.Groups[1].Value;
+                if (upper.Contains("FD-INT") || upper.Contains("FD_INT")) return $"FDI-{num}";
+                if (upper.Contains("FD")) return $"FD-{num}";
+                if (upper.Contains("RD")) return $"RD-{num}";
+                if (upper.Contains("PIGMY") || upper.Contains("PGM")) return $"PGM-{num}";
+                if (upper.Contains("SAV")) return $"SAV-{num}";
+                if (upper.Contains("MIS")) return $"MIS-{(num.Length > 4 ? num.Substring(num.Length - 4) : num)}";
+                if (upper.Contains("INV")) return $"INV-{num}";
+                if (upper.Contains("SHR")) return $"SHR-{num}";
+                if (upper.Contains("CLO")) return $"CLO-{num}";
+                if (upper.Contains("WDR")) return $"WDR-{num}";
+                if (upper.Contains("LN") || upper.Contains("LOAN")) return $"LN-{num}";
+            }
+
+            // 5. Generic concise fallback
+            var parts = s.Split('-', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length >= 2)
+            {
+                string? tag = null;
+                foreach (var p in parts)
+                {
+                    string up = p.ToUpperInvariant();
+                    if (Regex.IsMatch(up, @"^[A-Z]{2,4}$"))
+                    {
+                        if (up != "VCH") { tag = up; break; }
+                        tag ??= up;
+                    }
+                }
+                string last = parts[parts.Length - 1];
+                if (Regex.IsMatch(last, @"^\d+$"))
+                {
+                    last = last.TrimStart('0');
+                    if (last.Length == 0) last = "0";
+                }
+                if (last.Length > 5) last = last.Substring(last.Length - 5);
+                if (!string.IsNullOrEmpty(tag))
+                {
+                    string candidate = $"{tag}-{last}";
+                    if (candidate.Length <= 11) return candidate;
+                }
+            }
+
+            return s.Length > 11 ? $"{s.Substring(0, 10)}…" : s;
         }
     }
 }

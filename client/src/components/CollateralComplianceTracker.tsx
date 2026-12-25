@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import axios from 'axios';
 import { ArrowLeft, Building2, CheckCircle2, ShieldCheck, Save } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -32,7 +33,7 @@ const resolveLoanBorrowerName = (l: any): string => {
   return l?.borrowerName || '';
 };
 
-const CollateralComplianceTracker: React.FC<CollateralComplianceTrackerProps> = ({ onBack }) => {
+const CollateralComplianceTracker: React.FC<CollateralComplianceTrackerProps & { onClose?: () => void }> = ({ onBack, onClose }) => {
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
@@ -159,6 +160,7 @@ const CollateralComplianceTracker: React.FC<CollateralComplianceTrackerProps> = 
           </div>
         </div>
 
+        <div className="flex items-center gap-1.5">
         <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-300 rounded-sm px-2 h-7">
           <Building2 size={12} className="text-primary" />
           <span className="text-[11px] font-bold text-slate-600">शाखा:</span>
@@ -178,6 +180,8 @@ const CollateralComplianceTracker: React.FC<CollateralComplianceTrackerProps> = 
               </option>
             ))}
           </select>
+        </div>
+        {onClose && <CbsFormCloseButton onClose={onClose} variant="light" className="w-7 h-7 rounded-sm" />}
         </div>
       </div>
 

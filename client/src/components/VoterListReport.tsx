@@ -56,7 +56,7 @@ const fmtCurrency = (n: number | null | undefined) => {
   });
 };
 
-export default function VoterListReport() {
+export default function VoterListReport({ onClose }: { onClose?: () => void } = {}) {
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
@@ -247,6 +247,7 @@ export default function VoterListReport() {
 
   return (
     <CbsReportLayout
+      onClose={onClose}
       defaultPaperSize="legal-landscape"
       allowPaperSizeToggle={true}
       reportTitle="प्रारूप मतदार यादी (महाराष्ट्र सहकारी संस्था अधिनियम १९६० कलम २७)"

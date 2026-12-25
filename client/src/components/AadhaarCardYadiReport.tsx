@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import { 
   Printer, 
   FileSpreadsheet, 
@@ -41,7 +42,7 @@ const formatDisplayDate = (dStr?: string | null) => {
   }
 };
 
-export default function AadhaarCardYadiReport() {
+export default function AadhaarCardYadiReport({ onClose }: { onClose?: () => void } = {}) {
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
@@ -271,6 +272,7 @@ export default function AadhaarCardYadiReport() {
               <Printer size={12} />
               <span>प्रिंट (A4)</span>
             </button>
+            {onClose && <CbsFormCloseButton onClose={onClose} variant="light" className="w-6 h-6 rounded-sm" />}
           </div>
 
         </div>

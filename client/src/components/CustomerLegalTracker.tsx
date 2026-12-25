@@ -306,7 +306,7 @@ export default function CustomerLegalTracker({
         <div className="flex-1 max-w-2xl space-y-1">
           <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
             <User className="w-4 h-4 text-primary" />
-            ग्राहक निवडा (Customer-ID-First: CIF / जुना ग्राहक क्र. / नाव / मोबाईल):
+            ग्राहक शोधा (CIF / नाव / मोबाईल):
           </label>
           <SearchableSelect
             options={customerOptions}

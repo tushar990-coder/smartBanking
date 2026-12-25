@@ -423,7 +423,7 @@ namespace Bhisi.Api.Services
                 {
                     if (!string.IsNullOrWhiteSpace(row.VoucherNo))
                     {
-                        txt.Span($"[{row.VoucherNo}] ").Style(QuestPdfFontHelper.NumericStyle(fontSize).SemiBold());
+                        txt.Span($"[{CbsQuestPdfComponents.FormatShortVoucherNo(row.VoucherNo)}] ").Style(QuestPdfFontHelper.NumericStyle(fontSize).SemiBold());
                     }
                     if (row.IsCrossBranch)
                     {

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import axios from 'axios';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import { useAuth } from '../context/AuthContext';
 import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
 import {
@@ -57,6 +58,7 @@ interface InterestPostingItem {
 
 interface LoanInterestPostingMasterProps {
   onNavigate?: (tab: string, params?: any) => void;
+  onClose?: () => void;
 }
 
 const getLocalTodayStr = (): string => {
@@ -117,7 +119,7 @@ const recalculateRow = (
   };
 };
 
-const LoanInterestPostingMaster: React.FC<LoanInterestPostingMasterProps> = ({ onNavigate }) => {
+const LoanInterestPostingMaster: React.FC<LoanInterestPostingMasterProps> = ({ onNavigate, onClose }) => {
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
@@ -587,6 +589,8 @@ const LoanInterestPostingMaster: React.FC<LoanInterestPostingMasterProps> = ({ o
                 <span>मागे</span>
               </button>
             )}
+
+            {onClose && <CbsFormCloseButton onClose={onClose} variant="light" className="w-6 h-6 rounded-sm" />}
           </div>
         </div>
 

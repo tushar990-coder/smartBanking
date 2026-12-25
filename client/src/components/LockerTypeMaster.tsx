@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import { 
   Plus, 
   Edit2, 
@@ -50,7 +51,7 @@ interface LockerType {
   availableLockersCount?: number;
 }
 
-const LockerTypeMaster: React.FC = () => {
+const LockerTypeMaster: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
   const { user } = useAuth();
   const [types, setTypes] = useState<LockerType[]>([]);
   const [ledgers, setLedgers] = useState<Ledger[]>([]);
@@ -275,6 +276,7 @@ const LockerTypeMaster: React.FC = () => {
           <span className="text-[11px] bg-white/10 text-white px-2.5 py-1.5 rounded font-bold border border-white/20">
             एकूण प्रकार: {types.length}
           </span>
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="dark" />}
         </div>
       </div>
 

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import axios from 'axios';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import {
   TrendingUp,
   Coins,
@@ -51,7 +52,7 @@ const getLocalTodayStr = () => {
   return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`;
 };
 
-const InvestmentInterestAccrualPosting: React.FC = () => {
+const InvestmentInterestAccrualPosting: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
@@ -562,6 +563,7 @@ const InvestmentInterestAccrualPosting: React.FC = () => {
               <span>२. व्याज व लाभांश प्राप्ती (Receipt)</span>
             </button>
           </div>
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="light" className="w-7 h-7 rounded-sm" />}
         </div>
       </div>
 

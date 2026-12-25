@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { CheckCircle, X } from 'lucide-react';
+import { CheckCircle, Printer, X } from 'lucide-react';
 
 export interface OpeningBalanceSuccessDetail {
   label: string;
@@ -22,6 +22,11 @@ export interface OpeningBalanceSuccessModalData {
   amountValue?: string;
   secondaryAmountLabel?: string;
   secondaryAmountValue?: string;
+  secondaryAction?: {
+    label: string;
+    shortcutKey?: string;
+    onClick: () => void;
+  };
 }
 
 interface OpeningBalanceSaveSuccessModalProps {
@@ -52,10 +57,21 @@ const OpeningBalanceSaveSuccessModal: React.FC<OpeningBalanceSaveSuccessModalPro
     }, 40);
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.key === 'Enter' || e.key === 'Escape') && Date.now() - openedAtRef.current >= 150) {
+      if (Date.now() - openedAtRef.current < 150) return;
+      if (e.key === 'Enter' || e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
         onCloseRef.current();
+      } else if (
+        data.secondaryAction?.shortcutKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !e.metaKey &&
+        e.key.toLowerCase() === data.secondaryAction.shortcutKey.toLowerCase()
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        data.secondaryAction.onClick();
       }
     };
 
@@ -156,18 +172,32 @@ const OpeningBalanceSaveSuccessModal: React.FC<OpeningBalanceSaveSuccessModalPro
             </div>
           )}
 
-          <button
-            ref={okBtnRef}
-            type="button"
-            onClick={onClose}
-            className="w-full py-2 px-4 bg-emerald-600 hover:bg-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-400 focus:ring-offset-1 text-white rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs cursor-pointer transition-colors"
-          >
-            <CheckCircle className="w-4 h-4" />
-            <span>ठीक आहे (Enter)</span>
-          </button>
+          <div className={data.secondaryAction ? 'grid grid-cols-2 gap-2' : ''}>
+            {data.secondaryAction && (
+              <button
+                type="button"
+                onClick={data.secondaryAction.onClick}
+                className="w-full py-2 px-3 bg-amber-500 hover:bg-amber-600 focus:outline-none focus:ring-2 focus:ring-amber-400 focus:ring-offset-1 text-white rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs cursor-pointer transition-colors"
+              >
+                <Printer className="w-4 h-4 shrink-0" />
+                <span>{data.secondaryAction.label}</span>
+              </button>
+            )}
+            <button
+              ref={okBtnRef}
+              type="button"
+              onClick={onClose}
+              className="w-full py-2 px-4 bg-emerald-600 hover:bg-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-400 focus:ring-offset-1 text-white rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs cursor-pointer transition-colors"
+            >
+              <CheckCircle className="w-4 h-4 shrink-0" />
+              <span>ठीक आहे (Enter)</span>
+            </button>
+          </div>
 
           <p className="text-[10px] text-slate-500 text-center">
-            Enter की दाबल्यास हा मेसेज बॉक्स आपोआप बंद होईल
+            {data.secondaryAction?.shortcutKey
+              ? `प्रिंटसाठी '${data.secondaryAction.shortcutKey.toUpperCase()}' की किंवा बंद करण्यासाठी Enter दाबा`
+              : 'Enter की दाबल्यास हा मेसेज बॉक्स आपोआप बंद होईल'}
           </p>
         </div>
       </div>

@@ -1049,27 +1049,27 @@ function App() {
 
           <React.Suspense fallback={<CbsLoader variant="workspace" />}>
           {activeTab === 'dashboard' && <Dashboard onNavigate={handleNavigate} />}
-          {activeTab === 'todays-tasks' && <TodaysTasksDashboard onNavigate={handleNavigate} showLoginModal={false} />}
-          {(activeTab === 'member-360' || activeTab === 'customer-360' || activeTab === 'khatedar-360') && <Member360Dashboard onNavigate={handleNavigate} />}
-          {activeTab === 'committee' && <CommitteeMaster />}
-          {activeTab === 'audit-compliance' && <CoOpAuditComplianceMaster />}
+          {activeTab === 'todays-tasks' && <TodaysTasksDashboard onNavigate={handleNavigate} showLoginModal={false} onClose={() => handleNavigate('dashboard')} />}
+          {(activeTab === 'member-360' || activeTab === 'customer-360' || activeTab === 'khatedar-360') && <Member360Dashboard onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
+          {activeTab === 'committee' && <CommitteeMaster onClose={() => handleNavigate('dashboard')} />}
+          {activeTab === 'audit-compliance' && <CoOpAuditComplianceMaster onClose={() => handleNavigate('dashboard')} />}
         
         {/* Vouchers & Accounting */}
         {activeTab === 'vouchers' && <VoucherDashboard onNavigate={handleNavigate} />}
-        {activeTab === 'voucher' && <VoucherMaster key={`voucher-${navKey}`} onNavigate={handleNavigate} />}
-        {(activeTab === 'voucher-posting' || activeTab === 'voucher-approval') && <VoucherPosting onNavigate={handleNavigate} />}
+        {activeTab === 'voucher' && <VoucherMaster key={`voucher-${navKey}`} onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
+        {(activeTab === 'voucher-posting' || activeTab === 'voucher-approval') && <VoucherPosting onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
 
         {/* Cash Management & Cashier Window */}
         {(activeTab === 'cashier-dashboard' || activeTab === 'cash-management') && <CashierDashboard onNavigate={handleNavigate} />}
-        {activeTab === 'cash-allocation' && <CashAllocation onNavigate={handleNavigate} />}
-        {activeTab === 'cash-denomination' && <CashDenominationEntry onNavigate={handleNavigate} />}
+        {activeTab === 'cash-allocation' && <CashAllocation onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'cash-denomination' && <CashDenominationEntry onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
         
         {/* Customer & Member Module */}
-        {activeTab === 'customers' && <CustomerMaster onNavigate={handleNavigate} />}
-        {activeTab === 'customer-bulk' && <CustomerBulkEntry onBack={() => handleNavigate('customers')} onNavigateToCustomers={() => handleNavigate('customers')} />}
+        {activeTab === 'customers' && <CustomerMaster onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'customer-bulk' && <CustomerBulkEntry onBack={() => handleNavigate('customers')} onNavigateToCustomers={() => handleNavigate('customers')} onClose={() => handleNavigate('dashboard')} />}
         {(activeTab === 'customer-opening' || activeTab === 'customer-ob') && (
           showOpeningBalanceInSidebar && (user?.role || '').trim().toLowerCase() !== 'auditor' ? (
-            <OpeningBalanceDashboard defaultSub="customer-ob" onNavigate={handleNavigate} />
+            <OpeningBalanceDashboard defaultSub="customer-ob" onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />
           ) : (
             <div className="p-6 max-w-xl mx-auto mt-10 bg-amber-50 border border-amber-300 rounded-lg text-center text-[#5A1A14] space-y-3 shadow-sm">
               <div className="font-black text-base">सुरुवातीची शिल्लक विभाग लपवलेला आहे</div>
@@ -1079,23 +1079,23 @@ function App() {
           )
         )}
         {activeTab === 'shares' && <SharesDashboard onNavigate={handleNavigate} />}
-        {activeTab === 'members' && <MemberMaster onNavigate={handleNavigate} />}
-        {activeTab === 'member-opening' && <MemberOpeningBalance />}
-        {activeTab === 'member-closure' && <MemberClosure />}
-        {activeTab === 'share-master' && <ShareMaster initialMemberId={lastMemberId} onNavigate={handleNavigate} />}
-        {activeTab === 'share-transfer' && <ShareTransferMaster onNavigate={handleNavigate} />}
-        {activeTab === 'share-withdrawal' && <ShareWithdrawal onNavigate={handleNavigate} />}
+        {activeTab === 'members' && <MemberMaster onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'member-opening' && <MemberOpeningBalance onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'member-closure' && <MemberClosure onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'share-master' && <ShareMaster initialMemberId={lastMemberId} onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'share-transfer' && <ShareTransferMaster onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'share-withdrawal' && <ShareWithdrawal onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
 
         {/* Loan */}
         {activeTab === 'loan' && <LoanDashboard onNavigate={handleNavigate} />}
-        {activeTab === 'loan-process' && <LoanProcessMaster onNavigate={handleNavigate} />}
-        {activeTab === 'employee-bank' && <EmployeeBankDetails onNavigate={handleNavigate} />}
-        {activeTab === 'employer-master' && <EmployerMaster />}
-        {activeTab === 'demand-notice' && <EmployeeDemandForm onNavigate={handleNavigate} />}
-        {activeTab === 'demand-recovery' && <DemandRecoveryMaster initialNoticeId={selectedDemandNoticeId} onNavigate={handleNavigate} />}
+        {activeTab === 'loan-process' && <LoanProcessMaster onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'employee-bank' && <EmployeeBankDetails onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'employer-master' && <EmployerMaster onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'demand-notice' && <EmployeeDemandForm onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'demand-recovery' && <DemandRecoveryMaster initialNoticeId={selectedDemandNoticeId} onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
         {activeTab === 'demand-settings' && (
           hasPermission(user?.role, 'Settings', 'View') ? (
-            <DemandSettingsMaster onNavigate={handleNavigate} />
+            <DemandSettingsMaster onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />
           ) : (
             <div className="p-6 max-w-xl mx-auto mt-8 bg-red-50 border border-red-300 rounded text-center text-red-900 space-y-2">
               <div className="font-bold text-base">प्रवेश नाकारला (Access Denied — 403)</div>
@@ -1110,19 +1110,19 @@ function App() {
             </div>
           )
         )}
-        {activeTab === 'loan-collection' && <LoanCollectionMaster onNavigate={handleNavigate} />}
-        {activeTab === 'loan-interest-posting' && <LoanInterestPostingMaster onNavigate={handleNavigate} />}
-        {activeTab === 'loan-bulk-charges' && <LoanBulkChargesMaster onNavigate={handleNavigate} />}
-        {activeTab === 'loan-documents' && <LoanDocumentsUpload onNavigate={handleNavigate} />}
+        {activeTab === 'loan-collection' && <LoanCollectionMaster onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'loan-interest-posting' && <LoanInterestPostingMaster onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'loan-bulk-charges' && <LoanBulkChargesMaster onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'loan-documents' && <LoanDocumentsUpload onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
         {(activeTab === 'bank-borrowing' || activeTab === 'borrowing-dashboard') && <BorrowingDashboard key={`brw-dash-${navKey}`} onNavigate={handleNavigate} />}
-        {activeTab === 'borrowing-account' && <BorrowingAccountOpening key={`brw-acc-${navKey}`} onNavigate={handleNavigate} />}
-        {activeTab === 'borrowing-disbursement' && <BorrowingDisbursementMaster key={`brw-disb-${navKey}`} onNavigate={handleNavigate} />}
-        {activeTab === 'borrowing-repayment' && <BorrowingRepaymentMaster key={`brw-repay-${navKey}`} onNavigate={handleNavigate} />}
-        {activeTab === 'borrowing-custody' && <BorrowingGoldUnpledgeMaster key={`brw-cust-${navKey}`} onNavigate={handleNavigate} />}
-        {activeTab === 'borrowing-reports' && <BorrowingReports key={`brw-rep-${navKey}`} onNavigate={handleNavigate} />}
+        {activeTab === 'borrowing-account' && <BorrowingAccountOpening key={`brw-acc-${navKey}`} onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'borrowing-disbursement' && <BorrowingDisbursementMaster key={`brw-disb-${navKey}`} onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'borrowing-repayment' && <BorrowingRepaymentMaster key={`brw-repay-${navKey}`} onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'borrowing-custody' && <BorrowingGoldUnpledgeMaster key={`brw-cust-${navKey}`} onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'borrowing-reports' && <BorrowingReports key={`brw-rep-${navKey}`} onNavigate={handleNavigate} onClose={() => handleNavigate('reports')} />}
         {(activeTab === 'loan-ob' || activeTab === 'loan-opening') && (
           showOpeningBalanceInSidebar && (user?.role || '').trim().toLowerCase() !== 'auditor' ? (
-            <OpeningBalanceDashboard defaultSub="loan-ob" onNavigate={handleNavigate} />
+            <OpeningBalanceDashboard defaultSub="loan-ob" onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />
           ) : (
             <div className="p-6 max-w-xl mx-auto mt-10 bg-amber-50 border border-amber-300 rounded-lg text-center text-[#5A1A14] space-y-3 shadow-sm">
               <div className="font-black text-base">सुरुवातीची शिल्लक विभाग लपवलेला आहे</div>
@@ -1133,31 +1133,31 @@ function App() {
         )}
 
         {/* Day End / EOD Module Screens */}
-        {(activeTab === 'day-end' || activeTab === 'eod-dashboard') && <DayEndDashboard onNavigate={handleNavigate} />}
+        {(activeTab === 'day-end' || activeTab === 'eod-dashboard') && <DayEndDashboard onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
 
         {/* NPA Module Screens */}
         {activeTab === 'npa-dashboard' && <NpaDashboard onNavigate={handleNavigate} />}
-        {activeTab === 'npa-config' && <NpaConfigMaster onBack={() => handleNavigate('npa-dashboard')} />}
-        {activeTab === 'npa-statement' && <NpaStatementReport onBack={() => handleNavigate('npa-dashboard')} />}
-        {activeTab === 'collateral-compliance' && <CollateralComplianceTracker onBack={() => handleNavigate('npa-dashboard')} />}
-        {activeTab === 'npa-defaulters' && <NpaDefaultersList onBack={() => handleNavigate('npa-dashboard')} />}
+        {activeTab === 'npa-config' && <NpaConfigMaster onBack={() => handleNavigate('npa-dashboard')} onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'npa-statement' && <NpaStatementReport onBack={() => handleNavigate('npa-dashboard')} onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'collateral-compliance' && <CollateralComplianceTracker onBack={() => handleNavigate('npa-dashboard')} onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'npa-defaulters' && <NpaDefaultersList onBack={() => handleNavigate('npa-dashboard')} onClose={() => handleNavigate('dashboard')} />}
         
         {/* Saving Module */}
         {activeTab === 'saving' && <SavingDashboard onNavigate={handleNavigate} />}
-        {activeTab === 'saving-account' && <SavingAccountMaster />}
-        {activeTab === 'saving-transaction' && <SavingTransactionEntry onNavigate={handleNavigate} />}
-        {activeTab === 'saving-bulk-transfer' && <SavingBulkTransferMaster onNavigate={handleNavigate} />}
-        {activeTab === 'saving-setting' && <SavingInterestSettingMaster />}
-        {activeTab === 'saving-posting' && <SavingInterestPostingMaster />}
-        {activeTab === 'saving-closing' && <SavingAccountClosingMaster onNavigate={handleNavigate} />}
+        {activeTab === 'saving-account' && <SavingAccountMaster onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'saving-transaction' && <SavingTransactionEntry onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'saving-bulk-transfer' && <SavingBulkTransferMaster onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'saving-setting' && <SavingInterestSettingMaster onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'saving-posting' && <SavingInterestPostingMaster onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'saving-closing' && <SavingAccountClosingMaster onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
         {activeTab === 'saving-passbook' && <SavingPassbookMaster onClose={() => handleNavigate('reports')} />}
 
         {/* Fixed Deposit Module */}
         {activeTab === 'fd' && <FdRdDashboard onNavigate={handleNavigate} />}
-        {activeTab === 'fd-scheme' && <SettingsDashboard defaultCategory="schemes" defaultSub="fd-scheme-sub" />}
+        {activeTab === 'fd-scheme' && <SettingsDashboard defaultCategory="schemes" defaultSub="fd-scheme-sub" onClose={() => handleNavigate('dashboard')} />}
         {activeTab === 'fd-migrate' && (
           showOpeningBalanceInSidebar && (user?.role || '').trim().toLowerCase() !== 'auditor' ? (
-            <OpeningBalanceDashboard defaultSub="fd-ob" onNavigate={handleNavigate} />
+            <OpeningBalanceDashboard defaultSub="fd-ob" onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />
           ) : (
             <div className="p-6 max-w-xl mx-auto mt-10 bg-amber-50 border border-amber-300 rounded-lg text-center text-[#5A1A14] space-y-3 shadow-sm">
               <div className="font-black text-base">सुरुवातीची शिल्लक विभाग लपवलेला आहे</div>
@@ -1166,32 +1166,32 @@ function App() {
             </div>
           )
         )}
-        {activeTab === 'fd-account' && <FdAccountOpening onNavigate={handleNavigate} />}
-        {activeTab === 'fd-withdrawal' && <FdWithdrawalMaturity onNavigate={handleNavigate} />}
-        {activeTab === 'fd-accrual' && <FdAccrualPosting />}
-        {activeTab === 'fd-mis-payout' && <FdMisInterestPayout />}
+        {activeTab === 'fd-account' && <FdAccountOpening onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'fd-withdrawal' && <FdWithdrawalMaturity onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'fd-accrual' && <FdAccrualPosting onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'fd-mis-payout' && <FdMisInterestPayout onClose={() => handleNavigate('dashboard')} />}
         {(activeTab === 'fd-reports' || activeTab.startsWith('fd-reports&')) && <FdReports onNavigate={handleNavigate} onClose={() => handleNavigate('reports')} />}
         {activeTab === 'fd-customer-summary' && <FdCustomerSummaryReport onNavigate={handleNavigate} onClose={() => handleNavigate('reports')} />}
 
         {/* Pigmy Deposit Module */}
         {activeTab === 'pigmy' && <PigmyDashboard onNavigate={handleNavigate} />}
-        {activeTab === 'pigmy-scheme' && <PigmySchemeMaster />}
-        {activeTab === 'pigmy-agent' && <PigmyAgentMaster />}
-        {activeTab === 'pigmy-account' && <PigmyAccountOpening onNavigate={handleNavigate} />}
-        {(activeTab === 'pigmy-collection' || activeTab === 'pigmy-collect') && <PigmyCollectionMaster onNavigate={handleNavigate} />}
-        {activeTab === 'pigmy-daybook' && <AgentDayBookMaster onNavigate={handleNavigate} />}
-        {activeTab === 'pigmy-commission' && <AgentCommissionMaster />}
-        {activeTab === 'pigmy-interest' && <PigmyInterestPosting />}
-        {activeTab === 'pigmy-closure' && <PigmyClosureMaster onNavigate={handleNavigate} />}
+        {activeTab === 'pigmy-scheme' && <PigmySchemeMaster onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'pigmy-agent' && <PigmyAgentMaster onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'pigmy-account' && <PigmyAccountOpening onClose={() => handleNavigate('dashboard')} />}
+        {(activeTab === 'pigmy-collection' || activeTab === 'pigmy-collect') && <PigmyCollectionMaster onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'pigmy-daybook' && <AgentDayBookMaster onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'pigmy-commission' && <AgentCommissionMaster onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'pigmy-interest' && <PigmyInterestPosting onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'pigmy-closure' && <PigmyClosureMaster onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
         {activeTab.startsWith('pigmy-reports') && <PigmyReports onClose={() => handleNavigate('reports')} />}
         {activeTab === 'pigmy-khatavani-report' && <PigmyKhatavaniReport onClose={() => handleNavigate('reports')} />}
 
         {/* Recurring Deposit Module */}
         {(activeTab === 'rd' || activeTab === 'rd-dashboard') && <RdDashboard onNavigate={handleNavigate} />}
-        {activeTab === 'rd-scheme' && <SettingsDashboard defaultCategory="schemes" defaultSub="rd-scheme-sub" />}
+        {activeTab === 'rd-scheme' && <SettingsDashboard defaultCategory="schemes" defaultSub="rd-scheme-sub" onClose={() => handleNavigate('dashboard')} />}
         {activeTab === 'rd-migrate' && (
           showOpeningBalanceInSidebar && (user?.role || '').trim().toLowerCase() !== 'auditor' ? (
-            <OpeningBalanceDashboard defaultSub="rd-ob" onNavigate={handleNavigate} />
+            <OpeningBalanceDashboard defaultSub="rd-ob" onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />
           ) : (
             <div className="p-6 max-w-xl mx-auto mt-10 bg-amber-50 border border-amber-300 rounded-lg text-center text-[#5A1A14] space-y-3 shadow-sm">
               <div className="font-black text-base">सुरुवातीची शिल्लक विभाग लपवलेला आहे</div>
@@ -1200,29 +1200,29 @@ function App() {
             </div>
           )
         )}
-        {activeTab === 'rd-account' && <RdAccountOpening onNavigate={handleNavigate} />}
-        {(activeTab === 'rd-collect' || activeTab === 'rd-collection') && <RdInstallmentCollection onNavigate={handleNavigate} />}
-        {activeTab === 'rd-withdrawal' && <RdWithdrawalMaturity onNavigate={handleNavigate} />}
-        {activeTab === 'rd-accrual' && <RdAccrualPosting />}
+        {activeTab === 'rd-account' && <RdAccountOpening onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
+        {(activeTab === 'rd-collect' || activeTab === 'rd-collection') && <RdInstallmentCollection onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'rd-withdrawal' && <RdWithdrawalMaturity onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'rd-accrual' && <RdAccrualPosting onClose={() => handleNavigate('dashboard')} />}
         {(activeTab === 'rd-reports' || activeTab.startsWith('rd-reports&')) && <RdReports onClose={() => handleNavigate('reports')} />}
         {activeTab === 'rd-khatavani-report' && <RdKhatavaniReport onClose={() => handleNavigate('reports')} />}
 
         {/* Investment Module */}
-        {(activeTab === 'investment' || activeTab === 'inv-institution') && <InvestmentInstitutionMaster />}
-        {activeTab === 'inv-scheme' && <SettingsDashboard defaultCategory="schemes" defaultSub="inv-scheme-sub" />}
-        {activeTab === 'inv-account' && <InvestmentAccountOpening />}
-        {activeTab === 'inv-claim' && <InvestmentMaturityClaim onNavigate={handleNavigate} />}
-        {activeTab === 'inv-accrual' && <InvestmentInterestAccrualPosting />}
-        {(activeTab === 'inv-reports' || activeTab.startsWith('inv-reports&')) && <InvestmentReports />}
+        {(activeTab === 'investment' || activeTab === 'inv-institution') && <InvestmentInstitutionMaster onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'inv-scheme' && <SettingsDashboard defaultCategory="schemes" defaultSub="inv-scheme-sub" onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'inv-account' && <InvestmentAccountOpening onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'inv-claim' && <InvestmentMaturityClaim onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'inv-accrual' && <InvestmentInterestAccrualPosting onClose={() => handleNavigate('dashboard')} />}
+        {(activeTab === 'inv-reports' || activeTab.startsWith('inv-reports&')) && <InvestmentReports onClose={() => handleNavigate('reports')} />}
 
         {/* Asset Management Module */}
-        {(activeTab === 'assets' || activeTab === 'asset-category') && <AssetCategoryMaster />}
-        {activeTab === 'asset-master' && <AssetMaster />}
-        {activeTab === 'asset-purchase' && <AssetPurchaseForm onNavigate={handleNavigate} />}
-        {(activeTab === 'asset-reports' || activeTab.startsWith('asset-reports&')) && <AssetReports />}
+        {(activeTab === 'assets' || activeTab === 'asset-category') && <AssetCategoryMaster onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'asset-master' && <AssetMaster onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'asset-purchase' && <AssetPurchaseForm onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
+        {(activeTab === 'asset-reports' || activeTab.startsWith('asset-reports&')) && <AssetReports onClose={() => handleNavigate('reports')} />}
         {(activeTab === 'deadstock-ob' || activeTab === 'deadstock-opening') && (
           showOpeningBalanceInSidebar && (user?.role || '').trim().toLowerCase() !== 'auditor' ? (
-            <OpeningBalanceDashboard defaultSub="deadstock-ob" onNavigate={handleNavigate} />
+            <OpeningBalanceDashboard defaultSub="deadstock-ob" onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />
           ) : (
             <div className="p-6 max-w-xl mx-auto mt-10 bg-amber-50 border border-amber-300 rounded-lg text-center text-[#5A1A14] space-y-3 shadow-sm">
               <div className="font-black text-base">सुरुवातीची शिल्लक विभाग लपवलेला आहे</div>
@@ -1234,18 +1234,19 @@ function App() {
         
         {/* Locker Management Module Views */}
         {(activeTab === 'locker' || activeTab === 'locker-dashboard') && <LockerDashboard onNavigate={handleNavigate} />}
-        {activeTab === 'locker-types' && <LockerTypeMaster />}
-        {activeTab === 'locker-master' && <LockerMaster onNavigateToAllotment={(lid) => handleNavigate('locker-allotment', { lockerId: lid })} />}
-        {activeTab === 'locker-allotment' && <LockerAllotmentMaster onNavigate={handleNavigate} initialLockerId={Number(new URLSearchParams(window.location.search).get('lockerId')) || undefined} />}
-        {activeTab === 'locker-visit-register' && <LockerVisitRegister />}
-        {activeTab === 'locker-rent-renewal' && <LockerRentRenewal onNavigate={handleNavigate} />}
-        {activeTab === 'locker-surrender' && <LockerSurrenderMaster onNavigate={handleNavigate} />}
-        {(activeTab === 'locker-reports' || activeTab.startsWith('locker-reports&')) && <LockerReports />}
+        {activeTab === 'locker-types' && <LockerTypeMaster onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'locker-master' && <LockerMaster onNavigateToAllotment={(lid) => handleNavigate('locker-allotment', { lockerId: lid })} onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'locker-allotment' && <LockerAllotmentMaster onNavigate={handleNavigate} initialLockerId={Number(new URLSearchParams(window.location.search).get('lockerId')) || undefined} onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'locker-visit-register' && <LockerVisitRegister onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'locker-rent-renewal' && <LockerRentRenewal onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'locker-surrender' && <LockerSurrenderMaster onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
+        {(activeTab === 'locker-reports' || activeTab.startsWith('locker-reports&')) && <LockerReports onClose={() => handleNavigate('reports')} />}
 
         {/* Legal Recovery (Sec 101 / 91) Module */}
-        {activeTab === 'sec101-reports' && <Sec101LegalReports onNavigate={handleNavigate} />}
+        {activeTab === 'sec101-reports' && <Sec101LegalReports onNavigate={handleNavigate} onClose={() => handleNavigate('reports')} />}
         {(activeTab === 'legal-recovery' || (activeTab.startsWith('sec101-') && activeTab !== 'sec101-reports')) && (
           <LegalRecoveryDashboard
+            onClose={() => handleNavigate('dashboard')}
             initialSubTab={
               activeTab === 'sec101-tracker' ? 'tracker' :
               activeTab === 'sec101-notices' ? 'notices' :
@@ -1289,34 +1290,34 @@ function App() {
         {activeTab === 'loan-recovery-notice-report' && <LoanRecoveryNoticeReport onClose={() => handleNavigate('reports')} />}
         {activeTab === 'interest-waiver-register' && <InterestWaiverRegister onClose={() => handleNavigate('reports')} />}
         {activeTab === 'guarantor-loan-report' && <GuarantorReport onClose={() => handleNavigate('reports')} />}
-        {activeTab === 'customer-list-report' && <CustomerListReport />}
-        {activeTab === 'customer-opening-balance-report' && <CustomerOpeningBalanceReport />}
-        {(activeTab === 'member-list-report' || activeTab === 'j-namuna-report') && <MemberListReport />}
-        {activeTab === 'aadhaar-list' && <AadhaarCardYadiReport />}
+        {activeTab === 'customer-list-report' && <CustomerListReport onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'customer-opening-balance-report' && <CustomerOpeningBalanceReport onClose={() => handleNavigate('reports')} />}
+        {(activeTab === 'member-list-report' || activeTab === 'j-namuna-report') && <MemberListReport onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'aadhaar-list' && <AadhaarCardYadiReport onClose={() => handleNavigate('reports')} />}
         {activeTab === 'sabhasad-labhansh-report' && <SabhasadLabhanshReport onNavigate={handleNavigate} onClose={() => handleNavigate('reports')} />}
         {activeTab === 'sabhasad-labhansh-khatavani-report' && <SabhasadLabhanshKhatavaniReport onNavigate={handleNavigate} onClose={() => handleNavigate('reports')} />}
         {activeTab === 'shares-khatavani-report' && <SharesKhatavaniReport onClose={() => handleNavigate('reports')} />}
         {activeTab === 'cbs-sample-report' && <CbsSampleReport />}
-        {activeTab === 'i-namuna-report' && <INamunaReport />}
-        {activeTab === 'voter-list-report' && <VoterListReport />}
+        {activeTab === 'i-namuna-report' && <INamunaReport onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'voter-list-report' && <VoterListReport onClose={() => handleNavigate('reports')} />}
         {activeTab === 'saving-account-list-report' && <SavingAccountListReport onClose={() => handleNavigate('reports')} />}
         {activeTab === 'saving-khatavani-report' && <SavingKhatavaniReport onClose={() => handleNavigate('reports')} />}
         {activeTab === 'npa-register' && <NpaRegister onNavigate={handleNavigate} onClose={() => handleNavigate('reports')} />}
         {activeTab === 'gold-jewelry-report' && <GoldJewelryReport onNavigate={handleNavigate} onClose={() => handleNavigate('reports')} />}
         {activeTab === 'gold-pledge-receipt-report' && <GoldJewelryReport onNavigate={handleNavigate} receiptCertificateMode onClose={() => handleNavigate('reports')} />}
         {activeTab === 'loan-rate' && <LoanRateMaster isReportOnly={true} onClose={() => handleNavigate('reports')} />}
-        {activeTab === 'audit-logs' && <AuditLogReport />}
+        {activeTab === 'audit-logs' && <AuditLogReport onClose={() => handleNavigate('reports')} />}
         {activeTab === 'opening-balance-report-view' && (
           <OpeningBalanceReportsMaster onClose={() => handleNavigate('opening-balance')} />
         )}
 
         {/* Utilities */}
-        {activeTab === 'interest-calculator' && <InterestCalculator />}
+        {activeTab === 'interest-calculator' && <InterestCalculator onClose={() => handleNavigate('dashboard')} />}
 
         {/* Standalone Opening Balances Workspace (Admin Show/Hide Controlled) */}
         {activeTab === 'opening-balance' && (
           showOpeningBalanceInSidebar && (user?.role || '').trim().toLowerCase() !== 'auditor' ? (
-            <OpeningBalanceDashboard defaultSub={new URLSearchParams(window.location.search).get('sub') || undefined} onNavigate={handleNavigate} />
+            <OpeningBalanceDashboard defaultSub={new URLSearchParams(window.location.search).get('sub') || undefined} onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />
           ) : (
             <div className="p-6 max-w-xl mx-auto mt-10 bg-amber-50 border border-amber-300 rounded-lg text-center text-[#5A1A14] space-y-3 shadow-sm">
               <div className="font-black text-base">सुरुवातीची शिल्लक (Opening Balances) विभाग लपवलेला आहे</div>
@@ -1344,11 +1345,11 @@ function App() {
         )}
 
         {/* Settings */}
-        {activeTab === 'settings' && <SettingsDashboard onNavigate={handleNavigate} />}
-        {activeTab === 'system-update' && <SettingsDashboard defaultCategory="admin" defaultSub="system-update" />}
+        {activeTab === 'settings' && <SettingsDashboard onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'system-update' && <SettingsDashboard defaultCategory="admin" defaultSub="system-update" onClose={() => handleNavigate('dashboard')} />}
         {(activeTab === 'branch-ledger-opening' || activeTab === 'branch-ledger-ob') && (
           showOpeningBalanceInSidebar && (user?.role || '').trim().toLowerCase() !== 'auditor' ? (
-            <OpeningBalanceDashboard defaultSub="branch-ledger-ob" onNavigate={handleNavigate} />
+            <OpeningBalanceDashboard defaultSub="branch-ledger-ob" onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />
           ) : (
             <div className="p-6 max-w-xl mx-auto mt-10 bg-amber-50 border border-amber-300 rounded-lg text-center text-[#5A1A14] space-y-3 shadow-sm">
               <div className="font-black text-base">सुरुवातीची शिल्लक विभाग लपवलेला आहे</div>
@@ -1357,8 +1358,8 @@ function App() {
             </div>
           )
         )}
-        {activeTab === 'branch-master' && <SettingsDashboard defaultCategory="general" defaultSub="branch" />}
-        {activeTab === 'users' && <UserMaster />}
+        {activeTab === 'branch-master' && <SettingsDashboard defaultCategory="general" defaultSub="branch" onClose={() => handleNavigate('dashboard')} />}
+        {activeTab === 'users' && <UserMaster onClose={() => handleNavigate('dashboard')} />}
         </React.Suspense>
 
           </div>

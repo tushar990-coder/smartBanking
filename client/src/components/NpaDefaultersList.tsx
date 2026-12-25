@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import axios from 'axios';
 import * as XLSX from 'xlsx';
 import { ArrowLeft, Building2, FileSpreadsheet, Printer } from 'lucide-react';
@@ -23,7 +24,7 @@ const getBusinessDateStr = (rawDate?: string | null): string => {
   return getLocalTodayStr();
 };
 
-const NpaDefaultersList: React.FC<NpaDefaultersListProps> = ({ onBack }) => {
+const NpaDefaultersList: React.FC<NpaDefaultersListProps & { onClose?: () => void }> = ({ onBack, onClose }) => {
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
@@ -157,6 +158,7 @@ const NpaDefaultersList: React.FC<NpaDefaultersListProps> = ({ onBack }) => {
             <Printer size={12} />
             <span>प्रिंट</span>
           </button>
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="light" className="w-6 h-6 rounded-sm" />}
         </div>
       </div>
 

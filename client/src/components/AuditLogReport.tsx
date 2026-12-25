@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import axios from 'axios';
 import { ShieldCheck, Search, RotateCcw, Printer, FileSpreadsheet, ChevronLeft, ChevronRight } from 'lucide-react';
 import CbsDateInput from './common/CbsDateInput';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 
 interface AuditLog {
   auditLogID: number;
@@ -96,7 +97,7 @@ const parseCleanDetails = (rawDetails: string | null): { summary: string; snapsh
   return { summary: text || '-', snapshotJson: snapshotPart };
 };
 
-const AuditLogReport: React.FC = () => {
+const AuditLogReport: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
   const todayDefault = getLocalTodayStr();
   const [logs, setLogs] = useState<AuditLog[]>([]);
   const [sansthaDetail, setSansthaDetail] = useState<any>(null);
@@ -333,6 +334,7 @@ const AuditLogReport: React.FC = () => {
             <Printer className="w-3.5 h-3.5" />
             <span>प्रिंट करा (Print)</span>
           </button>
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="light" className="w-7 h-7 rounded-sm" />}
         </div>
       </div>
 

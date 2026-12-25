@@ -12,6 +12,7 @@ import { MemberOption } from './common/MemberSearchSelect';
 import FdReceiptPrintModal from './FdReceiptPrintModal';
 import { FdInterestScheduleModal } from './FdInterestScheduleModal';
 import { generateFdInterestSchedule } from '../utils/fdInterestSchedule';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import {
   Lock,
   Landmark,
@@ -93,12 +94,14 @@ export interface FdAccountOpeningProps {
   voucherId?: number;
   isPassingMode?: boolean;
   onNavigate?: (tab: string) => void;
+  onClose?: () => void;
 }
 
 const FdAccountOpening: React.FC<FdAccountOpeningProps> = ({
   voucherId: propVoucherId,
   isPassingMode: propIsPassingMode,
-  onNavigate
+  onNavigate,
+  onClose
 }) => {
   const { user, globalBranchId } = useAuth();
   const urlParams = new URLSearchParams(window.location.search);
@@ -1799,6 +1802,8 @@ const FdAccountOpening: React.FC<FdAccountOpeningProps> = ({
           >
             <RefreshCw className={`w-3.5 h-3.5 text-primary ${loading || listLoading || loadingAccountNo ? 'animate-spin' : ''}`} />
           </button>
+
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="light" className="w-7 h-7 rounded-sm" />}
         </div>
       </div>
 

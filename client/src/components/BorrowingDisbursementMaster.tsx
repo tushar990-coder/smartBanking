@@ -15,9 +15,11 @@ import BankLedgerSelect from './common/BankLedgerSelect';
 import { useAuth } from '../context/AuthContext';
 import { getBusinessDateStr } from '../utils/businessDateUtils';
 import CbsDateInput from './common/CbsDateInput';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 
 interface BorrowingDisbursementMasterProps {
   onNavigate?: (tab: string, params?: any) => void;
+  onClose?: () => void;
 }
 
 const fmtAmt = (n?: number | null) =>
@@ -26,7 +28,7 @@ const fmtAmt = (n?: number | null) =>
 const fmtWt = (n?: number | null) =>
   Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
 
-export default function BorrowingDisbursementMaster({ onNavigate }: BorrowingDisbursementMasterProps) {
+export default function BorrowingDisbursementMaster({ onNavigate, onClose }: BorrowingDisbursementMasterProps) {
   const { user } = useAuth();
   const activeBizDate = getBusinessDateStr(user?.businessDate);
   const urlBorrowingId = Number(new URLSearchParams(window.location.search).get('borrowingId') || 0);
@@ -258,15 +260,18 @@ export default function BorrowingDisbursementMaster({ onNavigate }: BorrowingDis
             </p>
           </div>
         </div>
-        {onNavigate && (
-          <button
-            type="button"
-            onClick={() => onNavigate('borrowing-account')}
-            className="px-3 py-1 rounded bg-white/15 hover:bg-white/25 text-white font-bold cursor-pointer"
-          >
-            + नवीन बाह्य कर्ज खाते उघडा
-          </button>
-        )}
+        <div className="flex items-center gap-2">
+          {onNavigate && (
+            <button
+              type="button"
+              onClick={() => onNavigate('borrowing-account')}
+              className="px-3 py-1 rounded bg-white/15 hover:bg-white/25 text-white font-bold cursor-pointer"
+            >
+              + नवीन बाह्य कर्ज खाते उघडा
+            </button>
+          )}
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="dark" />}
+        </div>
       </div>
 
       <form onSubmit={handleSubmit} className="bg-white border border-slate-300 rounded-sm p-3.5 shadow-2xs space-y-3">

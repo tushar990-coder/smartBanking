@@ -5,6 +5,7 @@ import { getEffectiveBranchId } from '../utils/branchAccess';
 import { formatLocalYmd, getBusinessDateStr, parseYmdAsLocalDate } from '../utils/businessDateUtils';
 import CbsDateInput from './common/CbsDateInput';
 import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 
 interface CalculatedInterest {
   savingAccountID: number;
@@ -33,7 +34,7 @@ interface SavingSchemeOption {
   postingFrequency: string;
 }
 
-const SavingInterestPostingMaster: React.FC = () => {
+const SavingInterestPostingMaster: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
   const { user, globalBranchId } = useAuth();
   const [history, setHistory] = useState<InterestPostingHistory[]>([]);
   const [schemes, setSchemes] = useState<SavingSchemeOption[]>([]);
@@ -167,8 +168,9 @@ const SavingInterestPostingMaster: React.FC = () => {
   return (
     <div className="p-1 max-w-7xl mx-auto bg-gray-50 min-h-screen font-sans pb-4">
       {/* Title Header */}
-      <div className="mb-2 flex justify-between items-end border-b-2 border-red-600 pb-1">
+      <div className="mb-2 flex justify-between items-center border-b-2 border-red-600 pb-1">
         <h1 className="text-lg font-bold text-gray-800">बचत व्याज आकारणी (Saving Interest Calculation & Posting)</h1>
+        {onClose && <CbsFormCloseButton onClose={onClose} variant="light" className="w-7 h-7 rounded-sm" />}
       </div>
 
       {/* Date Filter Form */}

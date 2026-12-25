@@ -1,6 +1,7 @@
 import CashLedgerReflectBadge from './common/CashLedgerReflectBadge';
 import BankLedgerSelect from './common/BankLedgerSelect';
 import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 import React, { useState, useEffect, useMemo } from 'react';
 import axios from 'axios';
 import api from '../utils/api';
@@ -113,12 +114,14 @@ export interface RdAccountOpeningProps {
   voucherId?: number;
   isPassingMode?: boolean;
   onNavigate?: (tab: string) => void;
+  onClose?: () => void;
 }
 
 export default function RdAccountOpening({
   voucherId: propVoucherId,
   isPassingMode: propIsPassingMode,
-  onNavigate
+  onNavigate,
+  onClose
 }: RdAccountOpeningProps = {}) {
   const urlParams = new URLSearchParams(window.location.search);
   const voucherIdFromUrl = urlParams.get('voucherId') ? parseInt(urlParams.get('voucherId')!) : undefined;
@@ -897,6 +900,7 @@ export default function RdAccountOpening({
                 🔒 व्हाउचर तपासणी मोड (Checker Mode)
               </span>
             )}
+            {onClose && <CbsFormCloseButton onClose={onClose} variant="dark" />}
           </div>
         </div>
 

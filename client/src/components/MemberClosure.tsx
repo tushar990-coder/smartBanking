@@ -4,6 +4,7 @@ import MemberSearchSelect, { MemberOption } from './common/MemberSearchSelect';
 import BankLedgerSelect from './common/BankLedgerSelect';
 import { useAuth } from '../context/AuthContext';
 import { resolveWriteBranchId } from '../utils/branchAccess';
+import CbsFormCloseButton from './common/CbsFormCloseButton';
 
 interface Member extends MemberOption {}
 
@@ -38,7 +39,7 @@ interface ClosureInfo {
   canClose: boolean;
 }
 
-const MemberClosure: React.FC = () => {
+const MemberClosure: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
   const { user } = useAuth();
   const [members, setMembers] = useState<Member[]>([]);
   const [selectedMemberId, setSelectedMemberId] = useState<string>('');
@@ -192,8 +193,11 @@ const MemberClosure: React.FC = () => {
         <div className="text-xs font-bold text-primary flex items-center gap-1.5">
           <span>🔒</span> सभासदत्व रद्द करणे / खाते बंद (Member Resignation & Closure)
         </div>
-        <div className="text-[10px] bg-primary/10 text-primary font-bold px-2 py-0.5 rounded-sm border border-primary/20">
-          शेअर मॉड्युल (Share Capital Module)
+        <div className="flex items-center gap-2">
+          <div className="text-[10px] bg-primary/10 text-primary font-bold px-2 py-0.5 rounded-sm border border-primary/20">
+            शेअर मॉड्युल (Share Capital Module)
+          </div>
+          {onClose && <CbsFormCloseButton onClose={onClose} variant="light" className="w-7 h-7 rounded-sm" />}
         </div>
       </div>
 

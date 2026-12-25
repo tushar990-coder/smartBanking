@@ -727,6 +727,9 @@ function App() {
         queryParams.set(k, String(mergedParams[k]));
       }
     });
+    if (isStandaloneReport && cleanTab !== 'dashboard') {
+      queryParams.set('standalone', '1');
+    }
     const queryString = queryParams.toString();
 
     if (tabToPathMap[cleanTab]) {

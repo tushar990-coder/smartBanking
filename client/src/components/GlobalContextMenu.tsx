@@ -38,8 +38,6 @@ const GlobalContextMenu: React.FC = () => {
     const handleClick = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         setIsVisible(false);
-      } else if (isVisible) {
-        setIsVisible(false);
       }
     };
 
@@ -61,7 +59,10 @@ const GlobalContextMenu: React.FC = () => {
   }, [isVisible]);
 
   const openInNewTab = (tabName: string, paramStr: string = '') => {
-    const url = `/?tab=${tabName}${paramStr}`;
+    const normalizedParam = paramStr
+      ? (paramStr.startsWith('&') ? paramStr : `&${paramStr}`)
+      : '';
+    const url = `/?tab=${encodeURIComponent(tabName)}${normalizedParam}&standalone=1`;
     openAuthenticatedChildTab(url);
     setIsVisible(false);
   };
@@ -118,7 +119,11 @@ const GlobalContextMenu: React.FC = () => {
             {financialReports.map((item) => (
               <button
                 key={item.id}
-                onClick={() => openInNewTab(item.tabName)}
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openInNewTab(item.tabName);
+                }}
                 className="w-full text-left px-3 py-1.5 rounded hover:bg-amber-50/80 text-slate-700 hover:text-[#5A1A14] flex items-center justify-between group transition-colors border-l-2 border-transparent hover:border-[#9A3412]"
               >
                 <div className="font-semibold text-slate-800 group-hover:text-[#5A1A14] leading-tight">{item.label}</div>
@@ -137,7 +142,9 @@ const GlobalContextMenu: React.FC = () => {
             {loanReports.map((item) => (
               <button
                 key={item.id}
-                onClick={() => {
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
                   if (item.isMemberSpecific) {
                     const customerId = (window as any).selectedLoanCustomerId;
                     const loanAccountId = (window as any).selectedLoanAccountId;
@@ -169,7 +176,11 @@ const GlobalContextMenu: React.FC = () => {
             {depositAndShareReports.map((item) => (
               <button
                 key={item.id}
-                onClick={() => openInNewTab(item.tabName)}
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openInNewTab(item.tabName);
+                }}
                 className="w-full text-left px-3 py-1.5 rounded hover:bg-amber-50/80 text-slate-700 hover:text-[#5A1A14] flex items-center justify-between group transition-colors border-l-2 border-transparent hover:border-[#9A3412]"
               >
                 <div className="font-semibold text-slate-800 group-hover:text-[#5A1A14] leading-tight">{item.label}</div>

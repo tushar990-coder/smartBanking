@@ -954,6 +954,15 @@ namespace Bhisi.Api.Controllers
 
             account.IsLegacyAccount = true;
             account.Status = "Active";
+            account.TotalDepositedAmount = Math.Round(Math.Max(0m, account.TotalDepositedAmount), 2, MidpointRounding.AwayFromZero);
+            if (account.TotalDepositedAmount > 0m && account.InstallmentAmount > 0m)
+            {
+                account.TotalPaidInstallments = Math.Max(0, (int)Math.Floor((double)(account.TotalDepositedAmount / account.InstallmentAmount) + 1e-6));
+            }
+            else if (account.TotalDepositedAmount <= 0m && account.TotalPaidInstallments > 0 && account.InstallmentAmount > 0m)
+            {
+                account.TotalDepositedAmount = Math.Round(account.InstallmentAmount * account.TotalPaidInstallments, 2, MidpointRounding.AwayFromZero);
+            }
             account.FinancialYearID = (await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(_context, account.OpeningDate, null, User))?.FinancialYearID ?? 1;
 
             _context.RdAccounts.Add(account);
@@ -1064,7 +1073,7 @@ namespace Bhisi.Api.Controllers
             public decimal InstallmentAmount { get; set; }
             public int? DurationMonths { get; set; }
             public decimal? InterestRate { get; set; }
-            public int? TotalPaidInstallments { get; set; }
+            public decimal? TotalPaidInstallments { get; set; }
             public decimal? TotalDepositedAmount { get; set; }
             public decimal LegacyAccruedInt { get; set; } = 0m;
             public DateTime? MaturityDate { get; set; }
@@ -1340,14 +1349,15 @@ namespace Bhisi.Api.Controllers
                 if (row.TotalDepositedAmount.HasValue && row.TotalDepositedAmount.Value > 0m)
                 {
                     depositedAmount = Math.Round(row.TotalDepositedAmount.Value, 2, MidpointRounding.AwayFromZero);
-                    paidInstallments = (row.TotalPaidInstallments.HasValue && row.TotalPaidInstallments.Value > 0)
-                        ? row.TotalPaidInstallments.Value
-                        : (int)Math.Floor(depositedAmount / row.InstallmentAmount);
+                    paidInstallments = Math.Max(0, (int)Math.Floor((double)(depositedAmount / row.InstallmentAmount) + 1e-6));
                 }
                 else
                 {
-                    paidInstallments = Math.Max(0, row.TotalPaidInstallments ?? 0);
-                    depositedAmount = Math.Round(row.InstallmentAmount * paidInstallments, 2, MidpointRounding.AwayFromZero);
+                    decimal rawCount = Math.Max(0m, row.TotalPaidInstallments ?? 0m);
+                    depositedAmount = Math.Round(row.InstallmentAmount * rawCount, 2, MidpointRounding.AwayFromZero);
+                    paidInstallments = row.InstallmentAmount > 0m
+                        ? Math.Max(0, (int)Math.Floor((double)(depositedAmount / row.InstallmentAmount) + 1e-6))
+                        : (int)Math.Floor(rawCount);
                 }
 
                 decimal accruedInt = Math.Round(row.LegacyAccruedInt, 2, MidpointRounding.AwayFromZero);
@@ -1640,8 +1650,24 @@ namespace Bhisi.Api.Controllers
             account.InterestRate = updated.InterestRate;
             account.MaturityDate = updated.MaturityDate;
             account.MaturityAmount = updated.MaturityAmount;
-            account.TotalPaidInstallments = updated.TotalPaidInstallments;
-            account.TotalDepositedAmount = updated.TotalDepositedAmount;
+            if (account.IsLegacyAccount && !hasPostMigrationTxns)
+            {
+                decimal roundedDep = Math.Round(Math.Max(0m, updated.TotalDepositedAmount), 2, MidpointRounding.AwayFromZero);
+                account.TotalDepositedAmount = roundedDep;
+                if (roundedDep > 0m && account.InstallmentAmount > 0m)
+                {
+                    account.TotalPaidInstallments = Math.Max(0, (int)Math.Floor((double)(roundedDep / account.InstallmentAmount) + 1e-6));
+                }
+                else
+                {
+                    account.TotalPaidInstallments = Math.Max(0, updated.TotalPaidInstallments);
+                }
+            }
+            else
+            {
+                account.TotalPaidInstallments = updated.TotalPaidInstallments;
+                account.TotalDepositedAmount = updated.TotalDepositedAmount;
+            }
             account.LegacyAccruedInt = updated.LegacyAccruedInt;
             account.NomineeName = updated.NomineeName;
             account.NomineeRelation = updated.NomineeRelation;

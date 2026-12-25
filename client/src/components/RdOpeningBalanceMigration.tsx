@@ -136,7 +136,28 @@ export default function RdOpeningBalanceMigration() {
     schemeSummary: Array<{ schemeId: number; schemeName: string; count: number; totalDeposited: number; totalAccruedInt: number }>;
   } | null>(null);
 
-  const [formData, setFormData] = useState({
+  const [lastBalanceSource, setLastBalanceSource] = useState<'count' | 'deposited'>('count');
+
+  const [formData, setFormData] = useState<{
+    branchID: number;
+    customerID: string;
+    rdSchemeID: string;
+    accountNo: string;
+    legacyAccountNumber: string;
+    passbookNo: string;
+    openingDate: string;
+    installmentAmount: number | string;
+    durationMonths: number;
+    interestRate: number;
+    maturityDate: string;
+    maturityAmount: number;
+    totalPaidInstallments: number | string;
+    totalDepositedAmount: number | string;
+    legacyAccruedInt: number;
+    nomineeName: string;
+    nomineeRelation: string;
+    remarks: string;
+  }>({
     branchID: resolveWriteBranchId(user),
     customerID: '',
     rdSchemeID: '',
@@ -156,6 +177,36 @@ export default function RdOpeningBalanceMigration() {
     nomineeRelation: '',
     remarks: 'जुन्या आरडी खात्याचे मायग्रेशन (Legacy Migration)',
   });
+
+  const formatInstallmentCountDisplay = (deposited: number, inst: number): number => {
+    if (inst <= 0 || deposited <= 0) return 0;
+    const raw = deposited / inst;
+    if (Math.abs(raw - Math.round(raw)) < 0.0005) {
+      return Math.round(raw);
+    }
+    return Number(raw.toFixed(2));
+  };
+
+  const computePartialInstallmentBreakdown = (deposited: number, inst: number) => {
+    if (inst <= 0 || deposited <= 0) return null;
+    const fullCount = Math.floor((deposited / inst) + 1e-6);
+    const fullAmount = Math.round(fullCount * inst * 100) / 100;
+    const partialAmount = Math.round((deposited - fullAmount) * 100) / 100;
+    if (partialAmount <= 0.009) return null;
+    const shortfall = Math.round(Math.max(0, inst - partialAmount) * 100) / 100;
+    return {
+      fullCount,
+      fullAmount,
+      partialInstallmentNo: fullCount + 1,
+      partialAmount,
+      shortfall,
+      exactRatio: Number((deposited / inst).toFixed(2)),
+    };
+  };
+
+  const liveInstAmt = parseFloat(String(formData.installmentAmount)) || 0;
+  const liveDepAmt = Math.round((parseFloat(String(formData.totalDepositedAmount)) || 0) * 100) / 100;
+  const partialBreakdown = computePartialInstallmentBreakdown(liveDepAmt, liveInstAmt);
 
   const selectedCustomer = (Array.isArray(customers) ? customers : []).find((c) => c && c.customerID != null && c.customerID.toString() === formData.customerID);
 
@@ -349,25 +400,32 @@ export default function RdOpeningBalanceMigration() {
       month: number;
       date: string;
       deposit: number;
+      paidAmount: number;
       balance: number;
       interest: number;
       isPaid: boolean;
+      status: 'Paid' | 'Partial' | 'Pending';
     }> = [];
 
     const dur = parseInt(formData.durationMonths?.toString() || '12', 10) || 12;
     const inst = parseFloat(formData.installmentAmount?.toString() || '0') || 0;
     const rate = parseFloat(formData.interestRate?.toString() || '0') || 0;
-    const paidCount = parseInt(formData.totalPaidInstallments?.toString() || '0', 10) || 0;
+    const depAmt = Math.round((parseFloat(formData.totalDepositedAmount?.toString() || '0') || 0) * 100) / 100;
+    const totalRows = Math.max(
+      dur,
+      inst > 0 && depAmt > 0 ? Math.ceil((depAmt / inst) - 1e-6) : dur
+    );
 
-    if (dur <= 0 || inst <= 0) return rows;
+    if (totalRows <= 0 || inst <= 0) return rows;
 
     const selectedScheme = (Array.isArray(schemes) ? schemes : []).find(s => s.rdSchemeID.toString() === formData.rdSchemeID);
     const method = selectedScheme?.interestMethod || 'Compound';
     const opening = new Date(formData.openingDate);
 
     let runningBalance = 0;
+    let remainingToAllocate = depAmt;
 
-    for (let i = 1; i <= dur; i++) {
+    for (let i = 1; i <= totalRows; i++) {
       const rowDate = new Date(opening);
       if (!isNaN(opening.getTime())) {
         rowDate.setMonth(rowDate.getMonth() + i - 1);
@@ -379,18 +437,25 @@ export default function RdOpeningBalanceMigration() {
       if (method === 'Simple' || method === 'Flat') {
         interest = (runningBalance * rate) / (12 * 100);
       } else {
-        const monthsInBank = dur - i + 1;
+        const monthsInBank = Math.max(1, totalRows - i + 1);
         const factor = Math.pow(1.0 + (rate / 400.0), monthsInBank / 3.0);
         interest = (inst * factor) - inst;
       }
+
+      const allocated = Math.round(Math.min(inst, Math.max(0, remainingToAllocate)) * 100) / 100;
+      remainingToAllocate = Math.round(Math.max(0, remainingToAllocate - allocated) * 100) / 100;
+      const status: 'Paid' | 'Partial' | 'Pending' =
+        allocated >= inst - 0.01 ? 'Paid' : allocated > 0.009 ? 'Partial' : 'Pending';
 
       rows.push({
         month: i,
         date: !isNaN(rowDate.getTime()) ? rowDate.toLocaleDateString('en-GB') : `हप्ता ${i}`,
         deposit: inst,
+        paidAmount: allocated,
         balance: runningBalance,
         interest: interest,
-        isPaid: i <= paidCount
+        isPaid: status === 'Paid',
+        status
       });
     }
     return rows;
@@ -398,6 +463,12 @@ export default function RdOpeningBalanceMigration() {
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     const { name, value } = e.target;
+
+    if (name === 'totalDepositedAmount') {
+      setLastBalanceSource('deposited');
+    } else if (name === 'totalPaidInstallments') {
+      setLastBalanceSource('count');
+    }
 
     setFormData((prev) => {
       const updated = { ...prev, [name]: value };
@@ -408,14 +479,26 @@ export default function RdOpeningBalanceMigration() {
         fetchSchemes(bId);
       }
 
-      if (name === 'installmentAmount' || name === 'totalPaidInstallments') {
-        const inst = name === 'installmentAmount' ? parseFloat(value) || 0 : prev.installmentAmount;
-        const count = name === 'totalPaidInstallments' ? parseInt(value, 10) || 0 : prev.totalPaidInstallments;
-        updated.totalDepositedAmount = inst * count;
-
-        // Auto accrued calculation removed to allow manual entry for legacy accounts
-        // const autoAccruedInt = calculateAccruedInterest31March(inst, updated.interestRate, count);
-        // updated.legacyAccruedInt = autoAccruedInt;
+      if (name === 'totalDepositedAmount') {
+        const dep = parseFloat(value) || 0;
+        const inst = parseFloat(String(prev.installmentAmount)) || 0;
+        updated.totalDepositedAmount = value;
+        if (inst > 0) {
+          updated.totalPaidInstallments = dep > 0 ? formatInstallmentCountDisplay(dep, inst) : 0;
+        }
+      } else if (name === 'totalPaidInstallments') {
+        const inst = parseFloat(String(prev.installmentAmount)) || 0;
+        const count = parseFloat(value) || 0;
+        updated.totalDepositedAmount = Math.round(inst * count * 100) / 100;
+      } else if (name === 'installmentAmount') {
+        const inst = parseFloat(value) || 0;
+        if (lastBalanceSource === 'deposited') {
+          const dep = parseFloat(String(prev.totalDepositedAmount)) || 0;
+          updated.totalPaidInstallments = inst > 0 && dep > 0 ? formatInstallmentCountDisplay(dep, inst) : 0;
+        } else {
+          const count = parseFloat(String(prev.totalPaidInstallments)) || 0;
+          updated.totalDepositedAmount = Math.round(inst * count * 100) / 100;
+        }
       }
 
       if (name === 'openingDate' || name === 'durationMonths') {
@@ -430,7 +513,7 @@ export default function RdOpeningBalanceMigration() {
 
       // Recalculate maturity if dependent fields change
       if (['installmentAmount', 'durationMonths', 'interestRate'].includes(name)) {
-        const inst = name === 'installmentAmount' ? parseFloat(value) || 0 : prev.installmentAmount;
+        const inst = name === 'installmentAmount' ? parseFloat(value) || 0 : (parseFloat(String(prev.installmentAmount)) || 0);
         const dur = name === 'durationMonths' ? parseInt(value, 10) || 0 : prev.durationMonths;
         const rate = name === 'interestRate' ? parseFloat(value) || 0 : prev.interestRate;
         
@@ -450,7 +533,9 @@ export default function RdOpeningBalanceMigration() {
       setFormData((prev) => {
         const inst = parseFloat(String(prev.installmentAmount)) || 0;
         const dur = selected.durationMonths || prev.durationMonths;
-        const count = prev.totalPaidInstallments;
+        const count = parseFloat(String(prev.totalPaidInstallments)) || 0;
+        const existingDep = parseFloat(String(prev.totalDepositedAmount)) || 0;
+        const preserveDeposited = lastBalanceSource === 'deposited' && existingDep > 0;
 
         let maturityDateStr = prev.maturityDate;
         if (prev.openingDate) {
@@ -466,7 +551,6 @@ export default function RdOpeningBalanceMigration() {
         const n = dur;
 
         const expectedMaturity = calculateRDMaturity(p, r, n, selected.interestMethod || 'Compound');
-        // const autoAccruedInt = calculateAccruedInterest31March(inst, r, count);
 
         return {
           ...prev,
@@ -474,8 +558,8 @@ export default function RdOpeningBalanceMigration() {
           durationMonths: dur,
           interestRate: selected.interestRate,
           maturityDate: maturityDateStr,
-          totalDepositedAmount: inst * count,
-          // legacyAccruedInt: autoAccruedInt, // Removed to keep it manual
+          totalDepositedAmount: preserveDeposited ? prev.totalDepositedAmount : Math.round(inst * count * 100) / 100,
+          totalPaidInstallments: preserveDeposited && inst > 0 ? formatInstallmentCountDisplay(existingDep, inst) : prev.totalPaidInstallments,
           maturityAmount: expectedMaturity,
         };
       });
@@ -490,6 +574,7 @@ export default function RdOpeningBalanceMigration() {
 
   const resetForm = (keepMessage = false) => {
     setEditingAccountId(null);
+    setLastBalanceSource('count');
     setFormData({
       branchID: resolveBranchIdOrFallback(user, formData.branchID, globalBranchId),
       customerID: '',
@@ -517,7 +602,9 @@ export default function RdOpeningBalanceMigration() {
   };
 
   const handleEdit = (acc: any) => {
-    const inst = acc.installmentAmount || 0;
+    const inst = Number(acc.installmentAmount || 0);
+    const dep = Number(acc.totalDepositedAmount || 0);
+    const hasPartial = inst > 0 && dep > 0 && Math.abs(dep - Math.round(dep / inst) * inst) > 0.009;
     const dur = acc.durationMonths || 12;
     const rate = acc.interestRate || 8.0;
     let matAmt = acc.maturityAmount || 0;
@@ -527,6 +614,7 @@ export default function RdOpeningBalanceMigration() {
     }
 
     setEditingAccountId(acc.rdAccountID || acc.rdAccountId);
+    setLastBalanceSource(hasPartial ? 'deposited' : 'count');
     setFormData({
       branchID: resolveBranchIdOrFallback(user, acc.branchID, globalBranchId),
       customerID: String(acc.customerID || acc.customerId || acc.memberID || ''),
@@ -540,8 +628,8 @@ export default function RdOpeningBalanceMigration() {
       interestRate: rate,
       maturityDate: acc.maturityDate ? acc.maturityDate.split('T')[0] : '',
       maturityAmount: matAmt,
-      totalPaidInstallments: acc.totalPaidInstallments || 0,
-      totalDepositedAmount: acc.totalDepositedAmount || 0,
+      totalPaidInstallments: hasPartial ? formatInstallmentCountDisplay(dep, inst) : (acc.totalPaidInstallments || 0),
+      totalDepositedAmount: dep,
       legacyAccruedInt: acc.legacyAccruedInt || 0,
       nomineeName: acc.nomineeName || '',
       nomineeRelation: acc.nomineeRelation || '',
@@ -590,6 +678,12 @@ export default function RdOpeningBalanceMigration() {
     setMessage('');
 
     try {
+      const instAmt = parseFloat(String(formData.installmentAmount)) || 0;
+      const depAmt = Math.round((parseFloat(String(formData.totalDepositedAmount)) || 0) * 100) / 100;
+      const paidInstInt = instAmt > 0 && depAmt > 0
+        ? Math.floor((depAmt / instAmt) + 1e-6)
+        : Math.max(0, Math.floor(parseFloat(String(formData.totalPaidInstallments)) || 0));
+
       const payload = {
         branchID: parseInt(formData.branchID.toString(), 10),
         customerID: parseInt(formData.customerID, 10),
@@ -598,13 +692,13 @@ export default function RdOpeningBalanceMigration() {
         legacyAccountNumber: formData.legacyAccountNumber || null,
         passbookNo: formData.passbookNo || null,
         openingDate: formData.openingDate,
-        installmentAmount: parseFloat(formData.installmentAmount.toString()) || 0,
+        installmentAmount: instAmt,
         durationMonths: parseInt(formData.durationMonths.toString(), 10) || 12,
         interestRate: parseFloat(formData.interestRate.toString()) || 0,
         maturityDate: formData.maturityDate || null,
         maturityAmount: parseFloat(formData.maturityAmount.toString()) || 0,
-        totalPaidInstallments: parseInt(formData.totalPaidInstallments.toString(), 10) || 0,
-        totalDepositedAmount: parseFloat(formData.totalDepositedAmount.toString()) || 0,
+        totalPaidInstallments: paidInstInt,
+        totalDepositedAmount: depAmt,
         legacyAccruedInt: parseFloat(formData.legacyAccruedInt.toString()) || 0,
         nomineeName: formData.nomineeName || null,
         nomineeRelation: formData.nomineeRelation || null,
@@ -859,7 +953,7 @@ export default function RdOpeningBalanceMigration() {
           const rawInst = parseFloat(String(pick(/मासिक|हप्ता.*₹|installment\s*₹|installment\s*amount|^installment/i) || '0')) || 0;
           const rawDur = parseInt(String(pick(/कालावधी|duration|महिने/i) || '0'), 10) || 0;
           const rawRate = parseFloat(String(pick(/व्याजदर|interest\s*rate|rate/i) || '0')) || 0;
-          const rawPaidCount = parseInt(String(pick(/भरलेले|paid\s*installments|हप्ते\s*संख्या|paid\s*count/i) || '0'), 10) || 0;
+          const rawPaidCount = parseFloat(String(pick(/भरलेले|paid\s*installments|हप्ते\s*संख्या|paid\s*count/i) || '0')) || 0;
           const rawAccrued = parseFloat(String(pick(/साचलेले|तरतूद|accrued|payable|देणे\s*व्याज/i) || '0')) || 0;
           const rawDeposited = parseFloat(String(pick(/^(?!.*(व्याज|accrued|payable|तरतूद)).*(जमा|मुद्दल|deposited|opening\s*balance)/i) || '0')) || 0;
           const rawNominee = String(pick(/वारसदार|nominee/i) || '').trim();
@@ -901,8 +995,12 @@ export default function RdOpeningBalanceMigration() {
           const opDateStr = parseExcelImportDate(rawOpDate, getMaxOpeningDate());
           const durationMonths = rawDur > 0 ? rawDur : (matchedScheme?.durationMonths || 12);
           const interestRate = rawRate > 0 ? rawRate : (matchedScheme?.interestRate || 0);
-          const depositedAmount = rawDeposited > 0 ? rawDeposited : (rawInst > 0 && rawPaidCount > 0 ? rawInst * rawPaidCount : 0);
-          const paidInstallments = rawPaidCount > 0 ? rawPaidCount : (rawInst > 0 && depositedAmount > 0 ? Math.floor(depositedAmount / rawInst) : 0);
+          const depositedAmount = rawDeposited > 0
+            ? Math.round(rawDeposited * 100) / 100
+            : (rawInst > 0 && rawPaidCount > 0 ? Math.round(rawInst * rawPaidCount * 100) / 100 : 0);
+          const paidInstallments = rawInst > 0 && depositedAmount > 0
+            ? Math.floor((depositedAmount / rawInst) + 1e-6)
+            : Math.floor(rawPaidCount);
           const isProvisionScheme = matchedScheme?.interestPostingMethod !== 'CapitalizeToPrincipal';
 
           let err: string | undefined;
@@ -1370,6 +1468,7 @@ export default function RdOpeningBalanceMigration() {
                 <label className={labelClass}>जमा झालेले हप्ते संख्या (Paid Counts) <span className="text-red-500">*</span></label>
                 <input
                   type="number"
+                  step="0.01"
                   name="totalPaidInstallments"
                   value={formData.totalPaidInstallments}
                   onChange={handleChange}
@@ -1381,14 +1480,17 @@ export default function RdOpeningBalanceMigration() {
               </div>
 
               <div>
-                <label className={labelClass}>एकूण जमा मुद्दल (Deposited Amount ₹)</label>
+                <label className={labelClass}>एकूण जमा मुद्दल (Deposited Amount ₹) <span className="text-red-500">*</span></label>
                 <input
                   type="number"
+                  step="0.01"
+                  min="0"
                   name="totalDepositedAmount"
                   value={formData.totalDepositedAmount}
                   onChange={handleChange}
-                  className={`${inputClass} font-mono font-bold text-emerald-700 bg-slate-50`}
-                  readOnly
+                  onFocus={(e) => e.target.select()}
+                  className={`${inputClass} font-mono font-bold text-emerald-700 bg-white`}
+                  required
                 />
                 {editingAccountId && (
                   <p className="mt-0.5 text-[10px] text-amber-700 font-semibold">
@@ -1410,6 +1512,18 @@ export default function RdOpeningBalanceMigration() {
                 />
               </div>
             </div>
+
+            {/* Partial installment breakdown hint */}
+            {partialBreakdown && (
+              <div className="px-2.5 py-1.5 rounded bg-amber-50 border border-amber-300 text-[11px] text-amber-900 font-semibold flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span>
+                  📌 आंशिक हप्ता हिशोब: <span className="font-mono font-bold">{partialBreakdown.fullCount}</span> पूर्ण हप्ते (₹{partialBreakdown.fullAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}) + हप्ता क्र. <span className="font-mono font-bold">{partialBreakdown.partialInstallmentNo}</span> मध्ये <span className="font-mono font-bold text-emerald-800">₹{partialBreakdown.partialAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span> जमा (उर्वरित <span className="font-mono font-bold text-rose-700">₹{partialBreakdown.shortfall.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>)
+                </span>
+                <span className="text-[10px] text-amber-700 font-mono">
+                  [{partialBreakdown.exactRatio} हप्ते]
+                </span>
+              </div>
+            )}
 
             {/* Row 3: Accrued Interest, Expected Maturity & Maturity Date (at the end) */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1.5 border-t border-gray-200">
@@ -1512,13 +1626,17 @@ export default function RdOpeningBalanceMigration() {
                     <tbody className="divide-y divide-emerald-50">
                       {generateSchedule().length > 0 ? (
                         generateSchedule().map((row, idx) => (
-                          <tr key={idx} className={row.isPaid ? 'bg-emerald-50/40 hover:bg-emerald-50/70' : 'hover:bg-slate-50'}>
+                          <tr key={idx} className={row.status === 'Paid' ? 'bg-emerald-50/40 hover:bg-emerald-50/70' : row.status === 'Partial' ? 'bg-amber-50/50 hover:bg-amber-50/80' : 'hover:bg-slate-50'}>
                             <td className="px-2 py-1 font-mono font-bold text-slate-700 align-middle">{row.month}</td>
                             <td className="px-2 py-1 align-middle">{row.date}</td>
                             <td className="px-2 py-1 align-middle">
-                              {row.isPaid ? (
+                              {row.status === 'Paid' ? (
                                 <span className="px-1.5 py-0.5 bg-emerald-100 text-emerald-800 text-[9px] font-bold rounded border border-emerald-300">
                                   ✓ आधीच जमा
+                                </span>
+                              ) : row.status === 'Partial' ? (
+                                <span className="px-1.5 py-0.5 bg-amber-100 text-amber-900 text-[9px] font-bold rounded border border-amber-300">
+                                  ◐ आंशिक (₹{row.paidAmount.toLocaleString('en-IN')})
                                 </span>
                               ) : (
                                 <span className="px-1.5 py-0.5 bg-slate-100 text-slate-600 text-[9px] font-medium rounded border border-slate-200">
@@ -1811,7 +1929,19 @@ export default function RdOpeningBalanceMigration() {
                           <td className="text-center font-mono text-[#5C3A2E] border-r border-amber-100">{formatDateDisplay(acc.openingDate)}</td>
                           <td className="text-center font-mono text-[#5C3A2E] border-r border-amber-100">{acc.durationMonths ? `${acc.durationMonths} महिने` : '-'}</td>
                           <td className="text-right font-mono font-bold text-[#4A1410] border-r border-amber-100">₹{Number(acc.installmentAmount || 0).toLocaleString('en-IN')}</td>
-                          <td className="text-center font-mono font-bold text-[#7C2418] border-r border-amber-100">{acc.openingPaidInstallments ?? acc.totalPaidInstallments ?? 0}</td>
+                          {(() => {
+                            const obAmt = getRdOpeningAmount(acc);
+                            const instAmt = Number(acc.installmentAmount || 0);
+                            const bd = computePartialInstallmentBreakdown(obAmt, instAmt);
+                            return (
+                              <td
+                                className="text-center font-mono font-bold text-[#7C2418] border-r border-amber-100"
+                                title={bd ? `${bd.fullCount} पूर्ण हप्ते (₹${bd.fullAmount.toLocaleString('en-IN')}) + हप्ता #${bd.partialInstallmentNo} मध्ये ₹${bd.partialAmount.toLocaleString('en-IN')} जमा (उर्वरित ₹${bd.shortfall.toLocaleString('en-IN')})` : undefined}
+                              >
+                                {bd ? bd.exactRatio : (acc.openingPaidInstallments ?? acc.totalPaidInstallments ?? 0)}
+                              </td>
+                            );
+                          })()}
                           <td className="text-right font-mono font-bold text-[#4A1410] border-r border-amber-100">₹{getRdOpeningAmount(acc).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
                           <td className="text-right font-mono font-bold text-emerald-700 border-r border-amber-100">₹{Number(acc.totalDepositedAmount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
                           <td className="text-center font-mono font-bold text-[#9A3412] border-r border-amber-100">{Number(acc.interestRate || 0).toFixed(2)}%</td>
@@ -2003,7 +2133,12 @@ export default function RdOpeningBalanceMigration() {
                       </td>
                       <td className="p-1.5 border-r border-gray-200 font-mono align-middle">{r.legacyAccountNumber || '-'}</td>
                       <td className="p-1.5 border-r border-gray-200 text-right font-mono align-middle">₹{r.installmentAmount.toLocaleString('en-IN')}</td>
-                      <td className="p-1.5 border-r border-gray-200 text-center font-mono align-middle">{r.totalPaidInstallments}/{r.durationMonths}</td>
+                      <td className="p-1.5 border-r border-gray-200 text-center font-mono align-middle">
+                        {(() => {
+                          const bd = computePartialInstallmentBreakdown(r.totalDepositedAmount, r.installmentAmount);
+                          return bd ? `${bd.exactRatio}/${r.durationMonths}` : `${r.totalPaidInstallments}/${r.durationMonths}`;
+                        })()}
+                      </td>
                       <td className="p-1.5 border-r border-gray-200 text-right font-mono font-bold text-emerald-700 align-middle">
                         ₹{r.totalDepositedAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                       </td>

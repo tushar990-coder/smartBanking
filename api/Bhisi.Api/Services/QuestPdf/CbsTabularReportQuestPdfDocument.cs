@@ -54,6 +54,7 @@ namespace Bhisi.Api.Services
         public string Format { get; set; } = "A4";
         public string Orientation { get; set; } = "landscape";
         public bool SingleLineRows { get; set; } = true;
+        public float? FontSizeBoost { get; set; }
     }
 
     /// <summary>
@@ -97,9 +98,18 @@ namespace Bhisi.Api.Services
             else
             {
                 if (colCount >= 14) { headerFont = 6.9f; bodyFont = 6.8f; numFont = 6.6f; }
-                else if (colCount >= 12) { headerFont = 7.6f; bodyFont = 7.4f; numFont = 7.2f; }
-                else if (colCount >= 10) { headerFont = 8.5f; bodyFont = 8.3f; numFont = 8.0f; }
-                else { headerFont = 9.2f; bodyFont = 9.0f; numFont = 8.6f; }
+                else if (colCount >= 12) { headerFont = 7.8f; bodyFont = 7.6f; numFont = 7.4f; }
+                else if (colCount >= 10) { headerFont = 8.8f; bodyFont = 8.6f; numFont = 8.3f; }
+                else { headerFont = 9.5f; bodyFont = 9.3f; numFont = 8.9f; }
+                if (isLegal) { headerFont += 0.35f; bodyFont += 0.35f; numFont += 0.35f; }
+            }
+
+            if (_req.FontSizeBoost.HasValue)
+            {
+                float boost = Math.Clamp(_req.FontSizeBoost.Value, -1.0f, 1.5f);
+                headerFont += boost;
+                bodyFont += boost;
+                numFont += boost;
             }
 
             string reportTitle = QuestPdfFontHelper.SanitizePdfText(_req.ReportTitle);
@@ -211,7 +221,7 @@ namespace Bhisi.Api.Services
                                     },
                                     bg: CbsQuestPdfComponents.SuperHeaderBg,
                                     padH: colCount >= 14 ? 1.5f : (colCount >= 11 ? 2.2f : 3.0f),
-                                    padV: 1.9f
+                                    padV: 2.6f
                                 );
                             }
                         });
@@ -254,12 +264,13 @@ namespace Bhisi.Api.Services
 
                                 bool isSub = kind == "subtotal";
                                 bool isGrand = kind == "grand-total";
+                                bool isGroupStart = kind == "data-group-start";
                                 bool isBold = isSub || isGrand;
                                 string? bg = isGrand ? CbsQuestPdfComponents.TotalGrandBg
                                     : (isSub ? CbsQuestPdfComponents.TotalSubBg
                                     : (dataRowCounter % 2 == 1 ? "#FAFBFD" : null));
-                                float topW = isGrand ? 1.2f : (isSub ? 0.65f : 0f);
-                                string topC = isGrand ? CbsQuestPdfComponents.OuterBorderColor : CbsQuestPdfComponents.TotalInnerBorderColor;
+                                float topW = isGrand ? 1.2f : (isSub ? 0.65f : (isGroupStart && dataRowCounter > 0 ? 0.75f : 0f));
+                                string topC = isGrand ? CbsQuestPdfComponents.OuterBorderColor : (isGroupStart && dataRowCounter > 0 ? "#64748B" : CbsQuestPdfComponents.TotalInnerBorderColor);
                                 float btmW = isGrand ? 0f : (isSub ? 0.7f : CbsQuestPdfComponents.DetailHairlineW);
                                 string btmC = isSub ? CbsQuestPdfComponents.GroupBottomBorderColor : CbsQuestPdfComponents.DetailHairlineColor;
                                 if (!isSub && !isGrand) dataRowCounter++;
@@ -326,7 +337,7 @@ namespace Bhisi.Api.Services
                                         topWidth: topW, topColor: topC,
                                         bg: bg,
                                         padH: colCount >= 14 ? 1.5f : (colCount >= 11 ? 2.2f : 2.8f),
-                                        padV: isGrand ? 1.8f : (isSub ? 1.4f : 0.9f)
+                                        padV: isGrand ? 2.4f : (isSub ? 1.8f : (colCount <= 11 ? 2.0f : 1.0f))
                                     );
                                 }
                             }

@@ -403,7 +403,7 @@ try
             }
         }
 
-        const string startupSchemaFingerprint = "2026-12-24-phase4-perf-v1";
+        const string startupSchemaFingerprint = "2026-12-25-multibranch-phase5-v2";
         bool skipStartupDdl = false;
         if (tablesExist)
         {
@@ -412,6 +412,14 @@ try
                 var markerHit = db.Database.SqlQueryRaw<int>(@"
                     IF OBJECT_ID('dbo.SchemaStartupMarkers', 'U') IS NOT NULL
                        AND EXISTS (SELECT 1 FROM dbo.SchemaStartupMarkers WHERE MarkerKey = {0})
+                       AND (OBJECT_ID('dbo.SavingInterestPostings', 'U') IS NULL OR COL_LENGTH('dbo.SavingInterestPostings', 'BranchID') IS NOT NULL)
+                       AND (OBJECT_ID('dbo.AuditLogs', 'U') IS NULL OR COL_LENGTH('dbo.AuditLogs', 'BranchID') IS NOT NULL)
+                       AND (OBJECT_ID('dbo.ShareAccounts', 'U') IS NULL OR COL_LENGTH('dbo.ShareAccounts', 'BranchID') IS NOT NULL)
+                       AND (OBJECT_ID('dbo.ShareTransactions', 'U') IS NULL OR COL_LENGTH('dbo.ShareTransactions', 'BranchID') IS NOT NULL)
+                       AND (OBJECT_ID('dbo.ShareCertificates', 'U') IS NULL OR COL_LENGTH('dbo.ShareCertificates', 'BranchID') IS NOT NULL)
+                       AND (OBJECT_ID('dbo.PigmyCollections', 'U') IS NULL OR COL_LENGTH('dbo.PigmyCollections', 'BranchID') IS NOT NULL)
+                       AND (OBJECT_ID('dbo.PigmyTransactions', 'U') IS NULL OR COL_LENGTH('dbo.PigmyTransactions', 'BranchID') IS NOT NULL)
+                       AND (OBJECT_ID('dbo.SavingAccountClosings', 'U') IS NULL OR COL_LENGTH('dbo.SavingAccountClosings', 'BranchID') IS NOT NULL)
                         SELECT 1 AS Value
                     ELSE
                         SELECT 0 AS Value", startupSchemaFingerprint).AsEnumerable().FirstOrDefault();

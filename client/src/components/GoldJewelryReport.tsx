@@ -795,45 +795,73 @@ export default function GoldJewelryReport({ onNavigate, receiptCertificateMode =
       setPdfLoading(true);
       setPdfError(null);
       try {
+        const cleanBorrowerName = (raw?: string | null): string => {
+          const text = String(raw || '').trim();
+          if (!text) return '-';
+          return text.replace(/^(?:CIF|MEM)\s*[A-Za-z0-9\-]+\s*[-–:]\s*/i, '').trim() || text;
+        };
+
+        const cleanOrnamentName = (raw?: string | null): string => {
+          const text = String(raw || '').trim();
+          if (!text) return 'सोने दागिना';
+          const stripped = text.replace(/\s*\([A-Za-z][A-Za-z\s\/\-]*\)/g, '').replace(/\s{2,}/g, ' ').trim();
+          return stripped || text;
+        };
+
+        const cleanCustodyLabel = (it: GoldJewelryItem): string => {
+          const raw = String(it.custodyLocationDisplay || '').trim();
+          if (!raw) return '';
+          if (it.isRepledged) {
+            return raw.replace(/^पुनर्गहाण\s*\(Re-pledged\):\s*/i, 'पुनर्गहाण: ').trim();
+          }
+          return raw
+            .replace(/^शाखा तिजोरी\s*\(रॅक\/ट्रे:\s*/i, '')
+            .replace(/^तिजोरी:\s*/i, '')
+            .replace(/\)$/, '')
+            .trim();
+        };
+
         const { format, orientation } = parsePaperPreset(paperPreset);
         const seenAcc = new Set<string>();
+        let accSr = 0;
         const pdfRows: any[] = filteredItems.map((item, idx) => {
           const accKey = item.loanAccountID > 0 ? `ACC_${item.loanAccountID}` : `APP_${item.loanApplicationID || idx}`;
           const isFirst = !seenAcc.has(accKey);
           seenAcc.add(accKey);
+          if (isFirst) accSr++;
+
           const isPending = Boolean(item.isCollateralDetailPending);
-          const ornamentText = isPending
+          const shortAcc = d(formatShortLoanAccNo(item.loanAccountNo));
+          const accDisplay = item.legacyAccountNumber
+            ? `${shortAcc} (${d(item.legacyAccountNumber)})`
+            : shortAcc;
+
+          const ornamentBase = isPending
             ? (item.netWeight > 0 || (item.securityValue && item.securityValue > 0) ? 'सारांश (दागिने बाकी)' : 'तपशील भरणे बाकी')
-            : `${item.ornamentName || 'सोने दागिना'}${item.purity > 0 ? ` (${d(item.purity)}K)` : ''}`;
-          const custodyText = isFirst && item.custodyLocationDisplay
-            ? (item.isRepledged
-                ? item.custodyLocationDisplay.replace(/^पुनर्गहाण\s*\(Re-pledged\):\s*/i, 'पुनर्गहाण: ')
-                : item.custodyLocationDisplay.replace(/^शाखा तिजोरी\s*\(रॅक\/ट्रे:\s*/i, 'तिजोरी: ').replace(/\)$/, ''))
-            : '-';
-          const valuerText = item.valuerName
+            : `${cleanOrnamentName(item.ornamentName)}${item.purity > 0 ? ` (${d(item.purity)}K)` : ''}`;
+
+          const custodyPart = isFirst ? cleanCustodyLabel(item) : '';
+          const valuerPart = isFirst && item.valuerName
             ? `${item.valuerName}${item.valuationReceiptNo ? ` (#${d(item.valuationReceiptNo)})` : ''}`
-            : '-';
+            : '';
+          const custodyValuerText = [custodyPart, valuerPart].filter(Boolean).join(' • ');
 
           return {
-            rowKind: 'data',
+            rowKind: isFirst ? 'data-group-start' : 'data',
             cells: [
-              d(idx + 1),
-              d(formatShortLoanAccNo(item.loanAccountNo)),
-              item.legacyAccountNumber ? d(item.legacyAccountNumber) : '-',
-              item.loanDisbursementDate ? d(formatDateDmy(item.loanDisbursementDate)) : '-',
-              item.borrowerName || '-',
-              isFirst ? fmtCurrency(item.sanctionedAmount, isMarathi) : '-',
-              isFirst ? fmtCurrency(item.principalBalance, isMarathi) : '-',
-              ornamentText,
-              custodyText,
+              isFirst ? d(accSr) : '',
+              isFirst ? accDisplay : '',
+              isFirst ? (item.loanDisbursementDate ? d(formatDateDmy(item.loanDisbursementDate)) : '-') : '',
+              isFirst ? cleanBorrowerName(item.borrowerName) : '',
+              isFirst ? fmtCurrency(item.principalBalance, isMarathi) : '',
+              ornamentBase,
               isPending ? (item.quantity > 0 ? d(item.quantity) : '-') : d(item.quantity || 1),
               isPending ? (item.grossWeight > 0 ? fmtWeight(item.grossWeight, isMarathi) : '-') : fmtWeight(item.grossWeight, isMarathi),
               isPending ? (item.netWeight > 0 ? fmtWeight(item.netWeight, isMarathi) : '-') : fmtWeight(item.netWeight, isMarathi),
-              isPending ? (item.estimatedValue > 0 ? fmtCurrency(item.estimatedValue, isMarathi) : '-') : fmtCurrency(item.estimatedValue, isMarathi),
               isPending
                 ? ((item.valuerValuation || item.securityValue || 0) > 0 ? fmtCurrency(item.valuerValuation || item.securityValue || 0, isMarathi) : '-')
                 : fmtCurrency(item.valuerValuation || item.estimatedValue, isMarathi),
-              valuerText
+              custodyValuerText
             ]
           };
         });
@@ -842,18 +870,15 @@ export default function GoldJewelryReport({ onNavigate, receiptCertificateMode =
           pdfRows.push({
             rowKind: 'grand-total',
             cells: [
-              '', '', '', '',
+              '', '', '',
               `एकूण (खाती: ${d(metrics.uniqueAccountsCount)}) :`,
-              fmtCurrency(metrics.totalSanctioned, isMarathi),
               fmtCurrency(metrics.totalPrincipalBalance, isMarathi),
               `जिन्नस: ${d(metrics.recordedOrnamentsCount)}`,
-              '',
               d(metrics.totalQuantity),
               fmtWeight(metrics.totalGrossWeight, isMarathi),
               fmtWeight(metrics.totalNetWeight, isMarathi),
-              fmtCurrency(metrics.totalEstimatedValue, isMarathi),
               fmtCurrency(metrics.totalValuerValue, isMarathi),
-              ''
+              `मंजूर: ₹ ${fmtCurrency(metrics.totalSanctioned, isMarathi)}`
             ]
           });
         }
@@ -877,21 +902,17 @@ export default function GoldJewelryReport({ onNavigate, receiptCertificateMode =
             { label: 'सोनार मूल्यांकन / मुद्दल बाकी', value: `₹ ${fmtCurrency(metrics.totalValuerValue, isMarathi)} / ₹ ${fmtCurrency(metrics.totalPrincipalBalance, isMarathi)}` }
           ],
           columns: [
-            { header: 'अ.क्र.', widthWeight: 0.42, align: 'center', isNumeric: true },
-            { header: 'खाते क्र.', widthWeight: 0.85, align: 'center', isNumeric: true },
-            { header: 'जुना क्र.', widthWeight: 0.6, align: 'center', isNumeric: true },
+            { header: 'अ.क्र.', widthWeight: 0.40, align: 'center', isNumeric: true },
+            { header: 'खाते (जुना)', widthWeight: 0.95, align: 'center', isNumeric: true },
             { header: 'दिनांक', widthWeight: 0.85, align: 'center', isNumeric: true },
-            { header: 'कर्जदाराचे नाव', widthWeight: 1.65, align: 'left', isNumeric: false },
-            { header: 'मंजूर ₹', widthWeight: 0.9, align: 'right', isNumeric: true },
-            { header: 'मुद्दल बाकी ₹', widthWeight: 0.9, align: 'right', isNumeric: true },
-            { header: 'दागिना तपशील', widthWeight: 1.35, align: 'left', isNumeric: false },
-            { header: 'कस्टडी / ठिकाण', widthWeight: 1.1, align: 'left', isNumeric: false },
-            { header: 'नग', widthWeight: 0.42, align: 'center', isNumeric: true },
-            { header: 'ग्रॉस (g)', widthWeight: 0.72, align: 'right', isNumeric: true },
-            { header: 'शुद्ध (g)', widthWeight: 0.72, align: 'right', isNumeric: true },
-            { header: 'सिस्टीम ₹', widthWeight: 0.88, align: 'right', isNumeric: true },
-            { header: 'सोनार मूल्य ₹', widthWeight: 0.95, align: 'right', isNumeric: true },
-            { header: 'सोनार / पावती', widthWeight: 1.05, align: 'left', isNumeric: false }
+            { header: 'कर्जदाराचे नाव', widthWeight: 1.70, align: 'left', isNumeric: false },
+            { header: 'मुद्दल बाकी ₹', widthWeight: 1.00, align: 'right', isNumeric: true },
+            { header: 'दागिना तपशील', widthWeight: 1.65, align: 'left', isNumeric: false },
+            { header: 'नग', widthWeight: 0.40, align: 'center', isNumeric: true },
+            { header: 'ग्रॉस (g)', widthWeight: 0.70, align: 'right', isNumeric: true },
+            { header: 'शुद्ध (g)', widthWeight: 0.70, align: 'right', isNumeric: true },
+            { header: 'मूल्यांकन ₹', widthWeight: 1.00, align: 'right', isNumeric: true },
+            { header: 'कस्टडी / सोनार', widthWeight: 1.55, align: 'left', isNumeric: false }
           ],
           rows: pdfRows,
           emptyMessage: 'निवडलेल्या निकषांनुसार सोने जिन्नस नोंदी आढळल्या नाहीत.',

@@ -1708,7 +1708,21 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
           const matchedAcc =
             (selectedAccount && selectedAccount.fdAccountID === fdAccountId ? selectedAccount : null) ||
             accounts.find(a => a.fdAccountID === fdAccountId);
-          const isDirectLien = Boolean(data.hasDirectLien || matchedAcc?.isLienMarked);
+          const isDirectLien = Boolean(data.hasDirectLien);
+          if (!data.hasDirectLien && matchedAcc?.isLienMarked) {
+            setSelectedAccount(prev =>
+              prev && prev.fdAccountID === fdAccountId
+                ? { ...prev, isLienMarked: false, lienLoanAccountNo: null }
+                : prev
+            );
+            setAccounts(prev =>
+              prev.map(a =>
+                a.fdAccountID === fdAccountId
+                  ? { ...a, isLienMarked: false, lienLoanAccountNo: null }
+                  : a
+              )
+            );
+          }
           setAdjustInLoan(false);
           if (isDirectLien && matchedAcc && manualActionChoiceAccIdRef.current !== fdAccountId) {
             const cDt = new Date((asOfDateStr || closureDate || activeBusinessDate) + 'T00:00:00');
@@ -1716,11 +1730,43 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
             if (!isNaN(cDt.getTime()) && !isNaN(mDt.getTime()) && cDt.getTime() >= mDt.getTime()) {
               setActionType('Renewal');
             }
+          } else if (!isDirectLien && matchedAcc && manualActionChoiceAccIdRef.current !== fdAccountId) {
+            const cDt = new Date((asOfDateStr || closureDate || activeBusinessDate) + 'T00:00:00');
+            const mDt = new Date(matchedAcc.maturityDate.split('T')[0] + 'T00:00:00');
+            if (!isNaN(cDt.getTime()) && !isNaN(mDt.getTime()) && cDt.getTime() >= mDt.getTime()) {
+              setActionType(prev => (prev === 'Renewal' ? 'MaturityClose' : prev));
+            }
           }
         }
       } else {
         setTargetLoanAccountId(0);
         setAdjustInLoan(false);
+        if (!isPassingMode && data && !data.hasDirectLien) {
+          const matchedAcc =
+            (selectedAccount && selectedAccount.fdAccountID === fdAccountId ? selectedAccount : null) ||
+            accounts.find(a => a.fdAccountID === fdAccountId);
+          if (matchedAcc?.isLienMarked) {
+            setSelectedAccount(prev =>
+              prev && prev.fdAccountID === fdAccountId
+                ? { ...prev, isLienMarked: false, lienLoanAccountNo: null }
+                : prev
+            );
+            setAccounts(prev =>
+              prev.map(a =>
+                a.fdAccountID === fdAccountId
+                  ? { ...a, isLienMarked: false, lienLoanAccountNo: null }
+                  : a
+              )
+            );
+          }
+          if (matchedAcc && manualActionChoiceAccIdRef.current !== fdAccountId) {
+            const cDt = new Date((asOfDateStr || closureDate || activeBusinessDate) + 'T00:00:00');
+            const mDt = new Date(matchedAcc.maturityDate.split('T')[0] + 'T00:00:00');
+            if (!isNaN(cDt.getTime()) && !isNaN(mDt.getTime()) && cDt.getTime() >= mDt.getTime()) {
+              setActionType(prev => (prev === 'Renewal' ? 'MaturityClose' : prev));
+            }
+          }
+        }
       }
     } catch (err: any) {
       if (axios.isCancel(err) || err?.name === 'CanceledError' || signal?.aborted) return;
@@ -3100,10 +3146,9 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
     }
 
     const isClosureAction = actionType === 'MaturityClose' || actionType === 'PrematureClose';
-    const hasActiveLoanForAdjust = Boolean(activeLoansData?.hasActiveLoan && Array.isArray(activeLoansData?.loans) && activeLoansData.loans.length > 0);
     const hasDirectLienBlock = Boolean(
-      hasActiveLoanForAdjust
-        ? Boolean(activeLoansData?.hasDirectLien)
+      activeLoansData != null
+        ? Boolean(activeLoansData.hasDirectLien)
         : Boolean(selectedAccount.isLienMarked)
     );
     const isLoanAdjustActive = false;

@@ -1541,6 +1541,13 @@ namespace Bhisi.Api.Controllers
                         openCase.ClosedDate = collDate;
                         openCase.ClosedReason = $"डोअरस्टेप कर्ज पूर्ण वसुली पावती क्र. {receiptNo}";
                     }
+                    await Helpers.DepositLienHelper.ReleaseLiensForSettledLoanAsync(
+                        _context,
+                        loan,
+                        collDate,
+                        targetAgentId,
+                        "agent",
+                        $"डोअरस्टेप वसुली कर्ज निल {receiptNo}");
                 }
 
                 var lastNpaStatus = await _context.LoanAccountNpaStatuses

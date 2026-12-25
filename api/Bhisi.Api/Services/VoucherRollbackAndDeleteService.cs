@@ -2875,6 +2875,7 @@ namespace Bhisi.Api.Services
                     (loanAccount.PrincipalBalance > 0.009m || loanAccount.InterestBalance > 0.009m || loanAccount.OverdueInterestBalance > 0.009m))
                 {
                     loanAccount.Status = "Active";
+                    await Helpers.DepositLienHelper.RestoreLiensForReopenedLoanAsync(_context, loanAccount);
                     if (!string.IsNullOrWhiteSpace(collection.ReceiptNo))
                     {
                         var autoClosedCases = await _context.Sec101CaseMasters

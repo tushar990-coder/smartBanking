@@ -638,16 +638,24 @@ namespace Bhisi.Api.Controllers
                                    activeLoanEntities.Any(l => l.SecurityDetails != null && l.SecurityDetails.Contains(accNo));
             bool hasLinkedLienLoan = !string.IsNullOrEmpty(lienLoanNo) &&
                                      activeLoanEntities.Any(l => string.Equals(l.LoanAccountNo, lienLoanNo, StringComparison.OrdinalIgnoreCase));
-            bool hasUnlinkedManualLien = account.IsLienMarked && (activeLoanEntities.Any() || !string.IsNullOrEmpty(lienLoanNo));
+            bool hasUnlinkedManualLienWithActiveLoan = account.IsLienMarked &&
+                                                       string.IsNullOrEmpty(lienLoanNo) &&
+                                                       !collateralLoanIds.Any() &&
+                                                       activeLoanEntities.Any();
 
-            bool hasDirectLien = account.IsLienMarked || hasActiveCollateralLoan || hasSecurityLoan || hasLinkedLienLoan || hasUnlinkedManualLien;
+            bool hasDirectLien = hasActiveCollateralLoan || hasSecurityLoan || hasLinkedLienLoan || hasUnlinkedManualLienWithActiveLoan;
+
+            if (!hasDirectLien && (account.IsLienMarked || !string.IsNullOrWhiteSpace(account.LienLoanAccountNo) || activeCollaterals.Any()))
+            {
+                await Helpers.DepositLienHelper.SelfHealStalePigmyLienAsync(_context, account, activeCollaterals, hasDirectLien);
+            }
 
             var directLoanEntity = !string.IsNullOrEmpty(lienLoanNo)
                 ? activeLoanEntities.FirstOrDefault(l => string.Equals(l.LoanAccountNo, lienLoanNo, StringComparison.OrdinalIgnoreCase))
                 : activeLoanEntities.FirstOrDefault(l =>
                     collateralLoanIds.Contains(l.LoanAccountID) ||
                     (!string.IsNullOrEmpty(accNo) && l.SecurityDetails != null && l.SecurityDetails.Contains(accNo)))
-                  ?? (account.IsLienMarked ? activeLoanEntities.FirstOrDefault() : null);
+                  ?? (hasUnlinkedManualLienWithActiveLoan ? activeLoanEntities.FirstOrDefault() : null);
 
             string? resolvedLienNo = directLoanEntity?.LoanAccountNo ?? (!string.IsNullOrEmpty(lienLoanNo) ? lienLoanNo : null);
             decimal directLienAmt = account.LienAmount
@@ -717,6 +725,13 @@ namespace Bhisi.Api.Controllers
                 targetLoan.InterestBalance = 0m;
                 targetLoan.OverdueInterestBalance = 0m;
                 targetLoan.Status = "Closed";
+                await Helpers.DepositLienHelper.ReleaseLiensForSettledLoanAsync(
+                    _context,
+                    targetLoan,
+                    txDate,
+                    1,
+                    "system",
+                    $"पिग्मी समायोजन कर्ज निल {pigmyAccount.AccountNo}");
             }
             _context.Entry(targetLoan).State = EntityState.Modified;
 

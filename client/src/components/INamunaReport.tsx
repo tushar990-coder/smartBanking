@@ -9,8 +9,10 @@ import {
   Search, 
   RefreshCw, 
   BookOpen, 
-  Layers
+  Layers,
+  Eye
 } from "lucide-react";
+import { CBS_REPORT_VIEW_BTN_CLASS } from "./common/CbsQuestPdfReportViewer";
 
 interface SansthaInfo {
   sansthaName: string;
@@ -407,9 +409,9 @@ export default function INamunaReport() {
           <button
             onClick={fetchRegisterData}
             disabled={loading}
-            className="h-6 bg-primary hover:opacity-90 text-white px-2.5 rounded-xs text-[11px] font-bold shadow-2xs transition-all flex items-center gap-1 cursor-pointer disabled:opacity-50"
+            className={CBS_REPORT_VIEW_BTN_CLASS}
           >
-            {loading ? <RefreshCw size={11} className="animate-spin" /> : <Search size={11} />}
+            {loading ? <RefreshCw size={14} className="animate-spin" /> : <Eye size={14} />}
             <span>पहा</span>
           </button>
         </>
@@ -430,9 +432,9 @@ export default function INamunaReport() {
           <button
             onClick={handleViewSingle}
             disabled={loading || !selectedMemberId}
-            className="h-6 bg-primary hover:opacity-90 text-white px-2.5 rounded-xs text-[11px] font-bold shadow-2xs transition-all flex items-center gap-1 cursor-pointer disabled:opacity-50"
+            className={CBS_REPORT_VIEW_BTN_CLASS}
           >
-            {loading ? <RefreshCw size={11} className="animate-spin" /> : <Search size={11} />}
+            {loading ? <RefreshCw size={14} className="animate-spin" /> : <Eye size={14} />}
             <span>लेजर पहा</span>
           </button>
         </>

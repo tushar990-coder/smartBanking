@@ -30,6 +30,7 @@ import {
   LogOut
 } from 'lucide-react';
 import { hasPermission } from '../utils/permissionUtils';
+import { openAuthenticatedChildTab } from '../utils/authStorage';
 
 interface SidebarProps {
   isSidebarOpen: boolean;
@@ -410,6 +411,13 @@ export default function Sidebar({
             <li className={getSubItemClass(activeTab === 'loan-documents')} onClick={() => handleNavigate('loan-documents')}>
               {renderSubDot(activeTab === 'loan-documents')}
               <span className="truncate">तारण दस्त व दागिने ट्रॅकिंग</span>
+            </li>
+            <li
+              className={getSubItemClass(activeTab === 'gold-pledge-receipt-report')}
+              onClick={() => openAuthenticatedChildTab('/?tab=gold-pledge-receipt-report&standalone=1')}
+            >
+              {renderSubDot(activeTab === 'gold-pledge-receipt-report')}
+              <span className="truncate">सुवर्ण तारण ठेव पावती</span>
             </li>
             <li className={getSubItemClass(activeTab === 'employer-master')} onClick={() => handleNavigate('employer-master')}>
               {renderSubDot(activeTab === 'employer-master')}

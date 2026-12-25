@@ -351,10 +351,15 @@ namespace Bhisi.Api.Controllers
             if (loanAcc == null) return NotFound("कर्ज खाते सापडले नाही.");
 
             var activeCollaterals = await _context.LoanDepositCollaterals
-                .Where(c => c.LoanAccountID == loanAccountId && c.LienStatus == "LienMarked")
+                .Where(c => c.LoanAccountID == loanAccountId && c.LienStatus != "Released" && c.LienStatus != "Invoked")
                 .ToListAsync();
 
-            if (!activeCollaterals.Any())
+            string loanNoCheck = (loanAcc.LoanAccountNo ?? string.Empty).Trim();
+            bool hasDirectLienDeposit = !string.IsNullOrEmpty(loanNoCheck) && (
+                await _context.FdAccounts.AnyAsync(f => f.IsLienMarked && f.LienLoanAccountNo != null && f.LienLoanAccountNo.Trim() == loanNoCheck) ||
+                await _context.RdAccounts.AnyAsync(r => r.IsLienMarked && r.LienLoanAccountNo != null && r.LienLoanAccountNo.Trim() == loanNoCheck) ||
+                await _context.PigmyAccounts.AnyAsync(p => p.IsLienMarked && p.LienLoanAccountNo != null && p.LienLoanAccountNo.Trim() == loanNoCheck));
+            if (!activeCollaterals.Any() && !hasDirectLienDeposit)
             {
                 return Ok(new { message = "सदर कर्ज खात्याशी कोणतीही सक्रिय तारण ठेव जोडलेली नाही किंवा बोजा आधीच मोकळा झाला आहे.", releasedCount = 0 });
             }
@@ -378,7 +383,7 @@ namespace Bhisi.Api.Controllers
                         _context.Entry(fd).State = EntityState.Modified;
                     }
                 }
-                else if (col.CollateralType == "PigmyDeposit")
+                else if (col.CollateralType == "PigmyDeposit" || col.CollateralType == "Pigmy")
                 {
                     var pg = await _context.PigmyAccounts.FindAsync(col.DepositAccountID);
                     if (pg != null)
@@ -426,11 +431,52 @@ namespace Bhisi.Api.Controllers
                 releasedAccounts.Add($"{col.CollateralType} - {col.DepositAccountNo}");
             }
 
+            string releaseLoanNo = (loanAcc.LoanAccountNo ?? string.Empty).Trim();
+            if (!string.IsNullOrEmpty(releaseLoanNo))
+            {
+                var directFds = await _context.FdAccounts
+                    .Where(f => f.IsLienMarked && f.LienLoanAccountNo != null && f.LienLoanAccountNo.Trim() == releaseLoanNo)
+                    .ToListAsync();
+                foreach (var fd in directFds)
+                {
+                    fd.IsLienMarked = false;
+                    fd.LienLoanAccountNo = null;
+                    fd.LienAmount = 0;
+                    _context.Entry(fd).State = EntityState.Modified;
+                    if (!releasedAccounts.Any(x => x.Contains(fd.AccountNo)))
+                        releasedAccounts.Add($"FixedDeposit - {fd.AccountNo}");
+                }
+                var directRds = await _context.RdAccounts
+                    .Where(r => r.IsLienMarked && r.LienLoanAccountNo != null && r.LienLoanAccountNo.Trim() == releaseLoanNo)
+                    .ToListAsync();
+                foreach (var rd in directRds)
+                {
+                    rd.IsLienMarked = false;
+                    rd.LienLoanAccountNo = null;
+                    rd.LienAmount = 0;
+                    _context.Entry(rd).State = EntityState.Modified;
+                    if (!releasedAccounts.Any(x => x.Contains(rd.AccountNo)))
+                        releasedAccounts.Add($"RecurringDeposit - {rd.AccountNo}");
+                }
+                var directPigmies = await _context.PigmyAccounts
+                    .Where(p => p.IsLienMarked && p.LienLoanAccountNo != null && p.LienLoanAccountNo.Trim() == releaseLoanNo)
+                    .ToListAsync();
+                foreach (var pg in directPigmies)
+                {
+                    pg.IsLienMarked = false;
+                    pg.LienLoanAccountNo = null;
+                    pg.LienAmount = 0;
+                    _context.Entry(pg).State = EntityState.Modified;
+                    if (!releasedAccounts.Any(x => x.Contains(pg.AccountNo)))
+                        releasedAccounts.Add($"PigmyDeposit - {pg.AccountNo}");
+                }
+            }
+
             await _context.SaveChangesAsync();
 
             return Ok(new {
-                message = $"कर्ज खाते क्र. {loanAcc.LoanAccountNo} मधील एकूण {activeCollaterals.Count} तारण ठेवींवरील बोजा यशस्वीरित्या काढण्यात आला!",
-                releasedCount = activeCollaterals.Count,
+                message = $"कर्ज खाते क्र. {loanAcc.LoanAccountNo} मधील एकूण {releasedAccounts.Count} तारण ठेवींवरील बोजा यशस्वीरित्या काढण्यात आला!",
+                releasedCount = releasedAccounts.Count,
                 releasedAccounts = releasedAccounts
             });
         }

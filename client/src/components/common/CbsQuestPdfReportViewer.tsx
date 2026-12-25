@@ -1,6 +1,9 @@
 import React from 'react';
-import { Download, FileSpreadsheet, X } from 'lucide-react';
+import { Download, Eye, FileSpreadsheet, X } from 'lucide-react';
 import { isStandaloneReportMode } from '../../utils/cbsPdfReportUtils';
+
+export const CBS_REPORT_VIEW_BTN_CLASS =
+  'h-7.5 px-5 rounded-md bg-gradient-to-r from-amber-300 via-yellow-200 to-amber-400 hover:from-amber-400 hover:via-yellow-300 hover:to-amber-500 text-[#4A1410] border border-amber-600 ring-1 ring-white/50 text-[12.5px] font-extrabold shadow-md inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 transition-all shrink-0 whitespace-nowrap';
 
 export interface CbsQuestPdfReportViewerProps {
   title: string;
@@ -15,6 +18,7 @@ export interface CbsQuestPdfReportViewerProps {
   onClose?: () => void;
   toolbarControls: React.ReactNode;
   extraRightControls?: React.ReactNode;
+  viewButtonClassName?: string;
 }
 
 /**
@@ -35,6 +39,7 @@ export default function CbsQuestPdfReportViewer({
   onClose,
   toolbarControls,
   extraRightControls,
+  viewButtonClassName,
 }: CbsQuestPdfReportViewerProps) {
   const isStandalone = isStandaloneReportMode();
 
@@ -77,10 +82,10 @@ export default function CbsQuestPdfReportViewer({
           type="button"
           onClick={onView}
           disabled={loading}
-          className="h-6 px-3 rounded bg-white hover:bg-amber-50 text-[11px] font-bold shadow cursor-pointer disabled:opacity-60 transition-colors shrink-0"
-          style={{ color: 'var(--color-primary)' }}
+          className={viewButtonClassName || CBS_REPORT_VIEW_BTN_CLASS}
         >
-          {loading ? 'लोड...' : 'पहा'}
+          <Eye size={14} className="shrink-0" />
+          <span>{loading ? 'लोड होत आहे...' : 'पहा'}</span>
         </button>
 
         <div className="flex-1 min-w-[4px]" />

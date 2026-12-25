@@ -2,14 +2,14 @@ import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 import * as XLSX from 'xlsx';
 import Select from 'react-select';
-import { FileSpreadsheet, FileText, PiggyBank, Table2, Trash2, X } from 'lucide-react';
+import { Eye, FileSpreadsheet, FileText, PiggyBank, Table2, Trash2, X } from 'lucide-react';
 import { formatDisplayDate } from './common/CbsReportLayout';
 import { useAuth, useBusinessDate } from '../context/AuthContext';
 import { formatLocalYmd, parseYmdAsLocalDate } from '../utils/businessDateUtils';
 import { CbsPaperPreset, isStandaloneReportMode, postQuestPdfBlob } from '../utils/cbsPdfReportUtils';
 import { buildSavingKhatavaniPdfRequest, cbsToolbarSelectStyles, fmtSavingAmt } from '../utils/savingReportsPdfBuilder';
 import CbsDateInput from './common/CbsDateInput';
-import CbsQuestPdfReportViewer from './common/CbsQuestPdfReportViewer';
+import CbsQuestPdfReportViewer, { CBS_REPORT_VIEW_BTN_CLASS } from './common/CbsQuestPdfReportViewer';
 
 export interface SavingKhatavaniReportProps {
   onClose?: () => void;
@@ -421,10 +421,10 @@ export default function SavingKhatavaniReport({ onClose }: SavingKhatavaniReport
             type="button"
             onClick={handleViewReport}
             disabled={isLoading}
-            className="h-6 px-3 rounded bg-white hover:bg-amber-50 text-[11px] font-bold shadow cursor-pointer disabled:opacity-60 shrink-0"
-            style={{ color: 'var(--color-primary)' }}
+            className={CBS_REPORT_VIEW_BTN_CLASS}
           >
-            {isLoading ? 'लोड...' : 'पहा'}
+            <Eye size={14} className="shrink-0" />
+            <span>{isLoading ? 'लोड होत आहे...' : 'पहा'}</span>
           </button>
           <div className="flex-1 min-w-[4px]" />
           {extraRightControls}

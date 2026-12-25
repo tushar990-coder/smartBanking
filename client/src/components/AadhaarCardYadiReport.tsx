@@ -7,8 +7,10 @@ import {
   RefreshCw, 
   CreditCard, 
   Building2,
-  Calendar
+  Calendar,
+  Eye
 } from 'lucide-react';
+import { CBS_REPORT_VIEW_BTN_CLASS } from './common/CbsQuestPdfReportViewer';
 import * as XLSX from 'xlsx';
 import { maskAadhaar } from '../utils/kycValidation';
 import { useAuth } from '../context/AuthContext';
@@ -241,9 +243,9 @@ export default function AadhaarCardYadiReport() {
             <button
               onClick={() => handleViewReport()}
               disabled={isLoading}
-              className="h-6 bg-primary hover:opacity-90 text-white px-2.5 rounded-sm text-[11px] font-bold shadow-2xs transition-all flex items-center gap-1 cursor-pointer disabled:opacity-50"
+              className={CBS_REPORT_VIEW_BTN_CLASS}
             >
-              {isLoading ? <RefreshCw size={11} className="animate-spin" /> : <Search size={11} />}
+              {isLoading ? <RefreshCw size={14} className="animate-spin" /> : <Eye size={14} />}
               <span>पहा</span>
             </button>
           </div>

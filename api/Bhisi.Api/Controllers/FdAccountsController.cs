@@ -1508,22 +1508,20 @@ namespace Bhisi.Api.Controllers
 
                 if (account.CustomerID > 0 && !isInheritedRenewalLien)
                 {
-                    string accNo = account.AccountNo ?? "";
+                    var (hasLiveDirectLien, liveDirectLienLoanNo, _, _, _) =
+                        await GetFdActiveLoansAndLienContextAsync(account, DateTime.Today);
+
                     string legNo = account.LegacyAccountNumber ?? "";
+                    var pledgedLegacyLoan = !string.IsNullOrEmpty(legNo)
+                        ? await _context.LoanAccounts
+                            .FirstOrDefaultAsync(l => l.Status == "Active" &&
+                                (l.PrincipalBalance > 0.009m || l.InterestBalance > 0.009m || l.OverdueInterestBalance > 0.009m) &&
+                                l.SecurityDetails != null && l.SecurityDetails.Contains(legNo))
+                        : null;
 
-                    var pledgedLoan = await _context.LoanAccounts
-                        .FirstOrDefaultAsync(l => l.Status == "Active" && 
-                            ((!string.IsNullOrEmpty(accNo) && l.SecurityDetails != null && l.SecurityDetails.Contains(accNo)) ||
-                             (!string.IsNullOrEmpty(legNo) && l.SecurityDetails != null && l.SecurityDetails.Contains(legNo))));
-
-                    bool hasActiveCollateralRow = await _context.LoanDepositCollaterals.AnyAsync(c =>
-                        c.CollateralType == "FixedDeposit" &&
-                        c.DepositAccountID == account.FdAccountID &&
-                        c.LienStatus != "Released");
-
-                    if (account.IsLienMarked || pledgedLoan != null || hasActiveCollateralRow)
+                    if (hasLiveDirectLien || pledgedLegacyLoan != null)
                     {
-                        string refLoanNo = pledgedLoan?.LoanAccountNo ?? account.LienLoanAccountNo ?? "सक्रिय कर्ज";
+                        string refLoanNo = pledgedLegacyLoan?.LoanAccountNo ?? liveDirectLienLoanNo ?? "सक्रिय कर्ज";
                         return BadRequest(new { 
                             message = $"सदर मुदत ठेव पावती '{account.AccountNo}' कर्ज खाते क्र. {refLoanNo} साठी तारण (Lien/Security) म्हणून नोंदवलेली आहे. त्यामुळे हे खाते नष्ट करता येणार नाही." 
                         });
@@ -3836,7 +3834,8 @@ namespace Bhisi.Api.Controllers
             var activeCollaterals = await _context.LoanDepositCollaterals
                 .Where(c => c.CollateralType == "FixedDeposit" &&
                             c.DepositAccountID == account.FdAccountID &&
-                            c.LienStatus != "Released")
+                            c.LienStatus != "Released" &&
+                            c.LienStatus != "Invoked")
                 .ToListAsync();
 
             var collateralLoanIds = activeCollaterals
@@ -3885,6 +3884,11 @@ namespace Bhisi.Api.Controllers
                     collateralLoanIds.Contains(l.LoanAccountID) ||
                     (!string.IsNullOrEmpty(accNo) && l.SecurityDetails != null && l.SecurityDetails.Contains(accNo)))?.LoanAccountNo
                   ?? (hasUnlinkedManualLienWithActiveLoan ? activeLoans.FirstOrDefault()?.LoanAccountNo : null);
+
+            if (!hasDirectLien && (account.IsLienMarked || !string.IsNullOrWhiteSpace(account.LienLoanAccountNo) || activeCollaterals.Any()))
+            {
+                await Helpers.DepositLienHelper.SelfHealStaleFdLienAsync(_context, account, activeCollaterals, hasDirectLien);
+            }
 
             return (hasDirectLien, resolvedDirectLienLoanNo, activeLoans, totalOutstanding, memberId);
         }
@@ -4021,6 +4025,13 @@ namespace Bhisi.Api.Controllers
                 targetLoan.InterestBalance = 0;
                 targetLoan.OverdueInterestBalance = 0;
                 targetLoan.Status = "Closed";
+                await Helpers.DepositLienHelper.ReleaseLiensForSettledLoanAsync(
+                    _context,
+                    targetLoan,
+                    txDate,
+                    1,
+                    "system",
+                    $"FD समायोजन कर्ज निल {accountNo}");
             }
             _context.Entry(targetLoan).State = EntityState.Modified;
 
@@ -6468,21 +6479,68 @@ namespace Bhisi.Api.Controllers
 
                     // नियम: खातेदाराकडे सक्रिय/थकीत कर्ज किंवा पावतीवर तारण बोजा असला तरी नूतनीकरण (मुद्दल + व्याज किंवा फक्त मुद्दल) नेहमी अनुज्ञेय राहील.
                     // पावतीवर तारण बोजा (Lien / Collateral) असल्यास तो नवीन पावतीवर स्वयंचलित पुढे नेला जाईल (Lien Carry-Forward).
-                    var activeCollateralsToCarry = await _context.LoanDepositCollaterals
+                    var rawCollateralsToCarry = await _context.LoanDepositCollaterals
                         .Where(c => c.CollateralType == "FixedDeposit" &&
                                     c.DepositAccountID == oldAccount.FdAccountID &&
-                                    c.LienStatus != "Released")
+                                    c.LienStatus != "Released" &&
+                                    c.LienStatus != "Invoked")
                         .ToListAsync();
+
+                    var rawColLoanIds = rawCollateralsToCarry
+                        .Where(c => c.LoanAccountID.HasValue && c.LoanAccountID.Value > 0)
+                        .Select(c => c.LoanAccountID!.Value)
+                        .Distinct()
+                        .ToList();
+
+                    var liveColLoanIds = rawColLoanIds.Count > 0
+                        ? await _context.LoanAccounts
+                            .AsNoTracking()
+                            .Where(l => rawColLoanIds.Contains(l.LoanAccountID) &&
+                                        l.Status == "Active" &&
+                                        (l.PrincipalBalance > 0.009m || l.InterestBalance > 0.009m || l.OverdueInterestBalance > 0.009m))
+                            .Select(l => l.LoanAccountID)
+                            .ToListAsync()
+                        : new List<int>();
+
+                    var activeCollateralsToCarry = rawCollateralsToCarry
+                        .Where(c => c.LoanAccountID.HasValue && liveColLoanIds.Contains(c.LoanAccountID.Value))
+                        .ToList();
+
+                    // Heal stale collateral rows tied to already closed/zero loans so they are NOT carried forward
+                    var staleCollateralsToRelease = rawCollateralsToCarry
+                        .Where(c => !c.LoanAccountID.HasValue || !liveColLoanIds.Contains(c.LoanAccountID.Value))
+                        .ToList();
+                    foreach (var staleCol in staleCollateralsToRelease)
+                    {
+                        staleCol.LienStatus = "Released";
+                        staleCol.LienReleasedDate = closureDate;
+                        _context.Entry(staleCol).State = EntityState.Modified;
+                    }
 
                     string oldAccNoForLien = oldAccount.AccountNo ?? string.Empty;
                     var securityLoansToCarry = !string.IsNullOrWhiteSpace(oldAccNoForLien)
                         ? await _context.LoanAccounts
-                            .Where(l => l.Status == "Active" && l.SecurityDetails != null && l.SecurityDetails.Contains(oldAccNoForLien))
+                            .Where(l => l.Status == "Active" &&
+                                        (l.PrincipalBalance > 0.009m || l.InterestBalance > 0.009m || l.OverdueInterestBalance > 0.009m) &&
+                                        l.SecurityDetails != null && l.SecurityDetails.Contains(oldAccNoForLien))
                             .ToListAsync()
                         : new List<LoanAccount>();
 
-                    bool carryForwardLien = oldAccount.IsLienMarked || activeCollateralsToCarry.Any() || securityLoansToCarry.Any();
-                    string? resolvedCarryLoanNo = oldAccount.LienLoanAccountNo;
+                    string oldLienLoanNoTrimmed = (oldAccount.LienLoanAccountNo ?? string.Empty).Trim();
+                    bool hasLiveLinkedLienLoan = !string.IsNullOrEmpty(oldLienLoanNoTrimmed) &&
+                        await _context.LoanAccounts.AsNoTracking().AnyAsync(l =>
+                            l.LoanAccountNo == oldLienLoanNoTrimmed &&
+                            l.Status == "Active" &&
+                            (l.PrincipalBalance > 0.009m || l.InterestBalance > 0.009m || l.OverdueInterestBalance > 0.009m));
+
+                    bool carryForwardLien = activeCollateralsToCarry.Any() || securityLoansToCarry.Any() || hasLiveLinkedLienLoan;
+                    if (!carryForwardLien && (oldAccount.IsLienMarked || !string.IsNullOrWhiteSpace(oldAccount.LienLoanAccountNo)))
+                    {
+                        oldAccount.IsLienMarked = false;
+                        oldAccount.LienLoanAccountNo = null;
+                        oldAccount.LienAmount = 0m;
+                    }
+                    string? resolvedCarryLoanNo = hasLiveLinkedLienLoan ? oldAccount.LienLoanAccountNo : null;
                     if (string.IsNullOrWhiteSpace(resolvedCarryLoanNo))
                     {
                         resolvedCarryLoanNo = securityLoansToCarry.FirstOrDefault()?.LoanAccountNo;

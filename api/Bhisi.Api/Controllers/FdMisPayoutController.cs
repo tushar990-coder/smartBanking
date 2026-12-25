@@ -698,7 +698,13 @@ namespace Bhisi.Api.Controllers
                 if (isLienMarked && !string.IsNullOrWhiteSpace(acc.LienLoanAccountNo))
                 {
                     targetLoan = await _context.LoanAccounts
-                        .FirstOrDefaultAsync(l => l.LoanAccountNo == acc.LienLoanAccountNo && l.Status == "Active");
+                        .FirstOrDefaultAsync(l => l.LoanAccountNo == acc.LienLoanAccountNo &&
+                                                  l.Status == "Active" &&
+                                                  (l.PrincipalBalance > 0.009m || l.InterestBalance > 0.009m || l.OverdueInterestBalance > 0.009m));
+                    if (targetLoan == null)
+                    {
+                        isLienMarked = false;
+                    }
                 }
 
                 // If not lien marked, check if customer has delinquent or active loans

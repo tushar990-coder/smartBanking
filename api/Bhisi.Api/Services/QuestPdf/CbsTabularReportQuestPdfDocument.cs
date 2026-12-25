@@ -101,12 +101,12 @@ namespace Bhisi.Api.Services
                 else if (colCount >= 12) { headerFont = 7.8f; bodyFont = 7.6f; numFont = 7.4f; }
                 else if (colCount >= 10) { headerFont = 8.8f; bodyFont = 8.6f; numFont = 8.3f; }
                 else { headerFont = 9.5f; bodyFont = 9.3f; numFont = 8.9f; }
-                if (isLegal) { headerFont += 0.35f; bodyFont += 0.35f; numFont += 0.35f; }
+                if (isLegal) { headerFont += 0.60f; bodyFont += 0.60f; numFont += 0.60f; }
             }
 
             if (_req.FontSizeBoost.HasValue)
             {
-                float boost = Math.Clamp(_req.FontSizeBoost.Value, -1.0f, 1.5f);
+                float boost = Math.Clamp(_req.FontSizeBoost.Value, -1.0f, 3.0f);
                 headerFont += boost;
                 bodyFont += boost;
                 numFont += boost;
@@ -221,7 +221,7 @@ namespace Bhisi.Api.Services
                                     },
                                     bg: CbsQuestPdfComponents.SuperHeaderBg,
                                     padH: colCount >= 14 ? 1.5f : (colCount >= 11 ? 2.2f : 3.0f),
-                                    padV: 2.6f
+                                    padV: headerFont >= 10.0f ? 3.2f : 2.6f
                                 );
                             }
                         });
@@ -337,7 +337,7 @@ namespace Bhisi.Api.Services
                                         topWidth: topW, topColor: topC,
                                         bg: bg,
                                         padH: colCount >= 14 ? 1.5f : (colCount >= 11 ? 2.2f : 2.8f),
-                                        padV: isGrand ? 2.4f : (isSub ? 1.8f : (colCount <= 11 ? 2.0f : 1.0f))
+                                        padV: isGrand ? 2.8f : (isSub ? 2.2f : (bodyFont >= 9.8f ? 2.5f : (colCount <= 11 ? 2.0f : 1.0f)))
                                     );
                                 }
                             }

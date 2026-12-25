@@ -623,3 +623,161 @@ IF OBJECT_ID(N'[dbo].[ShareCertificates]', N'U') IS NOT NULL AND COL_LENGTH('Sha
 IF OBJECT_ID(N'[dbo].[SavingAccountClosings]', N'U') IS NOT NULL AND COL_LENGTH('SavingAccountClosings', 'BranchID') IS NOT NULL AND COL_LENGTH('SavingAccountClosings', 'ClosureDate') IS NOT NULL
    AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_SavingAccountClosings_Branch_Date' AND object_id = OBJECT_ID(N'[dbo].[SavingAccountClosings]'))
     EXEC(N'CREATE NONCLUSTERED INDEX [IX_SavingAccountClosings_Branch_Date] ON [dbo].[SavingAccountClosings] ([BranchID], [ClosureDate]);');
+
+-- Auto-heal stale deposit liens whose linked loan(s) are already Closed / Closed_OTS / zero balance
+IF OBJECT_ID(N'[dbo].[LoanDepositCollaterals]', N'U') IS NOT NULL AND OBJECT_ID(N'[dbo].[LoanAccounts]', N'U') IS NOT NULL
+BEGIN
+    UPDATE c
+    SET c.[LienStatus] = 'Released',
+        c.[LienReleasedDate] = ISNULL(c.[LienReleasedDate], GETDATE())
+    FROM [dbo].[LoanDepositCollaterals] c
+    INNER JOIN [dbo].[LoanAccounts] l ON c.[LoanAccountID] = l.[LoanAccountID]
+    WHERE c.[LienStatus] IN ('Pledged', 'LienMarked')
+      AND (
+          l.[Status] IN ('Closed', 'Closed_OTS')
+          OR (ISNULL(l.[PrincipalBalance], 0) <= 0.009
+              AND ISNULL(l.[InterestBalance], 0) <= 0.009
+              AND ISNULL(l.[OverdueInterestBalance], 0) <= 0.009)
+      );
+END
+
+IF OBJECT_ID(N'[dbo].[FdAccounts]', N'U') IS NOT NULL AND OBJECT_ID(N'[dbo].[LoanAccounts]', N'U') IS NOT NULL
+   AND COL_LENGTH('FdAccounts', 'IsLienMarked') IS NOT NULL
+   AND COL_LENGTH('FdAccounts', 'LienLoanAccountNo') IS NOT NULL
+BEGIN
+    UPDATE f
+    SET f.[IsLienMarked] = 0,
+        f.[LienLoanAccountNo] = NULL,
+        f.[LienAmount] = 0
+    FROM [dbo].[FdAccounts] f
+    WHERE f.[IsLienMarked] = 1
+      AND NOT EXISTS (
+          SELECT 1
+          FROM [dbo].[LoanDepositCollaterals] c
+          INNER JOIN [dbo].[LoanAccounts] l ON c.[LoanAccountID] = l.[LoanAccountID]
+          WHERE c.[CollateralType] = 'FixedDeposit'
+            AND c.[DepositAccountID] = f.[FdAccountID]
+            AND c.[LienStatus] NOT IN ('Released', 'Invoked')
+            AND l.[Status] = 'Active'
+            AND (ISNULL(l.[PrincipalBalance], 0) > 0.009 OR ISNULL(l.[InterestBalance], 0) > 0.009 OR ISNULL(l.[OverdueInterestBalance], 0) > 0.009)
+      )
+      AND NOT EXISTS (
+          SELECT 1
+          FROM [dbo].[LoanAccounts] l2
+          WHERE l2.[Status] = 'Active'
+            AND (ISNULL(l2.[PrincipalBalance], 0) > 0.009 OR ISNULL(l2.[InterestBalance], 0) > 0.009 OR ISNULL(l2.[OverdueInterestBalance], 0) > 0.009)
+            AND (
+                (NULLIF(LTRIM(RTRIM(ISNULL(f.[LienLoanAccountNo], ''))), '') IS NOT NULL AND l2.[LoanAccountNo] = LTRIM(RTRIM(f.[LienLoanAccountNo])))
+                OR (NULLIF(LTRIM(RTRIM(ISNULL(f.[AccountNo], ''))), '') IS NOT NULL AND l2.[SecurityDetails] LIKE '%' + f.[AccountNo] + '%')
+            )
+      )
+      AND (
+          EXISTS (
+              SELECT 1 FROM [dbo].[LoanAccounts] lc
+              WHERE NULLIF(LTRIM(RTRIM(ISNULL(f.[LienLoanAccountNo], ''))), '') IS NOT NULL
+                AND lc.[LoanAccountNo] = LTRIM(RTRIM(f.[LienLoanAccountNo]))
+                AND (lc.[Status] IN ('Closed', 'Closed_OTS')
+                     OR (ISNULL(lc.[PrincipalBalance], 0) <= 0.009 AND ISNULL(lc.[InterestBalance], 0) <= 0.009 AND ISNULL(lc.[OverdueInterestBalance], 0) <= 0.009))
+          )
+          OR EXISTS (
+              SELECT 1 FROM [dbo].[LoanDepositCollaterals] cr
+              WHERE cr.[CollateralType] = 'FixedDeposit'
+                AND cr.[DepositAccountID] = f.[FdAccountID]
+                AND cr.[LienStatus] IN ('Released', 'Invoked')
+          )
+      );
+END
+
+IF OBJECT_ID(N'[dbo].[RdAccounts]', N'U') IS NOT NULL AND OBJECT_ID(N'[dbo].[LoanAccounts]', N'U') IS NOT NULL
+   AND COL_LENGTH('RdAccounts', 'IsLienMarked') IS NOT NULL
+   AND COL_LENGTH('RdAccounts', 'LienLoanAccountNo') IS NOT NULL
+BEGIN
+    UPDATE r
+    SET r.[IsLienMarked] = 0,
+        r.[LienLoanAccountNo] = NULL,
+        r.[LienAmount] = 0
+    FROM [dbo].[RdAccounts] r
+    WHERE r.[IsLienMarked] = 1
+      AND NOT EXISTS (
+          SELECT 1
+          FROM [dbo].[LoanDepositCollaterals] c
+          INNER JOIN [dbo].[LoanAccounts] l ON c.[LoanAccountID] = l.[LoanAccountID]
+          WHERE c.[CollateralType] = 'RecurringDeposit'
+            AND c.[DepositAccountID] = r.[RdAccountID]
+            AND c.[LienStatus] NOT IN ('Released', 'Invoked')
+            AND l.[Status] = 'Active'
+            AND (ISNULL(l.[PrincipalBalance], 0) > 0.009 OR ISNULL(l.[InterestBalance], 0) > 0.009 OR ISNULL(l.[OverdueInterestBalance], 0) > 0.009)
+      )
+      AND NOT EXISTS (
+          SELECT 1
+          FROM [dbo].[LoanAccounts] l2
+          WHERE l2.[Status] = 'Active'
+            AND (ISNULL(l2.[PrincipalBalance], 0) > 0.009 OR ISNULL(l2.[InterestBalance], 0) > 0.009 OR ISNULL(l2.[OverdueInterestBalance], 0) > 0.009)
+            AND (
+                (NULLIF(LTRIM(RTRIM(ISNULL(r.[LienLoanAccountNo], ''))), '') IS NOT NULL AND l2.[LoanAccountNo] = LTRIM(RTRIM(r.[LienLoanAccountNo])))
+                OR (NULLIF(LTRIM(RTRIM(ISNULL(r.[AccountNo], ''))), '') IS NOT NULL AND l2.[SecurityDetails] LIKE '%' + r.[AccountNo] + '%')
+            )
+      )
+      AND (
+          EXISTS (
+              SELECT 1 FROM [dbo].[LoanAccounts] lc
+              WHERE NULLIF(LTRIM(RTRIM(ISNULL(r.[LienLoanAccountNo], ''))), '') IS NOT NULL
+                AND lc.[LoanAccountNo] = LTRIM(RTRIM(r.[LienLoanAccountNo]))
+                AND (lc.[Status] IN ('Closed', 'Closed_OTS')
+                     OR (ISNULL(lc.[PrincipalBalance], 0) <= 0.009 AND ISNULL(lc.[InterestBalance], 0) <= 0.009 AND ISNULL(lc.[OverdueInterestBalance], 0) <= 0.009))
+          )
+          OR EXISTS (
+              SELECT 1 FROM [dbo].[LoanDepositCollaterals] cr
+              WHERE cr.[CollateralType] = 'RecurringDeposit'
+                AND cr.[DepositAccountID] = r.[RdAccountID]
+                AND cr.[LienStatus] IN ('Released', 'Invoked')
+          )
+      );
+END
+
+IF OBJECT_ID(N'[dbo].[PigmyAccounts]', N'U') IS NOT NULL AND OBJECT_ID(N'[dbo].[LoanAccounts]', N'U') IS NOT NULL
+   AND COL_LENGTH('PigmyAccounts', 'IsLienMarked') IS NOT NULL
+   AND COL_LENGTH('PigmyAccounts', 'LienLoanAccountNo') IS NOT NULL
+BEGIN
+    UPDATE p
+    SET p.[IsLienMarked] = 0,
+        p.[LienLoanAccountNo] = NULL,
+        p.[LienAmount] = 0
+    FROM [dbo].[PigmyAccounts] p
+    WHERE p.[IsLienMarked] = 1
+      AND NOT EXISTS (
+          SELECT 1
+          FROM [dbo].[LoanDepositCollaterals] c
+          INNER JOIN [dbo].[LoanAccounts] l ON c.[LoanAccountID] = l.[LoanAccountID]
+          WHERE c.[CollateralType] IN ('PigmyDeposit', 'Pigmy')
+            AND c.[DepositAccountID] = p.[PigmyAccountID]
+            AND c.[LienStatus] NOT IN ('Released', 'Invoked')
+            AND l.[Status] = 'Active'
+            AND (ISNULL(l.[PrincipalBalance], 0) > 0.009 OR ISNULL(l.[InterestBalance], 0) > 0.009 OR ISNULL(l.[OverdueInterestBalance], 0) > 0.009)
+      )
+      AND NOT EXISTS (
+          SELECT 1
+          FROM [dbo].[LoanAccounts] l2
+          WHERE l2.[Status] = 'Active'
+            AND (ISNULL(l2.[PrincipalBalance], 0) > 0.009 OR ISNULL(l2.[InterestBalance], 0) > 0.009 OR ISNULL(l2.[OverdueInterestBalance], 0) > 0.009)
+            AND (
+                (NULLIF(LTRIM(RTRIM(ISNULL(p.[LienLoanAccountNo], ''))), '') IS NOT NULL AND l2.[LoanAccountNo] = LTRIM(RTRIM(p.[LienLoanAccountNo])))
+                OR (NULLIF(LTRIM(RTRIM(ISNULL(p.[AccountNo], ''))), '') IS NOT NULL AND l2.[SecurityDetails] LIKE '%' + p.[AccountNo] + '%')
+            )
+      )
+      AND (
+          EXISTS (
+              SELECT 1 FROM [dbo].[LoanAccounts] lc
+              WHERE NULLIF(LTRIM(RTRIM(ISNULL(p.[LienLoanAccountNo], ''))), '') IS NOT NULL
+                AND lc.[LoanAccountNo] = LTRIM(RTRIM(p.[LienLoanAccountNo]))
+                AND (lc.[Status] IN ('Closed', 'Closed_OTS')
+                     OR (ISNULL(lc.[PrincipalBalance], 0) <= 0.009 AND ISNULL(lc.[InterestBalance], 0) <= 0.009 AND ISNULL(lc.[OverdueInterestBalance], 0) <= 0.009))
+          )
+          OR EXISTS (
+              SELECT 1 FROM [dbo].[LoanDepositCollaterals] cr
+              WHERE cr.[CollateralType] IN ('PigmyDeposit', 'Pigmy')
+                AND cr.[DepositAccountID] = p.[PigmyAccountID]
+                AND cr.[LienStatus] IN ('Released', 'Invoked')
+          )
+      );
+END

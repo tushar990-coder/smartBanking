@@ -1,11 +1,11 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import axios from 'axios';
-import { BookOpen, FileSpreadsheet, FileText, Search, Table2, X } from 'lucide-react';
+import { BookOpen, Eye, FileSpreadsheet, FileText, Search, Table2, X } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { useAuth, useBusinessDate } from '../context/AuthContext';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
-import CbsQuestPdfReportViewer from './common/CbsQuestPdfReportViewer';
+import CbsQuestPdfReportViewer, { CBS_REPORT_VIEW_BTN_CLASS } from './common/CbsQuestPdfReportViewer';
 import { CbsPaperPreset, formatDateDmy, postQuestPdfBlob } from '../utils/cbsPdfReportUtils';
 import { buildLabhanshListTabularPayload } from '../utils/sharesReportsPdfBuilder';
 
@@ -377,10 +377,10 @@ export default function SabhasadLabhanshReport({ onNavigate, onClose }: Sabhasad
             type="button"
             onClick={() => fetchReport()}
             disabled={dataLoading}
-            className="h-6 px-3 rounded bg-white hover:bg-amber-50 text-[11px] font-bold shadow cursor-pointer shrink-0"
-            style={{ color: 'var(--color-primary)' }}
+            className={CBS_REPORT_VIEW_BTN_CLASS}
           >
-            {dataLoading ? 'लोड...' : 'पहा'}
+            <Eye size={14} className="shrink-0" />
+            <span>{dataLoading ? 'लोड होत आहे...' : 'पहा'}</span>
           </button>
           <div className="flex-1 min-w-[4px]" />
           {modeToggleBtn}

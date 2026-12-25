@@ -10,15 +10,17 @@ import {
   X,
   Share2,
   FileText,
-  Table2
+  Table2,
+  Eye
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import CbsReportLayout, { formatDisplayDate } from './common/CbsReportLayout';
 import GoldLoanReceiptPrintModal, { GoldLoanReceiptData } from './GoldLoanReceiptPrintModal';
-import CbsQuestPdfReportViewer from './common/CbsQuestPdfReportViewer';
+import CbsQuestPdfReportViewer, { CBS_REPORT_VIEW_BTN_CLASS } from './common/CbsQuestPdfReportViewer';
 import { useAuth } from '../context/AuthContext';
 import { getBusinessDateStr } from '../utils/businessDateUtils';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
+import { openAuthenticatedChildTab } from '../utils/authStorage';
 import CbsDateInput from './common/CbsDateInput';
 import { getAmountInWordsMarathi } from '../utils/marathiWords';
 import {
@@ -177,7 +179,9 @@ export default function GoldJewelryReport({ onNavigate, receiptCertificateMode =
     receiptCertificateMode ? 'recorded' : 'all'
   );
   const [custodyFilter, setCustodyFilter] = useState<string>('all');
-  const [asOfDate, setAsOfDate] = useState<string>(() => getSmartInitialAsOfDate(user?.businessDate));
+  const [asOfDate, setAsOfDate] = useState<string>(() =>
+    receiptCertificateMode ? '' : getSmartInitialAsOfDate(user?.businessDate)
+  );
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [digitMode, setDigitMode] = useState<'marathi' | 'english'>('marathi');
   const [signatureTier, setSignatureTier] = useState<'3-tier' | '4-tier'>('3-tier');
@@ -207,11 +211,12 @@ export default function GoldJewelryReport({ onNavigate, receiptCertificateMode =
   const d = (val: string | number | null | undefined) => (isMarathi ? toMarathiDigits(val) : String(val ?? ''));
 
   useEffect(() => {
+    if (receiptCertificateMode) return;
     if (user?.businessDate) {
       const bDate = getBusinessDateStr(user.businessDate);
       setAsOfDate(bDate);
     }
-  }, [user?.businessDate]);
+  }, [user?.businessDate, receiptCertificateMode]);
 
   useEffect(() => {
     fetchMasters();
@@ -766,9 +771,9 @@ export default function GoldJewelryReport({ onNavigate, receiptCertificateMode =
         type="button"
         onClick={handleFetchReport}
         disabled={isLoading}
-        className="h-6 bg-primary hover:opacity-90 text-white px-2 rounded text-[10.5px] font-bold shadow-2xs flex items-center gap-1 cursor-pointer disabled:opacity-50"
+        className={CBS_REPORT_VIEW_BTN_CLASS}
       >
-        {isLoading ? <RefreshCw size={11} className="animate-spin" /> : <Search size={11} />}
+        {isLoading ? <RefreshCw size={14} className="animate-spin" /> : <Eye size={14} />}
         <span>पहा</span>
       </button>
 
@@ -902,17 +907,17 @@ export default function GoldJewelryReport({ onNavigate, receiptCertificateMode =
             { label: 'सोनार मूल्यांकन / मुद्दल बाकी', value: `₹ ${fmtCurrency(metrics.totalValuerValue, isMarathi)} / ₹ ${fmtCurrency(metrics.totalPrincipalBalance, isMarathi)}` }
           ],
           columns: [
-            { header: 'अ.क्र.', widthWeight: 0.40, align: 'center', isNumeric: true },
-            { header: 'खाते (जुना)', widthWeight: 0.95, align: 'center', isNumeric: true },
-            { header: 'दिनांक', widthWeight: 0.85, align: 'center', isNumeric: true },
-            { header: 'कर्जदाराचे नाव', widthWeight: 1.70, align: 'left', isNumeric: false },
-            { header: 'मुद्दल बाकी ₹', widthWeight: 1.00, align: 'right', isNumeric: true },
-            { header: 'दागिना तपशील', widthWeight: 1.65, align: 'left', isNumeric: false },
-            { header: 'नग', widthWeight: 0.40, align: 'center', isNumeric: true },
-            { header: 'ग्रॉस (g)', widthWeight: 0.70, align: 'right', isNumeric: true },
-            { header: 'शुद्ध (g)', widthWeight: 0.70, align: 'right', isNumeric: true },
-            { header: 'मूल्यांकन ₹', widthWeight: 1.00, align: 'right', isNumeric: true },
-            { header: 'कस्टडी / सोनार', widthWeight: 1.55, align: 'left', isNumeric: false }
+            { header: 'अ.क्र.', widthWeight: 0.42, align: 'center', isNumeric: true },
+            { header: 'खाते (जुना)', widthWeight: 0.98, align: 'center', isNumeric: true },
+            { header: 'दिनांक', widthWeight: 0.90, align: 'center', isNumeric: true },
+            { header: 'कर्जदाराचे नाव', widthWeight: 1.72, align: 'left', isNumeric: false },
+            { header: 'मुद्दल बाकी ₹', widthWeight: 1.05, align: 'right', isNumeric: true },
+            { header: 'दागिना तपशील', widthWeight: 1.68, align: 'left', isNumeric: false },
+            { header: 'नग', widthWeight: 0.42, align: 'center', isNumeric: true },
+            { header: 'ग्रॉस (g)', widthWeight: 0.72, align: 'right', isNumeric: true },
+            { header: 'शुद्ध (g)', widthWeight: 0.72, align: 'right', isNumeric: true },
+            { header: 'मूल्यांकन ₹', widthWeight: 1.05, align: 'right', isNumeric: true },
+            { header: 'कस्टडी / सोनार', widthWeight: 1.54, align: 'left', isNumeric: false }
           ],
           rows: pdfRows,
           emptyMessage: 'निवडलेल्या निकषांनुसार सोने जिन्नस नोंदी आढळल्या नाहीत.',
@@ -920,7 +925,8 @@ export default function GoldJewelryReport({ onNavigate, receiptCertificateMode =
           signatureMode: signatureTier,
           footerLeftText: `सोने जिन्नस यादी | ${resolvedBranchName}`,
           format,
-          orientation
+          orientation,
+          fontSizeBoost: 1.6
         };
 
         const blob = await postQuestPdfBlob('/api/ReportPdf/TabularReport', payload, user?.token);
@@ -1283,16 +1289,21 @@ export default function GoldJewelryReport({ onNavigate, receiptCertificateMode =
 
     const regExtraRight = (
       <>
-        {selectedLoanId && filteredItems.length > 0 && (
-          <button
-            type="button"
-            onClick={() => handleOpenReceipt(filteredItems[0])}
-            className="h-6 px-2 rounded bg-amber-500/90 hover:bg-amber-500 text-white border border-white/30 text-[11px] font-semibold flex items-center gap-1 cursor-pointer shrink-0"
-          >
-            <Receipt size={12} />
-            <span className="hidden xl:inline">पावती</span>
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={() => {
+            if (selectedLoanId && filteredItems.length > 0) {
+              handleOpenReceipt(filteredItems[0]);
+            } else {
+              openAuthenticatedChildTab('/?tab=gold-pledge-receipt-report&standalone=1');
+            }
+          }}
+          className="h-6 px-2 rounded bg-amber-500/90 hover:bg-amber-500 text-white border border-white/30 text-[11px] font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+          title="सुवर्ण कर्ज तारण ठेव पावती व मूल्यांकन प्रमाणपत्र नवीन टॅबवर उघडा"
+        >
+          <Receipt size={12} />
+          <span className="hidden xl:inline">तारण पावती</span>
+        </button>
         <button
           type="button"
           onClick={() => setViewMode('interactive')}

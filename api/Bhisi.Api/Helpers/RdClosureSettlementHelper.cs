@@ -636,9 +636,10 @@ namespace Bhisi.Api.Helpers
                 return new BadRequestObjectResult("आरडी खाते सापडले नाही किंवा आधीच बंद झालेले आहे.");
             }
 
-            if (account.IsLienMarked)
+            var (hasLiveRdLienMatured, liveRdLienLoanNoMatured) = await DepositLienHelper.CheckAndSelfHealRdLienAsync(context, account);
+            if (hasLiveRdLienMatured)
             {
-                return new BadRequestObjectResult($"या आरडी खात्यावर कर्जाचे तारण (Lien: {account.LienLoanAccountNo ?? "सक्रिय कर्ज"}) नोंदवलेले असल्यामुळे तारण मुक्त झाल्याशिवाय खाते बंद करता येणार नाही.");
+                return new BadRequestObjectResult($"या आरडी खात्यावर कर्जाचे तारण (Lien: {liveRdLienLoanNoMatured ?? "सक्रिय कर्ज"}) नोंदवलेले असल्यामुळे तारण मुक्त झाल्याशिवाय खाते बंद करता येणार नाही.");
             }
 
             DateTime effClosureDate = closureDate?.Date ?? DateTime.Today;
@@ -910,9 +911,10 @@ namespace Bhisi.Api.Helpers
                 return new BadRequestObjectResult("आरडी खाते सापडले नाही किंवा आधीच बंद झालेले आहे.");
             }
 
-            if (account.IsLienMarked)
+            var (hasLiveRdLienMatured, liveRdLienLoanNoMatured) = await DepositLienHelper.CheckAndSelfHealRdLienAsync(context, account);
+            if (hasLiveRdLienMatured)
             {
-                return new BadRequestObjectResult($"या आरडी खात्यावर कर्जाचे तारण (Lien: {account.LienLoanAccountNo ?? "सक्रिय कर्ज"}) नोंदवलेले असल्यामुळे तारण मुक्त झाल्याशिवाय खाते बंद करता येणार नाही.");
+                return new BadRequestObjectResult($"या आरडी खात्यावर कर्जाचे तारण (Lien: {liveRdLienLoanNoMatured ?? "सक्रिय कर्ज"}) नोंदवलेले असल्यामुळे तारण मुक्त झाल्याशिवाय खाते बंद करता येणार नाही.");
             }
 
             DateTime effClosureDate = closureDate.Date;
@@ -1194,9 +1196,10 @@ namespace Bhisi.Api.Helpers
                 return new BadRequestObjectResult("आरडी खाते सापडले नाही किंवा आधीच बंद झालेले आहे.");
             }
 
-            if (oldAccount.IsLienMarked)
+            var (hasLiveRdLienRenew, liveRdLienLoanNoRenew) = await DepositLienHelper.CheckAndSelfHealRdLienAsync(context, oldAccount);
+            if (hasLiveRdLienRenew)
             {
-                return new BadRequestObjectResult($"या आरडी खात्यावर कर्जाचे तारण (Lien: {oldAccount.LienLoanAccountNo ?? "सक्रिय कर्ज"}) नोंदवलेले असल्यामुळे तारण मुक्त झाल्याशिवाय नूतनीकरण करता येणार नाही.");
+                return new BadRequestObjectResult($"या आरडी खात्यावर कर्जाचे तारण (Lien: {liveRdLienLoanNoRenew ?? "सक्रिय कर्ज"}) नोंदवलेले असल्यामुळे तारण मुक्त झाल्याशिवाय नूतनीकरण करता येणार नाही.");
             }
 
             var fdScheme = await context.FdSchemes.FindAsync(targetSchemeId);

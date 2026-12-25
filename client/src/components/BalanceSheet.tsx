@@ -5,7 +5,7 @@ import * as XLSX from 'xlsx';
 import { useAuth } from '../context/AuthContext';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
 import CbsReportLayout, { CbsPaperSize, formatDisplayDate } from './common/CbsReportLayout';
-import CbsQuestPdfReportViewer from './common/CbsQuestPdfReportViewer';
+import CbsQuestPdfReportViewer, { CBS_REPORT_VIEW_BTN_CLASS } from './common/CbsQuestPdfReportViewer';
 import {
   CbsPaperPreset,
   UnauthorizedPdfError,
@@ -22,7 +22,8 @@ import {
   CheckCircle2,
   AlertTriangle,
   Lock,
-  Unlock
+  Unlock,
+  Eye
 } from 'lucide-react';
 import CbsDateInput from './common/CbsDateInput';
 
@@ -726,9 +727,9 @@ export default function BalanceSheet({
         type="button"
         onClick={fetchReport}
         disabled={loading}
-        className="h-6 bg-primary hover:opacity-90 text-white px-2.5 rounded text-[11px] font-bold shadow-2xs transition-all flex items-center gap-1 cursor-pointer disabled:opacity-50"
+        className={CBS_REPORT_VIEW_BTN_CLASS}
       >
-        {loading ? <RefreshCw size={11} className="animate-spin" /> : <Search size={11} />}
+        {loading ? <RefreshCw size={14} className="animate-spin" /> : <Eye size={14} />}
         <span>पहा</span>
       </button>
     </div>

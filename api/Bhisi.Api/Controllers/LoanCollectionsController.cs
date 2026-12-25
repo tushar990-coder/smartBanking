@@ -725,6 +725,13 @@ namespace Bhisi.Api.Controllers
                     loanAccount.InterestProvisionBalance = 0;
                     loanAccount.Status = "Closed_OTS";
                     loanAccount.LastInstallmentPaidDate = collection.CollectionDate;
+                    await Helpers.DepositLienHelper.ReleaseLiensForSettledLoanAsync(
+                        _context,
+                        loanAccount,
+                        collection.CollectionDate,
+                        userId ?? 1,
+                        User?.Identity?.Name ?? "system",
+                        $"OTS कर्ज निल पावती क्र. {collection.ReceiptNo}");
                 }
                 else
                 {
@@ -953,6 +960,13 @@ namespace Bhisi.Api.Controllers
                                 openCase.ClosedDate = collection.CollectionDate;
                                 openCase.ClosedReason = $"कर्ज पूर्ण वसुली पावती क्र. {collection.ReceiptNo}";
                             }
+                            await Helpers.DepositLienHelper.ReleaseLiensForSettledLoanAsync(
+                                _context,
+                                loanAccount,
+                                collection.CollectionDate,
+                                userId ?? 1,
+                                User?.Identity?.Name ?? "system",
+                                $"कर्ज पूर्ण वसुली पावती क्र. {collection.ReceiptNo}");
                         }
                     }
                 }
@@ -2051,6 +2065,7 @@ namespace Bhisi.Api.Controllers
                         (loanAccount.PrincipalBalance > 0 || loanAccount.InterestBalance > 0 || loanAccount.OverdueInterestBalance > 0))
                     {
                         loanAccount.Status = "Active";
+                        await Helpers.DepositLienHelper.RestoreLiensForReopenedLoanAsync(_context, loanAccount);
                     }
 
                     // Revert LastInstallmentPaidDate to latest remaining collection or null

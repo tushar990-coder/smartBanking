@@ -877,6 +877,13 @@ namespace Bhisi.Api.Controllers
                                         if (loan.PrincipalBalance <= 0m && loan.InterestBalance <= 0m && loan.OverdueInterestBalance <= 0m)
                                         {
                                             loan.Status = "Closed";
+                                            await Helpers.DepositLienHelper.ReleaseLiensForSettledLoanAsync(
+                                                _context,
+                                                loan,
+                                                recoveryDate,
+                                                createdByUserId,
+                                                "system",
+                                                $"डिमान्ड वसुली कर्ज निल {vchNo}");
                                         }
 
                                         string snapRemarks = $"बल्क डिमान्ड वसुली - नोटीस {notice.NoticeNumber} [PreIntBal:{origIntBal.ToString("0.##", CultureInfo.InvariantCulture)}|PreIntDt:{origIntDtToken}]";
@@ -932,7 +939,17 @@ namespace Bhisi.Api.Controllers
                                             loan.PrincipalBalance = Math.Max(0m, Math.Round(loan.PrincipalBalance - extraPrin, 2, MidpointRounding.AwayFromZero));
                                             loan.PurePrincipalBalance = Math.Max(0m, Math.Round(loan.PurePrincipalBalance - Math.Min(loan.PurePrincipalBalance, extraPrin), 2, MidpointRounding.AwayFromZero));
                                             loan.LastInstallmentPaidDate = recoveryDate;
-                                            if (loan.PrincipalBalance <= 0m && loan.InterestBalance <= 0m && loan.OverdueInterestBalance <= 0m) loan.Status = "Closed";
+                                            if (loan.PrincipalBalance <= 0m && loan.InterestBalance <= 0m && loan.OverdueInterestBalance <= 0m)
+                                            {
+                                                loan.Status = "Closed";
+                                                await Helpers.DepositLienHelper.ReleaseLiensForSettledLoanAsync(
+                                                    _context,
+                                                    loan,
+                                                    recoveryDate,
+                                                    createdByUserId,
+                                                    "system",
+                                                    $"डिमान्ड वसुली कर्ज निल {vchNo}");
+                                            }
 
                                             var extraLc = new LoanCollection
                                             {

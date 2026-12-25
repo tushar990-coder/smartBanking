@@ -17,14 +17,15 @@ import {
   XCircle,
   ExternalLink,
   Layers,
-  Sparkles
+  Sparkles,
+  Eye
 } from 'lucide-react';
 import CbsReportLayout, { formatDisplayDate, CbsPaperSize, SansthaDetails } from './common/CbsReportLayout';
 import BankLedgerSelect from './common/BankLedgerSelect';
 import { filterBankAccountLedgers, RawLedgerItem } from '../utils/bankLedgerUtils';
 import CbsDateInput from './common/CbsDateInput';
 import toast from 'react-hot-toast';
-import CbsQuestPdfReportViewer from './common/CbsQuestPdfReportViewer';
+import CbsQuestPdfReportViewer, { CBS_REPORT_VIEW_BTN_CLASS } from './common/CbsQuestPdfReportViewer';
 import {
   CbsPaperPreset,
   UnauthorizedPdfError,
@@ -441,10 +442,10 @@ export default function IbtReconciliationReport({ onClose }: IbtReconciliationRe
         <button
           onClick={fetchMatrixReport}
           disabled={loading}
-          className="px-2.5 py-0.5 bg-primary hover:bg-primary/90 text-white rounded font-bold transition-colors cursor-pointer flex items-center gap-1"
+          className={CBS_REPORT_VIEW_BTN_CLASS}
           title="अहवाल रीफ्रेश करा"
         >
-          <Search size={12} />
+          {loading ? <RefreshCw size={14} className="animate-spin" /> : <Eye size={14} />}
           <span>पहा</span>
         </button>
       </div>

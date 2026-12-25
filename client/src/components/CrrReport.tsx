@@ -27,7 +27,7 @@ import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../ut
 import CbsDateInput from './common/CbsDateInput';
 import CbsLoader from './common/CbsLoader';
 import { formatDisplayDate } from './common/CbsReportLayout';
-import CbsQuestPdfReportViewer from './common/CbsQuestPdfReportViewer';
+import CbsQuestPdfReportViewer, { CBS_REPORT_VIEW_BTN_CLASS } from './common/CbsQuestPdfReportViewer';
 import {
   CbsPaperPreset,
   UnauthorizedPdfError,
@@ -1350,9 +1350,9 @@ export default function CrrReport({ onClose }: CrrReportProps = {}) {
                     type="button"
                     onClick={() => fetchDailyStatement()}
                     disabled={loading}
-                    className="px-3 py-1 bg-primary hover:opacity-90 text-white font-bold rounded-sm text-[11px] flex items-center gap-1 shadow-2xs h-[28px] cursor-pointer"
+                    className={CBS_REPORT_VIEW_BTN_CLASS}
                   >
-                    <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
+                    {loading ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Eye className="w-3.5 h-3.5" />}
                     <span>पहा</span>
                   </button>
                 </div>

@@ -441,6 +441,20 @@ namespace Bhisi.Api.Controllers
 
             var (effectiveAccruedInt, _) = await Helpers.RdClosureSettlementHelper.ComputeRdAccrualStateAsync(_context, r);
 
+            // Live lien check: do not report stale IsLienMarked = true if pledged loan is already Closed/zero
+            bool effectiveIsLienMarked = r.IsLienMarked;
+            string? effectiveLienLoanAccountNo = r.LienLoanAccountNo;
+            if (r.IsLienMarked)
+            {
+                var trackedRd = await _context.RdAccounts.FirstOrDefaultAsync(x => x.RdAccountID == id);
+                if (trackedRd != null)
+                {
+                    var (hasLiveLien, liveLienNo) = await Helpers.DepositLienHelper.CheckAndSelfHealRdLienAsync(_context, trackedRd);
+                    effectiveIsLienMarked = hasLiveLien;
+                    effectiveLienLoanAccountNo = hasLiveLien ? liveLienNo : null;
+                }
+            }
+
             // Get payment history details
             var histQ = _context.RdTransactions
                 .AsNoTracking()
@@ -479,8 +493,8 @@ namespace Bhisi.Api.Controllers
                     r.ClosureDate,
                     r.ClosureType,
                     r.ClosedPayoutAmount,
-                    r.IsLienMarked,
-                    r.LienLoanAccountNo,
+                    IsLienMarked = effectiveIsLienMarked,
+                    LienLoanAccountNo = effectiveLienLoanAccountNo,
                     r.RdAccountID,
                     r.BranchID,
                     BranchName = r.Branch != null ? r.Branch.BranchName : "",

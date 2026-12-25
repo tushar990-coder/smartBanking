@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
-import { ArrowLeft, Printer, ShieldAlert } from 'lucide-react';
+import { ArrowLeft, Eye, Printer, ShieldAlert } from 'lucide-react';
+import { CBS_REPORT_VIEW_BTN_CLASS } from './common/CbsQuestPdfReportViewer';
 import { useAuth } from '../context/AuthContext';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
@@ -196,9 +197,10 @@ const NpaStatementReport: React.FC<NpaStatementReportProps> = ({ onBack }) => {
           <button
             onClick={() => fetchData(selectedDate, selectedBranchId)}
             disabled={loading}
-            className="h-6 bg-primary hover:opacity-90 text-white px-2.5 rounded-sm text-[11px] font-extrabold cursor-pointer disabled:opacity-50"
+            className={CBS_REPORT_VIEW_BTN_CLASS}
           >
-            {loading ? '...' : 'पहा'}
+            <Eye size={14} className="shrink-0" />
+            <span>{loading ? 'लोड होत आहे...' : 'पहा'}</span>
           </button>
 
           <button

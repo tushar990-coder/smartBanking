@@ -14,8 +14,10 @@ import {
   Calendar,
   CheckCircle,
   FileSpreadsheet,
-  Search
+  Search,
+  Eye
 } from 'lucide-react';
+import { CBS_REPORT_VIEW_BTN_CLASS } from './common/CbsQuestPdfReportViewer';
 import * as XLSX from 'xlsx';
 import CbsReportLayout, { CbsPaperSize, CbsSignatureTier } from './common/CbsReportLayout';
 import { useAuth } from '../context/AuthContext';
@@ -747,9 +749,9 @@ const InvestmentReports: React.FC = () => {
           }
         }}
         disabled={loading}
-        className="h-6 bg-primary hover:opacity-90 text-white px-2 rounded text-[10.5px] font-bold shadow-2xs transition-all flex items-center gap-1 cursor-pointer disabled:opacity-50"
+        className={CBS_REPORT_VIEW_BTN_CLASS}
       >
-        <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
+        {loading ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Eye className="w-3.5 h-3.5" />}
         <span>पहा</span>
       </button>
     </div>

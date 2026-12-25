@@ -426,7 +426,8 @@ const QUICK_REPORT_IDS = [
   'trial-balance',
   'profit-loss',
   'balance-sheet',
-  'loan-outstanding-report'
+  'loan-outstanding-report',
+  'gold-pledge-receipt-report'
 ];
 
 const UPCOMING_REPORTS = ['दैनंदिन व्हाउचर', 'शेअर्स रजिस्टर', 'पिग्मी यादी', 'खर्च / उत्पन्न तपशील'];
